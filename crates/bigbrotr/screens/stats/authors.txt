@@ -1,8 +1,0 @@
-$ bigbrotr stats authors --period month --since 2026-10 --until 2026-11
-MONTH FROM  AUTHORS  ON 2 DAYS OR MORE
-2026-10-01  412,004            263,410
-2026-11-01  431,877            274,002
-
-other keys 2,940,117 one-time keys, counted apart, of no period
-complete   to 2026-12-09
-           relays covered 1,294 of 1,482 in 2026-11 (91 % by events)

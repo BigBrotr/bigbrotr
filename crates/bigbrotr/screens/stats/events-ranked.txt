@@ -1,9 +1,0 @@
-$ bigbrotr stats events --period month --month 2026-11 --by family --sort events
-MONTH FROM  FAMILY    EVENTS      RECEIVED  ON DISK
-2026-11-01  note      30,118,204   8.46 GB  5.63 GB
-2026-11-01  reaction  14,004,118   3.94 GB  2.62 GB
-2026-11-01  message    8,204,377   2.31 GB  1.53 GB
-2026-11-01  list       1,204,004    338 MB   225 MB
-2026-11-01  payment      310,022     87 MB    58 MB
-
-complete   to 2026-12-09 · relays covered 1,294 of 1,482 (91 % by events)

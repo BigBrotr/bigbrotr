@@ -10,6 +10,7 @@ use super::tests::{a_prune_runs, documents};
 use crate::render::screens::TTY;
 use crate::render::status::{lines, status as text};
 
+#[allow(dead_code, reason = "the tests of the pages use the rest of it")]
 #[path = "../../../../serve/tests/web/markup.rs"]
 mod markup;
 
@@ -23,11 +24,7 @@ fn page(doc: &StatusDoc, refresh: bool) -> Vec<Tag> {
         },
         ..Context::default()
     };
-    let shown = status::Shown {
-        refresh,
-        ..status::Shown::default()
-    };
-    tags(status::page(context, doc, &lines(doc), &shown).as_str())
+    tags(status::page(context, doc, &lines(doc), refresh).as_str())
 }
 
 /// `text` without its layout: spaces, the dot between two facts, the heads `fix:` and `more:`, the lens of a state. A sign that the

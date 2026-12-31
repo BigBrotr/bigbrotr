@@ -120,7 +120,7 @@ pub(crate) fn part(at_ms: i64) -> Value {
         "history": { "since": "all", "months": 152208, "months_done": 98204,
                      "received": { "events": 8_604_118_000u64, "bytes": 9_104_000_000_000u64 },
                      "bytes_per_s_1h": 2.1e6, "reached": "2024-03-01",
-                     "waits": { "asked": 214, "host_pace": 96, "host_pace_at_key": 41, "hourly_connections": 12,
+                     "waits": { "asked": 214, "host_pace": 96, "hourly_connections": 12,
                                 "relay_wait": 138, "memory": 0, "sockets": 141, "credit": 0, "own_fault": 0, "own_fault_clock": 0, "own_fault_path": 0 },
                      "ends": { "slowest": { "host": "relay.example.com", "days": 19.2 }, "all_days": 6.4 } },
         "sizes": { "live_connections": 1812, "history_connections": 400, "live_pool_bytes": 152000000,
@@ -1080,7 +1080,7 @@ async fn renders_from_document() {
 
 // Property: `relay show` of a relay whose host spent its budget names the time of the next connection; on a host of the
 // user it names no limit of the host, and the budget of the relay stays. Source of truth: docs/spec/collect.md#own-hosts,
-// and #limits: 60 a host and one back each minute, 12 a relay, 20 requests a minute.
+// and #limits: 60 a host and one back each minute, 12 a relay.
 #[tokio::test]
 async fn an_own_host_shows_no_limit() {
     let db = TempDb::new().await;
@@ -1094,23 +1094,14 @@ async fn an_own_host_shows_no_limit() {
         .execute(spent, &[&at(NOW + 3_600_000)])
         .await
         .unwrap();
-    for (own, left, per_minute, next, words) in [
-        (
-            false,
-            Some((0, 60)),
-            Some(20),
-            Some(NOW + 60_000),
-            "(host 0 of 60)",
-        ),
-        (true, None, None, None, "(your own host: no limit)"),
+    for (own, left, next, words) in [
+        (false, Some((0, 60)), Some(NOW + 60_000), "(host 0 of 60)"),
+        (true, None, None, "(your own host: no limit)"),
     ] {
         let now = relay_now(&url, &relay, own, NOW).await.unwrap().1;
         let h = now.as_ref().unwrap().host;
         assert_eq!(h.host_connections_left.zip(h.host_connections_max), left);
-        assert_eq!(
-            (h.requests_per_minute_max, h.next_connection_ms),
-            (per_minute, next)
-        );
+        assert_eq!(h.next_connection_ms, next);
         assert_eq!(
             (h.relay_connections_left, h.relay_connections_max),
             (11, 12)

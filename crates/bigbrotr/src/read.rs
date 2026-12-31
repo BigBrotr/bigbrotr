@@ -4,8 +4,8 @@
 use bigbrotr_core::PubKey;
 use bigbrotr_core::clock;
 use bigbrotr_core::doc::{
-    AccessMode, EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType,
-    RankEstimateDoc, Software, Sought,
+    AccessMode, EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, RankEstimateDoc,
+    Software, Sought,
 };
 use bigbrotr_core::nip19::{AUTHOR_FORMS, Input, decode, encode};
 use bigbrotr_core::time::DayOrMonth;

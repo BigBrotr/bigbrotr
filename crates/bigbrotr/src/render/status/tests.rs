@@ -619,7 +619,7 @@ fn history_of_profiles() -> HistoryDoc {
         (h["months"], h["months_done"]) = (json!(12_684), json!(12_684));
         (h["reached"], h["ends"]) = (Value::Null, Value::Null);
         h["present"] = json!({ "before": "2026-11-13", "relays": 12, "alone": true });
-        h["waits"] = json!({ "asked": 9, "host_pace": 2, "host_pace_at_key": 0, "hourly_connections": 0,
+        h["waits"] = json!({ "asked": 9, "host_pace": 2, "hourly_connections": 0,
                              "relay_wait": 1, "memory": 0, "sockets": 0, "credit": 0, "own_fault": 0, "own_fault_clock": 0, "own_fault_path": 0 });
     });
     doc.since = Some("2026-11-13".to_owned());
@@ -661,11 +661,11 @@ fn history_at_bandwidth() -> HistoryDoc {
     })
 }
 
-/// Most of the relays that are left wait for hosts that take more than `requests_per_minute`.
+/// Most of the relays that are left wait for their host.
 fn history_at_the_pace() -> HistoryDoc {
     full_speed(|p| {
         p["history"]["waits"] = json!({
-            "asked": 38, "host_pace": 412, "host_pace_at_key": 390, "hourly_connections": 12,
+            "asked": 38, "host_pace": 412, "hourly_connections": 12,
             "relay_wait": 138, "memory": 0, "sockets": 1, "credit": 0, "own_fault": 0, "own_fault_clock": 0, "own_fault_path": 0
         });
     })
@@ -675,7 +675,7 @@ fn history_at_the_pace() -> HistoryDoc {
 fn history_behind_a_broken_path() -> HistoryDoc {
     let mut doc = full_speed(|p| {
         p["history"]["waits"] = json!({
-            "asked": 38, "host_pace": 0, "host_pace_at_key": 0, "hourly_connections": 0,
+            "asked": 38, "host_pace": 0, "hourly_connections": 0,
             "relay_wait": 138, "memory": 0, "sockets": 0, "credit": 0, "own_fault": 425,
             "own_fault_clock": 0, "own_fault_path": 425
         });
@@ -812,12 +812,12 @@ pub(in crate::render) fn relay_now() -> RelayNow {
         "cold_per_relay_bytes": 32_000_000, "pinned_ms": NOW - 241_000, "wanted": 0, "invalid": {},
         "silence_closes": 0, "seen_on_no_other": 0.004,
         "host": {
-            "requests_today": 8_204, "requests_per_minute_max": 20,
+            "requests_today": 8_204,
             "relay_connections_left": 9, "relay_connections_max": 12,
             "host_connections_left": 53, "host_connections_max": 60, "next_connection_ms": null,
             "refusals_today": 0, "paused_until_ms": null
         },
-        "spot_checks_today": { "passed": 6 }, "broad_filters_refused": false, "depth_limit": null
+        "spot_checks_today": { "passed": 6 }, "broad_filters_refused": false
     }))
     .unwrap()
 }
@@ -1946,50 +1946,40 @@ fn a_late_collect_can_hang() {
 }
 
 // Property: each word for what holds history has one sentence, and the sentence names the key that makes history faster,
-// or says that no setting does: `requests_per_minute` only while most of the hosts that hold are at it. That of the
-// connections says how many are open and how many may be. A full disk has a command. Source of truth: the table and the rule of docs/spec/flow.md#history-limit.
+// or says that no setting does. That of the connections says how many are open and how many may be. A full disk has a command. Source of truth: the table and the rule of docs/spec/flow.md#history-limit.
 #[test]
 fn what_holds_history_and_the_key() {
-    let of = |word: Option<&str>, at_key: u32| {
+    let of = |word: Option<&str>| {
         let mut doc = stages();
         let h = &mut doc.collect.as_mut().unwrap().history;
         h.held_by = word.map(str::to_owned);
-        h.waits.host_pace_at_key = at_key;
         collect(&doc, &PIPE).lines().next().unwrap().to_owned()
     };
-    let keys = [
-        "bandwidth",
-        "memory",
-        "requests_per_minute",
-        "transfer_per_month",
-        "connections",
-    ];
-    for (word, at_key, want) in [
-        ("disk", 0, &[][..]),
-        ("transfer", 0, &["transfer_per_month"]),
-        ("memory", 0, &["memory"]),
-        ("bandwidth", 0, &["bandwidth"]),
-        ("database", 0, &["memory"]),
-        ("processor", 0, &[]),
-        ("answers", 0, &[]),
-        // 96 relays wait for the pace of their host.
-        ("host_pace", 48, &[]),
-        ("host_pace", 49, &["requests_per_minute"]),
-        ("hourly_connections", 0, &[]),
-        ("relay_wait", 0, &[]),
-        ("sockets", 0, &["bandwidth", "memory", "connections"]),
-        ("credit", 0, &[]),
-        ("own_fault", 0, &[]),
+    let keys = ["bandwidth", "memory", "transfer_per_month", "connections"];
+    for (word, want) in [
+        ("disk", &[][..]),
+        ("transfer", &["transfer_per_month"]),
+        ("memory", &["memory"]),
+        ("bandwidth", &["bandwidth"]),
+        ("database", &["memory"]),
+        ("processor", &[]),
+        ("answers", &[]),
+        ("host_pace", &[]),
+        ("hourly_connections", &[]),
+        ("relay_wait", &[]),
+        ("sockets", &["bandwidth", "memory", "connections"]),
+        ("credit", &[]),
+        ("own_fault", &[]),
     ] {
-        let said = of(Some(word), at_key);
+        let said = of(Some(word));
         let named: Vec<&str> = keys.into_iter().filter(|key| said.contains(key)).collect();
         assert_eq!(named, want, "{word}: {said}");
-        let none = ["answers", "hourly_connections", "relay_wait"].contains(&word) || at_key == 48;
+        let none = ["answers", "host_pace", "hourly_connections", "relay_wait"].contains(&word);
         assert_eq!(said.contains("No setting makes it faster."), none, "{said}");
     }
-    assert!(of(None, 0).contains("No history is left to fetch."));
+    assert!(of(None).contains("No history is left to fetch."));
     // The same two numbers as in the row of the connections.
-    let places = of(Some("sockets"), 0);
+    let places = of(Some("sockets"));
     assert!(
         places.contains("397 of 400 are open, and 141 relays wait for one."),
         "{places}"
@@ -2049,7 +2039,6 @@ fn largest_history() -> HistoryDoc {
     h.waits = HistoryWaits {
         asked: u32::MAX,
         host_pace: u32::MAX,
-        host_pace_at_key: u32::MAX,
         hourly_connections: u32::MAX,
         relay_wait: u32::MAX,
         memory: u32::MAX,
@@ -2097,7 +2086,6 @@ pub(in crate::render) fn largest_relay_now() -> RelayNow {
     h.next_connection_ms = Some(NOW + 300_000);
     h.paused_until_ms = Some(NOW);
     far.next_attempt_ms = Some(NOW + 86_400_000);
-    far.depth_limit = Some(NOW / 1_000);
     far
 }
 

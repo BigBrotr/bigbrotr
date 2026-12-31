@@ -1,9 +1,0 @@
-$ bigbrotr stats relay-reach --network clearnet
-RELAY                       NETWORK   REACHED       CHECKS  OPEN    READ
-wss://relay.example.org     clearnet       100.0 %   1,391   96 ms  140 ms
-wss://relay.example.com     clearnet        99.8 %   1,390  104 ms  150 ms
-wss://new.example.net       clearnet  not measured       3  210 ms  260 ms
-wss://refusing.example.net  clearnet  not measured   1,388       —       —
-
-window     the 30 days to 2026-12-09
-complete   to 2026-12-09

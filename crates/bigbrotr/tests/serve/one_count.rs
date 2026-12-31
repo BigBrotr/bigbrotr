@@ -22,7 +22,8 @@ pub(super) struct Surfaces {
     /// That of `doctor`, which checks the record with the login of the operator.
     admin: Env,
     pub(super) addr: SocketAddr,
-    pub(super) role: Role,
+    /// It serves until this is dropped.
+    _role: Role,
 }
 
 impl Surfaces {
@@ -44,7 +45,7 @@ impl Surfaces {
             admin: with(&env, &[("BIGBROTR_CLICKHOUSE_URL", &admin)]),
             env,
             addr,
-            role,
+            _role: role,
         }
     }
 

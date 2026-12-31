@@ -1069,14 +1069,7 @@ mod tests {
                 reason: text(),
                 fix: text(),
             },
-            Error::NoOkFinalRow {
-                table: "transitions",
-                session: 1,
-            },
-            Error::ProvenanceOffRow {
-                table: "samples",
-                rows: 1,
-            },
+            Error::ProvenanceOffRow { rows: 1 },
             Error::LocatorRows {
                 table: "by_time",
                 lacks: 1,

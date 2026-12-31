@@ -50,17 +50,6 @@ impl LiveTraffic {
         }
     }
 
-    /// Every relay sends `day` bytes a day.
-    #[cfg(test)]
-    pub(crate) fn same(cap: u64, day: u64) -> LiveTraffic {
-        LiveTraffic {
-            cap,
-            lines: Vec::new(),
-            outside: day,
-            network: u64::MAX,
-        }
-    }
-
     /// The bytes of a day of each relay of `seeds`, by its line; `None`: it is on none. Those on none count as the largest
     /// one each, and together at most as what the others leave of the network: no relay is taken out for bytes that nobody
     /// sends, and the sum is that of `Load::listed`. With nothing left each has a byte, until it is measured.

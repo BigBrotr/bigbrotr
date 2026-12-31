@@ -547,7 +547,7 @@ async fn text_renders_from_document() {
         own_hosts: Default::default(),
         postgres_url: db.postgres_url(),
     };
-    for (sessions, checks, nip11) in [
+    for (readings, checks, nip11) in [
         (false, false, false),
         (true, false, false),
         (false, true, false),
@@ -555,7 +555,7 @@ async fn text_renders_from_document() {
     ] {
         let show = RelayShowArgs {
             relay: url.as_str().to_owned(),
-            sessions,
+            readings,
             checks,
             nip11,
             check_type: None,
@@ -563,14 +563,14 @@ async fn text_renders_from_document() {
             until: None,
             page: Page::default(),
         };
-        let file = (!sessions && !checks && !nip11).then_some(&of_file);
+        let file = (!readings && !checks && !nip11).then_some(&of_file);
         let shown = in_time(async || super::shown(&core, &url, &show, file, None).await).await;
         for style in [PIPE, TTY] {
             let copy = match &shown {
                 super::Shown::Relay(d) => super::Shown::Relay(Box::new(saved(d.as_ref()))),
-                super::Shown::Sessions(d) => {
+                super::Shown::Readings(d) => {
                     assert_eq!(d.items.len(), 1, "{d:?}");
-                    super::Shown::Sessions(Box::new(saved(d.as_ref())))
+                    super::Shown::Readings(Box::new(saved(d.as_ref())))
                 }
                 super::Shown::Checks(d) => {
                     assert_eq!(d.items.len(), 7, "{d:?}");
@@ -605,7 +605,7 @@ async fn show_where_no_collect_runs() {
         .unwrap();
     let args = crate::cli::RelayShowArgs {
         relay: url.as_str().to_owned(),
-        sessions: false,
+        readings: false,
         checks: false,
         nip11: false,
         check_type: None,
@@ -660,7 +660,7 @@ async fn later_page_keeps_the_range() {
     let store = db.store_as(&db.reader().await).await;
     let args = crate::cli::RelayShowArgs {
         relay: url.as_str().to_owned(),
-        sessions: false,
+        readings: false,
         checks: true,
         nip11: false,
         check_type: None,

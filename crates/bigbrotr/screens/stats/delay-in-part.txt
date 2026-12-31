@@ -1,8 +1,0 @@
-$ bigbrotr stats delay --since 2026-11 --until 2027-01 --kinds 1
-MONTH    KIND  EVENTS     LIVE       HALF IN  95 % IN  LATE
-2026-11     1  9,918,932  5,989,067        —        —  433,992
-2027-01     1          1          1        —        —        0
-
-live       from 2026-11-20: a month that it did not hear from its first day has
-           no delay
-complete   to 2026-12-09

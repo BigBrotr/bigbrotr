@@ -1621,6 +1621,7 @@ mod tests {
                 seeds: Arc::default(),
                 traffic: LiveTraffic::default(),
                 auth: false,
+                provenance: true,
             },
             setup: setup_of(&config, &derived),
             tally: tally.clone(),

@@ -102,46 +102,22 @@ pub(super) fn cli_status() -> Value {
 }
 
 /// The page of docs/spec/api.md#res-event-relays with more items: a relay by each way that a sighting comes, with
-/// `alias` as the other URL of one, and a proof by a retention horizon.
+/// `alias` as the other URL of one.
 pub(super) fn every_relay(alias: &str) -> Value {
     let mut page: Value = golden("event_relays");
-    let seen = |method: &str, access: &str, import: Option<u16>, first: i64| {
-        json!({ "method": method, "access": access, "import_id": import, "first_seen_ms": first, "delay_ms": null,
-                "session": null })
-    };
     let first = 1_795_885_502_118_i64;
+    let seen = |method: &str, access: &str, import: Option<u16>| json!({ "method": method, "access": access, "import_id": import, "first_seen_ms": first, "delay_ms": null });
     let item = |relay: &str, word: &str, sightings: Value| {
         json!({ "relay": relay, "presence": word, "reason": null, "absent_as_of_ms": null, "first_seen_ms": first,
                 "sightings": sightings, "transitions": [], "proof": null })
     };
-    let mut by_alias = seen("req", "auth", None, first);
+    let mut by_alias = seen("req", "auth", None);
     by_alias["alias"] = alias.into();
-    let mut below = item(
-        "wss://relay.example.org",
-        "absent",
-        json!([seen("req", "anon", None, first)]),
-    );
-    below["absent_as_of_ms"] = 1_796_480_412_000_i64.into();
-    below["proof"] = json!({ "retention": { "at_ms": 1_796_480_412_000_i64, "ended_ms": 1_796_480_501_000_i64, "session": 81_711_502, "access": "anon",
-        "t_from": 1_793_491_200, "t_min": 1_795_910_400, "kind": null, "cause": "retention" } });
-    let mut never = below.clone();
-    (never["relay"], never["first_seen_ms"], never["sightings"]) =
-        ("wss://relay.example.net".into(), Value::Null, json!([]));
-    // it keeps older events of other kinds
-    never["proof"]["retention"]["kind"] = 1.into();
+    let imported = seen("import", "anon", Some(3));
+    let listed = seen("neg", "anon", None);
     page["items"].as_array_mut().unwrap().extend([
-        item(
-            "wss://nos.lol",
-            "served",
-            json!([seen("import", "anon", Some(3), first), by_alias]),
-        ),
-        item(
-            "wss://relay.nostr.bg",
-            "announced",
-            json!([seen("neg", "anon", None, first)]),
-        ),
-        below,
-        never,
+        item("wss://nos.lol", "served", json!([imported, by_alias])),
+        item("wss://relay.nostr.bg", "announced", json!([listed])),
     ]);
     page
 }

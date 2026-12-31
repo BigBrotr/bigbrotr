@@ -1,7 +1,0 @@
-$ bigbrotr stats arrival-spread --month 2026-11 --kinds 1
-MONTH    KIND  RELAYS  EVENTS  HALF IN  95 % IN       ALL IN
-2026-11     1     50+     412  < 4.1 s  < 2 min 11 s  < 34 min 57 s
-
-spread     < 1.0 s: 150 · < 4.1 s: 200 · < 33 s: 30 · < 2 min 11 s: 20
-           < 34 min 57 s: 12
-complete   to 2026-12-09

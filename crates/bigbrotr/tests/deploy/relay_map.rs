@@ -1,6 +1,6 @@
 //! The relay map of the release ClickHouse (docs/spec/data.md#map-load): its dictionaries load when they are made and when the
 //! server starts, so no statement loads one at its first use. The release configuration and the users are those that
-//! `config env` writes; `migrate` and the statement of the job make the dictionaries.
+//! `config env` writes; `migrate` makes the dictionary.
 
 use std::fs;
 
@@ -12,13 +12,11 @@ use bigbrotr_store::{Store, canon};
 use super::logs::{generated, released};
 use super::{Project, until};
 
-/// The answer to a statement that needs about 1 GiB and may use 100 MiB, which reads the relay map `dictionary`.
-fn over_its_limit(project: &Project, dictionary: &str) -> String {
-    let sql = format!(
-        "SELECT length(groupArray(number)) FROM numbers(60000000)
-         WHERE dictGetOrDefault('bigbrotr.{dictionary}', 'canonical', number, toUInt32(1)) = 1
-         SETTINGS max_memory_usage = 104857600"
-    );
+/// The answer to a statement that needs about 1 GiB and may use 100 MiB, which reads the relay map.
+fn over_its_limit(project: &Project) -> String {
+    let sql = "SELECT length(groupArray(number)) FROM numbers(60000000)
+         WHERE dictGetOrDefault('bigbrotr.canon', 'canonical', number, toUInt32(1)) = 1
+         SETTINGS max_memory_usage = 104857600";
     let out = project.exec(&[
         "clickhouse",
         "clickhouse-client",
@@ -27,15 +25,15 @@ fn over_its_limit(project: &Project, dictionary: &str) -> String {
         "--password",
         "bigbrotr",
         "-q",
-        &sql,
+        sql,
     ]);
     [out.stdout, out.stderr]
         .map(|text| String::from_utf8_lossy(&text).into_owned())
         .concat()
 }
 
-// Property: a statement keeps its memory limit when it is the first that reads a relay map: `canon` after migrate made it, on
-// a new installation and on one of before views.sql, and after a start of the server, `canon_was` after a job made it. A migrate that cannot load the map, because the server has no
+// Property: a statement keeps its memory limit when it is the first that reads the relay map: after migrate made it, on a new
+// installation and on one of before views.sql, and after a start of the server. A migrate that cannot load the map, because the server has no
 // user for it, says what to do, and the next one goes on. A server whose map cannot load at its start answers all the same, a
 // read of the map is an error and never a number, and the map is loaded once the user is back. Source of truth: the need
 // of the statement (60 million numbers of 8 bytes) and its limit, written here; the error codes of ClickHouse; the row of the
@@ -79,9 +77,6 @@ async fn a_first_use_of_the_relay_map_keeps_its_limit() {
     project.query("SYSTEM RELOAD USERS");
     migrate(&store, Mode::Apply).await.unwrap();
 
-    let was = include_str!("../../../jobs/sql/canon_was.sql")
-        .replace("{{database}}", "bigbrotr")
-        .replace("{{version}}", "1");
     let restart = || {
         let out = project.compose(&["restart", "clickhouse"]);
         assert!(
@@ -91,36 +86,28 @@ async fn a_first_use_of_the_relay_map_keeps_its_limit() {
         );
         project.up(&["clickhouse"]);
     };
-    let refused = |dictionary: &str| {
-        let answer = over_its_limit(&project, dictionary);
-        assert!(
-            answer.contains("MEMORY_LIMIT_EXCEEDED"),
-            "{dictionary}: {answer}"
-        );
+    let refused = || {
+        let answer = over_its_limit(&project);
+        assert!(answer.contains("MEMORY_LIMIT_EXCEEDED"), "{answer}");
     };
     let canonical = || project.query("SELECT dictGet('bigbrotr.canon', 'canonical', toUInt64(7))");
     let mut cases = Cases::default();
-    cases.run("canon, after migrate", || refused("canon"));
+    cases.run("after migrate", refused);
     // An upgrade: an installation of before views.sql has every object, and no word of the file.
     project.query("DROP TABLE bigbrotr.schema_views");
     migrate(&store, Mode::Apply).await.unwrap();
-    cases.run("canon, after an upgrade", || refused("canon"));
-    cases.run("canon_was, after a job made it", || {
-        project
-            .query("INSERT INTO bigbrotr.relay_canon (relay, canonical, version) VALUES (7, 8, 1)");
-        project.query(&format!("USE bigbrotr; {was}"));
-        refused("canon_was");
-    });
-    cases.run("canon, after a start of the server", || {
+    cases.run("after an upgrade", refused);
+    project.query("INSERT INTO bigbrotr.relay_canon (relay, canonical, version) VALUES (7, 8, 1)");
+    cases.run("after a start of the server", || {
         restart();
-        refused("canon");
+        refused();
         assert_eq!(canonical(), "8\n");
     });
-    cases.run("canon, whose user is not there at a start", || {
+    cases.run("whose user is not there at a start", || {
         fs::write(&users, &without).unwrap();
         restart();
         assert_eq!(project.query("SELECT 1"), "1\n");
-        let answer = over_its_limit(&project, "canon");
+        let answer = over_its_limit(&project);
         assert!(answer.contains("AUTHENTICATION_FAILED"), "{answer}");
         fs::write(&users, &with_loader).unwrap();
         project.query("SYSTEM RELOAD USERS");

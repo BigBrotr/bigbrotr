@@ -18,8 +18,6 @@ use common::role::{
 };
 use serde_json::Value;
 
-#[path = "serve/absence.rs"]
-mod absence;
 mod common;
 #[path = "serve/conformance.rs"]
 mod conformance;
@@ -45,8 +43,6 @@ mod relay;
 mod relays;
 #[path = "../../query/tests/common/mod.rs"]
 mod rows;
-#[path = "serve/states_matrix.rs"]
-mod states_matrix;
 #[path = "serve/token.rs"]
 mod token;
 

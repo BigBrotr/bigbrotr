@@ -1,7 +1,0 @@
-$ bigbrotr rebuild delay_first --drop-removed --dry-run
-plan     drop 2 months of delay_first · 12,004 rows · 2024-11 → 2024-12
-         these numbers cannot be computed again: the record rows of these months
-         are gone
-         rows of other months can go or change too: a row needs the other events
-         of its burst, which can be in a removed month
-dry run: nothing was changed

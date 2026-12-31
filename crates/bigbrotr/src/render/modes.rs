@@ -3,11 +3,11 @@
 //! "Pipe or file" and "-q" and the symbol list of docs/spec/cli.md#output, applied to the documents of
 //! docs/spec/api.md (`crates/core/tests/golden/`).
 
-use bigbrotr_core::doc::{ChecksDoc, EventDoc, EventRelaysDoc, RelaysDoc, SessionsDoc, StatusDoc};
+use bigbrotr_core::doc::{ChecksDoc, EventDoc, EventRelaysDoc, ReadingsDoc, RelaysDoc, StatusDoc};
 
 use super::ascii;
 use super::event::event;
-use super::examples::{checks, event_relays, golden, relays, sessions};
+use super::examples::{checks, event_relays, golden, readings, relays};
 use super::relay::relay;
 use super::status::status;
 use crate::cli::{Style, terminal_width};
@@ -37,8 +37,8 @@ fn texts(style: &Style) -> Vec<(&'static str, String)> {
         ("relay list", relays(&golden::<RelaysDoc>("relays"), style)),
         ("relay show", relay(&shown(), style)),
         (
-            "--sessions",
-            sessions(&golden::<SessionsDoc>("sessions"), style),
+            "--readings",
+            readings(&golden::<ReadingsDoc>("readings"), style),
         ),
         ("--checks", checks(&golden::<ChecksDoc>("checks"), style)),
     ]
@@ -84,7 +84,7 @@ fn pipe_is_tab_separated_words() {
     // A table has one row per item, tab-separated, and no header.
     let tables = [
         ("relay list", relays(&golden("relays"), &PIPE), 2),
-        ("--sessions", sessions(&golden("sessions"), &PIPE), 2),
+        ("--readings", readings(&golden("readings"), &PIPE), 2),
         ("--checks", checks(&golden("checks"), &PIPE), 2),
     ];
     for (command, text, items) in tables {
@@ -176,7 +176,7 @@ fn quiet_keeps_the_result() {
     // On a terminal the table has its header first.
     for (text, header) in [
         (relays(&golden("relays"), &TTY), TTY_HEADERS[0]),
-        (sessions(&golden("sessions"), &TTY), TTY_HEADERS[1]),
+        (readings(&golden("readings"), &TTY), TTY_HEADERS[1]),
         (checks(&golden("checks"), &TTY), TTY_HEADERS[2]),
     ] {
         assert!(text.starts_with(header), "{text}");

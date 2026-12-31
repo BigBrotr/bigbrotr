@@ -8,8 +8,8 @@ use std::num::NonZeroU64;
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
     ChecksDoc, EventDoc, EventRelaysDoc, Health, HistoryState, Latest, Missing, MissingWord,
-    Network, Presence, PresenceWord, RelayDoc, RelayScope, RelayState, RelaysDoc, RoleState,
-    SessionsDoc,
+    Network, Presence, PresenceWord, ReadingsDoc, RelayDoc, RelayScope, RelayState, RelaysDoc,
+    RoleState,
 };
 use bigbrotr_core::relay_state::{Failing, NotAsked, Words};
 use bigbrotr_jobs::io::refetch::{Action, KindPlan, RefetchDoc, RefetchFormat};
@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 
 use super::event::event;
 use super::examples::{
-    backup_list, backups, candidates, checks, event_relays, every_relay, golden, relays, sessions,
+    backup_list, backups, candidates, checks, event_relays, every_relay, golden, readings, relays,
     sockets, spec,
 };
 use super::form::Listing;
@@ -37,10 +37,7 @@ use super::screens::{PIPE, Reference, TTY};
 use super::status::{backup_part, relays_part, tests as of_status};
 use super::{plan, prune_plan, prune_result};
 use crate::cli::Style;
-use crate::rebuild::{
-    Dropped, Month, RebuildDoc, RebuildFormat, Statistics, Table, first_line, month_line,
-    plan_text, rebuilt_text,
-};
+use crate::rebuild::{Month, RebuildDoc, RebuildFormat, first_line, month_line, rebuilt_text};
 use crate::relay::RelayShown;
 
 /// Each line with its spaces at the ends taken off and each run of spaces inside as one.
@@ -145,11 +142,11 @@ fn relay_references() -> Vec<Reference> {
     asked.refusals = ["429", "403", "503", "rate-limited", "notice_rate"]
         .map(|answer| (answer.to_owned(), 1_000_000_000_000))
         .into();
-    let mut largest_sessions: SessionsDoc = golden("sessions");
-    // A window to the second, and the longest status.
-    let longest = &mut largest_sessions.items[0];
+    let mut largest_readings: ReadingsDoc = golden("readings");
+    // A window to the second.
+    let longest = &mut largest_readings.items[0];
     (longest.t_from, longest.t_to) = (Some(1_795_824_001), Some(1_795_910_401));
-    (longest.id, longest.found) = (9_999_999_999, 9_999_999_999);
+    (longest.received, longest.compared) = (9_999_999_999, 9_999_999_999);
     let mut largest_checks: ChecksDoc = golden("checks");
     largest_checks.items[1].reason_text = Some(words);
 
@@ -250,16 +247,16 @@ fn relay_references() -> Vec<Reference> {
             relay,
         ),
         Reference::new(
-            "relay/sessions",
-            format!("{primal} --sessions --limit 2"),
-            &golden::<SessionsDoc>("sessions"),
-            sessions,
+            "relay/readings",
+            format!("{primal} --readings --limit 2"),
+            &golden::<ReadingsDoc>("readings"),
+            readings,
         ),
         Reference::new(
-            "relay/sessions-largest",
-            format!("{primal} --sessions --limit 2"),
-            &largest_sessions,
-            sessions,
+            "relay/readings-largest",
+            format!("{primal} --readings --limit 2"),
+            &largest_readings,
+            readings,
         ),
         Reference::new(
             "relay/checks",
@@ -289,15 +286,14 @@ fn empty_page() -> RelaysDoc {
     page
 }
 
-/// A relay that asked for a login each time that it was read, and has a session open; `auth`: collect answers it.
+/// A relay that asked for a login each time that it was read; `auth`: collect answers it.
 fn login_relay(auth: bool) -> RelayShown {
     let mut relay: Value = golden("relay");
     relay["health"] = "unknown".into();
     relay["refused"]["by"] = json!({ "login": 9, "rate": 0, "payment": 1, "blocked": 0 });
     relay["refused"]["login_ms"] = (READ_AT - 12 * MINUTE).into();
     relay["access"] = json!({ "asks": ["auth"], "stated": [], "seen": ["auth"] });
-    relay["received"] = json!({ "last_24h": 0, "total": 0, "rejected": 0,
-        "announced": { "last_24h": 0, "total": 0 }, "open_sessions": 1 });
+    relay["received"] = json!({ "last_24h": 0, "total": 0, "rejected": 0, "unserved": 0 });
     RelayShown {
         auth,
         ..shown(serde_json::from_value(relay).unwrap())
@@ -394,20 +390,17 @@ fn unblocked_relay() -> RelayShown {
     shown(serde_json::from_value(relay).unwrap())
 }
 
-/// The first hour of a relay: no check, no audit, no session and no row of collect.
+/// The first hour of a relay: no check, no reading and no row of collect.
 fn new_relay() -> RelayShown {
     let mut doc: RelayDoc = golden("relay");
     doc.health = Some(Health::Unknown);
-    doc.class = None;
     doc.aliases.clear();
     doc.twin = None;
     let live = doc.live.as_mut().unwrap();
     "probe".clone_into(&mut live.socket);
-    (live.sockets.live, live.sockets.history) = (0, 0);
-    (live.session, live.since_ms) = (None, None);
+    live.since_ms = None;
     let r = &mut doc.received;
     (r.last_24h, r.total) = (0, 0);
-    (r.announced.last_24h, r.announced.total) = (0, 0);
     doc.asked = None;
     let l = &mut doc.latency;
     (l.checks, l.open_p50_ms, l.read_p50_ms) = (0, None, None);
@@ -443,7 +436,7 @@ fn imported_relay() -> RelayShown {
     "import:1".clone_into(&mut doc.state_reason);
     doc.not_asked = Some(NotAsked::Imported);
     "import:1".clone_into(&mut doc.discovered.source);
-    (doc.collected, doc.live, doc.page) = (false, None, None);
+    (doc.collected, doc.live) = (false, None);
     doc.missing = Missing(
         ["access", "writes", "keeps", "declared_by"]
             .map(|path| (path.to_owned(), MissingWord::NotCollected))
@@ -471,7 +464,7 @@ fn imported_page() -> RelaysDoc {
         "import:1".clone_into(&mut item.state_reason);
         item.not_asked = Some(NotAsked::Imported);
         item.collected = false;
-        (item.class, item.open_p50_ms, item.last_check_ms) = (None, None, None);
+        (item.open_p50_ms, item.last_check_ms) = (None, None);
         let words = ["access", "writes", "keeps", "declared_by"];
         item.missing = Missing(
             words
@@ -513,7 +506,7 @@ fn down_relay() -> RelayShown {
     relay["latest"]["open"]["reason_text"] = "no TCP connect in 10 s".into();
     relay["latest"]["read"] = Value::Null;
     relay["live"] = json!({
-        "socket": "backoff", "sockets": { "live": 0, "history": 0 }, "session": null, "since_ms": null
+        "socket": "backoff", "since_ms": null
     });
     let mut doc = shown(serde_json::from_value(relay).unwrap());
     let now = doc.now.as_mut().unwrap();
@@ -527,7 +520,7 @@ fn down_relay() -> RelayShown {
 fn spent_relay() -> RelayShown {
     let mut relay: Value = golden("relay");
     relay["live"] = json!({
-        "socket": "spent", "sockets": { "live": 0, "history": 0 }, "session": null, "since_ms": null
+        "socket": "spent", "since_ms": null
     });
     let mut doc = shown(serde_json::from_value(relay).unwrap());
     let now = doc.now.as_mut().unwrap();
@@ -550,7 +543,7 @@ fn alias() -> RelayShown {
         Some("wss://relay.example.com".to_owned()),
         Some(READ_AT - 9 * 1_440 * MINUTE),
     );
-    (doc.class, doc.live, doc.pace) = (None, None, None);
+    (doc.live, doc.pace) = (None, None);
     doc.asked = None;
     doc.aliases.clear();
     shown(doc)
@@ -560,8 +553,7 @@ fn alias() -> RelayShown {
 fn limited_relay() -> RelayShown {
     let mut relay: Value = golden("relay");
     relay["live"] = json!({
-        "socket": "revisit", "no_live": "address_cap", "sockets": { "live": 0, "history": 1 },
-        "session": null, "since_ms": null
+        "socket": "revisit", "no_live": "address_cap", "since_ms": null
     });
     relay["limited"] = json!({
         "last": "24h", "count": 12, "answer": { "reason": "http", "http_status": 503, "retry_after": "120" }
@@ -613,16 +605,11 @@ fn event_references() -> Vec<Reference> {
     largest.verified.sig = false;
     // The counts of a presence and of the write relays add up.
     let n = 1_000_000_000_000_u64;
-    let causes = [
-        120_000_000_001,
-        130_000_000_002,
-        140_000_000_003,
-        150_000_000_004_u64,
-    ];
+    let causes = [120_000_000_001, 130_000_000_002, 140_000_000_003_u64];
     let counts = json!({ "relays": 6 * n + 51, "served": 40, "announced": 11, "absent": n, "gone": n,
         "unknown": 5 * n,
-        "gone_by_cause": { "retention": n - causes.iter().sum::<u64>(), "superseded": causes[0], "deleted": causes[1],
-            "expired": causes[2], "unexplained": causes[3] },
+        "gone_by_cause": { "superseded": causes[0], "deleted": causes[1], "expired": causes[2],
+            "unexplained": n - causes.iter().sum::<u64>() },
         "unknown_by_reason": { "not_asked": n, "refused": n, "not_provable": n, "restricted_kind": n, "removed": n } });
     let write = json!({ "relay_list": "5c1e88a0…a0b2", "list_created_at": 1_809_252_900_u64, "declared": 120,
         "served": 70, "announced": 30, "absent": 15, "unknown": 5 });
@@ -692,7 +679,7 @@ fn event_of_an_import(named: usize) -> (EventDoc, EventRelaysDoc) {
     let (mut doc, mut page) = attic_event();
     let counts: Presence = serde_json::from_value(json!({
         "relays": named, "served": named, "announced": 0, "absent": 0, "gone": 0, "unknown": 0,
-        "gone_by_cause": { "retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 0 },
+        "gone_by_cause": { "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 0 },
         "unknown_by_reason": { "not_asked": 0, "refused": 0, "not_provable": 0, "restricted_kind": 0, "removed": 0 }
     }))
     .unwrap();
@@ -702,7 +689,7 @@ fn event_of_an_import(named: usize) -> (EventDoc, EventRelaysDoc) {
     page.items.truncate(named);
     for seen in page.items.iter_mut().flat_map(|item| &mut item.sightings) {
         (seen.method, seen.import_id) = (Method::Import, Some(1));
-        (seen.delay_ms, seen.session) = (None, None);
+        seen.delay_ms = None;
     }
     (doc, page)
 }
@@ -852,22 +839,11 @@ fn ops_references() -> Vec<Reference> {
     for (name, typed, doc) in refetches() {
         all.push(Reference::new(name, typed, &doc, refetch));
     }
-    for (name, doc) in [
-        ("rebuild/statistics", rebuilt_statistics()),
-        ("rebuild/locator", rebuilt_locator()),
-    ] {
-        all.push(Reference::fixed(
-            name,
-            format!("bigbrotr rebuild {}", doc.table),
-            move |style| rebuild(&doc, style),
-        ));
-    }
-    for (name, table, plan) in drop_plans() {
-        let typed = format!("bigbrotr rebuild {table} --drop-removed --dry-run");
-        all.push(Reference::fixed(name, typed, move |style| {
-            plan_text(table, &plan, style) + "dry run: nothing was changed\n"
-        }));
-    }
+    all.push(Reference::fixed(
+        "rebuild/locator",
+        "bigbrotr rebuild id_index",
+        |style| rebuild(&rebuilt_locator(), style),
+    ));
     all
 }
 
@@ -1616,7 +1592,7 @@ fn deleted_event() -> (EventDoc, EventRelaysDoc) {
 fn attic_event() -> (EventDoc, EventRelaysDoc) {
     let at_ms = 1_810_287_672_000_i64;
     let presence = json!({ "relays": 100, "served": 4, "announced": 1, "absent": 61, "gone": 1, "unknown": 34,
-        "gone_by_cause": { "retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 1 },
+        "gone_by_cause": { "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 1 },
         "unknown_by_reason": { "not_asked": 29, "refused": 3, "not_provable": 2, "restricted_kind": 0, "removed": 0 } });
     let mut event_presence = presence.clone();
     event_presence["at_ms"] = json!(at_ms);
@@ -1641,7 +1617,7 @@ fn attic_event() -> (EventDoc, EventRelaysDoc) {
     });
     let seen = |relay: &str, presence: &str, method: &str, first: i64, delay: Option<i64>| {
         let sighting = json!({ "method": method, "access": "anon", "import_id": null, "first_seen_ms": first,
-                               "delay_ms": delay, "session": 1 });
+                               "delay_ms": delay });
         json!({ "relay": relay, "presence": presence, "reason": null, "absent_as_of_ms": null,
                 "first_seen_ms": first, "sightings": [sighting], "transitions": [], "proof": null })
     };
@@ -1687,14 +1663,8 @@ fn versions_of_a_coordinate() {
 #[test]
 fn event_gone() {
     let (doc, page) = attic_event();
-    let text = |causes: [u64; 5], style: &Style| {
-        let names = [
-            "retention",
-            "superseded",
-            "deleted",
-            "expired",
-            "unexplained",
-        ];
+    let text = |causes: [u64; 4], style: &Style| {
+        let names = ["superseded", "deleted", "expired", "unexplained"];
         let mut doc = serde_json::to_value(&doc).unwrap();
         doc["presence"]["gone"] = json!(causes.iter().sum::<u64>());
         for (name, n) in names.iter().zip(causes) {
@@ -1706,13 +1676,13 @@ fn event_gone() {
     let spec = include_str!("../../../../docs/spec/cli.md");
     assert!(spec.contains(one));
     for (causes, words) in [
-        ([0, 0, 0, 0, 1], "gone 1: unexplained 1"),
-        ([2, 0, 0, 0, 1], "gone 3: retention 2, unexplained 1"),
+        ([0, 0, 0, 1], "gone 1: unexplained 1"),
+        ([2, 0, 0, 1], "gone 3: superseded 2, unexplained 1"),
         (
-            [1, 2, 3, 4, 5],
-            "gone 15: retention 1, superseded 2, deleted 3, expired 4, unexplained 5",
+            [2, 3, 4, 5],
+            "gone 14: superseded 2, deleted 3, expired 4, unexplained 5",
         ),
-        ([0; 5], "gone 0"),
+        ([0; 4], "gone 0"),
     ] {
         // A line that is too long for the screen ends before a dot, which goes.
         let screen = content(&text(causes, &TTY)).join(" ").replace(" · ", " ");
@@ -1754,10 +1724,9 @@ fn no_relay_was_collected() {
     }
 }
 
-/// Property: `event --relays --presence absent` prints for each absent relay its instant and its proof, in the words of
-/// the specification: a removal that an audit found, a session that covered the time without the event, and a horizon
-/// over a relay that served the event and, of its kind alone, over one that never did. Source of truth: the items of
-/// docs/spec/api.md#res-event-relays, and the texts of docs/spec/cli.md#event.
+/// Property: `event --relays --presence absent` prints for each absent relay its instant and its proof: a copy that was
+/// there and vanished, and a reading that got through the time of the event and did not find it. Source of truth: the
+/// items of the document.
 #[test]
 fn absence_proofs() {
     let page: Value = every_relay("wss://www.nos.lol");
@@ -1771,27 +1740,23 @@ fn absence_proofs() {
         "--presence served,announced,unknown for the others",
         "RELAY                     PRESENCE  AS OF (UTC)",
         "wss://relay.snort.social  ○ absent  2026-12-02 15:10",
-        "  served live 2026-11-28 14:03:11.902, gone in session 81630044 (unexplained)",
+        "  served live 2026-11-28 14:03:11.902, vanished (unexplained)",
         "wss://atlas.nostr.land    ○ absent  2026-12-03 13:00",
-        "  session 81388120 neg anon over 2026-11-28 → 2026-11-29, ok",
-        "wss://relay.example.org   ○ absent  2026-12-05 14:20",
-        "  served req 2026-11-28 17:05:02.118, below the horizon 2026-11-29 00:00:00 of session 81711502 (retention)",
-        "wss://relay.example.net   ○ absent  2026-12-05 14:20",
-        "  below the kind 1 horizon 2026-11-29 00:00:00 of session 81711502 (retention)",
+        "  neg anon from 2026-12-03 12:59:50.118 read 2026-11-28 → 2026-11-29, complete",
     ];
     let expected = content(&expected.join("\n")).join(" ");
     assert_eq!(content(&text).join(" "), expected, "{text}");
 }
 
-/// `event --relays` in a pipe has one row for each relay, with what proves its word as the last field: each sighting of a
-/// relay that has the event (its method, an import by its number, a login, the alias URL), the reason of an `unknown`,
-/// and a retention horizon with and without a sighting before it, as docs/spec/cli.md#event writes them.
+/// Property: `event --relays` in a pipe has one row for each relay, with what proves its word as the last field: each
+/// sighting of a relay that has the event (its method, an import by its number, a login, the alias URL), and the reason of
+/// an `unknown`. Source of truth: the rows by hand.
 #[test]
 fn relays_of_every_word() {
     let page = serde_json::from_value(every_relay("wss://www.nos.lol")).unwrap();
     let text = event_relays(&page, &PIPE);
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 7, "{text}");
+    assert_eq!(lines.len(), 5, "{text}");
     let screen = content(&event_relays(&page, &TTY)).join(" ");
     for (mark, row) in [
         ("◌", "wss://bitcoiner.social\tunknown\t—\tnot asked"),
@@ -1803,16 +1768,6 @@ fn relays_of_every_word() {
         (
             "◐",
             "wss://relay.nostr.bg\tannounced\t—\tneg 2026-11-28 17:05:02.118",
-        ),
-        (
-            "○",
-            "wss://relay.example.org\tabsent\t2026-12-05 14:20\tserved req 2026-11-28 17:05:02.118, below the horizon \
-         2026-11-29 00:00:00 of session 81711502 (retention)",
-        ),
-        (
-            "○",
-            "wss://relay.example.net\tabsent\t2026-12-05 14:20\tbelow the kind 1 horizon 2026-11-29 00:00:00 of session 81711502 \
-         (retention)",
         ),
     ] {
         assert!(lines.contains(&row), "{row}: {text}");
@@ -1863,11 +1818,11 @@ fn backup_list_in_a_pipe() {
 /// page asked for alone names the next one. Source of truth: docs/spec/cli.md#output, `--all`.
 #[test]
 fn pages_of_one_table() {
-    let mut pages: Vec<SessionsDoc> = Vec::new();
-    for id in [7, 123_456_789, 8] {
-        let mut page: SessionsDoc = golden("sessions");
+    let mut pages: Vec<ReadingsDoc> = Vec::new();
+    for received in [7, 123_456_789, 8] {
+        let mut page: ReadingsDoc = golden("readings");
         page.items.truncate(1);
-        page.items[0].id = id;
+        page.items[0].received = received;
         pages.push(page);
     }
     let every = Page {
@@ -1877,7 +1832,7 @@ fn pages_of_one_table() {
     let mut listing = Listing::new(&every);
     let text: Vec<String> = pages
         .iter()
-        .map(|p| super::relay::sessions(p, &TTY, &mut listing))
+        .map(|p| super::relay::readings(p, &TTY, &mut listing))
         .collect();
     let rows: Vec<&str> = text.iter().flat_map(|t| t.lines()).collect();
     assert_eq!(rows.len(), 4, "{text:?}");
@@ -1905,20 +1860,12 @@ fn pages_of_one_table() {
 }
 
 /// The document of `bigbrotr rebuild <table>` with these months.
-fn rebuilt(
-    table: Table,
-    statistics: Option<Statistics>,
-    months: Vec<(String, f64)>,
-    elapsed_s: f64,
-) -> RebuildDoc {
+fn rebuilt(table: Locator, months: Vec<(String, f64)>, elapsed_s: f64) -> RebuildDoc {
     RebuildDoc {
         format: RebuildFormat::V1,
         ok: true,
-        dry_run: false,
-        stop: crate::rebuild::stop(table),
-        table: table.name().to_owned(),
-        statistics,
-        drop: None,
+        stop: crate::rebuild::stop(),
+        table: table.as_str().to_owned(),
         months: months
             .into_iter()
             .map(|(month, took_s)| Month { month, took_s })
@@ -1937,154 +1884,31 @@ fn months_of(n: usize, last: f64) -> Vec<(String, f64)> {
         .collect()
 }
 
-/// A statistics table over 41 months from 2023-01 to 2027-05: the record has none of 2023-02 to 2024-01.
-fn rebuilt_statistics() -> RebuildDoc {
-    let day = Statistics {
-        epoch: 4,
-        insert_day: "2027-05-11".to_owned(),
-        rows: 19_812_334,
-        not_counted: Vec::new(),
-    };
-    let mut months = months_of(53, 9.8);
-    months.drain(1..13);
-    rebuilt(Table::Statistics("relay_day"), Some(day), months, 389.0)
-}
-
 /// A locator with both overflow partitions.
 fn rebuilt_locator() -> RebuildDoc {
     let mut months = months_of(41, 1.2);
     months.insert(0, ("before 2020".to_owned(), 0.4));
     months.push(("from 2040".to_owned(), 0.1));
-    rebuilt(Table::Locator(Locator::IdIndex), None, months, 131.0)
+    rebuilt(Locator::IdIndex, months, 131.0)
 }
 
 /// What a run of `rebuild` prints: its first line, how it stops, a line per month and the result.
 fn rebuild(doc: &RebuildDoc, style: &Style) -> String {
-    let day = doc.statistics.as_ref();
-    let day = day.map(|s| (s.epoch, s.insert_day.as_str(), Some(doc.months.len())));
     let months = doc.months.iter().map(|m| {
         let ms = std::time::Duration::from_secs_f64(m.took_s).as_millis();
         month_line(&m.month, u64::try_from(ms).unwrap(), style)
     });
-    first_line(&doc.table, day)
+    first_line(&doc.table)
         + &plan::stop(&doc.stop, style)
         + &months.collect::<String>()
         + &rebuilt_text(doc, style)
 }
 
-/// Property: in a pipe the result of `rebuild` is one row, with the same first columns for both kinds of table. Source
-/// of truth: docs/spec/cli.md#rebuild.
+/// Property: in a pipe the result of `rebuild` is one row. Source of truth: the document here.
 #[test]
 fn rebuild_result_in_a_pipe() {
-    for (doc, row) in [
-        (
-            rebuilt_statistics(),
-            "relay_day\trebuilt\t41\t389\t4\t2027-05-11\t19812334\n",
-        ),
-        (rebuilt_locator(), "id_index\trebuilt\t43\t131\n"),
-    ] {
-        assert_eq!(rebuilt_text(&doc, &PIPE), row);
-    }
-}
-
-fn names(names: &[&str]) -> Vec<String> {
-    names.iter().map(|&n| n.to_owned()).collect()
-}
-
-fn dropped(months: &[&str], rows: u64) -> Dropped {
-    Dropped {
-        months: names(months),
-        rows,
-        tables: Vec::new(),
-        not_counted: Vec::new(),
-        made_from: Vec::new(),
-        depends_on: None,
-    }
-}
-
-const GONE: [&str; 2] = ["2024-11", "2024-12"];
-
-/// The plans of `rebuild --drop-removed`: of a table that loses its months for good, of one that takes other tables with
-/// it, of one whose rows need a row of another month, and of one with no removed month.
-fn drop_plans() -> [(&'static str, &'static str, Dropped); 4] {
-    let source = Dropped {
-        tables: names(&["active_authors", "relay_list_stats", "author_cohort"]),
-        ..dropped(&GONE, 1_204_118)
-    };
-    let no_month = Dropped {
-        not_counted: names(&GONE),
-        ..dropped(&[], 0)
-    };
-    let others = Dropped {
-        depends_on: Some("the other events of its burst".to_owned()),
-        ..dropped(&GONE, 12_004)
-    };
-    [
-        ("rebuild/drop-removed-others", "delay_first", others),
-        ("rebuild/drop-removed", "relay_day", dropped(&GONE, 184_201)),
-        ("rebuild/drop-removed-source", "author_day", source),
-        ("rebuild/drop-removed-none", "author_kind", no_month),
-    ]
-}
-
-/// Property: the plan of `rebuild --drop-removed` is one row with every month in a pipe; months in a row are one run,
-/// over the end of a year and at both overflow partitions, and a gap is shown. A table that loses its months with
-/// another one, or that counts them again, says so. Only a table with months and none removed says that nothing is to
-/// drop. Source of truth: docs/spec/cli.md#rebuild, and the calendar by hand.
-#[test]
-fn drop_plan_names_its_months() {
-    let drop = dropped;
-    let gone = GONE;
-    let two = drop(&gone, 184_201);
-    let pipe = PIPE;
-    let for_good =
-        "these numbers cannot be computed again: the record rows of these months are gone\n";
-    assert_eq!(
-        plan_text("relay_day", &two, &pipe),
-        format!("plan\tdrop\trelay_day\t2024-11,2024-12\t184201\n{for_good}")
-    );
-    for (months, runs) in [
-        (&["2024-11"][..], "drop 1 month of t · 1 row · 2024-11"),
-        (
-            &["before 2020", "2020-01", "2024-12", "2025-01", "2025-03"],
-            "drop 5 months of t · 1 row · before 2020 → 2020-01, 2024-12 → 2025-01, 2025-03",
-        ),
-        (
-            &["2039-12", "from 2040"],
-            "drop 2 months of t · 1 row · 2039-12 → from 2040",
-        ),
-    ] {
-        let shown = plan_text("t", &drop(months, 1), &TTY);
-        assert!(shown.lines().all(|l| l.chars().count() <= 80), "{shown}");
-        assert_eq!(
-            content(&shown.replace('\n', " ")),
-            [format!("plan {runs} {}", for_good.trim_end())]
-        );
-    }
-    let of = |from: &[&str], months: &[&str]| Dropped {
-        made_from: names(from),
-        ..drop(months, 1)
-    };
-    let last = |plan: &Dropped| {
-        let shown = plan_text("t", plan, &pipe);
-        shown.lines().last().unwrap().to_owned()
-    };
-    assert_eq!(
-        last(&of(&["a"], &gone)),
-        "these months are still in a: a later run of t counts them again"
-    );
-    assert_eq!(
-        last(&of(&["a"], &[])),
-        "t has no month in its rows: it counts what a holds now"
-    );
-    assert_eq!(
-        last(&of(&["a", "b"], &[])),
-        "t has no month in its rows: it counts what a and b hold now"
-    );
-    assert_eq!(
-        last(&drop(&[], 0)),
-        "no removed month in t: nothing to drop"
-    );
+    let row = rebuilt_text(&rebuilt_locator(), &PIPE);
+    assert_eq!(row, "id_index\trebuilt\t43\t131\n");
 }
 
 /// Property: on a terminal each column of a table starts at the same place in every row and its header; a sentence under
@@ -2095,7 +1919,7 @@ fn table_columns() {
     let cases = [
         relays(&relay_page(true), &TTY),
         checks(&golden("checks"), &TTY),
-        sessions(&golden("sessions"), &TTY),
+        readings(&golden("readings"), &TTY),
     ];
     for text in cases {
         let lines: Vec<&str> = text.lines().collect();
@@ -2153,7 +1977,6 @@ fn pruned_kinds(to: &str) -> PruneDoc {
         removed_at_ms: None,
         event: None,
         dry_run: false,
-        samples_months: Vec::new(),
         events: Some(15_925_021),
         rows: 15_925_021,
         bytes: 12_300_000_000,
@@ -2214,7 +2037,7 @@ fn pruned_import() -> PruneDoc {
             import_id: 2,
             source: Some("jsonl:archive-2024".to_owned()),
             day: Some("2027-05-20".to_owned()),
-            sightings: 9_879_959,
+            copies: 9_879_959,
             events_kept: 0,
             start_over: Vec::new(),
         }),
@@ -2226,7 +2049,6 @@ fn pruned_import() -> PruneDoc {
             .into_iter()
             .chain(202_401..=202_412)
             .collect(),
-        samples_months: Vec::new(),
         events: Some(3_103_208),
         held: None,
         not_counted_by: Vec::new(),
@@ -2345,7 +2167,7 @@ fn stop_line_of_each_long_command() {
             writes_nothing,
         ),
         (
-            Plan::Stop(crate::rebuild::stop(Table::Locator(Locator::IdIndex))),
+            Plan::Stop(crate::rebuild::stop()),
             "safe",
             "safe",
             "the same command, or maintain, starts the table again; until it ends, a read can miss a stored event",

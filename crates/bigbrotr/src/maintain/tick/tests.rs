@@ -3,7 +3,7 @@
 use bigbrotr_core::doc::{RoleState, VerdictState};
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{KindPolicy, Level, Method, Received, SessionId, verify};
+use bigbrotr_core::{KindPolicy, Level, Method, Received, verify};
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::engines::LastLook;
@@ -945,13 +945,12 @@ async fn backup_late_speaks_after_a_clock_ahead() {
     unlock(m).await;
 }
 
-/// Writes one event and its sighting through the writer, the one door to these tables: one acknowledged epoch.
+/// Writes one event and its appearance on a relay through the writer, the one door to these tables: one acknowledged epoch.
 async fn sighting(db: &TempDb) {
     let raw = synthetic_at(1, 1_780_000_000)[0].to_json();
     let url = canonical("wss://relay.example.org").unwrap();
     let received = Received {
         relay: db.store().relay_id(&url, "operator").await.unwrap(),
-        session: SessionId(1),
         method: Method::Live,
         access: bigbrotr_core::Access::Anon,
         raw: raw.into(),
@@ -998,7 +997,7 @@ pub(in crate::maintain) async fn break_a_part(db: &TempDb, table: &str) {
     }
 }
 
-// alerts::record_part_broken. Property: a broken part of a `sightings` partition that the engine set aside fires
+// alerts::record_part_broken. Property: a broken part of a `presence_changes` partition that the engine set aside fires
 // `RecordPartBroken`, severity `critical`, with the verdict `fail`: the post says so, and no heartbeat goes. A maintain
 // whose ClickHouse user may not read `system.detached_parts` ends no alert: the row stays `firing`, while a rule of the
 // PostgreSQL rows still fires. Once the part is gone the rule ends. Source of truth: docs/spec/flow.md#alerts
@@ -1009,7 +1008,7 @@ async fn record_part_broken() {
     let db = TempDb::new().await;
     let url = db.postgres_url();
     sighting(&db).await;
-    break_a_part(&db, "sightings").await;
+    break_a_part(&db, "presence_changes").await;
     let (hook, mut got) = receiver(Answering::Status(200)).await;
     row::upsert(db.postgres(), &collect(NOW, NOW))
         .await
@@ -1046,7 +1045,8 @@ async fn record_part_broken() {
     assert_eq!(firing(&db).await, ["RecordPartBroken", "RoleDown"]);
 
     m.store = db.store();
-    let gone = "ALTER TABLE sightings DROP DETACHED PARTITION ALL SETTINGS allow_drop_detached = 1";
+    let gone =
+        "ALTER TABLE presence_changes DROP DETACHED PARTITION ALL SETTINGS allow_drop_detached = 1";
     db.clickhouse().query(gone).execute().await.unwrap();
     let last = NOW + 50_000;
     row::upsert(db.postgres(), &collect(last, last))

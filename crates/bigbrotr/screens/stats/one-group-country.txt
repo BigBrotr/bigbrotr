@@ -1,7 +1,0 @@
-$ bigbrotr stats one-group --month 2026-11 --by country
-MONTH    COUNTRY           EVENTS     SHARE   NOTES    ON ONE RELAY  NOT KNOWN
-2026-11  US                1,040,000  13.0 %  260,114       340,000          0
-2026-11  wss://relay.exa…          3   0.0 %        3             3          3
-
-holders    the relays seen with it here: others may have it too
-complete   to 2026-12-09 · relays covered 1,294 of 1,482 (91 % by events)

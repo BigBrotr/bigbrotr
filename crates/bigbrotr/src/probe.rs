@@ -1722,7 +1722,7 @@ pub(crate) mod tests {
         }
         let never = std::future::pending();
         let (got, sent) = probe((url.clone(), asking()), guard, at, ids, deadline, never).await;
-        let doc = got.map(|probed| document(&url, &probed, checked_as(None, None), None));
+        let doc = got.map(|probed| document(&url, &probed, checked_as(None), None));
         (doc, sent.dials)
     }
 
@@ -2392,7 +2392,6 @@ pub(crate) mod tests {
             ..flagged()
         };
         let (newer, invalid) = (history(u32::MAX, Some(u64::MAX)), history(0, None));
-        let last = Some(Class::Nip77);
         let refused = Checked {
             items: items(DOWN),
             nip11_since_ms: None,
@@ -2409,7 +2408,7 @@ pub(crate) mod tests {
                 items: items(SILENT_TOR),
                 nip11_since_ms: None,
                 canary,
-                ..checked_as(known, last)
+                ..checked_as(known)
             };
             without_class(&onion, of, &NoClass::Tor { asked }, true)
         };
@@ -2424,28 +2423,18 @@ pub(crate) mod tests {
         };
         let far = canonical(&format!("wss://nos.lol/{}", "a".repeat(180))).unwrap();
         [
-            document(
-                &url,
-                &served(),
-                checked_as(known, last),
-                Some(at + super::AGAIN),
-            ),
+            document(&url, &served(), checked_as(known), Some(at + super::AGAIN)),
             document(
                 &url,
                 &flagged(),
                 Checked {
                     items: items(HARD),
-                    ..checked_as(known, None)
+                    ..checked_as(known)
                 },
                 None,
             ),
-            document(
-                &far,
-                &newer,
-                checked_as(Some(RelayId(u32::MAX)), None),
-                None,
-            ),
-            document(&url, &invalid, checked_as(None, None), None),
+            document(&far, &newer, checked_as(Some(RelayId(u32::MAX))), None),
+            document(&url, &invalid, checked_as(None), None),
             down,
             silent(on_tor, 3),
             silent(alone, 0),

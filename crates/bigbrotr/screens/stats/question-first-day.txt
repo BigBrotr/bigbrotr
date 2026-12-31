@@ -1,3 +1,0 @@
-$ bigbrotr stats events
-The first full day is counted at 2026-11-16 00:30 UTC, in 11 h 20 min.
-now        bigbrotr query '{}' --count --by kind

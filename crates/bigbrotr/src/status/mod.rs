@@ -101,7 +101,7 @@ pub(crate) struct RelayNow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub(crate) struct HostDoc {
-    /// The requests to the host on this UTC day, and the most in any minute.
+    /// The requests to the host on this UTC day.
     pub(crate) requests_today: i64,
     /// The new connections that the relay has left now, and the most it can have: one comes back each 5 min.
     pub(crate) relay_connections_left: usize,
