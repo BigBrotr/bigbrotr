@@ -1563,36 +1563,50 @@ fn a_stop_keeps_what_the_pages_read() {
 }
 
 /// Rule 8 in numbers, over a month of 20,000 events. A relay that breaks off after 148 events, as one of staging did 100 times
-/// at one place (31 December 2026), is read to the end, with fewer than one answer in three broken off. One that takes what it is
-/// asked and breaks off one answer by chance, whichever it is and wherever in it, costs a few answers more. Neither names a second.
+/// at one place (31 December 2026), is read to the end, with fewer than one answer in three broken off. One that takes no question
+/// of more than a day breaks off every second one at most, also when it cuts its answers at a few events. One that takes what it is
+/// asked and breaks off one answer by chance, whichever it is and wherever in it, costs a few answers more. None names a second.
 #[test]
 fn a_relay_that_breaks_off_costs_few_answers_more() {
+    /// By the number of the question.
+    type BreaksOff<'a> = &'a dyn Fn(u32, &Filter, &[Got]) -> Option<usize>;
     let w = Window {
         t_from: 0,
         t_to: 30 * 86_400,
     };
     let events: Vec<Ev> = (0..20_000).map(|n| ev(n, mixed(n) % w.t_to, 1)).collect();
-    let read = |breaks: &dyn Fn(u32, &[Got]) -> Option<usize>| {
-        let (mut all, mut n) = (Walks::new(FakeRelay::new(&events, PAGE_MAX), w, None), 0);
+    let read = |cut: Option<usize>, breaks: BreaksOff<'_>| {
+        let relay = FakeRelay::new(&events, cut.unwrap_or(PAGE_MAX));
+        let (mut all, mut n) = (Walks::new(relay, w, cut), 0);
         while !all.left.is_empty() {
-            all.walk(|_, answer| {
+            all.walk(|f, answer| {
                 n += 1;
-                breaks(n, answer)
+                breaks(n, f, answer)
             });
         }
         assert_eq!((all.ids.len(), all.named.len()), (events.len(), 0));
         (all.answers, all.broken)
     };
-    let (answers, broken) = read(&|_, answer| Some(148).filter(|n| answer.len() > *n));
+    let (answers, broken) = read(None, &|_, _, answer| {
+        Some(148).filter(|n| answer.len() > *n)
+    });
     assert!(
         broken * 3 < answers,
         "{answers} answers, {broken} broken off"
     );
-    let (sound, _) = read(&|_, _| None);
+    for cut in [None, Some(100)] {
+        let of_a_day = |_, f: &Filter, _: &[Got]| (f.until - f.since >= DAY).then_some(0);
+        let (answers, broken) = read(cut, &of_a_day);
+        assert!(
+            broken * 2 <= answers,
+            "cut {cut:?}: {answers} answers, {broken} broken off"
+        );
+    }
+    let (sound, _) = read(None, &|_, _, _| None);
     for at in 1..=sound {
         for part in [0, 2, 1] {
             let came = |answer: &[Got]| answer.len().checked_div(part).unwrap_or(0);
-            let (answers, _) = read(&|n, answer| (n == at).then(|| came(answer)));
+            let (answers, _) = read(None, &|n, _, answer| (n == at).then(|| came(answer)));
             assert!(
                 answers <= sound + CHANCE,
                 "answer {at}, 1/{part} of it: {answers} for {sound}"

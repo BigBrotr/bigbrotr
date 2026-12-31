@@ -901,7 +901,8 @@ impl Walk {
         let next = next.filter(|asked| asked.until >= self.window.t_from);
         let read = next.map_or(self.window.t_from, |asked| asked.until.saturating_add(1));
         let due = self.pages_since_check >= CHECK_EVERY || self.events_since_check >= CHECK_EVENTS;
-        self.broke = (self.broke).and_then(|broke| broke.settles(read, events, self.first));
+        self.broke =
+            (self.broke).and_then(|broke| broke.settles(read, events, self.first.max(PAGE_START)));
         match next {
             Some(asked) if !due || read >= self.checked => self.mode = Mode::Walk(asked),
             _ if read >= self.checked => self.mode = Mode::End(self.finished()),
