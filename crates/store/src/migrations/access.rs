@@ -8,6 +8,7 @@ use super::limits::Limits;
 use super::views::sha256;
 use super::{Machine, filled};
 use crate::client::Client;
+use crate::problem::grant_missing;
 use crate::{Error, ch_error};
 
 /// The file.
@@ -60,17 +61,23 @@ pub fn fingerprint() -> String {
 }
 
 /// Whether the server started with the file of this build, by the name of its storage of users in memory. One of an
-/// installation that started without it has the users that an earlier build made in its data folder. `None`: no `config env`
-/// made the configuration of this server, as in development, and each of its users is of a person.
+/// installation that started without it has the users that an earlier build made in its data folder, and a user that may
+/// not read the name is one of those. `None`: no `config env` made the configuration of this server, as in development, and
+/// each of its users is of a person.
 pub(super) async fn is_of_this_build(ch: &Client) -> Result<Option<bool>, Error> {
-    let (started, is_configured): (String, bool) = ch
+    let read = ch
         .query(
             "SELECT anyIf(name, type = 'memory'), toBool('bigbrotr' IN (SELECT macro FROM system.macros)) \
              FROM system.user_directories",
         )
-        .fetch_one()
-        .await
-        .map_err(ch_error("read which rights ClickHouse started with"))?;
+        .fetch_one::<(String, bool)>()
+        .await;
+    // The file gives this read to each user that asks. An error here would hide the other refusals of `refused` too.
+    if read.as_ref().is_err_and(|e| grant_missing(&e.to_string())) {
+        return Ok(Some(false));
+    }
+    let (started, is_configured) =
+        read.map_err(ch_error("read which rights ClickHouse started with"))?;
     Ok((is_configured || !started.is_empty()).then(|| started == fingerprint()))
 }
 

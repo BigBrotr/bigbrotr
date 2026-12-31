@@ -19,9 +19,13 @@ const MACHINE: Machine = Machine {
     cores: 4,
 };
 
-/// The password of `user` in the installation; `<user>-0` is the one of the installation before.
+/// The password of `user` in the installation, and in the one before.
 fn password(user: &str) -> String {
     format!("{user}-1")
+}
+
+fn password_before(user: &str) -> String {
+    format!("{user}-0")
 }
 
 /// A file of the operator beside it, as docs/spec/deploy.md#own-users has it, with a user whose password is `guest`.
@@ -76,25 +80,26 @@ impl Server {
         self.own.url().replacen("://", &login, 1) + "/bigbrotr"
     }
 
-    /// What a command of the operator, a role and `status` say of the rights: the refusal of each, `None` for none.
-    async fn refusals(&self, pair: &TempDb) -> [Option<Error>; 3] {
+    /// What a command of the operator, a role and `status` say of the rights, each as the user that it logs in as, with
+    /// these passwords: the refusal of each, `None` for none.
+    async fn refusals(&self, pair: &TempDb, password: fn(&str) -> String) -> [Option<Error>; 3] {
         let start = async |user: &str, password: &str, mode: Mode| {
             let url = self.url(user, password);
             let store = Store::connect(&url, &pair.postgres_url()).await.unwrap();
             migrations::migrate(&store, mode).await.err()
         };
         let c = Coordination::connect(&pair.postgres_url()).await.unwrap();
-        let reader = self.url("bigbrotr", "bigbrotr");
+        let reader = self.url("reader", &password("reader"));
         [
             start("bigbrotr", "bigbrotr", Mode::Apply).await,
-            start("bigbrotr", "bigbrotr", Mode::Check).await,
+            start("collect", &password("collect"), Mode::Check).await,
             migrations::refused(&c, Some(&reader)).await,
         ]
     }
 
     /// Each of them refuses for the rights, with exit 2 and the two commands that bring those of this build.
-    async fn is_refused(&self, pair: &TempDb) {
-        for e in self.refusals(pair).await {
+    async fn is_refused(&self, pair: &TempDb, password: fn(&str) -> String) {
+        for e in self.refusals(pair, password).await {
             let e = e.unwrap();
             assert!(matches!(e, Error::OtherRights), "{e}");
             assert_eq!(e.exit_code(), 2);
@@ -222,7 +227,7 @@ async fn an_installation_of_before(server: &Server, pair: &TempDb) -> Vec<String
     let mut sqls = vec![
         "CREATE WORKLOAD all".to_owned(),
         "CREATE WORKLOAD reads IN all SETTINGS max_concurrent_threads = 99".to_owned(),
-        "CREATE SETTINGS PROFILE bb_public SETTINGS max_rows_to_read = 1".to_owned(),
+        "CREATE SETTINGS PROFILE bb_public SETTINGS max_threads = 99".to_owned(),
     ];
     for user in USERS.into_iter().chain(["of_a_person"]) {
         sqls.push(format!(
@@ -236,12 +241,12 @@ async fn an_installation_of_before(server: &Server, pair: &TempDb) -> Vec<String
     let before = server.state().await;
     assert!(before.iter().any(|l| l.contains("of_a_person")));
     assert_eq!(server.login("collect", "collect-0").await, None);
-    server.is_refused(pair).await;
+    server.is_refused(pair, password_before).await;
     // The file comes while the server runs: it reads it, and its users stay the old ones.
     server.configure(&file(password));
     server.reload().await;
     assert_eq!(server.login("collect", "collect-0").await, None);
-    server.is_refused(pair).await;
+    server.is_refused(pair, password_before).await;
 
     std::fs::write(server.folder.join("own.xml"), OF_THE_OPERATOR).unwrap();
     server.restart();
@@ -390,7 +395,8 @@ async fn the_next_file_waits_for_a_start(server: &Server, pair: &TempDb) {
     let before = server.state().await;
     server.configure(&next.replace(&fingerprint(), &"0".repeat(64)));
     server.reload().await;
-    let (refusals, after) = (server.refusals(pair).await, server.state().await);
+    let refusals = server.refusals(pair, password).await;
+    let after = server.state().await;
     server.configure(&ours);
     assert!(refusals.iter().all(Option::is_none), "{refusals:?}");
     assert_eq!(after, before);
@@ -405,7 +411,7 @@ async fn another_build_is_refused(server: &Server, pair: &TempDb) {
     assert_ne!(ours, other);
     server.configure(&other);
     server.restart();
-    server.is_refused(pair).await;
+    server.is_refused(pair, password).await;
     // A record that this build cannot use comes first: new rights do not mend it.
     let newer =
         "INSERT INTO bigbrotr.schema_migrations VALUES (9, 'newer', repeat('0', 64), now64(3))";

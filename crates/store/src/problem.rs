@@ -523,7 +523,7 @@ fn login_refused(text: &str) -> bool {
 }
 
 /// The ClickHouse error name of a missing grant: `ACCESS_DENIED` (497).
-fn grant_missing(text: &str) -> bool {
+pub(crate) fn grant_missing(text: &str) -> bool {
     text.contains("(ACCESS_DENIED)")
 }
 
