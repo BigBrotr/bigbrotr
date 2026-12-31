@@ -30,7 +30,7 @@ FROM (
           ('no_other_software', if(startsWith(s.software, 'relay:'), '', s.software))] AS dims
   FROM (SELECT toUInt32(key) AS relay FROM holder_month_next WHERE month = {m:Date} AND dim = 'rank') AS ranked
   LEFT JOIN census AS c ON c.r = ranked.relay
-  LEFT JOIN address_place(until = now64(3)) AS p ON p.ip = c.address.1 AND c.has_address
+  LEFT JOIN address_place(until = fromUnixTimestamp64Milli({now:Int64})) AS p ON p.ip = c.address.1 AND c.has_address
   LEFT JOIN stated AS s ON s.sha256 = c.sha256)
 ARRAY JOIN dims AS dim
 SETTINGS join_use_nulls = 0

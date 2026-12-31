@@ -4,6 +4,7 @@
 //! document, `--relays` the pages of its relays, `--raw` the signed event as one line.
 
 use bigbrotr_core::EventId;
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{self, EventDoc, EventRelay, EventRelaysDoc, Sought, Stored};
 use bigbrotr_core::nip19::{Input, ShortId};
 use bigbrotr_core::time::{Axis, Time};
@@ -65,7 +66,7 @@ pub(crate) fn command(args: &EventArgs, global: &Global, out: &Out) -> u8 {
                 Input::Event(id.map_err(|e| refused(&e, None))?)
             }
         };
-        match read(&core, &input, args, crate::date::now_ms()).await? {
+        match read(&core, &input, args, clock::now_ms()).await? {
             Read::Relays(id) => {
                 out.pages(
                     &args.page,

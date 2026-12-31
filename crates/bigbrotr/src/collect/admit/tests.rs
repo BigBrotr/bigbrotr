@@ -8,7 +8,7 @@ use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::policy::Selector;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Check, admit};
-use bigbrotr_core::{Kind, KindPolicy, Level, Received, Window};
+use bigbrotr_core::{Kind, KindPolicy, Level, Received, Window, clock};
 use bigbrotr_net::actor::{self, Fit, IdOutcome, Ids, Limits, Shared, Stop};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::Guard;
@@ -26,7 +26,6 @@ use super::super::metrics::Verdict;
 use super::super::requests;
 use super::super::scheduler::samples::Known;
 use super::*;
-use crate::date::now_ms;
 use crate::metrics::SpotKind;
 
 /// The event size limit of the start values (docs/spec/config.md#event-size).
@@ -412,7 +411,7 @@ async fn a_session_says_up_to_when_it_asked_targets() {
     ];
     for (n, (runs, asks, status, filter, want)) in (1..).zip(cases) {
         let (mut s, mut chain, hub, _toward) = hub_stage(&Arc::default());
-        let (a, session, now) = (RelayId(1), SessionId(n), now_ms());
+        let (a, session, now) = (RelayId(1), SessionId(n), clock::now_ms());
         if runs {
             hub.run(session);
         }
@@ -544,7 +543,7 @@ async fn requests_for_stored_events_go_first() {
 #[tokio::test]
 async fn an_end_with_no_request_leaves_nothing() {
     let (mut s, _chain, hub, _toward) = hub_stage(&Arc::default());
-    let (a, now) = (RelayId(1), now_ms());
+    let (a, now) = (RelayId(1), clock::now_ms());
     for n in 1..=100 {
         neg_session(&mut s, &hub, n, a, false).await;
         let end = || {
@@ -605,7 +604,7 @@ async fn a_target_that_is_back_is_asked_until_an_ok_end() {
             ids: vec![CheckedId {
                 id: target.id,
                 outcome: IdOutcome::Served,
-                asked_ms: now_ms(),
+                asked_ms: clock::now_ms(),
             }],
         };
         assert!(s.take(came).await.is_ok());
@@ -622,7 +621,7 @@ async fn a_target_that_is_back_is_asked_until_an_ok_end() {
     assert_eq!(asked(&mut s, 2, a, true, Status::Ok).await, none);
     assert_eq!(asked(&mut s, 3, b, false, cut).await, none);
     // W passes the ends, so the final rows go.
-    assert!(s.advance(now_ms() + 60_000).await.is_ok());
+    assert!(s.advance(clock::now_ms() + 60_000).await.is_ok());
     drop(s);
     let (mut back, mut ends) = (Vec::new(), Vec::new());
     while let Some(item) = chain.recv().await {
@@ -643,7 +642,7 @@ async fn a_target_that_is_back_is_asked_until_an_ok_end() {
 /// The NEG session `n` of `relay`, which the runner runs, opens.
 async fn neg_session(s: &mut Stage, hub: &Hub, n: u64, relay: RelayId, resumes: bool) {
     hub.run(SessionId(n));
-    let Report::SessionOpen(o) = open(n, relay, Method::Neg, "{}", now_ms()) else {
+    let Report::SessionOpen(o) = open(n, relay, Method::Neg, "{}", clock::now_ms()) else {
         panic!("no open");
     };
     let open = Report::SessionOpen(SessionOpen { resumes, ..o });
@@ -727,7 +726,7 @@ async fn bodies(s: &mut Stage, n: u64, missed: Option<&[EventId]>, compared: boo
 
 /// The actor's end of the NEG session `n` of `relay`, which covers `ALL` with `ok`.
 fn neg_end(n: u64, relay: RelayId, status: Status) -> SessionEnd {
-    let now = now_ms();
+    let now = clock::now_ms();
     let end = end_with(n, relay, Method::Neg, (now, now + 1), 0, BTreeMap::new());
     let Report::SessionEnd(e) = end else {
         panic!("no end");
@@ -809,7 +808,7 @@ async fn skipped_forged_id_not_held() {
     let (d, r) = (RelayId(2), RelayId(5));
     let map: SharedMap = Arc::default();
     let (mut s, mut chain, hub, _toward) = hub_stage(&map);
-    let now = now_ms();
+    let now = clock::now_ms();
     assert!(
         s.take(open(1, r, Method::Live, "{}", now)).await.is_ok(),
         "the live socket of R"
@@ -855,7 +854,7 @@ async fn final_rows_wait_for_w() {
         bare(),
         stopping_rx,
     ));
-    let now = now_ms();
+    let now = clock::now_ms();
     actor
         .send(open(1, RelayId(1), Method::Live, "{}", now - 5_000))
         .await
@@ -1111,7 +1110,7 @@ async fn final_rows_keep_order() {
         bare(),
         stopping_rx,
     ));
-    let now = now_ms();
+    let now = clock::now_ms();
     let later = now + 3_600_000;
     for r in [
         gap_end(7, a, false, later, Some(now)),
@@ -1184,7 +1183,7 @@ async fn full_queue_live_never_waits() {
     let mut run = Run::start(&db, 2, Some(Arc::clone(&gate)), Vec::new()).await;
     let events = synthetic(4);
     let (h1, h2, h3, l1) = (&events[0], &events[1], &events[2], &events[3]);
-    let now = now_ms();
+    let now = clock::now_ms();
     run.send(open(1, a, Method::Live, r#"{"limit":0}"#, now))
         .await;
     run.send(open(2, a, Method::Req, "{}", now - 20_000)).await;
@@ -1273,7 +1272,7 @@ async fn tally_by_path() {
     let a = relay(&db, "wss://a.example").await;
     let events = synthetic(4);
     let (stored, h2, h3, l1) = (&events[0], &events[1], &events[2], &events[3]);
-    let now = now_ms();
+    let now = clock::now_ms();
     // A first run stores one body.
     let run = Run::start(&db, 8, None, Vec::new()).await;
     run.send(open(1, a, Method::Live, "{}", now)).await;
@@ -1292,7 +1291,7 @@ async fn tally_by_path() {
     chain.await.unwrap().unwrap();
 
     let gate = Arc::new(Semaphore::new(0));
-    let now = now_ms();
+    let now = clock::now_ms();
     let clock: Arc<dyn chain::Clock> = Arc::new(Manual::new(now));
     let mut run = Run::start_on(&db, 2, Some(Arc::clone(&gate)), Vec::new(), clock, None).await;
     let run_metrics = run.metrics.clone();
@@ -1441,7 +1440,7 @@ async fn later_copies_need_no_read() {
     let found = answer(&s, &[stored]);
     assert!(s.answered((found, Vec::new())).await.is_ok());
 
-    let c = tally.collect(now_ms(), &stages::Reading::default());
+    let c = tally.collect(clock::now_ms(), &stages::Reading::default());
     assert_eq!(c.ingest.dedupe_hit_share, 2.0 / 3.0);
     assert_eq!(
         (verdicts(&metrics, "known"), verdicts(&metrics, "new")),
@@ -1468,7 +1467,7 @@ async fn no_other_counts_dropped_and_needed_copies() {
     let every = super::super::flow::Sample { every: 1, floor: 1 };
     let shares = Shares::new(every, every);
     let (a, b, c) = (RelayId(1), RelayId(2), RelayId(3));
-    let now = now_ms();
+    let now = clock::now_ms();
     let events = synthetic_at(4, u64::try_from(now / 1_000).unwrap() - 3_600);
     let [dropped, needed, waits, _] = &events[..] else {
         unreachable!()
@@ -1500,7 +1499,7 @@ async fn no_other_counts_dropped_and_needed_copies() {
     }
     // The share of A in the 24 h and in the 7 days.
     let of_a = || {
-        [shares.of(now_ms()), shares.week(now_ms())]
+        [shares.of(clock::now_ms()), shares.week(clock::now_ms())]
             .map(|s| s.unwrap().get(&a).copied().unwrap_or(0.0))
     };
     assert_eq!(of_a(), [1.0; 2], "the need list of C before the body came");
@@ -1593,7 +1592,7 @@ async fn out_of_filter_counted() {
         .unwrap();
     assert!((since..=until).contains(&kind.created_at));
     let filter = format!(r#"{{"since":{since},"until":{until},"kinds":[{asked}]}}"#);
-    let now = now_ms();
+    let now = clock::now_ms();
     run.send(open(3, a, Method::Req, &filter, now)).await;
     let sent = [&inside, &edge, &before, &after, &kind];
     for e in sent {
@@ -1641,7 +1640,7 @@ async fn fetch_and_piece_write_nothing() {
     let a = relay(&db, "wss://a.example").await;
     let run = Run::start(&db, 8, None, Vec::new()).await;
     let events = synthetic(3);
-    let now = now_ms();
+    let now = clock::now_ms();
     run.send(open(5, a, Method::Neg, "{}", now)).await;
     run.send(Report::Piece {
         session: SessionId(5),
@@ -1716,7 +1715,7 @@ async fn fetch_rejects_counted_once() {
         rejected,
         violation: false,
     };
-    let before = now_ms();
+    let before = clock::now_ms();
     run.send(open(5, a, Method::Neg, "{}", before)).await;
     let from_b = counts(&[("bad_sig", 2), ("too_large:1", 1), (OUT_OF_FILTER, 1)]);
     run.send(fetch(6, b, from_b)).await;
@@ -1726,7 +1725,7 @@ async fn fetch_rejects_counted_once() {
     let (stage, chain, metrics) = run.stop();
     stage.await.unwrap();
     chain.await.unwrap().unwrap();
-    let after = now_ms();
+    let after = clock::now_ms();
 
     let rows: Vec<(u64, String)> = db
         .clickhouse()
@@ -1768,7 +1767,7 @@ async fn a_refetch_leaves_no_session() {
     let (cold, of_bulk) = watch::channel(ColdBytes::default());
     s.cold.bulk = of_bulk;
     let events = synthetic(3);
-    let now = now_ms();
+    let now = clock::now_ms();
     hub.refetch(SessionId(6));
     s.w_ms = now;
     for e in &events {
@@ -1829,7 +1828,7 @@ async fn stored_id_is_known_after_restart() {
     for (session, (name, method, result)) in (4..).zip(copies) {
         let relay = relay(&db, &format!("wss://{name}.example")).await;
         let mut run = Run::start(&db, 8, None, Vec::new()).await;
-        let now = now_ms();
+        let now = clock::now_ms();
         run.send(open(session, relay, method, "{}", now)).await;
         run.send(copy(e, relay, session, method, now)).await;
         let metrics = run.metrics.clone();
@@ -2269,7 +2268,7 @@ async fn too_large_per_kind() {
 async fn need_split() {
     let db = TempDb::new().await;
     let a = relay(&db, "wss://a.example").await;
-    let now = now_ms();
+    let now = clock::now_ms();
     let events = synthetic(4);
     let (stored, fresh) = (&events[0], &events[1]);
     let run = Run::start(&db, 8, None, Vec::new()).await;
@@ -2380,7 +2379,7 @@ async fn need_split() {
 async fn an_unsure_copy_beside_a_raise() {
     let db = TempDb::new().await;
     let a = relay(&db, "wss://a.example").await;
-    let (now, events) = (now_ms(), synthetic(3));
+    let (now, events) = (clock::now_ms(), synthetic(3));
     let first = now - 5 * 86_400_000;
     let mut writer = db.writer().await;
     let mut epoch = testkit::epoch(1);

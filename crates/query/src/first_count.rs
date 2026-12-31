@@ -1,10 +1,8 @@
 //! The first day of an installation: when its first numbers by day are there, and what answers until then
 //! (docs/spec/web.md#first-day). The terminal, the documents and the pages take it from here.
 
-use std::time::SystemTime;
-
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{FirstCount, Missing, Period};
-use bigbrotr_core::unix_ms;
 use bigbrotr_store::lookup::LookupError;
 
 use crate::{Query, Rest};
@@ -60,7 +58,7 @@ impl Query {
         let sql = "SELECT toUnixTimestamp64Milli(min(at)) FROM (SELECT at FROM bigbrotr.config_log \
                    UNION ALL SELECT started AS at FROM bigbrotr.imports) HAVING count() > 0";
         let began: Vec<i64> = self.read(sql, "start of the record", rest).await?;
-        let now_ms = unix_ms(SystemTime::now());
+        let now_ms = clock::now_ms();
         let first = first_count(began.first().copied(), now_ms);
         Ok(self.or_failed(first, tables, None, rest).await)
     }

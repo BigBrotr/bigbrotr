@@ -3,6 +3,7 @@
 //! found. `--dry-run` writes nothing and takes no lock.
 
 use bigbrotr_census::discover::{self, MARKS, Rejection, Report};
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::time::Axis;
 use bigbrotr_core::url::{Network, RelayUrl};
@@ -13,7 +14,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::cli::{Failure, Global, Out, RelayDiscoverArgs, Style};
-use crate::date::{Date, now_ms};
+use crate::date::Date;
 use crate::login::User;
 use crate::render::form::{count, counted, word};
 use crate::render::inert::inert;
@@ -123,7 +124,7 @@ pub(crate) fn command(args: &RelayDiscoverArgs, global: &Global, out: &Out) -> u
         }
     };
     crate::with_store(User::Reader, out, async |store| {
-        let at_ms = now_ms();
+        let at_ms = clock::now_ms();
         let since = args
             .since
             .map(|t| Day::try_from(t.resolve(Axis::Clock, at_ms) / 86_400_000).unwrap_or(Day::MAX));

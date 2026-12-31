@@ -3,8 +3,8 @@
 //! history come from the memory of the core while that says the same, and else from a read of them.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::time::SystemTime;
 
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{Behind, CountCoverage, Cut, MissingWord, Sought};
 use bigbrotr_store::coverage::CoverageAt;
 use bigbrotr_store::lookup::LookupError;
@@ -47,9 +47,9 @@ impl Ground {
 /// this statement, and with the tables as scalar subqueries it takes twice the time.
 const NOW: &str = "\
     SELECT 'import' AS part, toUInt64(id) AS n, toUInt64(0) AS hash, '' AS config \
-    FROM bigbrotr.imports FINAL WHERE started < now64(3) \
+    FROM bigbrotr.imports FINAL WHERE started < {NOW} \
     UNION ALL SELECT 'config', toUInt64(toUnixTimestamp64Milli(at)), sipHash64(config_hash), \
-    substring(lower(hex(config_hash)), 1, 12) FROM bigbrotr.config_log WHERE at < now64(3) \
+    substring(lower(hex(config_hash)), 1, 12) FROM bigbrotr.config_log WHERE at < {NOW} \
     UNION ALL SELECT 'canon', toUInt64(max(version)), sum(sipHash64(relay, \
     dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay))), '' FROM bigbrotr.relay_canon \
     UNION ALL SELECT 'gone', count(), sum(sipHash64(session)), '' FROM bigbrotr.retention \
@@ -111,7 +111,9 @@ impl Query {
 
     /// What a count rests on now, and a hash of what can take from a coverage (`NOW`).
     async fn ground(&self, rest: Rest) -> Result<(Ground, u64), LookupError> {
-        let rows = self.read::<(String, u64, u64, String)>(NOW, "ground of a count", rest);
+        let now = format!("fromUnixTimestamp64Milli(toInt64({}))", clock::now_ms());
+        let sql = NOW.replace("{NOW}", &now);
+        let rows = self.read::<(String, u64, u64, String)>(&sql, "ground of a count", rest);
         let mut rows = rows.await?;
         rows.sort_unstable();
         let mut ground = Ground {
@@ -183,7 +185,7 @@ impl Query {
                 low_coverage: c.low_coverage,
             })
         };
-        let now = SystemTime::now();
+        let now = clock::now();
         let read = |asked, relay, most| CoverageAt::read(self.door(rest), asked, relay, now, most);
         let kept = match &self.kept {
             Some(kept) => {

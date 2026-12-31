@@ -2,10 +2,8 @@
 //! at the end of the job of a closed insert day. `deletion` keeps what the record had of each event id that a request
 //! names, so a day looks up its new requests and its new events, and no older one but after a removal.
 
-use std::time::SystemTime;
-
+use bigbrotr_core::clock;
 use bigbrotr_core::policy::RESTRICTED;
-use bigbrotr_core::unix_ms;
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::locator::{self, Look};
 use bigbrotr_store::ops::doctor::{self, Day};
@@ -54,7 +52,7 @@ async fn next(session: &Session) -> Result<Option<Derived>, Error> {
         return Ok(None);
     };
     let row = derived::get(&session.pg, TABLE).await?;
-    let row = row.unwrap_or_else(|| Derived::first(TABLE, State::Ok, SystemTime::now()));
+    let row = row.unwrap_or_else(|| Derived::first(TABLE, State::Ok, clock::now()));
     let (day, epoch) = (requests.done_ins, requests.epoch);
     let waits = day > row.done_ins || (day == row.done_ins && epoch != row.epoch);
     Ok((day == current.done_ins && waits).then_some(Derived {
@@ -103,7 +101,7 @@ async fn count(job: Job<'_>, session: &Session, mut row: Derived) -> Result<(), 
     run::statement(job, session, sql::load(TABLE)?, &params, TABLE).await?;
     // The row names no relay, but an answer gives the oldest map version of its tables.
     row.canon = loaded(job).await?;
-    row.updated = SystemTime::now();
+    row.updated = clock::now();
     failed::settle_all(session, TABLE).await?;
     session.checkpoint(job, &row).await
 }
@@ -132,7 +130,7 @@ async fn look_up(job: Job<'_>, session: &Session, d: u16) -> Result<(), Error> {
         ("d", d.into()),
         // no day after a look at every request: it finds what arrived too
         ("d1", (last + 1).into()),
-        ("at", unix_ms(SystemTime::now()).into()),
+        ("at", clock::now_ms().into()),
         ("every", every.into()),
         ("again", (removal.is_none() || removal != removed).into()),
         ("removed", (removal != Some(0)).into()),

@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use askama::Template;
 use axum::extract::RawQuery;
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{MissingWord, Network, OverlapDoc, RelayDoc, RelayState, StatsRelayDoc};
 use bigbrotr_core::url::{RelayUrl, UrlError, reference};
 use bigbrotr_query::ReadError;
@@ -23,7 +24,6 @@ use super::relay_facts;
 use super::relay_page::{self, Of};
 use super::{fmt, home, relay, relays, state};
 use crate::http::Problem;
-use crate::http::api::now_ms;
 use crate::http::params::{self, Params};
 
 pub(super) const PATH: &str = Place::Compare.path();
@@ -53,7 +53,7 @@ pub(super) async fn compare(
     if !(LEAST..=MOST).contains(&given.len()) {
         return Ok(Html::of(&FormPage::new(base, &given, given.len())));
     }
-    let now_ms = now_ms();
+    let now_ms = clock::now_ms();
     let mut columns: Vec<Known> = Vec::with_capacity(given.len());
     let mut unknown = Vec::new();
     let mut failed = Vec::new();

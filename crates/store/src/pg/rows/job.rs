@@ -12,7 +12,7 @@ use std::time::SystemTime;
 
 use bigbrotr_core::doc::{FailedWhy, every_key_required};
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{RelayId, Window, unix_ms};
+use bigbrotr_core::{RelayId, Window, clock, unix_ms};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio_postgres::GenericClient;
@@ -352,8 +352,8 @@ pub async fn open_folders(c: &impl GenericClient) -> Result<Vec<NonZeroU16>, Err
 /// event that is removed now comes back with it.
 pub async fn start_over(c: &impl GenericClient) -> Result<(), Error> {
     c.execute(
-        &format!("UPDATE job SET state = 'failed', ended = now() WHERE {COUNTS_ON_EVENTS}"),
-        &[],
+        &format!("UPDATE job SET state = 'failed', ended = $1 WHERE {COUNTS_ON_EVENTS}"),
+        &[&clock::now()],
     )
     .await
     .map_err(pg_error("set the open imports back to their start"))?;
@@ -447,12 +447,13 @@ pub async fn forget_import(c: &impl GenericClient, id: u64, run: NonZeroU16) -> 
              + coalesce((checkpoint ->> 'new_before')::bigint, 0)), 0)::bigint AS n \
              FROM gone WHERE checkpoint ? 'started_ms') \
          INSERT INTO job (name, args, state, started, ended) \
-         SELECT $2, jsonb_build_object('events', n, 'prune', $3::text), 'done', now(), now() FROM counted \
+         SELECT $2, jsonb_build_object('events', n, 'prune', $3::text), 'done', $4::timestamptz, $4::timestamptz FROM counted \
          WHERE NOT EXISTS (SELECT 1 FROM job WHERE name = $2 AND args ->> 'prune' = $3::text)",
         &[
             &BodyWriter::Import(run).to_string(),
             &RECOUNT,
             &id.to_string(),
+            &clock::now(),
         ],
     )
     .await

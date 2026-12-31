@@ -14,7 +14,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::time::created_day;
-use bigbrotr_core::{Kind, PubKey};
+use bigbrotr_core::{Kind, PubKey, clock};
 use bigbrotr_query::{Filter, Newest, missing};
 use serde_json::Value as Json;
 
@@ -33,7 +33,6 @@ use super::question::{Bars, NEWEST, TWO_FORMS};
 use super::state;
 use super::{about, events, fmt, relay};
 use crate::http::api::authors::key;
-use crate::http::api::now_ms;
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem};
 
@@ -76,7 +75,7 @@ pub(super) async fn author(
     let (doc, latest) = visit
         .both(
             doc,
-            q.events(&filter, Newest::ToNow(now_ms()), None, budget),
+            q.events(&filter, Newest::ToNow(clock::now_ms()), None, budget),
         )
         .await;
     let doc = doc?;

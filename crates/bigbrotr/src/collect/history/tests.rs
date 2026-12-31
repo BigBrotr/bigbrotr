@@ -17,7 +17,9 @@ use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::verify;
-use bigbrotr_core::{Event, EventId, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_core::{
+    Event, EventId, KindPolicy, Level, Method, Received, RelayId, SessionId, clock,
+};
 use bigbrotr_net::actor::{self, Ids, Limits, Report, Sinks, Stop};
 use bigbrotr_net::addr::{Clock as NetClock, Table, TokioClock};
 use bigbrotr_net::auth::Identity;
@@ -1451,7 +1453,7 @@ async fn registry_change_interrupts() {
     .await;
     // A step reads the clock, then takes the instant of its registry read: a step that begins after `t0` has that
     // instant at or after `t0`, and every step that reads the block begins after this one.
-    let t0 = crate::date::now_ms();
+    let t0 = clock::now_ms();
     let counter = Arc::clone(&role.steps);
     let s = role.steps();
     role.until("a step that begins after t0", || async {
@@ -1549,7 +1551,7 @@ fn admitted(
 /// `sightings_by_writer` with the method `method`: each relay gave its copy 10 min ago, so before a session that starts
 /// now (docs/spec/collect.md#spot-checks, "Only settled ids").
 async fn sightings_by_writer_as(db: &TempDb, copies: &[(&Event, RelayId)], method: Method) {
-    let before = crate::date::now_ms() - 600_000;
+    let before = clock::now_ms() - 600_000;
     let copies: Vec<_> = copies.iter().map(|&(e, r)| (e, r, before)).collect();
     sightings_given(db, &copies, method).await;
 }
@@ -1571,7 +1573,7 @@ async fn in_next_epoch(db: &TempDb, fill: impl FnOnce(&mut Epoch)) {
     let next: i64 = db.postgres().query_one(next, &[]).await.unwrap().get(0);
     let mut epoch = testkit::epoch(u64::try_from(next).unwrap());
     fill(&mut epoch);
-    let now = crate::date::now_ms();
+    let now = clock::now_ms();
     testkit::seal(&mut epoch, now, now);
     writer.commit(&epoch).await.unwrap();
 }

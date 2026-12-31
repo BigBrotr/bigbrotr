@@ -32,7 +32,7 @@ SELECT
   countIf(vanished > 0 AND vanished >= e.created_at) AS vanish_requested,
   -- as bb.event: a number of more than 19 digits is never in the past, and 0 is no expiration
   countIf(match(e.expiration, '^0*[1-9][0-9]{0,18}$')
-          AND toUInt64OrZero(e.expiration) <= toUnixTimestamp(now())) AS expired,
+          AND toUInt64OrZero(e.expiration) <= {NOW}) AS expired,
   countIf(is_version AND w.winner > (e.created_at, bitNot(e.id))) AS replaced
 FROM (
   SELECT *, kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999 AS is_version,

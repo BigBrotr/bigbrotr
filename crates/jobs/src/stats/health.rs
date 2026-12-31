@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::relay_state::{self, Outcome, Relay};
-use bigbrotr_core::{RelayId, unix_ms};
+use bigbrotr_core::{RelayId, clock, unix_ms};
 use bigbrotr_store::evidence::{Evidence, Span, WINDOW_MS};
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::pg::rows::derived::{self, Derived, State};
@@ -78,7 +78,7 @@ async fn days(job: Job<'_>, session: &Session, now: SystemTime) -> Result<Vec<Da
     let mut days = Vec::new();
     while let Some(day) = next(job, Some(row.done_ins), now).await? {
         write(job, session, day, row.done_ins + 1 != day).await?;
-        (row.done_ins, row.updated) = (day, SystemTime::now());
+        (row.done_ins, row.updated) = (day, clock::now());
         failed::settle_all(session, TABLE).await?;
         session.checkpoint(job, &row).await?;
         days.push(day);

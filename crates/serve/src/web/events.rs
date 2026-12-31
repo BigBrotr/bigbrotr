@@ -15,7 +15,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::time::{created, created_day};
 use bigbrotr_core::url::escape;
-use bigbrotr_core::{EventId, Kind, shell_word};
+use bigbrotr_core::{EventId, Kind, clock, shell_word};
 use bigbrotr_query::filter::DEFAULT_LIMIT;
 use bigbrotr_query::missing::Part;
 use bigbrotr_query::resolve::is_secret;
@@ -31,7 +31,6 @@ use super::html::Html;
 use super::page::{Page, Place, Reader};
 use super::person::Person;
 use super::state::{self, Lens};
-use crate::http::api::now_ms;
 use crate::http::params::{self, Asked};
 use crate::http::{App, Problem};
 
@@ -111,7 +110,7 @@ pub(super) async fn events(
     if own.0 != given {
         return Ok(Redirect::to(&own.to(PATH, &[], &[])).into_response());
     }
-    let now_ms = now_ms();
+    let now_ms = clock::now_ms();
     let mut asked = match Asked::of_parameters(given, now_ms) {
         Err(ReadError::InvalidFilter { errors }) => {
             let page = wrong(visit.at(Place::Events), &own, &errors);
@@ -1374,7 +1373,7 @@ fn change(fix: &str, fits: Option<u64>, address: &Address, filter: &Filter) -> A
             why: String::new(),
         };
     }
-    let now_s = u64::try_from(now_ms() / 1000).unwrap_or_default();
+    let now_s = u64::try_from(clock::now_ms() / 1000).unwrap_or_default();
     let until = filter.until.map_or(now_s, |until| until.min(now_s));
     let since = fits.unwrap_or_else(|| {
         let shorter = until.saturating_sub(NARROW_S);

@@ -1,8 +1,6 @@
 //! `/kinds/{kind}`: one kind (docs/spec/web.md#kinds): what it is, how much of it there is, who signs it and where it is
 //! held. Its numbers are those of the documents of the questions with `kinds` of this one.
 
-use std::time::SystemTime;
-
 use askama::Template;
 use axum::extract::{Path, RawQuery};
 use bigbrotr_core::doc::{
@@ -11,7 +9,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Date;
-use bigbrotr_core::{Level, unix_ms};
+use bigbrotr_core::{Level, clock};
 use bigbrotr_query::missing::Part;
 use bigbrotr_query::stats::{
     self, AuthorVolumeAsk, DelayAsk, EventsAsk, GIFT_WRAP, GroupsAsk, Range, ReplicationAsk, Sort,
@@ -107,7 +105,7 @@ pub(super) async fn kind(
     let Some(kind) = number.filter(|number| number.to_string() == kind) else {
         return Err(Problem::no_route("a kind is a number from 0 to 65535"));
     };
-    let now_ms = unix_ms(SystemTime::now());
+    let now_ms = clock::now_ms();
     let asks = KindsAsk {
         kinds: vec![kind],
         families: Vec::new(),
@@ -367,10 +365,7 @@ fn shown(
     };
     let periods = events_by_month(doc);
     notices.extend(unfinished(context, &doc.complete, &doc.missing));
-    notices.extend(behind(
-        &doc.complete.complete_to,
-        unix_ms(SystemTime::now()),
-    ));
+    notices.extend(behind(&doc.complete.complete_to, clock::now_ms()));
     page.page.as_of_ms = Some(counted.as_of_ms());
     page.page.method = HOW.map(fmt::said).into_iter().chain([terms(of)]).collect();
     let span = own.span(&doc.range, Period::Month);

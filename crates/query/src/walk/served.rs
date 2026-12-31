@@ -392,7 +392,8 @@ impl Reads<'_> {
     async fn walk_cost(&mut self, f: &Filter) -> Result<u64, ReadError> {
         let path = self.cheapest(f, self.paths(f)).await?;
         let source = Source::of(&path, f, &self.relay);
-        let whole = Slicer::new(f.since, super::now(), self.budget.max_rows_to_read).whole(f.until);
+        let whole =
+            Slicer::new(f.since, super::now_s(), self.budget.max_rows_to_read).whole(f.until);
         let rows = self.rows_of(&source, f, &whole).await?;
         let events = rows.iter().flatten().min().copied().unwrap_or(u64::MAX);
         Ok(sum(&rows).map_or(u64::MAX, |read| read.saturating_add(plan::bodies(events))))

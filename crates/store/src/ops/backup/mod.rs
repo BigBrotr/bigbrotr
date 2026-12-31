@@ -22,7 +22,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use bigbrotr_core::unix_ms;
+use bigbrotr_core::{clock, unix_ms};
 use futures_util::StreamExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -199,7 +199,7 @@ fn planned(tag: Option<String>, facts: &Facts) -> Result<(Target, Run), Error> {
              bigbrotr config check names its errors"
         );
     }
-    let at = SystemTime::now()
+    let at = clock::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
     let plan = Run {
@@ -223,7 +223,7 @@ async fn refused<T>(store: &Store, by: &str, result: Result<T, Error>) -> Result
         && let Err(e) = job::backup_refused(
             store.postgres(),
             by,
-            SystemTime::now(),
+            clock::now(),
             &e.to_string(),
             &e.problem().fix,
         )
@@ -242,7 +242,7 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 async fn end_stopped(store: &Store) {
     let ended = async {
         let lock = Lock::bare(store, STOP_WAIT).await?;
-        job::fail_running(lock.pg(), job::BACKUP, SystemTime::now()).await
+        job::fail_running(lock.pg(), job::BACKUP, clock::now()).await
     };
     if let Err(e) = ended.await {
         tracing::info!(error = %e, "the row of the stopped run was not ended: the next command of the backups ends it");
@@ -500,7 +500,7 @@ impl Going<'_, '_> {
             return;
         };
         self.marked = Some(Instant::now());
-        if let Err(e) = job::backup_moved(self.lock.pg(), job, SystemTime::now()).await {
+        if let Err(e) = job::backup_moved(self.lock.pg(), job, clock::now()).await {
             tracing::warn!(error = %e, "the backup did not write that it goes on: BackupLate can fire while it does");
         }
     }
@@ -769,7 +769,7 @@ impl Lock {
             });
         }
         // A running row whose lock nobody held belongs to a dead process.
-        let now = SystemTime::now();
+        let now = clock::now();
         job::fail_running(pg, job::BACKUP, now).await?;
         let mut args = serde_json::json!({ "by": by, "id": id, "tag": tag });
         if daily {
@@ -832,7 +832,7 @@ impl Lock {
                 room,
                 error,
             };
-            job::end_backup(self.pg(), id, SystemTime::now(), &end).await
+            job::end_backup(self.pg(), id, clock::now(), &end).await
         };
         match ended.await {
             // The caller gives the error of the run, which hides this one.
@@ -847,7 +847,7 @@ impl Lock {
 
 /// The holder of the job lock, from its running `job` row (docs/spec/cli.md#backup).
 async fn busy(pg: &tokio_postgres::Client, wait: Duration) -> Error {
-    let who = match job::holder(pg, job::BACKUP, SystemTime::now())
+    let who = match job::holder(pg, job::BACKUP, clock::now())
         .await
         .ok()
         .flatten()
@@ -1081,7 +1081,7 @@ async fn keep_proofs(
     found: &Backups,
     stay: &[&Manifest],
 ) -> Result<(), Error> {
-    let known = Proofs::read(target, &found.folders(), unix_ms(SystemTime::now())).await?;
+    let known = Proofs::read(target, &found.folders(), clock::now_ms()).await?;
     own.still(target).await?;
     for m in stay {
         if let Err(e) = known.write(target, m).await {
@@ -1132,7 +1132,7 @@ async fn backup(
         });
     }
     let newest = found.all.last();
-    let proofs = Proofs::read(target, &found.folders(), unix_ms(SystemTime::now())).await?;
+    let proofs = Proofs::read(target, &found.folders(), clock::now_ms()).await?;
 
     let (postgres, files, (pg_schema, pg_files), cut) =
         copy_postgres(lock.pg(), target, id).await?;

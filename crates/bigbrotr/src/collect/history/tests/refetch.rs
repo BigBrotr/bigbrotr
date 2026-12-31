@@ -2,6 +2,7 @@
 //! the command and the step of maintain write the rows, collect asks them of replay relays, and the record is read with
 //! SQL of this test.
 
+use bigbrotr_core::clock;
 use bigbrotr_jobs::io::refetch::{self, Action, RefetchCmd, RefetchDoc, Step};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
@@ -22,7 +23,7 @@ async fn store_at(db: &TempDb, copies: &[(&Event, RelayId)], level: Level) {
     let mut writer = db.writer().await;
     let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
     let mut epoch = testkit::epoch(1);
-    let at = crate::date::now_ms() - 5 * DAY_MS;
+    let at = clock::now_ms() - 5 * DAY_MS;
     for (e, relay) in copies {
         let r = Received {
             relay: *relay,

@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bigbrotr_census::canary::{Canary, Pools};
 use bigbrotr_census::checks::Net;
@@ -16,6 +16,7 @@ use bigbrotr_census::own::Monitor;
 use bigbrotr_census::places::Places;
 use bigbrotr_census::{cycle, status};
 use bigbrotr_core::Level;
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::Verdict;
 use bigbrotr_core::path::census_gap;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
@@ -34,7 +35,6 @@ use tokio::sync::oneshot;
 use crate::cli::{Failure, Global, Out, Role};
 use crate::config::seeds::Seeds;
 use crate::config::{self, Config, Directory, Relays, Service};
-use crate::date::now_ms;
 use crate::heartbeat::{ANSWER_WAIT, Heartbeat};
 use crate::host::{Resolver, Signals, Stopped, engine_addresses, no_address, starts, tor_proxy};
 use crate::key::{KeyFile, Keys};
@@ -169,7 +169,10 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             let (clean, stopped) = oneshot::channel();
             let (every, engines) = (Every::new(), handles.store.engines.clone());
             let heartbeat = tokio::spawn(heartbeat.run(every, engines, stopped));
-            match held.seed(&list, env!("CARGO_PKG_VERSION"), now_ms()).await {
+            match held
+                .seed(&list, env!("CARGO_PKG_VERSION"), clock::now_ms())
+                .await
+            {
                 Ok(entered) => tracing::info!(entered, "the seed list is read"),
                 Err(e) => return Failure::exit(e.problem(), e.exit_code()).print(out),
             }
@@ -323,9 +326,9 @@ pub(crate) async fn document(
 ) -> Result<impl FnOnce(Option<Verdict>) -> status::CensusStatusDoc, LookupError> {
     let store = Store::connect_now(ch, pg).await?;
     let read = store
-        .census_status(measured, networks, SystemTime::now(), false)
+        .census_status(measured, networks, clock::now(), false)
         .await?;
-    let as_of = now_ms();
+    let as_of = clock::now_ms();
     let beside = status::beside(&store, &read, pools, (&outward, measured), as_of).await?;
     let measures = !matches!(measured, lookup::Relays::List(list) if list.is_empty());
     Ok(move |verdict| status::document(&read, &beside, measures, verdict, as_of))

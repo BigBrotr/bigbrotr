@@ -7,9 +7,10 @@ use std::future::{Future, pending};
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, ready};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use bigbrotr_core::EventId;
+use bigbrotr_core::clock;
 use bigbrotr_net::neg::{Room, ServerSet};
 use bigbrotr_query::live::{Arrived, Lane, Watch};
 use bigbrotr_query::{Filter, Lacks, Party, ServedCount};
@@ -432,7 +433,7 @@ impl Sub {
 
     /// History has ended.
     fn go_live(&mut self, out: &mut Out) {
-        let now_ms = u64::try_from(now_ms()).unwrap_or(0);
+        let now_ms = u64::try_from(clock::now_ms()).unwrap_or(0);
         let seam_ms = now_ms.saturating_add(SEAM_MS);
         let live = Phase::Live { seam_ms };
         if let Phase::Stored { held, .. } = std::mem::replace(&mut self.phase, live) {
@@ -779,7 +780,7 @@ impl Session {
 
     /// Answers one message.
     fn hear(&mut self, text: &str) {
-        match frame::parse(text, now_ms()) {
+        match frame::parse(text, clock::now_ms()) {
             Err(Refused { answer, ends }) => {
                 match ends {
                     Ends::Nothing => {}
@@ -956,10 +957,5 @@ impl Session {
 }
 
 pub(super) fn now_s() -> u64 {
-    u64::try_from(now_ms() / 1_000).unwrap_or(0)
-}
-
-pub(super) fn now_ms() -> i64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    i64::try_from(since.unwrap_or_default().as_millis()).unwrap_or(i64::MAX)
+    u64::try_from(clock::now_ms() / 1_000).unwrap_or(0)
 }
