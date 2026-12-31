@@ -101,8 +101,8 @@ pub fn latest(day: u16, of: &Keys<'_>) -> String {
 }
 
 /// The same without the versions whose arrival has to be known: `is_open` where one of them is newer than `w`, or is `w` with
-/// its body stored again on a later day. It reads `events` once, where `latest` reads it again for each of its sets: a third of the CPU time (measured with 1,800 parts of
-/// `events`).
+/// its body stored again on a later day. It reads `events` once, where `latest` reads it again for each of its sets: a third
+/// of the CPU time (measured with 1,800 parts of `events`).
 fn best(day: u16, of: &Keys<'_>) -> String {
     let Keys { closed, stored, d } = of;
     format!(

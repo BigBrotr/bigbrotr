@@ -15,9 +15,6 @@ use super::{Door, Limit, LookupError, Reads};
 use crate::ch_error;
 use crate::locator::{Locator, Look};
 
-/// The most coordinates of one read: each takes up to 700 bytes of the text of a statement, which the engine takes up to
-/// 262,144 bytes long (`max_query_size`).
-pub const AT_ONCE: usize = 200;
 /// The rows of `events` for each address that cost less than the question whether `tags` has fewer (start value): a granule
 /// in four parts.
 const FEW: u64 = 1_024;
@@ -190,7 +187,7 @@ fn newest(
 }
 
 impl Door<'_> {
-    /// The versions of each of `of`, at most `AT_ONCE`, in their order, and the rows that the engine read for them.
+    /// The versions of each of `of`, a few, in their order, and the rows that the engine read for them.
     pub async fn versions(self, of: &[Coordinate]) -> Result<(Vec<Versions>, u64), LookupError> {
         self.within(async { Reads::of(self).await?.versions(of, None).await })
             .await
