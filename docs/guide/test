@@ -99,7 +99,7 @@ def html_files(folder):
 
 
 class Check(unittest.TestCase):
-    """docs/guide/check: each command shown is tied to a test (docs/spec/product.md#smaller-outputs)."""
+    """docs/guide/check: each command shown is tied to a test."""
 
     @classmethod
     def setUpClass(cls):
@@ -975,7 +975,7 @@ class Build(unittest.TestCase):
 
 
 class Front(unittest.TestCase):
-    """The pages of no version (docs/guide/front.py, docs/spec/product.md#site): the landing page, the blog, the links."""
+    """The pages of no version (docs/guide/front.py): the landing page, the blog, the links."""
 
     OTHER = "https://example.github.io/bigbrotr/"
     # What lies beside one post: a picture, a script whose text has the marks of a page, and results.

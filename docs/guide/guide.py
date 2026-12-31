@@ -1,4 +1,4 @@
-"""The documentation site: the code of docs/guide/build and docs/guide/check (docs/spec/product.md#smaller-outputs).
+"""The documentation site: the code of docs/guide/build and docs/guide/check.
 
 Standard library only, so the build needs no network and no package: mdBook (pinned in .github/workflows/pages.yml)
 renders the Markdown, and the binary of the build writes the references. Nothing it generates is committed.
@@ -239,7 +239,7 @@ def session_commands(guide):
 
 
 def check(guide, root=ROOT, binary=None):
-    """The errors of a guide folder: each "file:line: reason". Rules (docs/spec/product.md#smaller-outputs, every
+    """The errors of a guide folder: each "file:line: reason". Rules (every
     command shown runs in a test):
     - a block of language sh or console holds commands; the last line before it that is not blank is
       <!-- test: docs --> (the docs job of pages.yml runs it), <!-- test: run:<name> --> (the same job runs it on an

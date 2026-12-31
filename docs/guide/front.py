@@ -1,6 +1,6 @@
 """The pages of the site that belong to no version: the landing page, how it works, the operators page, the page on
 privacy, the pages that signed events name, the blog from its first post on, and the page for a wrong address; and what a
-program reads of the whole site (docs/spec/product.md#site).
+program reads of the whole site.
 
 docs/guide/build builds them from the tree of the head. Standard library only.
 """

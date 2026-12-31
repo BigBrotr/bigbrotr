@@ -8,7 +8,6 @@ This folder says how the product was designed until 31 December 2026, and it goe
 
 | File | What it fixes |
 |---|---|
-| [product.md](product.md) | what the product is, the seven users and the constraints that are not users, the four roles, the first run and the default installation, what each release lets a user do, what is outside the product |
 | [collect.md](collect.md) | acquisition: actors, live, history (paged REQ, NIP-77), verification, dedupe map, scheduler, limits per relay, AUTH, Tor |
 | [flow.md](flow.md) | queues, byte permits, governor, epochs and the write chain, disk thresholds, reader limits, metrics and alerts |
 | [data.md](data.md) | every table and view: DDL, keys, codecs, partitions, compaction, exact counts, sizes (measured), queries |

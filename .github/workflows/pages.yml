@@ -1,5 +1,5 @@
 name: site
-# The one site (docs/spec/product.md#site): docs/guide/build turns docs/guide/, docs/blog/ and the binary of a green push
+# The one site: docs/guide/build turns docs/guide/, docs/blog/ and the binary of a green push
 # run of ci.yml into the landing page, the blog, /docs/dev/ and /docs/X.Y/ for each tag vX.Y.Z.
 # - After each green push run of ci.yml on dev (workflow_run), from the commit of that run and its artefact
 #   bigbrotr-linux-amd64: the guide and the references come from one commit, never from two.
