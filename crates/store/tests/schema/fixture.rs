@@ -1,31 +1,41 @@
-//! One record of every kind of row that the `bb.*` views read, written as SQL rows so that a test can write it again:
-//! an epoch replayed after a crash writes the same rows. The values are chosen here, and the tests that read it state
-//! their expected answers from these values and the rules of docs/spec/data.md, never from a view.
+//! One made record whose answers are known: every kind of row that the `bb.*` views read, written as SQL rows, so that a
+//! test can write it again as a replayed epoch does, merge it, and remove a part. What happened stands here, hour by hour;
+//! the tests that read it state their answers from this script, never from a view.
 
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::testkit::TempDb;
 
+pub(crate) const HOUR: i64 = 3_600_000;
+const DAY: i64 = 24 * HOUR;
 /// created_at of most events: 2026-11-01 02:26:40 UTC.
 pub(crate) const C1: u64 = 1_793_500_000;
+/// created_at of the events that are there for one question alone.
+pub(crate) const C2: u64 = C1 + 40;
 /// The hostile created_at that a relay may send: the largest `UInt64`.
 pub(crate) const C_MAX: u64 = u64::MAX;
-/// created_at of E5, in 2026-10, the month that the prune_log row removed.
+/// created_at of E5, in 2026-10, the month that an operator removes.
 pub(crate) const C5: u64 = 1_791_000_000;
-/// 2026-11-01 00:00 UTC: the end of the removed month 2026-10.
+/// created_at of AHEAD: 2026-12-20, after every instant that a test asks.
+pub(crate) const C_AHEAD: u64 = 1_797_724_800;
+/// 2026-10-01 and 2026-11-01, 00:00 UTC: the removed month.
+pub(crate) const OCT: u64 = 1_790_812_800;
 pub(crate) const NOV: u64 = 1_793_491_200;
-/// Live arrival of E1 on relay a, ms: 100 s after created_at.
+/// Live arrival of E1 on `live`, ms: 100 s after created_at.
 pub(crate) const F1: i64 = 1_793_500_100_000;
-/// Start of every session: 2026-12-01 00:00 UTC, ms.
+/// Hour 0 of the readings: 2026-12-01 00:00 UTC, ms.
 pub(crate) const S0: i64 = 1_796_083_200_000;
-pub(crate) const HOUR: i64 = 3_600_000;
-/// The insert days: of the epoch, of an old sighting of E5 before the prune, of its prune (2026-12-01), and of a
-/// sighting of E5 written after it.
-pub(crate) const INS: u16 = 20_797;
-pub(crate) const INS_OLD: u16 = 20_700;
-pub(crate) const PRUNE_DAY: u16 = 20_788;
-pub(crate) const INS_NEW: u16 = 20_800;
-/// An instant after every row of the fixture: 2026-12-09.
-pub(crate) const AT: i64 = 1_796_860_000_000;
+/// An instant after everything: 2026-12-10 00:00.
+pub(crate) const AT: i64 = S0 + 9 * DAY;
+/// The insert days: of the events of 2026-11, and of E5.
+pub(crate) const INS: u16 = 20_758;
+pub(crate) const INS_OLD: u16 = 20_729;
+/// 2026-12-01, the day of the prune and of most readings.
+pub(crate) const DEC: u16 = 20_788;
+
+/// `hour` hours and `minute` minutes after S0, ms.
+pub(crate) const fn h(hour: i64, minute: i64) -> i64 {
+    S0 + hour * HOUR + minute * 60_000
+}
 
 /// The ids. E7 has the first 4 bytes of E1, and E8 its first 8: the locators find them for E1 too, and the full id
 /// or the tags must leave them out.
@@ -37,24 +47,100 @@ pub(crate) const E5: &str = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e
 pub(crate) const E6: &str = "e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6";
 pub(crate) const E7: &str = "e1e1e1e1b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7";
 pub(crate) const E8: &str = "e1e1e1e1a1a1a1a1c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8";
-/// The authors.
+pub(crate) const EXPIRED: &str = "4040404040404040404040404040404040404040404040404040404040404040";
+pub(crate) const DELETED: &str = "4141414141414141414141414141414141414141414141414141414141414141";
+/// Its author asked `live`, by its address, to forget all that is older.
+pub(crate) const LEFT: &str = "4242424242424242424242424242424242424242424242424242424242424242";
+pub(crate) const AHEAD: &str = "4343434343434343434343434343434343434343434343434343434343434343";
+pub(crate) const LIST_OLD: &str =
+    "5050505050505050505050505050505050505050505050505050505050505050";
+pub(crate) const LIST_NEW: &str =
+    "5151515151515151515151515151515151515151515151515151515151515151";
+pub(crate) const NOTE_OLD: &str =
+    "6060606060606060606060606060606060606060606060606060606060606060";
+pub(crate) const NOTE_NEW: &str =
+    "6161616161616161616161616161616161616161616161616161616161616161";
+pub(crate) const NOTE_OTHER: &str =
+    "6262626262626262626262626262626262626262626262626262626262626262";
+pub(crate) const NOTE_ALONE: &str =
+    "6363636363636363636363636363636363636363636363636363636363636363";
+const NOTE_AHEAD: &str = "6464646464646464646464646464646464646464646464646464646464646464";
+/// The authors: P1 of most of E1 to E8, P3 of LEFT, P4 of the other events for one question.
 pub(crate) const P1: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
 pub(crate) const P2: &str = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
+const P3: &str = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
+const P4: &str = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4";
 
-/// The relays: id and URL. Address 3 is an alias of relay 2 (relay map); the others are their own relays.
-pub(crate) const RELAYS: [(u32, &str); 11] = [
-    (1, "wss://a.example"),
-    (2, "wss://b.example"),
-    (3, "ws://b.example"),
-    (4, "wss://c.example"),
-    (5, "wss://d.example"),
-    (6, "wss://e.example"),
-    (7, "wss://f.example"),
-    (8, "wss://g.example"),
-    (9, "wss://h.example"),
-    (10, "wss://i.example"),
-    (11, "wss://k.example"),
+/// The addresses, each named by what happened there. One with `ws` is an alias of the relay with its name (relay map).
+pub(crate) const RELAYS: [(u32, &str); 22] = [
+    (LIVE, "wss://live.example"),
+    (MAIN, "wss://main.example"),
+    (MAIN_ALIAS, "ws://main.example"),
+    (TWIN, "wss://twin.example"),
+    (TWIN_ALIAS, "ws://twin.example"),
+    (NEVER, "wss://never.example"),
+    (REFUSED, "wss://refused.example"),
+    (CUT, "wss://cut.example"),
+    (KINDS, "wss://kinds.example"),
+    (EARLY, "wss://early.example"),
+    (OFF, "wss://off.example"),
+    (ANNOUNCED, "wss://announced.example"),
+    (UNSERVED, "wss://unserved.example"),
+    (UNSERVED_LATER, "wss://unserved-later.example"),
+    (LOGIN, "wss://login.example"),
+    (IMPORT_READ, "wss://import-read.example"),
+    (IMPORT, "wss://import.example"),
+    (IMPORT_LATE, "wss://import-late.example"),
+    (HEARD, "wss://heard.example"),
+    (UNREAD, "wss://unread.example"),
+    (ANNOUNCED_ALIAS, "ws://announced.example"),
+    (LOGIN_ALIAS, "ws://login.example"),
 ];
+/// The aliases, each with its canonical relay.
+const ALIASES: [(u32, u32); 4] = [
+    (MAIN_ALIAS, MAIN),
+    (TWIN_ALIAS, TWIN),
+    (ANNOUNCED_ALIAS, ANNOUNCED),
+    (LOGIN_ALIAS, LOGIN),
+];
+/// It gave E1 live, lost it, had it again, and lost it.
+const LIVE: u32 = 1;
+/// Only its alias had E1, and is not read any more; the address itself is.
+const MAIN: u32 = 2;
+const MAIN_ALIAS: u32 = 3;
+/// Both addresses had E1; the alias lost it, and the address was read after that and still has it.
+const TWIN: u32 = 4;
+const TWIN_ALIAS: u32 = 5;
+/// Read twice from the first second on, and it had nothing.
+const NEVER: u32 = 6;
+/// The relay said no, and the turn ended, above C1.
+const REFUSED: u32 = 7;
+const CUT: u32 = 8;
+/// Every kind but 1 was asked.
+const KINDS: u32 = 9;
+/// The reading began before E1 was made, and asked for some time ahead.
+const EARLY: u32 = 10;
+/// Its reading ended on a day with provenance `off`.
+const OFF: u32 = 11;
+/// Its alias announced E1 and never served it; a reading of the relay by pages did not find it, and says nothing of that.
+const ANNOUNCED: u32 = 12;
+const ANNOUNCED_ALIAS: u32 = 21;
+/// It announced an id that it did not serve: on the day on which E1 came, and long after it.
+const UNSERVED: u32 = 13;
+const UNSERVED_LATER: u32 = 14;
+/// Its alias gave E1 after a login; a reading of the relay with none did not find it.
+const LOGIN: u32 = 15;
+const LOGIN_ALIAS: u32 = 22;
+/// An import says that it had E1; a reading of ours did not find it.
+const IMPORT_READ: u32 = 16;
+/// An import says that it had E1, and then lost it. Nobody here read it.
+const IMPORT: u32 = 17;
+/// It gave E1; an import says that it lost it.
+const IMPORT_LATE: u32 = 18;
+/// Only live heard it.
+const HEARD: u32 = 19;
+/// In the registry, and nothing more.
+const UNREAD: u32 = 20;
 
 /// One body row: id, pubkey, kind, created_at, level, ins, content, tags as SQL.
 pub(crate) struct Body {
@@ -68,9 +154,20 @@ pub(crate) struct Body {
     pub(crate) tags: &'static str,
 }
 
+const OTHER: Body = Body {
+    id: "",
+    pubkey: P4,
+    kind: 7,
+    created_at: C2,
+    level: "full",
+    ins: INS,
+    content: "",
+    tags: "[]",
+};
+
 /// The body rows. E2 has a lean and a full row of one epoch: full wins. E8 has two full rows with two insert days:
 /// the first day wins. E3 is meta: no sig, no tags, no content.
-pub(crate) const BODIES: [Body; 10] = [
+pub(crate) const BODIES: [Body; 21] = [
     Body {
         id: E1,
         pubkey: P1,
@@ -171,403 +268,298 @@ pub(crate) const BODIES: [Body; 10] = [
         content: "late",
         tags: "[]",
     },
-];
-
-/// One sightings row: event, created_at, kind, address, method, src, first_seen ms, ins.
-pub(crate) struct Sighting {
-    pub(crate) id: &'static str,
-    pub(crate) created_at: u64,
-    pub(crate) kind: u16,
-    pub(crate) relay: u32,
-    pub(crate) method: &'static str,
-    pub(crate) src: u16,
-    pub(crate) first_seen: i64,
-    pub(crate) ins: u16,
-}
-
-pub(crate) const SIGHTINGS: [Sighting; 12] = [
-    Sighting {
-        id: E1,
-        created_at: C1,
-        kind: 1,
-        relay: 1,
-        method: "live",
-        src: 0,
-        first_seen: F1,
-        ins: INS,
+    // On `live`, and vanished there: each for a cause.
+    Body {
+        id: EXPIRED,
+        tags: "[['expiration', '1796097600']]",
+        ..OTHER
     },
-    Sighting {
-        id: E1,
-        created_at: C1,
-        kind: 1,
-        relay: 2,
-        method: "req",
-        src: 0,
-        first_seen: F1 + 2_000,
+    Body {
+        id: DELETED,
+        ..OTHER
+    },
+    Body {
+        id: LEFT,
+        pubkey: P3,
+        ..OTHER
+    },
+    Body {
+        id: AHEAD,
+        created_at: C_AHEAD,
+        ..OTHER
+    },
+    // Two versions of a list, of which `current` has the newer one.
+    Body {
+        id: LIST_OLD,
+        kind: 10_002,
+        ..OTHER
+    },
+    Body {
+        id: LIST_NEW,
+        kind: 10_002,
+        created_at: C2 + 1,
+        ..OTHER
+    },
+    // Two versions of an address, the newer one of a day that `current` does not have yet; the same author has another
+    // address, and one with a version that is dated 3 days after it came, which never wins.
+    Body {
+        id: NOTE_OLD,
+        kind: 30_023,
+        tags: "[['d', 'x']]",
+        ..OTHER
+    },
+    Body {
+        id: NOTE_NEW,
+        kind: 30_023,
+        created_at: C2 + 1,
         ins: INS + 1,
+        tags: "[['d', 'x']]",
+        ..OTHER
     },
-    Sighting {
-        id: E1,
-        created_at: C1,
-        kind: 1,
-        relay: 3,
-        method: "req",
-        src: 0,
-        first_seen: F1 + 5_000,
-        ins: INS,
+    Body {
+        id: NOTE_OTHER,
+        kind: 30_023,
+        tags: "[['d', 'y']]",
+        ..OTHER
     },
-    Sighting {
-        id: E1,
-        created_at: C1,
-        kind: 1,
-        relay: 2,
-        method: "req_auth",
-        src: 0,
-        first_seen: F1 + 3_000,
-        ins: INS,
+    Body {
+        id: NOTE_ALONE,
+        kind: 30_023,
+        tags: "[['d', 'z']]",
+        ..OTHER
     },
-    Sighting {
-        id: E1,
-        created_at: C1,
-        kind: 1,
-        relay: 1,
-        method: "import",
-        src: 1,
-        first_seen: F1 + 9_000,
-        ins: INS,
-    },
-    Sighting {
-        id: E2,
-        created_at: C1 + 20,
-        kind: 1,
-        relay: 2,
-        method: "neg",
-        src: 0,
-        first_seen: F1 + 20_000,
-        ins: INS,
-    },
-    Sighting {
-        id: E3,
-        created_at: C1 + 30,
-        kind: 0,
-        relay: 1,
-        method: "req_auth",
-        src: 0,
-        first_seen: F1 + 30_000,
-        ins: INS,
-    },
-    Sighting {
-        id: E5,
-        created_at: C5,
-        kind: 1,
-        relay: 1,
-        method: "live",
-        src: 0,
-        first_seen: 1_791_000_050_000,
-        ins: INS_OLD,
-    },
-    Sighting {
-        id: E5,
-        created_at: C5,
-        kind: 1,
-        relay: 2,
-        method: "live",
-        src: 0,
-        first_seen: S0 + 10 * HOUR,
-        ins: INS_NEW,
-    },
-    // on the alias address only: relay b serves E7 through it
-    Sighting {
-        id: E7,
-        created_at: C1,
-        kind: 1,
-        relay: 3,
-        method: "req",
-        src: 0,
-        first_seen: F1 + 7_000,
-        ins: INS,
-    },
-    Sighting {
-        id: E6,
-        created_at: C_MAX,
-        kind: 1,
-        relay: 1,
-        method: "live",
-        src: 0,
-        first_seen: F1,
-        ins: INS,
-    },
-    // the same key as the first row, later: the earliest first_seen stays
-    Sighting {
-        id: E1,
-        created_at: C1,
-        kind: 1,
-        relay: 1,
-        method: "live",
-        src: 0,
-        first_seen: F1 + 60_000,
-        ins: INS + 3,
+    Body {
+        id: NOTE_AHEAD,
+        kind: 30_023,
+        created_at: C1 + 4 * 86_400,
+        ins: INS + 1,
+        tags: "[['d', 'z']]",
+        ..OTHER
     },
 ];
 
-/// One session: id, address, access, method, filter, written window, ended (hours after S0), status.
-pub(crate) struct Session {
-    pub(crate) id: u64,
-    pub(crate) relay: u32,
-    pub(crate) access: &'static str,
-    pub(crate) method: &'static str,
-    pub(crate) filter: String,
-    pub(crate) t_from: u64,
-    pub(crate) t_to: u64,
-    pub(crate) ended_h: i64,
-    pub(crate) status: &'static str,
+/// One row of `presence_changes`.
+struct Change {
+    id: &'static str,
+    relay: u32,
+    seq: u16,
+    method: &'static str,
+    access: &'static str,
+    import_id: u16,
+    noticed_ms: i64,
 }
 
-/// The asked window `[since, until]` of a filter, with its other members.
-fn asked(since: u64, until: u64, more: &str) -> String {
-    format!(r#"{{"since":{since},"until":{until}{more}}}"#)
-}
-
-/// The sessions. Every relay of the presence cases has one; the comment names what it proves for E1 (kind 1,
-/// created_at C1) and E4 (kind 4, C1 + 10).
-pub(crate) fn sessions() -> Vec<Session> {
-    let s = |id, relay, access, method, filter, t_from, t_to, ended_h, status| Session {
+fn changes() -> Vec<Change> {
+    let ours = |id, relay, seq, method, noticed_ms| Change {
         id,
         relay,
-        access,
+        seq,
         method,
-        filter,
-        t_from,
-        t_to,
-        ended_h,
-        status,
+        access: "anon",
+        import_id: 0,
+        noticed_ms,
+    };
+    let login = |id, relay, noticed_ms| Change {
+        access: "auth",
+        ..ours(id, relay, 0, "req", noticed_ms)
+    };
+    let import = |id, relay, seq, noticed_ms| Change {
+        import_id: 1,
+        ..ours(id, relay, seq, "import", noticed_ms)
+    };
+    let mut all = vec![
+        ours(E1, LIVE, 0, "live", F1),
+        ours(E1, LIVE, 1, "req", h(5, 0)),
+        ours(E1, LIVE, 2, "req", h(9, 0)),
+        ours(E1, LIVE, 3, "req", h(12, 0)),
+        // Two changes that were written again a day later: the first time and the first day stay.
+        ours(E1, LIVE, 0, "live", F1 + DAY),
+        ours(E1, LIVE, 1, "req", h(29, 0)),
+        ours(E1, MAIN_ALIAS, 0, "req", F1 + 5_000),
+        ours(E1, TWIN, 0, "req", F1 + 6_000),
+        ours(E1, TWIN_ALIAS, 0, "req", F1 + 7_000),
+        ours(E1, TWIN_ALIAS, 1, "req", h(5, 0)),
+        ours(E1, ANNOUNCED_ALIAS, 0, "neg", F1 + 8_000),
+        login(E1, LOGIN_ALIAS, F1 + 9_000),
+        import(E1, IMPORT_READ, 0, F1 + 10_000),
+        import(E1, IMPORT, 0, F1 + 11_000),
+        import(E1, IMPORT, 1, h(6, 0)),
+        ours(E1, IMPORT_LATE, 0, "req", F1 + 12_000),
+        import(E1, IMPORT_LATE, 1, h(6, 0)),
+        // Announced, then served.
+        ours(E2, ANNOUNCED, 0, "neg", F1 + 20_000),
+        ours(E2, ANNOUNCED, 0, "req", h(2, 0)),
+        login(E3, LIVE, F1 + 30_000),
+        // Of a restricted kind, which nobody says is gone.
+        ours(E4, LIVE, 0, "live", F1 + 10_000),
+        import(E4, IMPORT, 0, F1),
+        import(E4, IMPORT, 1, h(6, 0)),
+        // Before the prune of its month, and on a later day.
+        ours(E5, LIVE, 0, "live", 1_791_000_050_000),
+        ours(E5, TWIN, 0, "live", h(50, 0)),
+        ours(E6, LIVE, 0, "live", F1),
+        ours(E7, MAIN_ALIAS, 0, "req", F1 + 7_000),
+        // Lost at one address of the relay, then at the other: the relay lost it once.
+        ours(EXPIRED, TWIN, 0, "req", F1),
+        ours(EXPIRED, TWIN_ALIAS, 0, "req", F1),
+        ours(EXPIRED, TWIN_ALIAS, 1, "req", h(5, 0)),
+        ours(EXPIRED, TWIN, 1, "req", h(6, 0)),
+        ours(LEFT, ANNOUNCED, 0, "req", F1),
+        ours(LEFT, ANNOUNCED, 1, "req", h(5, 0)),
+        ours(LIST_NEW, TWIN, 0, "req", F1),
+        ours(NOTE_NEW, TWIN, 0, "req", F1 + DAY),
+        ours(NOTE_AHEAD, TWIN, 0, "req", F1 + DAY),
+    ];
+    for id in [EXPIRED, DELETED, LEFT, LIST_OLD] {
+        all.push(ours(id, LIVE, 0, "live", F1));
+        all.push(ours(id, LIVE, 1, "req", h(5, 0)));
+    }
+    all
+}
+
+/// One reading, as its last row says it.
+#[derive(Clone)]
+struct Reading {
+    relay: u32,
+    method: &'static str,
+    access: &'static str,
+    kinds: &'static str,
+    t_from: u64,
+    t_to: u64,
+    reached: u64,
+    started_ms: i64,
+    ended_ms: i64,
+    outcome: &'static str,
+    reason: &'static str,
+    unserved: u32,
+    /// What its row said before the end: when, and how far it was.
+    before: (i64, u64),
+}
+
+/// The time around C1 that most readings ask for.
+pub(crate) const FROM: u64 = C1 - 1_000;
+pub(crate) const TO: u64 = C1 + 1_000;
+/// The end of what the second reading of `never` asks for: the year 2096.
+const FAR: u64 = 4_000_000_000;
+
+fn readings() -> Vec<Reading> {
+    let whole = |relay, started_ms, ended_ms| Reading {
+        relay,
+        method: "req",
+        access: "anon",
+        kinds: "[(0, 65535)]",
+        t_from: FROM,
+        t_to: TO,
+        reached: FROM,
+        started_ms,
+        ended_ms,
+        outcome: "complete",
+        reason: "",
+        unserved: 0,
+        before: (started_ms + (ended_ms - started_ms) / 2, TO),
+    };
+    let at = |relay, hour| whole(relay, h(hour, 0), h(hour + 1, 0));
+    let from_0 = |r| Reading {
+        t_from: 0,
+        reached: 0,
+        ..r
+    };
+    let short = |relay, outcome, reason| Reading {
+        reached: C1 + 500,
+        outcome,
+        reason,
+        before: (h(2, 30), C1 + 700),
+        ..from_0(at(relay, 2))
+    };
+    let live = |relay, until| Reading {
+        method: "live",
+        t_from: 0,
+        t_to: 0,
+        reached: 0,
+        outcome: "interrupted",
+        reason: "connection-lost",
+        before: (F1, 0),
+        ..whole(relay, F1 - HOUR, until)
+    };
+    let neg = |r| Reading {
+        method: "neg",
+        unserved: 1,
+        ..r
     };
     vec![
-        // a and b: live arrival windows, which cover no created_at
-        s(
-            10,
-            1,
-            "anon",
-            "live",
-            r#"{"start":"EOSE"}"#.to_owned(),
-            0,
-            0,
-            1,
-            "ok",
+        live(LIVE, h(20, 0)),
+        whole(LIVE, h(4, 30), h(5, 0)),
+        whole(LIVE, h(8, 30), h(9, 0)),
+        whole(LIVE, h(11, 30), h(12, 0)),
+        at(MAIN, 2),
+        at(TWIN, 6),
+        from_0(at(NEVER, 1)),
+        Reading {
+            t_to: FAR,
+            before: (h(3, 30), FAR),
+            ..from_0(at(NEVER, 3))
+        },
+        short(REFUSED, "refused", "auth-required"),
+        short(CUT, "interrupted", "turn-over"),
+        Reading {
+            kinds: "[(0, 0), (2, 65535)]",
+            ..at(KINDS, 2)
+        },
+        whole(
+            EARLY,
+            F1 - 110_000, // 10 s before C1
+            F1,
         ),
-        s(
-            11,
-            2,
-            "anon",
-            "live",
-            r#"{"start":"EOSE"}"#.to_owned(),
-            0,
-            0,
-            1,
-            "ok",
-        ),
-        // the alias address of b walked C1
-        s(
-            12,
-            3,
-            "anon",
-            "req",
-            asked(C1 - 5_000, C1 + 4_999, ""),
-            C1 - 5_000,
-            C1 + 5_000,
-            2,
-            "ok",
-        ),
-        // c: two walks over C1, the later proves absence as of its end; a NIP-77 window next to them; a walk with a
-        // saturated second; a walk over the end of the removed month; an open walk; an authenticated walk
-        s(
-            20,
-            4,
-            "anon",
-            "req",
-            asked(C1 - 1_000, C1 + 999, ""),
-            C1 - 1_000,
-            C1 + 1_000,
-            3,
-            "ok",
-        ),
-        s(
-            21,
-            4,
-            "anon",
-            "req",
-            asked(C1 - 1_000, C1 + 999, ""),
-            C1 - 1_000,
-            C1 + 1_000,
-            4,
-            "ok",
-        ),
-        s(
-            22,
-            4,
-            "anon",
-            "neg",
-            asked(C1 + 1_000, C1 + 1_999, ""),
-            C1 + 1_000,
-            C1 + 2_000,
-            5,
-            "ok",
-        ),
-        s(
-            23,
-            4,
-            "anon",
-            "req",
-            asked(
-                C1 + 5_000,
-                C1 + 5_999,
-                &format!(r#","saturated":[{{"second":{},"kinds":[1]}}]"#, C1 + 5_500),
-            ),
-            C1 + 5_000,
-            C1 + 6_000,
-            5,
-            "saturated",
-        ),
-        s(
-            24,
-            4,
-            "anon",
-            "req",
-            asked(NOV - 100, NOV + 99, ""),
-            NOV - 100,
-            NOV + 100,
-            5,
-            "ok",
-        ),
-        s(
-            25,
-            4,
-            "anon",
-            "req",
-            asked(C1 + 7_000, C1 + 7_999, ""),
-            C1 + 7_000,
-            C1 + 8_000,
-            0,
-            "open",
-        ),
-        s(
-            26,
-            4,
-            "auth",
-            "req",
-            asked(C1 + 9_000, C1 + 9_499, ""),
-            C1 + 9_000,
-            C1 + 9_500,
-            5,
-            "ok",
-        ),
-        // d: refused over C1, covering nothing
-        s(
-            30,
-            5,
-            "anon",
-            "req",
-            asked(C1 - 100, C1 + 99, ""),
-            C1 + 100,
-            C1 + 100,
-            3,
-            "refused_auth",
-        ),
-        // e: kind 1 skipped, the kinds as runs [first, last] (docs/spec/collect.md#sessions)
-        s(
-            40,
-            6,
-            "anon",
-            "req",
-            asked(C1 - 100, C1 + 99, r#","skipped":[[1,1],[7,7]]"#),
-            C1 - 100,
-            C1 + 100,
-            3,
-            "ok",
-        ),
-        // f: C1 is a saturated second
-        s(
-            50,
-            7,
-            "anon",
-            "req",
-            asked(
-                C1 - 100,
-                C1 + 99,
-                &format!(r#","saturated":[{{"second":{C1},"kinds":[1]}}]"#),
-            ),
-            C1 - 100,
-            C1 + 100,
-            3,
-            "saturated",
-        ),
-        // g: a NIP-77 session over C1 that a spot check found false
-        s(
-            60,
-            8,
-            "anon",
-            "neg",
-            asked(C1 - 100, C1 + 99, ""),
-            C1 + 100,
-            C1 + 100,
-            3,
-            "inconsistent",
-        ),
-        // h: live only, and a walk over C1 that is still open
-        s(
-            70,
-            9,
-            "anon",
-            "live",
-            r#"{"start":"EOSE"}"#.to_owned(),
-            0,
-            0,
-            1,
-            "ok",
-        ),
-        s(
-            71,
-            9,
-            "anon",
-            "req",
-            asked(C1 - 100, C1 + 99, ""),
-            C1 - 100,
-            C1 + 100,
-            0,
-            "open",
-        ),
-        // i: only kinds 0 and 3 kept, so kind 1 is skipped
-        s(
-            80,
-            10,
-            "anon",
-            "req",
-            asked(C1 - 100, C1 + 99, r#","kept":[[0,0],[3,3]]"#),
-            C1 - 100,
-            C1 + 100,
-            3,
-            "ok",
-        ),
+        // It began on 5 December, got to its end before midnight, and its last row is of the day after.
+        Reading {
+            before: (h(119, 30), FROM),
+            ..whole(OFF, h(119, 0), h(121, 0))
+        },
+        at(ANNOUNCED, 3),
+        neg(whole(UNSERVED, F1 + HOUR, F1 + 2 * HOUR)),
+        neg(at(UNSERVED_LATER, 2)),
+        at(LOGIN, 2),
+        at(IMPORT_READ, 1),
+        live(HEARD, h(1, 0)),
     ]
+}
+
+fn time(ms: i64) -> String {
+    format!("fromUnixTimestamp64Milli({ms}, 'UTC')")
 }
 
 /// The statements of one write of the fixture, with `bb.` and `bigbrotr.` as the files write them.
 fn statements() -> Vec<String> {
+    let list = |rows: Vec<String>| rows.join(", ");
     let mut out = Vec::new();
-    // each relay on a host of its own number, but address 3 on the host of relay 2: its host checks are those of b
-    let relays: Vec<String> = RELAYS
-        .iter()
-        .map(|(id, url)| {
-            let host = if *id == 3 { 2 } else { *id };
-            format!("({id}, '{url}', 'clearnet', {host}, fromUnixTimestamp64Milli({S0} - 30 * 86400000), 'listed')")
-        })
-        .collect();
+    // each relay on a host of its own number, with its alias
+    let relays = RELAYS.map(|(id, url)| {
+        let host = ALIASES
+            .iter()
+            .find(|(alias, _)| *alias == id)
+            .map_or(id, |(_, relay)| *relay);
+        format!(
+            "({id}, '{url}', 'clearnet', {host}, {}, 'listed')",
+            time(F1 - DAY)
+        )
+    });
     out.push(format!(
         "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES {}",
-        relays.join(", ")
+        list(relays.to_vec())
     ));
-    out.push("INSERT INTO relay_canon VALUES (3, 2, 1, now64(3), 'alias-test')".to_owned());
-    let t = |h: i64| format!("fromUnixTimestamp64Milli({})", S0 + h * HOUR);
+    let aliases =
+        ALIASES.map(|(alias, relay)| format!("({alias}, {relay}, 1, now64(3), 'alias-test')"));
+    out.push(format!(
+        "INSERT INTO relay_canon VALUES {}",
+        list(aliases.to_vec())
+    ));
+    // The day with provenance `off` is 6 December.
+    out.push(format!(
+        "INSERT INTO config_log (at, provenance) VALUES ({}, 'all'), ({}, 'off'), ({}, 'all')",
+        time(F1 - 2 * HOUR),
+        time(h(130, 0)),
+        time(h(132, 0))
+    ));
     out.push(format!(
         "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, alias_of, reason, round) VALUES \
          (1, {}, '', 'active', 'up', '', 0, 'validated', 0), \
@@ -575,37 +567,34 @@ fn statements() -> Vec<String> {
          (1, {}, 'dormant', 'dormant', 'down', 'refused', 0, 'round', 8), \
          (3, {}, '', 'active', 'up', '', 0, 'validated', 0), \
          (3, {}, 'active', 'alias', 'up', '', 2, 'alias-test', 0)",
-        t(-48),
-        t(-24),
-        t(-12),
-        t(-48),
-        t(-24)
+        time(h(-48, 0)),
+        time(h(-24, 0)),
+        time(h(-12, 0)),
+        time(h(-48, 0)),
+        time(h(-24, 0))
     ));
-    let bodies: Vec<String> = BODIES
-        .iter()
-        .map(|b| {
-            let sig = if b.level == "meta" {
-                "repeat('\\0', 64)".to_owned()
-            } else {
-                format!("unhex(repeat('{}', 2))", b.id)
-            };
-            format!(
-                "({}, unhex('{}'), {}, unhex('{}'), {sig}, {}, '{}', {}, '{}', {})",
-                b.kind,
-                b.pubkey,
-                b.created_at,
-                b.id,
-                b.tags,
-                b.content,
-                b.content.len() + 1,
-                b.level,
-                b.ins
-            )
-        })
-        .collect();
+    let bodies = BODIES.iter().map(|b| {
+        let sig = if b.level == "meta" {
+            "repeat('\\0', 64)".to_owned()
+        } else {
+            format!("unhex(repeat('{}', 2))", b.id)
+        };
+        format!(
+            "({}, unhex('{}'), {}, unhex('{}'), {sig}, {}, '{}', {}, '{}', {})",
+            b.kind,
+            b.pubkey,
+            b.created_at,
+            b.id,
+            b.tags,
+            b.content,
+            b.content.len() + 1,
+            b.level,
+            b.ins
+        )
+    });
     out.push(format!(
         "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES {}",
-        bodies.join(", ")
+        list(bodies.collect())
     ));
     // The locators, as the chain writes them for every body row.
     out.push("INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events".to_owned());
@@ -616,46 +605,70 @@ fn statements() -> Vec<String> {
          FROM events ARRAY JOIN tags AS t WHERE length(t[1]) = 1"
             .to_owned(),
     );
-    let sightings: Vec<String> = SIGHTINGS
-        .iter()
-        .map(|s| {
+    let changes = changes().into_iter().map(|c| {
+        let body = BODIES.iter().find(|b| b.id == c.id).unwrap();
+        format!(
+            "({}, unhex('{}'), {}, {}, '{}', '{}', {}, {}, {}, {})",
+            body.created_at,
+            c.id,
+            c.relay,
+            c.seq,
+            c.method,
+            c.access,
+            c.import_id,
+            time(c.noticed_ms),
+            c.noticed_ms / DAY,
+            body.kind
+        )
+    });
+    out.push(format!(
+        "INSERT INTO presence_changes (created_at, id, relay, seq, method, access, import_id, noticed_at, insert_day, kind) \
+         VALUES {}",
+        list(changes.collect())
+    ));
+    let readings = readings().into_iter().flat_map(|r| {
+        let (ended_ms, reached) = r.before;
+        let whole = r.method == "live" || reached <= r.t_from;
+        let before = Reading {
+            reached,
+            ended_ms,
+            outcome: if whole { "complete" } else { "interrupted" },
+            reason: if whole { "" } else { "turn-over" },
+            unserved: 0,
+            ..r.clone()
+        };
+        [before, r].map(|r| {
             format!(
-                "({}, unhex('{}'), {}, '{}', {}, fromUnixTimestamp64Milli({}), {}, {})",
-                s.created_at, s.id, s.relay, s.method, s.src, s.first_seen, s.ins, s.kind
+                "({}, {}, '{}', '{}', {}, {}, {}, {}, {}, '{}', '{}', {}, {})",
+                r.relay,
+                time(r.started_ms),
+                r.method,
+                r.access,
+                r.kinds,
+                r.t_from,
+                r.t_to,
+                r.reached,
+                time(r.ended_ms),
+                r.outcome,
+                r.reason,
+                r.unserved,
+                r.ended_ms / DAY
             )
         })
-        .collect();
+    });
     out.push(format!(
-        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES {}",
-        sightings.join(", ")
-    ));
-    let sessions: Vec<String> = sessions()
-        .iter()
-        .flat_map(|s| {
-            // the row written at open, then the final row, which replaces it in the merge
-            let row = |ended: i64, status: &str| {
-                format!(
-                    "({}, {}, '{}', '{}', '{}', {}, {}, fromUnixTimestamp64Milli({S0}), \
-                     fromUnixTimestamp64Milli({ended}), '{status}')",
-                    s.id, s.relay, s.access, s.method, s.filter, s.t_from, s.t_to
-                )
-            };
-            let last = (s.status != "open").then(|| row(S0 + s.ended_h * HOUR, s.status));
-            std::iter::once(row(0, "open")).chain(last)
-        })
-        .collect();
-    out.push(format!(
-        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) VALUES {}",
-        sessions.join(", ")
-    ));
-    // k is collected only through a connection row of collect (method 128)
-    out.push(format!(
-        "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) VALUES \
-         ('open', 11, 11, fromUnixTimestamp64Milli({S0}), 0, 1, 128, 'fail')"
+        "INSERT INTO readings (relay, started_at, method, access, kinds, t_from, t_to, reached, ended_at, outcome, reason, \
+           unserved, insert_day) VALUES {}",
+        list(readings.collect())
     ));
     out.push(format!(
-        "INSERT INTO samples VALUES (3, 12, unhex('{E1}'), {C1}, 1, 'known', 'served', fromUnixTimestamp64Milli({}), {INS})",
-        S0 + 2 * HOUR
+        "INSERT INTO current SELECT kind, pubkey, arrayFirst(t -> t[1] = 'd', tags)[2] AS d, max((created_at, bitNot(id))), \
+           count() FROM events WHERE kind IN (10002, 30023) AND ins = {INS} GROUP BY kind, pubkey, d"
+    ));
+    out.push(format!(
+        "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES \
+         ('e', unhex('{DELETED}'), unhex('{P4}'), '', {C2} + 5), \
+         ('v', unhex('{P3}'), unhex('{P3}'), 'wss://live.example wss://nowhere.example', {C2} + 5)"
     ));
     out.push(format!(
         "INSERT INTO relay_latest (host, relay, type, port, at, status, reason, ms, health) VALUES \
@@ -664,59 +677,57 @@ fn statements() -> Vec<String> {
          (2, 3, 'open', 0, {}, 'ok', '', 30, 'up'), \
          (2, 2, 'open', 0, {}, 'fail', 'timeout', NULL, 'down'), \
          (2, 0, 'dns', 0, {}, 'fail', 'dns', NULL, '')",
-        t(1),
-        t(1),
-        t(-24),
-        t(2),
-        t(1)
+        time(h(1, 0)),
+        time(h(1, 0)),
+        time(h(-24, 0)),
+        time(h(2, 0)),
+        time(h(1, 0))
     ));
     out.push(format!(
-        "INSERT INTO derived_state VALUES ('relay_latest', {INS}, 1, 1, NULL, [], [], 'ok', fromUnixTimestamp64Milli({S0}))"
+        "INSERT INTO derived_state VALUES ('relay_latest', {INS}, 1, 1, NULL, [], [], 'ok', {0}), \
+         ('current', {INS}, 1, 1, NULL, [], [], 'ok', {0})",
+        time(S0)
     ));
-    // removed 2026-10 as a whole: still running, which already marks the month removed
+    // The prune of 2026-10 still runs, which already marks the month removed.
     out.push(format!(
-        "INSERT INTO prune_log VALUES (1, fromUnixTimestamp64Milli({}), 'months', '[202610]', \
-         ['sightings', 'samples', 'events'], 'running', 2, 2, now64(3))",
-        i64::from(PRUNE_DAY) * 86_400_000 + HOUR
+        "INSERT INTO prune_log VALUES (1, {0}, 'months', '[202610]', ['presence_changes', 'events'], 'running', 2, 2, {0})",
+        time(h(1, 0))
     ));
     out
 }
 
-/// The tables that the fixture writes, whose merges stop so that each write stays a part of its own.
-const TABLES: [&str; 15] = [
+/// The tables that the fixture writes and that a merge changes.
+const TABLES: [&str; 14] = [
     "relays",
-    "relay_canon",
-    "relay_state_log",
     "events",
     "id_index",
     "by_time",
     "by_author",
     "tags",
-    "sightings",
-    "sessions",
-    "checks",
-    "samples",
+    "presence_changes",
+    "readings",
+    "current",
+    "deletion",
     "relay_latest",
+    "relay_canon",
     "derived_state",
     "prune_log",
 ];
 
-/// Stops the merges of the tables of the fixture, loads the relay map loader of the test, and writes the fixture
-/// once; the relay map holds the alias at once.
+async fn run(db: &TempDb, sql: &str) {
+    let done = db.clickhouse().query_raw(sql).execute().await;
+    done.unwrap_or_else(|e| panic!("{sql}: {e}"));
+}
+
+/// Stops the merges of the tables of the fixture, so that each write stays a part of its own, loads the relay map loader
+/// of the test, and writes the fixture once; the relay map holds the aliases at once.
 pub(crate) async fn write(db: &TempDb) {
-    let ch = db.clickhouse();
     for table in TABLES {
-        ch.query_raw(&format!("SYSTEM STOP MERGES {}.{table}", db.name()))
-            .execute()
-            .await
-            .unwrap();
+        run(db, &format!("SYSTEM STOP MERGES {}.{table}", db.name())).await;
     }
     crate::canon_loader(db).await;
     again(db).await;
-    ch.query_raw(&format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()))
-        .execute()
-        .await
-        .unwrap();
+    run(db, &format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name())).await;
 }
 
 /// Writes the fixture once more, as a replayed epoch does. The engine keeps every row of an insert, as it does for
@@ -731,6 +742,14 @@ pub(crate) async fn again(db: &TempDb) {
             .execute()
             .await
             .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+}
+
+/// Joins the parts of each table, so that one row of each key is left.
+pub(crate) async fn merge(db: &TempDb) {
+    for table in TABLES {
+        run(db, &format!("SYSTEM START MERGES {}.{table}", db.name())).await;
+        run(db, &format!("OPTIMIZE TABLE {table} FINAL")).await;
     }
 }
 

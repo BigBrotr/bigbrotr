@@ -89,34 +89,40 @@ FROM (SELECT *, if(kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEE
 SETTINGS do_not_merge_across_partitions_select_final = 1, correlated_subqueries_default_join_kind = 'left'
 COMMENT 'One row per event id. Slow: give a kind and a created_at range; one id is bb.event_by_id. content is NULL unless level = full. Exact: rows merged with FINAL, per month.';
 
+-- Not a view of bb: each address of the registry with its URL, and that of the relay that it counts as.
+CREATE OR REPLACE VIEW relay_names AS
+WITH known AS (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id)
+SELECT a.id AS id, a.url AS url, c.url AS relay
+FROM known AS a INNER JOIN known AS c ON c.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(a.id), a.id);
+
 CREATE OR REPLACE VIEW bb.presence_change (
   id         String        COMMENT 'Event id, lower-case hex.',
   created_at UInt64        COMMENT 'created_at of the event, Unix seconds.',
   kind       UInt16        COMMENT 'Kind of the event.',
   relay      String        COMMENT 'The canonical relay: the address, or the relay it is an alias of (relay map).',
-  seq        UInt16        COMMENT '0: the event appeared there; each change after it adds one.',
+  url        String        COMMENT 'The address that was read. Each address of a relay has changes of its own.',
+  seq        UInt16        COMMENT '0: the event appeared at the address; each change after it adds one.',
   change     Enum8('appeared' = 0, 'vanished' = 1) COMMENT 'What changed.',
-  method     Enum8('live' = 1, 'req' = 2, 'neg' = 3, 'import' = 4) COMMENT 'How it was noticed: live as it came, req by a reading, neg announced by NIP-77 and not served, import by an import.',
-  access     Enum8('anon' = 1, 'auth' = 2) COMMENT 'auth: noticed after a login (NIP-42).',
+  method     String        COMMENT 'How it was noticed: live as it came, req by a reading, neg announced by NIP-77 and not served, import by an import. A change that was noticed in two ways has two rows.',
+  access     String        COMMENT 'anon, or auth: noticed after a login (NIP-42).',
   import_id  Nullable(UInt16) COMMENT 'The import that brought the row; NULL for what this installation noticed.',
-  noticed_at DateTime64(3) COMMENT 'When it was noticed first, over the addresses of the relay, UTC milliseconds. The change itself can be older: bb.reading says when nobody looked.',
+  noticed_at DateTime64(3) COMMENT 'When it was noticed first, UTC milliseconds. The change itself can be older: bb.reading says when nobody looked.',
   insert_day Date          COMMENT 'The UTC day on which the first such row entered.'
 ) AS
--- grouped by numbers, and the address joined after it: a group with a text takes twice the CPU and spills sooner
-SELECT lower(hex(g.id)) AS id, g.created_at AS created_at, g.kind AS kind, r.url AS relay, g.seq AS seq,
-       CAST(toInt8(g.seq % 2), 'Enum8(\'appeared\' = 0, \'vanished\' = 1)') AS change, g.method AS method, g.access AS access,
+-- grouped by numbers, and the names joined after it: a group with a text takes twice the CPU and spills sooner
+SELECT lower(hex(g.id)) AS id, g.created_at AS created_at, g.kind AS kind, r.relay AS relay, r.url AS url, g.seq AS seq,
+       CAST(toInt8(g.seq % 2), 'Enum8(\'appeared\' = 0, \'vanished\' = 1)') AS change, toString(g.method) AS method, toString(g.access) AS access,
        nullIf(g.import_id, 0) AS import_id, CAST(g.noticed_at AS DateTime64(3)) AS noticed_at, toDate(g.insert_day) AS insert_day
-FROM (SELECT p.created_at AS created_at, p.id AS id,
-             dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(p.relay), p.relay) AS canonical,
-             p.seq AS seq, p.method AS method, p.access AS access, p.import_id AS import_id,
-             CAST(any(p.kind) AS UInt16) AS kind, min(p.noticed_at) AS noticed_at, min(p.insert_day) AS insert_day
+FROM (SELECT p.created_at AS created_at, p.id AS id, p.relay AS address, p.seq AS seq, p.method AS method, p.access AS access,
+             p.import_id AS import_id, CAST(any(p.kind) AS UInt16) AS kind, min(p.noticed_at) AS noticed_at,
+             min(p.insert_day) AS insert_day
       FROM bigbrotr.presence_changes AS p
-      GROUP BY p.created_at, p.id, canonical, p.seq, p.method, p.access, p.import_id) AS g
-INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = g.canonical
-COMMENT 'One row for each time that an event appeared on a relay or vanished from it. Slow: give a kind and a created_at range; one event is bb.presence_of. Exact: grouped by the key.';
+      GROUP BY p.created_at, p.id, p.relay, p.seq, p.method, p.access, p.import_id) AS g
+INNER JOIN bigbrotr.relay_names AS r ON r.id = g.address
+COMMENT 'One row for each time that an event appeared at an address of a relay or vanished from it, by how that was noticed. Whether a relay has an event at some moment is bb.presence. Slow: give a kind and a created_at range; one event is bb.presence_changes_of. Exact: grouped by the key.';
 
--- What the latest NIP-11 document of each address states, for bb.relay and bb.retention_horizon: an address whose latest
--- check got no document has no row. Not a view of bb.
+-- What the latest NIP-11 document of each address states, for bb.relay: an address whose latest check got no
+-- document has no row. Not a view of bb.
 CREATE OR REPLACE VIEW nip11_facts AS
 SELECT l.relay AS relay, d.facts AS facts
 FROM (SELECT relay, argMax(tuple(doc), at).1 AS doc   -- a tuple: argMax itself skips a NULL
@@ -183,8 +189,8 @@ CREATE OR REPLACE VIEW bb.reading (
   relay_id     UInt32                        COMMENT 'Registry number of the address.',
   started_at   DateTime64(3)                 COMMENT 'When the reading began, UTC milliseconds.',
   ended_at     DateTime64(3)                 COMMENT 'When it ended, or the last time that it was written while it went on.',
-  method       Enum8('live' = 1, 'req' = 2, 'neg' = 3) COMMENT 'live: it heard what came from started_at to ended_at; req: the past, in pages; neg: the past, its ids compared by NIP-77.',
-  access       Enum8('anon' = 1, 'auth' = 2) COMMENT 'auth: after a login (NIP-42).',
+  method       String                        COMMENT 'live: it heard what came from started_at to ended_at; req: the past, in pages; neg: the past, its ids compared by NIP-77.',
+  access       String                        COMMENT 'anon, or auth: after a login (NIP-42).',
   kinds        Array(Tuple(first UInt16, last UInt16)) COMMENT 'The kinds that were asked, as runs (first, last), both included.',
   t_from       Nullable(UInt64)              COMMENT 'req, neg: start of the created_at that was asked, included, Unix seconds.',
   t_to         Nullable(UInt64)              COMMENT 'req, neg: its end, excluded.',
@@ -198,7 +204,7 @@ CREATE OR REPLACE VIEW bb.reading (
   served_by_id UInt32                        COMMENT 'Not in the answers, and served when asked by id.',
   bytes        UInt64                        COMMENT 'Bytes received.'
 ) AS
-SELECT r.url AS url, s.relay AS relay_id, s.started_at AS started_at, s.ended_at AS ended_at, s.method AS method, s.access AS access,
+SELECT r.url AS url, s.relay AS relay_id, s.started_at AS started_at, s.ended_at AS ended_at, toString(s.method) AS method, toString(s.access) AS access,
        CAST(s.kinds, 'Array(Tuple(first UInt16, last UInt16))') AS kinds,
        if(s.method = 'live', NULL, s.t_from) AS t_from, if(s.method = 'live', NULL, s.t_to) AS t_to,
        if(s.method = 'live', NULL, s.reached) AS reached, s.outcome AS outcome, nullIf(toString(s.reason), '') AS reason,
@@ -215,7 +221,7 @@ CREATE OR REPLACE VIEW bb.kind_list (
 ) AS
 SELECT k.name AS kind_list, k.kinds AS kinds
 FROM bigbrotr.kind_lists AS k FINAL
-COMMENT 'One row per list of kinds that a live subscription named. A live session with a list says nothing of a kind outside it.';
+COMMENT 'One row per list of kinds that a live subscription named. A live reading with a list says nothing of a kind outside it.';
 
 CREATE OR REPLACE VIEW bb.relay_check_latest (
   relay      String        COMMENT 'The canonical relay (relay map).',
@@ -337,11 +343,9 @@ FROM (SELECT toUnixTimestamp64Milli(at) AS start, provenance,
       FROM bigbrotr.config_log)
 WHERE provenance = 'off';
 
-
--- The relays that collect read, per month of created_at, for the denominators of the counts by month
---: Store::denominators gives those of one month at any cut, this view those of each
--- month at the cut of coverage_month. relay = 0 stands for a month with no such relay. Not a view of bb: a reader takes
--- the denominators from the views that carry them.
+-- Not a view of bb: the relays that collect read, per month of created_at, for the denominators of the counts by month: a
+-- reader takes them from the views that carry them. Each month at the cut of coverage_month; relay = 0 stands for one with
+-- no such relay.
 CREATE OR REPLACE VIEW month_relays (
   month    Date                                 COMMENT 'Month of created_at, one that a relay has events of and that history asks for.',
   relay    UInt32                               COMMENT 'A canonical relay that collect read from the start of the month to the cut; 0: none.',
@@ -361,7 +365,7 @@ WITH
   -- the canonical relays that collect read up to the cut, each with the last time
   (SELECT groupArray((r, last)) FROM (
      SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(address), address) AS r, max(at) AS last
-     FROM (SELECT relay AS address, max(started_at) AS at FROM bigbrotr.readings WHERE started_at < cut GROUP BY relay
+     FROM (SELECT relay AS address, least(max(ended_at), cut) AS at FROM bigbrotr.readings WHERE started_at < cut GROUP BY relay
            UNION ALL
            SELECT relay, max(at) FROM bigbrotr.checks
            WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 AND at < cut GROUP BY relay)
@@ -1663,67 +1667,71 @@ FROM page AS e
 SETTINGS do_not_merge_across_partitions_select_final = 1
 COMMENT 'The event {id}, as bb.event: through id_index, then the events key. No row: not stored, or its insert day is not indexed yet.';
 
+-- What a reading proves is one rule, here and in event_presence: the last row of a reading got furthest; it says of the
+-- kinds that it asked what the relay had when it began, so nothing of the seconds after that; and nothing when its day has
+-- provenance `off`, or when an operator removed the month after it began. A removal by kind, author or id takes some
+-- events of a stretch and not the stretch: only event_presence reads it. One by `level` takes no event.
 CREATE OR REPLACE VIEW bb.coverage (
   t_from   UInt64 COMMENT 'Start of a stretch of created_at that was read, included, Unix seconds.',
   t_to     UInt64 COMMENT 'Its end, excluded.',
+  kinds    Array(Tuple(first UInt16, last UInt16)) COMMENT 'The kinds that were asked, as runs (first, last), both included. Readings that asked other kinds have stretches of their own.',
   readings UInt64 COMMENT 'The readings that make up the stretch.'
 ) AS
 WITH
-  target AS (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays
-             WHERE url = {relay:String}),
-  -- the removed months, sorted: [0, 2020-01-01) for 0, [2040-01-01, 2^64) for 1
-  (SELECT arraySort(groupUniqArray(multiIf(m = 0, (toUInt64(0), toUInt64(1577836800)),
-                                 m = 1, (toUInt64(2208988800), toUInt64(18446744073709551615)),
-                                 (toUInt64(toUInt16(makeDate(intDiv(m, 100), m % 100, 1))) * 86400,
-                                  toUInt64(toUInt16(addMonths(makeDate(intDiv(m, 100), m % 100, 1), 1))) * 86400))))
-   FROM (SELECT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) AS m FROM bigbrotr.prune_log FINAL
-         WHERE what IN ('months', 'provenance', 'keep'))) AS removed,
-  -- the last row of a reading got furthest, so no FINAL
-  own AS (SELECT min(reached) AS a, any(r.t_to) AS b FROM bigbrotr.readings AS r
-          WHERE relay IN (SELECT id FROM bigbrotr.relays
-                          WHERE dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) IN target)
+  -- the removed months, sorted, each with the end of its last removal: [0, 2020-01-01) for 0, [2040-01-01, 2^64) for 1
+  (SELECT arraySort(groupArray((multiIf(m = 0, toUInt64(0), m = 1, toUInt64(2208988800), toUInt64(toUInt16(first)) * 86400),
+                                multiIf(m = 0, toUInt64(1577836800), m = 1, toUInt64(18446744073709551615),
+                                        toUInt64(toUInt16(addMonths(first, 1))) * 86400), ended)))
+   FROM (SELECT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) AS m, makeDate(intDiv(m, 100), m % 100, 1) AS first,
+                max(if(state = 'running', toDateTime64('2299-12-31 00:00:00', 3, 'UTC'), updated)) AS ended
+         FROM bigbrotr.prune_log FINAL
+         WHERE what IN ('months', 'provenance', 'keep') GROUP BY m)) AS removed,
+  own AS (SELECT relay, started_at, method, kinds AS asked, reached AS a, least(t_to, toUInt64(toUnixTimestamp(started_at)) + 1) AS b,
+                 arrayFilter(x -> x.3 >= started_at AND x.2 > a AND x.1 < b, removed) AS cuts
+          FROM bigbrotr.readings FINAL
+          WHERE relay IN (SELECT id FROM bigbrotr.relay_names
+                          WHERE relay IN (SELECT relay FROM bigbrotr.relay_names WHERE url = {relay:String}))
             AND method != 'live' AND toString(method) = {method:String} AND toString(access) = {access:String}
-            AND insert_day NOT IN (SELECT off FROM bigbrotr.off_days)
-          GROUP BY relay, started_at, method HAVING a < b),
-  pieces AS (
-    SELECT p.1 AS a, p.2 AS b
-    FROM (SELECT a, b, arrayFilter(c -> c.2 > a AND c.1 < b, removed) AS gone FROM own)
-    ARRAY JOIN arrayFilter(p -> p.1 < p.2,
-                 arrayMap((f, t) -> (greatest(f, a), least(t, b)), arrayConcat([a], arrayMap(c -> c.2, gone)),
-                          arrayConcat(arrayMap(c -> c.1, gone), [b]))) AS p),
+            AND a < b AND insert_day NOT IN (SELECT off FROM bigbrotr.off_days)),
+  pieces AS (SELECT relay, started_at, asked, piece.1 AS a, piece.2 AS b
+             FROM own ARRAY JOIN arrayZip(arrayPushFront(cuts.2, own.a), arrayPushBack(cuts.1, own.b)) AS piece
+             WHERE piece.1 < piece.2),
   -- a piece that starts after every earlier end starts a new stretch
-  ordered AS (SELECT a, b, max(b) OVER (ORDER BY a, b ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS reach FROM pieces)
-SELECT min(a) AS t_from, max(b) AS t_to, count() AS readings
-FROM (SELECT a, b, countIf(a > reach OR reach = 0) OVER (ORDER BY a, b ROWS UNBOUNDED PRECEDING) AS g FROM ordered)
-GROUP BY g
-COMMENT 'The stretches of created_at that readings of the relay {relay} got through, by method and access: what bb.presence_change does not say of such a time, the relay did not have. The months that an operator removed are left out.';
+  ordered AS (SELECT *, max(b) OVER (PARTITION BY asked ORDER BY a, b ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS reach
+              FROM pieces)
+SELECT min(a) AS t_from, max(b) AS t_to, CAST(asked, 'Array(Tuple(first UInt16, last UInt16))') AS kinds, uniqExact(relay, started_at) AS readings
+FROM (SELECT *, countIf(a > reach) OVER (PARTITION BY asked ORDER BY a, b ROWS UNBOUNDED PRECEDING) AS stretch FROM ordered)
+GROUP BY asked, stretch
+COMMENT 'The stretches of created_at that readings of the relay {relay} got through, by method, access and the kinds that they asked. An event of such a time and kind that bb.presence_change does not name was not there when it was read, but for one that the relay announced and did not serve (unserved of bb.reading). A month that an operator removed counts again from the next reading on.';
 
 CREATE OR REPLACE VIEW bb.presence_changes_of (
   id         String           COMMENT 'Event id, lower-case hex.',
   relay      String           COMMENT 'The canonical relay (relay map).',
-  seq        UInt16           COMMENT '0: the event appeared there; each change after it adds one.',
+  url        String           COMMENT 'The address that was read. Each address of a relay has changes of its own.',
+  seq        UInt16           COMMENT '0: the event appeared at the address; each change after it adds one.',
   change     Enum8('appeared' = 0, 'vanished' = 1) COMMENT 'What changed.',
   method     String           COMMENT 'live, req, neg (announced, not served) or import.',
   access     String           COMMENT 'anon or auth.',
   import_id  Nullable(UInt16) COMMENT 'The import that brought the row; NULL for what this installation noticed.',
-  noticed_at DateTime64(3)    COMMENT 'When it was noticed first, over the addresses of the relay, UTC milliseconds.',
-  delay_ms   Nullable(Int64)  COMMENT 'noticed_at - created_at in milliseconds, for an event that came live here; else NULL.'
+  noticed_at DateTime64(3)    COMMENT 'When it was noticed first, UTC milliseconds.',
+  delay_ms   Nullable(Int64)  COMMENT 'noticed_at - created_at in milliseconds, for an event that first came live here; else NULL.'
 ) AS
 WITH loc AS (SELECT created_at FROM bigbrotr.id_index
              WHERE id8 = substring(unhex({id:String}), 1, 8))   -- every id8 match: prefixes collide
-SELECT lower({id:String}) AS id, r.url AS relay, p.seq AS seq,
-       CAST(toInt8(p.seq % 2), 'Enum8(\'appeared\' = 0, \'vanished\' = 1)') AS change,
-       toString(p.method) AS method, toString(p.access) AS access, nullIf(p.import_id, 0) AS import_id,
-       CAST(min(p.noticed_at) AS DateTime64(3)) AS noticed_at,
+SELECT lower({id:String}) AS id, r.relay AS relay, r.url AS url, g.seq AS seq,
+       CAST(toInt8(g.seq % 2), 'Enum8(\'appeared\' = 0, \'vanished\' = 1)') AS change,
+       toString(g.method) AS method, toString(g.access) AS access, nullIf(g.import_id, 0) AS import_id,
+       CAST(g.noticed_at AS DateTime64(3)) AS noticed_at,
        -- a created_at from year 10000 on has no delay that fits: NULL
-       if(p.method = 'live' AND p.import_id = 0 AND any(p.created_at) < 253402300800,
-          toUnixTimestamp64Milli(min(p.noticed_at)) - toInt64(any(p.created_at)) * 1000, NULL) AS delay_ms
-FROM bigbrotr.presence_changes AS p
-INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
-        ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(p.relay), p.relay)
-WHERE p.created_at IN (SELECT created_at FROM loc) AND p.id = unhex({id:String})
-GROUP BY r.url, p.seq, p.method, p.access, p.import_id
-COMMENT 'Where the event {id} appeared, and where it vanished, relay by relay. No row when provenance was off: config_log tells not recorded from no relay.';
+       if(g.method = 'live' AND g.seq = 0 AND g.created_at < 253402300800,
+          toUnixTimestamp64Milli(g.noticed_at) - toInt64(g.created_at) * 1000, NULL) AS delay_ms
+FROM (SELECT p.relay AS address, p.seq AS seq, p.method AS method, p.access AS access, p.import_id AS import_id,
+             any(p.created_at) AS created_at, min(p.noticed_at) AS noticed_at
+      FROM bigbrotr.presence_changes AS p
+      WHERE p.created_at IN (SELECT created_at FROM loc) AND p.id = unhex({id:String})
+      GROUP BY p.relay, p.seq, p.method, p.access, p.import_id) AS g
+INNER JOIN bigbrotr.relay_names AS r ON r.id = g.address
+COMMENT 'Where the event {id} appeared, and where it vanished, address by address. No row when provenance was off: config_log tells not recorded from no relay.';
 
 CREATE OR REPLACE VIEW bb.events_of (
   id          String                                       COMMENT 'Event id, lower-case hex.',
@@ -1923,11 +1931,6 @@ WHERE (length(a) > 100
 SETTINGS do_not_merge_across_partitions_select_final = 1
 COMMENT 'The events with the single-letter tag {name} = {value}, through the tags locator. A tag of more than 100 authors is slow: it reads the kinds and months of its events. An event at level meta keeps only d, and only of an addressable kind.';
 
--- bb.coverage and bb.presence read what every address that the relay map counts as the relay asked, and the removed
--- windows from prune_log (docs/spec/data.md#presence): the arg of months, provenance and keep is the JSON array of the
--- removed months, as mon(created_at) values. A row by kind, author or id removes some events of a window, not the
--- window, so only bb.presence reads it; a level row removes no sighting and no event, so neither does.
-
 CREATE OR REPLACE VIEW bb.relay_reach (
   relay           String           COMMENT 'The canonical relay (relay map).',
   network         Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4, 'import' = 5) COMMENT 'Its network: compare times only inside one, a Tor circuit adds seconds.',
@@ -2072,17 +2075,19 @@ FROM (SELECT target, author, del_ca, url
       ARRAY JOIN urls AS url) AS s
 INNER JOIN (SELECT DISTINCT id, url FROM bigbrotr.relays) AS r ON r.url = s.url;
 
--- Not a view of bb: what the jobs of the removals share. The rows of `presence_changes` that say that a copy vanished, of a range
--- of its key and of the insert days {d1} to {d2}, each on the canonical relay with its removal cause, the first that holds in event_causes:
--- `retention` is no cause of such a row. An event of a restricted kind has none.
+-- Not a view of bb: what the jobs of the removals share. Each time that a canonical relay lost an event, of a range of the
+-- key of `presence_changes` and of the insert days {d1} to {d2}, with its cause, the first that holds in event_causes. A
+-- relay loses an event when an address of it says so and none said it before, in the order in which the changes entered: so
+-- each loss is of one day, whichever days are asked. An event of a restricted kind has none.
 CREATE OR REPLACE VIEW gone_causes AS
-WITH ahead AS (    -- the versions dated more than a day after their arrival, which never win (docs/spec/data.md#current-state)
+WITH moved AS (
+  SELECT created_at, id FROM bigbrotr.presence_changes
+  WHERE seq % 2 = 1 AND import_id = 0 AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+    AND insert_day BETWEEN {d1:UInt16} AND {d2:UInt16}),
+  ahead AS (    -- the versions dated more than a day after their arrival, which never win (docs/spec/data.md#current-state)
   SELECT created_at, id FROM bigbrotr.presence_changes
   WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-    AND (created_at, id) IN (
-      SELECT created_at, id FROM bigbrotr.presence_changes
-      WHERE seq % 2 = 1 AND import_id = 0 AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-        AND insert_day BETWEEN {d1:UInt16} AND {d2:UInt16})
+    AND (created_at, id) IN (SELECT created_at, id FROM moved)
     AND (kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999)
     AND created_at > toUInt64(toUnixTimestamp(noticed_at)) + 86400
     AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')),
@@ -2091,10 +2096,7 @@ WITH ahead AS (    -- the versions dated more than a day after their arrival, wh
     WHERE target IN (
       SELECT substring(pubkey, 1, 32) FROM bigbrotr.events
       WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-        AND (created_at, id) IN (
-          SELECT created_at, id FROM bigbrotr.presence_changes
-          WHERE seq % 2 = 1 AND import_id = 0 AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-            AND insert_day BETWEEN {d1:UInt16} AND {d2:UInt16}))
+        AND (created_at, id) IN (SELECT created_at, id FROM moved))
     GROUP BY author, relay)
 SELECT g.created_at AS created_at, g.id AS id, g.relay AS relay, g.at AS at, g.ins AS ins, ev.kind AS kind,
        multiIf(ev.superseded OR ev.unplaced AND (g.created_at, g.id) IN (SELECT created_at, id FROM ahead), 'superseded',
@@ -2102,13 +2104,19 @@ SELECT g.created_at AS created_at, g.id AS id, g.relay AS relay, g.at AS at, g.i
                  OR ifNull(named.hit = 1 AND named.until_ca >= g.created_at, 0), 'deleted',
                ev.expires > 0 AND ev.expires <= toUnixTimestamp(g.at), 'expired',
                'unexplained') AS cause
-FROM (SELECT t.created_at AS created_at, t.id AS id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(t.relay), t.relay) AS relay,
-             min(t.noticed_at) AS at, min(t.insert_day) AS ins
-      FROM bigbrotr.presence_changes AS t
-      WHERE t.seq % 2 = 1 AND t.import_id = 0 AND t.created_at BETWEEN {a:UInt64} AND {b:UInt64}
-        AND t.id BETWEEN unhex({i:String}) AND unhex({j:String})
-        AND t.insert_day BETWEEN {d1:UInt16} AND {d2:UInt16}
-      GROUP BY created_at, id, relay, t.seq) AS g
+FROM (SELECT created_at, id, relay, arrayJoin(lost) AS m, m.1 AS ins, m.2 AS at
+      FROM (SELECT created_at, id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(address), address) AS relay,
+                   arraySort(groupArray((day, noticed, seq))) AS every,
+                   arrayFilter((m, i) -> m.3 % 2 = 1 AND m.1 >= {d1:UInt16} AND (i = 1 OR every[i - 1].3 % 2 = 0),
+                               every, arrayEnumerate(every)) AS lost
+            FROM (SELECT t.created_at AS created_at, t.id AS id, t.relay AS address, t.seq AS seq,
+                         min(t.noticed_at) AS noticed, min(t.insert_day) AS day
+                  FROM bigbrotr.presence_changes AS t
+                  WHERE t.import_id = 0 AND t.created_at BETWEEN {a:UInt64} AND {b:UInt64}
+                    AND t.id BETWEEN unhex({i:String}) AND unhex({j:String})
+                    AND (t.created_at, t.id) IN (SELECT created_at, id FROM moved)
+                  GROUP BY t.created_at, t.id, t.relay, t.seq HAVING day <= {d2:UInt16})
+            GROUP BY created_at, id, relay)) AS g
 INNER JOIN bigbrotr.event_causes(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String},
                                  d1 = {d1:UInt16}, d2 = {d2:UInt16}, gone = 1, source = '^events$') AS ev
         ON ev.created_at = g.created_at AND ev.id = g.id
@@ -2117,24 +2125,16 @@ LEFT JOIN (SELECT author, relay, until_ca, hit FROM vanished WHERE relay != 0) A
        ON named.author = ev.pubkey AND named.relay = g.relay
 WHERE ev.kind NOT IN (SELECT kind FROM bigbrotr.kinds WHERE has(marks, 'restricted'));
 
--- The newest horizon above each second, per relay and range of kinds, as steps: one holds from `t_from` up to the next one.
--- `last_auth`: of the authenticated audits alone, as an anonymous one says nothing of what only such sessions got. The
--- time zero: none.
-CREATE OR REPLACE VIEW horizon_steps AS
-SELECT r, k_from, t AS t_from, maxIf(at, lo <= t AND t < hi) AS last, maxIf(at, lo <= t AND t < hi AND auth) AS last_auth
-FROM (SELECT r, k_from, at, auth, t_from AS lo, t_min AS hi,
-             arrayJoin(groupUniqArrayArray([t_from, t_min]) OVER (PARTITION BY r, k_from)) AS t
-      FROM bigbrotr.horizon_ranges(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}, every = 0))
-GROUP BY r, k_from, t;
-
--- Not a view of bb: the presence rule for one event, for one canonical relay or, with relay = '', for every relay that
--- collect read up to {at} and every other one that an import names. Up to {at} the last change of the event on a relay
--- says whether it is there. With no change a reading that looked says that it is not, and with none nobody knows.
+-- Not a view of bb: the presence rule for one event at {at}, for one canonical relay or, with relay = '', for every relay
+-- that collect read up to then and every other one that an import names. What the record saw last holds, over the addresses
+-- of the relay: a change says that the event is there or vanished; a reading that got to it says that it is still there on an
+-- address that had it, and that it is not there on another one. The word of an import counts where this installation
+-- noticed no change. With no such thing nobody knows, and `reason` says why.
 -- The engine plans a scalar again wherever a nested part uses it, and an argument of a view is a literal, so the event is
 -- found once (event_facts) and its facts come as one argument: whether the record knows it, whether its body was removed,
 -- created_at, the kind, the author (hex; the first 4 bytes of a removed one), the d tag as its hash and its first 128
 -- bytes (hex: the tag can be as long as an event, and a statement cannot; one signer can have millions of tags of one
--- kind, and the first bytes find the row by the key), the expiration and the insert day.
+-- kind, and the first bytes find the row by the key), the expiration and the insert day (0: not known).
 CREATE OR REPLACE VIEW event_presence AS
 WITH
   {at:DateTime64(3)} AS t,
@@ -2143,11 +2143,12 @@ WITH
   event.1 AS known, event.2 AS gone, event.3 AS ca, event.4 AS k, event.5 AS author, event.7 AS expires,
   toYYYYMM(toDateTime(least(ca, 4294967295), 'UTC')) AS month,
   -- the actions that removed the event or its copies: how many, the last start day of one that still runs (0: none
-  -- runs), and the newest, where one that found nothing, so names no table, comes after every other. An id row names the
-  -- event, so it holds also when no table knows the id any more. A kind row with no month and an author row end at their
-  -- start: a body that is here and newer came after them.
+  -- runs), the newest, where one that found nothing, so names no table, comes after every other, and the end of the last
+  -- one. An id row names the event, so it holds also when no table knows the id any more. A kind row with no month and an
+  -- author row end at their start: a body that is here and newer came after them.
   (SELECT (count(), toUInt16(toDate(maxIf(at, state = 'running'), 'UTC')),
-           argMax((id, toString(what), toUnixTimestamp64Milli(at)), (notEmpty(tables), id)))
+           argMax((id, toString(what), toUnixTimestamp64Milli(at)), (notEmpty(tables), id)),
+           if(countIf(state = 'running') > 0, toDateTime64('2299-12-31 00:00:00', 3, 'UTC'), max(updated)))
    FROM bigbrotr.prune_log FINAL
    WHERE if(what = 'id', position(arg, concat('"', lower(hex(eid)), '"')) > 0,
             known = 1 AND multiIf(
@@ -2164,31 +2165,33 @@ WITH
   (SELECT groupArray(id) FROM bigbrotr.relays
    WHERE {relay:String} != '' AND dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) IN (
      SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays WHERE url = {relay:String})) AS addr,
-  -- the changes up to the instant, each at the first time that an address of the relay had it. An action that is done has
-  -- deleted all that it removes, so a row that is still here was written after it; beside one that runs only those
-  -- written after its day count.
+  -- the changes up to the instant, each at the first time that it was noticed. An action that is done has deleted all that
+  -- it removes, so a row that is still here was written after it; beside one that runs only those written after its day
+  -- count.
   changes AS (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c, relay AS address, seq,
-                     import_id, method, access, min(p.noticed_at) AS noticed
+                     import_id, method, access, CAST(min(p.noticed_at) AS DateTime64(3)) AS noticed
               FROM bigbrotr.presence_changes AS p
               WHERE created_at = ca AND id = eid AND known = 1
               GROUP BY relay, seq, import_id, method, access
               HAVING noticed <= t AND min(p.insert_day) > removal.2),
-  -- the last change of each address by this installation, and by each import: what another installation says holds only
-  -- where this one says nothing
-  stands AS (SELECT c, address, import_id, max(seq) % 2 = 0 AS is_there,
-                    argMin((toString(method), toString(access), nullIf(import_id, 0), toUnixTimestamp64Milli(noticed), noticed),
-                           (-toInt32(seq), method = 'neg', access, noticed)) AS last
-             FROM changes GROUP BY c, address, import_id),
-  -- of the addresses of a relay one that has the event says that the relay has it
-  copy AS (SELECT c, max(import_id = 0) AS is_ours,
-                  argMin((is_there, last), (import_id != 0, NOT is_there, last.1 = 'neg', last.2, last.5)) AS now
-           FROM stands GROUP BY c),
-  history AS (SELECT c, arraySort(groupArray((noticed, if(seq % 2 = 0, 'appeared', 'vanished'), toString(method)))) AS all
-            FROM (SELECT c, seq, argMin(q.method, (q.method = 'neg', q.noticed)) AS method, min(q.noticed) AS noticed
-                  FROM changes AS q WHERE q.import_id = 0 GROUP BY c, address, seq)
-            GROUP BY c),
-  -- no reading proves the absence of a restricted kind. With no row in kinds, which
-  -- no migrate leaves, every kind counts as one: never an absence that is not proven.
+  -- each change once, with the way that says most: one that was served, then one that needs no login; whether it is the
+  -- last one of its address by this installation or by one import; and whether its word counts
+  steps AS (SELECT c, address, import_id, seq, seq % 2 = 0 AS is_there, min(noticed) AS first, max(noticed) AS changed,
+                   argMin((toString(method), toString(access), nullIf(import_id, 0), toUnixTimestamp64Milli(noticed), noticed),
+                          (method = 'neg', access, noticed)) AS best,
+                   seq = max(seq) OVER (PARTITION BY address, import_id) AS is_last,
+                   import_id = 0 OR min(import_id) OVER (PARTITION BY c) > 0 AS counts
+            FROM changes GROUP BY c, address, import_id, seq),
+  -- of the addresses of a relay the newest that has it, the newest that lost it, and all that have it; and the changes of
+  -- the relay, where one of an address that says what another one said before is none
+  copy AS (SELECT c, argMaxIf((best, changed), changed, is_last AND counts AND is_there) AS has,
+                  argMaxIf((best, changed), changed, is_last AND counts AND NOT is_there) AS lost,
+                  groupArrayIf(address, is_last AND is_there AND import_id = 0) AS held,
+                  arraySort(groupArrayIf((first, is_there, seq, best.1), import_id = 0)) AS every,
+                  arrayFilter((m, i) -> i = 1 OR m.2 != every[i - 1].2, every, arrayEnumerate(every)) AS moves
+           FROM steps GROUP BY c),
+  -- no reading proves the absence of a restricted kind. With no row in kinds, which no migrate leaves, every kind counts
+  -- as one: never an absence that is not proven.
   (SELECT count() = 0 OR countIf(kind = k AND has(marks, 'restricted')) > 0 FROM bigbrotr.kinds) AS restricted,
   -- Why it vanished: the rule of event_causes for this one event, by the keys of its facts, because that view
   -- would cost as much as the rest of this one. An event whose body was removed has no cause.
@@ -2233,21 +2236,28 @@ WITH
         SELECT url FROM (SELECT arrayJoin(splitByChar(' ', scope)) AS url FROM bigbrotr.deletion
                          WHERE tk = 'v' AND target = unhex(event.5) AND author = unhex(event.5) AND del_ca >= ca)
         WHERE url IN (SELECT url FROM bigbrotr.relays)))) AS vanished,
-  -- the readings that ended up to the instant and asked for its time and kind: the last row of each got furthest, so no
-  -- FINAL has to look at the others first
-  looked AS (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c, reached <= ca AS proves,
-                    outcome = 'refused' AS is_refused, started_at,
+  -- since when it can be somewhere: one that is dated ahead was there before its date
+  least(ca, if(event.8 = 0, ca, (toUInt64(event.8) + 1) * 86400), 4294967295) AS made,
+  -- the readings that ended up to the instant and asked for its time and kind once it could be there
+  looked AS (SELECT a.c AS c, started_at, reached <= ca AS is_read, outcome = 'refused' AS is_refused, has(g.held, relay) AS holds,
+                    is_read AND started_at > removal.4
+                      -- a reading of a day that recorded no copies would not say that it found it
+                      AND insert_day NOT IN (SELECT off FROM bigbrotr.off_days)
+                      -- an id that it announced and did not serve has no row when the record did not hold it yet
+                      AND (method != 'neg' OR unserved = 0 OR event.8 BETWEEN 1 AND toUInt16(toDate(started_at, 'UTC')) - 1)
+                      -- a copy that only a login gets, or that is only announced: another reading is silent on it
+                      AND (access = 'auth' OR g.has.1.2 != 'auth') AND (method = 'neg' OR g.has.1.1 != 'neg') AS proves,
                     (toString(method), toString(access), toUnixTimestamp64Milli(started_at), toUnixTimestamp64Milli(ended_at),
                      t_from, t_to, reached, toString(outcome), toString(reason)) AS row
-             FROM bigbrotr.readings
-             WHERE known = 1 AND ({relay:String} = '' OR relay IN addr) AND method != 'live' AND t_from <= ca AND ca < t_to
-               AND arrayExists(r -> r.1 <= k AND k <= r.2, kinds) AND ended_at <= t
-               AND insert_day NOT IN (SELECT off FROM bigbrotr.off_days)
-             ORDER BY ended_at DESC LIMIT 1 BY relay, started_at, method),
-  facts AS (SELECT c, countIf(proves) AS proving, maxIf(started_at, proves) AS absent_at,
-                   argMaxIf(row, started_at, proves) AS proving_row,
-                   countIf(is_refused AND NOT proves) AS refusals,
-                   argMaxIf(row, started_at, is_refused AND NOT proves) AS refused_row
+             FROM (SELECT *, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c
+                   FROM bigbrotr.readings FINAL
+                   WHERE known = 1 AND ({relay:String} = '' OR relay IN addr) AND method != 'live' AND t_from <= ca AND ca < t_to
+                     AND arrayExists(r -> r.1 <= k AND k <= r.2, kinds) AND started_at >= toDateTime64(made, 3, 'UTC')
+                     AND ended_at <= t) AS a
+             LEFT JOIN copy AS g ON g.c = a.c),
+  facts AS (SELECT c, maxIf(started_at, proves AND holds) AS found, argMaxIf((started_at, row), started_at, proves AND NOT holds) AS missed,
+                   countIf(is_read) AS reads, argMaxIf(row, started_at, is_read) AS last_read,
+                   countIf(is_refused AND NOT is_read) AS refusals, argMaxIf(row, started_at, is_refused AND NOT is_read) AS refused
             FROM looked GROUP BY c),
   'Tuple(change Tuple(method String, access String, import_id Nullable(UInt16), noticed_ms Int64))' AS change_json,
   'Tuple(reading Tuple(method String, access String, started_ms Int64, ended_ms Int64, t_from UInt64, t_to UInt64, reached UInt64, outcome String, reason String))'
@@ -2255,22 +2265,27 @@ WITH
   -- why it vanished, for a change that was noticed at this instant
   w -> multiIf(replaced, 'superseded', deleted OR hasAny(vanished, [0, u.id]), 'deleted',
                expires > 0 AND expires <= toUnixTimestamp(w), 'expired', 'unexplained') AS cause_of,
-  g.now.2 AS shown,
-  multiIf(empty(shown.1), 'none', NOT g.now.1, 'vanished', shown.1 = 'neg', 'announced', 'served') AS state
+  NOT restricted AND NOT stale AS is_provable,
+  if(is_provable, greatest(g.has.2, f.found), g.has.2) AS there,
+  is_provable AND notEmpty(f.missed.2.1) AS is_missed,
+  multiIf(notEmpty(g.has.1.1) AND there >= greatest(g.lost.2, if(is_missed, f.missed.1, g.lost.2)), if(g.has.1.1 = 'neg', 'announced', 'served'),
+          notEmpty(g.lost.1.1) AND NOT restricted AND (empty(g.has.1.1) OR g.lost.2 > there), 'vanished',
+          is_missed, 'missed', 'none') AS state,
+  if(state = 'vanished', g.lost.1, g.has.1) AS shown
 SELECT lower({id:String}) AS id, u.url AS relay,
-       multiIf(state = 'vanished', 'absent', state != 'none', state, removed > 0 OR restricted, 'unknown',
-               f.proving > 0 AND NOT stale, 'absent', 'unknown') AS presence,
-       multiIf(presence != 'unknown', NULL, removed > 0, 'removed', restricted, 'restricted_kind', f.proving > 0, 'not_provable',
+       multiIf(state IN ('vanished', 'missed'), 'absent', state != 'none', state, 'unknown') AS presence,
+       multiIf(presence != 'unknown', NULL, removed > 0, 'removed', restricted, 'restricted_kind', f.reads > 0, 'not_provable',
                f.refusals > 0, 'refused', 'not_asked') AS reason,
-       multiIf(state = 'vanished', shown.5, presence = 'absent', f.absent_at, NULL) AS absent_as_of,
+       multiIf(state = 'vanished', shown.5, state = 'missed', f.missed.1, NULL) AS absent_as_of,
        if(state = 'vanished', cause_of(shown.5), NULL) AS cause,
-       multiIf(state != 'none', toJSONString(CAST(tuple((shown.1, shown.2, shown.3, shown.4)), change_json)),
-               presence = 'absent' OR reason = 'not_provable', toJSONString(CAST(tuple(f.proving_row), reading_json)),
+       multiIf(state = 'missed', toJSONString(CAST(tuple(f.missed.2), reading_json)),
+               state != 'none', toJSONString(CAST(tuple((shown.1, shown.2, shown.3, shown.4)), change_json)),
                reason = 'removed', toJSONString(CAST(tuple(removal.3), 'Tuple(prune Tuple(id UInt64, what String, at_ms Int64))')),
-               reason = 'refused', toJSONString(CAST(tuple(f.refused_row), reading_json)),
+               reason = 'not_provable', toJSONString(CAST(tuple(f.last_read), reading_json)),
+               reason = 'refused', toJSONString(CAST(tuple(f.refused), reading_json)),
                '{}') AS proof,
        -- every change that this installation noticed up to the instant, one that says vanished with its cause, else how
-       arrayMap(m -> (m.2, toUnixTimestamp64Milli(m.1), if(m.2 = 'vanished', cause_of(m.1), m.3)), n.all) AS moves
+       arrayMap(m -> (if(m.2, 'appeared', 'vanished'), toUnixTimestamp64Milli(m.1), if(m.2, m.4, cause_of(m.1))), g.moves) AS moves
 FROM (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays WHERE id IN (
         SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) FROM (
           SELECT relay FROM bigbrotr.readings WHERE {relay:String} = '' AND started_at <= t GROUP BY relay
@@ -2283,7 +2298,6 @@ FROM (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays WHERE id
       GROUP BY id) AS u
 LEFT JOIN copy AS g ON g.c = u.id
 LEFT JOIN facts AS f ON f.c = u.id
-LEFT JOIN history AS n ON n.c = u.id
 WHERE known = 1 OR removed > 0
 SETTINGS join_use_nulls = 0;
 
@@ -2310,7 +2324,9 @@ WITH
   (SELECT groupArray(((kind, created_at, toFixedString(substring(pubkey, 1, 4), 4)), id, facts)) FROM bigbrotr.stored_facts
    WHERE (startsWith(pubkey, l[1].3) OR startsWith(pubkey, l[2].3) OR startsWith(pubkey, l[3].3) OR startsWith(pubkey, l[4].3)
           OR startsWith(pubkey, l[5].3) OR startsWith(pubkey, l[6].3) OR startsWith(pubkey, l[7].3) OR startsWith(pubkey, l[8].3))
-     AND has(l, (kind, created_at, substring(pubkey, 1, 4))) AND substring(id, 1, 8) = substring(eid, 1, 8)) AS stored,
+     AND has(l, (kind, created_at, substring(pubkey, 1, 4)))
+     -- every id with its first 8 bytes, as a range that the key can use: one author can have any number of events in a second
+     AND id BETWEEN toFixedString(substring(eid, 1, 8), 32) AND toFixedString(concat(substring(eid, 1, 8), unhex(repeat('ff', 24))), 32)) AS stored,
   arrayFilter(x -> x.2 = eid, stored) AS body,
   arrayFilter(x -> NOT has(stored.1, x), l) AS lost
 SELECT if(notEmpty(body), body[1].3,
@@ -2319,28 +2335,28 @@ SELECT if(notEmpty(body), body[1].3,
 CREATE OR REPLACE VIEW bb.presence (
   id           String                  COMMENT 'Event id, lower-case hex.',
   relay        String                  COMMENT 'The canonical relay (relay map).',
-  presence     String                  COMMENT 'served, announced (only NIP-77 announcements), absent, or unknown at the instant at.',
-  reason       Nullable(String)        COMMENT 'For unknown: not_asked, refused, not_provable, restricted_kind or removed; else NULL.',
-  absent_as_of Nullable(DateTime64(3)) COMMENT 'For absent: the start of the session that proves it, or that found the removal; else NULL.',
-  cause        Nullable(String)        COMMENT 'For absent by a removal: retention, superseded, deleted, expired or unexplained, by the record of now; else NULL.',
-  proof        String                  COMMENT 'The evidence as JSON: the first sighting, the proving or refused session, the gone or retention row with the sighting before it, or the prune_log row; {} when there is none.'
+  presence     String                  COMMENT 'served, announced (only by NIP-77), absent, or unknown at the instant at.',
+  reason       Nullable(String)        COMMENT 'For unknown: not_asked (no reading got to it), refused, not_provable (a reading got to it and cannot say), restricted_kind or removed (an operator removed its copies here); else NULL.',
+  absent_as_of Nullable(DateTime64(3)) COMMENT 'For absent: when it was noticed that the event vanished, or the start of the reading that did not find it; else NULL.',
+  cause        Nullable(String)        COMMENT 'For an event that vanished: superseded, deleted, expired or unexplained, by the record of now; else NULL.',
+  proof        String                  COMMENT 'The evidence as JSON: the change that says so, the reading that did not find it, that cannot say or that was refused, or the prune; {} when there is none.'
 ) AS
 SELECT * EXCEPT (moves) FROM bigbrotr.event_presence(relay = {relay:String}, id = {id:String}, at = {at:DateTime64(3)},
                                       event = (SELECT facts FROM bigbrotr.event_facts(id = {id:String})))
-COMMENT 'Did the relay {relay} have the event {id} at the instant {at}: served, announced, absent (with the start of the proving session) or unknown (with its reason), and the proof. relay = '''' gives every relay of bb.presence_of.';
+COMMENT 'Did the relay {relay} have the event {id} at the instant {at}: served, announced, absent or unknown (with its reason), and the proof. relay = '''' gives every relay of bb.presence_of.';
 
 CREATE OR REPLACE VIEW bb.presence_of (
   id           String                  COMMENT 'Event id, lower-case hex.',
   relay        String                  COMMENT 'The canonical relay (relay map).',
   presence     String                  COMMENT 'served, announced, absent or unknown at the instant at.',
-  reason       Nullable(String)        COMMENT 'For unknown: not_asked, refused, not_provable, restricted_kind or removed; else NULL.',
-  absent_as_of Nullable(DateTime64(3)) COMMENT 'For absent: the start of the session that proves it, or that found the removal; else NULL.',
-  cause        Nullable(String)        COMMENT 'For absent by a removal: its cause, as in bb.presence; else NULL.',
+  reason       Nullable(String)        COMMENT 'For unknown: not_asked (no reading got to it), refused, not_provable (a reading got to it and cannot say), restricted_kind or removed (an operator removed its copies here); else NULL.',
+  absent_as_of Nullable(DateTime64(3)) COMMENT 'For absent: when it was noticed that the event vanished, or the start of the reading that did not find it; else NULL.',
+  cause        Nullable(String)        COMMENT 'For an event that vanished: superseded, deleted, expired or unexplained, by the record of now; else NULL.',
   proof        String                  COMMENT 'The evidence as JSON, as in bb.presence.'
 ) AS
 SELECT * EXCEPT (moves) FROM bigbrotr.event_presence(relay = '', id = {id:String}, at = {at:DateTime64(3)},
                                       event = (SELECT facts FROM bigbrotr.event_facts(id = {id:String})))
-COMMENT 'The presence of the event {id} at the instant {at} on every relay that collect read up to then or that has a sighting of it, also an imported one, one row per canonical relay: the summary of an event counts these rows.';
+COMMENT 'The presence of the event {id} at the instant {at} on every relay that collect read up to then and every other one that an import names, one row per canonical relay.';
 
 -- The list of the views: one row per view of bb, this one included. `bigbrotr schema docs` renders it into SCHEMA.md
 -- with the comments of the views (docs/spec/api.md#sql-views). An example runs as it is, on an empty record too.
@@ -2364,11 +2380,11 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'SELECT relay, change, method, noticed_at FROM bb.presence_changes_of(id = ''9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b'') ORDER BY noticed_at'),
   ('bb.presence', 'lookup', 'relay String, id String, at DateTime64(3)',
    'Did this relay have this event at this instant, and what proves it?',
-   'ms: the sightings of one event and the sessions of one relay',
+   'under 1 s: the changes of one event and the readings of one relay since then',
    'SELECT presence, reason, absent_as_of FROM bb.presence(relay = ''wss://relay.damus.io'', id = ''9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b'', at = ''2026-12-01 00:00:00.000'')'),
   ('bb.presence_of', 'lookup', 'id String, at DateTime64(3)',
    'On which relays was this event at this instant?',
-   'ms: the sightings of one event; its sessions grow with the relays',
+   'under 1 s: the changes of one event, and the readings of every relay since then',
    'SELECT presence, reason, count() AS relays FROM bb.presence_of(id = ''9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b'', at = ''2026-12-01 00:00:00.000'') GROUP BY presence, reason ORDER BY relays DESC'),
   ('bb.events_of', 'lookup', 'author String, kinds Array(UInt16)',
    'Which events of these kinds did this author sign? An empty list gives every kind.',
@@ -2385,7 +2401,7 @@ SELECT view, family, parameters, answers, cost, example FROM values(
   ('bb.coverage', 'lookup', 'relay String, method String, access String',
    'Which stretches of created_at did the readings of this relay get through?',
    'ms: the readings of one relay',
-   'SELECT t_from, t_to, readings FROM bb.coverage(relay = ''wss://relay.damus.io'', method = ''req'', access = ''anon'') ORDER BY t_from'),
+   'SELECT t_from, t_to, kinds, readings FROM bb.coverage(relay = ''wss://relay.damus.io'', method = ''req'', access = ''anon'') ORDER BY t_from'),
   ('bb.relay_reach', 'lookup', 'days UInt16',
    'Which share of the last days was each relay reachable from here, and how fast did it answer?',
    'about 2 s with 20,000 relays and 30 days: one row per address and day',
@@ -2639,7 +2655,7 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'slow: always with a relay_id',
    'SELECT method, outcome, reason, count() AS readings FROM bb.reading WHERE relay_id = 1 GROUP BY ALL ORDER BY readings DESC'),
   ('bb.kind_list', 'scan', NULL,
-   'Which kinds did a live session ask for?',
+   'Which kinds did a live reading ask for?',
    'ms: one row per list',
    'SELECT kind_list, length(kinds) AS kinds_n, has(kinds, 1) AS notes FROM bb.kind_list ORDER BY kind_list'),
   ('bb.derived_state', 'scan', NULL,

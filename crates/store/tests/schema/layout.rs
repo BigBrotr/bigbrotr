@@ -1,9 +1,8 @@
-//! The behaviour of the v0.3 tables that the physical layout settles at the v0.3 close: the relay map and its
-//! dictionary (docs/spec/data.md#canonical), and the merge of `samples` (docs/spec/data.md#samples).
+//! The relay map: the canonical relay of an address, as the dictionary `canon` gives it to a read.
 
 use bigbrotr_store::testkit::TempDb;
 
-/// The relays of the fixture, as `sightings` rows name them.
+/// Some addresses, as the rows of the record name them.
 const RELAYS: [u32; 4] = [1, 7, 42, 4_000_000_000];
 
 /// `dictGetOrDefault` over the dictionary of `db` for each relay of `RELAYS`, in that order.
@@ -64,50 +63,4 @@ async fn canon_identity_when_empty() {
     assert_eq!(versions, [(1, 7), (2, 1), (3, 7), (4, 42)]);
     ch.query_raw(&reload).execute().await.unwrap();
     assert_eq!(canonical(&db).await, [1, 1, 42, 4_000_000_000]);
-}
-
-// Property: a replayed epoch writes the same samples rows again, and the merge keeps one row per (relay, session, id):
-// 60 rows inserted twice read 60 with FINAL and 60 after OPTIMIZE FINAL. Source of truth: the rule "a replayed epoch
-// writes the same rows, and the merge keeps one" of docs/spec/data.md#samples, and the 60 distinct keys written here.
-#[tokio::test]
-async fn samples_replay_merges() {
-    let db = TempDb::new().await;
-    let ch = db.clickhouse();
-    // The 60 rows of one neg session: 20 have ids (known), 20 need ids (announced), 20 held elsewhere, over two
-    // asked_at months, so the rows of one key fall in one partition and the keys span two.
-    let rows: Vec<String> = (0..60usize)
-        .map(|i| {
-            let claim = ["known", "announced", "elsewhere"][i / 20];
-            let month = if i % 2 == 0 {
-                "2026-11-30"
-            } else {
-                "2026-12-01"
-            };
-            format!(
-                "(42, 9001, unhex('{i:064x}'), 1796774400, 1, '{claim}', 'served', \
-                 toDateTime64('{month} 12:00:00.000', 3, 'UTC'), 20796)"
-            )
-        })
-        .collect();
-    let insert = format!("INSERT INTO samples VALUES {}", rows.join(", "));
-    for _ in 0..2 {
-        ch.query_raw(&insert).execute().await.unwrap();
-    }
-    let count = |sql: &'static str| async move { ch.query(sql).fetch_one::<u64>().await.unwrap() };
-    assert_eq!(count("SELECT count() FROM samples").await, 120);
-    assert_eq!(count("SELECT count() FROM samples FINAL").await, 60);
-    let partitions = count(
-        "SELECT uniqExact(partition) FROM system.parts \
-         WHERE database = currentDatabase() AND table = 'samples' AND active",
-    );
-    assert_eq!(partitions.await, 2);
-    ch.query_raw("OPTIMIZE TABLE samples FINAL")
-        .execute()
-        .await
-        .unwrap();
-    assert_eq!(count("SELECT count() FROM samples").await, 60);
-    assert_eq!(
-        count("SELECT uniqExact(relay, session, id) FROM samples").await,
-        60
-    );
 }

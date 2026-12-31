@@ -20,7 +20,8 @@ use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{
     Epoch, Judged, Looked, LookedAt, PresenceChange, Reading, ReadingRows, What,
 };
-use futures_util::TryStreamExt;
+use bigbrotr_store::{Error, Store};
+use futures_util::{Stream, TryStreamExt};
 
 /// 2026-12-09 12:00:00 UTC.
 const NOON: i64 = 1_796_817_600_000;
@@ -53,6 +54,17 @@ fn copy(e: &Event, relay: RelayId, method: Method, recv_ms: i64) -> Admitted {
         permit: permit.unwrap(),
     };
     admit(&received, &KindPolicy::all(Level::Full), 1 << 20, |_| None).unwrap()
+}
+
+/// The copies of `relay` in `window`, the newest first.
+fn copies_in(
+    store: &Store,
+    relay: RelayId,
+    window: Window,
+    kinds: &KindRuns,
+) -> impl Stream<Item = Result<Copy, Error>> + use<> {
+    let below = (window.t_to, EventId([0; 32]));
+    presence::copies(store, relay, window.t_from, below, kinds)
 }
 
 async fn relays(db: &TempDb, n: usize) -> Vec<RelayId> {
@@ -196,7 +208,7 @@ async fn a_kill_at_each_write_leaves_nothing_that_is_not_true() {
         testkit::commit(&mut writer, &mut work(0)).await.unwrap();
         let got = (number(&db, &copies).await, number(&db, &read).await);
         assert_eq!(got, (21, 1), "{step}: after the same work once more");
-        let known = presence::copies(db.store(), relays[0], window, None);
+        let known = copies_in(db.store(), relays[0], window, &KindRuns::all());
         let mut known: Vec<Copy> = known.try_collect().await.unwrap();
         known.retain(|c| events.iter().any(|e| e.id == c.id));
         let gone: Vec<&Copy> = known.iter().filter(|c| c.seq % 2 == 1).collect();
@@ -329,7 +341,7 @@ async fn live_brings_back_what_had_vanished() {
         .await
         .unwrap();
 
-    let copies = presence::copies(db.store(), relay[0], around(&events), None);
+    let copies = copies_in(db.store(), relay[0], around(&events), &KindRuns::all());
     let copies: Vec<Copy> = copies.try_collect().await.unwrap();
     let of = |e: &Event| {
         let copy = copies.iter().find(|c| c.id == e.id).unwrap();
@@ -574,16 +586,15 @@ async fn what_a_relay_has_is_the_last_change_of_each_event() {
         t_to: FROM + 40,
     };
     let collect = db.store_as("collect").await;
-    let mut left = Vec::new();
     for (relay, kinds) in [
-        (1, None),
-        (2, None),
-        (2, Some(&[Kind(0), Kind(2)][..])),
-        (3, None),
+        (1, KindRuns::all()),
+        (2, KindRuns::all()),
+        (2, [Kind(0), Kind(2)].into_iter().collect()),
+        (3, KindRuns::all()),
     ] {
         let mut want: BTreeMap<(u64, [u8; 32]), Copy> = BTreeMap::new();
         for (&(n, of, seq, is_neg, is_auth, run), ms) in rows.iter().zip(NOON..) {
-            let asked = kinds.is_none_or(|kinds| kinds.contains(&Kind(kind(n))));
+            let asked = kinds.contains(Kind(kind(n)));
             if of != relay || run != 0 || !window.contains(at(n)) || !asked {
                 continue;
             }
@@ -604,23 +615,27 @@ async fn what_a_relay_has_is_the_last_change_of_each_event() {
                 last.access = if is_auth { last.access } else { Access::Anon };
             }
         }
-        let got = presence::copies(&collect, RelayId(relay), window, kinds);
-        let got: Vec<Copy> = got.try_collect().await.unwrap();
+        let want: Vec<Copy> = want.into_values().rev().collect();
         assert_eq!(want.is_empty(), relay == 3);
-        left.push(u64::try_from(got.len()).unwrap());
-        assert_eq!(
-            got,
-            want.into_values().collect::<Vec<_>>(),
-            "{relay} {kinds:?}"
-        );
+        let got = copies_in(&collect, RelayId(relay), window, &kinds);
+        let got: Vec<Copy> = got.try_collect().await.unwrap();
+        assert_eq!(got, want, "{relay} {kinds:?}");
+        // The same in pieces, each from under the last copy of the one before.
+        for rows in [50, 211, 10_000] {
+            let (mut got, mut below) = (Vec::new(), (window.t_to, EventId([0; 32])));
+            loop {
+                let span = (window.t_from, below);
+                let (piece, is_cut) =
+                    presence::newest(&collect, RelayId(relay), span, &kinds, rows)
+                        .await
+                        .unwrap();
+                got.extend(piece);
+                let Some(last) = got.last().filter(|_| is_cut) else {
+                    break;
+                };
+                below = (last.created_at, last.id);
+            }
+            assert_eq!(got, want, "{relay} {kinds:?} by {rows}");
+        }
     }
-    let sent: Vec<u64> = db
-        .query_log(
-            "SELECT result_rows FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-             AND query_kind = 'Select' AND query LIKE 'SELECT p.created_at AS created_at%' \
-             ORDER BY event_time_microseconds",
-            4,
-        )
-        .await;
-    assert_eq!(sent, left);
 }

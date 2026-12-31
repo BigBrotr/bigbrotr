@@ -1,5 +1,5 @@
 //! What the record knows of a relay, for whoever reads it next: which events it has, and which times were looked at. Both
-//! answers flow row by row in the order of their table, so a long one costs memory neither here nor in ClickHouse.
+//! answers flow row by row along the order of their table, so a long one costs memory neither here nor in ClickHouse.
 
 use std::collections::HashMap;
 
@@ -8,7 +8,7 @@ use clickhouse::{RowOwned, RowRead};
 use futures_util::stream::{self, Stream};
 use serde::Deserialize;
 
-use crate::client::{Client, RowStream};
+use crate::client::{Client, Query, RowStream};
 use crate::dedupe::fallback;
 use crate::writer::{Looked, LookedAt};
 use crate::{Error, Store, ch_error};
@@ -34,6 +34,18 @@ impl Copy {
         self.seq.is_multiple_of(2)
     }
 
+    /// `other`: another row of this copy, of its last change or of an earlier one. Of the last change one that was served, and
+    /// one that needs no login, says more than the others.
+    fn adds(&mut self, other: &Copy) {
+        if other.seq == self.seq {
+            self.noticed_ms = self.noticed_ms.min(other.noticed_ms);
+            self.is_only_announced &= other.is_only_announced;
+            if other.access == Access::Anon {
+                self.access = Access::Anon;
+            }
+        }
+    }
+
     /// The `seq` of the change that the record needs when the relay gives the event by `method` with `access` now; `None`:
     /// it says so already.
     pub fn came(&self, method: Method, access: Access) -> Option<u16> {
@@ -46,39 +58,139 @@ impl Copy {
     }
 }
 
-/// What the last change of each event on a relay says, over the rows of `p`. The settings of a long read are those of
-/// `copies`. Among the rows of the last change a copy that was served, and one that needs no login, says more than the others.
+/// What the last change of each event on a relay says, over the rows of `p`: as `Copy::adds`.
 const LAST: &str = "any(p.kind) AS kind, max(p.seq) AS seq, \
    toUnixTimestamp64Milli(argMin(p.noticed_at, (-toInt32(p.seq), p.noticed_at))) AS noticed_ms, \
    argMin(p.access, (-toInt32(p.seq), p.access)) = 'auth' AS is_auth, \
    argMin(p.method, (-toInt32(p.seq), p.method = 'neg')) = 'neg' AS is_only_announced";
 
-/// The copies of `relay` in `window`, of `kinds` or of every kind, by `created_at` and id. What an import says of the
+/// A place in the order of the copies. Under it come the older ones, and those of its second with a smaller id.
+pub type Place = (u64, EventId);
+
+/// The copies of `relay` under `below`, down to the second `from`, of `kinds`: the newest first. What an import says of the
 /// relay is no word of ours, and is left out.
 pub fn copies(
     store: &Store,
     relay: RelayId,
-    window: Window,
-    kinds: Option<&[Kind]>,
+    from: u64,
+    below: Place,
+    kinds: &KindRuns,
 ) -> impl Stream<Item = Result<Copy, Error>> + use<> {
-    let of_kinds = kinds.map_or(String::new(), |kinds| {
-        let kinds: Vec<String> = kinds.iter().map(|k| k.0.to_string()).collect();
-        format!(" AND p.kind IN ({})", kinds.join(","))
-    });
-    // The settings: the busiest day of a relay among 100 million copies took 1.1 GB of ClickHouse without them, 340 MB with.
+    let rows = changes(store, relay, from, below, kinds, None).fetch::<Change>();
+    let state = (Some(rows), None::<Copy>);
+    stream::try_unfold(state, |(mut rows, mut last)| async move {
+        while let Some(from) = &mut rows {
+            let Some(row) = from.next().await.map_err(ch_error(READ_COPIES))? else {
+                rows = None;
+                break;
+            };
+            let row = row.copy();
+            match &mut last {
+                Some(last) if last.id == row.id => last.adds(&row),
+                _ => {
+                    if let Some(copy) = last.replace(row) {
+                        return Ok(Some((copy, (rows, last))));
+                    }
+                }
+            }
+        }
+        Ok(last.map(|copy| (copy, (rows, None))))
+    })
+}
+
+/// The first of `copies`, from at most `rows` rows, and whether there can be more under the last one.
+pub async fn newest(
+    store: &Store,
+    relay: RelayId,
+    (from, below): (u64, Place),
+    kinds: &KindRuns,
+    rows: usize,
+) -> Result<(Vec<Copy>, bool), Error> {
+    let all = changes(store, relay, from, below, kinds, Some(rows));
+    let all: Vec<Change> = all.fetch_all().await.map_err(ch_error(READ_COPIES))?;
+    let is_cut = all.len() >= rows;
+    let mut copies: Vec<Copy> = Vec::with_capacity(all.len());
+    for row in all.into_iter().map(Change::copy) {
+        match copies.last_mut() {
+            Some(last) if last.id == row.id => last.adds(&row),
+            _ => copies.push(row),
+        }
+    }
+    // The rest of its rows can be under the cut.
+    if is_cut && copies.len() > 1 {
+        copies.pop();
+    }
+    Ok((copies, is_cut))
+}
+
+const READ_COPIES: &str = "read the copies of a relay";
+
+/// The rows of `copies`, against the order of the table and so with no sort: those of one event stand together, its last
+/// change first. One thread and small blocks: 10,000 rows of a relay among 100 million took 0.1 to 2 s and 135 MB.
+fn changes(
+    store: &Store,
+    relay: RelayId,
+    from: u64,
+    (second, id): Place,
+    kinds: &KindRuns,
+    most: Option<usize>,
+) -> Query {
+    let of_kinds = match kinds == &KindRuns::all() {
+        true => String::new(),
+        false => {
+            let runs = kinds.runs().iter();
+            let runs: Vec<String> = runs
+                .map(|[first, last]| format!("p.kind BETWEEN {first} AND {last}"))
+                .collect();
+            format!(" AND ({})", runs.join(" OR "))
+        }
+    };
+    let limit = most.map_or(String::new(), |most| format!("LIMIT {most} "));
     let sql = format!(
-        "SELECT p.created_at AS created_at, p.id AS id, p.relay AS relay, {LAST} FROM presence_changes AS p \
-         WHERE p.created_at >= ? AND p.created_at < ? AND p.relay = ? AND p.import_id = 0{of_kinds} \
-         GROUP BY created_at, id, relay ORDER BY created_at, id \
-         SETTINGS optimize_aggregation_in_order = 1, max_threads = 2, max_block_size = 8192"
+        "SELECT p.created_at, p.id, p.kind, p.seq, toUnixTimestamp64Milli(p.noticed_at) AS noticed_ms, \
+           p.access = 'auth' AS is_auth, p.method = 'neg' AS is_only_announced \
+         FROM presence_changes AS p \
+         WHERE p.created_at >= ? AND (p.created_at, p.id) < (?, unhex(?)) AND p.relay = ? AND p.import_id = 0{of_kinds} \
+         ORDER BY p.created_at DESC, p.id DESC, p.relay DESC, p.seq DESC {limit}\
+         SETTINGS max_threads = 1, max_block_size = 8192"
     );
     let rows = store.clickhouse().query(&sql);
-    let rows = rows.bind(window.t_from).bind(window.t_to).bind(relay.0);
-    flow(
-        rows.fetch::<Last>(),
-        "read the copies of a relay",
-        Last::copy,
-    )
+    rows.bind(from)
+        .bind(second)
+        .bind(hex::encode(id.0))
+        .bind(relay.0)
+}
+
+#[derive(clickhouse::Row, Deserialize)]
+struct Change {
+    created_at: u64,
+    id: [u8; 32],
+    kind: u16,
+    seq: u16,
+    noticed_ms: i64,
+    is_auth: bool,
+    is_only_announced: bool,
+}
+
+impl Change {
+    fn copy(self) -> Copy {
+        Copy {
+            created_at: self.created_at,
+            id: EventId(self.id),
+            kind: Kind(self.kind),
+            seq: self.seq,
+            noticed_ms: self.noticed_ms,
+            access: access(self.is_auth),
+            is_only_announced: self.is_only_announced,
+        }
+    }
+}
+
+fn access(is_auth: bool) -> Access {
+    match is_auth {
+        true => Access::Auth,
+        false => Access::Anon,
+    }
 }
 
 #[derive(clickhouse::Row, Deserialize)]
@@ -101,11 +213,7 @@ impl Last {
             kind: Kind(self.kind),
             seq: self.seq,
             noticed_ms: self.noticed_ms,
-            access: if self.is_auth {
-                Access::Auth
-            } else {
-                Access::Anon
-            },
+            access: access(self.is_auth),
             is_only_announced: self.is_only_announced,
         }
     }
@@ -175,11 +283,7 @@ pub fn looked(store: &Store) -> impl Stream<Item = Result<Looked, Error>> + use<
     let rows = store.clickhouse().query(sql).fetch::<Row>();
     let looked = |r: Row| Looked {
         relay: RelayId(r.relay),
-        access: if r.is_auth {
-            Access::Auth
-        } else {
-            Access::Anon
-        },
+        access: access(r.is_auth),
         kinds: r.kinds,
         at: if r.is_live {
             LookedAt::Heard {

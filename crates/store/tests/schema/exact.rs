@@ -7,22 +7,22 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The record tables whose rows repeat until a merge, each with the key that makes a row unique.
-const KEYS: [(&str, &[&str]); 5] = [
+const KEYS: [(&str, &[&str]); 3] = [
     ("events", &["kind", "pubkey", "created_at", "id"]),
-    ("sightings", &["created_at", "id", "relay", "method", "src"]),
-    ("transitions", &["created_at", "id", "relay", "at"]),
-    ("sessions", &["relay", "method", "id"]),
     (
-        "retention",
+        "presence_changes",
         &[
-            "relay", "at", "ended", "session", "access", "t_from", "t_min", "n", "skipped",
+            "created_at",
+            "id",
+            "relay",
+            "seq",
+            "method",
+            "access",
+            "import_id",
         ],
     ),
+    ("readings", &["relay", "started_at", "method"]),
 ];
-
-/// The read whose count and sum say only that a horizon came or merged, so that something is computed again: no answer
-/// gives them. The count alone does not say it, as two equal rows can merge while one comes.
-const SIGN: (&str, &str) = ("crates/query/src/complete.rs", "retention");
 
 /// The aggregates that count a repeated row again.
 const PLAIN: [&str; 6] = ["count", "countif", "sum", "sumif", "uniq", "uniqif"];
@@ -210,9 +210,6 @@ fn findings(root: &Path) -> Vec<String> {
         };
         let name = path.strip_prefix(root).unwrap();
         for (at, what) in plain_counts(&code, end, name == Path::new(ESTIMATE)) {
-            if name == Path::new(SIGN.0) && what.ends_with(SIGN.1) {
-                continue;
-            }
             let line = code[..at].matches('\n').count() + 1;
             out.push(format!("{}:{line}: {what}", name.display()));
         }
@@ -229,9 +226,8 @@ fn workspace() -> PathBuf {
 // crates/store/src is found by its file and line, also after an early test item; a file or a folder that only a
 // `#[cfg(test)] mod` loads is test code whatever its name, and a file `tests.rs` that the product loads is not. The
 // module of the estimates may count rows with count(), and with no other aggregate; a file beside it, one with its name
-// elsewhere and one of a published document may not. The sign of `complete.rs` is a count of `retention` alone. Source of
-// truth: the rule and the exact forms of docs/spec/data.md#exact-counts, and the files planted here, whose findings are
-// known by construction.
+// elsewhere and one of a published document may not. Source of truth: the files planted here, whose findings are known by
+// construction.
 #[test]
 fn plain_counts_are_refused() {
     assert_eq!(findings(&workspace()), Vec::<String>::new());
@@ -252,11 +248,11 @@ fn plain_counts_are_refused() {
         "crates/store/src/grouped.rs",
         "// one row per kind, and still every copy of each event\n\
          const A: &str = \"SELECT kind, count() FROM events \\\n    GROUP BY kind\";\n\
-         const B: &str = \"SELECT uniq(id) FROM sightings WHERE created_at > 0\";\n\
+         const B: &str = \"SELECT uniq(id) FROM presence_changes WHERE created_at > 0\";\n\
          const C: &str = \"SELECT count() FROM events FINAL\";\n\
-         const D: &str = \"SELECT count() FROM (SELECT 1 FROM sightings GROUP BY created_at, id, relay, method, src)\";\n\
-         const E: &str = \"SELECT uniqExact(created_at, id) FROM sightings\";\n\
-         const F: &str = \"SELECT count() FROM sessions AS s FINAL\";\n\
+         const D: &str = \"SELECT count() FROM (SELECT 1 FROM presence_changes GROUP BY created_at, id, relay, seq, method, access, import_id)\";\n\
+         const E: &str = \"SELECT uniqExact(created_at, id) FROM presence_changes\";\n\
+         const F: &str = \"SELECT count() FROM readings AS s FINAL\";\n\
          #[cfg(test)]\n\
          mod tests { const G: &str = \"SELECT count() FROM events\"; }\n",
     );
@@ -284,9 +280,10 @@ fn plain_counts_are_refused() {
     file("crates/net/src/tests.rs", &count("P"));
     let sum = "const R: &str = \"SELECT sum(1) FROM events\";\n";
     file(ESTIMATE, &format!("{}{sum}", count("Q")));
-    let horizons = "const W: &str = \"SELECT count(), sum(n) FROM retention\";\n";
-    file(SIGN.0, &format!("{horizons}{}", count("X")));
-    file("crates/query/src/horizons.rs", horizons);
+    file(
+        "crates/query/src/readings.rs",
+        "const W: &str = \"SELECT sum(received) FROM readings GROUP BY relay\";\n",
+    );
     file("crates/query/src/walk/ranked.rs", &count("S"));
     file("crates/query/src/walk/estimate/more.rs", &count("T"));
     file("crates/store/src/walk/estimate.rs", &count("U"));
@@ -306,13 +303,12 @@ fn plain_counts_are_refused() {
             "crates/net/src/limit.rs:21: a plain count of events",
             "crates/net/src/limit.rs:32: a plain count of events",
             "crates/net/src/tests.rs:1: a plain count of events",
-            "crates/query/src/complete.rs:2: a plain count of events",
-            "crates/query/src/horizons.rs:1: a plain count of retention",
+            "crates/query/src/readings.rs:1: a plain count of readings",
             "crates/query/src/walk/estimate/more.rs:1: a plain count of events",
             "crates/query/src/walk/estimate.rs:2: a plain count of events",
             "crates/query/src/walk/ranked.rs:1: a plain count of events",
             "crates/store/src/grouped.rs:2: a plain count of events",
-            "crates/store/src/grouped.rs:4: a plain count of sightings",
+            "crates/store/src/grouped.rs:4: a plain count of presence_changes",
             "crates/store/src/planted.rs:1: a plain count of events",
             "crates/store/src/walk/estimate.rs:1: a plain count of events",
         ]

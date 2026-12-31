@@ -52,8 +52,8 @@ async fn estimate(db: &TempDb, user: &str, sql: &str) -> Result<u64, String> {
 
 // Property: an anonymous read of a scan view, and of a view with parameters as the core sends it, gives the rows that
 // `reader` gets, though both set a setting in their definition and `readonly = 1` refuses one in the query: `bb.event`
-// with one kind and a one-day range, and `bb.sightings_of`, whose URLs come through the relay map. Source of truth: the
-// answer of `reader`, and the id and the four copies of the event that the fixture writes on that day.
+// with one kind and a one-day range, and `bb.presence_changes_of`, whose URLs come through the relay map. Source of truth:
+// the answer of `reader`, and the id and the 15 changes of the event that the fixture writes.
 #[tokio::test]
 async fn public_reads_scan_views() {
     let db = TempDb::new().await;
@@ -67,16 +67,16 @@ async fn public_reads_scan_views() {
          AND created_at < {day} + 86400 ORDER BY id",
         of_one("event_found")
     );
-    let sightings = format!(
+    let changes = format!(
         "SELECT formatRowNoNewline('TSV', *) AS r FROM {} ORDER BY r",
-        of_one("bb.sightings_of")
+        of_one("bb.presence_changes_of")
     );
     let events = read(&db, &public, &event).await.unwrap();
     assert!(events.iter().any(|r| r.starts_with(E1)), "{events:?}");
     assert_eq!(events, read(&db, &reader, &event).await.unwrap());
-    let copies = read(&db, &public, &sightings).await.unwrap();
-    assert_eq!(copies.len(), 4, "{copies:?}");
-    assert_eq!(copies, read(&db, &reader, &sightings).await.unwrap());
+    let copies = read(&db, &public, &changes).await.unwrap();
+    assert_eq!(copies.len(), 15, "{copies:?}");
+    assert_eq!(copies, read(&db, &reader, &changes).await.unwrap());
 }
 
 // Property: the engine holds the anonymous budget for a statement that carries no setting. A read of exactly 20 M rows
@@ -301,17 +301,11 @@ async fn operator_scans_stop_no_public_read() {
     assert_eq!(answer, Ok(vec!["500000".to_owned()]));
 }
 
-/// What the core reads for the operator or for collect alone, each with its use: no grant of the anonymous reader.
-const OF_THE_OPERATOR: [(&str, &str); 2] = [
-    (
-        "rank_edges",
-        "the graph of the estimates, which serve reads as `reader`",
-    ),
-    (
-        "samples",
-        "the deleted events that a relay serves by id, for the spot checks of collect",
-    ),
-];
+/// What the core reads for the operator alone, with its use: no grant of the anonymous reader.
+const OF_THE_OPERATOR: [(&str, &str); 1] = [(
+    "rank_edges",
+    "the graph of the estimates, which serve reads as `reader`",
+)];
 
 /// The code of the Rust files under `at`, with no comment and no unit test, and the statements that they take from files.
 fn code_under(at: &Path) -> String {
@@ -419,7 +413,7 @@ fn the_grants_are_what_an_answer_reads() {
             .0;
     }
     let texts = named(&core, &sent);
-    assert!(texts.contains("bb.sightings_of"), "{texts:?}");
+    assert!(texts.contains("bb.presence_changes_of"), "{texts:?}");
     let core = sent.replace_all(&core, "");
     let mut needed = named(&core, &read);
     needed.append(&mut named(&core, &constant));
@@ -472,7 +466,7 @@ const NO_NAME: [&str; 13] = [
 
 /// The tables with an id or a key and no kind that the anonymous reader reads whole, each with the reason that no row of
 /// it tells that a person has an event of a restricted kind.
-const OPEN: [(&str, &str); 13] = [
+const OPEN: [(&str, &str); 11] = [
     (
         "author_counts",
         "counts of kinds 1, 7 and 1984, and a first time without the restricted kinds",
@@ -495,14 +489,6 @@ const OPEN: [(&str, &str); 13] = [
     (
         "rank_runs",
         "the seeds of the ranking and the key of its service",
-    ),
-    (
-        "sessions",
-        "ids that a relay did not serve, of any kind: no kind, key or tag is beside them, and an answer gives none",
-    ),
-    (
-        "transitions",
-        "no gone row is written for a restricted kind (docs/spec/collect.md#audit)",
     ),
     ("write_relay_span", "kind 10002"),
     (

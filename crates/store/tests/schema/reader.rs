@@ -67,7 +67,7 @@ async fn reader_cannot_write() {
             "ALTER TABLE bigbrotr.events ADD COLUMN x UInt8",
             "DROP TABLE bigbrotr.events",
             "DROP VIEW bb.event",
-            "TRUNCATE TABLE bigbrotr.sightings",
+            "TRUNCATE TABLE bigbrotr.presence_changes",
             "CREATE TABLE bigbrotr.x (a UInt8) ENGINE = Memory",
             "CREATE VIEW bb.x AS SELECT 1",
             "CREATE OR REPLACE VIEW bb.event AS SELECT 1 AS id",
@@ -117,7 +117,7 @@ async fn reader_cannot_write() {
         bodies(|_| true),
         bodies(|body| !Kind(body.kind).is_restricted()),
     ];
-    assert_eq!(of_users, [8, 7]);
+    assert_eq!(of_users, [19, 18]);
     for ((role, user), rows) in users.iter().zip(of_users) {
         for from in ["bb.event", "bigbrotr.events FINAL"] {
             let events: u64 = db
@@ -382,11 +382,11 @@ async fn workloads_split_the_cores() {
 async fn a_read_opens_no_statistics() {
     let db = TempDb::new().await;
     let run = async |sql: &str| db.clickhouse().query_raw(sql).execute().await.unwrap();
-    run("SYSTEM STOP MERGES sightings").await;
+    run("SYSTEM STOP MERGES presence_changes").await;
     for n in 1..=3 {
         let sql = format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-             SELECT 1700000000, SHA256(toString({n})), 1, 'live', 0, now64(3), 20000, 1"
+            "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
+             SELECT 1700000000, SHA256(toString({n})), 1, 'live', now64(3), 20000, 1"
         );
         run(&sql).await;
     }
@@ -401,14 +401,14 @@ async fn a_read_opens_no_statistics() {
     for (n, value) in asked.iter().enumerate() {
         // Two conditions, whose order the engine takes from the statistics; no cache, which it may have filled by now.
         let sql = format!(
-            "SELECT id FROM sightings WHERE relay = 1 AND kind = 1 SETTINGS use_statistics = {value}, use_statistics_cache = 0, \
+            "SELECT id FROM presence_changes WHERE relay = 1 AND kind = 1 SETTINGS use_statistics = {value}, use_statistics_cache = 0, \
              log_comment = 'statistics {n}'"
         );
         run(&sql).await;
     }
     for role in ["collect", "census"] {
         let sql = format!(
-            "SELECT id FROM sightings WHERE relay = 1 AND kind = 1 SETTINGS use_statistics_cache = 0, \
+            "SELECT id FROM presence_changes WHERE relay = 1 AND kind = 1 SETTINGS use_statistics_cache = 0, \
              log_comment = 'statistics {role}'"
         );
         let user = db.clickhouse_as(&db.user(role));

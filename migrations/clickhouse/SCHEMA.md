@@ -247,22 +247,22 @@ SELECT id, authors, ranked, replies, quotes, reactions, reposts, zaps FROM bb.ci
 
 Lookup view. Parameters: relay String, method String, access String.
 
-The created_at windows that the closed {method} sessions with access {access} covered on the relay {relay} and its aliases: the union of their written windows, less their saturated seconds and the removed months. A window not listed is not covered, or a session of the day that is not closed yet covered it.
+The stretches of created_at that readings of the relay {relay} got through, by method, access and the kinds that they asked. An event of such a time and kind that bb.presence_change does not name was not there when it was read, but for one that the relay announced and did not serve (unserved of bb.reading). A month that an operator removed counts again from the next reading on.
 
-Answers: Which created_at windows of this relay did the sessions cover?
+Answers: Which stretches of created_at did the readings of this relay get through?
 
-Cost: ms: the covered windows and the sessions of one relay.
+Cost: ms: the readings of one relay.
 
 ```sql
-SELECT t_from, t_to, sessions FROM bb.coverage(relay = 'wss://relay.damus.io', method = 'req', access = 'anon') ORDER BY t_from
+SELECT t_from, t_to, kinds, readings FROM bb.coverage(relay = 'wss://relay.damus.io', method = 'req', access = 'anon') ORDER BY t_from
 ```
 
 | Column | Type | Comment |
 |---|---|---|
-| t_from | UInt64 | Start of a covered created_at window, included, Unix seconds. |
-| t_to | UInt64 | End of the window, excluded. |
-| sessions | UInt64 | Closed sessions whose written windows make up the window. |
-| as_of | Nullable(Date) | The last UTC day that the windows of the relay were computed for: they hold the sessions of the insert days up to it. |
+| t_from | UInt64 | Start of a stretch of created_at that was read, included, Unix seconds. |
+| t_to | UInt64 | Its end, excluded. |
+| kinds | Array(Tuple(first UInt16, last UInt16)) | The kinds that were asked, as runs (first, last), both included. Readings that asked other kinds have stretches of their own. |
+| readings | UInt64 | The readings that make up the stretch. |
 
 ## bb.coverage_month
 
@@ -858,34 +858,6 @@ SELECT key, events, notes, on_one_relay FROM bb.holder_month WHERE month = '2026
 | low_coverage | Nullable(Bool) | The share of the relays or the weighted share is below 0.8: do not compare this month with another. |
 | as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
 
-## bb.id_checks
-
-Statistics view.
-
-What a relay did with the ids that spot checks asked it, per month: two rates that never add, because the two claims select different ids. The ids of a deletion request are in bb.deletion_compliance.
-
-Answers: Does a relay give the ids that it lists, and those that it leaves out?
-
-Cost: ms: a few rows per relay and month.
-
-```sql
-SELECT relay, announced_not_served_share, announced_served + announced_not_served AS answers FROM bb.id_checks WHERE month = '2026-11-01' AND answers >= 20 ORDER BY announced_not_served_share DESC
-```
-
-| Column | Type | Comment |
-|---|---|---|
-| relay | String | The canonical relay (relay map). |
-| month | Date | Month in which the ids were asked, UTC, as its first day. |
-| announced_served | UInt64 | Ids that the relay listed in its NIP-77 set and gave. |
-| announced_not_served | UInt64 | Ids that it listed and did not give. |
-| announced_not_checkable | UInt64 | Ids that it listed, with no answer that says either. |
-| announced_not_served_share | Nullable(Float64) | announced_not_served over announced_served + announced_not_served, 0 to 1; NULL when both are 0. |
-| claimed_absent_served | UInt64 | Ids that its set or its answers left out, and that it gave when asked by id. |
-| claimed_absent_not_served | UInt64 | Ids left out that it did not give: the expected outcome. |
-| claimed_absent_not_checkable | UInt64 | Ids left out, with no answer that says either. |
-| claimed_absent_served_share | Nullable(Float64) | claimed_absent_served over claimed_absent_served + claimed_absent_not_served, 0 to 1; NULL when both are 0. |
-| as_of | Nullable(Date) | The last insert day in the counts, UTC. |
-
 ## bb.kind_day
 
 Statistics view.
@@ -915,9 +887,9 @@ SELECT day, sum(events) AS events FROM bb.kind_day WHERE day >= today() - 30 GRO
 
 Scan view.
 
-One row per list of kinds that a live subscription named. A live session with a list says nothing of a kind outside it.
+One row per list of kinds that a live subscription named. A live reading with a list says nothing of a kind outside it.
 
-Answers: Which kinds did a live session ask for?
+Answers: Which kinds did a live reading ask for?
 
 Cost: ms: one row per list.
 
@@ -927,7 +899,7 @@ SELECT kind_list, length(kinds) AS kinds_n, has(kinds, 1) AS notes FROM bb.kind_
 
 | Column | Type | Comment |
 |---|---|---|
-| kind_list | String | The name of the list: the listed of bb.session.filter. |
+| kind_list | String | The name of the list: the name that a live reading asked by. |
 | kinds | Array(UInt16) | The kinds, ascending. |
 
 ## bb.mutes
@@ -1007,11 +979,11 @@ SELECT relay_b, shared, jaccard, a_in_b FROM bb.overlap WHERE month = '2026-11-0
 
 Lookup view. Parameters: relay String, id String, at DateTime64(3).
 
-Did the relay {relay} have the event {id} at the instant {at}: served, announced, absent (with the start of the proving session) or unknown (with its reason), and the proof. relay = '' gives every relay of bb.presence_of.
+Did the relay {relay} have the event {id} at the instant {at}: served, announced, absent or unknown (with its reason), and the proof. relay = '' gives every relay of bb.presence_of.
 
 Answers: Did this relay have this event at this instant, and what proves it?
 
-Cost: ms: the sightings of one event and the sessions of one relay.
+Cost: under 1 s: the changes of one event and the readings of one relay since then.
 
 ```sql
 SELECT presence, reason, absent_as_of FROM bb.presence(relay = 'wss://relay.damus.io', id = '9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b', at = '2026-12-01 00:00:00.000')
@@ -1021,21 +993,77 @@ SELECT presence, reason, absent_as_of FROM bb.presence(relay = 'wss://relay.damu
 |---|---|---|
 | id | String | Event id, lower-case hex. |
 | relay | String | The canonical relay (relay map). |
-| presence | String | served, announced (only NIP-77 announcements), absent, or unknown at the instant at. |
-| reason | Nullable(String) | For unknown: not_asked, refused, not_provable, restricted_kind or removed; else NULL. |
-| absent_as_of | Nullable(DateTime64(3)) | For absent: the start of the session that proves it, or that found the removal; else NULL. |
-| cause | Nullable(String) | For absent by a removal: retention, superseded, deleted, expired or unexplained, by the record of now; else NULL. |
-| proof | String | The evidence as JSON: the first sighting, the proving or refused session, the gone or retention row with the sighting before it, or the prune_log row; {} when there is none. |
+| presence | String | served, announced (only by NIP-77), absent, or unknown at the instant at. |
+| reason | Nullable(String) | For unknown: not_asked (no reading got to it), refused, not_provable (a reading got to it and cannot say), restricted_kind or removed (an operator removed its copies here); else NULL. |
+| absent_as_of | Nullable(DateTime64(3)) | For absent: when it was noticed that the event vanished, or the start of the reading that did not find it; else NULL. |
+| cause | Nullable(String) | For an event that vanished: superseded, deleted, expired or unexplained, by the record of now; else NULL. |
+| proof | String | The evidence as JSON: the change that says so, the reading that did not find it, that cannot say or that was refused, or the prune; {} when there is none. |
+
+## bb.presence_change
+
+Scan view.
+
+One row for each time that an event appeared at an address of a relay or vanished from it, by how that was noticed. Whether a relay has an event at some moment is bb.presence. Slow: give a kind and a created_at range; one event is bb.presence_changes_of. Exact: grouped by the key.
+
+Answers: Anything else over what appeared on a relay or vanished from it.
+
+Cost: slow: always with a kind and a created_at range.
+
+```sql
+SELECT relay, uniqExact(id) AS events FROM bb.presence_change WHERE seq = 0 AND kind = 1 AND created_at >= toUnixTimestamp(now() - INTERVAL 1 DAY) GROUP BY relay ORDER BY events DESC LIMIT 20
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| id | String | Event id, lower-case hex. |
+| created_at | UInt64 | created_at of the event, Unix seconds. |
+| kind | UInt16 | Kind of the event. |
+| relay | String | The canonical relay: the address, or the relay it is an alias of (relay map). |
+| url | String | The address that was read. Each address of a relay has changes of its own. |
+| seq | UInt16 | 0: the event appeared at the address; each change after it adds one. |
+| change | Enum8('appeared' = 0, 'vanished' = 1) | What changed. |
+| method | String | How it was noticed: live as it came, req by a reading, neg announced by NIP-77 and not served, import by an import. A change that was noticed in two ways has two rows. |
+| access | String | anon, or auth: noticed after a login (NIP-42). |
+| import_id | Nullable(UInt16) | The import that brought the row; NULL for what this installation noticed. |
+| noticed_at | DateTime64(3) | When it was noticed first, UTC milliseconds. The change itself can be older: bb.reading says when nobody looked. |
+| insert_day | Date | The UTC day on which the first such row entered. |
+
+## bb.presence_changes_of
+
+Lookup view. Parameters: id String.
+
+Where the event {id} appeared, and where it vanished, address by address. No row when provenance was off: config_log tells not recorded from no relay.
+
+Answers: On which relays did this event appear, how did it come, and where did it vanish?
+
+Cost: ms: the changes of one event.
+
+```sql
+SELECT relay, change, method, noticed_at FROM bb.presence_changes_of(id = '9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b') ORDER BY noticed_at
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| id | String | Event id, lower-case hex. |
+| relay | String | The canonical relay (relay map). |
+| url | String | The address that was read. Each address of a relay has changes of its own. |
+| seq | UInt16 | 0: the event appeared at the address; each change after it adds one. |
+| change | Enum8('appeared' = 0, 'vanished' = 1) | What changed. |
+| method | String | live, req, neg (announced, not served) or import. |
+| access | String | anon or auth. |
+| import_id | Nullable(UInt16) | The import that brought the row; NULL for what this installation noticed. |
+| noticed_at | DateTime64(3) | When it was noticed first, UTC milliseconds. |
+| delay_ms | Nullable(Int64) | noticed_at - created_at in milliseconds, for an event that first came live here; else NULL. |
 
 ## bb.presence_of
 
 Lookup view. Parameters: id String, at DateTime64(3).
 
-The presence of the event {id} at the instant {at} on every relay that collect read up to then or that has a sighting of it, also an imported one, one row per canonical relay: the summary of an event counts these rows.
+The presence of the event {id} at the instant {at} on every relay that collect read up to then and every other one that an import names, one row per canonical relay.
 
 Answers: On which relays was this event at this instant?
 
-Cost: ms: the sightings of one event; its sessions grow with the relays.
+Cost: under 1 s: the changes of one event, and the readings of every relay since then.
 
 ```sql
 SELECT presence, reason, count() AS relays FROM bb.presence_of(id = '9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b', at = '2026-12-01 00:00:00.000') GROUP BY presence, reason ORDER BY relays DESC
@@ -1046,9 +1074,9 @@ SELECT presence, reason, count() AS relays FROM bb.presence_of(id = '9d2dc522bf3
 | id | String | Event id, lower-case hex. |
 | relay | String | The canonical relay (relay map). |
 | presence | String | served, announced, absent or unknown at the instant at. |
-| reason | Nullable(String) | For unknown: not_asked, refused, not_provable, restricted_kind or removed; else NULL. |
-| absent_as_of | Nullable(DateTime64(3)) | For absent: the start of the session that proves it, or that found the removal; else NULL. |
-| cause | Nullable(String) | For absent by a removal: its cause, as in bb.presence; else NULL. |
+| reason | Nullable(String) | For unknown: not_asked (no reading got to it), refused, not_provable (a reading got to it and cannot say), restricted_kind or removed (an operator removed its copies here); else NULL. |
+| absent_as_of | Nullable(DateTime64(3)) | For absent: when it was noticed that the event vanished, or the start of the reading that did not find it; else NULL. |
+| cause | Nullable(String) | For an event that vanished: superseded, deleted, expired or unexplained, by the record of now; else NULL. |
 | proof | String | The evidence as JSON, as in bb.presence. |
 
 ## bb.rank
@@ -1131,6 +1159,41 @@ SELECT run, as_of, length(seeds) AS seeds, nodes, edges, passes, converged FROM 
 | floor | UInt32 | Keys with a score above 1 / nodes. |
 | max_score | Float64 | The largest score. |
 | service_key | Nullable(String) | NIP-85 service key that publishes the run, lower-case hex; NULL: publication was off. |
+
+## bb.reading
+
+Scan view.
+
+One row per reading of a relay: what was asked, how far it got, and why it ended. A time that no reading reached says nothing of what the relay has. Slow: give a relay_id. Exact: rows merged with FINAL.
+
+Answers: What did collect ask of a relay, how far did it get, and why did it end?
+
+Cost: slow: always with a relay_id.
+
+```sql
+SELECT method, outcome, reason, count() AS readings FROM bb.reading WHERE relay_id = 1 GROUP BY ALL ORDER BY readings DESC
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| url | String | The address that was read (no relay map: the address is the fact). |
+| relay_id | UInt32 | Registry number of the address. |
+| started_at | DateTime64(3) | When the reading began, UTC milliseconds. |
+| ended_at | DateTime64(3) | When it ended, or the last time that it was written while it went on. |
+| method | String | live: it heard what came from started_at to ended_at; req: the past, in pages; neg: the past, its ids compared by NIP-77. |
+| access | String | anon, or auth: after a login (NIP-42). |
+| kinds | Array(Tuple(first UInt16, last UInt16)) | The kinds that were asked, as runs (first, last), both included. |
+| t_from | Nullable(UInt64) | req, neg: start of the created_at that was asked, included, Unix seconds. |
+| t_to | Nullable(UInt64) | req, neg: its end, excluded. |
+| reached | Nullable(UInt64) | req, neg: all from here up to t_to was read, and nothing below it. |
+| outcome | Enum8('complete' = 1, 'interrupted' = 2, 'refused' = 3) | complete: it got to its end; refused: the relay said no. |
+| reason | Nullable(String) | Why it is not complete: a word of NIP-01 that the relay sent, or one of ours (connection-lost, no-answer, too-old, too-large, too-many, bad-events, turn-over, stopped, paused). |
+| received | UInt64 | Events of the answers. |
+| compared | UInt64 | Copies known before that it judged: still there, or vanished. |
+| rejected | Map(String, UInt32) | Events that were not stored, by reason. |
+| unserved | UInt32 | Announced by NIP-77, asked for, and not served. |
+| served_by_id | UInt32 | Not in the answers, and served when asked by id. |
+| bytes | UInt64 | Bytes received. |
 
 ## bb.relay
 
@@ -1642,60 +1705,6 @@ SELECT relay, kind, sum(events) AS events FROM bb.restricted_served GROUP BY rel
 | events | UInt64 | Events of the kind that the relay gave this installation, never a party, with no AUTH. |
 | as_of | Nullable(Date) | The last insert day in the counts, UTC. |
 
-## bb.retention
-
-Statistics view.
-
-One row per horizon that an audit session found on a relay: it held nothing older in the audited window of the kinds that the row speaks of (kinds_skipped). An audit has one row for the whole relay, and one for each kind that the relay drops sooner. The newest per relay: bb.retention_horizon.
-
-Answers: What did each audit find as the oldest event of a relay?
-
-Cost: ms: one row per horizon that an audit session found.
-
-```sql
-SELECT relay, observed_at, t_min, gone_events FROM bb.retention ORDER BY observed_at DESC, relay LIMIT 20
-```
-
-| Column | Type | Comment |
-|---|---|---|
-| relay | String | The canonical relay (relay map). |
-| access | String | anon, or auth for a session after NIP-42 AUTH. |
-| observed_at | DateTime64(3) | Start of the audit session that found the horizon, UTC milliseconds. |
-| ended | DateTime64(3) | End of that session, UTC milliseconds. |
-| session | UInt64 | That session (bb.session). |
-| t_from | UInt64 | Start of the audited window of created_at, Unix seconds. |
-| t_min | UInt64 | The horizon: the relay held no event with created_at in [t_from, t_min), of the kinds outside kinds_skipped. |
-| gone_events | UInt64 | Known events of the relay in [t_from, t_min): gone since the horizon before. |
-| kind | Nullable(UInt16) | The kind that the relay drops sooner than the rest; NULL: the horizon of every kind outside kinds_skipped. |
-| kinds_skipped | Array(Tuple(first UInt16, last UInt16)) | Kinds of which the row says nothing, as runs (first, last), both included: the audit did not ask for them, or they have a horizon of their own. |
-
-## bb.retention_horizon
-
-Scan view.
-
-The newest horizon of the latest audit day of each relay and access, and of each kind that the relay drops sooner than the rest, beside the retention that the relay declares. A relay whose audits found no horizon more than 3 days above the start of its window has no row.
-
-Answers: How far back does a relay still hold events, and which retention does it declare?
-
-Cost: ms: one row per horizon that an audit session found.
-
-```sql
-SELECT relay, kind, horizon_s / 86400 AS days, declared FROM bb.retention_horizon WHERE access = 'anon' ORDER BY horizon_s LIMIT 20
-```
-
-| Column | Type | Comment |
-|---|---|---|
-| relay | String | The canonical relay (relay map). |
-| access | String | anon, or auth for a session after NIP-42 AUTH. |
-| kind | Nullable(UInt16) | The kind that the relay drops sooner than the rest; NULL: the horizon of every other kind. |
-| observed_at | DateTime64(3) | Start of the audit session that found the horizon, UTC milliseconds. |
-| session | UInt64 | That session (bb.session). |
-| t_from | UInt64 | Start of the audited window of created_at, Unix seconds. |
-| t_min | UInt64 | The horizon: the relay held no event with created_at in [t_from, t_min), of the kinds outside kinds_skipped. |
-| horizon_s | Int64 | observed_at less t_min in whole seconds: how far back the relay reached. |
-| kinds_skipped | Array(Tuple(first UInt16, last UInt16)) | Kinds of which the row says nothing, as runs (first, last), both included: the audit did not ask for them, or they have a horizon of their own. |
-| declared | Nullable(String) | The retention entries of the latest NIP-11 document of the relay, as JSON: a policy that it states; NULL when it states none. |
-
 ## bb.seen_day
 
 Statistics view.
@@ -1799,121 +1808,6 @@ SELECT relay, author, kind, expected, days, missing_share FROM bb.selective_abse
 | missing_share | Nullable(Float64) | refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and with refused_or_never. |
 | as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
 
-## bb.session
-
-Scan view.
-
-One row per session, the proof of coverage: what was asked of which address, over which window, and how it ended. Slow: give a relay_id. Exact: rows merged with FINAL.
-
-Answers: What did collect ask of a relay, over which window, and how did it end?
-
-Cost: slow: always with a relay_id.
-
-```sql
-SELECT method, status, count() AS sessions FROM bb.session WHERE relay_id = 1 GROUP BY method, status ORDER BY sessions DESC
-```
-
-| Column | Type | Comment |
-|---|---|---|
-| id | UInt64 | Session id, never reused. |
-| url | String | The address that was asked (no relay map: the address is the fact). |
-| relay_id | UInt32 | Registry number of the address. |
-| access | Enum8('anon' = 1, 'auth' = 2) | anon, or auth after NIP-42 AUTH. |
-| method | Enum8('live' = 1, 'req' = 2, 'neg' = 3) | live (arrival window), req (REQ walk) or neg (NIP-77). |
-| filter | String | The filter as JSON: since and until (the asked window), skipped or kept kinds, saturated seconds; listed: the list of kinds asked, a name of bb.kind_list. |
-| t_from | UInt64 | req, neg: start of the created_at window covered, included. |
-| t_to | UInt64 | req, neg: end of the created_at window covered, excluded; t_from = t_to covers nothing. |
-| started | DateTime64(3) | When the session started; live: start of the arrival window covered. |
-| ended | Nullable(DateTime64(3)) | When the session ended; NULL while it is open. |
-| found | UInt64 | Copies or ids found. |
-| missing | UInt64 | neg: ids unserved by the relay (docs/spec/collect.md#nip77). |
-| remote_ids | Nullable(UInt64) | neg: size of the set of the relay for the finished pieces; NULL for req and live. |
-| bytes | UInt64 | Bytes received in the session. |
-| messages | UInt64 | Relay messages received. |
-| pages | UInt32 | REQ pages or NEG-MSG rounds. |
-| rejected | Map(String, UInt32) | Copies not stored, by reason. |
-| unserved | Array(String) | neg: the first 100 unserved ids, lower-case hex. |
-| tls | Enum8('none' = 0, 'verified' = 1) | ws, or wss with a valid chain. |
-| status | Enum8('open' = 0, 'ok' = 1, 'interrupted' = 2, 'saturated' = 3, 'refused_auth' = 4, 'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8, 'no_credit' = 9, 'inconsistent' = 10) | How the session ended (docs/spec/data.md#sessions). |
-| compared | Nullable(UInt64) | Audit: ids of the local set that it compared with the relay; NULL for every other session. |
-| missing_known | UInt64 | req: known ids of the walked stretches that the walk did not return. |
-
-## bb.sighting
-
-Scan view.
-
-One row per event, canonical relay, method, access and import run. Slow: give a kind and a created_at range; one id is bb.sightings_of. Exact: grouped by the key.
-
-Answers: Anything else over sightings.
-
-Cost: slow: always with a kind and a created_at range.
-
-```sql
-SELECT relay, uniqExact(id) AS events FROM bb.sighting WHERE kind = 1 AND created_at >= toUnixTimestamp(now() - INTERVAL 1 DAY) GROUP BY relay ORDER BY events DESC LIMIT 20
-```
-
-| Column | Type | Comment |
-|---|---|---|
-| id | String | Event id, lower-case hex. |
-| created_at | UInt64 | created_at of the event. |
-| kind | UInt16 | Kind of the event. |
-| relay | String | The canonical relay: the address, or the relay it is an alias of (relay map). |
-| method | String | How the copy came: live, req, neg (announced by NIP-77, not served) or import. |
-| access | String | anon, or auth when the relay asked for NIP-42 AUTH. |
-| import_id | Nullable(UInt16) | The import run that brought the row; NULL for a sighting of this installation. |
-| first_seen | DateTime64(3) | First arrival over the addresses of the relay, UTC milliseconds; live: local receive time. |
-| insert_day | Date | The UTC day the first row of the sighting entered. |
-
-## bb.sightings_of
-
-Lookup view. Parameters: id String.
-
-Which relays had event {id}, by method, access and import run, first seen when. No row when provenance was off: config_log tells not recorded from no relay.
-
-Answers: Which relays had this event, how did each copy come, and when was it first seen?
-
-Cost: ms: the sightings of one event.
-
-```sql
-SELECT relay, method, import_id, first_seen FROM bb.sightings_of(id = '9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b') ORDER BY first_seen
-```
-
-| Column | Type | Comment |
-|---|---|---|
-| id | String | Event id, lower-case hex. |
-| relay | String | The canonical relay (relay map). |
-| method | String | live, req, neg (announced, not served) or import. |
-| access | String | anon or auth. |
-| import_id | Nullable(UInt16) | The import run that brought the row; NULL for a sighting of this installation. |
-| first_seen | DateTime64(3) | First arrival over the addresses of the relay, UTC milliseconds. |
-| delay_ms | Nullable(Int64) | first_seen - created_at in milliseconds, for a live sighting of this installation only; else NULL. |
-
-## bb.spot_check
-
-Scan view.
-
-One row per id that a spot check asked a relay again, with the claim and the outcome. Exact: rows merged with FINAL, per month.
-
-Answers: Which ids did the spot checks ask again, and what did each relay do?
-
-Cost: ms: the spot checks of the months that a filter on asked_at leaves.
-
-```sql
-SELECT claim, outcome, count() AS ids FROM bb.spot_check WHERE asked_at >= now() - INTERVAL 7 DAY GROUP BY claim, outcome ORDER BY claim, outcome
-```
-
-| Column | Type | Comment |
-|---|---|---|
-| id | String | The event id asked, lower-case hex. |
-| created_at | UInt64 | created_at of the event. |
-| kind | UInt16 | Kind of the event. |
-| relay | String | The canonical relay of the address asked (relay map). |
-| session | UInt64 | The session whose spot check asked the id (bb.session). |
-| claim | Enum8('known' = 1, 'announced' = 2, 'elsewhere' = 3, 'deleted_target' = 4) | Why the id was asked. |
-| outcome | Enum8('served' = 1, 'not_served' = 2, 'not_checkable' = 3) | What the relay did with the request. |
-| asked_at | DateTime64(3) | The last request for the id, UTC milliseconds. |
-| insert_day | Date | The UTC insert day of the epoch that wrote the row. |
-
 ## bb.tagged
 
 Lookup view. Parameters: name String, value String.
@@ -1934,30 +1828,6 @@ SELECT kind, count() AS events FROM bb.tagged(name = 't', value = 'bitcoin') GRO
 | kind | UInt16 | Event kind. |
 | pubkey | String | Public key of the author, lower-case hex. |
 | created_at | UInt64 | The time the author wrote, Unix seconds, as signed. |
-
-## bb.transition
-
-Statistics view.
-
-One row per event that a session found gone from inside the retained range of a relay, or back on it. The cause of a gone row is in bb.presence and, counted, in bb.relay_removal_month.
-
-Answers: Which copies did a relay stop serving, or serve again?
-
-Cost: s: one row per change; give a relay or a created_at range.
-
-```sql
-SELECT change, count() FROM bb.transition GROUP BY change ORDER BY change LIMIT 20
-```
-
-| Column | Type | Comment |
-|---|---|---|
-| id | String | Event id, lower-case hex. |
-| created_at | UInt64 | created_at of the event, Unix seconds. |
-| relay | String | The canonical relay (relay map). |
-| change | Enum8('gone' = 1, 'back' = 2) | gone: the relay no longer served the event; back: it served it again. |
-| observed_at | DateTime64(3) | Start of the session that found the change, UTC milliseconds. |
-| ended | DateTime64(3) | End of that session, UTC milliseconds: the relay can have dropped the event as late as that. |
-| session | UInt64 | That session (bb.session). |
 
 ## bb.write_relay_span
 

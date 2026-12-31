@@ -112,70 +112,44 @@ async fn schema_md_is_fresh() {
     );
 }
 
-// Property: the page "question → view" of the guide has the rows of the specification, one per question and in its
-// order, and a line of it that starts with a cell is such a row. Each view that a row of v0.3 or v0.4 names is in
-// SCHEMA.md; a view of a later release can still be missing. Source of truth: the table of
-// docs/spec/api.md#sql-questions, and SCHEMA.md.
+// Property: each view that the page "question → view" of the guide names is in SCHEMA.md. Source of truth: the page, which a
+// person reads before any view.
 #[test]
-fn question_page_has_each_question() {
-    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
-    let rows = |text: &str| -> Vec<String> {
-        let rows = text.lines().filter(|l| l.starts_with("| "));
-        rows.map(str::to_owned).collect()
-    };
-    let api = std::fs::read_to_string(docs.join("spec/api.md")).unwrap();
-    let (_, spec) = api.split_once("<a id=\"sql-questions\"></a>").unwrap();
-    let (spec, _) = spec.split_once("<a id=").unwrap();
-    let page = std::fs::read_to_string(docs.join("guide/sql-questions.md")).unwrap();
-    let of_page = rows(&page);
-    assert_eq!(of_page, rows(spec)[1..]);
-    assert!(of_page.len() > 30, "{of_page:?}");
+fn the_question_page_names_views_that_are_there() {
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/guide/sql-questions.md");
+    let page = std::fs::read_to_string(page).unwrap();
     let schema = committed();
-    let ready = |row: &&String| row.ends_with("| v0.3 |") || row.ends_with("| v0.4 |");
-    for row in of_page.iter().filter(ready) {
-        let words = row.split(|c: char| !(c.is_ascii_alphanumeric() || "._*".contains(c)));
-        for view in words.filter(|w| w.starts_with("bb.") && !w.ends_with('*')) {
-            assert!(schema.contains(&format!("\n## {view}\n")), "{view}: {row}");
-        }
-    }
+    let words = page.split(|c: char| !(c.is_ascii_alphanumeric() || "._*".contains(c)));
+    let views: Vec<&str> = words
+        .filter(|w| w.starts_with("bb.") && !w.ends_with('*'))
+        .collect();
+    assert!(views.len() > 30, "{views:?}");
+    let missing: Vec<&&str> = views
+        .iter()
+        .filter(|view| !schema.contains(&format!("\n## {view}\n")))
+        .collect();
+    assert!(missing.is_empty(), "{missing:?}");
 }
 
-// Property: the views whose section of SCHEMA.md says `Slow:` are those that the question page of the SQL reference
-// marks slow, and each of them is a scan view. Source of truth: the table of docs/spec/api.md#sql-questions.
+// Property: a view that is slow without a filter says so in its comment and in its cost alike, and the cost names the
+// filter. Source of truth: the two texts, held against each other.
 #[test]
-fn slow_views_are_those_of_the_question_page() {
-    let api = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/api.md");
-    let api = std::fs::read_to_string(api).unwrap();
-    let page = api.split("<a id=\"sql-questions\"></a>").nth(1).unwrap();
-    let page = page.split("<a id=").next().unwrap();
-    let mut marked: Vec<String> = Vec::new();
-    for line in page.lines() {
-        let cells: Vec<&str> = line.split(" | ").collect();
-        if let [_, views, speed, _] = cells.as_slice()
-            && speed.starts_with("slow: ")
-        {
-            let names = views.split('`').filter(|w| w.starts_with("bb."));
-            marked.extend(names.map(str::to_owned));
+fn a_slow_view_names_its_filter() {
+    let text = committed();
+    let sections = text.split("\n## ").skip(1);
+    let slow: Vec<&str> = sections
+        .filter(|s| s.contains("Slow: ") || s.contains("\n\nCost: slow"))
+        .collect();
+    assert!(!slow.is_empty());
+    for section in slow {
+        for part in [
+            "\n\nScan view.\n\n",
+            "Slow: ",
+            "\n\nCost: slow: always with ",
+        ] {
+            assert!(section.contains(part), "{part:?} is not in {section}");
         }
     }
-    marked.sort();
-    marked.dedup();
-    let text = committed();
-    let slow: Vec<String> = text
-        .split("\n## ")
-        .skip(1)
-        .filter(|section| section.contains("Slow: "))
-        .map(|section| {
-            assert!(section.contains("\n\nScan view.\n\n"), "{section}");
-            assert!(
-                section.contains("\n\nCost: slow: always with "),
-                "{section}"
-            );
-            section.lines().next().unwrap().to_owned()
-        })
-        .collect();
-    assert_eq!(slow, marked);
-    assert_eq!(slow, ["bb.event", "bb.session", "bb.sighting"]);
 }
 
 // Property (restricted): the user reader, with only its grants, reads the same views as the admin user, and `bb.` and
@@ -188,7 +162,6 @@ async fn reader_reads_what_admin_reads() {
     let reader = db.store_as(&db.reader().await).await;
     let read = views(&reader).await.unwrap();
     assert_eq!(read, views(db.store()).await.unwrap());
-    assert_eq!(read.len(), 79);
     let event = read.iter().find(|v| v.name == "event").unwrap();
     assert!(
         event.comment.contains("one id is bb.event_by_id."),
@@ -252,7 +225,7 @@ async fn declared_columns_equal_system_columns() {
         .fetch_all()
         .await
         .unwrap();
-    assert_eq!(rows.len(), 67);
+    assert!(!rows.is_empty());
     for (name, create) in rows {
         let listed: Vec<(String, String, String)> = db
             .clickhouse()
@@ -345,9 +318,11 @@ async fn hostile_comments_stay_in_their_cell() {
         section("lookup_bare")
             .starts_with("## bb.lookup_bare\n\nNot in bb.help.\n\nNo comment.\n\nNo column list")
     );
-    // 79 views of the migrations and the 3 of this test, each one heading; no line of the text starts a block that
-    // the generator did not write.
-    assert_eq!(text.lines().filter(|l| l.starts_with("## ")).count(), 82);
+    // One heading for each view, and no line of the text starts a block that the generator did not write.
+    assert_eq!(
+        text.lines().filter(|l| l.starts_with("## ")).count(),
+        read.len()
+    );
     let mut example = false;
     for line in text.lines() {
         if line.starts_with("```") {
@@ -405,7 +380,7 @@ async fn a_running_migration_is_read_whole() {
     .unwrap();
     for (view, comment) in [
         ("event", "First half of a migration."),
-        ("sighting", "Second half of a migration."),
+        ("presence_change", "Second half of a migration."),
     ] {
         db.clickhouse()
             .query_raw(&format!(

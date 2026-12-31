@@ -85,13 +85,13 @@ async fn ch(db: &TempDb, sql: &str) {
     done.unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
 
-/// An event with its sighting, and a row of the statistics.
+/// An event with its copy, and a row of the statistics.
 async fn record(db: &TempDb) {
     for sql in [
         "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
          VALUES (1, repeat('a', 32), 1700000000, repeat('b', 32), 'full', 20796)",
-        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-         VALUES (1700000000, repeat('b', 32), 1, 'live', 0, now64(3), 20796, 1)",
+        "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
+         VALUES (1700000000, repeat('b', 32), 1, 'live', now64(3), 20796, 1)",
         "INSERT INTO kind_day (day, kind, ins, n) VALUES (toDate(1700000000), 1, 20796, 1)",
     ] {
         ch(db, sql).await;

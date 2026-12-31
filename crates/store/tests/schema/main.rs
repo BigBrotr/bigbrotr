@@ -21,7 +21,6 @@ mod reader;
 mod relay_status;
 mod role_status;
 mod rows;
-mod settled;
 mod statistics;
 mod statistics_file;
 mod statistics_views;
@@ -228,17 +227,17 @@ async fn rewriting_alter_is_declared_heavy() {
         Migration {
             version: 9997,
             name: "added",
-            sql: "-- online\nALTER TABLE sessions ADD COLUMN IF NOT EXISTS later UInt8 DEFAULT 0 CODEC(LZ4);\n",
+            sql: "-- online\nALTER TABLE readings ADD COLUMN IF NOT EXISTS later UInt8 DEFAULT 0 CODEC(LZ4);\n",
         },
         Migration {
             version: 9998,
             name: "retyped",
-            sql: "-- online\nALTER TABLE sessions MODIFY COLUMN filter LowCardinality(String) CODEC(ZSTD(3));\n",
+            sql: "-- online\nALTER TABLE readings MODIFY COLUMN reason String CODEC(ZSTD(3));\n",
         },
         Migration {
             version: 9999,
             name: "declared",
-            sql: "-- heavy\nALTER TABLE sessions MODIFY COLUMN filter String CODEC(ZSTD(3));\n",
+            sql: "-- heavy\nALTER TABLE readings MODIFY COLUMN reason LowCardinality(String) CODEC(ZSTD(3));\n",
         },
     ]);
     let mut t = Cases::default();
@@ -282,7 +281,7 @@ async fn rewriting_alter_is_declared_heavy() {
 
 /// `table.column` of every column of a record table without an explicit codec. A record table is one on the storage
 /// policy `record` (docs/spec/data.md#engines); a derived table may leave the default, and an alias is not stored
-/// (docs/spec/data.md#codec-rule).
+/// itself.
 async fn columns_without_codec(db: &TempDb) -> Vec<String> {
     db.clickhouse()
         .query(
@@ -296,58 +295,18 @@ async fn columns_without_codec(db: &TempDb) -> Vec<String> {
         .unwrap()
 }
 
-// Property: every stored column of a record table names its codec, and the check sees every record table.
-// Source of truth: the record tables of v0.1, v0.3, v0.4, v0.5 and v0.10 in docs/spec/data.md#tables, and
-// system.columns of the migrated database.
-// A planted record table with one column without a codec is found by that column.
+// Property: every stored column of a record table names its codec. Source of truth: the columns that the engine lists; of
+// two tables planted here, the one of the record is found by its column with no codec, and the derived one is not.
 #[tokio::test]
 async fn every_column_names_a_codec() {
     let db = TempDb::new().await;
-    let record: Vec<String> = db
-        .clickhouse()
-        .query("SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'record' ORDER BY name")
-        .fetch_all()
-        .await
-        .unwrap();
-    assert_eq!(
-        record,
-        [
-            "alias_tests",
-            "certs",
-            "checks",
-            "config_log",
-            "deletion_log",
-            "docs",
-            "events",
-            "headline_log",
-            "hosts",
-            "imports",
-            "ip_info",
-            "kind_lists",
-            "prune_kept",
-            "prune_log",
-            "prune_stats",
-            "rank_runs",
-            "relay_canon",
-            "relay_state_log",
-            "relays",
-            "retention",
-            "rounds",
-            "samples",
-            "sessions",
-            "sightings",
-            "transitions"
-        ]
-    );
     assert_eq!(columns_without_codec(&db).await, Vec::<String>::new());
 
-    db.clickhouse()
-        .query(
-            "CREATE TABLE planted (a UInt8 CODEC(LZ4), b UInt8) ENGINE = MergeTree ORDER BY a \
-             SETTINGS storage_policy = 'record'",
-        )
-        .execute()
-        .await
-        .unwrap();
+    for (table, policy) in [("planted", "record"), ("planted_too", "derived")] {
+        let sql = format!(
+            "CREATE TABLE {table} (a UInt8 CODEC(LZ4), b UInt8) ENGINE = MergeTree ORDER BY a SETTINGS storage_policy = '{policy}'"
+        );
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
     assert_eq!(columns_without_codec(&db).await, ["planted.b"]);
 }

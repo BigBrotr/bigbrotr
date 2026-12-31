@@ -34,10 +34,9 @@ pub(crate) const STATISTICS: [&str; 22] = [
 ];
 
 /// The statistics tables of docs/spec/statistics.md#v08 that no facet fills.
-pub(crate) const V08: [&str; 6] = [
+pub(crate) const V08: [&str; 5] = [
     "arrival_spread",
     "deletion_compliance",
-    "id_checks",
     "no_holder_left",
     "selective_absence",
     "selective_absence_author",
@@ -141,7 +140,7 @@ async fn settings(db: &TempDb) -> BTreeMap<String, [String; 5]> {
 // file; every statistics table names its codec; and no table remembers its inserts, so none skips a repeated one: no table
 // names the window, and the default of the engine for it is 0. Source of truth:
 // docs/spec/data.md#equal-rows, docs/spec/statistics.md#sum-once ("no insert token"), the DDL of docs/spec/statistics.md#day-job,
-// docs/spec/statistics.md#v08, #v010, #author-volume-month, #relay-first and #holder-month, docs/spec/data.md#transitions, #small-record, #kind-registry and
+// docs/spec/statistics.md#v08, #v010, #author-volume-month, #relay-first and #holder-month, docs/spec/data.md#small-record, #kind-registry and
 // #locators, and the policies and the codec rule of
 // docs/spec/data.md#engines and #codec-rule.
 #[tokio::test]
@@ -174,7 +173,13 @@ async fn stats_tables_sync() {
     for table in ["imports", "headline_log", "deletion_log"] {
         assert_eq!(of(table), ["record", "1", "1", "", ""], "{table}");
     }
-    for table in ["checks", "rounds", "relay_state_log", "retention"] {
+    for table in [
+        "checks",
+        "rounds",
+        "relay_state_log",
+        "presence_changes",
+        "readings",
+    ] {
         assert_eq!(of(table), ["record", "1", "1", "", ""], "{table}");
     }
     let remember: Vec<&String> = read

@@ -21,11 +21,16 @@ const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
 const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
 
 /// One row for each table of the tests: a few columns; the others take the default of their type.
-const ROWS: [(&str, &str); 16] = [
+const ROWS: [(&str, &str); 14] = [
     ("events", "(kind) VALUES (1)"),
-    ("sightings", "(created_at, kind) VALUES (1796774400, 1)"),
-    ("sessions", "(id) VALUES (1)"),
-    ("samples", "(relay, asked_at) VALUES (1, now64(3))"),
+    (
+        "presence_changes",
+        "(created_at, method, kind) VALUES (1796774400, 'req', 1)",
+    ),
+    (
+        "readings",
+        "(relay, method, outcome, reason) VALUES (1, 'live', 'interrupted', 'stopped')",
+    ),
     (
         "checks",
         "(type, host, relay, at, status) VALUES ('open', 1, 1, now64(3), 'ok')",
@@ -41,10 +46,6 @@ const ROWS: [(&str, &str); 16] = [
     ),
     ("relays", "(id, url) VALUES (1, 'wss://relay.example')"),
     ("hosts", "(id, name) VALUES (1, 'relay.example')"),
-    (
-        "transitions",
-        "(created_at, relay, at, state, session) VALUES (1796774400, 1, now64(3), 'gone', 1)",
-    ),
     ("docs", "(body, first_at) VALUES ('{}', now64(3))"),
     ("certs", "(der, not_after) VALUES ('x', now())"),
     (
@@ -107,23 +108,13 @@ async fn grants(user: &str, denied: &[&str], allowed: &[&str]) {
     }
 }
 
-// Property: the user census inserts only into its own tables and the copies, never into the record of collect nor into
-// relay_health_day, which maintain writes. Source of truth: the grants of docs/spec/code.md#roles ("census has INSERT
-// only on its own tables and the relays, hosts and relay_state_log copies, never on events, sightings, sessions"),
-// docs/spec/data.md#samples and #transitions (collect writes both), and docs/spec/data.md#census-derived. The engine
-// answers, on the migrated users.
+// Property (restricted): the user census inserts into its own tables and the copies of the registry, never into the record of
+// collect nor into relay_health_day, which maintain writes. Source of truth: the answers of the engine to the migrated user.
 #[tokio::test]
 async fn census_cannot_insert_events() {
     grants(
         "census",
-        &[
-            "events",
-            "sightings",
-            "sessions",
-            "samples",
-            "transitions",
-            "relay_health_day",
-        ],
+        &["events", "presence_changes", "readings", "relay_health_day"],
         &[
             "checks",
             "relay_state_log",
@@ -140,22 +131,24 @@ async fn census_cannot_insert_events() {
     .await;
 }
 
-// Property: collect writes its checks rows and the transitions, and never relay state. Source of truth:
-// docs/spec/code.md#roles ("collect has INSERT on checks and never on relay_state_log"; it writes transitions).
+// Property (restricted): collect writes the changes, the readings and its checks, and never relay state. Source of truth: the
+// answers of the engine to the migrated user.
 #[tokio::test]
 async fn collect_never_writes_relay_state() {
-    grants("collect", &["relay_state_log"], &["checks", "transitions"]).await;
+    grants(
+        "collect",
+        &["relay_state_log"],
+        &["checks", "presence_changes", "readings"],
+    )
+    .await;
 }
 
-// Property: collect writes by_arrival and retention, and both rows read back; census and the reader are refused both,
-// and every statistics table, the working tables and imports too, and no row lands. Source of truth:
-// docs/spec/code.md#roles and docs/spec/security.md ("census INSERT only on its tables; reader SELECT only"), and the
+// Property (restricted): collect writes by_arrival, and the row reads back; census and the reader are refused it, and every
+// statistics table, the working tables and imports too, and no row lands. Source of truth: the answers of the engine, and the
 // count that the test makes itself as the user of the engine URL.
 #[tokio::test]
 async fn v04_grants() {
     const EPOCH_ROW: &str = "INSERT INTO by_arrival VALUES (12, unhex('0102030405060708'), 1, 1700000000, unhex('0a0b0c0d'))";
-    const HORIZON_ROW: &str = "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) \
-                               VALUES (7, now64(3), 9, 'anon', 1700000000, 1710000000, 3)";
     let db = TempDb::new().await;
     let rows = |table: &'static str| {
         db.clickhouse()
@@ -171,12 +164,10 @@ async fn v04_grants() {
     };
     for user in ["census".to_owned(), db.reader().await] {
         let ch = db.clickhouse_as(&user);
-        for row in [EPOCH_ROW, HORIZON_ROW] {
-            refused(
-                ch.query(row).execute().await.err(),
-                format!("{user}: {row}"),
-            );
-        }
+        refused(
+            ch.query(EPOCH_ROW).execute().await.err(),
+            format!("{user}: {EPOCH_ROW}"),
+        );
         // The engine checks the grant before it reads: the source needs no row.
         for table in STATISTICS
             .into_iter()
@@ -193,14 +184,10 @@ async fn v04_grants() {
         }
     }
     assert_eq!(rows("by_arrival").await.unwrap(), 0);
-    assert_eq!(rows("retention").await.unwrap(), 0);
 
     let collect = db.clickhouse_as("collect");
-    for row in [EPOCH_ROW, HORIZON_ROW] {
-        collect.query(row).execute().await.unwrap();
-    }
+    collect.query(EPOCH_ROW).execute().await.unwrap();
     assert_eq!(rows("by_arrival").await.unwrap(), 1);
-    assert_eq!(rows("retention").await.unwrap(), 1);
 }
 
 // Property: collect, census and the reader are refused an insert into each table of the questions and into

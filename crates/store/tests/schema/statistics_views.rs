@@ -11,14 +11,13 @@ const D2: u16 = 20_761;
 const D3: u16 = 20_762;
 
 /// The views of this file, each with the name of its table and an order that no two of its rows share.
-const VIEWS: [(&str, &str); 20] = [
+const VIEWS: [(&str, &str); 19] = [
     ("arrival_spread", "month, kind, k_band, from_ms"),
     ("author_counts", "pubkey"),
     ("delay_first", "month, kind, to_s, late"),
     ("deletion_compliance", "month, relay, kind"),
     ("follow_span", "followed, follower, t_from, list_id"),
     ("gone_month", "month, window_month"),
-    ("id_checks", "relay, month"),
     ("mutes", "muted, muter"),
     ("no_holder_left", "month, kind"),
     ("rank", "position"),
@@ -35,7 +34,7 @@ const VIEWS: [(&str, &str); 20] = [
 ];
 
 /// The views of a table of another name, those that sum up one, and the one with a parameter, each with such an order.
-const SUMMARIES: [(&str, &str); 10] = [
+const SUMMARIES: [(&str, &str); 7] = [
     ("delay_summary", "month, kind"),
     ("relay", "relay_id"),
     ("relay_lag_summary", "relay, month"),
@@ -43,9 +42,6 @@ const SUMMARIES: [(&str, &str); 10] = [
     ("relay_reach(days = 1)", "relay"),
     ("relay_reach(days = 30)", "relay"),
     ("relay_reach(days = 65535)", "relay"),
-    ("retention", "observed_at, relay"),
-    ("retention_horizon", "relay, access, kind"),
-    ("transition", "created_at, id, observed_at, relay"),
 ];
 
 /// A pair whose tables keep every row of an insert until a read merges them.
@@ -149,7 +145,6 @@ async fn views_of_empty_tables() {
     let db = database().await;
     for (view, row) in [
         ("arrival_spread", format!("(202611, 1, 2, 0, {D1}, 1)")),
-        ("id_checks", format!("(1, 202611, 'known', {D1}, 1, 1, 1)")),
         (
             "relay_first",
             format!("(1, '2026-11-01', 'yes', {D1}, 1, 1)"),
@@ -181,14 +176,11 @@ async fn views_of_empty_tables() {
     }
 }
 
-// Property: bb.arrival_spread and bb.id_checks sum the insert days up to as_of: a key written twice counts once, the
-// day after the checkpoint is not in, two bands of k and two buckets stay apart, a sum reaches 2^64 - 1, and the first
-// and the last month of a created_at read as their first days. bb.id_checks adds the rows of an alias to its canonical
-// relay, keeps the two rates apart, each over its own classified answers, NULL (never 0) when there is none, and leaves
-// deleted_target out. Source of truth: the rows written here, summed by hand; docs/spec/statistics.md#arrival-spread
-// and #id-checks.
+// Property: bb.arrival_spread sums the insert days up to as_of: a key written twice counts once, the day after the checkpoint
+// is not in, two bands of k and two buckets stay apart, a sum reaches 2^64 - 1, and the first and the last month of a
+// created_at read as their first days. Source of truth: the rows written here, summed by hand.
 #[tokio::test]
-async fn v08_views_sum_over_ins() {
+async fn arrival_spread_sums_over_the_insert_days() {
     let db = database().await;
     let twice = format!("INSERT INTO arrival_spread VALUES (202611, 1, 3, 0, {D2}, 7)");
     for sql in [
@@ -220,39 +212,6 @@ async fn v08_views_sum_over_ins() {
         read(&db, "arrival_spread").await[1],
         "2026-11-01 1 3 0 1 112 2026-11-05",
         "the next day ended"
-    );
-
-    run(
-        &db,
-        "INSERT INTO relay_canon VALUES (2, 1, 1, now64(3), 'alias-test')",
-    )
-    .await;
-    run(
-        &db,
-        &format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
-    )
-    .await;
-    let twice = format!("INSERT INTO id_checks VALUES (2, 202611, 'announced', {D2}, 1, 1, 0)");
-    for sql in [
-        &format!(
-            "INSERT INTO id_checks VALUES (1, 202611, 'announced', {D1}, 8, 2, 1), (1, 202611, 'known', {D1}, 1, 30, 0), \
-             (1, 202611, 'elsewhere', {D2}, 2, 7, 4), (1, 202611, 'deleted_target', {D1}, 100, 100, 100), \
-             (1, 202611, 'known', {D3}, 1000, 0, 0), (3, 202610, 'deleted_target', {D1}, 5, 5, 5), \
-             (3, 202611, 'known', {D1}, 0, 5, 0), (3, 202612, 'announced', {D1}, 0, 0, 9)"
-        ),
-        &twice,
-        &twice,
-    ] {
-        run(&db, sql).await;
-    }
-    done(&db, "id_checks", D2).await;
-    assert_eq!(
-        read(&db, "id_checks").await,
-        [
-            "wss://a.example 2026-11-01 9 3 1 0.25 3 37 4 0.075 2026-11-04",
-            "wss://b.example 2026-11-01 0 0 0 \\N 0 5 0 0 2026-11-04",
-            "wss://b.example 2026-12-01 0 0 9 \\N 0 0 0 \\N 2026-11-04",
-        ]
     );
 }
 
@@ -559,102 +518,6 @@ async fn relay_reach_view() {
         read(&db, "relay_reach(days = 65535)").await[1],
         "wss://a.example clearnet 81200 167200 9800 1000 0.32689210950080516 56 30 5 60 2 2026-11-04",
         "every day of the table"
-    );
-}
-
-// Property: bb.retention_horizon gives per canonical relay and access, and per kind that has horizons of its own, the
-// row with the newest horizon of the latest audit day: not a newer horizon of an earlier day, nor another window of
-// that day, nor one of 3 days or less; the rows of an alias count for its relay, anon and auth stay apart, the kind 0
-// and the kind 65535 are kinds too, and a relay with no horizon has no row. declared is what the latest document of the
-// relay states, NULL with none. Source of truth: the rows written here; docs/spec/statistics.md#summary-views.
-#[tokio::test]
-async fn retention_horizon_latest() {
-    let db = database().await;
-    run(
-        &db,
-        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES (1, '2026-11-03 10:00:00.000', 1, 'anon', 1000, 1790000000, 9), \
-         (1, '2026-11-04 10:00:00.900', 2, 'anon', 1000, 1780000000, 3), \
-         (1, '2026-11-04 09:00:00.000', 3, 'anon', 2000, 1785000000, 3), \
-         (1, '2026-11-05 10:00:00.000', 7, 'anon', 1793491200, 1793491260, 1), \
-         (1, '2026-11-02 09:00:00.000', 4, 'auth', 0, 1000005, 0), \
-         (2, '2026-11-05 09:00:00.000', 5, 'anon', 0, 1770000000, 0), \
-         (3, '2026-11-05 23:59:59.999', 6, 'anon', 7, 1000008, 0)",
-    )
-    .await;
-    run(
-        &db,
-        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) VALUES \
-         (1, '2026-11-04 08:00:00.000', 8, 'anon', 2000, 1786000000, 3, [(0, 6), (8, 65535)]), \
-         (1, '2026-11-03 08:00:00.000', 9, 'anon', 2000, 1787000000, 3, [(0, 6), (8, 65535)]), \
-         (3, '2026-11-04 08:00:00.000', 10, 'anon', 7, 1000008, 3, [(1, 65535)]), \
-         (3, '2026-11-04 08:00:00.000', 10, 'anon', 7, 1000008, 3, [(0, 65534)]), \
-         (3, '2026-11-04 08:00:00.000', 10, 'anon', 7, 1000007, 3, [(0, 0), (9, 9), (65535, 65535)])",
-    )
-    .await;
-    run(
-        &db,
-        &format!(
-            r#"INSERT INTO docs VALUES ({}, '{{}}', now64(3), '{{"retention":[{{"kinds":[1],"time":3600}},{{"time":null}}]}}', 1),
-               ({}, '{{}}', now64(3), '{{"software":"x"}}', 1)"#,
-            key(1),
-            key(2)
-        ),
-    )
-    .await;
-    nip11(&db, 1, "2026-11-01 00:00:00.000", Some(1)).await;
-    nip11(&db, 3, "2026-11-01 00:00:00.000", Some(2)).await;
-    let declared = r#"[{"kinds":[1],"time":3600},{"time":null}]"#;
-    // 2026-11-04 00:00:00 is 1,793,750,400
-    let auth = format!(
-        "wss://a.example auth \\N 2026-11-02 09:00:00.000 4 0 1000005 1792609995 [] {declared}"
-    );
-    let seven = format!(
-        "wss://a.example anon 7 2026-11-04 08:00:00.000 8 2000 1786000000 7779200 [(0,6),(8,65535)] {declared}"
-    );
-    let b = [
-        "wss://b.example anon 0 2026-11-04 08:00:00.000 10 7 1000008 1792779192 [(1,65535)] \\N",
-        "wss://b.example anon 65535 2026-11-04 08:00:00.000 10 7 1000008 1792779192 [(0,65534)] \\N",
-        "wss://b.example anon \\N 2026-11-05 23:59:59.999 6 7 1000008 1792923191 [] \\N",
-    ]
-    .map(str::to_owned);
-    assert_eq!(
-        read(&db, "retention_horizon").await,
-        [
-            "ws://a.example anon \\N 2026-11-05 09:00:00.000 5 0 1770000000 23869200 [] \\N"
-                .to_owned(),
-            seven.clone(),
-            format!(
-                "wss://a.example anon \\N 2026-11-04 09:00:00.000 3 2000 1785000000 8782800 [] {declared}"
-            ),
-            auth.clone(),
-            b[0].clone(),
-            b[1].clone(),
-            b[2].clone(),
-        ]
-    );
-    run(
-        &db,
-        "INSERT INTO relay_canon VALUES (2, 1, 1, now64(3), 'alias-test')",
-    )
-    .await;
-    run(
-        &db,
-        &format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
-    )
-    .await;
-    assert_eq!(
-        read(&db, "retention_horizon").await,
-        [
-            seven,
-            format!(
-                "wss://a.example anon \\N 2026-11-05 09:00:00.000 5 0 1770000000 23869200 [] {declared}"
-            ),
-            auth,
-            b[0].clone(),
-            b[1].clone(),
-            b[2].clone(),
-        ],
-        "the latest audit day is that of the alias"
     );
 }
 
