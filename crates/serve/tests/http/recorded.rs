@@ -350,7 +350,7 @@ pub(crate) async fn world() -> TempDb {
 
 /// `world` with the rows of `more`, written before every table that is made from the record.
 pub(crate) async fn world_with(more: &[String]) -> TempDb {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     for sql in more {
         run(&db, sql).await;
     }

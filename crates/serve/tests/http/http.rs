@@ -300,7 +300,7 @@ async fn problem_types() {
         Document(json!({}))
     }
 
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     events(&db).await;
     let api = Routes::default()
         .public(__path_problem, problem)
@@ -653,7 +653,7 @@ async fn log_has_route_template() {
 // with a comma stays one value) and #documents ("Links"), and the three rows of the fixture.
 #[tokio::test]
 async fn post_equals_get() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     events(&db).await;
     let addr = start(app(&db).await, http::api(), Pages::default()).await;
     let ids = |page: &Value| -> Vec<Value> {

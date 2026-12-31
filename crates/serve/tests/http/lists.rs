@@ -29,7 +29,7 @@ fn ids(page: &Value) -> Vec<String> {
 // truth: the ids of the fixture and docs/spec/api.md#pagination, #arrival.
 #[tokio::test]
 async fn cursor_walk() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     recorded::events(&db, 1_234).await;
     let addr = start(app(&db).await, http::api(), Pages::default()).await;
     let all: BTreeSet<String> = (1..=1_234).map(id).collect();

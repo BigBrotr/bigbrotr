@@ -46,7 +46,7 @@ async fn event(db: &TempDb, byte: u8, kind: u16, tags: &str, content: &str) {
 // rows read here.
 #[tokio::test]
 async fn discover() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     pg(
         &db,
         "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status) \

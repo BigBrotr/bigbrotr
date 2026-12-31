@@ -79,7 +79,7 @@ async fn logs_hold_no_relay_bytes() {
     let tag = marker("tag");
     let notice = marker("notice");
     let closed = marker("closed");
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let ports = vec![
         (0..RELAYS)
             .map(|i| (At::Exact(format!("/{path}{i}")), i))
@@ -252,7 +252,7 @@ fn check_epoch_lines(lines: &[Value], epochs: &[u64]) -> Result<(), String> {
 // lines on stderr); the session ids and relay ids of the record and the `batch` rows of writer `collect`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn roles_write_json_lines() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let out = std::fs::File::create(stdout_file(&db)).unwrap();
     let c = Collect::start_with(&db, &urls(&net), &["-v"], Stdio::from(out));
@@ -303,7 +303,7 @@ async fn roles_write_json_lines() {
 // Source of truth: docs/spec/code.md#logs (an epoch line at debug level, issue #1223); the `batch` rows of collect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn epoch_line_is_debug() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let c = Collect::start(&db, &urls(&net));
     live_open(&db, &c, 1).await;
@@ -434,7 +434,7 @@ fn text<'a>(l: &'a Value, key: &str) -> &'a str {
 // Source of truth: the `batch` rows of writer `collect`, read by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn epoch_line_once_across_a_kill() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let first = Collect::start_with(&db, &urls(&net), &["-v"], Stdio::null());
     live_open(&db, &first, 1).await;
@@ -518,7 +518,7 @@ fn stdout_file(db: &TempDb) -> std::path::PathBuf {
 // nothing on stdout) and #command-tree (the line of a role); the pseudo-terminal of util-linux `script`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn terminal_is_compact() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let stdout = stdout_file(&db);
     let pid_file = stdout.with_extension("pid");
@@ -765,7 +765,7 @@ fn status_line_check() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_line_per_status_event() {
     const EVENTS: usize = 2_000;
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let c = Collect::start_with(&db, &urls(&net), &["-v"], Stdio::null());
     live_open(&db, &c, 2).await;

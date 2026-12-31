@@ -2181,7 +2181,7 @@ async fn months_of(db: &TempDb, table: &str) -> Vec<String> {
 // `derived` and the `job` rows read here.
 #[tokio::test]
 async fn statistics_jobs() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let relay = relay(&db, "a").await;
     let may = u64::try_from(JUNE / 1000).unwrap() - 20 * 86_400;
@@ -2841,7 +2841,7 @@ async fn statistics_after_a_restore() {
         .filter(|job| ["statistics", "rank", "rebuilds"].contains(&job.name))
         .collect::<Vec<Job>>()
         .leak();
-    let a = TempDb::new().await;
+    let a = TempDb::with_views().await;
     let kept = s3(&a).await;
     admin(&a, 0).await;
     let seen_on = relay(&a, "a").await;
@@ -3497,7 +3497,7 @@ const SECOND_FORM: &str = "-- heavy\n\
 // data.md#replaced-parts, `system.query_log` and `system.parts_columns` of the engine.
 #[tokio::test]
 async fn runs_confirmed_rewrite() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     old_form(&db, "first", &[202501, 202502, 202503], 3600).await;
     old_form(&db, "second", &[202501], 0).await;
@@ -3572,7 +3572,7 @@ const REFUSED_FORM: &str = "-- heavy\n\
 // `system.mutations`, and the engine's own `DELETE`, which fails while a failed mutation is open (measured).
 #[tokio::test]
 async fn failed_rewrite_leaves_no_mutation() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     old_form(&db, "first", &[202501, 202502, 202503], 0).await;
     let bad = "INSERT INTO first VALUES (202502, 13)";
@@ -3633,7 +3633,7 @@ async fn until_idle_with(db: &TempDb, m: &mut Maintain<'_>, now: i64) -> (Vec<&'
 // `system.query_log`.
 #[tokio::test]
 async fn rewrite_waits() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     old_form(&db, "first", &[202501], 0).await;
     let files = [heavy(1, "first_form", FIRST_FORM)];
@@ -3686,7 +3686,7 @@ async fn rewrite_waits() {
 // lock as a `migrate` takes it.
 #[tokio::test]
 async fn announce_ends_rewrite() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let pg = db.postgres();
     admin(&db, 0).await;
     old_form(&db, "first", &[202501, 202502], 0).await;
@@ -3768,7 +3768,7 @@ async fn announce_ends_rewrite() {
 // store whose every ClickHouse request the server refuses.
 #[tokio::test]
 async fn migration_stays_with_clickhouse_down() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     old_form(&db, "first", &[202501, 202502], 0).await;
     let files = [heavy(1, "first_form", FIRST_FORM)];

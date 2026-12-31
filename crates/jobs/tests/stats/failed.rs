@@ -229,7 +229,7 @@ async fn a_failed_check_is_said() {
 // that ends well takes it away. Source of truth: docs/spec/statistics.md#failed ("each table that waited for it").
 #[tokio::test]
 async fn a_failed_check_of_a_first_day_is_said() {
-    let rig = Rig::over(TempDb::new().await).await;
+    let rig = Rig::over(TempDb::reading(rig::HEADLINES).await).await;
     let relay = rig::A;
     rig.ch(&format!(
         "INSERT INTO relays (id, url, network, host) VALUES (1, '{relay}', 'clearnet', 1)"

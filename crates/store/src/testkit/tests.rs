@@ -226,7 +226,7 @@ async fn left_pairs_go() {
     let _ = connection.await;
     a.until_gone(&all, &at_work).await;
     for name in [&near, &new] {
-        remove(name, None, Some(&db.ch_admin), Some(&db.pg_admin))
+        remove(name, None, Some(&db.ch_admin), &db.pg_admin)
             .await
             .unwrap();
     }
@@ -364,7 +364,7 @@ impl Drop for Process {
 /// Removes the pair `name` of a killed `Process`, which would stay for `LEFT_AFTER_S`.
 async fn remove_left(name: &str) {
     let pg = postgres_url().parse().unwrap();
-    let removed = remove(name, None, Some(&clickhouse_admin()), Some(&pg)).await;
+    let removed = remove(name, None, Some(&clickhouse_admin()), &pg).await;
     removed.unwrap();
 }
 
@@ -590,29 +590,6 @@ async fn each_test_removes_leftovers() {
         .await
         .unwrap();
     assert!(ledger > 0);
-}
-
-// Property: a pair with a PostgreSQL server of its own leaves nothing on the shared ClickHouse, also when that server is
-// gone before the pair ends, as when both go at the end of a test. Source of truth: the system tables of ClickHouse. The
-// pair is made as `TempDb::on_postgres` makes it, here on the shared server, so its PostgreSQL database stays: this test
-// drops it.
-#[tokio::test]
-async fn own_postgres_goes_first() {
-    let probe = TempDb::unmigrated().await;
-    let admin = Admin::of(&probe).await;
-    let mut db = TempDb::unmigrated_on(probe.ch_admin.clone(), probe.pg_url.clone()).await;
-    let name = db.name().to_owned();
-    admin
-        .ch(&format!("GRANT SELECT ON {name}.* TO reader"))
-        .await;
-    db.pg_admin = "postgres://nobody@127.0.0.1:1/none".parse().unwrap();
-    // With no runtime around it the drop waits for the removal.
-    std::thread::spawn(move || drop(db)).join().unwrap();
-    let left = admin.holds(&name).await;
-    admin
-        .pg(&format!("DROP DATABASE {name} WITH (FORCE)"))
-        .await;
-    assert_eq!(left, [format!("postgres {name}")]);
 }
 
 // Property: an old database with no PostgreSQL side, as a harness of `gates/` makes it, stays while it is in use: while it

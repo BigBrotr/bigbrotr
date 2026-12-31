@@ -588,7 +588,7 @@ async fn show_lists_seen_on_no_other() {
 // the rows read here and the upgrade counters of the replay relay.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn add_block_unblock() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = Server::spawn_on(
         RELAYS_AT,
         Config {

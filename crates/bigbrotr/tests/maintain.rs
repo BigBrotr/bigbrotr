@@ -44,7 +44,7 @@ async fn field(db: &TempDb, sql: &str) -> Option<String> {
 // docs/spec/cli.md#short-commands (`health`), the lock and the proxy of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn endpoints() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = clickhouse_admin_url(&db);
     let (login, rest) = url.split_once('@').unwrap();
     let (host, name) = rest.split_once('/').unwrap();
@@ -155,7 +155,7 @@ async fn events_of(db: &TempDb, ages: &[u64]) {
 // oldest `created_at` of the record by SQL, `docs/spec/data.md#postgresql` (the row `keep` of `job`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn keep_of_the_file() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     Box::pin(events_of(&db, &[10, 40, 70, 200])).await;
     let mut env = env(&db, &["wss://relay.example.org".to_owned()]);
     env.retain(|(k, _)| *k != "BIGBROTR_CLICKHOUSE_URL" && *k != "BB_TEST_HOSTS");
@@ -206,7 +206,7 @@ async fn keep_of_the_file() {
 // written and read here with SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn prune_waits_for_its_release() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let count = async || -> u64 {
         let rows = db.clickhouse().query("SELECT count() FROM events");
         rows.fetch_one().await.unwrap()

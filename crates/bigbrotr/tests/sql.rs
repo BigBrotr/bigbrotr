@@ -25,7 +25,7 @@ struct World {
 
 impl World {
     async fn new() -> World {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         db.clickhouse()
             .query(
                 "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \

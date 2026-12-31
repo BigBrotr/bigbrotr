@@ -143,7 +143,7 @@ async fn refused_schema_is_the_verdict() {
 // Source of truth: docs/spec/data.md#views-file, #statistics-file; the ledger and the mark written here.
 #[tokio::test]
 async fn views_of_another_build_say_migrate() {
-    let f = Folder::new(TempDb::new().await).await;
+    let f = Folder::new(TempDb::with_views().await).await;
     f.runs(&f.load("")).await;
     let ch = common::role::clickhouse_admin_url(&f.db);
     let asked = |args: &[&str]| {
@@ -188,7 +188,7 @@ async fn views_of_another_build_say_migrate() {
 #[tokio::test]
 async fn a_start_beside_a_dead_engine_is_no_restart() {
     const ROLES: [&str; 4] = ["census", "collect", "maintain", "serve"];
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let pg = db.postgres_url();
     let dead = format!("http://bigbrotr:bigbrotr@127.0.0.1:{}", closed_port());
     let alive = common::role::clickhouse_admin_url(&db);
@@ -222,7 +222,7 @@ async fn a_start_beside_a_dead_engine_is_no_restart() {
 // Source of truth: docs/spec/cli.md#errors and #repairs; the clock around the process.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dead_engine_answers_in_5_s() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let now = SystemTime::now();
     rows(&db, now, ms(now)).await;
     // Accepts and never answers.

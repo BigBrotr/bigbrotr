@@ -211,7 +211,7 @@ async fn data_routes_equal_query() {
 // Property: the same for the kind registry. Source of truth: as above.
 #[tokio::test]
 async fn kinds_equal_query() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let app = app(&db).await;
     let addr = start(Arc::clone(&app), http::api(), Pages::default()).await;
     let q = &query(&db, &db.reader().await).await;
@@ -675,7 +675,7 @@ async fn relay_routes_equal_query() {
 // question that does not take it is 400 invalid-filter").
 #[tokio::test]
 async fn refused_by_name() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let addr = start(app(&db).await, http::api(), Pages::default()).await;
     let event = format!("/v1/events/{}", id(1));
     let checks = "/v1/relays/wss/r1.example/-/checks";
@@ -906,7 +906,7 @@ async fn index_incomplete() {
 // writes of itself.
 #[tokio::test]
 async fn each_route_has_its_mark() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let private = private(&db, query(&db, "bigbrotr").await).await;
     let addr = start(private, http::api(), Pages::default()).await;
 
@@ -958,7 +958,7 @@ async fn each_route_has_its_mark() {
 // `query::status_without_clickhouse`).
 #[tokio::test]
 async fn status_without_clickhouse() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (proxy, mut clickhouse) = with_proxy(&db).await;
     let store = db.store_through(&db.reader().await, proxy).await;
     let app = private(&db, query_over(&db, store).await).await;

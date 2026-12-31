@@ -9,7 +9,7 @@ use bigbrotr_jobs::{Error, NoRoom};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::Turns;
 
-use crate::author_cohort::{rig, run_k, session};
+use crate::author_cohort::{rig, run_k, session, whole_rows};
 use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
 
 const ALL: &str =
@@ -232,7 +232,8 @@ async fn graph_metrics_equal_direct() {
 // views of the follows and the mutes, and 50,000 by hand.
 #[tokio::test]
 async fn edges_add_up() {
-    let rig = rig().await;
+    let rig = Rig::with_views().await;
+    whole_rows(&rig).await;
     counted(&rig, &graph()).await;
     let sums = "SELECT sumIf(authors, metric = 'mutual'), sumIf(authors, metric = 'followers'), \
                        sumIf(authors, metric = 'follows'), sumIf(authors, metric = 'muted_by') FROM author_dist";

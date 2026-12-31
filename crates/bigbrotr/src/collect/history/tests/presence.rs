@@ -247,7 +247,7 @@ async fn a_served_target_is_held() {
 // docs/spec/data.md#silence, and the answer written beside each case.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rule_is_one() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let config = "INSERT INTO config_log (at, provenance, levels, since) VALUES (now64(3), 'all', '{\"default\":\"full\"}', 0)";
     db.clickhouse().query(config).execute().await.unwrap();
     let holder = elsewhere(&db).await;

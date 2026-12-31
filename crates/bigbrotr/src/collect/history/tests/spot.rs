@@ -713,7 +713,7 @@ async fn restricted_never_sampled() {
 
 async fn never_sampled(mode: Hostile, auth: Option<Identity>) {
     let access = if auth.is_some() { "auth" } else { "anon" };
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let own = of_kinds(&[4, 78, 1059, 30078], SYNTHETIC_BASE - 3_600);
     let elsewhere_only = of_kinds(&[4, 78, 1059, 30078], SYNTHETIC_BASE - 7_200);
     let gone = synthetic_at(3, SYNTHETIC_BASE + 86_400);
@@ -2137,7 +2137,7 @@ async fn closed_window_kinds_of_the_record() {
 /// a newer version of one author, kind and `d`, in 2023-11 and, when it ends `ok`, in 2023-10, and serves it by id. The
 /// record holds both as `live` sightings of it. The two months are one range.
 async fn list_of_the_newest(class: ReplayClass, method: &str, kinds: &[u16], status: &str) {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     // The window after a false list waits.
     let months = &[NOV_1, OCT_1][..if status == "ok" { 2 } else { 1 }];
     let mut pairs = Vec::new();

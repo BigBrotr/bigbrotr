@@ -630,7 +630,7 @@ async fn a_refused_write_is_tested_again() {
 #[tokio::test]
 async fn in_the_run() {
     for listed in [false, true] {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let net = Server::spawn(config(1, Vec::new())).await.unwrap();
         let port = net.addr(0).port();
         let mut hosts = Fixed::default();
@@ -751,7 +751,7 @@ impl Silent {
 // counted by the listener of the test.
 #[tokio::test]
 async fn two_connections_per_host_at_most() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (addr, silent) = Silent::spawn();
     let port = addr.port();
     let mut hosts = Fixed::default();
@@ -848,7 +848,7 @@ async fn holders_are(db: &TempDb, names: &[&str]) {
 // passed `""`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_result_waits_over_a_pause() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = Server::spawn(config(0, vec![upgrade(502, None)]))
         .await
         .unwrap();

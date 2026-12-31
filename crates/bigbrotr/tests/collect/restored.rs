@@ -48,7 +48,7 @@ async fn stored(db: &TempDb) -> BTreeSet<(String, u32)> {
 // Source of truth: the events that the replay relays hold, and the SQL of this file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn damaged_month_is_asked_again() {
-    let a = TempDb::new().await;
+    let a = TempDb::with_views().await;
     // The first seconds of this month and of the month two before it, that one also as a day, and the month between them,
     // which is as hot as this one: its rows do not wait in a buffer of collect.
     let (this_month, since, day, month): (u64, u64, String, u32) = a

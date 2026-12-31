@@ -46,7 +46,7 @@ fn at_least(waits: u64, line: &str) -> String {
 // by line; a port of this host where nothing listens.
 #[tokio::test]
 async fn engine_down_names_address_and_cause() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (ch, pg) = urls(&db);
     let at = format!("127.0.0.1:{}", closed_port());
     let no_ch = format!("http://bigbrotr:pw-marker@{at}/{}", db.name());
@@ -126,7 +126,7 @@ async fn engine_down_names_address_and_cause() {
 // closes one connection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retry_carries_a_short_restart() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (ch, pg) = urls(&db);
     let through = async |url: &str| {
         let (_, rest) = url.rsplit_once('@').unwrap();
@@ -148,7 +148,7 @@ async fn retry_carries_a_short_restart() {
 // compose.yaml, which counts the memory of a user of this test that may use 1 MiB.
 #[tokio::test]
 async fn engine_refusal_is_store_refused() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let limit = format!(
         "ALTER USER {} SETTINGS max_memory_usage = 1048576",
         db.user("collect")
@@ -185,7 +185,7 @@ async fn engine_refusal_is_store_refused() {
 // docs/spec/cli.md#output ("named with its address, without a password"); a marker as the password.
 #[tokio::test]
 async fn no_password_in_any_text() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (ch, pg) = urls(&db);
     let host = |url: &str| {
         let (_, rest) = url.rsplit_once('@').unwrap();

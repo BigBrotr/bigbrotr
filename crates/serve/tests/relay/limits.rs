@@ -26,7 +26,7 @@ async fn app_behind(db: &TempDb, limits: Limits, trust: Trust) -> Arc<App> {
 // docs/spec/api.md#archive-relay (8 connections per client address, HTTP 429 with `Retry-After: 60` at the upgrade).
 #[tokio::test(flavor = "multi_thread")]
 async fn places_of_an_address() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let limits = Limits {
         connections: 10,
         ..Limits::START
@@ -68,7 +68,7 @@ async fn places_of_an_address() {
 // docs/spec/security.md#public-mode.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_does_not_name_itself() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let limits = Limits {
         per_address: 1,
         ..Limits::START
@@ -101,7 +101,7 @@ async fn a_client_does_not_name_itself() {
 // docs/spec/security.md#input-limits (128 KiB per client message), RFC 6455 (1009).
 #[tokio::test(flavor = "multi_thread")]
 async fn archive_relay_limits() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let addr = start(app(&db, Limits::START).await).await;
     let mut client = Client::open(addr).await;
     let asks = |i: usize| json!(["REQ", format!("s{i}"), { "limit": 0 }]);
@@ -170,7 +170,7 @@ async fn signals_a_program_reads() {
 // Source of truth: NIP-11 (its fields and its three headers) and the document of docs/spec/api.md#archive-relay.
 #[tokio::test(flavor = "multi_thread")]
 async fn nip11_document() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let limits = Limits {
         subscriptions: 7,
         sessions: Caps::START,

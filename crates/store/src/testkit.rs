@@ -31,7 +31,9 @@ use crate::dedupe::fallback::Key;
 use crate::dedupe::known::stored;
 use crate::disk_sync::DiskSync;
 use crate::locator::Locator;
-use crate::migrations::{Mode, POSTGRES, Target, Todo, VIEWS, apply, migrate, statements};
+use crate::migrations::{
+    self, Files, Options, POSTGRES, Target, Todo, VIEWS, apply, statements, view,
+};
 use crate::ops::prune::Poorer;
 use crate::ops::rebuild;
 use crate::ops::text_index::ON_INSERT;
@@ -68,6 +70,32 @@ const ALTERS_AT_ONCE: usize = 8;
 /// insert into `sessions` has `collect_span` first. The views write inside the insert, and have no row of their own.
 pub const INSERT_INTO: &str = "extract(query, '^INSERT INTO [^a-z]*([a-z0-9_]+)')";
 
+/// `views.sql` with those views of `bb` alone that the SQL `read` names, and those that they read. The views of `bb` are
+/// for people and programs, and few tests ask one. The engine makes, renames and drops each object under one lock of the
+/// server and works there through all that it has: with twelve pairs made at once, these 79 views were 70% of the time.
+fn views_for(read: &str) -> String {
+    let of_bb = |statement: &'static str| {
+        let (_, view) = statement.split_once("CREATE OR REPLACE VIEW bb.")?;
+        let end = view.find(|c: char| c.is_whitespace() || c == '(')?;
+        Some((format!("bb.{}", &view[..end]), statement))
+    };
+    let mut others: Vec<(String, &str)> = statements(VIEWS).into_iter().filter_map(of_bb).collect();
+    let mut texts = vec![read.to_owned()];
+    while let Some(text) = texts.pop() {
+        let words = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'));
+        let words: BTreeSet<&str> = words.collect();
+        others.retain(|(name, _)| {
+            let is_read = words.contains(name.as_str());
+            if is_read {
+                texts.push(view(name, &[]));
+            }
+            !is_read
+        });
+    }
+    let without = |file: String, (_, statement): &(String, &str)| file.replacen(statement, "", 1);
+    others.iter().fold(VIEWS.to_owned(), without)
+}
+
 /// The roles whose ClickHouse user a migrated pair has for itself (`TempDb::user`).
 const OWN: [&str; 2] = ["collect", "census"];
 
@@ -86,29 +114,22 @@ pub struct TempDb {
     /// The URLs of the admin user, with no database: they make and remove the pair.
     ch_admin: ClickHouseUrl,
     pg_admin: tokio_postgres::Config,
-    /// The PostgreSQL URL of the admin user as given: `postgres_url` names this database in it.
-    pg_url: String,
     /// The readers of the test, each made at the first call of `TempDb::reader` or `TempDb::reader_public`.
     reader: tokio::sync::OnceCell<String>,
     reader_public: tokio::sync::OnceCell<String>,
     holds: Holds,
-    shares: Shares,
+    /// Whether its ClickHouse is a server of the test's own (`OwnClickHouse`). The database goes with that server, maybe
+    /// before the end of the pair, so that end does nothing there; nor does it then remove leftovers of killed tests: such
+    /// a server does not show whether an old pair is at work, and its lock holds back no other test.
+    own_clickhouse: bool,
+    /// Whether `migrate` left out views of `bb` (`views_for`).
+    lacks_views: bool,
 }
 
 /// The inserts of `ch` build no text index, as in an installation with search off (docs/spec/config.md#search): it costs
 /// more than the insert. A test of the search inserts with a client that asks for it, or as `clickhouse_as("collect")`.
 fn without_text_index(ch: clickhouse::Client) -> clickhouse::Client {
     ch.with_setting(ON_INSERT, "search_text")
-}
-
-/// The servers of a pair that all tests share. A database of a server of the test's own goes with it, maybe before the end
-/// of the pair, so that end does nothing there; nor does it then remove leftovers of killed tests: such a server does not
-/// show whether an old pair is at work, and its lock holds back no other test.
-#[derive(Clone, Copy, PartialEq)]
-enum Shares {
-    Both,
-    ClickHouse,
-    Postgres,
 }
 
 /// What a `TempDb` has beside its empty databases.
@@ -124,34 +145,50 @@ enum Holds {
 }
 
 impl TempDb {
-    /// A pair with every migration of this binary applied.
+    /// A pair with every migration of this binary applied, and with no view of `bb`: a read of one fails with code 60. A
+    /// role waits there for `migrate` and a command refuses it, so their tests take `with_views`.
     pub async fn new() -> TempDb {
-        TempDb::unmigrated().await.migrate().await
+        TempDb::reading("").await
     }
 
-    /// A pair with every migration of this binary applied, whose PostgreSQL database is on the server of `pg_url`, an
-    /// admin URL with no database: a server of the test's own, with limits that the shared one has not.
-    pub async fn on_postgres(pg_url: &str) -> TempDb {
-        TempDb::unmigrated_on(clickhouse_admin(), pg_url.to_owned())
-            .await
-            .migrate()
-            .await
+    /// A pair as `new` makes it, with the views of `bb` that `sql` names, statements of the product that read them.
+    pub async fn reading(sql: &str) -> TempDb {
+        TempDb::migrated(&views_for(sql)).await
     }
 
-    /// A pair with every migration of this binary applied, whose ClickHouse database is on the server of `ch_url`, the
-    /// address of a server of the test's own (`OwnClickHouse`): what a statement does to it reaches no other test.
+    /// A pair with every migration of this binary applied, as an installation has it.
+    pub async fn with_views() -> TempDb {
+        TempDb::migrated(VIEWS).await
+    }
+
+    async fn migrated(views: &str) -> TempDb {
+        // Boxed: this future is part of the future of every test.
+        Box::pin(async { TempDb::unmigrated().await.migrate(views).await }).await
+    }
+
+    /// A pair as `with_views` makes it, whose ClickHouse database is on the server of `ch_url`, the address of a server of
+    /// the test's own (`OwnClickHouse`): what a statement does to it reaches no other test.
     pub async fn on_clickhouse(ch_url: &str) -> TempDb {
         let own = ch_url.replacen("://", "://bigbrotr:bigbrotr@", 1);
         let own = ClickHouseUrl::parse(&own).expect("the address of a ClickHouse");
-        let mut db = TempDb::unmigrated_on(own, postgres_url()).await;
-        db.shares = Shares::Postgres;
-        db.migrate().await
+        let mut db = TempDb::unmigrated_on(own).await;
+        db.own_clickhouse = true;
+        db.migrate(VIEWS).await
     }
 
-    /// Applies every migration, then gives the pair its users, as the command `migrate` does.
-    async fn migrate(self) -> TempDb {
+    /// Applies every migration, with `views` as the file of the views, then gives the pair its users, as the command
+    /// `migrate` does.
+    async fn migrate(mut self, views: &str) -> TempDb {
+        self.lacks_views = views != VIEWS;
+        let options = Options {
+            files: Files {
+                views: Some(views),
+                ..Files::BINARY
+            },
+            ..Options::new()
+        };
         // Boxed, as the users below: this future is part of the future of every test.
-        if let Err(e) = Box::pin(migrate(&self.store, Mode::Apply)).await {
+        if let Err(e) = Box::pin(migrations::run(&self.store, &options)).await {
             panic!("migrate {}: {e}", self.name);
         }
         Box::pin(self.with_own_users()).await
@@ -218,8 +255,7 @@ impl TempDb {
     /// which does not exist, so the server refuses each one at once with that name (code 81, UNKNOWN_DATABASE): a test
     /// that uses ClickHouse after all takes `new`.
     pub async fn postgres_only() -> TempDb {
-        let pg_url = postgres_url();
-        let pg_admin: tokio_postgres::Config = pg_url.parse().expect("BB_TEST_POSTGRES");
+        let pg_admin: tokio_postgres::Config = postgres_url().parse().expect("BB_TEST_POSTGRES");
         let ch_admin = clickhouse_admin();
         let name = fresh_name();
         let pg_db = create_postgres(&pg_admin, &name).await;
@@ -240,11 +276,11 @@ impl TempDb {
             store,
             ch_admin,
             pg_admin,
-            pg_url,
             reader: tokio::sync::OnceCell::new(),
             reader_public: tokio::sync::OnceCell::new(),
             holds: Holds::PostgresOnly,
-            shares: Shares::Both,
+            own_clickhouse: false,
+            lacks_views: false,
         }
     }
 
@@ -252,8 +288,7 @@ impl TempDb {
     /// map loads, as each installation has it in `deploy/clickhouse/users.d`.
     pub async fn unmigrated() -> TempDb {
         // Boxed: this future is part of the future of each such test.
-        let mut db = Box::pin(TempDb::unmigrated_on(clickhouse_admin(), postgres_url())).await;
-        db.shares = Shares::Both;
+        let db = Box::pin(TempDb::unmigrated_on(clickhouse_admin())).await;
         for sql in [
             "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
             format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name),
@@ -264,8 +299,8 @@ impl TempDb {
         db
     }
 
-    async fn unmigrated_on(ch_admin: ClickHouseUrl, pg_url: String) -> TempDb {
-        let pg_admin: tokio_postgres::Config = pg_url.parse().expect("BB_TEST_POSTGRES");
+    async fn unmigrated_on(ch_admin: ClickHouseUrl) -> TempDb {
+        let pg_admin: tokio_postgres::Config = postgres_url().parse().expect("BB_TEST_POSTGRES");
 
         let admin = clickhouse_client(&ch_admin);
         let policies: u64 = admin
@@ -303,11 +338,11 @@ impl TempDb {
             store,
             ch_admin,
             pg_admin,
-            pg_url,
             reader: tokio::sync::OnceCell::new(),
             reader_public: tokio::sync::OnceCell::new(),
             holds: Holds::Nothing,
-            shares: Shares::ClickHouse,
+            own_clickhouse: false,
+            lacks_views: false,
         }
     }
 
@@ -420,12 +455,12 @@ impl TempDb {
     /// The PostgreSQL URL of this database, for a client that connects by URL (`Coordination::connect`). The database
     /// is a parameter after the URL: the last value of a key wins, in both forms of a libpq URL.
     pub fn postgres_url(&self) -> String {
-        let name = &self.name;
-        if self.pg_url.contains("://") {
-            let sep = if self.pg_url.contains('?') { '&' } else { '?' };
-            format!("{}{sep}dbname={name}", self.pg_url)
+        let (name, url) = (&self.name, postgres_url());
+        if url.contains("://") {
+            let sep = if url.contains('?') { '&' } else { '?' };
+            format!("{url}{sep}dbname={name}")
         } else {
-            format!("{} dbname={name}", self.pg_url)
+            format!("{url} dbname={name}")
         }
     }
 
@@ -1259,9 +1294,15 @@ fn rename(text: &str, from: &str, to: &str) -> String {
 
 impl Drop for TempDb {
     fn drop(&mut self) {
+        if self.lacks_views && std::thread::panicking() {
+            eprintln!(
+                "{} lacks views of bb: a test that reads one, or runs a role or a command, takes TempDb::with_views",
+                self.name
+            );
+        }
         let (name, number) = (self.name.clone(), self.number.take());
-        let ch = (self.shares != Shares::Postgres).then(|| self.ch_admin.clone());
-        let pg = (self.shares != Shares::ClickHouse).then(|| self.pg_admin.clone());
+        let ch = (!self.own_clickhouse).then(|| self.ch_admin.clone());
+        let pg = self.pg_admin.clone();
         // Drop cannot await, and the runtime of a test is often single-threaded: the pair is removed on a thread with a
         // runtime of its own. A failure only leaves the pair for a later test, which removes it after 30 min.
         let removal = Removal {
@@ -1272,7 +1313,7 @@ impl Drop for TempDb {
                     .build()
                     .map_err(|e| e.to_string())?;
                 let n = number.as_ref().map(|number| number.n);
-                let removed = rt.block_on(remove(&name, n, ch.as_ref(), pg.as_ref()));
+                let removed = rt.block_on(remove(&name, n, ch.as_ref(), &pg));
                 // Not before: the next test with this number makes its users at once.
                 drop(number);
                 removed
@@ -1310,24 +1351,19 @@ impl Drop for Removal {
 }
 
 /// Removes everything whose name starts with `name`, the name of a pair, and what has its number `n` from the shared
-/// servers `ch` and `pg`. Then, with both, on the connections and with the names that this took, it removes leftovers of
-/// killed tests.
+/// servers `pg` and `ch`, `None` for a pair whose ClickHouse is its own. Then, with both, on the connections and with the
+/// names that this took, it removes leftovers of killed tests.
 async fn remove(
     name: &str,
     n: Option<i32>,
     ch: Option<&ClickHouseUrl>,
-    pg: Option<&tokio_postgres::Config>,
+    pg: &tokio_postgres::Config,
 ) -> Result<(), String> {
     let ch = ch.map(clickhouse_client);
     if let (Some(ch), Some(n)) = (&ch, n) {
         drop_users(ch, n).await?;
     }
     let own = |d: &str| d.starts_with(name);
-    let Some(pg) = pg else {
-        let ch = ch.ok_or("a pair with no shared server")?;
-        let there = Names::of_clickhouse(&ch).await?;
-        return there.of(own).remove_clickhouse(&ch, Whose::Own).await;
-    };
     let (pg, connection) = pg
         .connect(tokio_postgres::NoTls)
         .await
@@ -1360,7 +1396,7 @@ struct Names {
     /// Each PostgreSQL database, and whether a client is connected to it.
     postgres: Vec<(String, bool)>,
     /// Each number that ClickHouse has a user or a settings profile of, and that no test held just before: killed tests
-    /// left these. Empty with no PostgreSQL to ask.
+    /// left these.
     left: BTreeSet<i32>,
     /// The database of each ClickHouse grant and the shared user that holds it: a grant outlives its database. The
     /// grants of the users of a number go with them.
@@ -1471,10 +1507,6 @@ impl Names {
             let done = pg.batch_execute(&sql).await;
             done.map_err(|e| format!("{sql}: {e}"))?;
         }
-        self.remove_clickhouse(ch, whose).await
-    }
-
-    async fn remove_clickhouse(&self, ch: &clickhouse::Client, whose: Whose) -> Result<(), String> {
         let sync = match whose {
             Whose::Own => " SYNC",
             Whose::Left => "",

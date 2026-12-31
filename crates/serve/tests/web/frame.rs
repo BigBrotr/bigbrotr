@@ -105,7 +105,7 @@ fn canonical(tags: &[Tag]) -> Option<&str> {
 // `/v1/status`. No line of another reader holds the hash. Source of truth: docs/spec/web.md#context.
 #[tokio::test]
 async fn context_line() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     governor::upsert(db.postgres(), &tick()).await.unwrap();
     let version = env!("CARGO_PKG_VERSION");
     let hash = &CONFIG_HASH[..8];
@@ -173,7 +173,7 @@ async fn context_line() {
 // canonical link; in `private` mode it has none of them. Source of truth: docs/spec/web.md#share.
 #[tokio::test]
 async fn share_tags() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let addr = serve(public(&db, Some("Example Observatory")).await).await;
     let page = get(addr, "/probe/coverage?view=table").await;
     let found = tags(page.text());
@@ -237,7 +237,7 @@ fn allows(robots: &str, target: &str) -> bool {
 // each address.
 #[tokio::test]
 async fn robots_and_noindex() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     canon_loader(&db).await;
     world::registry(
         &db,
@@ -337,7 +337,7 @@ async fn robots_and_noindex() {
 // serve has, and the list of its pages leaves none out. Source of truth: the answer of each address.
 #[tokio::test]
 async fn an_unknown_address_links_what_is_there() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let mut whole = web::with_api(web::pages());
     for path in ["/relays", "/stats"] {
         if !whole.mounted().has(path) {
@@ -407,7 +407,7 @@ async fn sitemap(addr: SocketAddr) -> Vec<String> {
 // Source of truth: the second table of docs/spec/web.md#speed.
 #[tokio::test]
 async fn cache_headers() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let addr = serve(public(&db, None).await).await;
     let first = get(addr, "/probe/coverage").await;
     assert_eq!(first.header("cache-control"), Some("public, max-age=60"));

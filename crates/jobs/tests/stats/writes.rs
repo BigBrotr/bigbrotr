@@ -75,7 +75,7 @@ async fn direct(rig: &Rig, asked: &[(&str, u32, u64)]) -> Vec<(String, String)> 
 // (docs/spec/statistics.md#claim-tests), and the direct query over `events` and `sightings`.
 #[tokio::test]
 async fn write_relay_span_equals_versions() {
-    let rig = Rig::new().await;
+    let rig = Rig::with_views().await;
     let [a, b] = [hex32(1, 1), format!("ff{}", "ff".repeat(31))];
     let list = |author: &str, at: u64, id: &str, ins: i32| Ev::new(10_002, author, at, id, ins);
     let id = |n: u64| hex32(0x40, n);

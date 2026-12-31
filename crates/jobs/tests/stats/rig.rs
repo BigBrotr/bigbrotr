@@ -72,6 +72,10 @@ pub(crate) const WORKING: [&str; 7] = [
     "receipt",
 ];
 
+/// The headlines, which the day job writes from views of `bb`, and the view that shows them.
+pub(crate) const HEADLINES: &str =
+    concat!(include_str!("../../sql/headline.sql"), " bb.headline_log");
+
 pub(crate) const A: &str = "wss://a.example";
 pub(crate) const B: &str = "wss://b.example";
 /// Another address of the relay `A`.
@@ -106,8 +110,18 @@ pub(crate) struct Rig {
 impl Rig {
     /// A migrated pair with the relays 1 (`A`), 2 (`B`), 3 (`ALIAS`, an alias of 1) and 4 (the pseudo relay of an
     /// import), each table done up to the day before `D`, and collect stopped cleanly: every day before now is closed.
+    /// Of the views of `bb` it has those of `HEADLINES`.
     pub(crate) async fn new() -> Rig {
-        let rig = Rig::over(TempDb::new().await).await;
+        Box::pin(Rig::filled(TempDb::reading(HEADLINES).await)).await
+    }
+
+    /// `new` with every view, for a test that reads another one.
+    pub(crate) async fn with_views() -> Rig {
+        Box::pin(Rig::filled(TempDb::with_views().await)).await
+    }
+
+    async fn filled(db: TempDb) -> Rig {
+        let rig = Rig::over(db).await;
         rig.ch(&format!(
             "INSERT INTO relays (id, url, network, host) VALUES (1, '{A}', 'clearnet', 1), (2, '{B}', 'clearnet', 2), \
              (3, '{ALIAS}', 'clearnet', 3), (4, 'import:corpus', 'import', 0)"

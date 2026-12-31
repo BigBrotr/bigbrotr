@@ -1551,7 +1551,7 @@ async fn answers(role: &mut Role, db: &TempDb, relay: RelayId, n: usize) {
 // SQL of these tests; docs/spec/collect.md#spot-checks ("Deleted targets").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_deleted_event_that_is_served_is_not_gone() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     canon_loader(&db).await;
     let at = |i: u64| DEC_1 + 2 * DAY_S + 60 * i;
     let holds: Vec<Event> = (0..12).map(|i| shown_at(at(i))).collect();

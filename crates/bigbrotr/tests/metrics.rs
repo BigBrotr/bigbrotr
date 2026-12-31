@@ -22,7 +22,7 @@ use common::role::{Collect, get, listening, replay, urls, wait_until};
 // Linux refuses a connect to an address where nothing listens.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn endpoints() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     // No epoch can commit until the role is ready.
     db.refuse_insert_postgres("batch").await;

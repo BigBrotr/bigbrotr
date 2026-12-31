@@ -93,7 +93,7 @@ const SIGHTINGS_ROWS: &str = "bb_store_epoch_rows_total{table=\"sightings\"}";
 // without FINAL, which shows a repeated row; one live socket per listed relay (docs/spec/collect.md#live).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn role_counts_in_served_metrics() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let c = live_only(&db, &urls(&net));
     let addr = listening(&c).await;
@@ -166,7 +166,7 @@ async fn role_counts_in_served_metrics() {
 // resume after the lock is free); the two events that the relay pushes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_lag_through_a_held_epoch_and_a_pause() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let c = live_only_ticking(&db, &urls(&net));
     let addr = listening(&c).await;

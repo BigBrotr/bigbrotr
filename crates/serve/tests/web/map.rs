@@ -17,7 +17,7 @@ use crate::world;
 // none, and each country has its relays with their distinct addresses, and leads to them in the list of relays. Source of truth: the rows of `world::placed`.
 #[tokio::test]
 async fn map_cdn_apart() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     canon_loader(&db).await;
     world::placed(&db, bigbrotr_core::unix_ms(SystemTime::now())).await;
     let mut app = private(&db, query(&db, "bigbrotr").await).await;

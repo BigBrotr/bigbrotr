@@ -235,7 +235,7 @@ async fn backup(db: &TempDb, dir: &Path, env: &[(&str, String)]) -> Vec<(String,
 // requests that the receivers read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn alert_urls_never_printed() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("alerts")
         .join(db.name());

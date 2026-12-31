@@ -52,7 +52,7 @@ fn of_spec() -> (String, Vec<String>) {
 fn publish_block_golden() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         stated(
             &db,
             "wss://relay.damus.io",
@@ -155,7 +155,7 @@ fn publish_off_says_no() {
 fn publish_strictest_limit() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         for (host, limitation) in [
             (
                 "wide",

@@ -240,7 +240,7 @@ mod cycle {
     // the holder pid in `pg_locks` and `pg_terminate_backend` of it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn second_census_exits_1() {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let first = census(&db);
         // The seed list is entered on the session of the lock: a session that ends then is an error of that write.
         started(&first).await;
@@ -281,7 +281,7 @@ mod cycle {
     // takes one statement of this user, and the test runs one.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_busy_engine_ends_no_census() {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let user = db.user("census");
         let sql = format!("ALTER USER {user} MODIFY SETTINGS max_concurrent_queries_for_user = 1");
         db.clickhouse().query(&sql).execute().await.unwrap();
@@ -323,7 +323,7 @@ mod cycle {
     // and docs/spec/census.md#sources; the list that this test serves and the `candidate` row.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_directory_of_the_file() {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let site = tokio::net::TcpListener::bind((common::role::RELAYS_AT, 0))
             .await
             .unwrap();
@@ -384,7 +384,7 @@ mod cycle {
     // address is rejected), docs/spec/config.md#errors; `relay` and `pg_locks`, read here.
     #[tokio::test]
     async fn a_refused_list_enters_nothing() {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let config = file(
             &format!("{}-refused.toml", db.name()),
             "[collect]\nrelays = [\"wss://good.example.net\", \"wss://10.0.0.1\"]\n[resources]\nmemory = \"8GB\"\n",
@@ -498,7 +498,7 @@ mod role_status {
     // docs/spec/api.md#res-status (`roles.census`); the clock of this host; the SQL of `counted`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn running_at_each_tick_then_stopped() {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         seed(&db).await;
         let mut before = record::now_ms();
         for (signal, code) in [("TERM", 0), ("INT", 130)] {
@@ -592,7 +592,7 @@ mod status {
     // the example of docs/spec/census.md#reading; docs/spec/flow.md#who-watches.
     #[tokio::test]
     async fn census_part_document() {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let counts = seed(&db).await;
         let admin = admin_env(&db);
         let read = |env: &[(&str, String)]| document(&["status", "census"], env);
@@ -720,7 +720,7 @@ mod status {
     // and null when off. Source of truth: docs/spec/census.md#reading, the keys of docs/spec/config.md#census.
     #[tokio::test]
     async fn probe_and_publish_of_the_file() {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let probe = "[census]\nwrite_probe = true\n";
         let publish = "[census.publish]\nenabled = true\nrelays = [\"wss://out.example.net\"]\nvantage = \"\"\n";
         for (name, census, on) in [
@@ -747,7 +747,7 @@ mod status {
     // and #exit-codes; the file and the seed list written here.
     #[tokio::test]
     async fn canary_pool_of_the_file() {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let with = |name: &str, census: &str| with_census(&db, name, census);
         let listed = "[census]\ncanary = [\"wss://c1.example.net\", \"wss://c2.example.net\"]\n";
         for (name, census, pool) in [("seeds", "", 1), ("listed", listed, 2)] {
@@ -1014,7 +1014,7 @@ mod health {
     // `active` `unknown`); `SELECT state, count(*) FROM relay GROUP BY 1` before the role starts.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn metrics_and_ready_before_a_round() {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let mut counts = seed(&db).await;
         db.revoke_insert_from("census", "rounds").await;
         let role = census(&db);
@@ -1459,7 +1459,7 @@ mod pace {
 // and the instants of the upgrades that the replay relays counted, on the test clock.
 #[tokio::test]
 async fn round_paced() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let gap = Duration::from_millis(200);
     let paced = pace::round(&db, 302, gap, pace::HOUR, pace::period()).await;
     pace::all_ok(&paced.checked, 302);
@@ -1501,7 +1501,7 @@ async fn counted(db: &TempDb, ids: &[i32]) -> Vec<(i32, Option<i64>, i64)> {
 async fn late_not_failed() {
     use bigbrotr_store::writer::CheckKind;
 
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let gap = Duration::from_secs(4);
     let paced = pace::round(&db, 20, gap, pace::HOUR, pace::period()).await;
     pace::all_ok(&paced.checked, 20);
@@ -1541,7 +1541,7 @@ async fn late_not_failed() {
 async fn no_turn_in_the_round() {
     use bigbrotr_store::writer::CheckKind;
 
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let gap = Duration::from_secs(4);
     let paced = pace::round(&db, 20, gap, pace::HOUR - 10_000, pace::before_hour()).await;
     assert_eq!(paced.upgrades_ms.len(), 3, "{:?}", paced.upgrades_ms);
@@ -1586,7 +1586,7 @@ async fn role_paced_and_seeded() {
     use bigbrotr_replay::{Config, Hostile, Rate, Refusal, Server};
     use common::role::{RELAYS_AT, hosts, urls};
 
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = Server::spawn_on(
         RELAYS_AT,
         Config {
@@ -1797,7 +1797,7 @@ async fn secrets_not_logged() {
     const DAY_MS: i64 = 24 * 3_600_000;
     const AFTER_CHECKS_MS: i64 = 15 * 60_000;
 
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = Server::spawn_on(
         RELAYS_AT,
         Config {
@@ -1917,7 +1917,7 @@ async fn own_events_after_a_kill() {
     const IDENTITY: u8 = 0x5e;
     const OTHER: u8 = 0x71;
 
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let config = Config {
         corpus: Vec::new(),
         relays: 2,

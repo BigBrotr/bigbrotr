@@ -142,7 +142,7 @@ fn ok(relay: u32, method: &str, set: usize, skipped: u64) -> (u32, String, Strin
 // equals the list of this test by NIP-01 and NIP-09, and the line of its log on the refusal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn strfry_history() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     // before the first read of the relay map: the engine keeps a load that failed for some seconds
     canon_loader(&db).await;
     let (strfry, urls, relays) = by_both_methods(&db, &[("STRFRY_MAX_SYNC_EVENTS", "300")]).await;
@@ -234,7 +234,7 @@ async fn strfry_history() {
 // Source of truth: `strfry scan` before and after the sessions; docs/spec/collect.md#settled-top.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn strfry_ephemeral_in_the_window() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let habits = &[
         ("STRFRY_EPHEMERAL_MAX_AGE", "3600"),
         ("STRFRY_EPHEMERAL_LIFETIME", "3600"),
@@ -277,7 +277,7 @@ async fn strfry_ephemeral_in_the_window() {
 // versions and the deletion; docs/spec/collect.md#spot-checks, docs/spec/data.md#presence.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn strfry_replaced_versions() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     canon_loader(&db).await;
     let (strfry, urls, relays) = by_both_methods(&db, &[]).await;
     // Just above the hour below which no id is asked. The paged relay is asked the seconds before the second start of
@@ -342,7 +342,7 @@ async fn strfry_replaced_versions() {
 // lots.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn strfry_live() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let strfry = Strfry::start(&[]).await;
     let c = live_only(&db, &[strfry.url("live")]);
     live_open(&db, &c, 1).await;

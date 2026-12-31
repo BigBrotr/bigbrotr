@@ -42,7 +42,7 @@ async fn full_disk_is_one_message() {
         namespace.is_ok_and(|s| s.success()),
         "unshare makes no mount namespace"
     );
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("disk")
         .join(db.name());

@@ -29,7 +29,7 @@ const NOVEMBER: u64 = DECEMBER - 1;
 
 /// A rig with an event of December in the record: the first insert day of an event begins the days that close.
 async fn rig() -> Rig {
-    let rig = Rig::new().await;
+    let rig = Rig::with_views().await;
     let first = Ev::new(1, &hex32(1, 1), T - 2 * DAY, &hex32(1, 1), D - 2);
     rig.write(&[first]).await;
     rig

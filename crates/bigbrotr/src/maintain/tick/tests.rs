@@ -2593,7 +2593,7 @@ async fn collect_is_free(db: &TempDb) -> bool {
 #[tokio::test]
 async fn tick_frees_a_dead_collect() {
     const MINUTE: i64 = 60_000;
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let lock = db.store().collect_lock().await.unwrap();
     let mut writer = db.store().collect_writers(lock).await.unwrap().live;
     let open = "INSERT INTO open_epoch VALUES (21, 'live')";
@@ -2743,7 +2743,7 @@ async fn keep_announcement() {
 // never sets the verdict") and docs/spec/cli.md#doctor (`setup`).
 #[tokio::test]
 async fn setup_gaps_do_not_set_verdict() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = db.postgres_url();
     row::upsert(db.postgres(), &collect(NOW, NOW))
         .await

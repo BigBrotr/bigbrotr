@@ -146,7 +146,7 @@ fn files() -> Vec<(String, u64, String)> {
 /// migrations/clickhouse/SCHEMA.md, which the store test `schema_md_is_fresh` holds to the view comments.
 #[tokio::test]
 async fn schema_docs_prints_schema_md() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (ch, pg) = urls(&db);
     let (scheme, rest) = ch.split_once("://").unwrap();
     let (_, password_host) = rest.split_once(':').unwrap();
@@ -296,7 +296,7 @@ async fn migrate_dry_run_applies_nothing() {
 // `relay_day`, which reads the record alone.
 #[tokio::test]
 async fn migrate_names_what_is_made_from_a_table() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let rows = ["author_volume_month", "kind_day", "relay_day"]
         .map(|name| format!("('{name}', 20796, 1, 1, 'ok', now())"));
     let sql = "INSERT INTO derived (tbl, done_ins, epoch, canon, state, updated) VALUES";
@@ -869,7 +869,7 @@ async fn exit_codes() {
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["type"], "/docs/problems#usage", "{args:?}");
     }
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let clickhouse = common::role::clickhouse_admin_url(&db);
     let out = bigbrotr(
         &[
@@ -1800,7 +1800,7 @@ async fn no_progress_flag() {
     let out = bigbrotr(&["status", "--progress", "plain"], &[]);
     assert_eq!(out.status.code(), Some(2));
 
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     one_of(&db, 1).await;
     let (ch, pg) = urls(&db);
     let env = [
@@ -1872,7 +1872,7 @@ fn refused_login_names_the_url() {
 /// ledger; docs/spec/cli.md#exit-codes (a retry without a change fails again: 2).
 #[tokio::test]
 async fn missing_grant_names_the_grant_and_migrate() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let user = db.user("collect");
     db.clickhouse()
         .query(&format!("REVOKE SELECT ON {}.* FROM {user}", db.name()))
@@ -1911,7 +1911,7 @@ async fn missing_grant_names_the_grant_and_migrate() {
 /// which is open for `doctor` also when the day ends in the test.
 #[tokio::test]
 async fn doctor_and_scrub_exit_0_then_3() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (ch, pg) = urls(&db);
     let env = [
         ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
@@ -1970,7 +1970,7 @@ async fn doctor_and_scrub_exit_0_then_3() {
 /// row torn here by SQL.
 #[tokio::test]
 async fn reconcile_and_the_engines_that_answer() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (ch, pg) = urls(&db);
     let env = |ch: &str| {
         [
@@ -2251,7 +2251,7 @@ fn relay_check_refuses_before_any_dial() {
 /// of the same database.
 #[tokio::test]
 async fn doctor_and_scrub_in_a_pipe() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (ch, pg) = urls(&db);
     let env = [
         ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
@@ -2314,7 +2314,7 @@ async fn doctor_and_scrub_in_a_pipe() {
 /// folder, and the keys of docs/spec/deploy.md#host-probe.
 #[tokio::test]
 async fn doctor_probes_the_host() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (ch, pg) = urls(&db);
     let dir = Secrets::of(&db);
     let home = &dir.0;
@@ -2376,7 +2376,7 @@ async fn doctor_probes_the_host() {
 /// truth: the ratios of docs/spec/flow.md#disk (4/3 and 5/3), computed here by hand, and the file written here.
 #[tokio::test]
 async fn store_commands_take_disk_free_min_of_the_file() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (ch, pg) = urls(&db);
     let file =
         std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}.toml", db.name()));
@@ -2504,7 +2504,7 @@ fn problem_type(out: &Output) -> String {
 /// planted rows and the first seconds of the months computed with `date -u`.
 #[tokio::test]
 async fn prune_reads_since_of_the_file() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     two_months(&db).await;
     let (ch, pg) = urls(&db);
     let env = [
@@ -2561,7 +2561,7 @@ async fn prune_reads_since_of_the_file() {
 /// prints only the result. Source of truth: the example of docs/spec/cli.md#prune, the rows by SQL.
 #[tokio::test]
 async fn prune_dialog_of_the_months() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     two_months(&db).await;
     let (ch, pg) = urls(&db);
     let env = [
@@ -2659,7 +2659,7 @@ async fn forms(db: &TempDb) -> (Vec<String>, (u64, u64), Vec<String>) {
 /// (the plan of `--kinds 4 --to lean` and its question), the planted rows.
 #[tokio::test]
 async fn prune_reads_the_file() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     two_months(&db).await;
     one_of(&db, 4).await;
     let (ch, pg) = urls(&db);
@@ -2799,7 +2799,7 @@ async fn prune_reads_the_file() {
 /// nothing. Source of truth: docs/spec/cli.md#prune (the example), the levels of the planted rows by SQL.
 #[tokio::test]
 async fn kinds_plan_before_the_question() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     two_months(&db).await;
     one_of(&db, 4).await;
     one_of(&db, 1059).await;
@@ -2860,7 +2860,7 @@ async fn kinds_plan_before_the_question() {
 async fn long_commands_say_stop() {
     use std::io::{BufRead as _, Read as _};
 
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (ch, pg) = urls(&db);
     let env = [
         ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
@@ -2922,7 +2922,7 @@ async fn long_commands_say_stop() {
 /// problem alone, and no `job` row says that the run goes on. Source of truth: docs/spec/cli.md#exit-codes and #backup.
 #[tokio::test]
 async fn backup_run_ends_at_ctrl_c() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (ch, pg) = urls(&db);
     let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("backup_{}", db.name()));
     std::fs::create_dir_all(home.join("deploy/config")).unwrap();
@@ -3025,7 +3025,7 @@ fn export_reads_the_key_file() {
 /// database with no event and no collect.
 #[tokio::test]
 async fn refetch_reads_the_file() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (ch, pg) = urls(&db);
     let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("refetch_{}", db.name()));
     std::fs::create_dir_all(&home).unwrap();
@@ -3105,7 +3105,7 @@ fn a_word_that_is_no_utf8() {
 async fn import_ends_at_ctrl_c_and_goes_on() {
     use std::io::{BufRead as _, Read as _};
 
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (ch, pg) = urls(&db);
     let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("import_{}", db.name()));
     std::fs::create_dir_all(&home).unwrap();
@@ -3242,7 +3242,7 @@ async fn maintain_stops(db: &TempDb, role: common::role::Collect) {
 /// every kind is `skip`, collect does not run), docs/spec/flow.md#alerts (`RoleDown`) and #governor.
 #[tokio::test]
 async fn maintain_with_no_collect() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let config = collect_file(
         "maintain-no-collect",
         "default = \"skip\"\n",
@@ -3291,7 +3291,7 @@ async fn maintain_with_no_collect() {
 /// read here with SQL.
 #[tokio::test]
 async fn a_start_that_fails_grows_old() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let good = since_file("start-good", "2025-01-01");
     let broken = std::env::temp_dir().join(format!("bigbrotr-start-{}.toml", std::process::id()));
     std::fs::write(&broken, "[collect]\nno_such_key = 1\n").unwrap();
@@ -3377,7 +3377,7 @@ async fn maintain_finishes_a_stopped_prune() {
     let config = since_file("maintain-prune", "2025-01-01");
     let seeds = common::seeds(3_000_000).display().to_string();
     for stop in [0u8, 2, 3] {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         two_months(&db).await;
         bigbrotr_store::ops::prune::before_with(
             db.store(),
@@ -3446,7 +3446,7 @@ async fn maintain_finishes_a_stopped_prune() {
 #[tokio::test]
 async fn sql_through_the_binary() {
     use std::os::unix::fs::PermissionsExt;
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (ch, pg) = urls(&db);
     let secrets = format!(
         "{}/{}",
@@ -3681,7 +3681,7 @@ mod host {
     // truth: the upgrades that the replay server read and the form of docs/spec/config.md#identity.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn check_carries_the_contact() {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let pg = urls(&db).1;
         let net = relay().await;
         let url = format!("ws://relay.test:{}", net.addr(0).port());
@@ -3723,7 +3723,7 @@ mod host {
     // docs/spec/cli.md#exit-codes (1: a retry later can pass).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cli_in_budget() {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let pg = urls(&db).1;
         let net = relay().await;
         let url = format!("ws://relay.test:{}", net.addr(0).port());
@@ -3917,7 +3917,7 @@ mod doc {
     /// docs/spec/deploy.md#backup, and the key file written here.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn lists_are_named_for_things() {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let secrets = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(db.name());
         std::fs::create_dir(&secrets).unwrap();
         let secret = |name: &str, text: &str| {

@@ -113,7 +113,7 @@ fn installed(db: &TempDb, urls: &[String], files: &[(&str, &str)]) -> Env {
 // `version()` of ClickHouse.
 #[tokio::test]
 async fn report_holds_four_documents() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let urls = [
         "wss://relay.example.org".to_owned(),
         "wss://relay.example.com/x".to_owned(),
@@ -187,7 +187,7 @@ async fn report_has_no_secret() {
     const MARK: &str = "5d2b81e0c7";
     let target =
         |port: u16| format!("http://user-{MARK}:word-{MARK}@127.0.0.1:{port}/{MARK}?t={MARK}");
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let relay = format!("wss://relay.example.org/{MARK}");
     let twice = "wss://relay.example.com";
     let mut env = installed(
@@ -305,7 +305,7 @@ async fn report_has_no_secret() {
 #[tokio::test]
 async fn report_has_no_path() {
     const MARK: &str = "5d2b81e0c7";
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let mut env = installed(&db, &["wss://relay.example.org".to_owned()], &[]);
     collect_ticks(&db).await;
     let at = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -405,7 +405,7 @@ async fn report_has_no_path() {
 // Source of truth: docs/spec/cli.md#doctor.
 #[tokio::test]
 async fn report_with_a_problem() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let mut env = installed(&db, &["wss://relay.example.org".to_owned()], &[]);
     collect_ticks(&db).await;
     let url = canonical("wss://relay.example.org").unwrap();

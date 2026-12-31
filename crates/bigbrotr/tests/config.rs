@@ -619,7 +619,7 @@ async fn collect_with(
 // here; docs/spec/config.md#config-check (the note) and #kinds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn not_applied_in_this_build() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let relays = format!("[collect]\nrelays = [\"{}\"]\n", urls(&net)[0]);
     let files = [

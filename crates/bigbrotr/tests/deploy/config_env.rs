@@ -1415,7 +1415,7 @@ fn config_env_bind_folders() {
 // of this user; /usr, a folder of root on every host.
 #[tokio::test]
 async fn one_wrong_folder() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let install = Install::new();
     let (uid, gid) = (install.uid(), install.gid());
     let run = |target: &str, args: &[&str]| {

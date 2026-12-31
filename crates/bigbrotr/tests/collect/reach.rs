@@ -324,7 +324,7 @@ async fn census_says(db: &TempDb, offset_s: i64) {
 // docs/spec/collect.md#auth.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn clock_off_signs_nothing_and_says_so() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, own(1, 3), Rate::off()).await;
     net.set_hostile(0, Some(Hostile::AuthRead)).unwrap();
     let tap = Tap::play(net.addr(0), Play::pass()).await;
@@ -379,7 +379,7 @@ async fn history_starts_with_the_login() {
 }
 
 async fn history_starts_after(before: Login) {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, own(1, 3), Rate::off()).await;
     net.set_hostile(0, Some(Hostile::AuthReadOwn)).unwrap();
     let urls = urls(&net);
@@ -455,7 +455,7 @@ fn on_tor(db: &TempDb, urls: &[String], since: &str, port: u16) -> Vec<(&'static
 // listens on, then the SOCKS5 server of the tests; docs/spec/collect.md#tor ("Proxy down").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tor_proxy_down() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let port = closed_port();
     let mut urls = urls(&net)[..1].to_vec();
@@ -551,7 +551,7 @@ async fn page_of_a_relay_that_lets_the_key_read() {
 // requests as the SOCKS5 server read them, the listener, and the corpus of the relay.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn onion_through_proxy() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let events = own(1, 5);
     let net = replay(1, events.clone(), Rate::off()).await;
     let proxy = Proxy::to(net.addr(0)).await;

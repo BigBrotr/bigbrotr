@@ -767,7 +767,7 @@ async fn the_pages_without_clickhouse() {
 // truth: the configuration that this test loads.
 #[tokio::test]
 async fn the_configuration_page() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let mut row = tick();
     row.stages["collect"] = collect(unix_ms(row.at));
     row.stages["collect"]["config_loaded"] = json!("5e1d07c2".repeat(8));
@@ -936,7 +936,7 @@ async fn the_events_page() {
 // to do. Source of truth: a registry of three relays, and no event.
 #[tokio::test]
 async fn the_box_the_login_and_the_map() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     canon_loader(&db).await;
     let relays: Vec<world::R> = (1..=3)
         .map(|n| world::R::active(n, &format!("wss://r{n}.example"), n, "up"))
@@ -1116,7 +1116,7 @@ async fn the_pages_of_the_questions() {
 // of 60 keys with 24 seeds, none ranked above 80.
 #[tokio::test]
 async fn the_ranking_page() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let mut run = ranking(412, 60);
     run.seeds = run.keys.iter().take(24).map(|key| key.pubkey).collect();
     for key in &mut run.keys {

@@ -38,7 +38,7 @@ fn forms(text: &str) -> Vec<String> {
 async fn logs_hold_no_relay_bytes() {
     let closed = marker("closed");
     let (server, cf, via) = (marker("server"), marker("cf"), marker("via"));
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     net.set_hostile(0, Some(Hostile::NoEose)).unwrap();
     net.set_hostile(
@@ -128,7 +128,7 @@ async fn logs_hold_no_relay_bytes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_row_at_clean_stop() {
     const BUCKET_MS: i64 = 300_000;
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let events = recent(4);
     let (mut published_ms, mut stopped_ms) = (0, 0);

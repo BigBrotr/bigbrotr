@@ -295,7 +295,7 @@ fn open_prints_login() {
 /// docs/spec/cli.md#doctor.
 #[tokio::test]
 async fn public_without_proxy() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let folder = Folder::new(db.name());
     let base = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.into());
     let ch = base(
@@ -490,7 +490,7 @@ async fn status_row(db: &TempDb) -> Option<(String, String, String, i64)> {
 /// (`surfaces`), docs/spec/data.md#postgresql (`role_status`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_starts_and_stops() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     for (serve, signal, exit, document) in [
         ("", "TERM", 0, 200),
         ("surfaces = [\"web\"]", "INT", 130, 404),
@@ -556,7 +556,7 @@ async fn serve_starts_and_stops() {
 /// other part stays. Source of truth: docs/spec/cli.md#short-commands, "What reads it" of docs/spec/census.md#seeds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_and_serve_without_seeds() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     for (serve, seeds) in [
         ("", true),
         ("access = \"public\"", false),
@@ -607,7 +607,7 @@ async fn open_and_serve_without_seeds() {
 /// docs/spec/api.md#access ("refuses to start if a line does not parse").
 #[tokio::test]
 async fn serve_refuses_to_start() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (folder, env) = installed(&db, "").await;
     let refused = |more: &[(&'static str, &str)], code: i32, says: &[&str]| {
         let env = with(&env, more);
@@ -662,7 +662,7 @@ async fn serve_refuses_to_start() {
 /// rules"), and the files written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn key_file_rules() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (folder, env) = installed(&db, "access = \"public\"").await;
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let refused = |name: &str, why: &str| {
@@ -772,7 +772,7 @@ impl Socket {
 /// docs/spec/api.md#access ("serve looks at the file") and docs/spec/security.md#public-mode (the end of a session).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_tokens_file_is_read_by_itself() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (folder, env) = installed(&db, "").await;
     let (role, addr, _) = serving(&env).await;
     let link = format!("/login?token={}", ops());
@@ -839,7 +839,7 @@ async fn the_tokens_file_is_read_by_itself() {
 /// secrets written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn secrets_not_logged() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (folder, env) = installed(&db, "access = \"public\"").await;
     // Not the password of the engines, a word that every log holds: serve cannot log in with it, and says so.
     let password = "9a55".repeat(8);
@@ -891,7 +891,7 @@ async fn secrets_not_logged() {
 /// address only. Source of truth: docs/spec/security.md#public-mode, docs/spec/api.md#access (the session).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_warns_what_stands_open() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (public, plain) = (
         "public mode without a proxy",
         "plain HTTP on a non-loopback address",
@@ -926,7 +926,7 @@ async fn serve_warns_what_stands_open() {
 /// (the start table, steps 1 and 2) and #ready.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_and_the_schema() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (folder, env) = installed(&db, "").await;
     let (role, addr, _) = serving(&env).await;
     let held = async || {

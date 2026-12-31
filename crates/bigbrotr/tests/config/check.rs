@@ -2790,7 +2790,7 @@ fn search_cost_of_the_archive() {
     use bigbrotr_store::testkit::TempDb;
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let db = runtime.block_on(TempDb::new());
+    let db = runtime.block_on(TempDb::with_views());
     let urls = engines(&db);
     let of = |kinds: &str| {
         let head =
@@ -2884,7 +2884,7 @@ fn keep_lines() {
     let month = |back: u32| crate::date::today().months_ago(back).month_start();
     let name = |date: Date| date.to_string()[..7].to_owned();
     let db = runtime.block_on(async {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         six_months(&db).await;
         db
     });
@@ -4219,7 +4219,7 @@ async fn exposed_limits_are_those_of_serve() {
     let block = doc.exposed.unwrap();
     let plan = block.anonymous.unwrap();
 
-    let db = bigbrotr_store::testkit::TempDb::new().await;
+    let db = bigbrotr_store::testkit::TempDb::with_views().await;
     let sql = "SELECT toUInt64(getSetting('max_rows_to_read')), toUInt64(getSetting('max_execution_time')), \
                toUInt64(getSetting('max_memory_usage')), toUInt64(getSetting('max_concurrent_queries_for_user'))";
     let public = db.clickhouse_as(&db.reader_public().await);

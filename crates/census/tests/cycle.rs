@@ -453,7 +453,7 @@ async fn rounds(db: &TempDb) -> Vec<(u32, u16, i64, i64, String, String)> {
 // reset); docs/spec/data.md#census-tables (`monitor` 1, one census per database); the times written here by hand.
 #[tokio::test]
 async fn rounds_tile_time() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let clock = Manual::new(T0);
 
     let chain = Chain::start(&db).await;
@@ -528,7 +528,7 @@ async fn rounds_tile_time() {
 // of truth: docs/spec/census.md#alias-journal; the query log of ClickHouse as the admin user, and both engines by SQL.
 #[tokio::test]
 async fn a_round_sends_the_alias_tests() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let clock = Manual::new(T0);
     let test = |n: i64| AliasTest {
         relay: None,
@@ -595,7 +595,7 @@ async fn a_round_sends_the_alias_tests() {
 // and `rounds` counted with SQL.
 #[tokio::test]
 async fn lost_lock_ends_the_run() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let clock = Manual::new(T0);
 
     let run = Run::start(&db, &clock).await;
@@ -660,7 +660,7 @@ async fn until_waiting(db: &TempDb, those: impl Fn(&[String]) -> bool) -> Vec<St
 #[tokio::test]
 async fn lost_lock_ends_a_read_of_the_counts() {
     const LOCK: &str = "BEGIN; LOCK TABLE candidate IN ACCESS EXCLUSIVE MODE";
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let clock = Manual::new(T0);
     let pg = db.postgres();
     // A list that came today names a relay that nobody knows.
@@ -746,7 +746,7 @@ async fn next_fields(fields: &mut watch::Receiver<Map<String, Value>>) -> Value 
 // SQL of `registry_counts`, and the counts, addresses and times written here.
 #[tokio::test]
 async fn relay_counts_and_role_fields_follow_the_registry() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let mut run = Run::start(&db, &Manual::new(T0)).await;
     assert_eq!(
         next_fields(&mut run.fields).await,
@@ -921,7 +921,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
 // Source of truth: docs/spec/census.md#canary ("Gaps"); the times written here by hand.
 #[tokio::test]
 async fn a_late_wake_leaves_a_gap() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let clock = Manual::new(T0 + 2 * MIN);
     let chain = Chain::start(&db).await;
 
@@ -954,7 +954,7 @@ async fn a_late_wake_leaves_a_gap() {
 // before the test sends the stop.
 #[tokio::test]
 async fn stop_and_chain_end() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let clock = Manual::new(T0);
     let (rows, mut held) = mpsc::channel(1);
     let (acks, acked) = watch::channel(None);
@@ -1033,7 +1033,7 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 // the relay (`pg_locks`); the `REQ`s that the replay relay counted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tick_beside_a_waiting_statement() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let relays = Server::spawn(replay(1, Vec::new())).await.unwrap();
     let mut hosts = Fixed::default();
     hosts
@@ -1099,7 +1099,7 @@ async fn census_rows(db: &TempDb) -> Vec<(u32, u32, String, String, i64)> {
 // replay relays counted.
 #[tokio::test]
 async fn checks_stored() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let relays = Server::spawn(replay(8, Vec::new())).await.unwrap();
     let mut hosts = Fixed::default();
     let mut ids = Vec::new();
@@ -1192,7 +1192,7 @@ async fn checks_stored() {
 // upgrades that the replay relays counted.
 #[tokio::test]
 async fn a_check_after_its_round_is_late() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     // Relay 1 answers no `REQ` by itself; one listener serves both paths of one host.
     let paths = vec![(At::Exact("/a".into()), 1), (At::Exact("/b".into()), 0)];
     let relays = Server::spawn_with_paths(replay(1, vec![Hostile::NoEose]), vec![paths])
@@ -1263,7 +1263,7 @@ async fn a_check_after_its_round_is_late() {
 // them (the PostgreSQL manual, "Table-level Locks", "Server Signaling Functions"), and `rounds` read with SQL.
 #[tokio::test]
 async fn a_round_that_cannot_read_is_a_gap() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let pg = db.postgres();
     pg.batch_execute("BEGIN; LOCK TABLE relay_status IN ACCESS EXCLUSIVE MODE")
         .await
@@ -1321,7 +1321,7 @@ async fn a_round_that_cannot_read_is_a_gap() {
 // requests and upgrades that the replay relay counted, and the rows read with SQL.
 #[tokio::test]
 async fn a_dropped_round_keeps_its_dormant_relays_due() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     // The relay answers no `REQ` by itself, so the test chooses when each check ends.
     let relays = Server::spawn(replay(0, vec![Hostile::NoEose]))
         .await
@@ -1490,7 +1490,7 @@ async fn holders_are(db: &TempDb, names: &[&str]) {
 // with one file more than this binary; `rounds` read with SQL. The ticks and the census clock are the test's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn paused_for_a_migration() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     db.postgres()
         .execute(
             "INSERT INTO migration_announce (id, version, at) VALUES (1, '9999_left_by_a_kill', now())",
@@ -1585,7 +1585,7 @@ async fn paused_for_a_migration() {
 // migrate") and the read at each governor tick; pg_locks and pg_stat_activity.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn start_waits_for_migrate() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let other = SchemaLock::read(db.store(), "maintain").await.unwrap();
     let (files, migrate_clock) = (ahead(), Manual::new(0));
     let mut gives_up = std::pin::pin!(migrate(&db, &files, &migrate_clock));
@@ -1689,7 +1689,7 @@ async fn waits_for_a_url(db: &TempDb, seen: &mut Vec<i32>) {
 // waits on the clock for each round and each probe, and `rounds` has a row for each round.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_empty_list_asks_no_relay() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let clock = Manual::new(T0);
     relay(&db, "wss://known.test", "active", "unknown").await;
     let canary = Canaries::spawn().await.canary(Fixed).off(true);
@@ -1717,7 +1717,7 @@ async fn an_empty_list_asks_no_relay() {
 // columns are facts of the first discovery); the rows read with SQL and the upgrades that the replay relays counted.
 #[tokio::test]
 async fn a_run_enters_its_list() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let relays = Server::spawn(replay(4, Vec::new())).await.unwrap();
     let all = ["new", "candidate", "dormant", "blocked"];
     let urls: Vec<RelayUrl> = all
@@ -1818,7 +1818,7 @@ async fn a_run_enters_its_list() {
 // rows read with SQL and the upgrades that the replay relays counted.
 #[tokio::test]
 async fn a_list_that_is_refused_ends_the_run() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let relays = Server::spawn(replay(2, Vec::new())).await.unwrap();
     let all = ["taken", "refused"];
     let urls: Vec<RelayUrl> = all
@@ -1873,7 +1873,7 @@ async fn a_list_that_is_refused_ends_the_run() {
 // `relay` read with SQL.
 #[tokio::test]
 async fn a_list_waits_for_another_writer() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let relays = Server::spawn(replay(1, Vec::new())).await.unwrap();
     let url = canonical(&format!("ws://both.test:{}", relays.addr(0).port())).unwrap();
     let pg = db.postgres();
@@ -1935,7 +1935,7 @@ async fn a_list_waits_for_another_writer() {
 // 30 min); the rows read with SQL and the upgrades that the replay relays counted.
 #[tokio::test]
 async fn a_list_holds_for_its_run() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let relays = Server::spawn(replay(3, Vec::new())).await.unwrap();
     let all = ["a", "b", "c"];
     let urls: Vec<String> = (0..3)
@@ -2031,7 +2031,7 @@ async fn subjects(db: &TempDb, round: u32) -> (u32, u64, u64, u64) {
 // ran); the rows read with SQL.
 #[tokio::test]
 async fn round_subjects() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     // Relays 0 to 2 on one listener of host `a`; 3 and 4 on listeners of their own on host `b`, 4 with its port closed.
     let paths = vec![
         (At::Exact("/1".into()), 0),
@@ -2079,7 +2079,7 @@ async fn round_subjects() {
 // the rows read with SQL.
 #[tokio::test]
 async fn round_subjects_unknown() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     // 0 answers, 1 has its port closed, 2 is on a host that collect paused.
     let relays = Server::spawn(replay(3, Vec::new())).await.unwrap();
     relays.kill(1).await;
@@ -2177,7 +2177,7 @@ async fn round_subjects_unknown() {
 // written and read with SQL.
 #[tokio::test]
 async fn round_subjects_empty() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let clock = Manual::new(T0);
     let run = Run::start(&db, &clock).await;
     close_at(&clock, T0 + SLICE_MS, T0 + 2 * SLICE_MS).await;

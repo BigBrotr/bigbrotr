@@ -49,7 +49,7 @@ fn grouped(n: u64) -> String {
 // the same socket, and docs/spec/config.md#reload.
 #[tokio::test]
 async fn config_page() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     governor::upsert(db.postgres(), &tick()).await.unwrap();
     let addr = start(bare(&db).await, http::api(), web::pages()).await;
     let doc = asked(addr, "/v1/config", OPS).await.ok();
@@ -123,7 +123,7 @@ async fn config_page() {
 // surfaces of `about` in `common`, with no relay.
 #[tokio::test]
 async fn config_page_before_the_restart() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let app = bare(&db).await;
     let mut next = shown();
     next.loaded.values.push(KeyValue {
@@ -152,7 +152,7 @@ async fn config_page_before_the_restart() {
 // `/v1/meta` as an anonymous reader gets it for the numbers, docs/spec/web.md#config for the words.
 #[tokio::test]
 async fn config_anonymous_block() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let public = start(bare(&db).await, http::api(), web::pages()).await;
     let page = tags(asked(public, "/config", OPS).await.text());
     let block = words(within(&page, "anonymous"));
@@ -197,7 +197,7 @@ async fn config_anonymous_block() {
 // are tested beside its template. Source of truth: `/v1/meta` for the same reader, and docs/spec/census.md#refusals.
 #[tokio::test]
 async fn about_page() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let addr = start(bare(&db).await, http::api(), web::pages()).await;
     let visitor = get(addr, "/about").await;
     assert_eq!(visitor.status, 200, "{}", visitor.text());

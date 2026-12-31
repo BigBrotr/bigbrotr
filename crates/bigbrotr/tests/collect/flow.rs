@@ -277,7 +277,7 @@ async fn idle_reads_zero(c: &Collect, addr: SocketAddr) {
 // that a leaked permit never returns, so one idle reading sees every leak of the run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pools_return_to_zero_when_idle() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let relays = Relays::spawn(
         &db,
         Vec::new(),
@@ -363,7 +363,7 @@ fn planned(env: &[(&str, String)]) -> [f64; 3] {
 async fn pool_gauges_show_derived_sizes() {
     let mut sizes = Vec::new();
     for memory in ["8GB", "6GB"] {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let net = bigbrotr_replay::Server::spawn_on(
             RELAYS_AT,
             Config {
@@ -430,7 +430,7 @@ async fn pool_gauges_show_derived_sizes() {
 // collect, as a session with no answer has no row (docs/spec/collect.md#asked); the 30 s silence rule.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn slow_relay_gives_its_permit_back() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let relays = Relays::spawn(&db, vec![Hostile::Slow { bytes_per_s: 4 }], None).await;
     let (others, slow) = relays.ids.split_at(RELAYS - 1);
     let c = relays.collect(&db);
@@ -520,7 +520,7 @@ async fn statuses(db: &TempDb, relay: u32) -> Vec<String> {
 // sockets close, the dials get their places and fail, and what they held would come back too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_pool_returns_to_zero() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let base = now_s() - 2 * 86_400;
     let full = Server::spawn_with_paths_on(
         FULL_AT,
@@ -738,7 +738,7 @@ fn status(env: &[(&str, String)], args: &[&str]) -> String {
 /// `status collect -v` is `line`. While they are, `relays.history_done` of that document is `done`, and so is the count
 /// by SQL.
 async fn limits_now(corpus: Vec<Event>, hostile: Vec<Hostile>, want: &str, line: &str, done: u64) {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let relays = 1 + hostile.len();
     let config = Config {
         corpus,

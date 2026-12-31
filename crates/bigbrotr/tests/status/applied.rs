@@ -508,7 +508,7 @@ async fn apply_line_is_the_one_way() {
 /// alone give the same. With both applied each line is a check that passed. Source of truth: docs/spec/cli.md#doctor.
 #[tokio::test]
 async fn config_not_applied_is_a_warning() {
-    let f = Folder::new(TempDb::new().await).await;
+    let f = Folder::new(TempDb::with_views().await).await;
     let doctor = |args: &[&str]| {
         let mut run = f.command(&[&["doctor"], args].concat());
         run.env(

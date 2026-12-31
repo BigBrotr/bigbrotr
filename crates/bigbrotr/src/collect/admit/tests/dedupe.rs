@@ -417,7 +417,7 @@ async fn refetched_body_of_no_stored_id_writes_nothing() {
 // Source of truth: docs/spec/collect.md#loose-months; the sightings and the bodies, read with SQL.
 #[tokio::test]
 async fn provenance_pruned_beside_a_running_role() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let mut run = Run::start(&db, 8, None, Vec::new()).await;
     let r = relay(&db, "wss://a.example").await;
     let e = &synthetic(1)[0];

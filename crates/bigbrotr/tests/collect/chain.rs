@@ -127,7 +127,7 @@ async fn relay(
 // replay relays, `events` and the `cursor` row by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn old_months_wait_in_live_only() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let now = now_s();
     let (w_from, w_to, t_from, t_to) = months(&db, now).await;
     // The premises: W is neither the current nor the previous month and lies inside `since`, so H's history asks it;

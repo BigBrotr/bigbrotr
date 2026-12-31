@@ -235,7 +235,7 @@ async fn beside_collect<T>(
 // docs/spec/cli.md#exit-codes and #rules; the tables of docs/spec/statistics.md#rebuild; the rows written here.
 #[tokio::test]
 async fn refuses_what_no_rebuild_takes() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     record(&db).await;
     let planted = stray(&db).await;
     let before = state(&db).await;
@@ -303,7 +303,7 @@ async fn refuses_what_no_rebuild_takes() {
 // docs/spec/config.md#resources (`disk_free_min` is `"auto"`, a size or a percent), the rows by SQL.
 #[tokio::test]
 async fn refused_without_a_checked_file() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     record(&db).await;
     stray(&db).await;
     let before = state(&db).await;
@@ -352,7 +352,7 @@ async fn refused_without_a_checked_file() {
 // `system.disks` read here, the row and the table by SQL.
 #[tokio::test]
 async fn alone_ticks_with_the_file_value() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     record(&db).await;
     stray(&db).await;
     assert!(!db.store().collect_locked().await.unwrap());
@@ -401,7 +401,7 @@ async fn alone_ticks_with_the_file_value() {
 // docs/spec/statistics.md#rebuild ("Locators"), the rows of docs/spec/data.md#locators built here with SQL.
 #[tokio::test]
 async fn command_at_the_top_level() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let collect = db.store().collect_lock().await.unwrap();
     let months = record(&db).await;
     let planted = stray(&db).await;
@@ -461,7 +461,7 @@ async fn command_at_the_top_level() {
 // insert day), the rows of `events` and `batch` written here.
 #[tokio::test]
 async fn by_arrival_at_the_top_level() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let collect = db.store().collect_lock().await.unwrap();
     let months = record(&db).await;
     // The record arrived on day 20797: its last epoch is 7.
@@ -608,7 +608,7 @@ async fn interrupted_then_again() {
 // exits), docs/spec/cli.md#exit-codes (1: a retry later can succeed); the lock taken here with the SQL of the spec.
 #[tokio::test]
 async fn second_runner_exits() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let collect = db.store().collect_lock().await.unwrap();
     record(&db).await;
     let planted = stray(&db).await;
@@ -652,7 +652,7 @@ async fn second_runner_exits() {
 // `rebuild_as_the_sql_users`), docs/spec/cli.md#exit-codes.
 #[tokio::test]
 async fn restricted_user_changes_nothing() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let _collect = db.store().collect_lock().await.unwrap();
     record(&db).await;
     stray(&db).await;
@@ -777,7 +777,7 @@ fn json(out: &Output) -> Value {
 // nothing. Source of truth: docs/spec/cli.md#rebuild, docs/spec/statistics.md#rebuild, the record written here.
 #[tokio::test]
 async fn statistics_from_the_record() {
-    let empty = TempDb::new().await;
+    let empty = TempDb::with_views().await;
     let out = bigbrotr(
         empty.name(),
         &config(&empty, None),

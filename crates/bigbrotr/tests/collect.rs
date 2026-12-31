@@ -345,7 +345,7 @@ impl Draw {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn replay_record_is_complete() {
     const EVENTS: usize = 2_000;
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(20, Vec::new(), Rate::off()).await;
     let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 20).await;
@@ -414,7 +414,7 @@ async fn replay_record_is_complete() {
 // Source of truth: docs/spec/collect.md#role (the lock and its message), docs/spec/cli.md#exit-codes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn second_instance_exits_1() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let first = live_only(&db, &urls(&net));
     wait_until("the first collect commits an epoch", &first, || async {
@@ -450,7 +450,7 @@ async fn second_instance_exits_1() {
 // fails again); the engine of compose.yaml, which refuses the password.
 #[tokio::test]
 async fn refused_login_exits_2() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let mut env = env(&db, &urls(&net));
     for (key, value) in &mut env {
@@ -570,7 +570,7 @@ async fn session_blocks(db: &TempDb) -> i64 {
 // docs/spec/collect.md#role; the push list of the replay server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn backends_ended_lock_taken_again() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     net.kill(0).await;
     net.kill(1).await;
@@ -640,7 +640,7 @@ async fn backends_ended_lock_taken_again() {
 // #collect-fence; `pg_locks`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn second_collect_in_the_gap_one_holds() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let first = live_only(&db, &urls(&net));
     live_open(&db, &first, 2).await;
@@ -684,7 +684,7 @@ async fn second_collect_in_the_gap_one_holds() {
 // `pg_try_advisory_lock` on the test's own connection; the `batch` rows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_lock_session_lost_lets_no_other_in() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 2).await;
@@ -734,7 +734,7 @@ async fn one_lock_session_lost_lets_no_other_in() {
 // `batch` rows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lock_taken_in_the_gap_ends_collect() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 2).await;
@@ -786,7 +786,7 @@ async fn lock_taken_in_the_gap_ends_collect() {
 // `ALLOW_CONNECTIONS` of the PostgreSQL manual (no new connection to the database), on the test database only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_epoch_while_another_holds_the_lock() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 2).await;
@@ -835,7 +835,7 @@ async fn no_epoch_while_another_holds_the_lock() {
 // Source of truth: docs/spec/collect.md#start-stop-crash (clean stop) and #live (clean stop row); the `batch` rows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sigterm_is_clean() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(4, synthetic(5_000), Rate::live(500.0)).await;
     let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 4).await;
@@ -923,7 +923,7 @@ async fn engines_quiet(db: &TempDb) {
 // that each replay relay holds and its `REQ` log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kill_9_then_restart() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let now_s = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -1035,7 +1035,7 @@ async fn kill_9_then_restart() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn first_start_asks_no_gap() {
     for zero_w in [false, true] {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         if zero_w {
             db.postgres()
                 .batch_execute(
@@ -1108,7 +1108,7 @@ async fn first_start_asks_no_gap() {
 // 20000 to 29999 are `skip` by default, and `live_only` runs with the default policy).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restart_asks_gap_from_w() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let first = live_only(&db, &urls(&net));
     live_open(&db, &first, 2).await;
@@ -1251,7 +1251,7 @@ async fn live_pos_null(db: &TempDb, ids: &[u32]) -> Vec<u32> {
 // `batch` rows read by SQL; the events the test published to the replay relays and their `REQ` log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kill_during_gap() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let first = live_only(&db, &urls(&net));
     live_open(&db, &first, 2).await;
@@ -1387,7 +1387,7 @@ async fn kill_during_gap() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kill_after_live_drop() {
     for clean in [false, true] {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let net = replay(2, Vec::new(), Rate::off()).await;
         let first = live_only(&db, &urls(&net));
         live_open(&db, &first, 2).await;
@@ -1473,7 +1473,7 @@ async fn first_drop(db: &TempDb, ids: &[u32]) -> Vec<Option<i64>> {
 // SQL; the `REQ` log of the replay relays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn answered_gap_clears_pos() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let first = live_only(&db, &urls(&net));
     live_open(&db, &first, 2).await;
@@ -1574,7 +1574,7 @@ async fn gap_rows(db: &TempDb) -> Vec<GapRow> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn gap_session_claims_no_window() {
     const AFTER_GAP: u64 = 3_600;
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(4, Vec::new(), Rate::off()).await;
     let first = live_only(&db, &urls(&net));
     live_open(&db, &first, 4).await;
@@ -1718,7 +1718,7 @@ async fn gap_session_claims_no_window() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kill_in_gap_answer() {
     const EVENTS: usize = 30;
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let first = live_only(&db, &urls(&net));
     live_open(&db, &first, 2).await;
@@ -1822,7 +1822,7 @@ async fn kill_in_gap_answer() {
 // replay relays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restart_gap_hostile_answers() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(4, Vec::new(), Rate::off()).await;
     let all = urls(&net);
     // Relay 3 joins at the restart with a class: the first collect sends it no request and the second no probe, so its
@@ -1938,7 +1938,7 @@ async fn stops_reads(memory: &str) {
     const RELAYS: usize = 20;
     const BURST: usize = 1_000;
     const SIZE: usize = 8_000;
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(RELAYS, Vec::new(), Rate::off()).await;
     // 10 events before the stall, then one burst for each relay.
     let events = recent(10);
@@ -2093,7 +2093,7 @@ async fn traps_refused(db: &TempDb, traps: &[Trap], extra: &str, pg: Option<Stri
 // IPv4) and docs/spec/code.md#replay (the allow list of test-dial); the listeners of the test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn engine_address_refused() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let traps = [
         Trap::on("engine.trap.test", "127.0.0.1"),
         Trap::on("mapped.trap.test", "127.0.0.1"),
@@ -2124,7 +2124,7 @@ fn postgres_url_at(db: &TempDb, host: &str, hostaddr: bool) -> String {
 // table of `BB_TEST_HOSTS`, so no lookup leaves the host; the listeners of the test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn engine_name_gives_every_address() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let traps = [
         Trap::on("v4.trap.test", "127.0.0.3"),
         Trap::on("v6.trap.test", "::1"),
@@ -2142,7 +2142,7 @@ async fn engine_name_gives_every_address() {
 // the hosts file of this host: no lookup leaves it; the listeners of the test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn engine_name_resolved_as_its_client_does() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let answers: BTreeSet<IpAddr> = ("localhost", 0)
         .to_socket_addrs()
         .unwrap()
@@ -2169,7 +2169,7 @@ async fn engine_name_resolved_as_its_client_does() {
 // (`health <role>`: nothing when ready, one line when not; 0 ready, 1 not ready); docs/spec/deploy.md#ready.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn health_ready_while_collect_runs() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let c = live_only(&db, &urls(&net));
     let at = listening(&c).await;

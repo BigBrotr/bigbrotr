@@ -1503,7 +1503,7 @@ async fn live_goes_on_past_the_history_guard() {
 // governor; restricted: the user `collect`.
 #[tokio::test]
 async fn governor_row_after_a_postgres_restart() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus: synthetic(3),
         relays: 1,
@@ -1656,7 +1656,7 @@ async fn taken_again(db: &TempDb, before: i32) {
 // which writes the row and waits for the lock in exclusive mode (docs/spec/deploy.md#upgrade); the ticks of the test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn announcement_read_at_the_tick() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
     let base = wall_s();
     let at = |s: u64| UNIX_EPOCH + Duration::from_secs(base + s);
@@ -1835,7 +1835,7 @@ async fn due(clock: &Manual) -> i64 {
 // its chain clock, which seals the epoch after the hold; the key of the schema lock as #624 names it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lost_schema_lock_seen_at_once() {
-    let (db, other) = (TempDb::new().await, TempDb::postgres_only().await);
+    let (db, other) = (TempDb::with_views().await, TempDb::postgres_only().await);
     let clock = Manual::new(now_ms());
     let wiring = Wiring {
         hot: Hot::Every,
@@ -1917,7 +1917,7 @@ async fn lost_schema_lock_seen_at_once() {
 // the schema lock as #624 names it, 0x6262736368656d61 ("bbschema").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lost_schema_lock_taken_again() {
-    let (db, other) = (TempDb::new().await, TempDb::postgres_only().await);
+    let (db, other) = (TempDb::with_views().await, TempDb::postgres_only().await);
     let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
     let base = wall_s();
     let at = |s: u64| UNIX_EPOCH + Duration::from_secs(base + s);
@@ -1960,7 +1960,7 @@ async fn lost_schema_lock_taken_again() {
     role.stop().await;
 
     // (2) The exclusive hold in the gap.
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
     role.tick(at(0)).await;
     exclusive_after_end(&db, &other).await;
@@ -1979,7 +1979,7 @@ async fn lost_schema_lock_taken_again() {
     role.stop().await;
 
     // (3) The announcement in the gap, of a `migrate` that a role of the test keeps waiting.
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
     role.tick(at(0)).await;
     let first = shared_holders(&db).await;
@@ -2039,7 +2039,7 @@ async fn shared_requests(db: &TempDb) -> u64 {
 // more than this binary; the key of the schema lock as #624 names it, 0x6262736368656d61 ("bbschema").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn paused_role_waits_without_the_lock() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let stores = || async { Ok(db.store_as("collect").await) };
     let at = |n: u64| UNIX_EPOCH + Duration::from_secs(wall_s() + n);
     db.postgres()

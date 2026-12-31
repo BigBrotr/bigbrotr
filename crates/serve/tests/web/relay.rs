@@ -738,7 +738,7 @@ async fn a_tab_fails_alone() {
 // `relay_path_vs_subresource` (crates/serve/tests/http/http.rs) and the names that their pages print.
 #[tokio::test]
 async fn relay_paths_as_api() {
-    let db = bigbrotr_store::testkit::TempDb::new().await;
+    let db = bigbrotr_store::testkit::TempDb::with_views().await;
     crate::recorded::canon_loader(&db).await;
     let urls = [
         "wss://example.com",

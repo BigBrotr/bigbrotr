@@ -20,7 +20,7 @@ use bigbrotr_store::ops::rebuild as locators;
 
 use crate::horizons::STATEMENT;
 use crate::overlap::{MONTH, START};
-use crate::rebuild::rig as whole_rig;
+use crate::rebuild::ready;
 use crate::rig::{D, DAY, Ev, Rig, T, after, hex32};
 use crate::run::{limited, memory, sent};
 
@@ -139,7 +139,7 @@ const TEXTS: Harms = Harms {
 /// another, whose counts are the source of truth. It has a registry of 19,000 relays and the memory of the smallest
 /// installation.
 async fn harmed(harms: &Harms) -> (Rig, Store) {
-    let rig = whole_rig().await;
+    let rig = ready(Rig::with_views().await).await;
     registry(&rig).await;
     let [own, other] = [hex32(HARM, 1), hex32(0xa1, 1)];
     rig.write(&[

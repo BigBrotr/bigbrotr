@@ -39,7 +39,7 @@ pub(crate) async fn index_says(db: &TempDb, state: &str, progress: u8, from: Opt
 /// A database with a text index and the events that `select` gives as `(created_at, id, content)`, of the insert day of
 /// `located`.
 pub(crate) async fn indexed(select: &str) -> TempDb {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let index = TextIndex::of(db.store()).await.unwrap();
     index.on(&KindRuns::all()).await.unwrap();
     let events = format!(
@@ -290,7 +290,7 @@ async fn hostile_words_and_texts_are_text() {
 // and docs/spec/config.md#search-kinds.
 #[tokio::test]
 async fn a_search_names_what_it_reads() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let index = TextIndex::of(db.store()).await.unwrap();
     index.on(&KindRuns::readable()).await.unwrap();
     let events = format!(

@@ -994,7 +994,7 @@ async fn the_catalogue_says_why_there_is_no_number() {
             .map(|item| (item["question"].clone(), row(item)))
             .collect()
     };
-    let census = TempDb::new().await;
+    let census = TempDb::with_views().await;
     governor::upsert(census.postgres(), &tick()).await.unwrap();
     census.postgres().batch_execute(ROLES).await.unwrap();
     for (question, now) in numbers(&census, Level::Skip).await {
@@ -1184,7 +1184,7 @@ async fn a_question_says_what_it_shows() {
     );
     page(addr, clean).await;
 
-    let census = TempDb::new().await;
+    let census = TempDb::with_views().await;
     governor::upsert(census.postgres(), &tick()).await.unwrap();
     census.postgres().batch_execute(ROLES).await.unwrap();
     let store = census.store_as(&census.reader().await).await;

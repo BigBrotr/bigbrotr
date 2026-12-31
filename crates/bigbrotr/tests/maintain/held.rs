@@ -48,7 +48,7 @@ pub(in crate::maintain) async fn behind(db: &TempDb, held: watch::Receiver<bool>
 // goes while the verdict is not `fail`), the requests that the receivers read, the row by SQL.
 #[tokio::test]
 async fn a_held_engine_is_down() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (hold, held) = watch::channel(false);
     let store = behind(&db, held).await;
     let (hook, mut got) = receiver(Answering::Status(200)).await;
@@ -109,7 +109,7 @@ async fn a_held_engine_is_down() {
 // statement of this user, and the test runs one.
 #[tokio::test]
 async fn a_busy_engine_is_named() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let user = db.own("maintain");
     let password = db.clickhouse_password();
     for sql in [

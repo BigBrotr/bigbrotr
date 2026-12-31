@@ -632,7 +632,7 @@ async fn an_installation_with_no_collect() {
 // the file made here.
 #[tokio::test]
 async fn installation_that_only_imports() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let now = SystemTime::now();
     let (ch, pg) = (common::role::clickhouse_admin_url(&db), db.postgres_url());
     row::upsert(db.postgres(), &unread_row(now, None))
@@ -771,7 +771,7 @@ async fn installation_that_only_imports() {
 // truth: docs/spec/cli.md#status ("each part prints its own document") and the rows written here.
 #[tokio::test]
 async fn parts_print_their_documents() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let now = SystemTime::now();
     rows(&db, now, ms(now)).await;
     let pg = db.postgres_url();
@@ -1013,7 +1013,7 @@ fn no_engine_address_text() {
 // signal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn slow_is_not_down() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let collect = Collect::start(&db, &urls(&net));
     let pg = db.postgres_url();
@@ -1121,7 +1121,7 @@ async fn slow_is_not_down() {
 // ("Ready asks for no work"); the lock taken here on the table of the acknowledgements; the lag that `status` prints.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn late_is_ready() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let collect = Collect::start(&db, &urls(&net));
     let at = listening(&collect).await;
@@ -1349,7 +1349,7 @@ async fn watch_second_frame() {
 // docs/spec/cli.md#exit-codes, docs/spec/census.md#seeds.
 #[tokio::test]
 async fn health_of_the_installation() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let pg = db.postgres_url();
     let now = SystemTime::now();
     let health = |config: &str, seeds: &str| {
@@ -1647,7 +1647,7 @@ async fn not_read_is_null() {
 // and x 2 by hand; docs/spec/api.md#res-status (`status-row`).
 #[tokio::test]
 async fn thresholds_a_governor_wrote() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let pg = db.postgres_url();
     let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
     let mut old = unread_row(SystemTime::now(), None);
@@ -2041,7 +2041,7 @@ async fn publish(
 // and the SQL of `record_counts` on the record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn seen_counts() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = common::role::replay(5, Vec::new(), Rate::off()).await;
     let started = ms(SystemTime::now());
     let c = common::role::Collect::start(&db, &common::role::urls(&net));
@@ -2070,7 +2070,7 @@ async fn seen_counts() {
 // the events published here, the SQL of `record_counts`, docs/spec/cli.md#status (the line `seen`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn seen_survives_restart() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = common::role::replay(2, Vec::new(), Rate::off()).await;
     let events = common::role::recent(30);
     let mut since = None;
@@ -2102,7 +2102,7 @@ async fn seen_survives_restart() {
 // `restore` finds such engines empty: `restore::refuses_non_empty` of the store.)
 #[tokio::test]
 async fn seen_nothing_yet_and_no_import() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let now = SystemTime::now();
     rows(&db, now, ms(now)).await;
     let pg = db.postgres_url();

@@ -85,7 +85,7 @@ async fn events(db: &TempDb) -> u64 {
 // and the events by SQL on connections that pass no front.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lock_taken_again_after_refused_connections() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus: synthetic(1),
         relays: 1,
@@ -215,7 +215,7 @@ async fn no_hold_in_time_exits() {
 // 30 s of a connect (`CONNECT_TIMEOUT` of the store).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lock_taken_again_beside_a_stuck_tick() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (front, url) = fronted(&db).await;
     let mut role = Holder::on(&db, &url, DEADLINE).await;
     let before = shared_holders(&db).await;
@@ -229,7 +229,7 @@ async fn lock_taken_again_beside_a_stuck_tick() {
         } => {}
     }
 
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (front, url) = fronted(&db).await;
     let away = Duration::from_secs(4);
     let clock = Manual::new(now_ms());
@@ -260,7 +260,7 @@ async fn lock_taken_again_beside_a_stuck_tick() {
 // connection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn silent_connection_costs_one_try() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (front, url) = fronted(&db).await;
     let mut role = Holder::on(&db, &url, AWAY).await;
     let before = shared_holders(&db).await;
@@ -277,7 +277,7 @@ async fn silent_connection_costs_one_try() {
 // than the role may be away. Sources of truth: pg_locks; the proxy, which counts the one silent connection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stuck_connect_of_the_store_holds_up_no_take() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (front, url) = fronted(&db).await;
     let mut role = Holder::on(&db, &url, AWAY).await;
     let first = shared_holders(&db).await[0].0;
@@ -369,7 +369,7 @@ async fn refused_login_ends_at_once() {
 // lock as #624 names it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn migrate_comes_while_connections_are_refused() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (front, url) = fronted(&db).await;
     let mut role = Holder::on(&db, &url, Duration::from_secs(3_600)).await;
     front.answer(Answer::Closed);
@@ -394,7 +394,7 @@ async fn migrate_comes_while_connections_are_refused() {
         .await
         .unwrap();
 
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (front, url) = fronted(&db).await;
     let mut role = Holder::on(&db, &url, DEADLINE).await;
     let census = SchemaLock::shared(db.store(), "census")

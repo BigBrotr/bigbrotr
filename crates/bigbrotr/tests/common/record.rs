@@ -23,7 +23,7 @@ pub(crate) fn now_ms() -> i64 {
 /// dictionary logs in as, made by SQL with its one grant on the map table of this database (an installation defines
 /// it in `deploy/clickhouse/users.d`).
 pub(crate) async fn database() -> TempDb {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     for sql in [
         "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
         format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),

@@ -32,7 +32,7 @@ const MALFORMED: u64 = 8;
 // live `REQ`); `count()` of `events` without FINAL, which shows a repeated body row before a merge.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn verdicts_sum_to_copies_read() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let corpus = synthetic(3);
     let net = Server::spawn_with_paths_on(
         RELAYS_AT,
@@ -121,7 +121,7 @@ async fn verdicts_sum_to_copies_read() {
 // (an ephemeral kind that no rule names is `skip`; the file of this test has no rule), and the events published here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ephemeral_kinds_skipped() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = Server::spawn_with_paths_on(
         RELAYS_AT,
         Config {
@@ -243,7 +243,7 @@ fn kept(e: &Event, level: &str) -> (u16, String, String, String) {
 // #restricted (kinds 4, 1059, 78 and 30078); the signed events published here; the body rows by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn encrypted_group() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let now_s = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -359,7 +359,7 @@ async fn encrypted_group() {
 // corpus and push list of the replay server; the rows by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn provenance_off() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     db.clickhouse()
         .query("SYSTEM STOP MERGES events")
         .execute()
@@ -585,7 +585,7 @@ async fn sightings_of(db: &TempDb, relay: u32, e: &Event) -> u64 {
 // docs/spec/collect.md#levels, in the run form of docs/spec/collect.md#sessions; the session rows read by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn skip_rule_never_proves_absence() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     canon_loader(&db).await;
     let now_s = SystemTime::now()
         .duration_since(UNIX_EPOCH)

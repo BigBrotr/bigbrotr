@@ -196,7 +196,7 @@ fn test_with_no_target() {
 // truth: docs/spec/flow.md#alerts, the rows read here.
 #[tokio::test]
 async fn test_writes_no_alert_state() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let sql = "INSERT INTO alert_state (alert, severity, state, since, value, notified_at) \
                VALUES ('BackupLate', 'warn', 'firing', now(), 'last backup 31 h ago', now()), \
                       ('heartbeat', 'warn', 'resolved', NULL, NULL, now())";

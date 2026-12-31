@@ -80,7 +80,10 @@ fn all() -> Vec<&'static str> {
 
 /// A rig whose tables of the month end have a checkpoint too, and every one names the loaded relay map, the version 0.
 pub(crate) async fn rig() -> Rig {
-    let rig = Rig::new().await;
+    ready(Rig::new().await).await
+}
+
+pub(crate) async fn ready(rig: Rig) -> Rig {
     rig.ch("TRUNCATE TABLE relay_canon").await;
     rig.ch("INSERT INTO relay_canon VALUES (3, 1, 0, now64(3), 'alias-test')")
         .await;

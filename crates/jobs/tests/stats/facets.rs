@@ -423,7 +423,7 @@ async fn facet_day_equals_direct() {
 // Source of truth: the events written here, and docs/spec/security.md (no event of the restricted kinds without a token).
 #[tokio::test]
 async fn no_word_of_a_restricted_event() {
-    let rig = Rig::new().await;
+    let rig = Rig::with_views().await;
     rig.write(&tagged()).await;
     run(&rig, D + 2, START).await;
     let reader = rig.db.clickhouse_as(&rig.db.reader().await);

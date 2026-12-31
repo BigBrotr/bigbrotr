@@ -284,7 +284,7 @@ impl Second {
         let proxy = Proxy::on(RELAYS_AT, to).await;
         let port = proxy.addr.port();
         Second {
-            db: TempDb::new().await,
+            db: TempDb::with_views().await,
             urls: ["probed", "paged"].map(|name| format!("ws://{name}.test:{port}/relay")),
             relays: Vec::new(),
             asked,

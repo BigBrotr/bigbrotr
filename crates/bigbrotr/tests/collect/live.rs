@@ -54,7 +54,7 @@ async fn new_kind_joins_the_list() {
         let at = u64::try_from(now_ms()).unwrap() / 1_000 - age_s;
         fixtures::signed(&fixtures::keys()[0], at, Kind(kind), Vec::new(), "x".into())
     };
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let refuses = replay(1, Vec::new(), Rate::off()).await;
     let serves = replay(1, vec![event(OF_HISTORY, 7_200)], Rate::off()).await;
     let lists = Arc::new(Mutex::new(Vec::new()));

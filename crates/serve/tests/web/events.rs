@@ -191,7 +191,7 @@ async fn a_filter_over_the_budget() {
 // `/v1/events/count`.
 #[tokio::test]
 async fn events_total() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     // the newest is of now: the walk begins there, and its way over an empty time would take a part of the small budget
     // that depends on the hour of the test
     let now = unix_ms(SystemTime::now()) / 1_000;
@@ -261,7 +261,7 @@ async fn events_total() {
 // truth: the statements of the pages in `system.query_log`, and the events written here.
 #[tokio::test]
 async fn the_statistics_come_after_ten_thousand() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     for (kind, n) in [(7, 12_000), (8, 5)] {
         let events = format!(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \

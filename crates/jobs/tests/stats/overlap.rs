@@ -342,7 +342,7 @@ async fn events_on_many_relays_fit() {
 #[tokio::test]
 async fn a_request_that_names_the_registry_fits() {
     const ASKED: u64 = START + 30 * DAY;
-    let rig = Rig::new().await;
+    let rig = Rig::with_views().await;
     on(&rig, 1, 0, 1, &[100, 101]).await;
     let request = "toFixedString(concat('v', toString(number)), 32)";
     for sql in [

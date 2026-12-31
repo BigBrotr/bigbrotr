@@ -58,7 +58,7 @@ pub(crate) async fn collecting(db: &TempDb) {
 
 /// The first hour: a profile, a relay list, a reaction, two notes, one of them dated 2100, a report and an article draft.
 pub(crate) async fn first_hour() -> TempDb {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     recorded::canon_loader(&db).await;
     let relay = |n: u32, health| R::active(n, &format!("wss://r{n}.example"), n, health);
     let relays = [
@@ -636,7 +636,7 @@ async fn home_by_shape() {
     assert!(!text.contains("bb.event"), "{text}");
 
     // a record of imports alone
-    let imports = TempDb::new().await;
+    let imports = TempDb::with_views().await;
     recorded::canon_loader(&imports).await;
     recorded::events(&imports, 3).await;
     governor::upsert(imports.postgres(), &tick()).await.unwrap();
@@ -1079,7 +1079,7 @@ async fn an_unchecked_map_has_no_zero() {
 // what it holds. Source of truth: docs/spec/web.md#first-day over an empty pair of databases.
 #[tokio::test]
 async fn nothing_is_no_zero() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     recorded::canon_loader(&db).await;
     let addr = serve(&db).await;
     // collect has no row yet: no status, and still a page
@@ -1116,7 +1116,7 @@ async fn nothing_is_no_zero() {
 // whose days it marks at its first start. Source of truth: a record as `migrate` and the first tick of maintain leave it.
 #[tokio::test]
 async fn visitor_of_a_new_installation() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let operator = query(&db, &db.reader().await).await;
     let anonymous = query(&db, &visitor(&db).await).await;
     let about = installation(&db.postgres_url()).await;
@@ -1145,7 +1145,7 @@ async fn visitor_of_a_new_installation() {
 // of truth: docs/spec/web.md#states ("Monitor only", "Imported data only") over the rows written here.
 #[tokio::test]
 async fn reads_no_relay() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     recorded::canon_loader(&db).await;
     recorded::events(&db, 3).await;
     let client = db.postgres();

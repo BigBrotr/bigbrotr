@@ -4,7 +4,7 @@
 use std::panic::AssertUnwindSafe;
 
 use bigbrotr_core::url::canonical;
-use bigbrotr_store::migrations::{Mode, migrate};
+use bigbrotr_store::migrations::{Mode, Step, migrate};
 use bigbrotr_store::testkit::TempDb;
 use futures_util::FutureExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -252,6 +252,46 @@ async fn without_fsync_writes_parts_with_no_fsync() {
         "new: {seen:?}"
     );
     assert_eq!(seen[1], (0, vec![0]), "without_fsync");
+}
+
+// Property: a pair of `TempDb::new` has all that `migrate` makes but the views of `bb`, and none is green on nothing: the
+// engine refuses a read of one, and a role and a command find the views pending. `TempDb::reading` has besides the views
+// that its text names, with those that they read, and `TempDb::with_views` has all. Source of truth: `system.tables` of a
+// pair on which this test runs `migrate`, and the code 60 of the engine (UNKNOWN_TABLE).
+#[tokio::test]
+async fn a_pair_has_the_views_that_its_test_asks_for() {
+    let summary = "SELECT count() FROM bb.replication_summary";
+    let (none, one, all, migrated) = tokio::join!(
+        TempDb::new(),
+        TempDb::reading(summary),
+        TempDb::with_views(),
+        TempDb::unmigrated()
+    );
+    migrate(migrated.store(), Mode::Apply).await.unwrap();
+    let objects = async |db: &TempDb| -> Vec<String> {
+        let sql = "SELECT name FROM system.tables WHERE database = currentDatabase() ORDER BY name";
+        let names = db.clickhouse().query(sql).fetch_all().await;
+        names.unwrap()
+    };
+    let whole = objects(&migrated).await;
+    assert_eq!(objects(&all).await, whole);
+    let pending = migrate(all.store(), Mode::Check).await.unwrap();
+    assert_eq!(pending, []);
+
+    let others = |but: &[&str]| -> Vec<String> {
+        let is_left = |name: &&String| !name.starts_with("bb_") || but.contains(&name.as_str());
+        whole.iter().filter(is_left).cloned().collect()
+    };
+    assert_eq!(objects(&none).await, others(&[]));
+    let pending = migrate(none.store(), Mode::Check).await.unwrap();
+    assert_eq!(pending, [Step::Views]);
+    let read = none.clickhouse().query("SELECT count() FROM bb_event");
+    let refused = read.fetch_one::<u64>().await.unwrap_err().to_string();
+    assert!(refused.contains("Code: 60"), "{refused}");
+
+    let two = ["bb_replication", "bb_replication_summary"];
+    assert_eq!(objects(&one).await, others(&two));
+    assert!(others(&two).len() < whole.len() - 50, "{whole:?}");
 }
 
 /// What the PostgreSQL database of `db` holds, as its catalog shows it: each relation with its columns, each

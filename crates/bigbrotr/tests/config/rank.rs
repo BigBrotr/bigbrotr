@@ -236,7 +236,7 @@ fn rank_publish_check_block() {
         .0
         .public_key();
     let db = runtime.block_on(async {
-        let db = bigbrotr_store::testkit::TempDb::new().await;
+        let db = bigbrotr_store::testkit::TempDb::with_views().await;
         for (host, owner) in [
             ("mine", hex::encode(of_identity.0)),
             ("contact", SEED.to_owned()),
@@ -601,7 +601,7 @@ mod nip85 {
     #[test]
     fn seed_change_new_key() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let db = runtime.block_on(bigbrotr_store::testkit::TempDb::new());
+        let db = runtime.block_on(bigbrotr_store::testkit::TempDb::with_views());
         let hash = "1093b285866046e42dc0893228ccffb4ab8f5162148ca3c20f34eff99bdb6d96";
         let key = "204fb6d361dbe668b200d63a5083f4d7b87f95221d0c785a5b6396d669cb06dc";
         let sql = format!(

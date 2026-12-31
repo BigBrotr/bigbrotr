@@ -209,7 +209,7 @@ fn refusals() {
 /// serve with the old one. Source of truth: docs/spec/api.md#access (the MAC covers the secret; serve looks at the file).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn works_with_no_other_command() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (folder, mut env) = installed(&db, "").await;
     let mounted = folder.0.join("mounted_tokens");
     fs::hard_link(folder.0.join(FILE), &mounted).unwrap();

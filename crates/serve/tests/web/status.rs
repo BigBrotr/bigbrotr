@@ -66,7 +66,7 @@ async fn status_clickhouse_down() {
 }
 
 async fn clickhouse_down() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let mut row = tick();
     let at_ms = bigbrotr_core::unix_ms(row.at);
     row.stages["collect"] = collect(at_ms);
@@ -190,7 +190,7 @@ async fn status_from_the_first_minute() {
 }
 
 async fn from_the_first_minute() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     db.postgres().batch_execute(ROLES).await.unwrap();
     let c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let app = private(&db, query(&db, "bigbrotr").await).await;
@@ -292,7 +292,7 @@ async fn from_the_first_minute() {
 // written here.
 #[tokio::test]
 async fn status_says_what_comes_after_the_notes() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let mut row = tick();
     let mut c = collect(bigbrotr_core::unix_ms(row.at));
     let h = &mut c["history"];
@@ -322,7 +322,7 @@ async fn status_says_what_comes_after_the_notes() {
 // has one value. Source of truth: docs/spec/web.md#access, #technology and #status.
 #[tokio::test]
 async fn status_is_for_the_operator() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     governor::upsert(db.postgres(), &tick()).await.unwrap();
     let addr = start(
         private(&db, query(&db, "bigbrotr").await).await,

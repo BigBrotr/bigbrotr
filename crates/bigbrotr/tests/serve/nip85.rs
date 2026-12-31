@@ -22,7 +22,7 @@ const SEED: [u8; 32] = [0x3b; 32];
 // second `REQ`. Source of truth: the events that the replay relay received, and those signed here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn served_equals_pushed() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let secret = Nip85Secret::from_bytes([9; 32]);
     let service = derive_service_key(&secret, 1, &seeds_hash(&[PubKey(SEED)])).unwrap();
     let key = hex::encode(service.public_key().0);

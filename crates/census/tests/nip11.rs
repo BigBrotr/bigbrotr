@@ -86,7 +86,7 @@ mod nip11 {
 
     impl World {
         async fn new() -> World {
-            let db = TempDb::new().await;
+            let db = TempDb::with_views().await;
             let clock = Manual::new(T0);
             let store = db.store_as("census").await;
             let held = cycle::start(&store, &clock, STILL).await.unwrap();
@@ -1503,7 +1503,7 @@ mod nip11 {
         net.set_nip11(0, Some(Value::Object(fields)));
         net.set_nip11(1, Some(nested));
 
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let clock = Manual::new(T0);
         let hosts = Hosts::default();
         for (name, addr) in [

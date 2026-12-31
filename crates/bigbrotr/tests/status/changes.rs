@@ -68,7 +68,7 @@ async fn changes_per_role() {
 /// kind of the rule with no stored event is not in the command. Source of truth: the rows that this test writes.
 #[tokio::test]
 async fn no_longer_collected() {
-    let f = Folder::new(TempDb::new().await).await;
+    let f = Folder::new(TempDb::with_views().await).await;
     // Kinds 7, 7, 7 and 1, 1; the first event has two rows.
     for (id, kind) in [(1, 7), (1, 7), (2, 7), (3, 7), (4, 1), (5, 1)] {
         f.db.clickhouse()

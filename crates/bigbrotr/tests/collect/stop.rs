@@ -33,7 +33,7 @@ async fn stored(db: &TempDb, e: &Event) -> (u64, u64) {
 // truth: docs/spec/collect.md#start-stop-crash, the record by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn engine_away() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let urls = urls(&net);
     let mut env = env(&db, &urls);
@@ -102,7 +102,7 @@ async fn refused(at: SocketAddr) -> u64 {
 // the test runs two; the record by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_busy_engine_ends_no_collect() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let urls = urls(&net);
     let events = ago(3, 5);

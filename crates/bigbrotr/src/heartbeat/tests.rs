@@ -157,7 +157,7 @@ impl Resolve for NoName {
 // PostgreSQL manual; the `rounds` rows and the row, read here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tick_refused_or_hung_ends_no_round() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let pg = db.postgres();
     let user = format!("{}_hb", db.name());
     let url = db.postgres_url();

@@ -281,7 +281,7 @@ fn connect_after_up_wait() -> Result<(), String> {
 // the container, which reads the file of the cluster.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn installation_value() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     // The data on the volume that the image declares, not in the memory of compose.yaml, which a restart empties.
     let project = Project::new(
         "services:

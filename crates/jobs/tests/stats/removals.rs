@@ -120,7 +120,7 @@ async fn presence_says_the_same(rig: &Rig, dropped: &[(Ev, u32, &str)], audited:
 // test.
 #[tokio::test]
 async fn removal_causes_equal_direct() {
-    let rig = Rig::new().await;
+    let rig = Rig::with_views().await;
     let author = |n: u64| hex32(u8::try_from(n).unwrap(), n);
     let (a, other, gone_here, gone_there, gone_alias) =
         (author(1), author(2), author(3), author(4), author(5));
@@ -288,7 +288,7 @@ async fn removal_causes_equal_direct() {
 // of truth: the audits written here.
 #[tokio::test]
 async fn removal_table_equals_audit_rows() {
-    let rig = Rig::new().await;
+    let rig = Rig::with_views().await;
     let last = D + 29;
     for table in TABLES {
         rig.checkpoint(table, last, "ok").await;
@@ -360,7 +360,7 @@ async fn removal_table_equals_audit_rows() {
 // begins on the day on which this one ends.
 #[tokio::test]
 async fn a_pass_over_midnight_counts_whole() {
-    let rig = Rig::new().await;
+    let rig = Rig::with_views().await;
     let last = D + 1;
     for table in TABLES {
         rig.checkpoint(table, last, "ok").await;
@@ -425,7 +425,7 @@ async fn an_audit_over_the_end_of_a_month_is_one_row() {
 // Source of truth: docs/spec/statistics.md#removal-causes (NIP-40), the times written here.
 #[tokio::test]
 async fn an_event_that_expires_during_the_audit_is_expired() {
-    let rig = Rig::new().await;
+    let rig = Rig::with_views().await;
     let (started, ended) = (T + DAY, T + DAY + 1_200);
     let id = |n: u64| format!("{:04x}{}", 0x7000 + n, "11".repeat(30));
     let until = |n: u64, at: u64| {

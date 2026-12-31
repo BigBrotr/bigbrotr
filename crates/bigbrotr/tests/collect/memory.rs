@@ -184,7 +184,7 @@ const ENDS: &str = "\"msg\":\"history session ends\"";
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn over_its_share_history_stops() {
     const EVENTS: u64 = 10_000;
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     // One a second, the last one below the settled top of a NIP-77 session (docs/spec/collect.md#settled-top).
     let corpus = synthetic_at(usize::try_from(EVENTS).unwrap(), now_s() - EVENTS - 1_200);
     let net = replay(1, corpus, Rate::off()).await;
@@ -507,7 +507,7 @@ async fn a_set_of_any_size_fits() {
 
 /// Runs `shape`, in the folder `run` when that is given, and holds the memory of collect against its share.
 async fn inside_its_share(shape: Shape, run: Option<PathBuf>) {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let bin = std::env::var("BB_MEM_BIN");
     let bin = bin.unwrap_or_else(|_| env!("CARGO_BIN_EXE_bigbrotr").to_owned());
     let share = share_of(shape.gb);

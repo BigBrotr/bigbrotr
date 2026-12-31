@@ -28,7 +28,7 @@ async fn live_rows(db: &TempDb) -> Vec<(String, i64, i64)> {
 // counted, and `sessions FINAL` by SQL. Race: the relay turns `dormant` while its live session runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn registry_change() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let listed = urls(&net);
     let env = env(&db, &listed);
@@ -175,7 +175,7 @@ fn assert_order(got: &[usize], want: [usize; 8]) {
 // of `relay_day` of this test and the orders by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_relays_that_give_most_connect_first() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (net, env) = eight_in_the_list(&db).await;
     let from = tokio::time::Instant::now();
     let c = Collect::spawn(&env, &[], std::process::Stdio::null());
@@ -220,7 +220,7 @@ async fn the_relays_that_give_most_connect_first() {
 // sends events, and 8 of 8 at the end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn status_says_the_first_connections() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (net, env) = eight_in_the_list(&db).await;
     let c = Collect::spawn(&env, &[], std::process::Stdio::null());
     let (mut seen, mut events) = (Vec::new(), recent(3_000).into_iter());

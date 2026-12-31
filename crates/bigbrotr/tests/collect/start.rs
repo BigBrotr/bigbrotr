@@ -175,7 +175,7 @@ async fn killed_run_is_named_once() {
     const KILLED: &str = "the last run ended without a stop line";
     const NO_STOP: &str = "collect ends with no clean stop";
     const STOPPED: &str = "collect stopped: the last epoch is acknowledged";
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let urls = urls(&net);
 
@@ -232,7 +232,7 @@ pub(super) fn judged(db: &TempDb, urls: &[String]) -> (String, String, Option<St
 // docs/spec/flow.md#alerts (`RoleDown`); the times are moved back with SQL, never waited for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn clean_stop_is_no_fault() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let urls = urls(&net);
     let c = live_only(&db, &urls);
@@ -289,7 +289,7 @@ async fn clean_stop_is_no_fault() {
 // docs/spec/cli.md#exit-codes, the refusal of the engine itself.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_full_disk_is_named() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     db.refuse_inserts_under(u64::MAX / 2).await;
     let (status, log) = exited(live_only(&db, &urls(&net))).await;
@@ -304,7 +304,7 @@ async fn a_full_disk_is_named() {
 // truth: docs/spec/flow.md#who-watches and #status; the rows by SQL, the clock of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ticks_ask_no_other_role() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let before = now_ms();
     let c = live_only_ticking(&db, &urls(&net));
@@ -346,7 +346,7 @@ async fn ticks_ask_no_other_role() {
 // is what it covers; `open` covers nothing yet), docs/spec/data.md#collect-span; the seeded rows of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn repair_after_unclean_stop() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let s = seed(&db).await;
     let relays = [s.held, s.ahead, s.none];
     let before = seeded_ids(&db).await;
@@ -412,7 +412,7 @@ async fn repair_after_unclean_stop() {
 // the `batch` rows of the lane read by SQL, and docs/spec/flow.md#lanes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn as_of_goes_on_with_history_off() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 1).await;
@@ -449,7 +449,7 @@ async fn as_of_goes_on_with_history_off() {
 // the engines enforce.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn repair_stopped_midway_runs_again() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let s = seed(&db).await;
     // Ten bodies in `events` and one body that no step stored, all of the relay `held`, whose relay copy is not in
     // ClickHouse: the completion writes it first.
@@ -852,7 +852,7 @@ async fn planted_body_counts(db: &TempDb) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cut_epoch_completed_at_start() {
     // (1) Killed after the `events` step.
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let first = cut_epoch(&db, &net, 20).await;
     let cut = journal(&db).await;
@@ -901,7 +901,7 @@ async fn cut_epoch_completed_at_start() {
 
     // (2) Killed while an `events` INSERT with its chain id runs on the server.
     const ROWS: u64 = 20_000;
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let first = cut_epoch(&db, &net, 20).await;
     let relay: i32 = db
@@ -996,7 +996,7 @@ async fn cut_epoch_completed_at_start() {
 // docs/spec/collect.md#start-stop-crash (step 3.0) and docs/spec/data.md#writer-stopped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn replace_refused_stops_the_start() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     cut_epoch(&db, &net, 20).await.kill();
     let cut = journal(&db).await;
@@ -1081,7 +1081,7 @@ fn config_with(db: &TempDb, urls: &[String], provenance: &str) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn known_after_restart() {
     for provenance in ["all", "off"] {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let net = replay(2, Vec::new(), Rate::off()).await;
         let now_s = u64::try_from(now_ms() / 1000).unwrap();
         // Outside the gap that a restart asks: each comes once more, by the publish below.
@@ -1231,7 +1231,7 @@ async fn held_at(net: &Arc<bigbrotr_replay::Handle>, page: usize) -> u16 {
 // #start-stop-crash ("Clean stop").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sigterm_closes_history_at_w() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let now_s = u64::try_from(now_ms() / 1000).unwrap();
     let a = one_relay(
         synthetic_at(1_000, now_s - 1_060),
@@ -1478,7 +1478,7 @@ async fn past_w_or_open(db: &TempDb, w_ms: i64) -> u64 {
 // than this binary; the `REQ` log of the replay relays and the events the test published.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn announcement_pauses_and_resumes() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let c = live_only_ticking(&db, &urls(&net));
     live_open(&db, &c, 2).await;
@@ -1551,7 +1551,7 @@ async fn announcement_pauses_and_resumes() {
 async fn schema_states() {
     let net = replay(1, Vec::new(), Rate::off()).await;
 
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let row = db
         .postgres()
         .query_one(
@@ -1577,7 +1577,7 @@ async fn schema_states() {
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "older, then equal; log:\n{log}");
 
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let census = stuck(&db).await;
     let (run, clock) = migrate_ahead(&db);
     announced(&clock).await;
@@ -1594,7 +1594,7 @@ async fn schema_states() {
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "announced, then equal; log:\n{log}");
 
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     db.clickhouse()
         .query(
             "INSERT INTO schema_migrations (version, name, sha256, applied) \
@@ -1608,7 +1608,7 @@ async fn schema_states() {
     assert!(log.contains("schema is newer than this binary"), "{log}");
     assert_eq!(record(&db).await, (0, 0, 0, 0), "newer: nothing written");
 
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     db.postgres()
         .execute(
             "UPDATE schema_migrations SET sha256 = repeat('0', 64) WHERE version = 1",
@@ -1657,7 +1657,7 @@ async fn postgres_tables(db: &TempDb) -> i64 {
 async fn unmigrated_waits_then_starts() {
     let net = replay(1, Vec::new(), Rate::off()).await;
     // The user `collect` of the server, which the schema file makes: a new engine has it only after a first `migrate`.
-    let _users = TempDb::new().await;
+    let _users = TempDb::with_views().await;
     let db = TempDb::unmigrated().await;
     let other = "the schema is not the one of this binary";
     let mut waiting = vec![live_only(&db, &urls(&net)), live_only(&db, &urls(&net))];
@@ -1719,7 +1719,7 @@ async fn unmigrated_waits_then_starts() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn start_waits_for_an_apply() {
     let net = replay(1, Vec::new(), Rate::off()).await;
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     db.postgres()
         .execute("SELECT pg_advisory_lock($1)", &[&SCHEMA_KEY])
         .await
@@ -1773,7 +1773,7 @@ async fn start_waits_for_an_apply() {
 // SQL; the `REQ` log of the replay relays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn announcement_races() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let census = stuck(&db).await;
 
@@ -1837,7 +1837,7 @@ async fn announcement_races() {
 // relays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn announcement_during_gap_keeps_its_start() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let first = live_only(&db, &urls(&net));
     live_open(&db, &first, 2).await;
@@ -1974,7 +1974,7 @@ async fn last_batch(db: &TempDb) -> Option<i64> {
 // names it, 0x6262736368656d61 ("bbschema").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lost_schema_lock_ends_collect() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 2).await;
@@ -2023,7 +2023,7 @@ async fn lost_schema_lock_ends_collect() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sigterm_after_lost_schema_lock_is_no_clean_stop() {
     for at_the_tick in [false, true] {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let net = replay(2, Vec::new(), Rate::off()).await;
         let c = live_only(&db, &urls(&net));
         live_open(&db, &c, 2).await;
@@ -2089,7 +2089,7 @@ async fn sigterm_after_lost_schema_lock_is_no_clean_stop() {
 // pg_stat_activity; the exit code and the log of the process; the `collect_stop` and `batch` rows by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn schema_lock_lost_during_the_clean_stop() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 2).await;
@@ -2139,7 +2139,7 @@ async fn schema_lock_lost_during_the_clean_stop() {
 // and the log of the process; the `sessions` rows and the `collect_stop` row by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sigterm_takes_a_lost_schema_lock_again() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let c = live_only(&db, &urls(&net));
     live_open(&db, &c, 2).await;

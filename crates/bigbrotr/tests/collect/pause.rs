@@ -225,7 +225,7 @@ async fn stop_clean(db: &TempDb, c: Collect) -> String {
 // month"); `events` and `sightings` by SQL; `pg_locks`; `doctor --json`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn copy_after_prune_stores_its_body() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let e = event_at(NOV_2024 + 10 * 86_400, "removed, then copied again");
     let fill: Vec<Event> = (0..8_191)
         .map(|i| event_at(NOV_2024 + 86_400 + i, &format!("fill {i}")))
@@ -304,7 +304,7 @@ async fn copy_after_prune_stores_its_body() {
 // SQL; `doctor --json`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_removed_author_stays_away() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let now = || {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -398,7 +398,7 @@ async fn a_removed_author_stays_away() {
 // the prune; `prune_log` through the document of the prune; the `cursor` row by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_rows_go_before_the_drop() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let list = urls(&net);
     let a = relay_of(&db, &list[0]).await;
@@ -445,7 +445,7 @@ async fn cold_rows_go_before_the_drop() {
 // relay that served it gets a `req` sighting"); the request log of B; `sessions FINAL` and `sightings` by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn neg_session_open_across_the_pause() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let e = event_at(SYNTHETIC_BASE + 100, "announced");
     let b = bigbrotr_replay::Server::spawn_with_paths_on(
         RELAYS_AT,
@@ -556,7 +556,7 @@ async fn neg_session_open_across_the_pause() {
 // truth: docs/spec/collect.md#relay-sync; the rows of `job` and `sessions` by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_window_of_the_operator_goes_on_after_the_pause() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let e = event_at(SYNTHETIC_BASE + 100, "announced");
     let config = Config {
         corpus: vec![e.clone()],
@@ -648,7 +648,7 @@ async fn neg_sessions(db: &TempDb, relay: u32) -> Vec<(String, u64, u64)> {
 // way out"), the record by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_full_disk_is_freed_beside_collect() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let list = urls(&net);
     let a = relay_of(&db, &list[0]).await;
@@ -679,7 +679,7 @@ async fn a_full_disk_is_freed_beside_collect() {
 // by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn start_waits_for_the_pause() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let list = urls(&net);
     let a = relay_of(&db, &list[0]).await;
@@ -756,7 +756,7 @@ async fn one_lock_session_lost_during_a_prune() {
 
 /// `lost_lock_session_during_a_prune`, where the sessions of `lanes` end.
 async fn lost_during_a_prune(lanes: &[(&str, i64)]) {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let list = urls(&net);
     let (a, b) = (relay_of(&db, &list[0]).await, relay_of(&db, &list[1]).await);
@@ -872,7 +872,7 @@ async fn status_now(db: &TempDb, urls: &[String]) -> Value {
 // the signal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_prune_is_not_down() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let list = urls(&net);
     let c = live_only_ticking(&db, &list);

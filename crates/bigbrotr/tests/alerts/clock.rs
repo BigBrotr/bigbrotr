@@ -71,7 +71,7 @@ fn status(env: &[(&'static str, String)], args: &[&str]) -> String {
 async fn offset_from_dates() {
     const RELAYS: usize = 30;
     const YEAR_S: i64 = 31_536_000;
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let config = Config {
         corpus: Vec::new(),
         relays: RELAYS,
