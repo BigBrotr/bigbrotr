@@ -372,8 +372,8 @@ async fn a_version_that_is_being_stored_replaces_the_old_one() {
     }
 }
 
-// Property: the profiles of the people that somebody follows cost as many statements for 100 of them as for one, whether
-// they changed today or years ago. Source of truth: the log of the engine, and the versions of this test, whose last one of
+// Property: the profiles of the people that somebody follows cost three statements for 100 of them as for one, whether they
+// changed today or years ago: the last closed day, the current versions, the bodies. Source of truth: the log of the engine, and the versions of this test, whose last one of
 // each author is the newest.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_list_of_people_takes_the_statements_of_one() {
@@ -435,5 +435,5 @@ async fn a_list_of_people_takes_the_statements_of_one() {
         );
     }
     let n: Vec<usize> = statements[1..].iter().map(Vec::len).collect();
-    assert_eq!(n, [n[0]; 3], "{statements:#?}");
+    assert_eq!(n, [3; 3], "{statements:#?}");
 }
