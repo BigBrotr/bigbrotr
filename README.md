@@ -37,5 +37,9 @@ Longer designs with their measurements are comments of 31 December in #2655, #30
 | PR #3126 | A statistic says what the record has | 2a |
 | Branches `3102-count`, `3102-form` | The arrival spread in a new frame, and a trial of a question as data | 2a, 5 |
 | PR #3131 | A test world with a known truth | the tests |
+| Branch `fill-3098` | The mark of the filled database is made by the build | the tests |
+| Branch `testkit-views`, `two-flaky-tests` | Repairs of tests, not checked whole | the tests |
+| Branch `export-marks-null` | The export has the marks that can be unknown (#3038) | 0, 11 |
+| Branch `3038-three-bounds-2` | The count and the dates of a relay's events end no role (#3038) | 0, 9 |
 
 Nothing in them has to be kept because it is written.
