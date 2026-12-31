@@ -264,9 +264,9 @@ async fn begin(
     asked: &Asked,
 ) -> Result<(Answer, Option<Counted>), ReadError> {
     const BESIDE: &str = "SELECT map_of, began, months AS removed \
-         FROM (SELECT toUInt16(toDate(max(at), 'UTC')) AS map_of FROM bigbrotr.relay_canon WHERE version = {map:UInt32}) \
-         CROSS JOIN (SELECT toUInt16(toDate(min(at), 'UTC')) AS began FROM bigbrotr.config_log) \
-         CROSS JOIN bigbrotr.removed_whole";
+         FROM (SELECT toUInt16(toDate(max(at), 'UTC')) AS map_of FROM bigbrotr.relay_canon WHERE version = {map:UInt32}) AS canon \
+         CROSS JOIN (SELECT toUInt16(toDate(min(at), 'UTC')) AS began FROM bigbrotr.config_log) AS starts \
+         CROSS JOIN bigbrotr.removed_whole AS gone";
     let table = [("table", question.count.table.to_owned())];
     let stands = format!("SELECT day, map, rule, {NAME} AS name FROM {STANDS}");
     let stands: Option<Stands> = door.rows("what counts", &stands, &table).await?.pop();

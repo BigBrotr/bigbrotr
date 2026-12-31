@@ -95,7 +95,8 @@ impl Counted {
     }
 }
 
-/// The rows of a table in `counted`.
+/// What a count of a table begins from. Two reads of it are equal when all that was read between them was whole: nobody else
+/// said what counts, no removal began, and no row that counts was lost.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     /// What a reader sees; `None`: nothing is counted yet, or a part of the rows is lost.
@@ -105,6 +106,8 @@ pub struct Counts {
     pub asked: Asked,
     /// When the newest of the three was written, Unix ms.
     at: i64,
+    /// All that removals took whole so far, as one number.
+    removed: u64,
 }
 
 /// The newest request of a person for a count of all. No piece writes it, so nothing writes over it: it stands until a count
@@ -158,7 +161,13 @@ impl Counts {
                    WHERE table = ?";
         let rows = store.clickhouse().query(sql).bind(count.table).fetch_all();
         let rows: Vec<Row> = rows.await.map_err(ch_error("read what counts"))?;
-        let mut counts = Counts::default();
+        let removed = "SELECT cityHash64(arraySort(months), arraySort(kinds)) FROM removed_whole";
+        let removed = store.clickhouse().query(removed).fetch_one().await;
+        let mut counts = Counts {
+            removed: removed.map_err(ch_error("read what removals took"))?,
+            ..Counts::default()
+        };
+        let (mut stand, mut come) = (0, 0);
         for row in rows {
             counts.at = counts.at.max(row.at);
             if row.state == ASKED {
@@ -168,10 +177,10 @@ impl Counts {
                 };
                 continue;
             }
-            let here = rows_of(store, count, &row.fills).await?;
-            if row.day == 0 || here != row.rows {
+            if row.day == 0 {
                 continue;
             }
+            let here = rows_of(store, count, &row.fills).await?;
             let counted = Some(Counted {
                 day: row.day,
                 month: row.month,
@@ -182,11 +191,24 @@ impl Counts {
                 asked: row.asked,
             });
             match row.state {
-                STANDS => counts.stands = counted,
-                _ => counts.coming = counted,
+                STANDS => (counts.stands, stand) = (counted, here),
+                _ => (counts.coming, come) = (counted, here),
             }
         }
-        Ok(counts)
+        Ok(counts.whole(stand, come))
+    }
+
+    /// These, when the table has `stand` and `come` rows of what stands and of what comes. A count of all takes from what
+    /// stands the numbers of the removed months, so when a part of that is lost it begins again, by their copies.
+    pub fn whole(mut self, stand: u64, come: u64) -> Counts {
+        let is_lost = |of: &Option<Counted>, here| of.as_ref().is_some_and(|of| of.rows != here);
+        if is_lost(&self.stands, stand) {
+            (self.stands, self.coming) = (None, None);
+        }
+        if is_lost(&self.coming, come) {
+            self.coming = None;
+        }
+        self
     }
 
     /// Asks for a count of all, without the numbers of the removed months `drops`: they are gone for good, also when a
@@ -308,18 +330,6 @@ pub async fn counting(store: &Store) -> Result<Vec<CountOfAll>, Error> {
         });
     }
     Ok(counting)
-}
-
-/// What a piece of `count` begins from, as one number: all that removals took whole so far, and when it was last written what
-/// counts. Another number means that the piece read what is not there any more, or would write over what it did not read.
-pub async fn ground(store: &Store, count: &Count) -> Result<u64, Error> {
-    let sql = "SELECT cityHash64(arraySort(months), arraySort(kinds), \
-                                  assumeNotNull((SELECT max(at) FROM counted WHERE table = ?))) \
-               FROM removed_whole";
-    let ground = (store.clickhouse().query(sql).bind(count.table)).fetch_one();
-    ground
-        .await
-        .map_err(ch_error("read what removals took and what counts"))
 }
 
 /// The version of the relay map in the record.

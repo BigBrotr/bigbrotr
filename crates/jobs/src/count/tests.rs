@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range as Of;
 
-use bigbrotr_store::counted::{Asked, Counts};
+use bigbrotr_store::counted::{Asked, Counted, Counts};
 
 use super::{Next, Now, Piece, Range, Taken, Work, all_again, next, same_by};
 
@@ -65,10 +65,17 @@ struct World {
     seen: BTreeSet<usize>,
 }
 
+/// What `Counts::read` gives, with the times at which something of it was written and the removals.
+#[derive(Clone, PartialEq, Eq)]
+struct Look {
+    counts: Counts,
+    writes: u32,
+    gone: BTreeSet<u32>,
+}
+
 /// A piece on its way: each step is one read or one write of `Counter::piece`, so anything can come between two of them.
 struct Hand {
-    ground: (u32, BTreeSet<u32>),
-    counts: Counts,
+    from: Look,
     work: Work,
     step: u8,
 }
@@ -85,13 +92,25 @@ impl World {
         self.moved.range(..=map).count()
     }
 
-    fn ground(&self) -> (u32, BTreeSet<u32>) {
-        (self.writes, self.gone.clone())
+    fn rows_of(&self, counted: Option<&Counted>) -> Vec<(usize, (usize, u64))> {
+        let fills = counted.iter().flat_map(|counted| &counted.fills);
+        fills.flat_map(|fill| self.rows[fill].clone()).collect()
+    }
+
+    fn look(&self) -> Look {
+        let here = |counted: &Option<Counted>| self.rows_of(counted.as_ref()).len() as u64;
+        let (stand, come) = (here(&self.counts.stands), here(&self.counts.coming));
+        Look {
+            counts: self.counts.clone().whole(stand, come),
+            writes: self.writes,
+            gone: self.gone.clone(),
+        }
     }
 
     /// `None`: nothing is left to do.
     fn begins(&self) -> Option<Hand> {
-        let counts = self.counts.clone();
+        let from = self.look();
+        let counts = &from.counts;
         let (closed, map, rule) = self.now;
         let now = Now {
             closed,
@@ -99,30 +118,29 @@ impl World {
             rule,
             months: MONTHS.collect(),
         };
-        let work = match next(&counts, &now) {
+        let work = match next(counts, &now) {
             Next::Nothing => return None,
             Next::Work(work) => work,
-            Next::Map(stands) if self.by(stands.map) != self.by(map) => all_again(&counts, &now),
+            Next::Map(stands) if self.by(stands.map) != self.by(map) => all_again(counts, &now),
             Next::Map(stands) => same_by(map, stands),
         };
         Some(Hand {
-            ground: self.ground(),
-            counts,
+            from,
             work,
             step: 0,
         })
     }
 
-    /// What a reader sees.
+    /// The rows that count.
     fn stands(&self) -> Vec<(usize, (usize, u64))> {
-        let fills = self.counts.stands.iter().flat_map(|stands| &stands.fills);
-        fills.flat_map(|fill| self.rows[fill].clone()).collect()
+        self.rows_of(self.counts.stands.as_ref())
     }
 
     fn writes(&mut self, work: &mut Work, rows: Vec<(usize, (usize, u64))>) {
         let fill = self.rows.keys().next_back().map_or(1, |last| last + 1);
-        self.rows.insert(fill, rows);
+        work.to.rows += rows.len() as u64;
         work.to.fills.push(fill);
+        self.rows.insert(fill, rows);
     }
 
     /// The next step of `hand`; what it did, once the piece has ended.
@@ -156,15 +174,15 @@ impl World {
                 }
                 self.writes(&mut hand.work, rows);
             }
-            3 if self.ground() != hand.ground => return Some(Piece::Again),
+            3 if self.look() != hand.from => return Some(Piece::Again),
             3 => {}
             _ => {
                 let piece = hand.work.piece;
-                if self.ground() != hand.ground {
+                if self.look() != hand.from {
                     // What another piece named since the look is lost, and counted again from what is there then.
                     self.seen.clear();
                 }
-                let mut counts = hand.counts.clone();
+                let mut counts = hand.from.counts.clone();
                 hand.work.clone().done(&mut counts);
                 (self.counts.stands, self.counts.coming) = (counts.stands, counts.coming);
                 self.writes += 1;
@@ -178,7 +196,7 @@ impl World {
     /// Each event of a closed day counts once, by the map and the rule that stand; one that a removal took counts on; and
     /// the numbers that answer a request are of after it, without the months that it takes away.
     fn is_right(&mut self) {
-        let Some(stands) = self.counts.stands.clone() else {
+        let Some(stands) = self.look().counts.stands else {
             return;
         };
         let rows = self.stands();
@@ -229,8 +247,28 @@ impl World {
     fn removes(&mut self, month: u32) {
         let mut copy = self.stands();
         copy.retain(|(event, _)| self.events[*event].1 == month);
-        if self.gone.insert(month) && self.counts.stands.is_some() {
+        if self.gone.insert(month) {
             self.copies.insert(month, copy);
+        }
+    }
+
+    /// The disk loses a row that counts or comes. Of the removed months a reader finds again what the copies have.
+    fn loses(&mut self, nth: u32) {
+        let named = [&self.counts.stands, &self.counts.coming];
+        let mut named = named
+            .into_iter()
+            .flatten()
+            .flat_map(|named| named.fills.clone());
+        let fill = named.nth(nth.try_into().unwrap());
+        if let Some(rows) = fill.and_then(|fill| self.rows.get_mut(&fill)) {
+            rows.pop();
+        }
+        if self.look().counts.stands.is_none() {
+            let copies = self.copies.iter();
+            let copies = copies.filter(|(month, _)| !self.counts.asked.drops.contains(month));
+            let copied = copies.flat_map(|(_, copy)| copy.iter().map(|(event, _)| *event));
+            let copied: BTreeSet<usize> = copied.collect();
+            self.seen.retain(|event| copied.contains(event));
         }
     }
 
@@ -262,8 +300,8 @@ impl Dice {
 }
 
 // Property: an event counts once, whatever comes between two steps of a count: another one that counts at the same time, a
-// kill, a removal, a day that closes, another relay map, another rule, a request, the loss of what counts. Once nothing
-// more comes, the count ends. Source of truth: the lists of the events and of what a reader saw.
+// kill, a removal, a day that closes, another relay map, another rule, a request, a lost row. Once nothing more comes, the
+// count ends. Source of truth: the lists of the events and of what a reader saw.
 #[test]
 fn an_event_counts_once_whatever_comes_between() {
     for seed in 0..4_000 {
@@ -291,10 +329,7 @@ fn an_event_counts_once_whatever_comes_between() {
                 }
                 6 => hands[who] = None,
                 7 if dice.below(4) == 0 => world.now.2 += 1,
-                8 if dice.below(4) == 0 => {
-                    (world.counts.stands, world.counts.coming) = (None, None);
-                    world.seen.clear();
-                }
+                8 => world.loses(dice.below(16)),
                 _ => match &mut hands[who] {
                     None => hands[who] = world.begins(),
                     Some(hand) => {

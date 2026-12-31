@@ -11,7 +11,7 @@ mod row;
 pub(crate) use arrival_spread::QUESTION as ARRIVAL_SPREAD;
 pub use arrival_spread::Spread;
 pub use asked::{After, Asked, Parameter, Since, Takes, month_of};
-pub use row::{Cell, Line, Row, Rows, Table, Word};
+pub use row::{Cell, Column, Line, Row, Rows, Table, Word};
 
 /// The statistics that maintain counts by these files.
 pub const COUNTS: &[&Count] = &[&arrival_spread::COUNT];

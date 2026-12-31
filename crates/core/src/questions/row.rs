@@ -9,10 +9,13 @@ use serde_json::value::RawValue;
 
 use crate::doc::schema_of;
 
+/// The head of a column, and its cell of a row.
+pub type Column<R> = (&'static str, fn(&R) -> Cell);
+
 /// A row as the engine gives it, an item of the document and a line of the file, and how it is shown.
 pub trait Row: Serialize + DeserializeOwned + JsonSchema + 'static {
-    /// The columns of a table: the head of each, and its cell of a row.
-    const COLUMNS: &'static [(&'static str, fn(&Self) -> Cell)];
+    /// The columns of a table.
+    const COLUMNS: &'static [Column<Self>];
 
     /// What the numbers of `by_month` are.
     const BY_MONTH: &'static str;

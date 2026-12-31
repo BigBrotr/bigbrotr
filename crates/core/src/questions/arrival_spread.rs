@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::live_arrival::LIVE_ARRIVAL;
-use super::{Cell, Count, Line, Order, Question, Row, Rows, Takes, Word};
+use super::{Cell, Column, Count, Line, Order, Question, Row, Rows, Takes, Word};
 
 pub(super) const COUNT: Count = Count {
     table: "arrival_spread",
@@ -112,7 +112,7 @@ impl Spread {
 }
 
 impl Row for Spread {
-    const COLUMNS: &'static [(&'static str, fn(&Spread) -> Cell)] = &[
+    const COLUMNS: &'static [Column<Spread>] = &[
         ("Month", |row| Cell::Month(row.month.clone())),
         ("Kind", |row| Cell::Kind(row.kind)),
         ("Relays", Spread::relays),

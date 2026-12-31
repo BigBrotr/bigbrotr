@@ -46,7 +46,7 @@ pub enum Piece {
     All,
     /// The newest relay map changes no number, so the numbers are by it too.
     Map,
-    /// A removal took a part of what the piece read, or another writer said meanwhile what counts: it is counted again.
+    /// What the piece began from is another one now (`Counts`), so it is counted again.
     Again,
     /// The table lacks nothing.
     Nothing,
@@ -203,8 +203,6 @@ impl Work {
 impl Counter<'_> {
     /// Does the next piece of `count`.
     pub async fn piece(&self, count: &Count) -> Result<Piece, Error> {
-        // Before all that the piece reads.
-        let ground = counted::ground(self.store, count).await?;
         let (mut counts, now) = read(self.store, count, self.closed).await?;
         let mut work = match next(&counts, &now) {
             Next::Nothing => return Ok(Piece::Nothing),
@@ -219,9 +217,9 @@ impl Counter<'_> {
             self.keep(count, &mut work).await?;
         }
         // A removal says what it takes before it takes the first row, and a statement reads the parts that it opened to
-        // their end: so on the same ground all that was read was whole. Between this look and the write stands no lock: a
-        // piece that another one names in that moment is lost, and counted again. A request has a row of its own.
-        if counted::ground(self.store, count).await? != ground {
+        // their end. Between this look and the write stands no lock: a piece that another one names in that moment is lost,
+        // and counted again. A request has a row of its own.
+        if Counts::read(self.store, count).await? != counts {
             return Ok(Piece::Again);
         }
         let piece = work.piece;

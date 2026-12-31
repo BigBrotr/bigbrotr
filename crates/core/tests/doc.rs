@@ -31,9 +31,10 @@ use bigbrotr_core::doc::{
     RelayReachDoc, RelayReachParams, RelaysDoc, RemovalCause, Removals, ReplicationDoc,
     ReplicationNumbers, ResolveDoc, SearchSurface, SelectiveAbsenceDoc, SelectiveAbsenceParams,
     SessionsDoc, Source, SpotChecksDoc, SpotChecksParams, StatedLimit, StatsDelayDoc,
-    StatsEventsDoc, StatsIndexDoc, StatsPage, StatsRelayDoc, StatsSummaryDoc, StatusDoc,
-    StatusHoursDoc, Theme, UnknownByReason, WriteRelayCounts, WriteRelays, Zaps, ZapsDoc, keys,
-    kinds_named, kinds_of_registry, known_removed, known_share, not_audited, params_slot, quoted,
+    StatsEventsDoc, StatsIndexDoc, StatsPage, StatsQuestion, StatsRelayDoc, StatsSummaryDoc,
+    StatusDoc, StatusHoursDoc, Theme, UnknownByReason, WriteRelayCounts, WriteRelays, Zaps,
+    ZapsDoc, keys, kinds_named, kinds_of_registry, known_removed, known_share, not_audited,
+    params_slot, quoted,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::nip19;
@@ -2609,7 +2610,6 @@ fn cite_format() {
         Question::Delay,
         Question::Deletions,
         Question::Relay,
-        Question::ArrivalSpread,
         Question::SpotChecks,
         Question::Zaps,
     ] {
@@ -2930,7 +2930,6 @@ mod cut {
             Question::Overlap,
             Question::Relay,
             Question::Summary,
-            Question::ArrivalSpread,
             Question::SpotChecks,
             Question::DeletionCompliance,
             Question::NoHolderLeft,
@@ -4361,6 +4360,15 @@ fn v08_words_of_their_sections() {
     );
 }
 
+/// The questions that have a statistics document; those of `core::questions` share one, `bigbrotr.answer/1`.
+fn with_a_document() -> impl Iterator<Item = &'static StatsQuestion> {
+    let shares = |name: &str| {
+        let mut of = bigbrotr_core::questions::QUESTIONS.iter();
+        of.any(|question| question.name.replace('-', "_") == name)
+    };
+    (QUESTIONS.iter()).filter(move |question| !shares(question.name))
+}
+
 /// Property: `core` has one list of the sentences: each statistics document, and no other question, is in it once, with
 /// the `meaning` that the document prints; the sentences of the questions of the first sets are those of the
 /// specification. A document with another sentence is refused. Source of truth: the names of the documents, and the table
@@ -4373,9 +4381,9 @@ fn meanings_are_one_list() {
         // the numbers of the list over time are no question
         .filter(|name| *name != "summary")
         .collect();
-    let listed: BTreeSet<&str> = QUESTIONS.iter().map(|question| question.name).collect();
-    assert_eq!(listed, documents);
-    assert_eq!(QUESTIONS.len(), documents.len());
+    let listed: Vec<&str> = with_a_document().map(|question| question.name).collect();
+    assert_eq!(listed.iter().copied().collect::<BTreeSet<_>>(), documents);
+    assert_eq!(listed.len(), documents.len());
     let specified: BTreeMap<String, String> = section("statistics.md", "reads")
         .lines()
         .filter_map(|l| l.strip_prefix("| `stats."))
@@ -4386,7 +4394,7 @@ fn meanings_are_one_list() {
         })
         .collect();
     assert_eq!(specified.len(), 9, "{specified:?}");
-    for question in QUESTIONS {
+    for question in with_a_document() {
         let (sentence, name) = (question.meaning, format!("stats.{}", question.name));
         let doc: Value = serde_json::from_str(&golden(&name)).unwrap();
         assert_eq!(doc["meaning"], sentence, "{name}");
@@ -4415,7 +4423,7 @@ mod stats {
         };
         let (standing, none) = (named("standing"), named("no events"));
         assert!(!standing.is_empty() && !none.is_empty());
-        for question in QUESTIONS {
+        for question in with_a_document() {
             let want = match question.name {
                 name if standing.contains(name) => (Counted::Standing, vec!["standing"]),
                 name if none.contains(name) => (Counted::NoEvents, vec![]),
@@ -4654,7 +4662,7 @@ fn v08_keys_of_api_md() {
             .map(str::to_owned)
             .collect()
     };
-    let start = "**The keys of every statistics document**, in this order: ";
+    let start = "**The keys of every other statistics document**, in this order: ";
     let order = between(&text, start, " (from v0.6). The fields of a question");
     let (before, after) = order.split_once("the fields of the question").unwrap();
     let (before, after) = (quoted(before), quoted(after));
