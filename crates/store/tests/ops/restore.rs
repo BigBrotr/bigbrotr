@@ -1069,8 +1069,8 @@ async fn rows_written_during_the_backup() {
     // How large the parts of this check are goes by its limit (`doctor::open_days_read_in_parts`).
     let counts: Vec<(String, String)> = b
         .query_log(
-            "SELECT Settings['max_memory_usage'], toString(least(8000000000, intDiv(( \
-                 SELECT toUInt64(value) FROM system.server_settings WHERE name = 'max_server_memory_usage'), 2))) \
+            "SELECT Settings['max_memory_usage'], assumeNotNull(toString(least(8000000000, intDiv(( \
+                 SELECT toUInt64(value) FROM system.server_settings WHERE name = 'max_server_memory_usage'), 2)))) \
              FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
                AND startsWith(query, 'SELECT toUInt16(bitAnd(') AND has(tables, concat(current_database, '.events'))",
             1,
