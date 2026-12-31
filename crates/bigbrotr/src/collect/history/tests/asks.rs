@@ -323,12 +323,14 @@ async fn refused_size_window_goes_to_req() {
     let top = rows[0].3;
     assert!(top >= SETTLED, "{rows:?}");
     // Each later hour asks what is new and what an earlier one left, by NIP-77. It covers the empty part above the events, or
-    // is refused, or ended by the stop of the role; pages cover what it was refused.
+    // is refused, or ended by the stop of the role; pages cover what a set was refused before, up to the same top.
+    let mut refused = BTreeSet::new();
     rows.retain(|(m, s, f, t)| {
         let revisit = *t > top;
+        refused.extend((s == "refused_size").then_some(*t));
         assert!(
             !revisit
-                || m == "req" && s == "ok" && f < t
+                || m == "req" && s == "ok" && f < t && refused.contains(t)
                 || m == "neg"
                     && match s.as_str() {
                         "ok" | "no_credit" => f < t && *f >= START_S - 660,

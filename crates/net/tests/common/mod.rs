@@ -54,7 +54,7 @@ pub(crate) struct Ev {
 pub(crate) struct FakeRelay {
     /// Newest first; one second in id order, so a repeated request gets the same page.
     events: Vec<Ev>,
-    cut: usize,
+    pub(crate) cut: usize,
     /// Left out of every filter answer, still served by id: the relay that hides events from a walk.
     hidden: HashSet<EventId>,
     /// The kinds at `skip` of the walk: `drive` gives their events to `Walk::on_skipped`, as the actor gives a copy

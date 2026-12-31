@@ -14,6 +14,7 @@ mod probe;
 mod sync;
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::mem::Discriminant;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::task::Poll;
@@ -135,8 +136,9 @@ pub(super) struct History<R> {
     came: Option<usize>,
     /// The events of the largest answer to a question without ids.
     largest: usize,
-    /// The last answer that the relay broke off, until its answers come whole for some time.
-    broke: Option<Broke>,
+    /// The last answer that the relay broke off, until its answers come whole for some time, by the kind of the walk: each goes on
+    /// from where the last one of its own kind stopped, so a second that breaks off in the one says nothing in the other.
+    broke: HashMap<Option<Discriminant<Note>>, Broke>,
     /// The time that the relay took for the answer that is read now, without our own waits (`read`).
     waited: Duration,
 }
@@ -355,7 +357,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             event_bytes: EVENT_BYTES_START,
             came: None,
             largest: 0,
-            broke: None,
+            broke: HashMap::new(),
             waited: Duration::ZERO,
         }
     }
@@ -636,7 +638,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             false => usize::MAX,
         };
         walk = walk.starts_at(self.came.unwrap_or(usize::MAX).min(fits));
-        walk = walk.knows(self.seen()).after(self.broke);
+        let kind = note.as_ref().map(std::mem::discriminant);
+        walk = walk
+            .knows(self.seen())
+            .after(self.broke.get(&kind).copied());
         if most.is_none() {
             walk = walk.by_month();
         }
@@ -767,7 +772,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         // A walk that `stop` ended says nothing of the page that was out. A cut that is kept stays until a probe: a walk
         // finds a lower one again, and a relay that leaves events out of its answers would lower it with each walk.
         let kept = self.ctx.status.borrow().page.is_some();
-        self.broke = outcome.broke;
+        match outcome.broke {
+            Some(broke) => self.broke.insert(kind, broke),
+            None => self.broke.remove(&kind),
+        };
         if !self.stopping() && !kept {
             self.ctx.page.store(outcome.page, Ordering::Relaxed);
             if let Some(cut) = outcome.cut {
