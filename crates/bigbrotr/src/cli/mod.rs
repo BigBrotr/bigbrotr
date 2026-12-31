@@ -38,7 +38,7 @@ pub(crate) use args::{
 pub(crate) use fail::{
     Action, COPY_FILE, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, out_of_sight, relay_url,
 };
-use read::{AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, RankArgs, StatsArgs};
+use read::{AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, RankArgs};
 pub(crate) use reference::{is_relay_number, relay_named, relay_reference};
 
 #[derive(Parser, Debug)]
@@ -166,8 +166,6 @@ pub(crate) enum Command {
     Query(QueryArgs),
     /// The kind registry: name, NIP, family and the storage level here
     Kinds(KindsArgs),
-    /// Every statistic with its answer now, or one question
-    Stats(StatsArgs),
     /// The newest ranking run, one key in it, or --from a key
     Rank(RankArgs),
     /// The references that come from the code
@@ -189,7 +187,6 @@ impl Command {
     /// `--cite`.
     pub(crate) fn cites(&self) -> bool {
         match self {
-            Command::Stats(args) => args.cite,
             Command::Query(args) => args.cite,
             _ => false,
         }

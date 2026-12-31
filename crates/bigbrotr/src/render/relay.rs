@@ -1,12 +1,12 @@
 //! The relay commands (docs/spec/cli.md#relay): `relay list` from `bigbrotr.relays/1`, `relay show` from
 //! `bigbrotr.relay/1` (its lines on what the relay keeps, asks and does are in `relay_facts`), and the pages of its
-//! sessions and checks.
+//! readings and checks.
 
 use std::fmt::Write;
 
 use bigbrotr_core::doc::{
-    Asked, CheckStatus, ChecksDoc, Health, Nip11VersionsDoc, OpenCheck, Received, Refused,
-    RelayCountsDoc, RelayDoc, RelayItem, RelayState, RelaysBy, RelaysDoc, SessionsDoc,
+    Asked, CheckStatus, ChecksDoc, Health, Nip11VersionsDoc, OpenCheck, ReadingsDoc, Received,
+    Refused, RelayCountsDoc, RelayDoc, RelayItem, RelayState, RelaysBy, RelaysDoc,
 };
 use bigbrotr_core::relay_lines;
 use bigbrotr_core::relay_state::{
@@ -37,9 +37,9 @@ use crate::status::{CollectNow, RelayNow};
 const LABEL: usize = 12;
 
 /// The columns of `relay list` that a wider terminal adds.
-const SEEN: usize = 5;
-const NO_OTHER: usize = 6;
-const REACH: usize = 7;
+const SEEN: usize = 4;
+const NO_OTHER: usize = 5;
+const REACH: usize = 6;
 
 /// The mark of a relay: that of its health while it is active, half when some of its checks failed, and `◌` while it
 /// refuses this installation, which says nothing about its health; a relay that is not collected has the ring.
@@ -91,7 +91,6 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
             "relay",
             "state",
             "health",
-            "class",
             "open_p50_ms",
             seen,
             "seen_on_no_other",
@@ -118,7 +117,6 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
                     state
                 },
                 health(r),
-                or_dash(r.class.as_ref(), word),
                 or_dash(r.open_p50_ms, |ms| {
                     if style.tty {
                         format!("{ms} ms")
@@ -440,7 +438,7 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
         sockets_now(&mut s, now, style);
     }
     let c = &doc.received;
-    let all = [c.total, c.announced.total, c.rejected, c.open_sessions];
+    let all = [c.total, c.rejected, c.unserved];
     if has_every_row || all.into_iter().any(|n| n > 0) {
         s.row("received", &received(style, &doc.received));
     }
@@ -532,32 +530,17 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
     s.end()
 }
 
-/// What the sessions of the relay brought. An open one with no number yet is never a 0 here.
+/// What the readings of the relay brought.
 fn received(style: &Style, c: &Received) -> Vec<Vec<String>> {
     let n = |n: u64| count(style, n);
-    let mut lines = Vec::new();
-    let known = [c.total, c.announced.total, c.rejected];
-    if known.iter().any(|n| *n > 0) || c.open_sessions == 0 {
-        lines.push(vec![
-            format!("{} in the last 24 h", n(c.last_24h)),
-            format!("{} announced", n(c.announced.last_24h)),
-        ]);
-        lines.push(vec![
-            format!("{} in all", n(c.total)),
-            format!("{} announced", n(c.announced.total)),
-            format!("{} rejected", n(c.rejected)),
-        ]);
+    let mut all = vec![
+        format!("{} in all", n(c.total)),
+        format!("{} rejected", n(c.rejected)),
+    ];
+    if c.unserved > 0 {
+        all.push(format!("{} announced and not served", n(c.unserved)));
     }
-    if c.open_sessions > 0 {
-        let open = counted(
-            style,
-            c.open_sessions,
-            "session is open",
-            "sessions are open",
-        );
-        lines.push(vec![format!("{open}, not counted yet")]);
-    }
-    lines
+    vec![vec![format!("{} in the last 24 h", n(c.last_24h))], all]
 }
 
 /// The refusals of 7 days by what the relay asks for or says no to, and when it asked for a login that still stands;
@@ -747,19 +730,12 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
     (format!("This relay {is}{read}."), Vec::new())
 }
 
-/// The URL, `204 · clearnet · class nip77`, then the line `state` with its mark and the sentence of the relay
+/// The URL, `204 · clearnet`, then the line `state` with its mark and the sentence of the relay
 /// (`relay_state::sentence`); a `dormant` relay shows its reason too, a `down` one who else sees it up, and
 /// an alias when it was decided
 /// (docs/spec/cli.md#relay).
 fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
-    let mut facts = vec![doc.relay_id.to_string(), word(&doc.network)];
-    if let Some(class) = &doc.class {
-        facts.push(format!("class {}", word(class)));
-    }
-    facts.extend(
-        doc.page
-            .map(|n| format!("at most {} events an answer", thousands(u64::from(n)))),
-    );
+    let facts = vec![doc.relay_id.to_string(), word(&doc.network)];
     s.row("relay", &[vec![inert(&doc.url)], facts]);
     let refusing = doc.refused.words.is_some_and(Words::refuses);
     let said = relay_lines::said(&doc.refused);
@@ -833,27 +809,22 @@ fn fault(error: &str) -> String {
     words.to_owned()
 }
 
-/// What collect does with the relay: its socket and session, then what comes in now, and why nothing does.
+/// What collect does with the relay: its socket and since when it hears it, then what comes in now, and why nothing does.
 fn live(style: &Style, shown: &RelayShown) -> Vec<Vec<String>> {
     let Some(l) = &shown.relay.live else {
         return vec![vec!["not collected".to_owned()]];
     };
-    let sockets = format!(
-        "sockets live {}, history {}",
-        l.sockets.live, l.sockets.history
+    let heard = l.since_ms.map_or_else(
+        || "not heard live now".to_owned(),
+        |t| format!("heard live since {} UTC", second(t)),
     );
-    let session = match (l.session, l.since_ms) {
-        (Some(id), Some(t)) => format!("session {} open since {} UTC", count(style, id), second(t)),
-        (Some(id), None) => format!("session {} open", count(style, id)),
-        _ => "no live session".to_owned(),
-    };
     let mut socket = format!("socket {}", inert_line(&l.socket));
     if let Some(why) = l.refuses() {
         socket.push_str(&format!(" (the relay {why})"));
     } else if l.socket == "revisit" {
         socket.push_str(&format!(" ({})", beyond(l.no_live.as_deref())));
     }
-    let mut lines = vec![vec![socket, sockets], vec![session]];
+    let mut lines = vec![vec![socket, heard]];
     let Some(now) = &shown.now else {
         return lines;
     };
@@ -949,18 +920,6 @@ fn sockets_now(s: &mut Screen<'_>, now: &RelayNow, style: &Style) {
             .collect(),
         ],
     );
-    let of = |result: &str| {
-        let checks = now.spot_checks_today.as_ref();
-        checks.and_then(|c| c.get(result)).copied().unwrap_or(0)
-    };
-    s.row(
-        "spot checks",
-        &[vec![
-            format!("today {} passed", count(style, of("passed"))),
-            format!("{} failed", count(style, of("failed"))),
-            format!("{} not checkable", count(style, of("not_checkable"))),
-        ]],
-    );
     s.row(
         "serves",
         &[vec![
@@ -970,16 +929,6 @@ fn sockets_now(s: &mut Screen<'_>, now: &RelayNow, style: &Style) {
                 Some(true) => "broad filters refused",
             }
             .to_owned(),
-            now.depth_limit.map_or_else(
-                || "no depth limit found".to_owned(),
-                // `created_at` is in seconds.
-                |limit| {
-                    format!(
-                        "no history before {} UTC",
-                        second(limit.saturating_mul(1000))
-                    )
-                },
-            ),
         ]],
     );
     let invalid: Vec<String> = match &now.invalid {
@@ -1026,18 +975,11 @@ fn sockets_now(s: &mut Screen<'_>, now: &RelayNow, style: &Style) {
     );
     s.row(
         "cold",
-        &[vec![
-            format!(
-                "{} (live and history at most {} each)",
-                size(now.cold_bytes),
-                or_dash(now.cold_per_relay_bytes, bytes)
-            ),
-            format!(
-                "oldest unconfirmed {}",
-                now.pinned_ms
-                    .map_or_else(|| "none".to_owned(), |t| format!("{} UTC", second(t)))
-            ),
-        ]],
+        &[vec![format!(
+            "{} (live and history at most {} each)",
+            size(now.cold_bytes),
+            or_dash(now.cold_per_relay_bytes, bytes)
+        )]],
     );
     s.row(
         "wanted",
@@ -1126,44 +1068,43 @@ fn result(
     out
 }
 
-/// `relay show --sessions`: one row per session, newest first, then the cursor of the next page.
-pub(crate) fn sessions(doc: &SessionsDoc, style: &Style, listing: &mut Listing) -> String {
+/// `relay show --readings`: one row per reading, newest first, then the cursor of the next page.
+pub(crate) fn readings(doc: &ReadingsDoc, style: &Style, listing: &mut Listing) -> String {
     let mut s = String::new();
-    let rows: Vec<Vec<String>> = doc
-        .items
-        .iter()
+    let span = |(from, to): (u64, u64)| format!("{} → {}", created(from), created(to));
+    let rows: Vec<Vec<String>> = (doc.items.iter())
         .map(|x| {
+            let reached = x.reached.zip(x.t_to).filter(|(from, to)| from < to);
             vec![
                 minute(x.started_ms),
-                x.id.to_string(),
                 word(&x.method),
                 word(&x.access),
-                or_dash(x.t_from.zip(x.t_to), |(from, to)| {
-                    format!("{} → {}", created(from), created(to))
-                }),
-                count(style, x.found),
-                count(style, x.missing),
-                word(&x.status),
-                x.ended_ms
-                    .map_or_else(|| "open".to_owned(), |e| between(x.started_ms, e)),
+                or_dash(x.t_from.zip(x.t_to), span),
+                or_dash(reached, span),
+                count(style, x.received),
+                count(style, x.compared),
+                word(&x.outcome),
+                or_dash(x.reason.as_deref(), inert_line),
+                between(x.started_ms, x.ended_ms),
             ]
         })
         .collect();
     let columns = Columns {
         header: &[
             "STARTED (UTC)",
-            "SESSION",
             "METHOD",
             "ACCESS",
-            "WINDOW (UTC)",
-            "FOUND",
-            "MISSING",
-            "STATUS",
+            "ASKED (UTC)",
+            "READ (UTC)",
+            "RECEIVED",
+            "COMPARED",
+            "OUTCOME",
+            "REASON",
             "TOOK",
         ],
         right: &[5, 6],
-        from: &[(6, 96), (3, 120), (8, 120)],
-        cut: Some(4),
+        from: &[(6, 120), (2, 120), (9, 140), (3, 160)],
+        cut: Some(8),
     };
     listing.rows(&mut s, style, &columns, &rows);
     listing.next(&mut s, style, doc.next.as_ref());

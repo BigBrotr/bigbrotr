@@ -6,10 +6,10 @@ use std::fmt::Write;
 use bigbrotr_core::doc::{Missing, RankDoc, RankEstimateDoc};
 use bigbrotr_query::Walked;
 
+use super::facts::{missing, sentence};
 use super::form::{Columns, DASH, Listing, count, counted, heads, or_dash, word};
 use super::inert::inert_line;
 use super::screen::{Screen, WIDTH, words};
-use super::stats::{missing, sentence};
 use crate::cli::Style;
 
 /// The column of the facts, after the labels.

@@ -7,11 +7,11 @@ use bigbrotr_core::doc::{
 };
 use serde_json::Value;
 
+use super::facts::{missing, relays_of};
 use super::form::{count, counted, day, or_dash, percent, percent_whole, secs_ms, window, word};
 use super::inert::{inert, inert_field, inert_line};
 use super::rank::{graph, score as of_score};
 use super::screen::Screen;
-use super::stats::{missing, relays_of};
 use crate::cli::Style;
 
 /// The column of the facts, after the labels.

@@ -11,7 +11,6 @@ use bigbrotr_store::ops::backup::BackupCmd;
 
 use super::Service;
 use super::keys::{INSTALLED, KEYS, Key};
-use crate::cli::read::{StatsArgs, StatsCmd};
 use crate::cli::{Command, ConfigCmd, Failure, RelayCmd, StatusPart};
 use crate::render::form::few;
 
@@ -145,11 +144,7 @@ fn needs(command: &Command) -> &'static [&'static str] {
         ],
         Command::Rank(_) => &["rank.seeds", "resources.memory"],
         // Their answer says the place in the ranking, or that no seeds are set.
-        Command::Author(_)
-        | Command::Stats(StatsArgs {
-            question: Some(StatsCmd::Cited { .. }),
-            ..
-        }) => &["rank.seeds"],
+        Command::Author(_) => &["rank.seeds"],
         Command::Rebuild(_) => &["resources.disk_free_min", "resources.memory"],
         Command::Jobs(JobsCmd::Io(IoCmd::Export(_))) => {
             &["identity.licence", "rank.seeds", "resources.disk_free_min"]
@@ -184,8 +179,8 @@ fn needs(command: &Command) -> &'static [&'static str] {
             "census.write_probe",
             "serve.url",
         ],
-        // A list of its sessions, checks or documents goes by no key.
-        Command::Relay(RelayCmd::Show(args)) if !(args.sessions || args.checks || args.nip11) => {
+        // A list of its readings, checks or documents goes by no key.
+        Command::Relay(RelayCmd::Show(args)) if !(args.readings || args.checks || args.nip11) => {
             &["collect.auth", "resources.own_hosts"]
         }
         // Without `--dry-run` it only asks collect.
@@ -285,7 +280,7 @@ mod tests {
             ),
             ("collect", "relay show 1", None),
             ("census", "relay show 1", Some("auth")),
-            ("census", "relay show 1 --sessions", None),
+            ("census", "relay show 1 --readings", None),
             (
                 "maintain",
                 "relay sync 1 --month 2026-11 --dry-run",

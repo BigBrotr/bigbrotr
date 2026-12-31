@@ -2,7 +2,7 @@
 //! and the documents of api.md as `crates/core/tests/golden/` holds them (the core tests check them equal to
 //! api.md).
 
-use bigbrotr_core::doc::{ChecksDoc, EventRelaysDoc, RelaysDoc, SessionsDoc};
+use bigbrotr_core::doc::{ChecksDoc, EventRelaysDoc, ReadingsDoc, RelaysDoc};
 use bigbrotr_store::lookup::{Candidates, EventRelayFilter};
 use bigbrotr_store::ops::backup::list::ListDoc;
 use serde::de::DeserializeOwned;
@@ -25,8 +25,8 @@ pub(super) fn candidates(doc: &Candidates, style: &Style) -> String {
     super::relay::candidates(doc, style, &mut Listing::default())
 }
 
-pub(super) fn sessions(doc: &SessionsDoc, style: &Style) -> String {
-    relay::sessions(doc, style, &mut Listing::default())
+pub(super) fn readings(doc: &ReadingsDoc, style: &Style) -> String {
+    relay::readings(doc, style, &mut Listing::default())
 }
 
 pub(super) fn checks(doc: &ChecksDoc, style: &Style) -> String {

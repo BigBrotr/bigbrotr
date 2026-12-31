@@ -7,13 +7,13 @@ use bigbrotr_core::doc::{
     CoverageDoc, CoverageItems, MethodCoverage, MonthRelays, RelayCoverage, Window,
 };
 
+use super::facts::{first_day, missing};
 use super::form::{
     Columns, DASH, DOT, Listing, count, day, or_dash, percent, percent_whole, ratio, rounded,
     secs_ms, word,
 };
 use super::inert::{inert, inert_line};
 use super::screen::{WIDTH, words};
-use super::stats::{first_day, missing};
 use crate::cli::Style;
 
 /// The windows that a terminal names for a relay.

@@ -26,6 +26,7 @@ use bigbrotr_core::sign::may_sign;
 use bigbrotr_query::status::ScreenLine;
 use bigbrotr_store::applied::left;
 
+use super::facts::sentence;
 use super::form::{
     age, age_between, bytes, count, counted, disk_size, few, float, gap, gb, gb1, hour_minute,
     minute, or_dash, rounded, rounded_up, thousands, word,
@@ -33,7 +34,6 @@ use super::form::{
 use super::inert::{inert, inert_cut, inert_line};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH};
-use super::stats::sentence;
 use crate::alerts::{self, BACKUP_LATE_MS};
 use crate::cli::Style;
 use crate::config::size;

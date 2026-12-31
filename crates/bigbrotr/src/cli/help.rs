@@ -39,7 +39,7 @@ const GROUPS: [(&str, &[&str]); 8] = [
     (
         "Read (read-only ClickHouse user)",
         &[
-            "event", "author", "kinds", "query", "coverage", "stats", "rank", "sql",
+            "event", "author", "kinds", "query", "coverage", "rank", "sql",
         ],
     ),
     ("Data in and out", &["export", "import"]),
@@ -168,7 +168,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         "relay show",
         &[
             ("relay show nos.lol", ""),
-            ("relay show nos.lol --sessions", ""),
+            ("relay show nos.lol --readings", ""),
             (
                 "relay show nos.lol --checks --json --all | jq -c '.items[]'",
                 "",
@@ -268,133 +268,11 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "stats",
-        &[
-            ("stats", "every question with its answer now"),
-            ("stats events --month 2026-11", "one question"),
-        ],
-    ),
-    (
         "rank",
         &[
             ("rank", "the first keys, with the run and its seeds"),
             ("rank npub1…", "one key"),
             ("rank --from npub1…", "the ranking as seen from that key"),
-        ],
-    ),
-    (
-        "stats events",
-        &[
-            ("stats events --kinds 1 --since 2026-11-01", ""),
-            (
-                "stats events --by all --period month --format csv",
-                "the whole past as a file",
-            ),
-        ],
-    ),
-    (
-        "stats replication",
-        &[("stats replication --month 2026-11 --kinds 1", "")],
-    ),
-    ("stats authors", &[("stats authors --period month", "")]),
-    (
-        "stats author-volume",
-        &[("stats author-volume --month 2026-11 --by family", "")],
-    ),
-    (
-        "stats cited",
-        &[
-            ("stats cited --day 2026-12-09", ""),
-            (
-                "stats cited --reference zap",
-                "the most zapped of the last closed day",
-            ),
-        ],
-    ),
-    (
-        "stats delay",
-        &[("stats delay --month 2026-11 --kinds 1", "")],
-    ),
-    (
-        "stats deletions",
-        &[("stats deletions --since 2026-01", "")],
-    ),
-    (
-        "stats overlap",
-        &[("stats overlap --month 2026-11 --relay nos.lol", "")],
-    ),
-    (
-        "stats summary",
-        &[
-            ("stats summary --name events_month", ""),
-            (
-                "stats summary --as-of 2026-11-30",
-                "the numbers as shown on that day",
-            ),
-        ],
-    ),
-    ("stats relay", &[("stats relay nos.lol", "")]),
-    (
-        "stats arrival-spread",
-        &[("stats arrival-spread --month 2026-11 --kinds 1", "")],
-    ),
-    (
-        "stats spot-checks",
-        &[
-            ("stats spot-checks --month 2026-11", ""),
-            (
-                "stats spot-checks --relay nos.lol --min-answers 50",
-                "one relay, and a share only from 50 answers on",
-            ),
-        ],
-    ),
-    (
-        "stats deletion-compliance",
-        &[("stats deletion-compliance --relay nos.lol", "")],
-    ),
-    (
-        "stats no-holder-left",
-        &[("stats no-holder-left --since 2026-01 --kinds 1", "")],
-    ),
-    (
-        "stats selective-absence",
-        &[(
-            "stats selective-absence --month 2026-11 --relay nos.lol",
-            "",
-        )],
-    ),
-    (
-        "stats relay-reach",
-        &[
-            ("stats relay-reach", "the last 30 days"),
-            ("stats relay-reach --days 7 --network tor", ""),
-        ],
-    ),
-    (
-        "stats relay-census",
-        &[
-            ("stats relay-census", "each of the last 30 days"),
-            ("stats relay-census --by software --month 2026-11", ""),
-        ],
-    ),
-    (
-        "stats one-group",
-        &[
-            ("stats one-group", "each of the last 12 months"),
-            (
-                "stats one-group --month 2026-11 --by country",
-                "the countries of a month",
-            ),
-        ],
-    ),
-    (
-        "stats zaps",
-        &[
-            ("stats zaps", "each of the last 12 months"),
-            (
-                "stats zaps --month 2026-11 --target-type p",
-                "the receivers of a month",
-            ),
         ],
     ),
     (

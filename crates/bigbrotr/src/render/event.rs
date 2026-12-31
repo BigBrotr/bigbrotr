@@ -15,6 +15,7 @@ use bigbrotr_core::time::{AFTER_9999, created, created_day};
 use bigbrotr_core::{Access, Kind, Method, PubKey};
 use bigbrotr_store::lookup::EventRelayFilter;
 
+use super::facts::why;
 use super::form::{
     Columns, DASH, DOT, Listing, count, counted, day, first_items, milli, minute, second, secs_ms,
     span, table, thousands, word,
@@ -22,7 +23,6 @@ use super::form::{
 use super::inert::{LINE_CHARS, inert, inert_cut, inert_field, inert_line};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH, words};
-use super::stats::why;
 use crate::cli::Style;
 use crate::site::here;
 

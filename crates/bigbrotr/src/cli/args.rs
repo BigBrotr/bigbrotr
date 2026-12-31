@@ -196,10 +196,10 @@ pub(crate) struct RelayListArgs {
     pub(crate) candidates: bool,
 }
 
-/// `relay show <relay> [--sessions] [--checks [--type T] [--since D] [--until D]] [--nip11]`.
+/// `relay show <relay> [--readings] [--checks [--type T] [--since D] [--until D]] [--nip11]`.
 #[derive(clap::Args, Debug)]
 #[command(
-    group(ArgGroup::new("listed").args(["sessions", "checks", "nip11"])),
+    group(ArgGroup::new("listed").args(["readings", "checks", "nip11"])),
     mut_arg("limit", |a| a.requires("listed")),
     mut_arg("cursor", |a| a.requires("listed")),
     mut_arg("all", |a| a.requires("listed"))
@@ -207,9 +207,9 @@ pub(crate) struct RelayListArgs {
 pub(crate) struct RelayShowArgs {
     /// A URL, a host (read as wss://) or a relay number
     pub(crate) relay: String,
-    /// List the sessions of the relay, newest first
+    /// List the readings of the relay, newest first
     #[arg(long)]
-    pub(crate) sessions: bool,
+    pub(crate) readings: bool,
     /// List the checks of the relay, newest first
     #[arg(long)]
     pub(crate) checks: bool,
@@ -487,17 +487,8 @@ pub(crate) struct UpgradeArgs {
 /// `rebuild <table> [--drop-removed [--confirm=<table>] [--dry-run]]` (docs/spec/cli.md#rebuild).
 #[derive(clap::Args, Debug)]
 pub(crate) struct RebuildArgs {
-    /// A locator (id_index, tags, by_time, by_author) or a statistics table
+    /// A locator: id_index, tags, by_time or by_author
     pub(crate) table: String,
-    /// Leave out the months whose record rows prune or keep removed
-    #[arg(long)]
-    pub(crate) drop_removed: bool,
-    /// The table, in a script
-    #[arg(long, value_name = "TABLE", requires = "drop_removed")]
-    pub(crate) confirm: Option<String>,
-    /// Print the months and the rows that would go, and change nothing
-    #[arg(long, requires = "drop_removed")]
-    pub(crate) dry_run: bool,
 }
 
 /// The shells of `completions` (docs/spec/cli.md#short-commands).

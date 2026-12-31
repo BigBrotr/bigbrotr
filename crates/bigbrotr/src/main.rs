@@ -92,8 +92,8 @@ fn main() -> ExitCode {
     ExitCode::from(run(cli.command, &cli.global, &out))
 }
 
-/// clap's own text on stderr (help and version on stdout, exit 0); a usage error exits 2 and an unknown question of
-/// `stats` 4, with `--json` also as a problem document.
+/// clap's own text on stderr (help and version on stdout, exit 0); a usage error exits 2, with `--json` also as a problem
+/// document.
 fn usage(mut e: clap::Error) -> u8 {
     if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
         return cli::own_text(&e.to_string());
@@ -108,18 +108,12 @@ fn usage(mut e: clap::Error) -> u8 {
         }
         text => eprint!("{text}"),
     }
-    let wrong = read::no_question(&e).unwrap_or_else(|| {
-        Failure::usage(
-            "wrong usage".into(),
-            detail
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .trim_start_matches("error: ")
-                .to_owned(),
-            vec!["bigbrotr --help".into()],
-        )
-    });
+    let first = detail.lines().next().unwrap_or_default();
+    let wrong = Failure::usage(
+        "wrong usage".into(),
+        first.trim_start_matches("error: ").to_owned(),
+        vec!["bigbrotr --help".into()],
+    );
     if std::env::args_os().any(|a| a == "--json") {
         cli::usage_doc(&wrong.problem);
     }
@@ -152,8 +146,7 @@ fn suggest_command(e: &mut clap::Error) {
     let tip = match e.get(ContextKind::InvalidArg) {
         Some(ContextValue::String(word)) => cli::help::command()
             .find_subcommand(word)
-            .map(|_| format!("a command of this name exists: 'bigbrotr {word}'"))
-            .or_else(|| read::no_question(e).map(|refused| refused.problem.detail)),
+            .map(|_| format!("a command of this name exists: 'bigbrotr {word}'")),
         _ if e.kind() == ErrorKind::InvalidSubcommand => {
             relay_of_group(e).or_else(|| commands_of_group(e))
         }
@@ -296,7 +289,6 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Query(args) => read::query(&args, global, out),
         Command::Meta => read::meta(global, out),
         Command::Kinds(args) => read::kinds(&args, global, out),
-        Command::Stats(args) => read::stats(&args, global, out),
         Command::Jobs(JobsCmd::Io(cmd)) => transfer::command(cmd, global, out),
         Command::Maintain => maintain::role(global, out),
         Command::Serve(ServeCmd::Serve) => serve::role(global, out),
@@ -509,16 +501,7 @@ fn for_store(config: &config::Config, keys: &config::FromKeys) -> bigbrotr_store
 /// `reader` its password from `pg_reader` of `BIGBROTR_SECRETS_DIR`, at every start but `--dry-run`, which writes nothing.
 /// The step is here, not in `migrations::migrate`: the test kit runs that for every test database, and the users are global
 /// on the shared engine (docs/spec/code.md#isolation).
-fn store(mut cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
-    if let StoreCmd::Migrate(migrate) = &mut cmd {
-        migrate.reads = match bigbrotr_jobs::stats::rebuild::reads() {
-            Ok(reads) => reads,
-            Err(e) => {
-                let what = "the steps of the statistics cannot be read";
-                return Failure::internal(what.into(), e.to_string()).print(out);
-            }
-        };
-    }
+fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     let users = matches!(&cmd, StoreCmd::Migrate(m) if !m.dry_run);
     let wrong_folder = match &cmd {
         StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) => facts.folders.first().cloned(),

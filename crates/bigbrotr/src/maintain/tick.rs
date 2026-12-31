@@ -858,7 +858,7 @@ impl Maintain<'_> {
         let space = self.jobs.waits_for_space();
         fields.insert(WAITS_FOR_SPACE.into(), serde_json::json!(space));
         let mut rank = self.jobs.ranking();
-        match failed::standing(&self.coordination, now).await {
+        match failed::standing(&self.coordination).await {
             Ok(failed) => {
                 let mut failed: Vec<FailedTable> =
                     failed.into_iter().map(|f| tried_at(f, &next)).collect();

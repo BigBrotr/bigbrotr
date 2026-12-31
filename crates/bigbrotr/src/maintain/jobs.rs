@@ -20,7 +20,6 @@ use bigbrotr_jobs::graph::{self, Due, Outcome, Standing, View};
 use bigbrotr_jobs::io::keep::{self, Keep, Round};
 use bigbrotr_jobs::io::refetch::{self, Step};
 use bigbrotr_jobs::nip85;
-use bigbrotr_jobs::stats::monthly::{self, whole};
 use bigbrotr_jobs::stats::run::{self as block, InTurns, Session};
 use bigbrotr_jobs::stats::{day, health, rebuild as tables};
 use bigbrotr_jobs::{Error, NoRoom};
@@ -102,7 +101,6 @@ enum Work {
     BackupVerify,
     Locators,
     Rebuilds,
-    Monthly,
     Compaction,
     Scrub,
     Migration,
@@ -160,7 +158,7 @@ impl Job {
 /// compaction, the rewrite of a heavy migration and the build of the text index each run one partition at a time, for
 /// hours or days, and each job before them that is due goes before the next one. `refetch` is last, as it is due
 /// again at the tick after each step: before the others it would take the start of every tick from them.
-pub(crate) const TABLE: [Job; 16] = [
+pub(crate) const TABLE: [Job; 15] = [
     Job {
         heavy: false,
         go_ahead: false,
@@ -203,10 +201,6 @@ pub(crate) const TABLE: [Job; 16] = [
         every: Every::Checks,
         turns: true,
         ..daily("rebuilds", Work::Rebuilds)
-    },
-    Job {
-        turns: true,
-        ..daily("monthly", Work::Monthly)
     },
     Job {
         go_ahead: false,
@@ -318,8 +312,6 @@ enum End {
     Scrubbed(u64),
     /// Work is left: the job is due again after this many ms.
     Again(i64),
-    /// The disk has no room for a run of the job: it is due again in an hour.
-    NoRoom(NoRoom),
 }
 
 impl Ran {
@@ -327,11 +319,11 @@ impl Ran {
     fn row(self) -> Value {
         let bad = match self.end {
             End::Scrubbed(bad) => Some(bad),
-            End::Done | End::Again(_) | End::NoRoom(_) => None,
+            End::Done | End::Again(_) => None,
         };
         json!({
             "started_ms": self.started_ms,
-            "done": !matches!(self.end, End::Again(_) | End::NoRoom(_)),
+            "done": !matches!(self.end, End::Again(_)),
             "bad": bad,
         })
     }
@@ -765,17 +757,13 @@ impl Jobs {
             again_at_ms: match ran.end {
                 End::Again(_) if is_free => None,
                 End::Again(wait) => Some(now_ms.saturating_add(wait)),
-                End::NoRoom(_) => Some(now_ms.saturating_add(AGAIN_MS)),
                 End::Done | End::Scrubbed(_) => None,
             },
             bad: match ran.end {
                 End::Scrubbed(bad) => Some(bad),
-                End::Done | End::Again(_) | End::NoRoom(_) => None,
+                End::Done | End::Again(_) => None,
             },
-            no_room: match ran.end {
-                End::NoRoom(no_room) => Some(no_room),
-                End::Done | End::Again(_) | End::Scrubbed(_) => None,
-            },
+            no_room: None,
         };
         self.backed_up |= r.job.work == Work::Backup && ran.end == End::Done;
         self.last.insert(job, last);
@@ -1235,7 +1223,6 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
         Work::Rank => rank(with).await,
         Work::Nip85 => assertions(with, now).await,
         Work::Rebuilds => rebuilds(with, now).await,
-        Work::Monthly => months(with).await,
         Work::Backup => {
             let cmd = OpsCmd::Backup(BackupCmd::Run {
                 take_over: false,
@@ -1628,96 +1615,24 @@ async fn rebuilds(with: &With, now: SystemTime) -> Result<End, Error> {
     for error in &report.beside {
         tracing::warn!(%error, "a day of the other statistics tables failed during the rebuild");
     }
-    for t in &report.ended {
+    for table in &report.ended {
         tracing::info!(
-            table = t.table,
-            day = t.day,
-            "a statistics table is made again"
+            table,
+            day = report.day,
+            "a table of the daily job is made again"
         );
     }
-    let mut no_room = None;
     for f in &report.failed {
-        match f.error {
-            Error::HistoryGuard => return Err(Error::HistoryGuard),
-            Error::NoRoom(n) => no_room = Some(n),
-            _ => {}
+        if matches!(f.error, Error::HistoryGuard) {
+            return Err(Error::HistoryGuard);
         }
-        tracing::warn!(table = f.table, error = %f.error, "the rebuild of a statistics table failed");
+        tracing::warn!(table = f.table, error = %f.error, "the rebuild of a table of the daily job failed");
     }
-    Ok(match no_room {
-        Some(no_room) => End::NoRoom(no_room),
-        None if report.failed.is_empty() => End::Done,
-        None => End::Again(AGAIN_MS),
+    Ok(if report.failed.is_empty() {
+        End::Done
+    } else {
+        End::Again(AGAIN_MS)
     })
-}
-
-/// One due month, for every monthly table that lacks it, then the whole tables of the month end
-/// (docs/spec/statistics.md#monthly). The next due month goes in another run, so a due backup goes between two. A month
-/// that fails holds back no other one: the next one has its turn in this run.
-async fn months(with: &With) -> Result<End, Error> {
-    let (job, k) = (with.in_turns(false), with.k());
-    let session = with.session().await?;
-    let (mut more, mut busy, mut no_room, mut failed) = (false, false, None, None);
-    let mut fail = |table: &str, e: Error| {
-        tracing::warn!(table, error = %e, "a monthly run of a statistics table failed");
-        failed.get_or_insert(e);
-    };
-    let waiting = monthly::waiting(job, &session).await?;
-    for (i, (month, tables)) in waiting.iter().enumerate() {
-        match Box::pin(monthly::run(job, &session, tables, *month, k)).await {
-            Ok(ran) => {
-                for (table, done) in &ran.done {
-                    tracing::info!(table, month, ?done, "a month is computed");
-                }
-                busy |= !ran.busy.is_empty();
-                let is_done = !ran.done.is_empty();
-                for (table, e) in ran.failed {
-                    // The next month would only ask again.
-                    if matches!(e, Error::HistoryGuard) {
-                        return Err(e);
-                    }
-                    fail(table, e);
-                }
-                if is_done {
-                    more = i + 1 < waiting.len();
-                    break;
-                }
-            }
-            Err(e @ Error::HistoryGuard) => return Err(e),
-            Err(e) => fail("month_events", e),
-        }
-    }
-    for table in whole::TABLES {
-        if !whole::due(&session, table).await? {
-            continue;
-        }
-        match Box::pin(whole::run(job, &session, table, &[], k)).await {
-            Ok(Some(as_of)) => {
-                tracing::info!(
-                    table = table.name,
-                    as_of,
-                    "a table of the month end is computed"
-                );
-            }
-            Ok(None) => busy = true,
-            Err(Error::NoRoom(n)) => {
-                tracing::warn!("{}", Error::NoRoom(n));
-                no_room = Some(n);
-            }
-            Err(e @ Error::HistoryGuard) => return Err(e),
-            Err(e) => fail(table.name, e),
-        }
-    }
-    match (failed, no_room) {
-        // A month that failed has the last turn, so it holds back none of the others.
-        _ if more => Ok(End::Again(AFTER_THIS_TICK_MS)),
-        // Both come again in an hour, and `status` names the wait.
-        (Some(_), Some(no_room)) => Ok(End::NoRoom(no_room)),
-        (Some(e), None) => Err(e),
-        (None, Some(no_room)) => Ok(End::NoRoom(no_room)),
-        (None, None) if busy => Ok(End::Again(TAKEN_MS)),
-        (None, None) => Ok(End::Done),
-    }
 }
 
 #[cfg(test)]

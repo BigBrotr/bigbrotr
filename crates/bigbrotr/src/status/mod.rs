@@ -19,7 +19,7 @@ pub(crate) mod backup;
 pub(crate) mod parts;
 pub(crate) mod relays;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -79,8 +79,6 @@ pub(crate) struct RelayNow {
     pub(crate) cold_bytes: Option<i64>,
     /// The most such bytes of one relay, in live and in history each; null before the first tick of collect.
     pub(crate) cold_per_relay_bytes: Option<u64>,
-    /// The oldest receive time not acknowledged of a cold partition, Unix ms.
-    pub(crate) pinned_ms: Option<i64>,
     /// The ids that the relay announced and whose body is missing; null when none was counted.
     pub(crate) wanted: Option<i32>,
     /// Counts by reject reason today.
@@ -93,12 +91,8 @@ pub(crate) struct RelayNow {
     pub(crate) seen_on_no_other: Option<f32>,
     /// The host of the relay.
     pub(crate) host: HostDoc,
-    /// The spot checks of the day by result (`passed`, `failed`, `not_checkable`); null with none.
-    pub(crate) spot_checks_today: Option<BTreeMap<String, u64>>,
     /// The relay refuses a filter with neither authors nor kinds; null before a probe.
     pub(crate) broad_filters_refused: Option<bool>,
-    /// The newest `created_at` of the deepest window that the relay refuses; null with none.
-    pub(crate) depth_limit: Option<i64>,
 }
 
 // docs/spec/collect.md#limits.
@@ -151,16 +145,6 @@ impl HostDoc {
     }
 }
 
-/// The spot checks of a `spot_checks_day` value, by claim and then by result, summed over the claims.
-fn spot_checks(day: &serde_json::Value) -> BTreeMap<String, u64> {
-    let mut sums = BTreeMap::new();
-    let claims = day.as_object().into_iter().flatten();
-    for (result, n) in claims.filter_map(|(_, r)| r.as_object()).flatten() {
-        *sums.entry(result.clone()).or_default() += n.as_u64().unwrap_or(0);
-    }
-    sums
-}
-
 impl RelayNow {
     /// `cold_per_relay`: the quota that collect gives one relay (`stages::Sizes`).
     fn of(r: &RelayStatus, cold_per_relay: Option<u64>, host: HostDoc) -> RelayNow {
@@ -177,15 +161,12 @@ impl RelayNow {
             credit_bytes: t.credit_bytes,
             cold_bytes: t.cold_bytes,
             cold_per_relay_bytes: cold_per_relay,
-            pinned_ms: t.pinned,
             wanted: t.wanted,
             invalid: t.invalid.clone(),
             silence_closes: t.silence_closes,
             seen_on_no_other: t.seen_on_no_other,
             host,
-            spot_checks_today: t.spot_checks_day.as_ref().map(spot_checks),
             broad_filters_refused: t.broad_filters_refused,
-            depth_limit: t.depth_limit,
         }
     }
 }

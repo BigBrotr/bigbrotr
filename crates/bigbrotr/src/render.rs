@@ -16,6 +16,7 @@ mod config;
 pub(crate) mod coverage;
 pub(crate) mod doctor;
 pub(crate) mod event;
+pub(crate) mod facts;
 pub(crate) mod form;
 pub(crate) mod host;
 pub(crate) mod inert;
@@ -34,7 +35,6 @@ pub(crate) mod relay;
 pub(crate) mod relay_facts;
 pub(crate) mod screen;
 pub(crate) mod sql;
-pub(crate) mod stats;
 pub(crate) mod status;
 pub(crate) mod upgrade;
 

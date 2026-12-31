@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use bigbrotr_core::Level;
 use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::url::canonical;
-use bigbrotr_jobs::stats::richer::counted_again;
 use bigbrotr_serve::settings::{Access, Settings, Surface};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -500,10 +499,6 @@ impl Group {
                     ),
                     say(format!(
                         "it asks the relays that served each id; an id that no relay serves any more stays {from}"
-                    )),
-                    say(format!(
-                        "then maintain rebuilds {}",
-                        counted_again(&self.kinds).join(", ")
                     )),
                 ]
             }

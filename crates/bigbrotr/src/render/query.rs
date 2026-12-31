@@ -10,10 +10,10 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::time::{AFTER_9999, created};
 
 use super::event::{content, npub, short as short_id};
+use super::facts::{Fact, cite, missing};
 use super::form::{Columns, DASH, Listing, age, count as number, or_dash, second, table, word};
 use super::inert::{inert, inert_line};
 use super::screen::{WIDTH, words};
-use super::stats::{Fact, cite, missing};
 use crate::cli::Style;
 
 /// One row per event: its id, which `event` takes, and its author, by arrival the time at which it arrived here, and with

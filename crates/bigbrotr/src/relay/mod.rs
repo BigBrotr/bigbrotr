@@ -1,5 +1,5 @@
 //! The relay commands of v0.3 (docs/spec/cli.md#relay): `relay list` and `relay show` read the query core and print
-//! `bigbrotr.relays/1`, `bigbrotr.relay_counts/1`, `bigbrotr.relay/1` and the pages of its sessions, checks and NIP-11
+//! `bigbrotr.relays/1`, `bigbrotr.relay_counts/1`, `bigbrotr.relay/1` and the pages of its readings, checks and NIP-11
 //! versions; `relay add` validates in this process (`add`); `relay block`, `relay unblock` and `relay alias` (`alias`)
 //! write the user transitions of the store
 //! (docs/spec/census.md#registry-writes); `relay normalize` writes nothing.
@@ -24,7 +24,7 @@ use bigbrotr_query::{Budget, Query, ReadError};
 use bigbrotr_store::Error;
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::{Askers, Coordination};
-use bigbrotr_store::lookup::{self, CheckFilter, RelayFilter, SessionFilter};
+use bigbrotr_store::lookup::{self, CheckFilter, ReadingFilter, RelayFilter};
 use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::pg::rows::relay_status;
 use bigbrotr_store::registry::{Unblocked, Was};
@@ -237,17 +237,17 @@ pub(crate) struct RelayShown {
     pub(crate) auth: bool,
 }
 
-/// What `relay show` read: the relay document, or a page of its sessions, of its checks or of its NIP-11 versions.
+/// What `relay show` read: the relay document, or a page of its readings, of its checks or of its NIP-11 versions.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub(crate) enum Shown {
     Relay(Box<RelayShown>),
-    Sessions(Box<d::SessionsDoc>),
+    Readings(Box<d::ReadingsDoc>),
     Checks(Box<d::ChecksDoc>),
     Nip11(Box<d::Nip11VersionsDoc>),
 }
 
-/// `relay show <relay>`: `bigbrotr.relay/1`, or with `--sessions`, `--checks` and `--nip11` a page under the relay
+/// `relay show <relay>`: `bigbrotr.relay/1`, or with `--readings`, `--checks` and `--nip11` a page under the relay
 /// (docs/spec/api.md#res-relay). A URL that the registry does not hold exits 4.
 pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
     let url = match relay_reference(&args.relay, out) {
@@ -255,7 +255,7 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
         Err(code) => return code,
     };
     // The file says which relays collect reads: only the relay document has it.
-    let (config, of_file) = if args.sessions || args.checks || args.nip11 {
+    let (config, of_file) = if args.readings || args.checks || args.nip11 {
         (config::Config::default(), None)
     } else {
         let (config, _) = crate::file_to_read(global);
@@ -286,7 +286,7 @@ impl Shown {
     fn next(&self) -> Option<&String> {
         match self {
             Shown::Relay(_) => None,
-            Shown::Sessions(page) => page.next.as_ref(),
+            Shown::Readings(page) => page.next.as_ref(),
             Shown::Checks(page) => page.next.as_ref(),
             Shown::Nip11(page) => page.next.as_ref(),
         }
@@ -296,7 +296,7 @@ impl Shown {
     fn none(&self) -> &'static str {
         match self {
             Shown::Relay(_) => "",
-            Shown::Sessions(_) => "no session of history with this relay yet",
+            Shown::Readings(_) => "no reading of this relay yet",
             Shown::Checks(_) => "no check of this relay in this time",
             Shown::Nip11(_) => "no NIP-11 document of this relay yet",
         }
@@ -305,7 +305,7 @@ impl Shown {
     pub(crate) fn text(&self, style: &Style, listing: &mut Listing) -> String {
         match self {
             Shown::Relay(doc) => render::relay::relay(doc, style),
-            Shown::Sessions(page) => render::relay::sessions(page, style, listing),
+            Shown::Readings(page) => render::relay::readings(page, style, listing),
             Shown::Checks(page) => render::relay::checks(page, style, listing),
             Shown::Nip11(page) => render::relay::nip11(page, style, listing),
         }
@@ -349,11 +349,11 @@ pub(crate) async fn shown(
             auth: file.auth,
         })));
     }
-    let shown = if args.sessions {
-        let filter = SessionFilter::default();
-        core.sessions(url, &filter, limit, cursor, budget)
+    let shown = if args.readings {
+        let filter = ReadingFilter::default();
+        core.readings(url, &filter, limit, cursor, budget)
             .await
-            .map(|p| Shown::Sessions(Box::new(p)))
+            .map(|p| Shown::Readings(Box::new(p)))
     } else if args.checks {
         // A later page has the window of page 1, which was in order: now a span can count back to after a date.
         if cursor.is_none() {
@@ -424,9 +424,9 @@ pub(crate) struct BlockDoc {
 pub(crate) struct BlockPlan {
     /// Null while the census does not run.
     pub(crate) health: Option<d::Health>,
-    /// The sockets that collect has open to the relay, live and history.
-    pub(crate) sockets: u32,
-    /// The events that the relay sent in all its sessions: they stay in the record.
+    /// Collect hears the relay now.
+    pub(crate) live: bool,
+    /// The events that the relay sent in all its readings: they stay in the record.
     pub(crate) received: u64,
 }
 
@@ -586,9 +586,7 @@ fn planned(url: &RelayUrl, dry_run: bool, out: &Out) -> Result<BlockDoc, u8> {
             dry_run,
             plan: relay.map(|r| BlockPlan {
                 health: r.health,
-                sockets: r.live.map_or(0, |live| {
-                    u32::from(live.sockets.live) + u32::from(live.sockets.history)
-                }),
+                live: r.live.is_some_and(|live| live.since_ms.is_some()),
                 received: r.received.total,
             }),
         })
@@ -609,14 +607,13 @@ fn question(doc: &BlockDoc) -> String {
         Some(health) => format!("{}, {}", doc.was, render::form::word(&health)),
         None => doc.was.clone(),
     };
-    let sockets = match plan.sockets {
-        0 => "collect has no socket to it".to_owned(),
-        1 => "collect closes its socket at its next registry read".to_owned(),
-        n => format!("collect closes its {n} sockets at its next registry read"),
+    let sockets = match plan.live {
+        true => "collect closes its sockets at its next registry read",
+        false => "collect does not hear it now",
     };
     format!(
         "Block {url} (relay {relay}, {state})?\n{sockets}.\ncensus stops checking it; nothing new is stored from it.\n\
-         Its {} copies in all sessions stay in the record.\n",
+         Its {} events stay in the record.\n",
         render::form::thousands(plan.received)
     )
 }

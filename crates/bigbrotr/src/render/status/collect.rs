@@ -5,6 +5,7 @@ use bigbrotr_core::doc::{CollectStatus, MemoryLimit, MemoryUse, RoleState};
 use bigbrotr_core::service::Service;
 use bigbrotr_store::ops::APPLY;
 
+use super::super::facts::sentence;
 use super::super::form::{
     DASH, age, age_between, bytes, clock, count, float, gb, or_dash, percent, percent_whole, ratio,
     whole, word,
@@ -12,7 +13,6 @@ use super::super::form::{
 use super::super::inert::{inert, inert_line};
 use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
-use super::super::stats::sentence;
 use super::history::{asks_nobody, way_on, why_no_faster};
 use super::{
     LABEL, NO_COLLECT, Next, fires, last_tick, memory_high, memory_use, reads_nothing, relay_facts,
