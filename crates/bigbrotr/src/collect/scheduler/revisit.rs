@@ -690,7 +690,11 @@ mod tests {
         let relay = of(&[req(&early), req(&whole)]).of(RelayId(1), []);
         let (_, old) = relay.owed(NOW + 20 * HOUR_S, None, false);
         assert_eq!(old, [rest]);
-        let done = ended(Status::Ok, rest, 9);
+        let done = Revisited {
+            started: NOW + 35 * HOUR_S,
+            ended: NOW + 35 * HOUR_S + 1,
+            ..ended(Status::Ok, rest, 9)
+        };
         assert_eq!(paged(&[&early, &done], 35), None);
 
         let failed = |status, asked: Window, started| Revisited {

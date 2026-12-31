@@ -2045,8 +2045,8 @@ async fn other_id_not_served() {
 // scheduler::down_relay_waits (docs/spec/collect.md#history-wait). Property: a relay that fails or violates at each
 // history session gets the sessions of its wait, not one at each step of the plan. Two paged relays, their class
 // written by SQL: D, whose name does not resolve (each history session ends `interrupted` at its dial and covers
-// nothing), and V, which ignores `until` and holds only events newer than the plan's clock, so each walk gets copies
-// outside its filter and ends `violation` (docs/spec/collect.md#req-walk). The plan steps every 30 s of its clock,
+// nothing), and V, which ignores `until` and holds only events newer than the plan's clock, so each walk gets 25 copies
+// outside its filter and ends `violation` (docs/spec/collect.md#req-walk, rule 9: from 20 on). The plan steps every 30 s of its clock,
 // as `READ_EVERY` in the role, for 2 h. Expected, from the failure ladder and the violation wait of
 // docs/spec/collect.md#backoff with the spread of ±20% and the 30 s of a step: D gets 2 to 16 sessions (241 at a
 // session per step); V's second session starts 12 to 19 min after its first end, its third 24 to 37 min after its
@@ -2059,7 +2059,7 @@ async fn down_relay_waits() {
     const LAST: u64 = 1 + 2 * 3600 / STEP;
     let db = TempDb::new().await;
     let net = bigbrotr_replay::Server::spawn(Config {
-        corpus: synthetic_at(5, START_S + 86_400),
+        corpus: synthetic_at(25, START_S + 86_400),
         relays: 1,
         rate: Rate::off(),
         hostile: vec![Hostile::IgnoreUntil],

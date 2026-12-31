@@ -431,7 +431,7 @@ SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory 
 | `refused_size` | Too many results for NIP-77 even at the smallest window, a set that always breaks off there, or one that is not shown to be whole | no |
 | `refused_age` | NIP-77 refused for the age of the window | no |
 | `refused` | The host pause began (`CLOSED rate-limited:`, or a refusal that stopped the next request, [collect.md#backoff](collect.md#backoff)) | up to the point reached |
-| `violation` | Events outside the filter above 1% of a page, more than 1% bad ids or signatures, or unserved ids above 1% of the relay's set and at least 10 in a second `neg` session ([collect.md#nip77](collect.md#nip77)) | no |
+| `violation` | Events outside the filter above 1% of a page and at least 20, more than 1% bad ids or signatures, or unserved ids above 1% of the relay's set and at least 10 in a second `neg` session ([collect.md#nip77](collect.md#nip77)) | no |
 | `no_credit` | Stopped by the governor; a `neg` session also when its visit ended before its window ([collect.md#nip77](collect.md#nip77), "Pieces") | up to the point reached; `neg`: the stretch of its finished pieces when its visit ended, else no |
 | `inconsistent` | Two answers of the relay do not agree: a spot check got by id a sampled NIP-77 have id, or a sampled known id that a REQ walk did not return ([collect.md#spot-checks](collect.md#spot-checks)) | no |
 

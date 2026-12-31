@@ -217,9 +217,11 @@ fn said(rows: &[Row], relay: u32) -> Said {
 /// kinds and a session of the present state owe nothing. A place that no session claims waits for the next probe.
 fn owed(rows: &[Row]) -> Vec<Window> {
     let is = |r: &Row, note: &str| r.filter.contains(note);
-    let mut asked: Vec<(Window, i64)> = Vec::new();
+    // Of two that began in the same millisecond the one with the higher id began later.
+    let mut asked: Vec<(Window, (i64, u64))> = Vec::new();
     let (mut claimed, mut waits) = (Vec::new(), Vec::new());
     for r in rows {
+        let began = (r.started_ms, r.id);
         let every = history(r) && !is(r, r#""present":true"#);
         let revisit = every
             && is(r, r#""revisit":true"#)
@@ -227,11 +229,11 @@ fn owed(rows: &[Row]) -> Vec<Window> {
             && !is(r, r#""joined":"#);
         if let Some(t_from) = since(&r.filter).filter(|_| revisit || recovers(r)) {
             let t_to = r.t_to;
-            asked.push((Window { t_from, t_to }, r.started_ms));
+            asked.push((Window { t_from, t_to }, began));
         }
         if every {
             let (t_from, t_to) = (r.t_from, r.t_to);
-            claimed.push((Window { t_from, t_to }, r.started_ms));
+            claimed.push((Window { t_from, t_to }, began));
             let filter: serde_json::Value = serde_json::from_str(&r.filter).unwrap_or_default();
             if let Some([t_from, t_to]) = filter["unclaimed"].as_array().map(Vec::as_slice) {
                 let at = |v: &serde_json::Value| v.as_u64().unwrap();
@@ -243,9 +245,9 @@ fn owed(rows: &[Row]) -> Vec<Window> {
     let ends = asked.iter().chain(&claimed).map(|(w, _)| w).chain(&waits);
     let bounds: BTreeSet<u64> = ends.flat_map(|w| [w.t_from, w.t_to]).collect();
     let bounds: Vec<u64> = bounds.into_iter().collect();
-    let last = |of: &[(Window, i64)], s| {
+    let last = |of: &[(Window, (i64, u64))], s| {
         let of = of.iter().filter(|(w, _)| w.contains(s));
-        of.map(|(_, started)| *started).max()
+        of.map(|(_, began)| *began).max()
     };
     let parts = bounds.windows(2).filter(|p| {
         last(&asked, p[0]) > last(&claimed, p[0]) && !waits.iter().any(|w| w.contains(p[0]))
@@ -439,6 +441,18 @@ fn cases() -> Vec<Row> {
         ..req(34, 6, 200, 300, AT - 6 * H, "ok")
     });
     rows.push(req(35, 6, 700, 800, AT - 5 * H, "ok"));
+    // A revisit that claimed nothing and a session that claims what it asked began in one millisecond. The higher id began
+    // later, so relay 7 owes nothing and relay 8 owes it all.
+    let revisit = |id: u64, relay: u32| Row {
+        filter: r#"{"since":200,"until":299,"revisit":true}"#.to_owned(),
+        ..req(id, relay, 300, 300, AT - 2 * H, "interrupted")
+    };
+    rows.extend([
+        revisit(36, 7),
+        req(37, 7, 200, 300, AT - 2 * H, "ok"),
+        req(38, 8, 200, 300, AT - 2 * H, "ok"),
+        revisit(39, 8),
+    ]);
     rows
 }
 
@@ -501,6 +515,11 @@ async fn reads_sessions() {
     assert_eq!(first.top, Some(1_000));
     let asked = said(&rows, 6);
     assert_eq!((asked.covered.len(), asked.top), (2, Some(800)));
+    let left = Window {
+        t_from: 200,
+        t_to: 300,
+    };
+    assert_eq!([7, 8].map(|r| said(&rows, r).owed), [vec![], vec![left]]);
     assert_eq!(served(&rows, AT)[&RelayId(2)], u64::MAX);
 
     // A merge changes no answer.
@@ -2178,8 +2197,9 @@ fn no_rest_is_forgotten() {
 }
 
 // Property: over 2,000 runs of 1 to 9 sessions (revisits, audits, sessions of history and live recoveries that claim all, a
-// part or nothing of what they asked), what a relay is owed is exactly what each second says by itself, in the order of
-// their start; in another order, and with one that comes twice, no second is missing. Source of truth: `owed`.
+// part or nothing of what they asked, three of them in one millisecond), what a relay owes is exactly what each second
+// says by itself, in the order of their start and their id; in another order, and with one that comes twice, no second is
+// missing. Source of truth: `owed`.
 #[test]
 fn a_session_owes_what_no_later_one_claimed() {
     let mut state = 7_u64;
@@ -2203,11 +2223,11 @@ fn a_session_owes_what_no_later_one_claimed() {
                 let started = if kind == 3 && draw(2) == 0 {
                     t_to - 1
                 } else {
-                    2_000 + id
+                    2_000 + id / 3
                 };
                 Row {
                     filter: format!(r#"{{"since":{since},"until":{}{note}}}"#, t_to - 1),
-                    started_ms: i64::try_from(started * 1_000 + id).unwrap(),
+                    started_ms: i64::try_from(started * 1_000).unwrap(),
                     ..req(
                         id,
                         1,
@@ -2252,7 +2272,7 @@ fn a_session_owes_what_no_later_one_claimed() {
         let mut sorted: Vec<&Row> = rows.iter().collect();
         let twice = [&sorted[..], &sorted[..1]].concat();
         let any = of(&twice);
-        sorted.sort_by_key(|r| r.started_ms);
+        sorted.sort_by_key(|r| (r.started_ms, r.id));
         let want = owed(&rows);
         assert_eq!(of(&sorted), want, "{rows:?}");
         for w in &want {
