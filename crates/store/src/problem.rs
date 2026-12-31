@@ -65,6 +65,11 @@ impl Error {
         }
     }
 
+    /// The record is of another build: no command brings it to this one.
+    pub fn of_another_record(&self) -> bool {
+        matches!(self, Error::Changed { .. } | Error::Newer { .. })
+    }
+
     /// ClickHouse refused the user or the password.
     pub fn refuses_login(&self) -> bool {
         matches!(self, Error::ClickHouse { source, .. } if login_refused(&source.to_string()))

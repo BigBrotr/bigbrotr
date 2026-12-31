@@ -72,7 +72,7 @@ pub(super) async fn is_of_this_build(ch: &Client) -> Result<Option<bool>, Error>
         )
         .fetch_one::<(String, bool)>()
         .await;
-    // The file gives this read to each user that asks. An error here would hide the other refusals of `refused` too.
+    // The file gives this read to each user that asks.
     if read.as_ref().is_err_and(|e| grant_missing(&e.to_string())) {
         return Ok(Some(false));
     }

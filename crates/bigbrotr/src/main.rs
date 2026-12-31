@@ -831,19 +831,15 @@ fn postgres_url() -> Result<String, Failure> {
     login::postgres(&env)?.ok_or_else(|| no_installation("BIGBROTR_POSTGRES_URL"))
 }
 
-/// Why the engines of the environment hold a record that this binary cannot use; `None` also where none answers, where
-/// `migrate` brings it to this binary, and where ClickHouse still has the rights of another build, which the files that
-/// `config env` writes bring to it.
+/// Why the engines of the environment hold a record that this binary cannot use; `None` also where none answers, and for
+/// each refusal that `migrate` or the files of `config env` mend.
 fn refused_record(out: &Out) -> Option<bigbrotr_store::Error> {
     let postgres = login::postgres(&env).ok()??;
     let clickhouse = login::clickhouse_that_counts(&env);
     runtime(out).ok()?.block_on(async {
         let c = Coordination::connect_now(&postgres).await.ok()?;
         let refused = migrations::refused(&c, clickhouse.as_deref()).await;
-        refused.filter(|why| {
-            use bigbrotr_store::Error::{Behind, OtherRights};
-            !matches!(why, Behind { .. } | OtherRights)
-        })
+        refused.filter(bigbrotr_store::Error::of_another_record)
     })
 }
 

@@ -264,9 +264,10 @@ pub(crate) async fn view(
     };
     if let Some(why) = refused {
         let problem = why.problem();
-        let reason = match why {
-            Error::Behind { .. } | Error::OtherRights => SCHEMA_BEHIND,
-            _ => SCHEMA_REFUSED,
+        let reason = if why.of_another_record() {
+            SCHEMA_REFUSED
+        } else {
+            SCHEMA_BEHIND
         };
         view.doc.verdict = Verdict {
             state: VerdictState::Fail,

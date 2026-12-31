@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
 use std::process::{Command, Stdio};
 
 use bigbrotr_replay::cases::Cases;
@@ -314,18 +313,23 @@ fn up_alone_keeps_the_applied_file(release: &Release) {
     assert!(last.iter().max() < first.iter().min(), "{events}");
 }
 
-fn missing_role_file(release: &Release) {
-    let file = file_of(release, "collect");
-    let file = Path::new(&file);
-    let bytes = fs::read(file).unwrap();
-    text(&release.compose(&["stop", "collect"]), "stop");
-    fs::remove_file(file).unwrap();
-    let up = release.compose(&["up", "-d"]);
-    assert!(!up.status.success(), "up with no file of collect");
-    fs::symlink_metadata(file).expect_err("Docker made something at the name of the file");
-    release.bigbrotr(&["config", "env"]);
-    assert_eq!(fs::read(file).unwrap(), bytes);
-    release.up();
+/// The file of a role, and that of the users of ClickHouse, with which every role logs in.
+fn missing_file(release: &Release) {
+    let access = release.dir.join("deploy/clickhouse/config.d/access.xml");
+    for (service, file) in [
+        ("collect", file_of(release, "collect").into()),
+        ("clickhouse", access),
+    ] {
+        let bytes = fs::read(&file).unwrap();
+        text(&release.compose(&["stop", service]), "stop");
+        fs::remove_file(&file).unwrap();
+        let up = release.compose(&["up", "-d"]);
+        assert!(!up.status.success(), "up with no file of {service}");
+        fs::symlink_metadata(&file).expect_err("Docker made something at the name of the file");
+        release.bigbrotr(&["config", "env"]);
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        release.up();
+    }
 }
 
 /// What `status` says of the files: the services that do not run them, and whether the generated files are current.
@@ -475,9 +479,10 @@ fn the_one_way_applies_a_change() {
 }
 
 /// Property: a restart, or `up` alone, after an edit (a value with an error, another `memory`) keeps the file of each
-/// role and the reader limits; every file of an earlier `config env` stays, and one that is gone stops
-/// `up`, makes no folder and comes back with the next run. Sources of truth: the mounts that `docker inspect` gives, the
-/// files on the host, the settings of ClickHouse, docs/spec/config.md#reload.
+/// role and the reader limits; every file of an earlier `config env` stays, and one that is gone, of a role or of the
+/// rights of ClickHouse, stops `up`, makes no folder and comes back with the next run, after which every role is healthy.
+/// Sources of truth: the mounts that `docker inspect` gives, the files on the host, the settings of ClickHouse,
+/// docs/spec/config.md#reload.
 #[test]
 fn only_the_one_way_applies_a_change() {
     let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
@@ -491,7 +496,7 @@ fn only_the_one_way_applies_a_change() {
             "up_alone_keeps_the_applied_file",
             up_alone_keeps_the_applied_file,
         ),
-        ("missing_role_file", missing_role_file),
+        ("missing_file", missing_file),
     ];
     run(&release, &all);
 }

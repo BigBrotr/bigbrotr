@@ -517,10 +517,12 @@ fn check_known(files: Files<'_>, engine: Engine, rows: &[Row]) -> Result<(), Err
     }
 }
 
-/// Why this binary cannot use the record of the engines, as `migrate` and each role refuse it, or that ClickHouse waits
-/// for `migrate` (`Error::Behind`): then a read of its views can fail with an error that names no way on. For a command
-/// that says how an installation is or that changes its files, so a ClickHouse that does not answer in `NOW` and a ledger
-/// that cannot be read refuse nothing here. `clickhouse`: the URL of a user that reads its ledger.
+/// Why this binary cannot use the engines, as `migrate` and each role refuse them. The first of: a record of another build
+/// in either engine (`Error::of_another_record`); a ClickHouse that refuses the login or has the rights of another build;
+/// one that waits for `migrate` (`Error::Behind`), as a read of its views can fail with an error that names no way on. For
+/// a command that says how an installation is or that changes its files, so an engine that does not answer in `NOW`
+/// refuses nothing here, and no read that fails hides what another one found. `clickhouse`: the URL of a user that reads
+/// its ledger.
 pub async fn refused(c: &Coordination, clickhouse: Option<&str>) -> Option<Error> {
     let files = Files::BINARY;
     let checked = |engine, rows: &[Row]| {
@@ -538,31 +540,38 @@ pub async fn refused(c: &Coordination, clickhouse: Option<&str>) -> Option<Error
     let clickhouse = async {
         let ch = clickhouse_at(clickhouse?)?;
         let read = async {
-            tokio::try_join!(
+            tokio::join!(
                 clickhouse_open(&ch),
                 clickhouse_ledger(&ch),
+                access::is_of_this_build(&ch),
                 statistics::change(&ch, STATISTICS),
-                views::wait(&ch, VIEWS),
-                access::is_of_this_build(&ch)
+                views::wait(&ch, VIEWS)
             )
         };
-        let ((open, tables), rows, change, waits, rights) =
-            tokio::time::timeout(NOW, read).await.ok()?.ok()?;
-        let behind = || {
+        tokio::time::timeout(NOW, read).await.ok()
+    };
+    let (postgres, clickhouse) = tokio::join!(postgres, clickhouse);
+    let Some((open, rows, rights, change, waits)) = clickhouse else {
+        return postgres;
+    };
+    let record = rows.and_then(|rows| {
+        checked(Engine::ClickHouse, &rows)?;
+        let (open, tables) = open?;
+        check_half_built(files, &rows, &open, tables)
+    });
+    let of_another_record = record.err().filter(Error::of_another_record).or(postgres);
+    of_another_record.or_else(|| match rights {
+        Ok(Some(false)) => Some(Error::OtherRights),
+        Err(e) if e.refuses_login() => Some(e),
+        _ if matches!(waits, Ok(true)) || matches!(change, Ok(Some(_))) => {
             let what = "the views or the tables of the statistics in clickhouse are of another build, or \
                         migrate stopped in them";
-            Error::Behind {
+            Some(Error::Behind {
                 details: vec![what.to_owned()],
-            }
-        };
-        checked(Engine::ClickHouse, &rows)
-            .and_then(|()| check_half_built(files, &rows, &open, tables))
-            .err()
-            .or_else(|| (rights == Some(false)).then_some(Error::OtherRights))
-            .or_else(|| (waits || change.is_some()).then(behind))
-    };
-    let (clickhouse, postgres) = tokio::join!(clickhouse, postgres);
-    clickhouse.or(postgres)
+            })
+        }
+        _ => None,
+    })
 }
 
 /// The mark of the ClickHouse file that `migrate` applies now: the comment of the ledger table. ClickHouse has no
