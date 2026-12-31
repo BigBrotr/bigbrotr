@@ -57,6 +57,9 @@ const FOUND: usize = 8_192;
 /// The most rows of one statement of a list of ids, which wants up to a million: a row takes about 200 bytes with its
 /// place in the walk, and serve holds those of a statement together.
 const LISTED: usize = 20_000;
+/// The rows of a list whose bodies are read first (start value). Each can be a wait for the disk, so the pace of a step says
+/// how many rows the next one takes (`next_step`).
+pub(crate) const FIRST: usize = 25;
 /// The most key ranges in one read of `events`: the longest page, one row more, and the row of its cursor again. A plain
 /// statement of them has about 70 KB, and the longest one stays under `FIELD_BYTES`.
 pub(crate) const TERMS: u16 = 502;
@@ -78,7 +81,7 @@ const BODY: &str = "sig, tags, content, level, ins, search_text";
 const IN_ORDER: &str = "SETTINGS read_in_order_use_buffering = 0, max_block_size = 1024";
 /// The most bytes of the events of a page, as JSON (start value, docs/spec/api.md#pagination): serve holds a page until
 /// its client has read it.
-const PAGE_BYTES: u64 = 1 << 20;
+pub(crate) const PAGE_BYTES: u64 = 1 << 20;
 /// The bytes of an item beside its content and its tags, at most.
 const ITEM_BYTES: u64 = 512;
 /// The steps of `log_comment`: `query <plan> estimate` and `query <plan> read`.
@@ -719,6 +722,14 @@ impl Source {
             self.rows(slice, start)
         )
     }
+}
+
+/// The rows that the next step of a list takes, one at least: as many as half of the time `left` is enough for, at the pace
+/// of a step that took `took` for `rows`.
+pub(crate) fn next_step(rows: usize, took: Duration, left: Duration) -> usize {
+    let rows = u64::try_from(rows).unwrap_or(u64::MAX);
+    let next = count::in_time(rows, took, left / 2);
+    usize::try_from(next).unwrap_or(usize::MAX).max(1)
 }
 
 /// The (`created_at`, id or id prefix in lower-case hex) of a row: the order of a walk.
@@ -2412,6 +2423,17 @@ fn event_id(text: &str) -> Result<EventId, ReadError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Property: the next step of a list is as long as half of the time that is left is enough for at the pace of the step
+    // before, and never empty. Source of truth: the times written here.
+    #[test]
+    fn the_pace_of_a_list() {
+        let ms = Duration::from_millis;
+        assert_eq!(next_step(25, ms(1_000), ms(4_000)), 50);
+        assert_eq!(next_step(25, ms(10), ms(4_990)), 6_237);
+        assert_eq!(next_step(25, ms(4_900), ms(100)), 1);
+        assert_eq!(next_step(25, Duration::ZERO, Duration::ZERO), 1);
+    }
 
     fn tagged(values: Vec<String>) -> Filter {
         let mut f = Filter {
