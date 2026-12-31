@@ -43,6 +43,7 @@ async fn ends(
         runner
             .launch(relay, range, class, local, charge, revisit)
             .await
+            .is_some()
     );
     let of = |e: &SessionEnd| (e.relay, e.method) == (relay, method);
     let end = next_end(reports, of).await;

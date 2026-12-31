@@ -212,16 +212,14 @@ fn said(rows: &[Row], relay: u32) -> Said {
     }
 }
 
-/// The seconds that a revisit or a live recovery asked, and that neither it nor a session that began after it claimed
+/// The seconds that a revisit or a live recovery asked, and that neither it nor a session with a higher id claimed
 /// (docs/spec/collect.md#owed): each second against each of `rows`, the closed ones of one relay. An audit, a walk of joined
 /// kinds and a session of the present state owe nothing. A place that no session claims waits for the next probe.
 fn owed(rows: &[Row]) -> Vec<Window> {
     let is = |r: &Row, note: &str| r.filter.contains(note);
-    // Of two that began in the same millisecond the one with the higher id began later.
-    let mut asked: Vec<(Window, (i64, u64))> = Vec::new();
+    let mut asked: Vec<(Window, u64)> = Vec::new();
     let (mut claimed, mut waits) = (Vec::new(), Vec::new());
     for r in rows {
-        let began = (r.started_ms, r.id);
         let every = history(r) && !is(r, r#""present":true"#);
         let revisit = every
             && is(r, r#""revisit":true"#)
@@ -229,11 +227,11 @@ fn owed(rows: &[Row]) -> Vec<Window> {
             && !is(r, r#""joined":"#);
         if let Some(t_from) = since(&r.filter).filter(|_| revisit || recovers(r)) {
             let t_to = r.t_to;
-            asked.push((Window { t_from, t_to }, began));
+            asked.push((Window { t_from, t_to }, r.id));
         }
         if every {
             let (t_from, t_to) = (r.t_from, r.t_to);
-            claimed.push((Window { t_from, t_to }, began));
+            claimed.push((Window { t_from, t_to }, r.id));
             let filter: serde_json::Value = serde_json::from_str(&r.filter).unwrap_or_default();
             if let Some([t_from, t_to]) = filter["unclaimed"].as_array().map(Vec::as_slice) {
                 let at = |v: &serde_json::Value| v.as_u64().unwrap();
@@ -245,9 +243,9 @@ fn owed(rows: &[Row]) -> Vec<Window> {
     let ends = asked.iter().chain(&claimed).map(|(w, _)| w).chain(&waits);
     let bounds: BTreeSet<u64> = ends.flat_map(|w| [w.t_from, w.t_to]).collect();
     let bounds: Vec<u64> = bounds.into_iter().collect();
-    let last = |of: &[(Window, (i64, u64))], s| {
+    let last = |of: &[(Window, u64)], s| {
         let of = of.iter().filter(|(w, _)| w.contains(s));
-        of.map(|(_, began)| *began).max()
+        of.map(|(_, id)| *id).max()
     };
     let parts = bounds.windows(2).filter(|p| {
         last(&asked, p[0]) > last(&claimed, p[0]) && !waits.iter().any(|w| w.contains(p[0]))
@@ -458,17 +456,17 @@ fn cases() -> Vec<Row> {
 async fn reads_sessions() {
     let db = TempDb::new().await;
     let mut rows = cases();
-    // A revisit that claimed nothing and a session that claims what it asked began in one millisecond. The higher id began
-    // later, so relay 7 owes nothing and relay 8 owes it all.
-    let revisit = |id: u64, relay: u32| Row {
+    // A revisit that claimed nothing and a session that claims what it asked, while the clock of the host went back by an
+    // hour. The higher id began later, so relay 7 owes nothing and relay 8 owes it all.
+    let revisit = |id: u64, relay: u32, ended_ms: i64| Row {
         filter: r#"{"since":200,"until":299,"revisit":true}"#.to_owned(),
-        ..req(id, relay, 300, 300, AT - 2 * H, "interrupted")
+        ..req(id, relay, 300, 300, ended_ms, "interrupted")
     };
     rows.extend([
-        revisit(36, 7),
-        req(37, 7, 200, 300, AT - 2 * H, "ok"),
+        revisit(36, 7, AT - 2 * H),
+        req(37, 7, 200, 300, AT - 3 * H, "ok"),
         req(38, 8, 200, 300, AT - 2 * H, "ok"),
-        revisit(39, 8),
+        revisit(39, 8, AT - 3 * H),
     ]);
     // No merge until the reads ran once: each replaced row is still a part of its own.
     db.clickhouse()
@@ -2196,9 +2194,9 @@ fn no_rest_is_forgotten() {
 }
 
 // Property: over 2,000 runs of 1 to 9 sessions (revisits, audits, sessions of history and live recoveries that claim all, a
-// part or nothing of what they asked, three of them in one millisecond), what a relay owes is exactly what each second
-// says by itself, in the order of their start and their id; in the order of the ids up or down, and with one that comes
-// twice, no second is missing. Source of truth: `owed`.
+// part or nothing of what they asked, while the clock of the host goes on, stands and goes back), what a relay owes is
+// exactly what each second says by itself, in the order of their ids; in the other order, and with one that comes twice, no
+// second is missing. Source of truth: `owed`.
 #[test]
 fn a_session_owes_what_no_later_one_claimed() {
     let mut state = 7_u64;
@@ -2222,7 +2220,7 @@ fn a_session_owes_what_no_later_one_claimed() {
                 let started = if kind == 3 && draw(2) == 0 {
                     t_to - 1
                 } else {
-                    2_000 + id / 3
+                    2_000 + draw(4)
                 };
                 Row {
                     filter: format!(r#"{{"since":{since},"until":{}{note}}}"#, t_to - 1),
@@ -2268,11 +2266,9 @@ fn a_session_owes_what_no_later_one_claimed() {
             let of = coverage.of(RelayId(1), []);
             of.owed(u64::MAX, None, false).1
         };
-        let mut sorted: Vec<&Row> = rows.iter().collect();
-        let (first, last) = (sorted[0], sorted[sorted.len() - 1]);
-        let up: Vec<&Row> = rows.iter().chain([first]).collect();
-        let down: Vec<&Row> = rows.iter().rev().chain([last]).collect();
-        sorted.sort_by_key(|r| (r.started_ms, r.id));
+        let sorted: Vec<&Row> = rows.iter().collect();
+        let up: Vec<&Row> = rows.iter().chain(&rows[..1]).collect();
+        let down: Vec<&Row> = rows.iter().rev().chain(rows.last()).collect();
         let want = owed(&rows);
         assert_eq!(of(&sorted), want, "{rows:?}");
         for any in [of(&up), of(&down)] {

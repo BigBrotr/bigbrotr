@@ -812,7 +812,7 @@ impl Runner {
     /// read takes, and one that comes twice changes nothing.
     fn acknowledged(&mut self, mut acked: Acked) {
         self.parts.shares.read(&acked.unsure);
-        acked.closed.sort_unstable_by_key(|s| s.started_ms);
+        acked.closed.sort_unstable_by_key(|s| s.id);
         for s in acked.closed {
             self.sent.remove(&s.id);
             if let Some(coverage) = &mut self.coverage {
@@ -1748,7 +1748,7 @@ impl Runner {
                 asked.insert(relay);
             }
             let mut sent: Vec<_> = self.sent.values().filter(|s| s.relay == relay).collect();
-            sent.sort_unstable_by_key(|s| s.started_ms);
+            sent.sort_unstable_by_key(|s| s.id);
             let of = self
                 .coverage
                 .as_ref()
@@ -1982,7 +1982,7 @@ impl Runner {
 
     /// Gives a session of `relay` on `window`, all or the newest part of `range`, to its actor, by the method of the
     /// first class; the second is that of the relay. `local` is the local set of a NIP-77 session, which `charge` counts.
-    /// `false`: the relay has no actor; a later step starts it.
+    /// Returns the session; `None`: the relay has no actor, and a later step starts it.
     async fn launch(
         &mut self,
         relay: RelayId,
@@ -1991,7 +1991,7 @@ impl Runner {
         local: Option<(Vec<(u64, EventId)>, HistoryAsks)>,
         mut charge: Charge,
         revisit: Option<Revisit>,
-    ) -> bool {
+    ) -> Option<SessionId> {
         if let Some((set, _)) = &local {
             charge.set(memory::of_set(set.len()));
         }
@@ -2038,7 +2038,7 @@ impl Runner {
             });
         if sent.is_none() {
             self.parts.hub.end(session);
-            return false;
+            return None;
         }
         tracing::debug!(
             relay_id = relay.0,
@@ -2070,7 +2070,7 @@ impl Runner {
                 part,
             },
         );
-        true
+        Some(session)
     }
 
     /// Starts the revisits that are due, then the audits, before the sessions of the plan: each takes its place in
@@ -2411,14 +2411,22 @@ impl Runner {
         } = coming;
         match (ready, revisit) {
             (Ready::Set(part, set, asks), revisit) if may => {
-                if matches!(&revisit, Some(r) if r.what == Again::Recent) {
-                    // The room of the set holds the newest part alone.
-                    self.leave(relay, window.t_from, part.t_from);
-                }
+                let recent = matches!(&revisit, Some(r) if r.what == Again::Recent);
                 let class = (Class::Nip77, of, what);
                 let local = Some((set, asks));
-                self.launch(relay, (part, window), class, local, charge, revisit)
-                    .await
+                let session = self
+                    .launch(relay, (part, window), class, local, charge, revisit)
+                    .await;
+                if let (Some(session), Some(coverage), true) = (session, &mut self.coverage, recent)
+                {
+                    // The room of the set holds the newest part alone.
+                    let left = Window {
+                        t_from: window.t_from,
+                        t_to: part.t_from,
+                    };
+                    coverage.leave(relay, left, session);
+                }
+                session.is_some()
             }
             (Ready::Count(count), Some(revisit)) if may => {
                 if revisit.joins()
@@ -2450,13 +2458,6 @@ impl Runner {
                 false
             }
             _ => false,
-        }
-    }
-
-    /// A revisit of `relay` did not ask `[t_from, t_to)` of its window (`Coverage::leave`).
-    fn leave(&mut self, relay: RelayId, t_from: u64, t_to: u64) {
-        if let Some(coverage) = &mut self.coverage {
-            coverage.leave(relay, Window { t_from, t_to }, unix_ms(self.now));
         }
     }
 

@@ -182,20 +182,18 @@ impl Windows {
 /// What sessions asked, less what each claimed itself and what sessions that began after it claimed: never less what an
 /// earlier one claimed, as a relay can have got an event there since (docs/spec/collect.md#owed). A session that comes
 /// before one that began earlier can leave a second here that is paid; it takes none away. Sorted, no two that overlap, at
-/// most `DEBTS_MAX`; each with when its session began.
+/// most `DEBTS_MAX`; each with its session. The session with the higher id began later: the clock of the host can go back,
+/// and a debt whose start lies in the future would be paid by nobody until then.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Debts(Vec<(Window, Began)>);
-
-/// The start of a session, Unix milliseconds. Of two in one millisecond the one with the higher id began later.
-type Began = (i64, SessionId);
+struct Debts(Vec<(Window, SessionId)>);
 
 impl Debts {
-    /// A session that began at `began` asked `w`.
-    fn owes(&mut self, w: Window, began: Began) {
-        self.pays(w, began);
+    /// `session` asked `w`.
+    fn owes(&mut self, w: Window, session: SessionId) {
+        self.pays(w, session);
         let windows: Vec<Window> = self.0.iter().map(|(w, _)| *w).collect();
         // The seconds that a session that began later owes are its own.
-        let more = gaps(&[w], &windows).into_iter().map(|w| (w, began));
+        let more = gaps(&[w], &windows).into_iter().map(|w| (w, session));
         self.0.extend(more);
         self.0.sort_unstable_by_key(|(w, _)| key(w));
         while self.0.len() > DEBTS_MAX {
@@ -209,12 +207,12 @@ impl Debts {
         }
     }
 
-    /// A session that began at `began` claims `w`.
-    fn pays(&mut self, w: Window, began: Began) {
+    /// `session` claims `w`.
+    fn pays(&mut self, w: Window, session: SessionId) {
         let debts = std::mem::take(&mut self.0).into_iter();
         self.0 = debts
             .flat_map(|(debt, of)| {
-                match of <= began {
+                match of <= session {
                     true => gaps(&[debt], &[w]),
                     false => vec![debt],
                 }
@@ -306,7 +304,6 @@ impl History {
 
     /// Takes one session more. The order of the sessions changes nothing but what is owed (`Debts`).
     fn add(&mut self, s: &Closed) {
-        let began = (s.started_ms, s.id);
         if s.present {
             if s.history() {
                 self.present.cover(s);
@@ -326,7 +323,7 @@ impl History {
                         t_to: s.window.t_to,
                     };
                     self.denies(s, asked.t_to);
-                    self.revisits.owes(asked, began);
+                    self.revisits.owes(asked, s.id);
                 }
             } else {
                 let begins = s.tells() && !s.sync;
@@ -335,11 +332,11 @@ impl History {
                 self.refuse(s);
             }
             for debts in [&mut self.revisits, &mut self.recovered] {
-                debts.pays(s.window, began);
+                debts.pays(s.window, s.id);
             }
         }
         if let Some(asked) = s.recovery() {
-            self.recovered.owes(asked, began);
+            self.recovered.owes(asked, s.id);
         }
     }
 
@@ -501,11 +498,11 @@ impl Coverage {
         self.add_since(s, i64::MIN);
     }
 
-    /// A revisit of `relay` that starts after `at_ms` was to ask `w` and does not (docs/spec/collect.md#recent-walk, "The
-    /// rest"). No row says so: after a restart the revisits ask it only as far as the recent window goes.
-    pub fn leave(&mut self, relay: RelayId, w: Window, at_ms: i64) {
+    /// The revisit `session` of `relay` was to ask `w` and does not (docs/spec/collect.md#recent-walk, "The rest"). No row
+    /// says so: after a restart the revisits ask it only as far as the recent window goes.
+    pub fn leave(&mut self, relay: RelayId, w: Window, session: SessionId) {
         let of = self.relays.entry(relay).or_default();
-        of.revisits.owes(w, (at_ms, SessionId(u64::MAX)));
+        of.revisits.owes(w, session);
     }
 
     /// `add`, with what a session that ended at `oldest_ms` or later gave in the last 24 h alone.
@@ -712,7 +709,7 @@ impl Store {
                    JSONExtract(filter, 'cut', 'Array(UInt64)') AS cut, t_from, t_to, toUnixTimestamp64Milli(started) AS started_ms, \
                    toUnixTimestamp64Milli(ended) AS ended_ms, found, bytes, missing \
                  FROM sessions FINAL WHERE status != 'open' AND (method != 'live' OR ended_ms >= ?) \
-                 ORDER BY toYYYYMM(started, 'UTC'), relay, started, id"
+                 ORDER BY toYYYYMM(started, 'UTC'), relay, id"
             ))
             .bind(oldest_ms)
             .fetch::<Row>();

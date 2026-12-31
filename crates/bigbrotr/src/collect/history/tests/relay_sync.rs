@@ -309,6 +309,7 @@ async fn cut_by_us(db: &TempDb, class: Class) -> (Runner, i64, SessionEnd) {
         runner
             .launch(relay, (window, window), of, local, charge, None)
             .await
+            .is_some()
     );
     let of = |e: &SessionEnd| (e.relay, e.method) == (relay, method);
     let end = next_end(&mut reports, of).await;

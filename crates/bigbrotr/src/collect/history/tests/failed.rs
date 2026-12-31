@@ -286,6 +286,7 @@ async fn ok_revisit_ends_no_wait() {
             runner
                 .launch(r, (window, window), class, local, charge, revisit)
                 .await
+                .is_some()
         );
         let mut end = next_end(&mut reports, |e| e.method == Method::Neg).await;
         assert_eq!((end.status, end.window), (Status::Ok, window));
