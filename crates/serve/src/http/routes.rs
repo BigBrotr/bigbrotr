@@ -152,7 +152,12 @@ impl Routes {
         operation: Operation,
         route: MethodRouter<Arc<App>>,
     ) -> Routes {
-        self.add((path, vec![HttpMethod::Get]), operation, route, RouteAccess::Public);
+        self.add(
+            (path, vec![HttpMethod::Get]),
+            operation,
+            route,
+            RouteAccess::Public,
+        );
         self
     }
 

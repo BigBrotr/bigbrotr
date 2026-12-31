@@ -3,10 +3,9 @@
 //! page has the months of that relay.
 
 use bigbrotr_core::doc::{
-    ArrivalSpreadDoc, AuthorVolumeDoc, AuthorsDoc, CollectionOf, CollectionScope,
-    DeletionComplianceDoc, DeletionsDoc, MissingWord, NoHolderLeftDoc, OneGroupDoc, OverlapDoc,
-    Period, RelayCensusDoc, ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc,
-    StatsEventsDoc, ZapsDoc,
+    AuthorVolumeDoc, AuthorsDoc, CollectionOf, CollectionScope, DeletionComplianceDoc,
+    DeletionsDoc, MissingWord, NoHolderLeftDoc, OneGroupDoc, OverlapDoc, Period, RelayCensusDoc,
+    ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, ZapsDoc,
 };
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::Range;
@@ -64,7 +63,7 @@ macro_rules! by_month {
 }
 
 by_month! {
-    month: ArrivalSpreadDoc AuthorVolumeDoc DeletionComplianceDoc DeletionsDoc NoHolderLeftDoc OneGroupDoc OverlapDoc
+    month: AuthorVolumeDoc DeletionComplianceDoc DeletionsDoc NoHolderLeftDoc OneGroupDoc OverlapDoc
         ReplicationDoc SelectiveAbsenceDoc SpotChecksDoc StatsDelayDoc ZapsDoc;
     start: AuthorsDoc StatsEventsDoc;
     day: RelayCensusDoc;

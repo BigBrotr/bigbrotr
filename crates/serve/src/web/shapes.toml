@@ -478,11 +478,10 @@ document = "stats.relay"
 [[page]]
 routes = ["/stats/arrival-spread", "/v1/stats/arrival-spread"]
 ask = "/stats/arrival-spread"
-document = "stats.arrival_spread"
+document = "answer"
 [page.on]
 "imported" = { missing = ["not_collected"] }
 "monitor only" = { missing = ["not_collected"] }
-"empty" = { refused = "statistics-unavailable" }
 
 [[page]]
 routes = ["/stats/cited", "/v1/stats/cited"]

@@ -11,7 +11,7 @@ mod row;
 pub(crate) use arrival_spread::QUESTION as ARRIVAL_SPREAD;
 pub use arrival_spread::Spread;
 pub use asked::{After, Asked, Parameter, Since, Takes, month_of};
-pub use row::{Cell, Row, Rows, Table, Word};
+pub use row::{Cell, Line, Row, Rows, Table, Word};
 
 /// The statistics that maintain counts by these files.
 pub const COUNTS: &[&Count] = &[&arrival_spread::COUNT];
@@ -70,9 +70,11 @@ pub struct Question {
     /// days of its months `{since}` and `{until}`, and its `{kinds}`, an empty list for all of them. It groups by its
     /// columns, so nothing found is no row, and never a row of zeros.
     pub select: &'static str,
-    /// The orders of the rows, the one without `sort` first.
+    /// The orders of the rows, the one without `sort` first: its first row is the one that answers in a sentence.
     pub orders: &'static [Order],
     pub rows: Rows,
+    /// The questions that a reader asks next.
+    pub then: &'static [&'static str],
 }
 
 /// An order of rows.

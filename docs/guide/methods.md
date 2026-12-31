@@ -101,7 +101,8 @@ the same events, and those that were seen on no other relay: [How many relays co
 
 ## How an event spreads { #arrival-spread }
 
-<!-- meaning: stats.arrival_spread -->
+The time from the first live arrival of an event here to the last one from another relay, within 7 days, by the clock of the
+host of this installation.
 
 `./bigbrotr stats arrival-spread`. It is not how an event travels: the author can send it to ten relays at once, others send it
 again, and some relays copy. The time grows with the number of relays, so events on 2 relays and on 50 stand in groups of

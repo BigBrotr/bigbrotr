@@ -198,15 +198,19 @@ async fn passes(db: &TempDb) {
     }
 }
 
-/// The words of each `missing` of a document, of its items too.
+/// The words of each `missing` of a document, of its items too, and the reason of an answer with no row.
 fn words_of_missing<'a>(doc: &'a Value, words: &mut BTreeSet<&'a str>) {
     match doc {
         Value::Object(fields) => {
             for (name, value) in fields {
-                if let ("missing", Value::Object(of)) = (name.as_str(), value) {
-                    words.extend(of.values().filter_map(Value::as_str));
-                } else {
-                    words_of_missing(value, words);
+                match (name.as_str(), value) {
+                    ("missing", Value::Object(of)) => {
+                        words.extend(of.values().filter_map(Value::as_str));
+                    }
+                    ("why", Value::String(word)) => {
+                        words.insert(word);
+                    }
+                    _ => words_of_missing(value, words),
                 }
             }
         }

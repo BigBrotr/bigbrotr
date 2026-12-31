@@ -7,6 +7,7 @@
 
 mod about;
 mod address;
+mod answer;
 mod assets;
 mod author;
 pub mod avatar;
@@ -60,7 +61,7 @@ pub use page::{Cited, Page, Place, Reader};
 
 /// The routes of the web interface.
 pub fn pages() -> Pages {
-    question::pages(base())
+    answer::pages(question::pages(base()))
         .public(login::PATH, get(login::form).post(login::log_in))
         .public("/logout", post(login::log_out))
         .public(home::PATH, get(home::home))

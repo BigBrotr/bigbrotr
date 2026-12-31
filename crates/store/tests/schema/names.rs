@@ -130,7 +130,6 @@ const TYPES: &[(&str, &str)] = &[
     ("insert_month", "Nullable(Date)"),
     ("invalid", "UInt64"),
     ("jaccard", "Float64"),
-    ("k_band", "UInt8"),
     ("kept_months", "Array(Date)"),
     ("key", "String"),
     ("keys_max", "Nullable(UInt64)"),

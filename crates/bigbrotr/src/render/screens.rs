@@ -919,9 +919,9 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/items/*/now/series",
     ),
     (
-        "bigbrotr.stats.arrival_spread/1",
-        "the parser takes only the edges of the buckets, and the text has them as spans",
-        "/items/*/buckets/*/from_ms /items/*/buckets/*/to_ms /items/*/max_ms /items/*/p50_ms/from_ms /items/*/p95_ms",
+        "bigbrotr.answer/1",
+        "the line to cite names what the numbers are of, and a file has the times of every event",
+        "/question /relay_map /rule /since /until /kinds /rows/*/all_under_ms /rows/*/steps",
     ),
     (
         "bigbrotr.stats.author_volume/1",

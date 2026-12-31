@@ -1,12 +1,10 @@
 //! How fast does an event spread to other relays?
 
-use std::cmp::Reverse;
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::live_arrival::LIVE_ARRIVAL;
-use super::{Cell, Count, Order, Question, Row, Rows, Takes, Word};
+use super::{Cell, Count, Line, Order, Question, Row, Rows, Takes, Word};
 
 pub(super) const COUNT: Count = Count {
     table: "arrival_spread",
@@ -74,15 +72,16 @@ FROM (
 GROUP BY month, kind, relays_from",
     orders: &[
         Order {
-            word: "month",
-            by: "month, kind, relays_from",
+            word: "newest",
+            by: "month DESC, events DESC, kind, relays_from",
         },
         Order {
             word: "events",
-            by: "events DESC, month, kind, relays_from",
+            by: "events DESC, month DESC, kind, relays_from",
         },
     ],
     rows: Rows::of::<Spread>(),
+    then: &["delay", "replication", "events"],
 };
 
 /// The events of one month and kind that came from about as many relays.
@@ -122,23 +121,40 @@ impl Row for Spread {
         ("95 % within", |row| Cell::Under(row.most_under_ms)),
     ];
 
-    /// Of the row with the most events in the newest month.
-    fn said(rows: &[Spread]) -> Vec<Word> {
-        let place = |row: &&Spread| (row.month.clone(), row.events, Reverse((row.kind, row.relays_from)));
-        let Some(row) = rows.iter().max_by_key(place) else {
-            return Vec::new();
-        };
+    const BY_MONTH: &'static str = "Half of the events within, by the number of their relays";
+
+    fn said(&self) -> Vec<Word> {
         vec![
-            Word::Cell(Cell::Under(row.half_under_ms)),
+            Word::Cell(Cell::Under(self.half_under_ms)),
             Word::Text(" from the first arrival to the last, for half of the "),
-            Word::Cell(Cell::Events(row.events)),
-            Word::Text(" events of kind "),
-            Word::Cell(Cell::Kind(row.kind)),
+            Word::Cell(Cell::Events(self.events)),
+            Word::Text(" events of "),
+            Word::Cell(Cell::Kind(self.kind)),
             Word::Text(" of "),
-            Word::Cell(Cell::Month(row.month.clone())),
+            Word::Cell(Cell::Month(self.month.clone())),
             Word::Text(" that came live from "),
-            Word::Cell(row.relays()),
-            Word::Text(" relays"),
+            Word::Cell(self.relays()),
         ]
+    }
+
+    fn by_month(&self) -> (String, Cell, Cell) {
+        (
+            self.month.clone(),
+            self.relays(),
+            Cell::Under(self.half_under_ms),
+        )
+    }
+
+    const PICTURE: [&'static str; 2] = [
+        "events that came live, by the number of relays that sent them",
+        "time from the first relay to the last one",
+    ];
+
+    fn line(&self) -> Line {
+        Line {
+            of: self.relays(),
+            events: self.events,
+            within_ms: [self.half_under_ms, self.most_under_ms, self.all_under_ms],
+        }
     }
 }

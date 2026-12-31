@@ -303,49 +303,6 @@ async fn analytics_pages_from_documents() {
     let db = filled().await;
     let addr = open_keeping(&db).await;
 
-    // the time between the arrivals: a chart for each band
-    let target = "/stats/arrival-spread";
-    let spread = has_the_form(&db, addr, "arrival_spread", target).await;
-    let doc = document(addr, &spread, 0).await;
-    let last: Vec<&Value> = items(&doc)
-        .iter()
-        .filter(|item| item["month"] == "2026-11")
-        .collect();
-    // the chart has a row for each number of relays, with the same times as its numbers
-    let bands = rows(&spread, "nums-spread");
-    assert_eq!(bands.len(), 6);
-    assert_eq!(
-        bands.iter().map(|row| &*row[0]).collect::<Vec<_>>(),
-        [
-            "2 relays",
-            "3 to 4 relays",
-            "5 to 9 relays",
-            "10 to 19 relays",
-            "20 to 49 relays",
-            "50 or more relays"
-        ]
-    );
-    for (row, item) in bands.iter().zip(&last) {
-        assert_eq!(row[1], count(&item["events"]));
-        let under = item["p50_ms"]["to_ms"].as_u64().unwrap();
-        if under < 1_000 {
-            assert_eq!(row[2], format!("under {under} ms"));
-        }
-    }
-    let text = words(&spread);
-    assert!(text.contains("Live arrivals at this host only"), "{text}");
-    let months = rows(&spread, "months");
-    let wanted: Vec<&str> = months.last().unwrap()[1..].iter().map(|c| &**c).collect();
-    let halves: Vec<&str> = bands.iter().map(|row| &*row[2]).collect();
-    assert_eq!((months.len(), wanted), (11, halves));
-    has_the_form(
-        &db,
-        addr,
-        "arrival_spread",
-        "/stats/arrival-spread?kinds=7&since=2026-08",
-    )
-    .await;
-
     // the answers to the spot checks, by relay
     let target = "/stats/spot-checks";
     let checks = has_the_form(&db, addr, "spot_checks", target).await;
@@ -1084,11 +1041,6 @@ async fn a_relay_with_no_row_says_it_of_itself() {
     let check =
         format!("INSERT INTO id_checks VALUES (4, 202611, 'deleted_target', {D} - 9, 0, 1, 0)");
     ch(&db, &check).await;
-    let more = format!(
-        "SELECT toDate({D} - 8), toDate('2026-11-01'), 100 + number, band, 64, 2000000 + number \
-         FROM numbers(150) ARRAY JOIN [2, 3, 5, 10, 20, 50] AS band"
-    );
-    db.counted("arrival_spread", D, &more).await;
     let addr = open(&db).await;
     for (path, wanted) in [
         ("overlap", "The relay shares no event with another one"),
@@ -1117,9 +1069,6 @@ async fn a_relay_with_no_row_says_it_of_itself() {
     let once = "Still served, Still announced, Removed: not asked again yet";
     let text = words(within(&told, "months"));
     assert!(text.contains(once), "{text}");
-
-    let spread = rows(&page(addr, "/stats/arrival-spread").await, "kinds");
-    assert_eq!((spread.len(), &*spread[0][0]), (12, "kind 249"));
 
     let store = db.store_as(&db.reader().await).await;
     let of = |kind, level| (Selector::Kind(Kind(kind)), level);
@@ -1171,7 +1120,6 @@ async fn months_not_recorded_are_no_answer() {
     let addr = open(&db).await;
     for path in [
         "overlap",
-        "arrival-spread",
         "deletion-compliance",
         "deletion-compliance?relay=wss://r1.example",
         "no-holder-left",
@@ -1190,7 +1138,6 @@ async fn months_not_recorded_are_no_answer() {
     let addr = open(&db).await;
     let months: Vec<String> = (1..=7).map(|month| format!("2026-{month:02}")).collect();
     for (path, table) in [
-        ("arrival-spread", "months"),
         ("no-holder-left", "nums-over-time"),
         ("one-group", "nums-over-time"),
         ("deletion-compliance?relay=wss://r1.example", "months"),
@@ -1324,27 +1271,16 @@ async fn an_answer_says_what_was_counted() {
 }
 
 // Property: a relay of which no event is known to be missing, and none was audited, has the words for that and no 0, in the
-// list and on its own; and in the first week of an installation the page of the arrivals says when the first numbers come,
-// not that the next count brings them. Source of truth: the rows written here, docs/spec/api.md#res-stats and
-// docs/spec/statistics.md#arrival-spread.
+// list and on its own. Source of truth: the rows written here, docs/spec/api.md#res-stats.
 #[tokio::test]
 async fn what_is_not_known_is_no_zero() {
     let db = filled().await;
     without(&db, "selective_absence", "relay = 8 AND month = 202611").await;
-    without(&db, "arrival_spread", "true").await;
-    for sql in [
-        format!(
-            "INSERT INTO selective_absence (month, relay, kind, expected, refused_or_never, removed, audited, as_of) \
-             VALUES (202611, 8, 1, 500, 0, 0, 0, {D})"
-        ),
-        "TRUNCATE TABLE config_log".to_owned(),
-        format!(
-            "INSERT INTO config_log (at, provenance, levels, since) \
-             VALUES (toDateTime(toDate({D} - 1)), 'all', '{{\"default\":\"full\"}}', 0)"
-        ),
-    ] {
-        ch(&db, &sql).await;
-    }
+    let none = format!(
+        "INSERT INTO selective_absence (month, relay, kind, expected, refused_or_never, removed, audited, as_of) \
+         VALUES (202611, 8, 1, 500, 0, 0, 0, {D})"
+    );
+    ch(&db, &none).await;
     let addr = open(&db).await;
     let list = rows(&page(addr, "/stats/selective-absence").await, "relays");
     let row = list.iter().find(|row| row[0] == "wss://r8.example");
@@ -1357,15 +1293,6 @@ async fn what_is_not_known_is_no_zero() {
     let says = "none of the 500 notes of November 2026 that were expected on the relay is known to be missing";
     assert!(one.contains(says), "{one}");
     assert!(!one.contains("was expected on the relay"), "{one}");
-
-    let spread = words(&page(addr, "/stats/arrival-spread").await);
-    for wanted in [
-        "No number yet: an event has 7 days to arrive on other relays",
-        "The first ones are those of 2026-12-16",
-    ] {
-        assert!(spread.contains(wanted), "{wanted}: {spread}");
-    }
-    assert!(!spread.contains("not counted yet"), "{spread}");
 }
 
 // Property: while the last closed month waits for its count, a list of relays is of the month before it, also when the
@@ -1559,7 +1486,6 @@ async fn analytics_as_of_field() {
     let addr = open(&db).await;
     for (name, path) in [
         ("overlap", "/stats/overlap"),
-        ("arrival_spread", "/stats/arrival-spread"),
         ("spot_checks", "/stats/spot-checks"),
         ("deletion_compliance", "/stats/deletion-compliance"),
         ("no_holder_left", "/stats/no-holder-left"),
@@ -1656,7 +1582,6 @@ async fn a_long_time_ends_at_the_newest_month() {
         (format!("/stats/no-holder-left?{six}"), "nums-over-time"),
         ("/stats/one-group?by=host".to_owned(), "nums-over-time"),
         (format!("/stats/delay?{six}"), "months"),
-        ("/stats/arrival-spread?kinds=1".to_owned(), "months"),
         (
             format!("/stats/deletion-compliance?relay=wss://r1.example&{six}"),
             "months",

@@ -12,8 +12,8 @@ use bigbrotr_store::ops::backup::BackupCmd;
 use super::Service;
 use super::keys::{INSTALLED, KEYS, Key};
 use crate::cli::read::{StatsArgs, StatsCmd};
-use crate::question::Word;
 use crate::cli::{Command, ConfigCmd, Failure, RelayCmd, StatusPart};
+use crate::question::Word;
 use crate::render::form::few;
 
 /// The variable that `config env` gives the container of a role beside its file: `<service>:<path of the file>`. No role
@@ -222,6 +222,7 @@ mod tests {
 
     use std::collections::BTreeSet;
 
+    use bigbrotr_core::questions::QUESTIONS;
     use clap::{CommandFactory, Parser};
 
     use super::*;
@@ -465,7 +466,11 @@ mod tests {
             every.iter().filter(of_it).max_by_key(|c| c.len()).cloned()
         };
         let mut seen: BTreeSet<String> = GO_BY_NONE.iter().map(|&c| c.to_owned()).collect();
-        seen.extend(QUESTIONS.iter().map(|question| format!("stats {}", question.name)));
+        seen.extend(
+            QUESTIONS
+                .iter()
+                .map(|question| format!("stats {}", question.name)),
+        );
         for words in GO_BY_KEYS {
             let command = command(words);
             let needs = needs(&command);

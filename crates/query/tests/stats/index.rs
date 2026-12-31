@@ -71,7 +71,7 @@ fn of<'d>(index: &'d Value, question: &str) -> &'d Value {
 }
 
 /// The questions that a request can ask with no parameter.
-const ALONE: [&str; 17] = [
+const ALONE: [&str; 16] = [
     "events",
     "replication",
     "authors",
@@ -80,7 +80,6 @@ const ALONE: [&str; 17] = [
     "delay",
     "deletions",
     "overlap",
-    "arrival-spread",
     "spot-checks",
     "deletion-compliance",
     "no-holder-left",
@@ -506,8 +505,8 @@ async fn starts(db: &TempDb, of: [(u16, &str); 2]) {
 }
 
 // Property: days without provenance that no month of a document lacks are no reason for its empty list: in the first week of an
-// installation that turned provenance off today, the arrival spread waits for its first day. Source of truth: its document, and
-// the first day by hand.
+// installation that turned provenance off today, the arrival spread waits for its first day. Source of truth: the first day by
+// hand.
 #[tokio::test]
 async fn waits_with_provenance_off_since_today() {
     let db = world().await;
@@ -516,12 +515,8 @@ async fn waits_with_provenance_off_since_today() {
     run(&db, "TRUNCATE TABLE arrival_spread").await;
     let q = query(&db).await;
     let index = index(&q).await;
-    let doc = whole(&db, &q, "arrival-spread").await;
     assert_eq!(index["missing"], json!({"arrival-spread": "not_yet"}));
-    assert_eq!(doc["missing"], json!({"items": "not_yet"}));
-    for document in [of(&index, "arrival-spread"), &doc] {
-        assert_eq!(document["first_day"], "2026-12-14");
-    }
+    assert_eq!(of(&index, "arrival-spread")["first_day"], "2026-12-14");
 }
 
 // Property: a question whose last 12 months have events of days without provenance is not available, also when an older month
@@ -532,7 +527,6 @@ async fn not_available_by_an_older_month() {
     let db = world().await;
     log(&db, D).await;
     starts(&db, [(FIRST - 30, "all"), (FIRST - 10, "off")]).await;
-    crate::stats_analytics::spreads(&db, &[(202_501, 1, 2, 6, FIRST - 20, 9)]).await;
     let old = format!("202501, 1, 1, {}, 9", FIRST - 20);
     insert(&db, "replication", "month, kind, k, ins, delta", &[&old]).await;
     let q = query(&db).await;

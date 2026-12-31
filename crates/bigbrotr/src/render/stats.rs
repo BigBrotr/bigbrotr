@@ -125,7 +125,7 @@ mod analytics;
 mod question;
 mod zaps;
 
-pub(crate) use question::{answer as answer_of, facts as facts_of};
+pub(crate) use question::{answer as answer_of, beside as beside_of};
 
 pub(crate) type Fact = (String, Vec<String>);
 

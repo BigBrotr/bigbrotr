@@ -4,11 +4,10 @@
 use std::collections::BTreeSet;
 
 use bigbrotr_core::doc::{
-    AuthorCell, CensusFact, CensusScope, DeletionCompliance,
-    DeletionComplianceDoc, Explanation, MissingWord, NoHolderLeft, NoHolderLeftDoc,
-    OneGroup, OneGroupDoc, RelayCensus, RelayCensusDoc, RelayReach, RelayReachDoc,
-    SelectiveAbsence, SelectiveAbsenceDoc, SpotCheckCounts, SpotChecks, SpotChecksDoc,
-    StatedLimit,
+    AuthorCell, CensusFact, CensusScope, DeletionCompliance, DeletionComplianceDoc, Explanation,
+    MissingWord, NoHolderLeft, NoHolderLeftDoc, OneGroup, OneGroupDoc, RelayCensus, RelayCensusDoc,
+    RelayReach, RelayReachDoc, SelectiveAbsence, SelectiveAbsenceDoc, SpotCheckCounts, SpotChecks,
+    SpotChecksDoc, StatedLimit,
 };
 
 use super::super::form::{Columns, DASH, Listing, count, or_dash, percent, span, thousands, word};

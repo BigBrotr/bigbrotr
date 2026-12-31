@@ -46,7 +46,11 @@ const MONTHS: &[Parameter] = &[
         "The first month of created_at, as 2026-11, or all. Without it the last 12 months",
     ),
     parameter("until", "MONTH", "The last month, itself included"),
-    parameter("month", "MONTH", "One month, in the place of since and until"),
+    parameter(
+        "month",
+        "MONTH",
+        "One month, in the place of since and until",
+    ),
 ];
 const KINDS: &[Parameter] = &[parameter(
     "kinds",
@@ -63,9 +67,21 @@ const OF_EVERY_QUESTION: &[Parameter] = &[
         )
     },
     parameter("sort", "ORDER", "What the rows are sorted by"),
-    parameter("limit", "ROWS", "The most rows of a page, 1 to 500. Without it 100"),
-    parameter("cursor", "NEXT", "The next of the page before: the rows after it"),
-    parameter("format", "FORM", "Every row as one file, in the place of pages"),
+    parameter(
+        "limit",
+        "ROWS",
+        "The most rows of a page, 1 to 500. Without it 100",
+    ),
+    parameter(
+        "cursor",
+        "NEXT",
+        "The next of the page before: the rows after it",
+    ),
+    parameter(
+        "format",
+        "FORM",
+        "Every row as one file, in the place of pages",
+    ),
 ];
 
 impl Question {
@@ -207,9 +223,13 @@ impl Asked {
             "kinds" => {
                 let kinds = value.split(',').map(|kind| {
                     let kind = kind.trim();
-                    kind.parse().map_err(|_| format!("{kind:?} is no kind from 0 to 65535"))
+                    kind.parse()
+                        .map_err(|_| format!("{kind:?} is no kind from 0 to 65535"))
                 });
-                self.kinds = kinds.collect::<Result<BTreeSet<u16>, String>>()?.into_iter().collect();
+                self.kinds = kinds
+                    .collect::<Result<BTreeSet<u16>, String>>()?
+                    .into_iter()
+                    .collect();
             }
             "as_of" => {
                 let day = Date::parse_day(value).filter(|day| is_counted(*day));
@@ -221,7 +241,10 @@ impl Asked {
                 self.order = *order.ok_or_else(|| words().collect::<Vec<_>>().join(" or "))?;
             }
             "limit" => {
-                let limit = value.parse().ok().filter(|rows| (1..=MOST_ROWS).contains(rows));
+                let limit = value
+                    .parse()
+                    .ok()
+                    .filter(|rows| (1..=MOST_ROWS).contains(rows));
                 self.limit = limit.ok_or_else(|| format!("not a number from 1 to {MOST_ROWS}"))?;
             }
             "cursor" => self.after = Some(After::read(value).ok_or("not the next of a page")?),
@@ -242,8 +265,8 @@ impl Asked {
         (since, until)
     }
 
-    /// The parameters that give the same rows again, also when more days are counted; the order and the page are not in it.
-    pub fn repeated(&self, as_of: Date) -> Vec<(&'static str, String)> {
+    /// The parameters of `question` that give the same rows again, also when more days are counted, from the first page on.
+    pub fn repeated(&self, question: &Question, as_of: Date) -> Vec<(&'static str, String)> {
         let (since, until) = self.months(as_of);
         let mut given = match self.since {
             _ if since == until => vec![("month", month_of(until))],
@@ -253,6 +276,9 @@ impl Asked {
         if !self.kinds.is_empty() {
             let kinds: Vec<String> = self.kinds.iter().map(u16::to_string).collect();
             given.push(("kinds", kinds.join(",")));
+        }
+        if self.order.word != question.orders[0].word {
+            given.push(("sort", self.order.word.to_owned()));
         }
         given.push(("as_of", as_of.to_string()));
         given

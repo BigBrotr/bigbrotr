@@ -373,7 +373,7 @@ meanings! {
             question: Question::ArrivalSpread,
             axis: Axis::CreatedAt,
             periods: &[Period::Month],
-            params: &[any("kinds"), SORT],
+            params: &[any("kinds"), words("sort", "newest", &["newest", "events"])],
             denominator: Some("events, per month, kind and band of relays"),
             views: &["bb.arrival_spread"],
             field: None,

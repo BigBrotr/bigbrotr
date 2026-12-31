@@ -2,14 +2,15 @@
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CoverageDoc,
-    DeletionComplianceDoc, DeletionsDoc, EventsDoc, FirstCount, KindRange, KindsDoc, Missing,
-    MissingWord, NoHolderLeftDoc, OneGroupDoc, OverlapDoc, Period, RankDoc, RankEstimateDoc,
-    RelayCensusDoc, RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc,
-    StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, Zaps, ZapsDoc,
+    Answer, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CoverageDoc, DeletionComplianceDoc,
+    DeletionsDoc, EventsDoc, FirstCount, KindRange, KindsDoc, Missing, MissingWord,
+    NoHolderLeftDoc, OneGroupDoc, OverlapDoc, Period, RankDoc, RankEstimateDoc, RelayCensusDoc,
+    RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc,
+    StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, Zaps, ZapsDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
-use bigbrotr_query::ReadError;
+use bigbrotr_core::questions::QUESTIONS;
+use bigbrotr_query::{ReadError, question};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -56,11 +57,21 @@ fn changed<D: Serialize + DeserializeOwned>(name: &str, change: impl FnOnce(&mut
     serde_json::from_value(doc).unwrap()
 }
 
+/// An answer to a question of `core::questions`.
+fn of_answer(answer: &Answer, style: &Style) -> String {
+    let question = QUESTIONS
+        .iter()
+        .find(|question| question.name == answer.question);
+    let table = question::table(question.unwrap(), answer).unwrap();
+    stats::answer_of(answer, &table, style)
+}
+
 /// The arrival spread in the first week of an installation.
-fn first_spread() -> ArrivalSpreadDoc {
-    changed("stats.arrival_spread", |doc| {
-        (doc["items"], doc["missing"]) = (Value::Null, json!({ "items": "not_yet" }));
-        (doc["first_day"], doc["not_recorded"]) = ("2026-12-17".into(), json!([]));
+fn first_answer() -> Answer {
+    changed("answer", |doc| {
+        (doc["rows"], doc["months_not_recorded"]) = (json!([]), json!([]));
+        (doc["counting"], doc["next"]) = (Value::Null, Value::Null);
+        doc["why_none"] = json!({ "why": "not_counted_yet", "first_day": "2026-12-17" });
     })
 }
 
@@ -155,11 +166,7 @@ fn text_renders_from_document() {
         &golden::<StatsSummaryDoc>("stats.summary"),
         page,
     );
-    same(
-        "stats arrival-spread",
-        &golden::<ArrivalSpreadDoc>("stats.arrival_spread"),
-        page,
-    );
+    same("stats arrival-spread", &golden("answer"), of_answer);
     same(
         "stats spot-checks",
         &golden::<SpotChecksDoc>("stats.spot_checks"),
@@ -683,14 +690,6 @@ pub(crate) fn references() -> Vec<Reference> {
     let no_seeds: AuthorDoc = changed("author", |doc| {
         (doc["rank"], doc["rank_state"]) = (Value::Null, "no_seeds".into());
     });
-    let one_spread: ArrivalSpreadDoc = changed("stats.arrival_spread", |doc| {
-        doc["not_recorded"] = json!([]);
-        let items = doc["items"].as_array_mut().unwrap();
-        items.retain(|item| item["k_band"] == 50);
-        let cite = doc["cite"].as_str().unwrap();
-        let cite = cite.replace("--since 2026-10 --until 2026-11", "--month 2026-11");
-        doc["cite"] = cite.replace("2026-10..2026-11", "2026-11").into();
-    });
     let every_relay: RelayCensusDoc = changed("stats.relay_census", |doc| {
         doc["params"]["by"] = "all".into();
         let items = doc["items"].as_array_mut().unwrap();
@@ -982,22 +981,17 @@ pub(crate) fn references() -> Vec<Reference> {
             "stats summary --name events_total,events_month,one_relay_share",
             "stats.summary",
         ),
-        of::<ArrivalSpreadDoc>(
+        Reference::new(
             "stats/arrival-spread",
-            "stats arrival-spread --since 2026-10 --until 2026-11 --kinds 1",
-            "stats.arrival_spread",
+            "bigbrotr stats arrival-spread --since 2026-10 --until 2026-11 --kinds 1 --limit 2 --cite",
+            &golden("answer"),
+            of_answer,
         ),
         Reference::new(
             "stats/arrival-spread-first",
             "bigbrotr stats arrival-spread",
-            &first_spread(),
-            page,
-        ),
-        Reference::new(
-            "stats/arrival-spread-one",
-            "bigbrotr stats arrival-spread --month 2026-11 --kinds 1",
-            &one_spread,
-            page,
+            &first_answer(),
+            of_answer,
         ),
         of::<SpotChecksDoc>(
             "stats/spot-checks",
@@ -1240,7 +1234,7 @@ fn stats_words_v08() {
     }
     let of_reach: RelayReachDoc = golden("stats.relay_reach");
     let texts = [
-        every_text::<ArrivalSpreadDoc>("stats.arrival_spread"),
+        of_answer(&golden("answer"), &TTY),
         every_text::<SpotChecksDoc>("stats.spot_checks"),
         every_text::<DeletionComplianceDoc>("stats.deletion_compliance"),
         every_text::<NoHolderLeftDoc>("stats.no_holder_left"),
@@ -1640,16 +1634,12 @@ fn first_screen_fits() {
     });
     fits("stats summary", &page(&doc, &TTY));
 
-    let doc: ArrivalSpreadDoc = changed("stats.arrival_spread", |doc| {
-        let item = doc["items"].as_array_mut().unwrap().last_mut().unwrap();
-        let bucket = item["max_ms"].clone();
-        let events = json!(99_990_000);
-        (item["kind"], item["events"]) = (65_535.into(), events.clone());
-        (item["p50_ms"], item["p95_ms"]) = (bucket.clone(), bucket.clone());
-        item["buckets"] = json!([bucket]);
-        item["buckets"][0]["events"] = events;
+    let doc: Answer = changed("answer", |doc| {
+        let row = &mut doc["rows"][0];
+        (row["kind"], row["events"]) = (65_535.into(), 99_990_000.into());
+        (row["half_under_ms"], row["most_under_ms"]) = (536_870_912.into(), 1_073_741_824.into());
     });
-    fits("stats arrival-spread", &page(&doc, &TTY));
+    fits("stats arrival-spread", &of_answer(&doc, &TTY));
     let doc: SpotChecksDoc = changed("stats.spot_checks", |doc| {
         doc["items"][0]["relay"] = far.clone().into();
         for claim in ["announced", "claimed_absent"] {

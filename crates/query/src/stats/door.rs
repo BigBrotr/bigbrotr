@@ -40,8 +40,13 @@ impl<'q> Door<'q> {
             max_time,
         } = self.0.rest.left();
         let log = format!("query {what}");
-        let query = self.0.q.statement(sql, max_time, Some(max_rows_to_read), log);
-        let query = params.iter().fold(query, |query, (name, value)| query.param(name, value));
+        let query = self
+            .0
+            .q
+            .statement(sql, max_time, Some(max_rows_to_read), log);
+        let query = params
+            .iter()
+            .fold(query, |query, (name, value)| query.param(name, value));
         query.flow()
     }
 
@@ -67,7 +72,10 @@ impl<'q> Door<'q> {
     /// How far a count of all of `table` is, as maintain last said it.
     pub(crate) async fn counting(&self, table: &str) -> Result<Option<CountOfAll>, ReadError> {
         let coordination = self.0.q.coordination.lock().await;
-        let roles = coordination.role_statuses().await.map_err(ReadError::Store)?;
+        let roles = coordination
+            .role_statuses()
+            .await
+            .map_err(ReadError::Store)?;
         let maintain = roles.iter().find(|row| row.role == Role::Maintain);
         let counting: Option<Vec<CountOfAll>> = maintain.and_then(|row| field(row, COUNTING));
         let mut counting = counting.into_iter().flatten();

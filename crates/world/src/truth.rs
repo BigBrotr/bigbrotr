@@ -164,15 +164,23 @@ impl Truth {
             while to <= ms {
                 to *= 2;
             }
-            json!({ "from_ms": to / 2, "to_ms": to })
+            to
         };
-        let item = |((month, from), mut times): ((String, i64), Vec<i64>)| {
+        // The newest month first, and in it the most events.
+        let mut items: Vec<((String, i64), Vec<i64>)> = items.into_iter().collect();
+        items.sort_by(|((a, _), of_a), ((b, _), of_b)| (b, of_b.len()).cmp(&(a, of_a.len())));
+        let row = |((month, from), mut times): ((String, i64), Vec<i64>)| {
             times.sort_unstable();
             let at = |percent: usize| step(times[(times.len() * percent).div_ceil(100) - 1]);
-            json!({ "month": month, "kind": 1, "k_band": from, "events": times.len(),
-                    "p50_ms": at(50), "p95_ms": at(95), "max_ms": at(100) })
+            let mut steps: BTreeMap<i64, usize> = BTreeMap::new();
+            for ms in &times {
+                *steps.entry(step(*ms)).or_default() += 1;
+            }
+            json!({ "month": month, "kind": 1, "relays_from": from, "events": times.len(),
+                    "half_under_ms": at(50), "most_under_ms": at(95), "all_under_ms": at(100),
+                    "steps": steps.into_iter().collect::<Vec<_>>() })
         };
-        json!({ "items": items.into_iter().map(item).collect::<Vec<_>>() })
+        json!({ "rows": items.into_iter().map(row).collect::<Vec<_>>() })
     }
 
     fn events_by_day(&self) -> Value {

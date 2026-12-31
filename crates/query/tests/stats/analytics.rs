@@ -7,25 +7,6 @@ use bigbrotr_store::ops::prune::Month;
 use super::common::bodies;
 use super::*;
 
-/// Events of `arrival_spread`: month, kind, band, the power of 2 of the time, the day with which they count, events.
-const SPREADS: [(u32, u16, u8, u8, u16, u32); 12] = [
-    (202_610, 1, 2, 0, FIRST, 1),
-    (202_611, 1, 2, 0, FIRST, 1),
-    (202_611, 1, 2, 3, FIRST, 4),
-    (202_611, 1, 2, 5, D - 1, 4),
-    (202_611, 1, 2, 10, D - 1, 1),
-    // one more on the last insert day moves the median of the ten before it, and the largest
-    (202_611, 1, 2, 5, D, 1),
-    (202_611, 1, 2, 11, D, 1),
-    // twenty events: the 95th percentile is the one before the largest
-    (202_611, 1, 3, 7, FIRST, 19),
-    (202_611, 1, 3, 30, D, 1),
-    // a time with no event left, and the longest one that 7 days hold
-    (202_611, 7, 50, 2, FIRST, 0),
-    (202_611, 7, 50, 30, FIRST, 2),
-    (202_612, 1, 5, 1, D, 3),
-];
-
 /// Answers of `id_checks`: relay, month, claim, insert day, served, not served, not checkable.
 const ANSWERS: [(u32, u32, &str, u16, [u32; 3]); 12] = [
     // twenty classified answers, the least that a share needs, in two insert days
@@ -86,23 +67,8 @@ pub(super) async fn run_again(db: &TempDb, day: u16) {
     october(db, day).await;
 }
 
-/// `rows`, as `SPREADS`, count in `arrival_spread`.
-pub(super) async fn spreads(db: &TempDb, rows: &[(u32, u16, u8, u8, u16, u32)]) {
-    let row = |(month, kind, band, b, day, n): &(u32, u16, u8, u8, u16, u32)| {
-        let month = format!("toDate('{}-{:02}-01')", month / 100, month % 100);
-        format!(
-            "SELECT toDate({day} - 8), {month}, {kind}, {band}, {}, {n}",
-            1_u64 << b
-        )
-    };
-    let rows: Vec<String> = rows.iter().map(row).collect();
-    db.counted("arrival_spread", D, &rows.join(" UNION ALL "))
-        .await;
-}
-
 /// The rows of the tables of these questions, over the relays and the insert days of `world`.
 pub(super) async fn fill(db: &TempDb) {
-    spreads(db, &SPREADS).await;
     let answers = ANSWERS.map(
         |(relay, month, claim, ins, [served, not_served, unknown])| {
             format!("{relay}, {month}, '{claim}', {ins}, {served}, {not_served}, {unknown}")
@@ -194,55 +160,6 @@ fn item<'d>(doc: &'d Value, month: &str, relay: &str, kind: u16) -> &'d Value {
     let mut items = doc["items"].as_array().unwrap().iter();
     let found = items.find(|i| i["month"] == month && i["relay"] == relay && i["kind"] == kind);
     found.unwrap_or_else(|| panic!("{month} {relay} {kind}: {doc}"))
-}
-
-// Property: each month, kind and band is one item, two bands never pooled, with the buckets of the median, of the 95th
-// percentile and of the largest spread, and its whole histogram; the same at an earlier insert day. Source of truth:
-// the nearest rank in the sorted list of every single event of `SPREADS`, by hand.
-#[tokio::test]
-async fn arrival_spread_percentiles() {
-    let db = world().await;
-    let q = query(&db).await;
-    let bounds = |b: u8| {
-        let from = if b == 0 { 0 } else { 1_u64 << (b - 1) };
-        json!({"from_ms": from, "to_ms": 1_u64 << b})
-    };
-    for (command, day) in [
-        ("arrival-spread", D),
-        ("arrival-spread --as-of 2026-12-08", D - 1),
-    ] {
-        let mut events: BTreeMap<(u32, u16, u8), Vec<u8>> = BTreeMap::new();
-        for (month, kind, band, b, ins, n) in SPREADS {
-            if ins <= day && n > 0 {
-                let of = events.entry((month, kind, band)).or_default();
-                of.extend((0..n).map(|_| b));
-            }
-        }
-        let doc = whole(&db, &q, command).await;
-        let items = doc["items"].as_array().unwrap();
-        assert_eq!(items.len(), events.len(), "{doc}");
-        for (((month, kind, band), mut spreads), item) in events.into_iter().zip(items) {
-            spreads.sort_unstable();
-            let rank = |percent: usize| (spreads.len() * percent).div_ceil(100);
-            let mut buckets = Vec::new();
-            for chunk in spreads.chunk_by(|a, b| a == b) {
-                let mut bucket = bounds(chunk[0]);
-                bucket["events"] = json!(chunk.len());
-                buckets.push(bucket);
-            }
-            let expected = json!({
-                "month": format!("{}-{}", month / 100, month % 100),
-                "kind": kind,
-                "k_band": band,
-                "events": spreads.len(),
-                "p50_ms": bounds(spreads[rank(50) - 1]),
-                "p95_ms": bounds(spreads[rank(95) - 1]),
-                "max_ms": bounds(*spreads.last().unwrap()),
-                "buckets": buckets,
-            });
-            assert_eq!(item, &expected);
-        }
-    }
 }
 
 // Property: the ids that a relay announced and those that it said not to have are two shares, over the classified
@@ -338,9 +255,7 @@ async fn most_events_first() {
     ];
     let columns = "month, relay, kind, told, still_served, still_announced, removed, as_of";
     insert(&db, "deletion_compliance", columns, &same).await;
-    spreads(&db, &[(202_611, 9, 5, 4, D, 8), (202_611, 7, 2, 4, D, 8)]).await;
     for (question, count) in [
-        ("arrival-spread", "events"),
         ("deletion-compliance", "told"),
         ("selective-absence", "expected"),
     ] {
@@ -600,8 +515,7 @@ async fn cells_of_a_page() {
 
 // Property: while provenance is off a month is not known: no item is of it and `not_recorded` names it on every page, the items
 // of the other months stay as they were, and the list of such months alone is null with the word. The spot checks ask relays,
-// so they lose no month. Source of truth: the insert days of `world`; rule 7 of docs/spec/statistics.md#rules, and
-// #arrival-spread for the first rows of the spread.
+// so they lose no month. Source of truth: the insert days of `world`; rule 7 of docs/spec/statistics.md#rules.
 #[tokio::test]
 async fn a_month_not_recorded_is_listed() {
     let db = world().await;
@@ -611,7 +525,6 @@ async fn a_month_not_recorded_is_listed() {
         items.filter(|i| i["month"] == "2026-10").cloned().collect()
     };
     let sources = [
-        "arrival-spread",
         "deletion-compliance",
         "no-holder-left",
         "selective-absence",
@@ -642,16 +555,11 @@ async fn a_month_not_recorded_is_listed() {
             let walked: Vec<Value> = pages.iter().flat_map(list).collect();
             assert_eq!(json!(walked), doc["items"], "{command} by {limit}");
         }
-        // a month with no event has none to lose; but collect started fewer than 8 days ago, so an event of any month can
-        // still be in the 7 days of its spread
+        // a month with no event has none to lose
         let january = whole(&db, &q, &format!("{command} --month 2026-01")).await;
-        let none = match *command {
-            "arrival-spread" => (Value::Null, json!({ "items": "not_yet" })),
-            _ => (json!([]), json!({})),
-        };
         assert_eq!(
             (&january["items"], &january["missing"]),
-            (&none.0, &none.1),
+            (&json!([]), &json!({})),
             "{command}"
         );
         assert_eq!(january["not_recorded"], json!([]), "{command}");
@@ -659,56 +567,6 @@ async fn a_month_not_recorded_is_listed() {
         assert_eq!(november["items"], Value::Null, "{command}");
         assert_eq!(november["missing"]["items"], "not_recorded", "{command}");
         assert_eq!(november["not_recorded"], json!(["2026-11"]), "{command}");
-    }
-}
-
-/// collect started for the first time on the insert day `day`.
-async fn started(db: &TempDb, day: u16) {
-    let row = format!(
-        "{}, unhex('{}'), 'all', '{{\"default\":\"full\"}}', 0",
-        u64::from(day) * DAY,
-        "ab".repeat(32)
-    );
-    insert(
-        db,
-        "config_log",
-        "at, config_hash, provenance, levels, since",
-        &[&row],
-    )
-    .await;
-}
-
-// Property: no spread is counted before the seventh day after the first start of collect has ended, and until then an
-// empty answer names the insert day that brings the first rows; from that day on it is an empty list. Source of truth:
-// docs/spec/statistics.md#arrival-spread, an event of insert day a is counted on day a + 8; the starts written here.
-#[tokio::test]
-async fn arrival_spread_names_its_first_day() {
-    let db = world().await;
-    let q = query(&db).await;
-    run(&db, "TRUNCATE TABLE arrival_spread").await;
-    let doc = whole(&db, &q, "arrival-spread").await;
-    assert_eq!(
-        (&doc["items"], &doc["first_day"]),
-        (&Value::Null, &json!("2026-12-14"))
-    );
-    assert_eq!(doc["missing"], json!({"items": "not_yet"}));
-    for (day, first_day) in [(D - 7, json!("2026-12-10")), (D - 8, Value::Null)] {
-        started(&db, day).await;
-        let doc = whole(&db, &q, "arrival-spread").await;
-        let items = if first_day.is_null() {
-            json!([])
-        } else {
-            Value::Null
-        };
-        assert_eq!(
-            (&doc["items"], &doc["first_day"]),
-            (&items, &first_day),
-            "{day}"
-        );
-        let index = doc_of(stats::index(&q, ANSWER).await);
-        let mut of_index = index["items"].as_array().unwrap().iter();
-        let own = of_index.find(|item| item["question"] == "arrival-spread");
-        assert_eq!(own.unwrap()["first_day"], first_day, "{day}");
     }
 }
 
@@ -756,8 +614,6 @@ async fn an_absence_that_nobody_audited_is_not_known() {
 #[tokio::test]
 async fn analytics_empty_says_why() {
     let db = world().await;
-    // the first week has ended
-    started(&db, D - 30).await;
     let q = query(&db).await;
     let empty = async |q: &Query, command: &str, word: Option<&str>| {
         let doc = whole(&db, q, command).await;
@@ -778,12 +634,10 @@ async fn analytics_empty_says_why() {
         assert_eq!(doc["next"], Value::Null);
     };
     let nothing = [
-        "arrival-spread --month 2026-01",
         "spot-checks --month 2026-01",
         "deletion-compliance --month 2026-01",
         "no-holder-left --month 2026-01",
         "selective-absence --month 2026-01",
-        "arrival-spread --kinds 8",
         "deletion-compliance --kinds 8",
         "no-holder-left --kinds 8",
         "selective-absence --kinds 8",
@@ -813,12 +667,7 @@ async fn analytics_empty_says_why() {
         KindPolicy::new(&kinds, Level::Full).unwrap()
     };
     let q = query_storing(&db, skips(&[8])).await;
-    for question in [
-        "arrival-spread",
-        "deletion-compliance",
-        "no-holder-left",
-        "selective-absence",
-    ] {
+    for question in ["deletion-compliance", "no-holder-left", "selective-absence"] {
         empty(&q, &format!("{question} --kinds 8"), not).await;
         empty(&q, &format!("{question} --kinds 8,9"), None).await;
     }

@@ -3,7 +3,7 @@
 //! by its name.
 
 use bigbrotr_core::doc::{Answer, AnswerFormat, ProblemField, RelayMap, Source, WhyNone, slug};
-use bigbrotr_core::questions::{After, Asked, Question, month_of};
+use bigbrotr_core::questions::{After, Asked, Question, Table, month_of};
 use bigbrotr_core::time::{Date, Partition};
 use bigbrotr_core::{clock, csv};
 use bigbrotr_store::reading::Flow;
@@ -24,7 +24,9 @@ pub const FILE: Budget = SQL;
 /// What `given`, names with a text each, asks of `question`.
 pub fn read(question: &Question, given: &[(String, String)]) -> Result<Asked, ReadError> {
     Asked::of(question, given).map_err(|wrong| {
-        let errors = wrong.into_iter().map(|(name, why)| ProblemField::new(&name, why));
+        let errors = wrong
+            .into_iter()
+            .map(|(name, why)| ProblemField::new(&name, why));
         invalid(errors.collect())
     })
 }
@@ -43,14 +45,24 @@ pub async fn ask(
         let Some(counted) = counted else {
             return Ok(answer);
         };
-        let (limit, before) = (usize::from(asked.limit), asked.after.map_or(0, |after| after.rows));
-        let sql = statement(question, asked, &format!("LIMIT {} OFFSET {before}", limit + 1));
+        let (limit, before) = (
+            usize::from(asked.limit),
+            asked.after.map_or(0, |after| after.rows),
+        );
+        let sql = statement(
+            question,
+            asked,
+            &format!("LIMIT {} OFFSET {before}", limit + 1),
+        );
         let rows: Vec<Line> = door.rows(question.name, &sql, &counted.params).await?;
         if rows.first().is_some_and(|row| row.1 != counted.name) {
             continue;
         }
         let has_next = rows.len() > limit;
-        let rows = rows.into_iter().take(limit).map(|(row, _)| RawValue::from_string(row));
+        let rows = rows
+            .into_iter()
+            .take(limit)
+            .map(|(row, _)| RawValue::from_string(row));
         answer.rows = rows.collect::<Result<_, _>>().map_err(no_row)?;
         answer.next = has_next.then(|| {
             let after = After {
@@ -65,6 +77,30 @@ pub async fn ask(
         }
         return Ok(answer);
     }
+}
+
+/// The rows of `answer` as they are shown.
+pub fn table(question: &Question, answer: &Answer) -> Result<Table, ReadError> {
+    (question.rows.table)(&answer.rows).map_err(no_row)
+}
+
+/// What gives every row of `answer` in the SQL of a reader; `None` before the first count.
+pub fn sql(question: &Question, asked: &Asked, answer: &Answer) -> Option<String> {
+    let as_of = Date::parse_day(answer.as_of.as_ref()?)?;
+    let not_recorded = &answer.months_not_recorded;
+    let mut sql = question.select.to_owned();
+    if !not_recorded.is_empty() {
+        sql = format!(
+            "SELECT * FROM (\n{sql})\nWHERE NOT has({{not_recorded:Array(String)}}, month)"
+        );
+    }
+    for (name, value) in params(question, asked, as_of, not_recorded) {
+        sql = sql.replace(&format!("{{{name}:Date}}"), &format!("'{value}'"));
+        for list in ["UInt16", "String"] {
+            sql = sql.replace(&format!("{{{name}:Array({list})}}"), &value);
+        }
+    }
+    Some(format!("{sql}\nORDER BY {}", asked.order.by))
 }
 
 /// Every row of an answer as the lines of a CSV file. One statement gives them as they are read, whatever their number.
@@ -103,7 +139,11 @@ pub async fn file(
         if first.is_some() {
             answer.why_none = None;
         }
-        let of = [door.source().slug(), question.name.to_owned(), words(&answer)];
+        let of = [
+            door.source().slug(),
+            question.name.to_owned(),
+            words(&answer),
+        ];
         let fields = (question.rows.names)();
         return Ok(File {
             answer,
@@ -219,7 +259,11 @@ async fn begin(
         None => Date::from_days(clock::now_ms().div_euclid(DAY_MS)),
     };
     let map = stands.as_ref().map_or(0, |stands| stands.map);
-    let beside = door.rows("what stands beside the numbers", BESIDE, &[("map", map.to_string())]);
+    let beside = door.rows(
+        "what stands beside the numbers",
+        BESIDE,
+        &[("map", map.to_string())],
+    );
     let beside: Beside = beside.await?.pop().unwrap_or_default();
     let (since, until) = asked.months(as_of);
     let not_recorded = door.not_recorded((since, until), as_of).await?;
@@ -231,6 +275,7 @@ async fn begin(
         format: AnswerFormat::V1,
         question: question.name.to_owned(),
         as_of: is_counted.then(|| as_of.to_string()),
+        counted_to: is_counted.then(|| counted_to(question, as_of).to_string()),
         relay_map: (beside.map_of > 0).then(|| RelayMap {
             version: map,
             of: Date::from_days(beside.map_of.into()).to_string(),
@@ -240,8 +285,10 @@ async fn begin(
         until: month_of(until),
         kinds: asked.kinds.clone(),
         rows: Vec::new(),
-        why_none: Some(if beside.began == 0 || !door.collects(&asked.kinds) {
+        why_none: Some(if !door.collects(&asked.kinds) {
             WhyNone::NotCollected
+        } else if beside.began == 0 {
+            WhyNone::NotCountedYet { first_day: None }
         } else {
             let first = i64::from(beside.began) + i64::from(question.count.waits_days);
             why_none(is_counted, as_of, Date::from_days(first), &not_recorded)
@@ -301,11 +348,13 @@ fn cite(
 ) -> String {
     let (software, map, rule) = (env!("CARGO_PKG_VERSION"), stands.map, rule(stands));
     let command = format!("bigbrotr stats {}", question.name);
-    let given = asked.repeated(as_of);
+    let given = asked.repeated(question, as_of);
     let command = given.iter().fold(command, |command, (name, value)| {
         format!("{command} --{} {value}", name.replace('_', "-"))
     });
-    format!("{source} · bigbrotr {software} · as of {as_of} · relay map {map} · rule {rule} · {command}")
+    format!(
+        "{source} · bigbrotr {software} · as of {as_of} · relay map {map} · rule {rule} · {command}"
+    )
 }
 
 fn wrong(name: &str, why: String) -> ReadError {
@@ -330,6 +379,11 @@ fn day_of(asked: &Asked, counted: Date) -> Result<Date, ReadError> {
     }
 }
 
+/// The last day whose events are in an answer that goes to `as_of`.
+fn counted_to(question: &Question, as_of: Date) -> Date {
+    as_of.days_ago(question.count.waits_days.into())
+}
+
 /// The values of `Question::select` and of `statement`.
 fn params(
     question: &Question,
@@ -341,10 +395,13 @@ fn params(
     let list = |values: Vec<String>| format!("[{}]", values.join(","));
     let not_recorded = not_recorded.iter().map(|month| format!("'{month}'"));
     vec![
-        ("to", as_of.days_ago(question.count.waits_days.into()).to_string()),
+        ("to", counted_to(question, as_of).to_string()),
         ("since", since.to_string()),
         ("until", until.to_string()),
-        ("kinds", list(asked.kinds.iter().map(u16::to_string).collect())),
+        (
+            "kinds",
+            list(asked.kinds.iter().map(u16::to_string).collect()),
+        ),
         ("not_recorded", list(not_recorded.collect())),
     ]
 }

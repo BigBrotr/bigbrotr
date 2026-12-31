@@ -755,13 +755,17 @@ fn about(command: &Command) -> String {
 
 /// The examples of the command `path`, each with what it is for.
 fn examples_of(path: &str) -> Vec<(String, &'static str)> {
-    let question = QUESTIONS.iter().find(|of| format!("stats {}", of.name) == path);
+    let question = QUESTIONS
+        .iter()
+        .find(|of| format!("stats {}", of.name) == path);
     if let Some(question) = question {
         return vec![(format!("{path} {}", question.example), "")];
     }
     let examples = EXAMPLES.iter().filter(|(of, _)| *of == path);
     let examples = examples.flat_map(|(_, examples)| *examples);
-    examples.map(|(command, says)| ((*command).to_owned(), *says)).collect()
+    examples
+        .map(|(command, says)| ((*command).to_owned(), *says))
+        .collect()
 }
 
 fn examples(s: &mut String, path: &str) {

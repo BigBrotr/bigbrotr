@@ -7,26 +7,24 @@ use super::{Cell, Chart, DOT, Form, Frame, Head, RING, both, figure, key, no_row
 use crate::web::fmt;
 use crate::web::html::Html;
 
-/// The events that came from one number of relays.
+/// The events of one row.
 #[derive(Clone, Debug)]
 pub struct Spread {
-    /// The number of relays: "3 to 4".
-    pub relays: &'static str,
+    /// What they are: "3 to 4 relays".
+    pub name: String,
     pub events: u64,
     /// The time of half of them, of 95 % and of all: its milliseconds and how the numbers say it.
     pub within: [(u64, Html); 3],
 }
 
-/// A row for each number of relays, with a full mark at the time of half of its events and a ring at that of 95 %.
-pub fn spread(frame: &Frame<'_>, rows: &[Spread]) -> Chart {
+/// A full mark at the time of half of the events of each row, and a ring at that of 95 %. The two texts say what the rows
+/// are, and what the axis is.
+pub fn spread(frame: &Frame<'_>, [of, axis]: [&str; 2], rows: &[Spread]) -> Chart {
     if rows.is_empty() {
         return no_rows(frame);
     }
-    let forms = [false, true].map(|narrow| {
-        let above = Html::text("events that came live, by the number of relays that sent them");
-        single(frame, above, draw(rows, narrow))
-    });
-    let below = Html::text("time from the first relay to the last one\u{a0}· log scale");
+    let forms = [false, true].map(|narrow| single(frame, Html::text(of), draw(rows, narrow)));
+    let below = Html::text(&format!("{axis}\u{a0}· log scale"));
     let words: Vec<(Form, String)> = vec![
         (DOT, "half of the events".to_owned()),
         (RING, "95 % of them".to_owned()),
@@ -116,7 +114,7 @@ fn draw(rows: &[Spread], narrow: bool) -> Drawing {
         parts.extend(most);
         parts
     };
-    let name = |row: &Spread| vec![("word ink", format!("{} relays", row.relays))];
+    let name = |row: &Spread| vec![("word ink", row.name.clone())];
     let widest = |of: &dyn Fn(&Spread) -> Vec<Part>| {
         rows.iter().map(|row| width(&of(row))).fold(0.0, f64::max)
     };
@@ -201,11 +199,11 @@ fn draw(rows: &[Spread], narrow: bool) -> Drawing {
 
 fn numbers(frame: &Frame<'_>, rows: &[Spread]) -> Html {
     let numbers = ["Events", "Half within", "95 % within", "All within"];
-    let head = std::iter::once(Head::Words("Live from".to_owned()))
+    let head = std::iter::once(Head::Words("From".to_owned()))
         .chain(numbers.map(|name| Head::Number(name.to_owned())));
     let rows = rows.iter().map(|row| {
         let first = [
-            Cell::Text(format!("{} relays", row.relays)),
+            Cell::Text(row.name.clone()),
             Cell::Number(fmt::count(row.events)),
         ];
         let within = row

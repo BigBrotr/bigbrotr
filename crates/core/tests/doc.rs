@@ -18,23 +18,22 @@ use std::path::Path;
 use std::time::Duration;
 
 use bigbrotr_core::doc::{
-    AnnouncedAnswers, ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CensusFact,
-    CensusScope, CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited, CitedDoc,
-    ClaimedAbsentAnswers, CollectRelays, Complete, CountBy, CountDoc, CountError, Counted,
-    CoverageDoc, Cut, DOCUMENTS, Delay, DelayBounds, DelayBucket, DeletionComplianceDoc,
-    DeletionsDoc, Denominator, EventDoc, EventRelay, EventRelaysDoc, EventsDoc, GoneByCause,
-    HistoryReach, HistoryState, IndexDoc, KBand, KindItem, KindsDoc, Late, LimitedAnswer, MetaDoc,
-    MissingWord, MonthRelayCounts, MonthRelays, Network, Nip11VersionDoc, Nip11VersionsDoc,
-    Nip85Surface, NoHolderLeftDoc, NoLiveRelays, NoParams, OneGroupDoc, OverlapDoc, Page, Phases,
-    Presence, PresenceCounts, ProblemDoc, ProblemField, ProblemType, Proof, QUESTIONS, Question,
-    RankDoc, RankEstimateDoc, RankState, RankSurface, RelayCensusDoc, RelayCensusParams,
-    RelayCountsDoc, RelayDoc, RelayReach, RelayReachDoc, RelayReachParams, RelaysDoc, RemovalCause,
-    Removals, ReplicationDoc, ReplicationNumbers, ResolveDoc, SearchSurface, SelectiveAbsenceDoc,
-    SelectiveAbsenceParams, SessionsDoc, Source, SpotChecksDoc, SpotChecksParams, SpreadBucket,
-    StatedLimit, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsPage, StatsRelayDoc,
-    StatsSummaryDoc, StatusDoc, StatusHoursDoc, Theme, UnknownByReason, WriteRelayCounts,
-    WriteRelays, Zaps, ZapsDoc, keys, kinds_named, kinds_of_registry, known_removed, known_share,
-    not_audited, params_slot, quoted,
+    AnnouncedAnswers, Answer, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CensusFact, CensusScope,
+    CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited, CitedDoc, ClaimedAbsentAnswers,
+    CollectRelays, Complete, CountBy, CountDoc, CountError, Counted, CoverageDoc, Cut, DOCUMENTS,
+    Delay, DelayBounds, DelayBucket, DeletionComplianceDoc, DeletionsDoc, Denominator, EventDoc,
+    EventRelay, EventRelaysDoc, EventsDoc, GoneByCause, HistoryReach, HistoryState, IndexDoc,
+    KindItem, KindsDoc, Late, LimitedAnswer, MetaDoc, MissingWord, MonthRelayCounts, MonthRelays,
+    Network, Nip11VersionDoc, Nip11VersionsDoc, Nip85Surface, NoHolderLeftDoc, NoLiveRelays,
+    NoParams, OneGroupDoc, OverlapDoc, Page, Phases, Presence, PresenceCounts, ProblemDoc,
+    ProblemField, ProblemType, Proof, QUESTIONS, Question, RankDoc, RankEstimateDoc, RankState,
+    RankSurface, RelayCensusDoc, RelayCensusParams, RelayCountsDoc, RelayDoc, RelayReach,
+    RelayReachDoc, RelayReachParams, RelaysDoc, RemovalCause, Removals, ReplicationDoc,
+    ReplicationNumbers, ResolveDoc, SearchSurface, SelectiveAbsenceDoc, SelectiveAbsenceParams,
+    SessionsDoc, Source, SpotChecksDoc, SpotChecksParams, StatedLimit, StatsDelayDoc,
+    StatsEventsDoc, StatsIndexDoc, StatsPage, StatsRelayDoc, StatsSummaryDoc, StatusDoc,
+    StatusHoursDoc, Theme, UnknownByReason, WriteRelayCounts, WriteRelays, Zaps, ZapsDoc, keys,
+    kinds_named, kinds_of_registry, known_removed, known_share, not_audited, params_slot, quoted,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::nip19;
@@ -135,6 +134,7 @@ fn round_trip(name: &str, text: &str) -> Result<String, serde_json::Error> {
 /// The text of a document read into the type of `name` and written back.
 fn printed(name: &str, text: &str, pretty: bool) -> Result<String, serde_json::Error> {
     match name {
+        "answer" => through::<Answer>(text, pretty),
         "status" => through::<StatusDoc>(text, pretty),
         "status.hours" => through::<StatusHoursDoc>(text, pretty),
         "meta" => through::<MetaDoc>(text, pretty),
@@ -166,7 +166,6 @@ fn printed(name: &str, text: &str, pretty: bool) -> Result<String, serde_json::E
         "stats.deletions" => through::<DeletionsDoc>(text, pretty),
         "stats.overlap" => through::<OverlapDoc>(text, pretty),
         "stats.relay" => through::<StatsRelayDoc>(text, pretty),
-        "stats.arrival_spread" => through::<ArrivalSpreadDoc>(text, pretty),
         "stats.spot_checks" => through::<SpotChecksDoc>(text, pretty),
         "stats.deletion_compliance" => through::<DeletionComplianceDoc>(text, pretty),
         "stats.no_holder_left" => through::<NoHolderLeftDoc>(text, pretty),
@@ -417,7 +416,7 @@ fn v04_documents() -> Vec<&'static str> {
                 || n.starts_with("stats.")
         })
         .collect();
-    assert_eq!(names.len(), 25, "{names:?}");
+    assert_eq!(names.len(), 24, "{names:?}");
     names
 }
 
@@ -478,8 +477,6 @@ fn v04_names_of_the_vocabulary() {
         ),
         ("stats.deletions", "/marked", "vanish_requested", "vanished"),
         ("stats.relay", "", "seen_on_no_other", "seen_only_here"),
-        ("stats.arrival_spread", "/items/1/p50_ms", "from_ms", "from"),
-        ("stats.arrival_spread", "/items/1/max_ms", "to_ms", "to"),
         (
             "stats.spot_checks",
             "/items/0/announced",
@@ -582,7 +579,6 @@ fn statistics_keys_in_order() {
     let fields: BTreeMap<&str, &[&str]> = BTreeMap::from([
         ("replication", &["count_by", "not_recorded"][..]),
         ("authors", &["one_time_keys"]),
-        ("arrival_spread", &["first_day", "not_recorded"]),
         ("cited", &["ranking"]),
         ("delay", &["not_recorded"]),
         ("deletion_compliance", &["not_recorded"]),
@@ -663,7 +659,7 @@ fn statistics_keys_in_order() {
             .collect();
         assert_eq!(required, written, "{}", doc.name);
     }
-    assert_eq!(questions, 19);
+    assert_eq!(questions, 18);
 
     // A month that a removal kept has its day and its note; a document with none says `[]`, not `null`.
     let doc: Value = serde_json::from_str(&golden("stats.no_holder_left")).unwrap();
@@ -2813,16 +2809,6 @@ fn cite_format() {
             },
         ),
         (
-            "stats.arrival_spread",
-            Cited {
-                question: Question::ArrivalSpread,
-                filter: "2026-10..2026-11, kinds 1",
-                args: "--since 2026-10 --until 2026-11 --kinds 1",
-                oldest_run: None,
-                denominator: Denominator::Params(&none),
-            },
-        ),
-        (
             "stats.spot_checks",
             Cited {
                 question: Question::SpotChecks,
@@ -4142,82 +4128,6 @@ proptest! {
     }
 }
 
-/// Property: `SpreadBucket::from_b` gives the bucket of the column `b` of `arrival_spread`: `b` 0 is `[0, 1)` and `b`
-/// i is `[2^(i-1), 2^i)`, so each bucket starts where the one before ends; every spread is in the bucket of the `b`
-/// that the step gives it; a `b` of no bucket and bounds of no bucket are refused. Source of truth: the column
-/// comment and the step of docs/spec/statistics.md#arrival-spread, `if(s = 0, 0, floor(log2(s)) + 1)` (here the bit
-/// length of `s`), the 2^53 bound of api.md#conventions, and the three cases of #833.
-#[test]
-fn spread_bucket_bounds() {
-    let bounds = |b: i8| SpreadBucket::from_b(b).map(|k| (k.from_ms, k.to_ms));
-    assert_eq!(bounds(0), Some((0, 1)));
-    assert_eq!(bounds(1), Some((1, 2)));
-    assert_eq!(bounds(10), Some((512, 1024)));
-
-    // The `b` of a spread by the step, and the horizon of 7 days, which ends in `b` 30.
-    for s in [
-        0u64,
-        1,
-        2,
-        3,
-        4,
-        7,
-        8,
-        511,
-        512,
-        1023,
-        1024,
-        604_800_000,
-        (1 << 52) - 1,
-    ] {
-        let b = if s == 0 {
-            0
-        } else {
-            i8::try_from(u64::BITS - s.leading_zeros()).unwrap()
-        };
-        let (from, to) = bounds(b).unwrap();
-        assert!(from <= s && s < to, "{s} in b {b}: [{from}, {to})");
-    }
-    assert_eq!(bounds(30), Some((1 << 29, 1 << 30)));
-
-    // Every bucket reads back as it is written; the last ends at 2^52, the largest power of two below 2^53.
-    let mut end = 0;
-    for b in 0..=52 {
-        let bucket = SpreadBucket::from_b(b).unwrap();
-        assert_eq!(bucket.from_ms, end, "b {b}");
-        end = bucket.to_ms;
-        let text = serde_json::to_string(&bucket).unwrap();
-        assert_eq!(
-            text,
-            format!(
-                r#"{{"from_ms":{},"to_ms":{}}}"#,
-                bucket.from_ms, bucket.to_ms
-            )
-        );
-        assert_eq!(serde_json::from_str::<SpreadBucket>(&text).unwrap(), bucket);
-    }
-    assert_eq!(end, 1 << 52);
-    for b in [i8::MIN, -1, 53, i8::MAX] {
-        assert_eq!(bounds(b), None, "b {b}");
-    }
-    for (from, to) in [
-        (0, 2),
-        (1, 1),
-        (1, 3),
-        (2, 1),
-        (3, 4),
-        (512, 1023),
-        (1_u64 << 52, 1_u64 << 53),
-    ] {
-        let err = serde_json::from_value::<SpreadBucket>(json!({ "from_ms": from, "to_ms": to }))
-            .unwrap_err();
-        assert!(
-            err.to_string().contains("a bucket of the spread"),
-            "[{from}, {to}): {err}"
-        );
-    }
-}
-
 /// The golden `name` with `edit`, read into its type and written back; the error of the type when it refuses it.
 fn golden_with(name: &str, edit: impl FnOnce(&mut Value)) -> (Value, Result<Value, String>) {
     let mut doc: Value = serde_json::from_str(&golden(name)).unwrap();
@@ -4334,18 +4244,17 @@ fn v08_unknown_is_never_zero() {
 
 /// The documents whose numbers are of sightings (docs/spec/api.md#res-stats, "A month that is not recorded"); that of one
 /// relay has them in its parts.
-const OF_SIGHTINGS: [&str; 8] = [
+const OF_SIGHTINGS: [&str; 7] = [
     "stats.replication",
     "stats.delay",
     "stats.overlap",
-    "stats.arrival_spread",
     "stats.deletion_compliance",
     "stats.no_holder_left",
     "stats.selective_absence",
     "stats.one_group",
 ];
 
-/// Property: a value of a closed list (the band of k, `meaning`, `explanations`) reads only as written. Source of truth:
+/// Property: a value of a closed list (`meaning`, `explanations`) reads only as written. Source of truth:
 /// docs/spec/statistics.md#v08 and its sections.
 #[test]
 fn v08_closed_lists() {
@@ -4358,7 +4267,6 @@ fn v08_closed_lists() {
         .cloned()
         .collect();
     for (name, path, value) in [
-        ("stats.arrival_spread", "/items/1/k_band", json!(4)),
         ("stats.selective_absence", "/explanations", json!(reversed)),
         (
             "stats.selective_absence",
@@ -4370,7 +4278,6 @@ fn v08_closed_lists() {
         assert!(back.is_err(), "{name}{path} = {value}");
     }
     for name in [
-        "stats.arrival_spread",
         "stats.spot_checks",
         "stats.deletion_compliance",
         "stats.no_holder_left",
@@ -4384,15 +4291,6 @@ fn v08_closed_lists() {
             d["meaning"] = json!("the relays that lose events");
         });
         assert!(back.is_err(), "{name}: another meaning");
-    }
-
-    // The band of k: the six values of the column `kb`, by their lower bound, and no other byte.
-    for kb in 0..=u8::MAX {
-        let band = KBand::try_from(kb);
-        assert_eq!(band.is_ok(), [2, 3, 5, 10, 20, 50].contains(&kb), "{kb}");
-        if let Ok(band) = band {
-            assert_eq!(u8::from(band), kb);
-        }
     }
 }
 
@@ -4430,7 +4328,6 @@ fn without_links(text: &str) -> String {
 #[test]
 fn v08_words_of_their_sections() {
     for (name, anchor) in [
-        ("stats.arrival_spread", "arrival-spread"),
         ("stats.spot_checks", "id-checks"),
         ("stats.deletion_compliance", "deletion-compliance"),
         ("stats.no_holder_left", "no-holder-left"),
@@ -4880,13 +4777,6 @@ fn empty_page(name: &str, keys: &[&str]) {
         assert_eq!(serde_json::from_str::<Value>(&read).unwrap(), null);
         assert_eq!(schema_errors(name, &null), Vec::<String>::new(), "{name}");
     }
-}
-
-/// Property: a filter of recorded months with no row of arrival spread answers `"items": []`, a page that reads,
-/// prints again to the same bytes and validates. Source of truth: api.md#pagination (`items` is a list, of any length).
-#[test]
-fn arrival_spread_empty_page() {
-    empty_page("stats.arrival_spread", &["items"]);
 }
 
 /// Property: a relay or month with no id check answers `"items": []`, a page that reads, prints again to the same

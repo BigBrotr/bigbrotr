@@ -423,12 +423,19 @@ The tables of `core::questions` (`arrival_spread`; every other one is still of t
 - *The name comes last.* `counted` holds for each table one row of what stands (its last day, its relay map, its rule, its fills and how many rows they wrote) and one of a count of all on its way. Both are written in one insert, the last statement of a piece. So a piece that a kill ends at any statement has changed nothing for a reader: it is counted again, under new numbers.
 - *The next piece*, in this order: the days that have closed, by the map that the table is of; then, for a count of all, one month of `created_at`. All is counted again when nothing is named, when a part of the rows is lost, when the rule is another one (the text of the statement and of the views that it reads), and when a new relay map moves an address with a live arrival. The numbers before stand until its end.
 - *A new relay map* asks one question first: has an address that it moves rows in what is counted. Without one it is only named, for it changes no number. No stranger brings more than one map in 7 days, whatever the number of addresses in it ([data.md#canonical](data.md#canonical)). The numbers of removed months stay by the map of their time.
-- *No lock.* A piece looks before its work, and once more just before it names its fills, what removals took and when `counted` was last written. With another answer it names nothing and is counted again alone. So of two that count at once the first one holds, and who asks for a new count in the middle of a piece gets it.
+- *No lock.* A piece looks before its work, and once more just before it names its fills, what removals took and when `counted` was last written. With another answer it names nothing and is counted again alone. So of two that count at once the first one holds. A person who asks for a count of all is told of a piece that wrote over the request in the same moment, and the command makes it again by itself.
 - *A removal never waits for a count.* It says in `prune_log` what it takes before it takes the first row (`removed_whole`). What was taken comes from the rows that stand, or, after a restore, from the copies of the removal ([data.md#prune-stats](data.md#prune-stats)).
 - *What does not fit* in the memory of a statement is cut in two by `created_at`, and in one second by the id. One event needs 6 MB when 100,000 addresses gave it.
 - *What nobody names* is deleted a day later: a reader that began before can still read it until then.
 
 `derived_state` says of such a table what `counted` says, for the status, the doctor and the pages of the others.
+
+<a id="asked"></a>**How they are asked.** One file for each question (`QUESTIONS` of `core::questions`) has its words, its one statement, its row and its picture. The command, the resource, the file and the page are made from it, so a new question is a new file.
+
+- *What names a number*: the question, the day that it goes to (`as_of`), the relay map, and the rule. With the same four a number is the same for ever, and the document and the line to cite have them. The statement of the rows gives the name with them, from the same state of the tables, so a count of all that ends in between is seen and the answer begins again.
+- *A later page* is the same answer after so many rows. Its cursor holds the day and what names the numbers: a day more changes nothing for the walk, and after a count of all, or for another request, the cursor is refused.
+- *A file* is one statement that is sent on as it is read, whatever its number of rows. One that stops in the middle ends the connection, so nobody takes a part for the whole.
+- *No row* has one reason: not counted yet, with the day that brings the first numbers; not collected; not recorded; or nothing found.
 
 <a id="rebuild"></a>
 ## Rebuilds

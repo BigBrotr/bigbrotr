@@ -3,7 +3,6 @@
 //! its numbers as a `Question`; where the page is, what its words mean, how old its numbers are and how to cite them
 //! are said here.
 
-mod arrival_spread;
 mod author_volume;
 mod authors;
 mod cited;
@@ -92,7 +91,6 @@ pub(super) fn pages(pages: Pages) -> Pages {
     let pages = of::<zaps::Amounts>(pages);
     let pages = of::<cited::Cited>(pages);
     let pages = of::<overlap::Pairs>(pages);
-    let pages = of::<arrival_spread::Spread>(pages);
     let pages = of::<spot_checks::Answers>(pages);
     let pages = of::<deletion_compliance::Targets>(pages);
     let pages = of::<no_holder_left::NoneLeft>(pages);

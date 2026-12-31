@@ -2,22 +2,43 @@
 
 use std::fmt;
 
-use schemars::{JsonSchema, Schema, SchemaGenerator, schema_for};
+use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
+
+use crate::doc::schema_of;
 
 /// A row as the engine gives it, an item of the document and a line of the file, and how it is shown.
 pub trait Row: Serialize + DeserializeOwned + JsonSchema {
     /// The columns of a table: the head of each, and its cell of a row.
     const COLUMNS: &'static [(&'static str, fn(&Self) -> Cell)];
 
-    /// The one number that answers, then the sentence around it. Empty without a row.
-    fn said(rows: &[Self]) -> Vec<Word>;
+    /// What the numbers of `by_month` are.
+    const BY_MONTH: &'static str;
+
+    /// The one number of the row, then the sentence around it.
+    fn said(&self) -> Vec<Word>;
+
+    /// Its number in a table of the months: the month, the column, the number.
+    fn by_month(&self) -> (String, Cell, Cell);
+
+    /// What the lines of the picture are, and what its axis is. A picture is of one month and one kind.
+    const PICTURE: [&'static str; 2];
+
+    fn line(&self) -> Line;
+}
+
+/// How long it took until a half, 95 % and all of `events` were there: each less than so many milliseconds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub of: Cell,
+    pub events: u64,
+    pub within_ms: [u32; 3],
 }
 
 /// What stands in a cell. The terminal and the page write it each in its own way.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cell {
     /// `YYYY-MM`.
     Month(String),
@@ -39,9 +60,16 @@ pub enum Word {
 /// The rows of an answer as they are shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Table {
+    /// Of the first row; empty without one.
     pub said: Vec<Word>,
     pub heads: Vec<&'static str>,
     pub rows: Vec<Vec<Cell>>,
+    /// `Row::BY_MONTH`.
+    pub of_months: &'static str,
+    pub by_month: Vec<(String, Cell, Cell)>,
+    /// `Row::PICTURE`.
+    pub picture: [&'static str; 2],
+    pub lines: Vec<Line>,
 }
 
 /// The type of the rows of one question, with its name forgotten, so that all questions stand in one list.
@@ -70,7 +98,7 @@ impl fmt::Debug for Rows {
 }
 
 fn names<R: Row>() -> Vec<String> {
-    let schema = schema_for!(R);
+    let schema = schema_of::<R>();
     let names = schema.get("required").and_then(|names| names.as_array());
     let names = names.into_iter().flatten().filter_map(|name| name.as_str());
     names.map(str::to_owned).collect()
@@ -81,8 +109,12 @@ fn table<R: Row>(rows: &[Box<RawValue>]) -> serde_json::Result<Table> {
     let rows: Vec<R> = rows.collect::<serde_json::Result<_>>()?;
     let cells = |row| R::COLUMNS.iter().map(|(_, cell)| cell(row)).collect();
     Ok(Table {
-        said: R::said(&rows),
+        said: rows.first().map(R::said).unwrap_or_default(),
         heads: R::COLUMNS.iter().map(|(head, _)| *head).collect(),
         rows: rows.iter().map(cells).collect(),
+        of_months: R::BY_MONTH,
+        by_month: rows.iter().map(R::by_month).collect(),
+        picture: R::PICTURE,
+        lines: rows.iter().map(R::line).collect(),
     })
 }

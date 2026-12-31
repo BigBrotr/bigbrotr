@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block main %}
+<nav class="back" aria-label="Where this page is">{% if let Some(index) = index %}<a href="{{ index }}">Statistics</a>{% else %}Statistics{% endif %}</nav>
+{{ title }}
+{%- for notice in notices %}
+{{ notice }}
+{%- endfor %}
+{{ said }}
+<section class="block over" id="picture" aria-label="The picture">
+{{ choices }}
+<details class="filters"{% if is_open %} open{% endif %}><summary>Other months and kinds</summary><form class="form" action="{{ path }}" method="get">{% for field in fields %}{{ field }}{% endfor %}{% for (name, value) in others %}<input type="hidden" name="{{ fmt::field(name) }}" value="{{ fmt::field(value) }}">{% endfor %}<div class="f go"><button class="btn primary">Show</button></div></form></details>
+{{ picture }}
+{%- for note in notes %}
+<p class="denom">{{ note }}</p>
+{%- endfor %}
+</section>
+{%- for block in blocks %}
+<section class="block" id="{{ block.id }}" aria-labelledby="h-{{ block.id }}"><div class="head"><h2 id="h-{{ block.id }}">{{ block.head }}</h2></div>{{ block.body }}</section>
+{%- endfor %}
+{% endblock %}

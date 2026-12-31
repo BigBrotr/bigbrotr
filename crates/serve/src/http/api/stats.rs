@@ -1,16 +1,16 @@
 //! The statistics questions (docs/spec/api.md#res-stats). A parameter that a question does not take is refused.
 
 use bigbrotr_core::doc::{
-    AuthorVolumeDoc, AuthorsDoc, CitedDoc, CountBy, DeletionComplianceDoc,
-    DeletionsDoc, NoHolderLeftDoc, OneGroupDoc, OverlapDoc, RelayCensusDoc, RelayReachDoc,
-    ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc, StatsEventsDoc,
-    StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, ZapsDoc,
+    AuthorVolumeDoc, AuthorsDoc, CitedDoc, CountBy, DeletionComplianceDoc, DeletionsDoc,
+    NoHolderLeftDoc, OneGroupDoc, OverlapDoc, RelayCensusDoc, RelayReachDoc, ReplicationDoc,
+    SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc,
+    StatsRelayDoc, StatsSummaryDoc, ZapsDoc,
 };
 use bigbrotr_query::stats::{
-    self, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
-    DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OneGroupAsk, OverlapAsk, Paging, Range,
-    RelayAsk, RelayCensusAsk, RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Since,
-    SpotChecksAsk, SummaryAsk, When, Zapped, ZapsAsk, insert_day,
+    self, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk, DeletionsAsk,
+    EventsAsk, GroupsAsk, NoHolderLeftAsk, OneGroupAsk, OverlapAsk, Paging, Range, RelayAsk,
+    RelayCensusAsk, RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Since, SpotChecksAsk,
+    SummaryAsk, When, Zapped, ZapsAsk, insert_day,
 };
 
 use bigbrotr_core::time::End;

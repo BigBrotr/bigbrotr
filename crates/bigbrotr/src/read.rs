@@ -12,8 +12,8 @@ use bigbrotr_core::nip19::{AUTHOR_FORMS, Input, decode, encode};
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_query::meta::{self, About};
 use bigbrotr_query::stats::{
-    self, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
-    DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OneGroupAsk, OverlapAsk, Paging, RelayAsk,
+    self, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk, DeletionsAsk,
+    EventsAsk, GroupsAsk, NoHolderLeftAsk, OneGroupAsk, OverlapAsk, Paging, RelayAsk,
     RelayCensusAsk, RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Sort, SpotCheckSort,
     SpotChecksAsk, SummaryAsk, When, Zapped, ZapsAsk,
 };
@@ -36,6 +36,7 @@ use crate::cli::{self, Class, Failure, Global, Out, Style, relay_named};
 use crate::config::Config;
 use crate::date::Date;
 use crate::login::User;
+use crate::question::Word;
 use crate::render;
 
 /// The items of a page with no `--limit`, as in the API.
@@ -235,7 +236,11 @@ fn ends(range: &Range) -> (Option<DayOrMonth>, Option<DayOrMonth>) {
 }
 
 /// Runs `ask` on the query core, as `reader` when the URL names no user.
-pub(crate) fn on_core(global: &Global, out: &Out, ask: impl AsyncFnOnce(Query) -> Result<u8, Failure>) -> u8 {
+pub(crate) fn on_core(
+    global: &Global,
+    out: &Out,
+    ask: impl AsyncFnOnce(Query) -> Result<u8, Failure>,
+) -> u8 {
     // The file says which kinds the record holds: an empty answer about the others would read as "none exist".
     let (config, _) = crate::file_to_read(global);
     with_core(&config, out, ask)

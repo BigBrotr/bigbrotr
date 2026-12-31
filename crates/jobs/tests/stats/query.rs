@@ -7,8 +7,8 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{KindPolicy, Level};
 use bigbrotr_query::stats::{
-    self, ArrivalSpreadAsk, DelayAsk, DeletionComplianceAsk, NoHolderLeftAsk, Paging, Range,
-    RelayAsk, SelectiveAbsenceAsk, SpotChecksAsk,
+    self, DelayAsk, DeletionComplianceAsk, NoHolderLeftAsk, Paging, Range, RelayAsk,
+    SelectiveAbsenceAsk, SpotChecksAsk,
 };
 use bigbrotr_query::{Budget, By, Collect, CoverageFilter, Query, RelayFilter, Relays};
 use bigbrotr_store::coordination::Coordination;
@@ -399,14 +399,9 @@ const WHOLE: Paging<'static> = Paging {
 };
 
 /// The answers that the second statistics set keeps for every insert day, at the end of `as_of`, without their cost:
-/// the arrival spread, the spot checks, the delays of the first arrivals, and of the document of two relays the two
-/// parts of that set.
-async fn kept_per_insert_day(q: &Query, as_of: i32) -> [Value; 4] {
+/// the spot checks, the delays of the first arrivals, and of the document of two relays the two parts of that set.
+async fn kept_per_insert_day(q: &Query, as_of: i32) -> [Value; 3] {
     let as_of = Some(u16::try_from(as_of).unwrap());
-    let spreads = ArrivalSpreadAsk {
-        as_of,
-        ..ArrivalSpreadAsk::default()
-    };
     let checks = SpotChecksAsk {
         as_of,
         ..SpotChecksAsk::default()
@@ -415,7 +410,6 @@ async fn kept_per_insert_day(q: &Query, as_of: i32) -> [Value; 4] {
         as_of,
         ..DelayAsk::default()
     };
-    let spreads = stats::arrival_spread(q, &spreads, WHOLE, ANSWER).await;
     let checks = stats::spot_checks(q, &checks, WHOLE, ANSWER).await;
     let delays = stats::delay(q, &delays, WHOLE, ANSWER).await;
     let mut relays = Vec::new();
@@ -432,7 +426,6 @@ async fn kept_per_insert_day(q: &Query, as_of: i32) -> [Value; 4] {
         relays.push(json!([doc["arrival_delay"], doc["removals"], doc["cut"]]));
     }
     [
-        without_cost(serde_json::to_value(spreads.unwrap()).unwrap()),
         without_cost(serde_json::to_value(checks.unwrap()).unwrap()),
         without_cost(serde_json::to_value(delays.unwrap()).unwrap()),
         json!({"items": relays, "complete_to": complete_to}),
@@ -440,16 +433,14 @@ async fn kept_per_insert_day(q: &Query, as_of: i32) -> [Value; 4] {
 }
 
 /// The tables of `kept_per_insert_day`.
-const KEPT: [&str; 5] = [
-    "arrival_spread",
+const KEPT: [&str; 4] = [
     "id_checks",
     "delay_first",
     "relay_lag",
     "relay_removal_month",
 ];
 
-// Property (`stats::analytics_as_of`): the arrival spread,
-// the spot checks, the delays of the first arrivals, and the arrival delay and the removals of a relay at the end of an
+// Property (`stats::analytics_as_of`): the spot checks, the delays of the first arrivals, and the arrival delay and the removals of a relay at the end of an
 // insert day are the same answer again after one more insert day and a rebuild of their tables; only the newest closed
 // day in it moves. Source of truth: the answers that were saved before.
 #[tokio::test]
@@ -471,10 +462,9 @@ async fn analytics_as_of() {
     for doc in saved.iter().flatten() {
         assert_eq!(doc["complete_to"], "2026-12-11");
     }
-    // the check of the second day is not in the answer of the first one, and the spread is of the third day
-    let [[first, ..], [spread, checks, delays, relays]] = &saved;
-    assert_eq!(first["items"], json!([]));
-    assert_ne!(spread["items"], json!([]));
+    // the check of the second day is not in the answer of the first one
+    let [[first, ..], [checks, delays, relays]] = &saved;
+    assert_ne!(checks["items"], first["items"]);
     assert_ne!(checks["items"], json!([]));
     assert_ne!(delays["items"], json!([]));
     let parts = relays["items"].as_array().unwrap();
@@ -514,7 +504,7 @@ async fn analytics_as_of() {
         }
     }
     let now = kept_per_insert_day(&q, D + 3).await;
-    for (now, before) in now.iter().zip(&saved[1]).skip(1) {
+    for (now, before) in now.iter().zip(&saved[1]) {
         assert_ne!(now["items"], before["items"]);
     }
 }

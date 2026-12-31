@@ -1710,10 +1710,13 @@ fn values_have_labels() {
     assert!(over >= 4, "{over}");
 }
 
+/// What the rows of `chart::spread` are, and what its axis is.
+const AXIS: [&str; 2] = ["the notes of November", "from the first arrival"];
+
 /// Every form with every kind of value, and the charts that have nothing or next to nothing to draw.
 fn every_form() -> Vec<(&'static str, String)> {
     let spread = Spread {
-        relays: "10 to 19",
+        name: "10 to 19 relays".to_owned(),
         events: 7,
         within: [1, 604_800_000, 604_800_000].map(|ms| (ms, Html::text("under 7 d"))),
     };
@@ -1734,7 +1737,7 @@ fn every_form() -> Vec<(&'static str, String)> {
         ("no value", all_gaps),
         ("two years", whole(&[1e9; 731])),
     ];
-    let spread = chart::spread(&frame("p"), &[spread.clone(), spread]);
+    let spread = chart::spread(&frame("p"), AXIS, &[spread.clone(), spread]);
     let mut out = vec![("spread", format!("{}{}", spread.figure, spread.numbers))];
     for (name, values) in inputs {
         let two = [
@@ -3799,17 +3802,17 @@ fn a_line_has_its_name() {
 // with the events. Source of truth: the times of the fixture; the axis `log10(1 + ms)` by hand.
 #[test]
 fn spread_has_two_marks() {
-    let row = |relays, events, within: [u64; 3]| Spread {
-        relays,
+    let row = |name: &str, events, within: [u64; 3]| Spread {
+        name: name.to_owned(),
         events,
         within: within.map(|ms| (ms, Html::text(&format!("under {ms} ms")))),
     };
     let rows = [
-        row("2", 900, [16, 64, 128]),
-        row("3 to 4", 500, [512, 8_192, 65_536]),
-        row("50 or more", 1, [4_096, 4_096, 4_096]),
+        row("2 relays", 900, [16, 64, 128]),
+        row("3 to 4 relays", 500, [512, 8_192, 65_536]),
+        row("50 or more relays", 1, [4_096, 4_096, 4_096]),
     ];
-    let html = chart::spread(&frame("s"), &rows);
+    let html = chart::spread(&frame("s"), AXIS, &rows);
     let found = tags(html.figure.as_str());
     assert_eq!(
         key(&found),
@@ -3851,7 +3854,7 @@ fn spread_has_two_marks() {
         ]
     );
     assert!(
-        chart::spread(&frame("s"), &[])
+        chart::spread(&frame("s"), AXIS, &[])
             .figure
             .as_str()
             .contains("the document counts nothing")

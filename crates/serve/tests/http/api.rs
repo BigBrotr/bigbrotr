@@ -14,9 +14,9 @@ use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{EventId, Method, PubKey};
 use bigbrotr_query::meta;
 use bigbrotr_query::stats::{
-    self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
-    DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OneGroupAsk, OverlapAsk, Paging, Range,
-    RelayAsk, RelayCensusAsk, RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, SpotCheckSort,
+    self, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk, DeletionsAsk,
+    EventsAsk, GroupsAsk, NoHolderLeftAsk, OneGroupAsk, OverlapAsk, Paging, Range, RelayAsk,
+    RelayCensusAsk, RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, SpotCheckSort,
     SpotChecksAsk, SummaryAsk, Zapped, ZapsAsk,
 };
 use bigbrotr_query::{
@@ -401,7 +401,7 @@ async fn stats_routes_equal_query() {
     same(addr, target, doc, "wss://r1.example").await;
 }
 
-// Property (`http::analytics_routes_equal_query`): the same for the five analytics questions and the relay reach, with
+// Property (`http::analytics_routes_equal_query`): the same for the other analytics questions and the relay reach, with
 // each parameter of the route; a cut by insert day is `422 cut-not-kept` where the question keeps only its last state,
 // with the section that says how to get the number, and an answer where it keeps the days. Source of truth: as above, and
 // docs/spec/api.md#cut ("Where it is not").
@@ -415,28 +415,6 @@ async fn analytics_routes_equal_query() {
         limit: 100,
         after: None,
     };
-
-    let ask = ArrivalSpreadAsk {
-        range,
-        kinds: vec![1],
-        sort: stats::Sort::Events,
-        as_of: Some(20_796),
-    };
-    let doc = stats::arrival_spread(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/arrival-spread?month=2026-11&kinds=1&as_of=2026-12-09&sort=events";
-    same(addr, target, doc, "\"events\":9").await;
-    let first = Paging { limit: 1, ..page };
-    let doc = stats::arrival_spread(q, &ArrivalSpreadAsk::default(), first, ANSWER).await;
-    let next = doc.as_ref().unwrap().page.next.clone().unwrap();
-    let target = "/v1/stats/arrival-spread?limit=1";
-    same(addr, target, doc, "\"events\":9").await;
-    let second = Paging {
-        limit: 1,
-        after: Some(&next),
-    };
-    let doc = stats::arrival_spread(q, &ArrivalSpreadAsk::default(), second, ANSWER).await;
-    let target = format!("/v1/stats/arrival-spread?limit=1&cursor={next}");
-    same(addr, &target, doc, "\"events\":5").await;
 
     // 19 answers on ids that the relay said not to have: a share from 19, none from 20
     let ask = SpotChecksAsk {
@@ -787,7 +765,7 @@ async fn refused_by_name() {
         ),
         (
             "/v1/stats/arrival-spread?relay=wss://r1.example&sort=marker".to_owned(),
-            json!(["sort", "relay"]),
+            json!(["relay", "sort"]),
         ),
         (
             "/v1/stats/spot-checks?kinds=1&sort=marker&min_answers=-1".to_owned(),

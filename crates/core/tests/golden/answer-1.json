@@ -1,0 +1,32 @@
+{
+  "format": "bigbrotr.answer/1",
+  "question": "arrival-spread",
+  "as_of": "2026-12-09",
+  "counted_to": "2026-12-01",
+  "relay_map": {
+    "version": 14,
+    "of": "2026-12-03"
+  },
+  "rule": "5f0c9a31",
+  "since": "2026-10",
+  "until": "2026-11",
+  "kinds": [
+    1
+  ],
+  "rows": [
+    {"month":"2026-11","kind":1,"relays_from":3,"events":115100,"half_under_ms":512,"most_under_ms":2048,"all_under_ms":65536,"steps":[[64,1200],[256,30500],[512,52000],[2048,28300],[65536,3100]]},
+    {"month":"2026-11","kind":1,"relays_from":2,"events":90000,"half_under_ms":512,"most_under_ms":4096,"all_under_ms":131072,"steps":[[128,41000],[512,38000],[4096,9000],[131072,2000]]}
+  ],
+  "why_none": null,
+  "months_not_recorded": [
+    "2026-10"
+  ],
+  "months_removed": [],
+  "counting": {
+    "table": "arrival_spread",
+    "done": 14,
+    "months": 38
+  },
+  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.10.0 · as of 2026-12-09 · relay map 14 · rule 5f0c9a31 · bigbrotr stats arrival-spread --since 2026-10 --until 2026-11 --kinds 1 --as-of 2026-12-09",
+  "next": "20796-2-3ad9e07c51b2f684"
+}

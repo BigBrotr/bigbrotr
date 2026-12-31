@@ -115,7 +115,7 @@ async fn questions(q: &Query) -> Vec<(&'static str, Value)> {
     }
     let mut all = ask![
         "events" events, "replication" replication, "authors" authors, "author-volume" author_volume, "cited" cited,
-        "delay" delay, "deletions" deletions, "overlap" overlap, "arrival-spread" arrival_spread,
+        "delay" delay, "deletions" deletions, "overlap" overlap,
         "spot-checks" spot_checks, "deletion-compliance" deletion_compliance, "no-holder-left" no_holder_left,
         "selective-absence" selective_absence, "relay-reach" relay_reach, "summary" summary, "zaps" zaps,
         "relay-census" relay_census, "one-group" one_group,

@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod analytics;
+mod answers;
 mod author;
 mod chart;
 mod choices;

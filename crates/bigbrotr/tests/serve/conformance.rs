@@ -398,10 +398,10 @@ pub(super) fn pairs(event: &str, author: &str, at: i64, month: &str) -> Vec<Pair
             "bigbrotr.stats.relay/1".into(),
         ),
         of(
-            "stats.arrival_spread",
+            "answer",
             &format!("stats arrival-spread --month {month} --kinds 1"),
             format!("/v1/stats/arrival-spread?month={month}&kinds=1"),
-            "/items/0/p50_ms/to_ms",
+            "/rows/0/half_under_ms",
             16.into(),
         ),
         stats("stats.author_volume", "author-volume"),

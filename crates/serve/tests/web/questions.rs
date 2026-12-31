@@ -1024,23 +1024,18 @@ async fn the_catalogue_says_why_there_is_no_number() {
             "{of_census}: {now}"
         );
     }
-    // the first rows of the arrival spread are later than the next count, but on an old installation that has its table
-    // to build again
-    for table in ["arrival_spread", "config_log"] {
-        ch(&lean, &format!("TRUNCATE TABLE {table}")).await;
-    }
-    ch(
-        &lean,
-        "ALTER TABLE derived_state DELETE WHERE tbl = 'arrival_spread' SETTINGS mutations_sync = 1",
-    )
-    .await;
-    for (days, wanted) in [
+    // the first rows of the arrival spread are later than the next count, but on an old installation that counts it for the
+    // first time
+    ch(&lean, "TRUNCATE TABLE config_log").await;
+    for (days, table, wanted) in [
         (
             1,
+            "arrival_spread",
             "not counted yet: an event has 7 days to arrive on other relays",
         ),
-        (60, "not counted yet"),
+        (60, "counted", "not counted yet"),
     ] {
+        ch(&lean, &format!("TRUNCATE TABLE {table}")).await;
         let start = format!(
             "INSERT INTO config_log (at, provenance, levels, since) \
              VALUES (toDateTime(toDate({D} - {days})), 'all', '{{\"default\":\"full\"}}', 0)"

@@ -13,8 +13,8 @@ use super::ask::{Range, next_month};
 use super::frame::{ByRun, Origin, Reads, Tables, first_off, runs, states, written};
 use super::headline::Log;
 use super::{
-    author_volume, authors, cited, delay, deletion_compliance, deletions, events,
-    new, no_holder_left, one_group, overlap, relay, relay_census, relay_reach, replication,
+    author_volume, authors, cited, delay, deletion_compliance, deletions, events, new,
+    no_holder_left, one_group, overlap, relay, relay_census, relay_reach, replication,
     selective_absence, spot_checks, zaps,
 };
 use crate::error::date;
@@ -27,7 +27,8 @@ const NO_MONTH: &str = "999999";
 
 /// The questions that the build answers, each with a route of its own.
 pub fn questions() -> impl Iterator<Item = (&'static StatsQuestion, &'static Built)> {
-    questions_of_the_build().filter(|(_, built)| new::of(built).is_some() || Source::of(built.question).is_some())
+    questions_of_the_build()
+        .filter(|(_, built)| new::of(built).is_some() || Source::of(built.question).is_some())
 }
 
 /// Every question that the build answers.

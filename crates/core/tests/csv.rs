@@ -5,10 +5,10 @@
 
 use bigbrotr_core::csv::Items;
 use bigbrotr_core::doc::{
-    ArrivalSpreadDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, DeletionComplianceDoc, DeletionsDoc,
-    NoHolderLeftDoc, OneGroupDoc, OverlapDoc, RelayCensusDoc, RelayReachDoc, RelaysDoc,
-    ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc, StatsEventsDoc,
-    StatsSummaryDoc, ZapTarget, Zaps, ZapsDoc,
+    AuthorVolumeDoc, AuthorsDoc, CitedDoc, DeletionComplianceDoc, DeletionsDoc, NoHolderLeftDoc,
+    OneGroupDoc, OverlapDoc, RelayCensusDoc, RelayReachDoc, RelaysDoc, ReplicationDoc,
+    SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsSummaryDoc, ZapTarget,
+    Zaps, ZapsDoc,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -153,7 +153,6 @@ fn equals_json() {
     check::<OverlapDoc>("stats.overlap", &golden("stats.overlap"));
     check::<StatsSummaryDoc>("stats.summary", &golden("stats.summary"));
     // the first items are of a month that is not recorded, with no value but the month
-    check::<ArrivalSpreadDoc>("stats.arrival_spread", &golden("stats.arrival_spread"));
     check::<NoHolderLeftDoc>("stats.no_holder_left", &golden("stats.no_holder_left"));
     check::<SpotChecksDoc>("stats.spot_checks", &golden("stats.spot_checks"));
     let name = "stats.deletion_compliance";

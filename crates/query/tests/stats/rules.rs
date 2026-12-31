@@ -11,7 +11,6 @@ const KEYS: [&str; 9] = [
     "relay",
     "author",
     "kind",
-    "k_band",
     "by",
     "name",
     "target_type",
@@ -19,8 +18,7 @@ const KEYS: [&str; 9] = [
 ];
 
 /// The questions with a rule here.
-const HELD: [&str; 8] = [
-    "arrival_spread",
+const HELD: [&str; 7] = [
     "deletion_compliance",
     "no_holder_left",
     "one_group",
@@ -95,17 +93,6 @@ fn are_apart<'d>(items: impl Iterator<Item = &'d Item>) -> bool {
 
 fn fits(question: &str, params: &Value, item: &Item) -> bool {
     match question {
-        "arrival_spread" => {
-            let buckets = item["buckets"].as_array().unwrap();
-            let from = |bucket: &Value| bucket["from_ms"].as_u64().unwrap();
-            let events = buckets.iter().map(|b| b["events"].as_u64().unwrap());
-            let ranks = ["p50_ms", "p95_ms", "max_ms"].map(|rank| from(&item[rank]));
-            n(item, "events") > 0
-                && events.sum::<u64>() == n(item, "events")
-                && buckets.is_sorted_by_key(from)
-                && ranks.is_sorted()
-                && buckets.last().map(from) == Some(ranks[2])
-        }
         "deletion_compliance" => {
             let classes = ["still_served", "still_announced", "removed", "unknown"];
             classes.map(|class| n(item, class)).iter().sum::<u64>() == n(item, "told")

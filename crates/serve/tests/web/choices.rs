@@ -24,11 +24,8 @@ fn choices_of(question: &str, param: &Value) -> Vec<String> {
     }
     let value = match of {
         "family" => "note",
-        // beside each other a kind has a chart, and each row its kind; the spread has one kind a page
-        "kinds" if question != "arrival-spread" => {
-            return ["kinds=7", "kinds=1,7"].map(str::to_owned).into();
-        }
-        "kinds" => "7",
+        // beside each other a kind has a chart, and each row its kind
+        "kinds" => return ["kinds=7", "kinds=1,7"].map(str::to_owned).into(),
         "relay" => "wss://r7.example",
         // the two relays of a pair go together
         "relay_a" => "wss://r1.example&relay_b=wss://r3.example",
@@ -226,7 +223,8 @@ async fn cites_what_it_shows(db: &TempDb, is_here: impl Fn(&Value) -> bool) {
                 continue;
             };
             let read = rows(db, sql).await;
-            let items = doc["items"].as_array().map_or(&[][..], Vec::as_slice);
+            let items = doc["items"].as_array().or_else(|| doc["rows"].as_array());
+            let items = items.map_or(&[][..], Vec::as_slice);
             let every: Vec<Value> = items.iter().flat_map(with_its_rows).collect();
             if read.is_empty() {
                 // a value that nothing in the record has: the document has no item of it, or one with no event, with an

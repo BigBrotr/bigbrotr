@@ -1038,10 +1038,9 @@ async fn the_pages_of_the_questions() {
         400,
         &["more than 6 kinds beside each other"],
     );
-    let target = "/stats/arrival-spread?kinds=1,7";
+    let target = "/stats/arrival-spread?kinds=a";
     let answer = asked(pages.addr, target, OPS).await;
-    let one = ["more than one kind: this page has a chart for each number of relays"];
-    pages.see(target, &answer, 400, &one);
+    pages.see(target, &answer, 400, &["is no kind from 0 to 65535"]);
 
     // more than ten billion sats in a month
     let zaps = format!(

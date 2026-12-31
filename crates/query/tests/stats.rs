@@ -30,10 +30,10 @@ use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Kind, Level, unix_ms};
 use bigbrotr_query::stats::{
-    self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
-    DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OneGroupAsk, OverlapAsk, Paging, Range,
-    RelayAsk, RelayCensusAsk, RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Since, Sort,
-    SpotChecksAsk, SummaryAsk, When, Zapped, ZapsAsk,
+    self, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk, DeletionsAsk,
+    EventsAsk, GroupsAsk, NoHolderLeftAsk, OneGroupAsk, OverlapAsk, Paging, Range, RelayAsk,
+    RelayCensusAsk, RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Since, Sort, SpotChecksAsk,
+    SummaryAsk, When, Zapped, ZapsAsk,
 };
 use bigbrotr_query::{Budget, By as CoverageBy, Collect, CoverageFilter, Query, ReadError, Relays};
 use bigbrotr_store::locator::Locator;
@@ -768,15 +768,6 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
             };
             serde_json::to_value(stats::deletions(q, &ask, page, ANSWER).await?)
         }
-        "arrival-spread" => {
-            let ask = ArrivalSpreadAsk {
-                range,
-                kinds,
-                sort,
-                as_of,
-            };
-            serde_json::to_value(stats::arrival_spread(q, &ask, page, ANSWER).await?)
-        }
         "spot-checks" => {
             let start = SpotChecksAsk::default();
             let sort = order.map(|word| serde_json::from_value(json!(word)).unwrap());
@@ -922,9 +913,6 @@ const COMMANDS: [&str; 59] = [
     "relay wss://b.example.com --since 2026-10 --until 2026-11",
     "relay wss://old.example.com",
     "relay wss://dormant.example.com",
-    "arrival-spread",
-    "arrival-spread --month 2026-11 --kinds 1",
-    "arrival-spread --month 2026-11 --sort events",
     "spot-checks",
     "spot-checks --month 2026-11 --relay wss://old.example.com --min-answers 21 --sort served_share",
     "spot-checks --sort relay",
@@ -1177,7 +1165,6 @@ async fn pages_have_one_cut() {
 #[tokio::test]
 async fn pages_have_one_cut_analytics() {
     let refusals = one_cut(&[
-        "arrival-spread",
         "spot-checks",
         "spot-checks --sort served_share",
         "spot-checks --sort relay",
@@ -2289,7 +2276,6 @@ async fn most_shared_events_first() {
         (format!("overlap --largest 3 --relay {A}"), "largest"),
         ("overlap --largest 1".to_owned(), "largest"),
         ("overlap --largest 1001".to_owned(), "largest"),
-        ("arrival-spread --sort events".to_owned(), "sort"),
         ("deletion-compliance --sort events".to_owned(), "sort"),
         (
             "selective-absence --since 2026-10 --until 2026-11 --sort events".to_owned(),
@@ -2872,7 +2858,6 @@ async fn as_of_not_kept() {
         "replication",
         "deletions",
         "relay wss://b.example.com",
-        "arrival-spread",
         "spot-checks",
     ];
     let refuses = async |day: &str, from: &str| {
@@ -3881,7 +3866,6 @@ async fn hostile_requests() {
         ("selective-absence --relay-share -0.1", "relay_share"),
         ("selective-absence --relay-share NaN", "relay_share"),
         ("spot-checks --since 2026-12 --until 2026-11", "since"),
-        ("arrival-spread --month 2026-13", "since"),
         ("relay-reach --days 0", "days"),
         ("relay-reach --days 367", "days"),
         (
@@ -3914,7 +3898,6 @@ async fn hostile_requests() {
             "delay",
             "deletions",
             "overlap",
-            "arrival-spread",
             "spot-checks",
             "deletion-compliance",
             "no-holder-left",

@@ -1,7 +1,5 @@
 //! `bigbrotr.answer/1`: the answer to a question of `core::questions`, in one form for all of them.
 
-use std::fmt;
-
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -20,6 +18,9 @@ pub struct Answer {
     pub question: String,
     /// The numbers are those at the end of this UTC day, `YYYY-MM-DD`; null before the first count.
     pub as_of: Option<String>,
+    /// The events are those that came first up to the end of this UTC day, `YYYY-MM-DD`: of the days after it not all is known
+    /// yet. Null before the first count.
+    pub counted_to: Option<String>,
     /// The map by which two addresses are one relay; null before the first count and while there is none.
     pub relay_map: Option<RelayMap>,
     /// What counts, as 8 hex digits: another number when a text of the count is another one. Null before the first count.
@@ -48,6 +49,54 @@ pub struct Answer {
     pub next: Option<String>,
 }
 
+impl Answer {
+    /// Whether the month `month` can get more events, as far as they are counted.
+    pub fn runs(&self, month: &str) -> bool {
+        self.counted_to
+            .as_ref()
+            .is_some_and(|day| day.starts_with(month))
+    }
+
+    /// What a reader has to know beside the rows, a sentence each, the reason why there is none first.
+    pub fn notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        notes.extend(match &self.why_none {
+            Some(WhyNone::NotCountedYet { first_day }) => Some(match first_day {
+                Some(day) => {
+                    format!("not counted yet: the first numbers come after the end of {day} (UTC)")
+                }
+                None => "not counted yet".to_owned(),
+            }),
+            Some(WhyNone::NotCollected) => Some("not collected by this installation".to_owned()),
+            Some(WhyNone::NothingFound) => Some("there is no such event".to_owned()),
+            // The months say it.
+            Some(WhyNone::NotRecorded) | None => None,
+        });
+        if !self.months_not_recorded.is_empty() {
+            let months = self.months_not_recorded.join(", ");
+            notes.push(format!(
+                "not recorded: this installation did not write down which relays had all of the events of {months}"
+            ));
+        }
+        if let (Some(as_of), Some(to)) = (&self.as_of, &self.counted_to) {
+            notes.push(format!(
+                "counted at the end of {as_of} (UTC): the events that came first up to {to}"
+            ));
+        }
+        if !self.months_removed.is_empty() {
+            let months = self.months_removed.join(", ");
+            notes.push(format!(
+                "removed from the record: {months}; the numbers are those of before"
+            ));
+        }
+        notes.extend(self.counting.as_ref().map(|of| {
+            let (done, months) = (of.done, of.months);
+            format!("all is counted again, {done} of {months} months are done; until the end these numbers stand")
+        }));
+        notes
+    }
+}
+
 /// The map of the addresses that are one relay.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RelayMap {
@@ -73,24 +122,6 @@ pub enum WhyNone {
     NotRecorded,
     /// It looked, and there is no such event.
     NothingFound,
-}
-
-impl fmt::Display for WhyNone {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            WhyNone::NotCountedYet {
-                first_day: Some(day),
-            } => write!(f, "not counted yet: the first numbers come after the end of {day} (UTC)"),
-            WhyNone::NotCountedYet { first_day: None } => {
-                f.write_str("not counted yet: the first count runs")
-            }
-            WhyNone::NotCollected => f.write_str("not collected by this installation"),
-            WhyNone::NotRecorded => f.write_str(
-                "not known: this installation did not write down which relays had the events",
-            ),
-            WhyNone::NothingFound => f.write_str("no such event"),
-        }
-    }
 }
 
 fn rows(generator: &mut SchemaGenerator) -> Schema {

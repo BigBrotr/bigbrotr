@@ -153,7 +153,9 @@ async fn cite_line() {
             cite.starts_with(&format!("Attic Observatory ({NPUB}) · ")),
             "{cite}"
         );
-        assert_eq!(doc["cut"]["source"]["npub"], NPUB, "{question}");
+        if let Some(cut) = doc.get("cut") {
+            assert_eq!(cut["source"]["npub"], NPUB, "{question}");
+        }
 
         let cited = [args(question), vec!["--cite"]].concat();
         let piped = bigbrotr(&cited, &both, "");
