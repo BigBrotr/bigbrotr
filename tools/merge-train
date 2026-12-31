@@ -114,8 +114,8 @@ critical issue), "since" (its last review comment or commit, else its creation: 
    A train whose tree passed before (.git/green-trees) is not gated again. When dev with all the PRs of the train has
    the tree of a full run that was started before (train/try-*), they merge at once: the train would run the same
    tests on the same files. Else the oldest PR that has such a run alone does. That run counts as a run of the
-   train does (passed_run). A flaky test in it is in the gate line, and the coordinator opens its issue, as a try opens
-   none: the train would run every test again only to name it once more. The other PRs are in the next train. The gate line logs the
+   train does (passed_run). Its flaky tests have their issues from the run
+   itself (ci.yml), and the gate line has their number. The other PRs are in the next train. The gate line logs the
    seconds, "N tests" when the gate prints them (a hosted run: the sum of its shares), the hosted run, "K flaky" when
    the gate counts flaky tests (a test that failed and passed its one retry: tools/gate; the hosted run opens the
    issue of each, ci.yml), and at its end "S test-s", the test seconds of the gate (tools/gate, the test time; a
@@ -1866,7 +1866,7 @@ def self_test():
         assert "!" + on_train in when("long") and "!" + on_train in when("fuzz-targets"), "no long job and no fuzz on a train branch"
         assert when("report") == "failure() && github.ref == 'refs/heads/dev'", "a reporter issue of a failed job only for dev"
         filed = job("tests").split("- name: One issue per flaky test\n")[1]
-        assert "github.ref == 'refs/heads/dev' || " + on_train in filed.split("\n")[0] and "&& !startsWith(github.ref, 'refs/heads/train/try-')" in filed.split("\n")[0] and "continue-on-error: true" in filed and "flaky: $test" in filed, "each share files its flaky tests, for dev and a train, not for a try"
+        assert "github.ref == 'refs/heads/dev' || " + on_train in filed.split("\n")[0] and "train/try-" not in filed.split("\n")[0] and "continue-on-error: true" in filed and "flaky: $test" in filed, "each share files its flaky tests, for dev, a train and a try"
         assert all("failed_%s: ${{ steps.failed.outputs.failed_%s }}" % (n, n) in job("tests") for n in re.search(r"part: \[(.*)\]", job("tests")).group(1).split(", ")), "each share gives its failed tests to the job report"
         assert not re.search(r"^  gate:", yml, re.M), "no job sums the others: it would wait for a runner"
         limits = lambda name, deep: [int(n) for n in re.findall(r"^ {%d}timeout-minutes: (\d+)" % deep, job(name), re.M)]  # 4: the job, 8: its steps

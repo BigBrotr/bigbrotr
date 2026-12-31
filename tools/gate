@@ -942,13 +942,13 @@ out of b" ] && [ -e "$ws/ran-a" ] && [ -e "$ws/ran-c" ] || fail "17. the self-te
   [ "$(tail -n 1 "$ws/calls")" = "test --workspace --locked --no-run $sel" ] || fail "12. a share ran tests after its build failed: $(cat "$ws/calls")"
   # The filled databases: made after the build and before the tests of the share that has the binary "questions", and of
   # no other; red, no test and no doc test runs, and no line of it reads as one of a test.
-  fill="test --workspace --locked --test questions -- --exact fill --nocapture"
+  fill=$(printf '%s\n' "at most 900" "test --workspace --locked --test questions -- --exact fill --nocapture")
   # its exit code, the tests that it ran, and what is to come of it: 0 with no test is red too
   for case in "0 1 0" "101 0 1" "124 0 1" "0 0 1"; do
     ends=${case%% *}; want=${case##* }; ran=${case#* }; ran="${ran% *} passed; 0 failed;"
     : > "$ws/calls"
     ( filled --lib --test both; filled --test questions_b
-      timeout() { [ "$1" = "$FILL_TIME" ] || return 9; shift; "$@"; }
+      timeout() { echo "at most $1" >> "$ws/calls"; shift; "$@"; }
       cargo() { echo "$*" >> "$ws/calls"; printf '%s\n' "     Summary [   0.012s] 2 tests run: 1 passed, 1 failed, 0 skipped" "  TRY 2 FAIL [   7.003s] (2/2) a::t m::x" "test result: ok. $ran"; return "$ends"; }; filled --lib --test questions ) > "$ws/log" 2>&1 &
     if wait $!; then got=0; else got=1; fi
     [ "$got" = "$want" ] && [ "$(cat "$ws/calls")" = "$fill" ] || fail "12. the fill ended with $got for $case: $(cat "$ws/calls" "$ws/log")"
