@@ -6,7 +6,7 @@ use bigbrotr_core::doc::{DISCOVERY, FailedTable, FirstCount, Missing, MissingWor
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus};
 
-use crate::denominator::month_name;
+use crate::coverage::month_name;
 use crate::first_count::COUNTING_S;
 use crate::status::{FAILED, field, runs};
 use crate::{Query, Rest};

@@ -9,8 +9,8 @@ use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_query::{CheckFilter, ReadingFilter, RelayFilter, country_code};
 
 use super::given::{
-    Between, CheckKind, CountedPer, Matching, OneRelay, Outcome, Paged, PagedOrFile, RelayOrder,
-    SessionMethod, Version,
+    Between, CheckKind, CountedPer, Matching, OneRelay, Outcome, Paged, PagedOrFile, ReadingMethod,
+    RelayOrder, Version,
 };
 use super::{Answer, Listed, clock};
 use crate::http::params::{self, Params};
@@ -103,7 +103,7 @@ async fn checks(caller: Caller, Relay(url): Relay, mut p: Params) -> Answer<Chec
 #[utoipa::path(
     get,
     path = "/v1/relays/{relay}/-/readings",
-    params(OneRelay, SessionMethod, Outcome, Between, Paged)
+    params(OneRelay, ReadingMethod, Outcome, Between, Paged)
 )]
 async fn readings(caller: Caller, Relay(url): Relay, mut p: Params) -> Answer<ReadingsDoc> {
     let (since, until) = p.range(clock);

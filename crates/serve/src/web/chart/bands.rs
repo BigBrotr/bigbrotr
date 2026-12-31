@@ -1,9 +1,9 @@
-//! Coverage bands: which windows of `created_at` the sessions of a relay asked for, and with which result.
+//! Coverage bands: which windows of `created_at` the readings of a relay asked for, and with which result.
 
 use std::cmp::Reverse;
 
-use bigbrotr_core::doc::{MethodCoverage, RelayCoverage, Window};
-use bigbrotr_core::{Method, session::Status};
+use bigbrotr_core::Method;
+use bigbrotr_core::doc::{MethodCoverage, ReadingOutcome, RelayCoverage, Window};
 
 use super::axis::{Tick, index};
 use super::draw::{Across, Drawing, FIELD, Form, Mark, Path, Pc, Px};
@@ -14,34 +14,26 @@ use crate::web::fmt;
 use crate::web::html::Html;
 use crate::web::state;
 
-/// The words of a time that no session asked for (docs/spec/web.md#relay).
-const NEVER: &str = "not asked";
+/// The words of a time of which no reading says anything.
+const NEVER: &str = "not read";
 
-/// The looks of a time, from the one that says the least on. Where sessions overlap, the last of them is what is known: a
-/// time that an `ok` session covers is covered, whatever another session of it ended with.
-const LOOKS: [(Form, &str); 5] = [
+/// The looks of a time, from the one that says the least on. Where readings overlap, the last of them is what is known: a
+/// time that one got through is covered, whatever came of another one.
+const LOOKS: [(Form, &str); 4] = [
     (&[("hatchbox", 0.0, HEIGHT)], NEVER),
-    (&[("band-out", 1.0, 10.0)], "still running"),
-    (&[("cell-ring", 0.75, 10.5)], "covers nothing"),
+    (&[("cell-ring", 0.75, 10.5)], "refused"),
     (
         &[("cell-half", 0.5, 11.0), ("cell-halffill", 6.0, 6.0)],
-        "covered up to a point",
+        "asked, not reached",
     ),
     (&[("cell-full", 2.0, 8.0)], "covered"),
 ];
 /// The same in the title of a band, before the time of each.
-const TIMES: [&str; 5] = [
-    NEVER,
-    "still running",
-    "covers nothing",
-    "covered up to a point",
-    "covered",
-];
+const TIMES: [&str; 4] = [NEVER, "refused", "asked, not reached", "covered"];
 const HOLE: usize = 0;
-const RUNNING: usize = 1;
-const NOTHING: usize = 2;
-const PARTLY: usize = 3;
-const COVERED: usize = 4;
+const REFUSED: usize = 1;
+const STOPPED: usize = 2;
+const COVERED: usize = 3;
 
 const HEIGHT: f64 = 12.0;
 /// The smallest band: the least width of its column in a table (`td.bandc` of the stylesheet).
@@ -67,7 +59,7 @@ const DAY: u64 = 86_400;
 pub struct Period {
     pub from: u64,
     pub to: u64,
-    /// It ends with the last closed day: the sessions of that day ended before the day did.
+    /// It ends now: the readings of today ended before now.
     pub is_last: bool,
 }
 
@@ -85,7 +77,7 @@ pub struct Band<'a> {
     relay: Option<&'a str>,
     /// The one method of the band.
     method: Option<Method>,
-    /// Each with the method that it is of; none for one that `ok` sessions of any method cover.
+    /// Each with the method that it is of; none for one that readings of any method got through.
     windows: Vec<(Option<Method>, &'a Window)>,
 }
 
@@ -98,8 +90,7 @@ impl<'a> Band<'a> {
         }
     }
 
-    /// What the methods of `item` gave together. A window that failed by more than one of them is of the one that covers a
-    /// part of it: a `neg` session that did not end `ok` covers nothing.
+    /// What the methods of `item` gave together. A window that more than one of them did not get to is of `req`.
     pub fn of_relay(item: &'a RelayCoverage) -> Band<'a> {
         if let [one] = &item.methods[..] {
             return Band::of_method(Some(&item.relay), one.method, &item.windows);
@@ -108,7 +99,7 @@ impl<'a> Band<'a> {
             let has = |of: &&MethodCoverage| {
                 let mut own = of.windows.iter();
                 own.any(|w| {
-                    w.status == window.status && w.t_from < window.t_to && window.t_from < w.t_to
+                    w.outcome == window.outcome && w.t_from < window.t_to && window.t_from < w.t_to
                 })
             };
             let by: Vec<Method> = item
@@ -127,7 +118,14 @@ impl<'a> Band<'a> {
             relay: Some(&item.relay),
             method: None,
             windows: windows
-                .map(|w| ((w.status != Status::Ok).then(|| failed_by(w)).flatten(), w))
+                .map(|w| {
+                    (
+                        (w.outcome != ReadingOutcome::Complete)
+                            .then(|| failed_by(w))
+                            .flatten(),
+                        w,
+                    )
+                })
                 .collect(),
         }
     }
@@ -154,7 +152,7 @@ struct Span {
     from: u64,
     to: u64,
     method: Option<Method>,
-    result: Option<Status>,
+    result: Option<ReadingOutcome>,
 }
 
 /// The bands without their figure, for the rows of a table that has the relay, the method and the share in its cells, in
@@ -215,18 +213,6 @@ pub fn band_lines(
     }
 }
 
-/// The look of a result. A `neg` session covers its window when it ends `ok` or when its visit ended before it: its
-/// row then holds the stretch that it covers (docs/spec/data.md#sessions).
-fn look(method: Option<Method>, status: Status) -> usize {
-    match status {
-        Status::Ok => COVERED,
-        Status::Open => RUNNING,
-        Status::NoCredit => PARTLY,
-        status if status.covers_nothing() || method == Some(Method::Neg) => NOTHING,
-        _ => PARTLY,
-    }
-}
-
 /// The windows that meet the axis, and between them the times that none of them asked for, from the oldest on.
 fn spans(axis: Period, band: &Band<'_>) -> Vec<Span> {
     let Period { from, to, .. } = axis;
@@ -238,7 +224,7 @@ fn spans(axis: Period, band: &Band<'_>) -> Vec<Span> {
             from: w.t_from,
             to: w.t_to,
             method: *method,
-            result: Some(w.status),
+            result: Some(w.outcome),
         })
         .collect();
     spans.sort_by_key(|span| (span.from, span.to));
@@ -262,7 +248,12 @@ fn spans(axis: Period, band: &Band<'_>) -> Vec<Span> {
 
 impl Span {
     fn look(&self) -> usize {
-        self.result.map_or(HOLE, |status| look(self.method, status))
+        match self.result {
+            None => HOLE,
+            Some(ReadingOutcome::Refused) => REFUSED,
+            Some(ReadingOutcome::Interrupted) => STOPPED,
+            Some(ReadingOutcome::Complete) => COVERED,
+        }
     }
 
     /// Its place on the band, in shares of it.
@@ -510,7 +501,7 @@ fn say(drawing: &mut Drawing, axis: Period, spans: &[Span], most: usize) {
     wide.truncate(most);
     wide.sort_by_key(|(span, _)| (span.from, span.to));
     for (span, (from, to)) in wide {
-        let result = span.result.map_or(NEVER, state::session);
+        let result = span.result.map_or(NEVER, state::outcome);
         let said = match span.method {
             Some(method) => format!("{} · {result}", state::method(method)),
             None => result.to_owned(),

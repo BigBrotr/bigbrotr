@@ -136,7 +136,6 @@ fn removals(style: &Style, doc: &RelayDoc) -> Option<Line> {
         format!("{month}: superseded {}", count(style, r.superseded)),
         format!("deleted {deleted}"),
         format!("expired {}", count(style, r.expired)),
-        format!("retention {}", count(style, r.retention)),
     ];
     // A small share is no 0: these are rows that were lost.
     let share = match r.unexplained_share {

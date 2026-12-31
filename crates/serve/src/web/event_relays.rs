@@ -2,9 +2,7 @@
 //! `/events/{id}?presence=absent`.
 
 use askama::Template;
-use bigbrotr_core::doc::{
-    EventRelay, EventRelaysDoc, PresenceWord, Proof, RemovalCause, UnknownReason,
-};
+use bigbrotr_core::doc::{EventRelay, EventRelaysDoc, PresenceWord, Proof, UnknownReason};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::escape;
 use bigbrotr_query::EventRelayFilter;
@@ -155,21 +153,30 @@ impl Why<'_> {
         fmt::instant(*ms, To::Milli)
     }
 
-    fn cause(&self, of: &Option<RemovalCause>) -> Html {
-        cause(*of)
+    /// What an `absent` stands on.
+    fn absence(&self) -> Option<&Proof> {
+        let of = self.item;
+        of.proof
+            .as_ref()
+            .filter(|_| of.presence == PresenceWord::Absent)
+    }
+
+    /// Of the last time that the event vanished.
+    fn cause(&self) -> Html {
+        cause(self.item.transitions.last().and_then(|last| last.cause))
     }
 }
 
 /// An unknown word and what it means (docs/spec/api.md#presence).
 fn why(why: UnknownReason) -> (&'static str, &'static str) {
     let means = match why {
-        UnknownReason::NotAsked => "no closed history session covers the time of the event yet",
-        UnknownReason::Refused => "the sessions over that time ended with a refusal of the relay",
+        UnknownReason::NotAsked => "no reading of history got to the time of the event yet",
+        UnknownReason::Refused => "the relay refused each reading that asked for that time",
         UnknownReason::NotProvable => {
-            "a session covered that time, but its answer cannot prove an absence"
+            "a reading asked for that time, but its answer cannot prove an absence"
         }
         UnknownReason::RestrictedKind => "relays serve this kind only to the keys it names",
-        UnknownReason::Removed => "the sessions of that time were removed here by prune or keep",
+        UnknownReason::Removed => "the copies of that time were removed here by prune or keep",
     };
     (reason(why), means)
 }

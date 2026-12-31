@@ -9,7 +9,7 @@ use axum::http::Uri;
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
     CollectionRole, EventDoc, EventPresence, EventRelay, GoneByCause, Missing, MissingWord,
-    PresenceWord, Proof, RemovalCause, Stored, TransitionState, UnknownByReason, UnknownReason,
+    PresenceWord, RemovalCause, Stored, TransitionState, UnknownByReason, UnknownReason,
 };
 use bigbrotr_core::nip19::{self, Coordinate, Input};
 use bigbrotr_core::policy::KindClass;
@@ -359,7 +359,6 @@ pub(super) fn cause(cause: Option<RemovalCause>) -> Html {
     }
     let (cause, is_open) = match cause {
         None => return Html::text("–"),
-        Some(RemovalCause::Retention) => ("retention", false),
         Some(RemovalCause::Superseded) => ("superseded", false),
         Some(RemovalCause::Deleted) => ("deleted", false),
         Some(RemovalCause::Expired) => ("expired", false),
@@ -378,7 +377,6 @@ struct Sighted {
     first_seen: Html,
     after: Html,
     later: Html,
-    session: Option<u64>,
 }
 
 fn sighted(context: &Context, seen: &[EventRelay]) -> First<Sighted> {
@@ -406,7 +404,6 @@ fn sighted(context: &Context, seen: &[EventRelay]) -> First<Sighted> {
                     (None, _) => Html::text("–"),
                 },
                 later: last.map_or_else(|| Html::text("–"), |t| later(t.change, t.at_ms)),
-                session: s.session,
             });
         }
     }
@@ -430,7 +427,7 @@ fn ahead(ms: i64, words: &str) -> Html {
     Html::of(&Ahead { time, words })
 }
 
-/// The last `gone` or `back` of a relay, as stored.
+/// The last time that the event appeared on a relay or vanished from it.
 fn later(change: TransitionState, at_ms: i64) -> Html {
     #[derive(Template)]
     #[template(source = "<code>{{ change }}</code> {{ at }}", ext = "html")]
@@ -439,38 +436,31 @@ fn later(change: TransitionState, at_ms: i64) -> Html {
         at: Html,
     }
     let change = match change {
-        TransitionState::Gone => "gone",
-        TransitionState::Back => "back",
+        TransitionState::Appeared => "appeared",
+        TransitionState::Vanished => "vanished",
     };
     let at = fmt::instant(at_ms, To::Minute);
     Html::of(&Later { change, at })
 }
 
-/// A relay that had the event and did not return it to a later audit.
+/// A relay that had the event, and that a later reading found without it.
 struct Gone {
     relay: Html,
     served: Html,
     at: Html,
-    session: u64,
-    /// What the audit wrote: a `gone` of this event, or a horizon that it is below.
-    change: &'static str,
     cause: Html,
 }
 
 fn gone(context: &Context, seen: &[EventRelay]) -> First<Gone> {
-    let rows = seen.iter().filter_map(|item| {
-        let (at_ms, session, change, why) = match item.proof.as_ref()? {
-            Proof::Transition(t) => (t.at_ms, t.session, "gone", t.cause),
-            Proof::Retention(r) => (r.at_ms, r.session, "horizon", Some(RemovalCause::Retention)),
-            Proof::Session(_) => return None,
-        };
+    let absent = |item: &&EventRelay| item.presence == PresenceWord::Absent;
+    let rows = seen.iter().filter(absent).filter_map(|item| {
+        let last = item.transitions.last()?;
+        (last.change == TransitionState::Vanished).then_some(())?;
         Some(Gone {
             relay: relay::link(context, &item.relay),
             served: Html::text(&fmt::moment(item.first_seen_ms?, To::Milli)),
-            at: Html::text(&fmt::moment(at_ms, To::Minute)),
-            session,
-            change,
-            cause: cause(why),
+            at: Html::text(&fmt::moment(last.at_ms, To::Minute)),
+            cause: cause(last.cause),
         })
     });
     let rows: Vec<Gone> = rows.collect();
@@ -622,26 +612,18 @@ fn requests(doc: &EventDoc, seen: &[EventRelay], is_all: bool) -> Vec<Request> {
 fn since(seen: &[EventRelay], ms: i64) -> [u64; 4] {
     let mut counts = [0; 4];
     for item in seen.iter().filter(|item| !item.sightings.is_empty()) {
-        // It can have dropped the event for a request that came while the audit ran (docs/spec/data.md#two-times).
-        let ended_ms = match item.proof.as_ref() {
-            Some(Proof::Transition(gone)) => Some(gone.ended_ms),
-            Some(Proof::Retention(below)) => Some(below.ended_ms),
-            Some(Proof::Session(_)) | None => item.absent_as_of_ms,
-        };
-        let is_lost = ended_ms.is_some_and(|ended_ms| ended_ms >= ms);
+        let is_lost = item.absent_as_of_ms.is_some_and(|at_ms| at_ms >= ms);
         let lost = item
             .transitions
             .iter()
-            .rfind(|t| t.change == TransitionState::Gone);
-        // A back ends each removal of an audit that began before its own session ended.
-        let backs = item.transitions.iter();
-        let backs = backs.map(|t| (t.at_ms, t.ended_ms, t.method));
+            .rfind(|t| t.change == TransitionState::Vanished);
+        let backs = item.transitions.iter().map(|t| (t.at_ms, t.method));
         let given = item.sightings.iter();
-        let given = given.map(|s| (s.first_seen_ms, s.first_seen_ms, Some(s.method)));
-        let methods = backs.chain(given).filter(|(at_ms, ended_ms, _)| {
-            *at_ms >= ms && lost.is_none_or(|gone| *ended_ms > gone.at_ms)
-        });
-        let methods: Vec<Method> = methods.filter_map(|(.., method)| method).collect();
+        let given = given.map(|s| (s.first_seen_ms, Some(s.method)));
+        let methods = backs
+            .chain(given)
+            .filter(|(at_ms, _)| *at_ms >= ms && lost.is_none_or(|gone| *at_ms > gone.at_ms));
+        let methods: Vec<Method> = methods.filter_map(|(_, method)| method).collect();
         let place = match item.presence {
             PresenceWord::Absent if is_lost => 0,
             PresenceWord::Absent | PresenceWord::Unknown => 3,
@@ -899,14 +881,15 @@ impl<'a> EventPage<'a> {
         let json = context.json(format!("/v1/events/{id}"));
         let relays_json = context.json(format!("/v1/events/{id}/relays"));
         let at = doc.presence.as_ref().map_or(as_of_ms, |p| p.at_ms);
-        let relays_sql = format!("SELECT * FROM bb.sightings_of(id = '{id}') ORDER BY first_seen");
+        let relays_sql =
+            format!("SELECT * FROM bb.presence_changes_of(id = '{id}') ORDER BY noticed_at");
         let of_relays = Source {
             json: relays_json
                 .as_ref()
                 .map(|json| format!("{json}?presence=served,announced")),
             sql: Some(relays_sql),
             as_of: Some(fmt::instant(at, To::Second)),
-            ..Source::new(&["bb.sightings_of", "bb.presence_of"], at)
+            ..Source::new(&["bb.presence_changes_of", "bb.presence_of"], at)
         };
         let of_event = Source {
             json: json.clone(),
@@ -1257,7 +1240,6 @@ fn not_known(name: &str, field: &str, missing: &Missing) -> Html {
 /// A removal that no known request explains has no cause in the record, also where `deleted` is not known.
 fn by_cause(by: &GoneByCause) -> Vec<(Option<&'static str>, u64)> {
     let causes = [
-        (Some("retention"), by.retention),
         (Some("superseded"), by.superseded),
         (Some("deleted"), by.deleted.unwrap_or(0)),
         (Some("expired"), by.expired),

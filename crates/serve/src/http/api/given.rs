@@ -8,7 +8,6 @@ use bigbrotr_core::doc::{
     RelayState, RelaysBy, Written, words,
 };
 use bigbrotr_core::kinds::Family;
-use bigbrotr_core::session::Status;
 use bigbrotr_query::filter::{DEFAULT_LIMIT, EventSort, MAX_LIMIT};
 use bigbrotr_query::{By as CoverageBy, MOST_ESTIMATED, Socket, Sort};
 use serde_json::{Value, json};
@@ -104,8 +103,7 @@ sets! {
         `events_30d`, and `events` where collect does not run.", one_of(words::<Sort>()))];
     CountedPer = [query("by", "Per", "What one number counts. Without it: `state`.", one_of(words::<RelaysBy>()))];
     CheckKind = [query("type", "Type", "The type of the check.", one_of(words::<CheckType>()))];
-    SessionMethod = [query("method", "Method", "How collect read the relay.", one_of(words::<Method>()))];
-    Ended = [query("status", "Status", "How it ended.", one_of(words::<Status>()))];
+    ReadingMethod = [query("method", "Method", "How collect read the relay.", one_of(words::<Method>()))];
     Outcome = [query("outcome", "Outcome", "How the reading ended.", one_of(words::<ReadingOutcome>()))];
     /// The relays of one event: the ones with these words, or one relay.
     Holders = [

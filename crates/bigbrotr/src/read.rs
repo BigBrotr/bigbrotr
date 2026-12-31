@@ -155,23 +155,11 @@ pub(crate) fn coverage(args: &CoverageArgs, global: &Global, out: &Out) -> u8 {
     on_core(global, out, async |core| {
         out.pages(
             &args.page,
-            // before the first counted day nothing was looked for: `when_counted` says it
-            |doc| match doc.first_count {
-                Some(_) => String::new(),
-                None => "no relay and no month matches".to_owned(),
-            },
+            |_| "no relay and no month matches".to_owned(),
             async |after| {
                 let limit = args.page.limit.unwrap_or(PAGE);
                 let doc = core.coverage(by, &filter, limit, after, Budget::OPERATOR);
-                let doc = doc.await.map_err(|e| Failure::read(&e))?;
-                let first = doc.first_count.as_ref().filter(|_| after.is_none());
-                // `-q` in a pipe has no text that could say why there is no row
-                let is_silent = out.style().quiet && !out.style().tty && !out.json();
-                if let Some(first) = first.filter(|_| is_silent) {
-                    return Err(Failure::read(&ReadError::NoStatistics(first.clone())));
-                }
-                when_counted(out, first);
-                Ok(doc)
+                doc.await.map_err(|e| Failure::read(&e))
             },
             |doc| doc.page.next.as_ref(),
             render::coverage::coverage,
@@ -198,7 +186,6 @@ fn covered(args: &CoverageArgs) -> Result<(By, CoverageFilter), Failure> {
             .map(|s| crate::relay::relay_state(*s))
             .collect(),
         method: args.method.map(Into::into),
-        status: args.status,
         since: since.map(|day| second(day.first().start_ms())),
         // the last second of the day
         until: until.map(|day| second(day.last().start_ms()) + 86_399),
@@ -469,16 +456,6 @@ fn or_the_first_day(out: &Out, is_csv: bool, read: Result<u8, Failure>) -> Resul
     }
     out.line(text(out.style()).trim_end());
     Ok(0)
-}
-
-/// On stderr of a pipe, for a document that an installation has before its first counted day: when that day is counted.
-fn when_counted(out: &Out, first: Option<&FirstCount>) {
-    let style = out.style();
-    if let Some(first) = first
-        && !(style.tty || style.quiet || out.json())
-    {
-        out.line(render::facts::first_day(first, style).trim_end());
-    }
 }
 
 /// The reference of `author`: a key, never an event. The reason of a refusal never holds the input: it can be a

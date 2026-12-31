@@ -27,24 +27,10 @@ pub(crate) struct Ground {
     pub(crate) canon: u32,
 }
 
-impl Ground {
-    /// Its one row. `end`: the instant in SQL.
-    pub(crate) fn sql(end: &str) -> String {
-        format!(
-            "SELECT (SELECT arraySort(groupArray(id)) FROM bigbrotr.imports FINAL WHERE started < {end}) AS imports, \
-             if(count() = 0, 'none', substring(argMax(lower(hex(c.config_hash)), at), 1, 12)) AS config_hash, \
-             toUInt32(ifNull((SELECT max(version) FROM bigbrotr.relay_canon), 0)) AS canon \
-             FROM bigbrotr.config_log AS c WHERE at < {end}"
-        )
-    }
-}
-
 /// The `Ground` of now, and what can take from the coverage of a time: another configuration, another relay map, as the
-/// reads apply it now, a horizon that an audit found, and the statistics of the closed days, which leave out the months
-/// that a prune removed. Two equal horizons can merge while a new one comes, which leaves their count as it was, so their
-/// sessions stand beside it; no order would do, as one that ended earlier can come later. All the rest only adds relays
-/// to its two numbers, which are those of its instant. Rows of a part, a number, a hash and a text: each count waits for
-/// this statement, and with the tables as scalar subqueries it takes twice the time.
+/// reads apply it now, and a removal of months. All the rest only adds relays to its two numbers, which are those of its
+/// instant. Rows of a part, a number, a hash and a text: each count waits for this statement, and with the tables as
+/// scalar subqueries it takes twice the time.
 const NOW: &str = "\
     SELECT 'import' AS part, toUInt64(id) AS n, toUInt64(0) AS hash, '' AS config \
     FROM bigbrotr.imports FINAL WHERE started < {NOW} \
@@ -52,9 +38,8 @@ const NOW: &str = "\
     substring(lower(hex(config_hash)), 1, 12) FROM bigbrotr.config_log WHERE at < {NOW} \
     UNION ALL SELECT 'canon', toUInt64(max(version)), sum(sipHash64(relay, \
     dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay))), '' FROM bigbrotr.relay_canon \
-    UNION ALL SELECT 'gone', count(), sum(sipHash64(session)), '' FROM bigbrotr.retention \
-    UNION ALL SELECT 'closed', 0, sipHash64(toString(tbl), done_ins, epoch, updated), '' \
-    FROM bigbrotr.derived_state FINAL WHERE tbl IN ('coverage_span', 'relay_span')";
+    UNION ALL SELECT 'removed', count(), sum(sipHash64(toString(what), arg, toString(state), updated)), '' \
+    FROM bigbrotr.prune_log FINAL";
 
 /// What stands beside the number of a count.
 pub struct Beside {
@@ -102,7 +87,7 @@ impl Query {
     }
 
     /// What a count rests on now, and a hash of what can take from a coverage (`NOW`).
-    async fn ground(&self, rest: Rest) -> Result<(Ground, u64), LookupError> {
+    pub(crate) async fn ground(&self, rest: Rest) -> Result<(Ground, u64), LookupError> {
         let now = format!("fromUnixTimestamp64Milli(toInt64({}))", clock::now_ms());
         let sql = NOW.replace("{NOW}", &now);
         let rows = self.read::<(String, u64, u64, String)>(&sql, "ground of a count", rest);
@@ -177,6 +162,19 @@ impl Query {
                 low_coverage: c.low_coverage,
             })
         };
+        let found = self.windows(asked, relay, state, rest, of).await?.flatten();
+        Ok(found.ok_or(Some(MissingWord::NotCollected)))
+    }
+    /// `of` what says how complete the history of the time `asked` is, on every relay or on the canonical relay `relay`:
+    /// the windows that this core keeps while the hash `state` of the ground stays, or a read of its own.
+    pub(crate) async fn windows<T>(
+        &self,
+        asked: (u64, u64),
+        relay: Option<u32>,
+        state: u64,
+        rest: Rest,
+        of: impl Fn(&CoverageAt) -> T,
+    ) -> Result<Option<T>, LookupError> {
         let now = clock::now();
         let read = |asked, relay, most| CoverageAt::read(self.door(rest), asked, relay, now, most);
         let kept = match &self.kept {
@@ -187,10 +185,10 @@ impl Query {
             None => None,
         };
         // those of a minute ago say nothing of what came after them
-        let found = match kept.as_ref().filter(|at| at.is_after(asked.0)) {
-            Some(at) => of(at),
-            None => read(asked, relay, usize::MAX).await?.as_ref().and_then(of),
-        };
-        Ok(found.ok_or(Some(MissingWord::NotCollected)))
+        if let Some(at) = kept.as_ref().filter(|at| at.is_after(asked.0)) {
+            return Ok(Some(of(at)));
+        }
+        let own = read(asked, relay, usize::MAX).await?;
+        Ok(own.as_ref().map(of))
     }
 }

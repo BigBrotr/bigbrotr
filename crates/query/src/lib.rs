@@ -9,7 +9,6 @@ mod cost;
 mod count;
 mod coverage;
 pub mod cursor;
-pub mod denominator;
 mod doors;
 mod error;
 mod failed;

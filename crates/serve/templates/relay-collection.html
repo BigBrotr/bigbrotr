@@ -6,7 +6,7 @@
   {%- if removals.is_none() %}
   <p class="say">Whether the relay still has what it gave: {{ cells::not_audited() }}.</p>
   {%- else %}
-  <div class="scroll-x" tabindex="0"><table class="tbl dense"><thead><tr><th>Month</th><th class="num">Retention</th><th class="num">Superseded</th><th class="num">Deleted</th><th class="num">Expired</th><th class="num">No cause</th><th class="num">Back</th><th class="num">Ids audited</th><th class="num">No cause, share</th></tr></thead><tbody>
+  <div class="scroll-x" tabindex="0"><table class="tbl dense"><thead><tr><th>Month</th><th class="num">Superseded</th><th class="num">Deleted</th><th class="num">Expired</th><th class="num">No cause</th><th class="num">Back</th><th class="num">Ids audited</th><th class="num">No cause, share</th></tr></thead><tbody>
   {%- if let Some(r) = removals -%}
   <tr><td><span class="d">{{ r.month }}</span></td>{% for n in r.causes %}<td class="num">{{ n }}</td>{% endfor %}<td class="num">{{ fmt::rounded(r.audited) }}</td><td class="num">{% if let Some(share) = r.share %}{{ share }}{% else %}{{ cells::not_audited() }}{% endif %}</td></tr>
   {%- endif -%}
@@ -16,13 +16,10 @@
 </section>
 <section class="block" id="history" aria-labelledby="h-history">
   <div class="head"><h2 id="h-history">History</h2><span class="aside">by the date of the events</span></div>
-  <p class="say">The past of this relay: {{ history }}.{% if bands.is_none() && is_asked && unread.is_none() %} The months are drawn after the next count.{% endif %}</p>
+  <p class="say">The past of this relay: {{ history }}.</p>
   {%- if let Some(unread) = unread %}
   {{ unread }}
   {%- endif %}
-  {%- for failed in failed %}
-  {{ failed }}
-  {%- endfor %}
   {%- if let Some(bands) = bands %}
   {{ bands }}
   <p class="cap">Not asked: nobody knows here what the relay has of this time.</p>

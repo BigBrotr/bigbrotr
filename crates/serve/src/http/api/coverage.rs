@@ -5,7 +5,7 @@ use bigbrotr_core::time::{self, Axis, DayOrMonth, End, Time};
 use bigbrotr_query::CoverageFilter;
 
 use super::Answer;
-use super::given::{CoverageOf, Days, Ended, Paged, SessionMethod};
+use super::given::{CoverageOf, Days, Paged, ReadingMethod};
 use crate::http::params::{self, Params};
 use crate::http::{Caller, Document, Routes};
 
@@ -17,7 +17,7 @@ pub(super) fn routes(routes: Routes) -> Routes {
 #[utoipa::path(
     get,
     path = "/v1/coverage",
-    params(CoverageOf, SessionMethod, Ended, Days, Paged)
+    params(CoverageOf, ReadingMethod, Days, Paged)
 )]
 async fn coverage(caller: Caller, mut p: Params) -> Answer<CoverageDoc> {
     let by = p.one("by", params::word).unwrap_or_default();
@@ -37,7 +37,6 @@ pub(crate) fn filter(p: &mut Params) -> CoverageFilter {
         network: p.list("network", params::word),
         state: p.list("state", params::word),
         method: p.one("method", params::word),
-        status: p.one("status", params::word),
         since,
         until,
     }

@@ -444,16 +444,10 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
     }
     if let Some(h) = doc.collection.as_ref().and_then(|c| c.history.as_ref()) {
         let (read, next) = h.reach.words();
-        let last = h.last_status.as_ref();
-        let last = last.map(|status| vec![format!("last history session {}", word(status))]);
-        let facts: Vec<Vec<String>> = [
-            Some([Some(read), next].into_iter().flatten().collect()),
-            last,
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        s.row("history", &facts);
+        s.row(
+            "history",
+            &[[Some(read), next].into_iter().flatten().collect()],
+        );
     }
     for (label, facts) in relay_facts::lines(style, doc) {
         s.row(label, &facts);

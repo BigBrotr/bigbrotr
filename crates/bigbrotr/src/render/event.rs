@@ -218,7 +218,6 @@ fn presence_lines(style: &Style, presence: &EventPresence, missing: &Missing) ->
     let deletions =
         || why(missing, "presence.gone_by_cause.deleted").map_or(DASH, MissingWord::label);
     let causes: Vec<String> = [
-        (RemovalCause::Retention, Some(of.retention)),
         (RemovalCause::Superseded, Some(of.superseded)),
         (RemovalCause::Deleted, of.deleted),
         (RemovalCause::Expired, Some(of.expired)),
@@ -322,8 +321,8 @@ fn legend(style: &Style, p: &Presence, created_at: u64) -> String {
             "absent",
             &[
                 vec![format!(
-                    "an ok history session covered {covered} without it, or a later audit found it gone; each as of \
-                     its session's start"
+                    "a reading of history got through {covered} without it, or noticed that it vanished; each as of \
+                     that time"
                 )],
                 vec!["--relays --presence absent lists them with proofs and dates".to_owned()],
             ],
@@ -335,11 +334,11 @@ fn legend(style: &Style, p: &Presence, created_at: u64) -> String {
         here("presence")
     );
     let reasons: Vec<Vec<String>> = [
-        (r.not_asked, "not asked: no ok session covers that time yet"),
+        (r.not_asked, "not asked: no reading got to that time yet"),
         (r.refused, "refused: the relay refused that window"),
         (
             r.not_provable,
-            "not provable: a session exists but cannot prove absence",
+            "not provable: a reading asked, and cannot prove absence",
         ),
         (r.restricted_kind, restricted.as_str()),
         (r.removed, "removed: the window was removed (prune, keep)"),
@@ -401,33 +400,22 @@ fn proof(item: &EventRelay, style: &Style) -> String {
         None => how,
     };
     match (&item.proof, &item.reason) {
-        (Some(Proof::Session(p)), _) => format!(
-            "session {} {} {} over {} → {}, {}",
-            p.id,
+        (_, Some(reason)) => word(reason).replace('_', " "),
+        (Some(Proof::Change(c)), _) if item.presence == PresenceWord::Absent => {
+            let cause = item.transitions.last().and_then(|last| last.cause);
+            let cause = cause.map_or_else(String::new, |c| format!(" ({})", word(&c)));
+            removed(c.noticed_ms, format!("vanished{cause}"))
+        }
+        (Some(Proof::Reading(p)), _) => format!(
+            "{} {} from {} read {} → {}, {}",
             word(&p.method),
             word(&p.access),
-            day(secs_ms(p.t_from)),
+            milli(p.started_ms),
+            day(secs_ms(p.reached)),
             day(secs_ms(p.t_to)),
-            word(&p.status)
+            word(&p.outcome)
         ),
-        (Some(Proof::Transition(t)), _) => {
-            let cause = t
-                .cause
-                .map_or_else(String::new, |c| format!(" ({})", word(&c)));
-            removed(t.at_ms, format!("gone in session {}{cause}", t.session))
-        }
-        (Some(Proof::Retention(r)), _) => removed(
-            r.at_ms,
-            format!(
-                "below the {}horizon {} of session {} ({})",
-                r.kind.map_or_else(String::new, |k| format!("kind {k} ")),
-                second(secs_ms(r.t_min)),
-                r.session,
-                word(&r.cause)
-            ),
-        ),
-        (None, Some(reason)) => word(reason).replace('_', " "),
-        (None, None) => {
+        _ => {
             let seen = |s: &RelaySighting| {
                 let alias = s.alias.as_ref();
                 let by =
@@ -447,7 +435,7 @@ fn served_before(item: &EventRelay, at_ms: i64) -> Option<String> {
     Some(format!("{} {}", how(first), milli(first.first_seen_ms)))
 }
 
-/// How a sighting came: its method, `auth` when the session was logged in, or the import run that brought it.
+/// How a sighting came: its method, `auth` when the reading was logged in, or the import run that brought it.
 fn how(seen: &RelaySighting) -> String {
     let method = match seen.import_id {
         Some(id) => format!("imported (import {id})"),

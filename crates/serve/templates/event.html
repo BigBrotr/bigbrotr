@@ -87,9 +87,9 @@
   {%- if let Some(presence) = doc.presence %}
   <div class="head"><h3 id="h-seen">{% if presence.counts.gone > 0 %}Still{% else %}Seen{% endif %} on {{ fmt::relays(presence.counts.served + presence.counts.announced) }}</h3><span class="aside">the first ones first</span></div>
   {%- if !sighted.is_empty() %}
-  <table class="tbl rows wide"><thead><tr><th>Relay</th><th>Presence</th><th>Method</th><th>First seen <span class="unit">(UTC)</span></th><th>After its date</th><th>Later</th><th class="num">Session</th></tr></thead><tbody>
+  <table class="tbl rows wide"><thead><tr><th>Relay</th><th>Presence</th><th>Method</th><th>First seen <span class="unit">(UTC)</span></th><th>After its date</th><th>Later</th></tr></thead><tbody>
   {%- for row in sighted.rows -%}
-  <tr><td class="lead">{{ row.relay }}</td><td class="r">{{ row.word }}</td><td class="w" data-k="method"><span class="say">{{ row.method }}</span>{% if let Some(run) = row.import_id %} <span class="unit">run {{ run }}</span>{% endif %}</td><td data-k="first seen (UTC)"><span class="d">{{ row.first_seen }}</span></td><td class="w" data-k="after its date"><span class="say">{{ row.after }}</span></td><td class="w" data-k="later"><span class="say">{{ row.later }}</span></td><td class="num" data-k="session">{% if let Some(session) = row.session %}<span class="d">{{ session }}</span>{% else %}–{% endif %}</td></tr>
+  <tr><td class="lead">{{ row.relay }}</td><td class="r">{{ row.word }}</td><td class="w" data-k="method"><span class="say">{{ row.method }}</span>{% if let Some(run) = row.import_id %} <span class="unit">run {{ run }}</span>{% endif %}</td><td data-k="first seen (UTC)"><span class="d">{{ row.first_seen }}</span></td><td class="w" data-k="after its date"><span class="say">{{ row.after }}</span></td><td class="w" data-k="later"><span class="say">{{ row.later }}</span></td></tr>
   {%- endfor -%}
   </tbody></table>
   {%- else %}<p class="say">This installation saw it on no relay up to this instant.</p>
@@ -101,10 +101,10 @@
 </section>
 {%- if !gone.is_empty() %}
 <section class="block" id="gone" aria-labelledby="h-gone">
-  <div class="head"><h3 id="h-gone">Not returned when asked again: {{ fmt::relays(gone_count) }}</h3><span class="aside">an audit after a sighting</span></div>
-  <table class="tbl rows wide"><thead><tr><th>Relay</th><th>Served first <span class="unit">(UTC)</span></th><th>Not returned <span class="unit">(UTC)</span></th><th class="num">Audit session</th><th>Change</th><th>Cause</th></tr></thead><tbody>
+  <div class="head"><h3 id="h-gone">Not there any more: {{ fmt::relays(gone_count) }}</h3><span class="aside">a reading after the event was seen there</span></div>
+  <table class="tbl rows wide"><thead><tr><th>Relay</th><th>Served first <span class="unit">(UTC)</span></th><th>Noticed <span class="unit">(UTC)</span></th><th>Cause</th></tr></thead><tbody>
   {%- for row in gone.rows -%}
-  <tr><td class="lead">{{ row.relay }}</td><td data-k="served first (UTC)"><span class="d">{{ row.served }}</span></td><td data-k="not returned (UTC)"><span class="d">{{ row.at }}</span></td><td class="num" data-k="audit session"><span class="d">{{ row.session }}</span></td><td data-k="change"><span class="d">{{ row.change }}</span></td><td class="w" data-k="cause"><span class="say">{{ row.cause }}</span></td></tr>
+  <tr><td class="lead">{{ row.relay }}</td><td data-k="served first (UTC)"><span class="d">{{ row.served }}</span></td><td data-k="noticed (UTC)"><span class="d">{{ row.at }}</span></td><td class="w" data-k="cause"><span class="say">{{ row.cause }}</span></td></tr>
   {%- endfor -%}
   </tbody></table>
   {%- if self.is_gone_cut() %}<p class="more">The first {{ fmt::number(gone.rows.len()) }}: <a href="{{ path }}?presence=absent">all the absent relays</a></p>{% endif %}

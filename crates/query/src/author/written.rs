@@ -10,7 +10,7 @@ use clickhouse::{Row, RowOwned, RowRead};
 use serde::Deserialize;
 
 use super::Author;
-use crate::denominator::month_name;
+use crate::coverage::month_name;
 use crate::presence::DELETION;
 
 /// The month of `created_at`, as a number.

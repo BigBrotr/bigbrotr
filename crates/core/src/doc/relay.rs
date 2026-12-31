@@ -15,7 +15,6 @@ use super::{
 };
 use crate::num::float;
 use crate::relay_state::{CheckReason, Failing, NotAsked, Words};
-use crate::session::Status;
 use crate::{Access, Method};
 
 use super::page::costed;
@@ -317,13 +316,11 @@ impl Removals {
     }
 }
 
-/// The relay's `req` and `neg` sessions in short.
+/// How far back the relay is read.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct History {
     #[serde(flatten)]
     pub reach: HistoryReach,
-    /// The status of the latest closed history session, which no window that the operator asked is; null with none.
-    pub last_status: Option<Status>,
 }
 
 /// The relay's item of `/v1/stats/relay-reach` with the default read parameters.

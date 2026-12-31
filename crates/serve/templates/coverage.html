@@ -6,15 +6,10 @@
 {%- endif %}
 {%- if !collects %}
 <div class="notice"><div><p><b>This installation reads no relay</b></p><p>Coverage says how much of its past each relay was asked for. No relay is asked here, so there is nothing to count.</p></div></div>
-{%- else if !is_ready %}
-<div class="notice"><div><p><b>The months are not counted yet</b></p>{% if let Some(line) = so_far %}<p>{{ fmt::said(line) }}</p>{% endif %}<p>The coverage of each month and of each relay is counted once a day, after midnight UTC. The first count is not here yet.</p></div></div>
 {%- else %}
 {%- if let Some(answer) = answer %}
 {{ answer }}
 {%- endif %}
-{%- for failure in not_counted %}
-{{ failure }}
-{%- endfor %}
 {%- if let Some(failed) = failed %}
 {{ failed }}
 {%- endif %}
@@ -22,7 +17,7 @@
 <section class="block" id="months" aria-labelledby="h-months">
   <div class="head"><h2 id="h-months">By month</h2></div>
   {%- if months.as_str().is_empty() %}
-  <p class="say">No month{% if range.is_some() %} in this range{% endif %}: {{ self.unknown("not asked") }}. No relay was asked for its past{% if range.is_some() %} there{% endif %} up to the last counted day.</p>
+  <p class="say">No month{% if range.is_some() %} in this range{% endif %}: {{ self.unknown("not asked") }}. No relay was asked for its past{% if range.is_some() %} there{% endif %} yet.</p>
   {%- else %}
   {{ months }}
   {%- if !low.is_empty() %}<p class="cap"><b>Low coverage</b>, under {{ fmt::quantity("80", "%") }} covered: {{ low }}</p>{% endif %}
@@ -37,7 +32,7 @@
   <div class="head"><h2 id="h-relays">By relay</h2></div>
   {{ choices }}
   {%- if *relays == 0 %}
-  <p class="say">{% if has_status %}No relay with this filter has a time with this status.{% if !has_method %} A time that the other method covered is not among them: choose a method to see what that one missed.{% endif %}{% else %}No relay with this filter has a session over its history yet: {{ self.unknown("not asked") }}, not empty.{% endif %}</p>
+  <p class="say">No relay with this filter was read over its history yet: {{ self.unknown("not asked") }}, not empty.</p>
   {%- else %}
   {{ bands }}
   {%- endif %}

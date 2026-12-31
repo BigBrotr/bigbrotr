@@ -2,8 +2,8 @@
 //! `missing` field of the document, never from the page.
 
 use askama::Template;
-use bigbrotr_core::doc::{Missing, MissingWord, VerdictState};
-use bigbrotr_core::{Method, session::Status};
+use bigbrotr_core::Method;
+use bigbrotr_core::doc::{Missing, MissingWord, ReadingOutcome, VerdictState};
 use bigbrotr_query::missing::Reason;
 
 use super::fmt;
@@ -65,21 +65,23 @@ pub fn method(method: Method) -> &'static str {
     }
 }
 
-/// How a session ended, in the words of the pages (docs/spec/web.md#words).
-pub fn session(status: Status) -> &'static str {
-    match status {
-        Status::Open => "still running",
-        Status::Ok => "ok",
-        Status::Interrupted => "interrupted",
-        Status::Saturated => "the relay sent its most",
-        Status::RefusedAuth => "refused: login",
-        Status::RefusedSize => "refused: size",
-        Status::RefusedAge => "refused: age",
-        Status::Refused => "refused",
-        Status::Violation => "violation",
-        Status::NoCredit => "no credit given",
-        Status::Inconsistent => "inconsistent",
+/// How a reading ended, in the words of the pages.
+pub fn outcome(of: ReadingOutcome) -> &'static str {
+    match of {
+        ReadingOutcome::Complete => "complete",
+        ReadingOutcome::Interrupted => "interrupted",
+        ReadingOutcome::Refused => "refused",
     }
+}
+
+/// The same beside its lens: whether it read all that it asked for.
+pub fn read(of: ReadingOutcome) -> Html {
+    let form = match of {
+        ReadingOutcome::Complete => Lens::Ok,
+        ReadingOutcome::Interrupted => Lens::Part,
+        ReadingOutcome::Refused => Lens::Down,
+    };
+    lens(form, outcome(of))
 }
 
 /// A word of a closed list beside its lens.

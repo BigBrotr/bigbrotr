@@ -69,8 +69,7 @@ pub use count::{
     KindCount,
 };
 pub use coverage::{
-    CoverageDoc, CoverageFormat, CoverageItems, MethodCoverage, MonthRelayCounts, MonthRelays,
-    RelayCoverage, Window,
+    CoverageDoc, CoverageFormat, CoverageItems, MethodCoverage, MonthRelays, RelayCoverage, Window,
 };
 pub use cut::{
     AnswerRange, Citation, Cited, Complete, CountBy, Cut, Denominator, FirstCount, KeptMonth,

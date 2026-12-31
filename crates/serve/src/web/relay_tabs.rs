@@ -472,21 +472,18 @@ struct Collection {
     removals: Option<Removed>,
     /// What the relay declares that it keeps; `None` while its document says no retention here.
     declared: Option<String>,
-    /// The count of the bands failed, for this relay or for every one, or nothing is counted now, or nobody can say either.
-    failed: Vec<Html>,
     bands: Option<Html>,
     /// In the place of the months of its history.
     unread: Option<Html>,
     /// How far back it is read, in words.
     history: Html,
-    is_asked: bool,
 }
 
 /// The events of a month that an audit did not get back, by cause.
 struct Removed {
     month: String,
-    /// Retention, superseded, deleted, expired, no cause, back.
-    causes: [Html; 6],
+    /// Superseded, deleted, expired, no cause, back.
+    causes: [Html; 5],
     audited: u64,
     share: Option<Html>,
 }
@@ -498,7 +495,6 @@ impl Removed {
         Removed {
             month: r.month.clone(),
             causes: [
-                fmt::number(r.retention),
                 fmt::number(r.superseded),
                 state::value(deleted, path, missing),
                 fmt::number(r.expired),
@@ -517,19 +513,19 @@ fn of_collection(of: &Of<'_>, doc: &RelayDoc, coverage: &Result<CoverageDoc, Unr
     let declared = nip11.and_then(|nip11| cells::retention(nip11.retention.as_deref()?));
     let declared = declared.map(|keeps| format!("The relay declares that it keeps {keeps}."));
     let filter = filter_of(of);
-    // before the first closed day there is no band, and the document of the relay has the words
-    let items = |coverage: &CoverageDoc| match (&coverage.items, &coverage.complete_to) {
-        (CoverageItems::Relays(items), Some(to)) if !items.is_empty() => {
-            let axis = coverage::axis(items, &filter, to);
+    let items = |coverage: &CoverageDoc| match &coverage.items {
+        CoverageItems::Relays(items) if items.iter().any(|item| !item.windows.is_empty()) => {
+            let axis = coverage::axis(items, &filter, coverage.page.as_of_ms);
             let bands = coverage::relays(of.visit.context(), items, axis, true);
-            let reach = items.first().map(|item| coverage::reach(item, axis));
-            (Some(bands), reach)
+            (Some(bands), items.first().map(|item| item.history))
         }
         _ => (None, None),
     };
     let (bands, reach) = coverage.as_ref().map_or((None, None), items);
-    let reach = reach.or_else(|| Some(collection?.history.as_ref()?.reach));
-    let reach = reach.unwrap_or_default();
+    let reach = collection
+        .and_then(|c| Some(c.history.as_ref()?.reach))
+        .or(reach)
+        .unwrap_or_default();
     let word = MissingWord::NotCollected;
     let html = Html::of(&Collection {
         missing: (!doc.collected)
@@ -538,13 +534,9 @@ fn of_collection(of: &Of<'_>, doc: &RelayDoc, coverage: &Result<CoverageDoc, Unr
             .and_then(|c| c.removals.as_ref())
             .map(|removals| Removed::new(removals, &doc.missing)),
         declared,
-        failed: (coverage.as_ref())
-            .map(|coverage| coverage::not_counted(of.visit.context(), coverage))
-            .unwrap_or_default(),
         bands,
         unread: coverage.as_ref().err().map(|unread| unread.notice.clone()),
         history: fmt::said(&reach.to_string()),
-        is_asked: reach.t_from.is_some(),
     });
     let json = Address(vec![("relay".to_owned(), of.url.as_str().to_owned())]);
     let json = json.to("/v1/coverage", &[], &[]);
@@ -554,11 +546,11 @@ fn of_collection(of: &Of<'_>, doc: &RelayDoc, coverage: &Result<CoverageDoc, Unr
         method: vec![
             Html::text(
                 "Gone: an audit asked the relay for the ids that the record says it had, and it did not return them. \
-                 Retention, a newer version, a deletion and expiry are causes that the NIPs allow.",
+                 A newer version, a deletion and expiry are causes that the NIPs allow.",
             ),
             Html::text(
-                "Covered: history sessions asked for that part of the past and passed their spot checks. What a \
-                 relay has of a part that was not asked for, nobody knows here. All of it is all that the relay gave: a relay can drop old \
+                "Covered: a reading of history got through that part of the past. What a \
+                 relay has of a part that was not read, nobody knows here. All of it is all that the relay gave: a relay can drop old \
                  events and not say so.",
             ),
         ],
@@ -616,13 +608,8 @@ impl Reading {
         } else {
             format!("{started} to {}", fmt::moment(r.ended_ms, To::Second))
         };
-        let lens = match r.outcome {
-            ReadingOutcome::Complete => Lens::Ok,
-            ReadingOutcome::Interrupted => Lens::Part,
-            ReadingOutcome::Refused => Lens::Down,
-        };
         Reading {
-            outcome: state::lens(lens, outcome(r.outcome)),
+            outcome: state::read(r.outcome),
             reason: r.reason.clone().unwrap_or_default(),
             method: state::method(r.method),
             access: r.access.as_str(),
@@ -641,14 +628,6 @@ const OUTCOMES: [ReadingOutcome; 3] = [
     ReadingOutcome::Refused,
 ];
 
-fn outcome(of: ReadingOutcome) -> &'static str {
-    match of {
-        ReadingOutcome::Complete => "complete",
-        ReadingOutcome::Interrupted => "interrupted",
-        ReadingOutcome::Refused => "refused",
-    }
-}
-
 fn of_readings(of: &Of<'_>, doc: &RelayDoc, readings: &ReadingsDoc, list: &List) -> Part {
     let path = of.path();
     let mut filters = Filters::new(of.address, &path, &["cursor"]);
@@ -657,7 +636,7 @@ fn of_readings(of: &Of<'_>, doc: &RelayDoc, readings: &ReadingsDoc, list: &List)
         "method",
         &METHODS.map(|m| (m.as_str(), state::method(m))),
     );
-    let outcomes = OUTCOMES.map(|o| (outcome(o), outcome(o)));
+    let outcomes = OUTCOMES.map(|o| (state::outcome(o), state::outcome(o)));
     filters.named("outcome", "outcome", &outcomes);
     if list.readings.until.is_none() {
         filters.named("since", "since", &SINCE);

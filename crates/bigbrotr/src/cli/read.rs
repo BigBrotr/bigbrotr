@@ -2,7 +2,6 @@
 
 use bigbrotr_core::doc::GroupBy;
 use bigbrotr_core::kinds::Family;
-use bigbrotr_core::session::Status;
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_store::ops::page::Page;
 use clap::ValueEnum;
@@ -60,9 +59,6 @@ pub(crate) struct CoverageArgs {
     /// How the windows were read
     #[arg(long, value_enum)]
     pub(crate) method: Option<Method>,
-    /// Status of a window
-    #[arg(long, value_parser = status())]
-    pub(crate) status: Option<Status>,
     #[command(flatten)]
     pub(crate) range: Range,
     #[command(flatten)]
@@ -90,18 +86,6 @@ impl From<Method> for bigbrotr_core::Method {
     }
 }
 
-/// The words of `core::session::Status`.
-fn status() -> impl TypedValueParser<Value = Status> {
-    PossibleValuesParser::new(Status::ALL.map(Status::as_str)).try_map(|word| {
-        Status::ALL
-            .into_iter()
-            .find(|s| s.as_str() == word)
-            .ok_or("no status of a session")
-    })
-}
-
-/// `--since`, `--until` and `--month` on `created_at`: days or months only, both ends included
-/// (docs/spec/api.md#time-values).
 #[derive(clap::Args, Debug)]
 pub(crate) struct Range {
     /// The first created_at: a day YYYY-MM-DD or a month YYYY-MM (UTC)
