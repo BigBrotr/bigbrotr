@@ -5,7 +5,7 @@
 //! `/proc/net/tcp`. Written minus queued is what the actor read.
 
 // Test code: clippy.toml allows these in #[test] functions only.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::unwrap_used)]
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -89,20 +89,16 @@ impl Meter {
     }
 
     /// What the actors read of each meter, summed, from one state of the kernel queues: written minus queued on each
-    /// open connection. A closed connection keeps what it had read at the last call that found it open: its socket
-    /// read nothing after, and the kernel dropped what it held.
+    /// open connection. It can say too little for a moment, never too much: bytes that came, while the kernel holds their
+    /// acknowledgement back, are in both queues. A closed connection keeps what it had read at the last call that found
+    /// it open: its socket read nothing after, and the kernel dropped what it held.
     pub(crate) fn read_all(meters: &[&Meter]) -> u64 {
         let table = queues(&meters.iter().flat_map(|m| m.conns()).collect::<Vec<_>>());
         let mut read = 0;
         for m in meters {
             for c in m.conns.lock().unwrap().iter_mut() {
                 if let Some(q) = queued(&table, c) {
-                    c.read = c.total().checked_sub(q).unwrap_or_else(|| {
-                        panic!(
-                            "the kernel queues {q} B on a connection the meter wrote {} B to",
-                            c.total()
-                        )
-                    });
+                    c.read = c.read.max(c.total().saturating_sub(q));
                 }
                 read += c.read;
             }
