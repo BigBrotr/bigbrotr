@@ -673,7 +673,7 @@ async fn restore(
     let open = job::first_unended(lock.pg(), false).await?;
     let cuts = m.epoch.insert_day.into_iter();
     let orphans_removed = match cuts.chain(open.map(|(_, day)| day)).min() {
-        Some(cut) => orphans(store, cut, doctor::memory_of(store.clickhouse()).await?).await?,
+        Some(cut) => orphans(store, cut).await?,
         None => 0,
     };
     job::start_over(lock.pg()).await?;
@@ -1237,12 +1237,12 @@ async fn unmark(pg: &tokio_postgres::Client) -> Result<(), Error> {
 }
 
 /// docs/spec/data.md#write-chain, "After a restore": the events from the insert day `cut` on that `doctor` would count as
-/// events with no sighting are removed, in parts that `memory` holds. Returns how many.
-async fn orphans(store: &Store, cut: i32, memory: u64) -> Result<u64, Error> {
+/// events with no sighting are removed, a part of its check at a time. Returns how many.
+async fn orphans(store: &Store, cut: i32) -> Result<u64, Error> {
     let ch = store.clickhouse();
     let at = || ch_error("remove the events without a restored sighting");
     let mut removed = 0;
-    for filter in doctor::unsighted_from(ch, cut, memory).await? {
+    for filter in doctor::unsighted_from(ch, cut).await? {
         let n: u64 = ch
             // The events, not their copies: an unmerged repeat row is one event (docs/spec/data.md#exact-counts).
             .query(&format!(
@@ -1312,80 +1312,4 @@ impl PlanDoc {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Room, TableEntry, Volume, WHOLE, orphans};
-    use crate::testkit::TempDb;
-
-    const GB: u64 = 1_000_000_000;
-
-    // Property: what a restore removes at its end takes no more memory than it is given, however many events one insert day
-    // has in one month, as those of an import that had not ended. Of 600,000 in one second, which need 170 MB at once,
-    // those with no sighting go, and with them one of another month; those with one stay, whatever the day of that
-    // sighting is. Source of truth: the rows written here.
-    #[tokio::test]
-    async fn a_large_day_after_the_cut() {
-        const DAY: i32 = 20_100;
-        let db = TempDb::new().await;
-        let ch = db.clickhouse();
-        for sql in [
-            format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
-                 SELECT 1, SHA256('author'), if(number = 7, 1730419200, 1733011200), SHA256(toString(number)), 'full', {DAY} \
-                 FROM numbers(600000)"
-            ),
-            format!(
-                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-                 SELECT 1733011200, SHA256(toString(number)), 1, 'live', 0, now64(3), {DAY} - 1 + number % 3, 1 \
-                 FROM numbers(600000) WHERE number % 100000 != 7"
-            ),
-        ] {
-            ch.query(&sql).execute().await.unwrap();
-        }
-        let limit = "max_threads = 2, max_untracked_memory = 0, max_memory_usage = 100000000";
-        let store = db.store_limited(limit).await;
-        assert_eq!(orphans(&store, DAY, 100_000_000).await.unwrap(), 6);
-        let left =
-            "SELECT toUInt32(count()), countIf(id IN (SELECT id FROM sightings)) FROM events";
-        let left: (u32, u64) = ch.query(left).fetch_one().await.unwrap();
-        assert_eq!(left, (599_994, 599_994));
-        assert_eq!(orphans(&store, DAY, 100_000_000).await.unwrap(), 0);
-    }
-
-    // Property (docs/spec/deploy.md#restore-room): a backup that leaves 1.1 times its largest month free has a plan, and with
-    // one byte less it has none; what is missing is the free space at which history stops, 5/3 of 10 GB or of 1.2 times the
-    // largest month, with the tables that are built again, down to 0. A table with no month is no month. Source of truth:
-    // the sums done here by hand.
-    #[test]
-    fn the_room_of_a_backup() {
-        let entry = |partition: &str, gb: u64| TableEntry {
-            table: "events".to_owned(),
-            partition: partition.to_owned(),
-            rows: 1,
-            bytes: gb * GB,
-            content: String::new(),
-            compacted_ms: None,
-            piece: String::new(),
-            chain: Vec::new(),
-        };
-        let tables = [entry("202501", 60), entry("202502", 100), entry(WHOLE, 300)];
-        let of = |tables: &[TableEntry], rebuilt: u64, free: u64| {
-            let total = 4_000 * GB;
-            let room = Room::of(tables, rebuilt, Volume { free, total })?;
-            assert_eq!((room.free_bytes, room.rebuilt_bytes), (free, rebuilt));
-            Some((room.history_guard_bytes, room.missing_bytes))
-        };
-        // 1.2 x 100 GB x 5/3.
-        let guard = 200 * GB;
-        for (free, want) in [
-            (570 * GB - 1, None),
-            (570 * GB, Some((guard, 240 * GB))),
-            (810 * GB - 1, Some((guard, 1))),
-            (810 * GB, Some((guard, 0))),
-            (4_000 * GB, Some((guard, 0))),
-        ] {
-            assert_eq!(of(&tables, 150 * GB, free), want, "{free}");
-        }
-        let floor = 16_666_666_666;
-        assert_eq!(of(&[], 0, 0), Some((floor, floor)));
-    }
-}
+mod tests;
