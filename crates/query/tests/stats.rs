@@ -63,7 +63,7 @@ const DORMANT: &str = "wss://dormant.example.com";
 
 /// The tables that the job of an insert day fills, `relay_reach` and `relay_census_day` by the days of the census, and
 /// those of the job of a month.
-const DAILY: [&str; 21] = [
+const DAILY: [&str; 20] = [
     "kind_day",
     "cited_day",
     "seen_day",
@@ -79,7 +79,6 @@ const DAILY: [&str; 21] = [
     "delay_first",
     "relay_lag",
     "relay_removal_month",
-    "arrival_spread",
     "id_checks",
     "relay_reach",
     "relay_census_day",
@@ -357,6 +356,8 @@ async fn world() -> TempDb {
     .await;
     close(&db, &DAILY, D).await;
     close(&db, &MONTHLY, D).await;
+    let spread = format!("SELECT toDate({FIRST}), toDate('2026-11-01'), 1, 2, 8, 4");
+    db.counted("arrival_spread", D, &spread).await;
     db
 }
 

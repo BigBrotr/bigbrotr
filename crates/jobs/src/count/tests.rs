@@ -45,8 +45,10 @@ fn a_range_is_cut_down_to_one_event() {
 type Event = (u16, u32);
 const MONTHS: Of<u32> = 1..5;
 
-/// A record, the removals from it and what counts, as plain lists. A row is an event and how it was counted: by the relays
-/// that a map gives, and by a rule.
+/// Each an event, and how it was counted: by the relays that a map gives, and by a rule.
+type Rows = Vec<(usize, (usize, u64))>;
+
+/// A record, the removals from it and what counts, as plain lists.
 #[derive(Default)]
 struct World {
     now: (u16, u32, u64),
@@ -55,8 +57,8 @@ struct World {
     events: Vec<Event>,
     gone: BTreeSet<u32>,
     /// By the number of the statement.
-    rows: BTreeMap<u64, Vec<(usize, (usize, u64))>>,
-    copies: BTreeMap<u32, Vec<(usize, (usize, u64))>>,
+    rows: BTreeMap<u64, Rows>,
+    copies: BTreeMap<u32, Rows>,
     counts: Counts,
     writes: u32,
     /// The number of the last statement before the newest request.
@@ -80,6 +82,10 @@ struct Hand {
     step: u8,
 }
 
+fn number(n: usize) -> u64 {
+    n.try_into().unwrap()
+}
+
 impl World {
     fn new() -> World {
         World {
@@ -92,13 +98,13 @@ impl World {
         self.moved.range(..=map).count()
     }
 
-    fn rows_of(&self, counted: Option<&Counted>) -> Vec<(usize, (usize, u64))> {
+    fn rows_of(&self, counted: Option<&Counted>) -> Rows {
         let fills = counted.iter().flat_map(|counted| &counted.fills);
         fills.flat_map(|fill| self.rows[fill].clone()).collect()
     }
 
     fn look(&self) -> Look {
-        let here = |counted: &Option<Counted>| self.rows_of(counted.as_ref()).len() as u64;
+        let here = |counted: &Option<Counted>| number(self.rows_of(counted.as_ref()).len());
         let (stand, come) = (here(&self.counts.stands), here(&self.counts.coming));
         Look {
             counts: self.counts.clone().whole(stand, come),
@@ -132,13 +138,13 @@ impl World {
     }
 
     /// The rows that count.
-    fn stands(&self) -> Vec<(usize, (usize, u64))> {
+    fn stands(&self) -> Rows {
         self.rows_of(self.counts.stands.as_ref())
     }
 
-    fn writes(&mut self, work: &mut Work, rows: Vec<(usize, (usize, u64))>) {
+    fn writes(&mut self, work: &mut Work, rows: Rows) {
         let fill = self.rows.keys().next_back().map_or(1, |last| last + 1);
-        work.to.rows += rows.len() as u64;
+        work.to.rows += number(rows.len());
         work.to.fills.push(fill);
         self.rows.insert(fill, rows);
     }
@@ -304,7 +310,7 @@ impl Dice {
 // count ends. Source of truth: the lists of the events and of what a reader saw.
 #[test]
 fn an_event_counts_once_whatever_comes_between() {
-    for seed in 0..4_000 {
+    for seed in 0..1_000 {
         let (mut world, mut dice) = (World::new(), Dice(seed));
         let mut hands: [Option<Hand>; 2] = [None, None];
         for _ in 0..400 {

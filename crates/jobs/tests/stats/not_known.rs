@@ -4,9 +4,10 @@ use std::collections::BTreeSet;
 
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::policy::Selector;
+use bigbrotr_core::questions::QUESTIONS;
 use bigbrotr_core::{EventId, Kind, KindPolicy, Level, PubKey};
 use bigbrotr_query::stats::{self, Paging};
-use bigbrotr_query::{Collect, Filter, Query, ReadError, Relays};
+use bigbrotr_query::{Collect, Filter, Query, ReadError, Relays, question};
 use bigbrotr_store::coordination::Coordination;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -125,6 +126,10 @@ async fn questions(q: &Query) -> Vec<(&'static str, Value)> {
         json_of(stats::cited(q, &reactions, WHOLE, ANSWER).await),
     ));
     all.push(("relay", json_of(stats::relay(q, &relay, ANSWER).await)));
+    for of in QUESTIONS {
+        let asked = question::read(of, &[]).unwrap();
+        all.push((of.name, json_of(question::ask(q, of, &asked, ANSWER).await)));
+    }
     all
 }
 

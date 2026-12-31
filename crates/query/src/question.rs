@@ -51,11 +51,8 @@ pub async fn ask(
             usize::from(asked.limit),
             asked.after.map_or(0, |after| after.rows),
         );
-        let sql = statement(
-            question,
-            asked,
-            &format!("LIMIT {} OFFSET {before}", limit + 1),
-        );
+        let page = format!("LIMIT {} OFFSET {before}", limit + 1);
+        let sql = statement(question, asked, &answer, &page);
         let rows: Vec<Line> = door.rows(question.name, &sql, &counted.params).await?;
         if rows.first().is_some_and(|row| row.1 != counted.name) {
             continue;
@@ -89,18 +86,10 @@ pub fn table(question: &Question, answer: &Answer) -> Result<Table, ReadError> {
 /// What gives every row of `answer` in the SQL of a reader; `None` before the first count.
 pub fn sql(question: &Question, asked: &Asked, answer: &Answer) -> Option<String> {
     let as_of = Date::parse_day(answer.as_of.as_ref()?)?;
-    let not_recorded = &answer.months_not_recorded;
-    let mut sql = question.select.to_owned();
-    if !not_recorded.is_empty() {
-        sql = format!(
-            "SELECT * FROM (\n{sql})\nWHERE NOT has({{not_recorded:Array(String)}}, month)"
-        );
-    }
-    for (name, value) in params(question, asked, as_of, not_recorded) {
+    let mut sql = rows(question, &answer.months_not_recorded);
+    for (name, value) in params(question, asked, as_of) {
         sql = sql.replace(&format!("{{{name}:Date}}"), &format!("'{value}'"));
-        for list in ["UInt16", "String"] {
-            sql = sql.replace(&format!("{{{name}:Array({list})}}"), &value);
-        }
+        sql = sql.replace(&format!("{{{name}:Array(UInt16)}}"), &value);
     }
     Some(format!("{sql}\nORDER BY {}", asked.order.by))
 }
@@ -129,7 +118,7 @@ pub async fn file(
         let (mut answer, counted) = begin(&door, question, asked).await?;
         let (mut first, mut rows) = (None, None);
         if let Some(counted) = counted {
-            let sql = statement(question, asked, "");
+            let sql = statement(question, asked, &answer, "");
             let mut flow: Flow<Line> = door.flow(question.name, &sql, &counted.params);
             let line = flow.next().await.map_err(Door::stopped)?;
             if line.as_ref().is_some_and(|row| row.1 != counted.name) {
@@ -198,16 +187,26 @@ const NAME: &str = "cityHash64(map, rule, fills[1])";
 const STANDS: &str =
     "bigbrotr.counted FINAL WHERE table = {table:String} AND state = 'stands' AND day > toDate(0)";
 
-/// The statement of the rows as JSON lines, `page` of them. What the engine has to do for it stands here and in no default: a
+/// The rows of `question`, without the months `not_recorded`, which are names that this program made.
+fn rows(question: &Question, not_recorded: &[String]) -> String {
+    let rows = question.select;
+    if not_recorded.is_empty() {
+        return rows.to_owned();
+    }
+    let months = not_recorded.join("', '");
+    format!("SELECT * FROM (\n{rows})\nWHERE month NOT IN ('{months}')")
+}
+
+/// The statement of the rows of `answer` as JSON lines, `page` of them. What the engine has to do for it stands here and in no default: a
 /// number of 64 bits is a number, what is no number is null, and all that one statement reads of a table is of one state, so
 /// the name is that of the rows.
-fn statement(question: &Question, asked: &Asked, page: &str) -> String {
+fn statement(question: &Question, asked: &Asked, answer: &Answer, page: &str) -> String {
     format!(
-        "SELECT formatRowNoNewline('JSONEachRow', *), assumeNotNull((SELECT {NAME} FROM {STANDS})) FROM ({select}) \
-         WHERE NOT has({{not_recorded:Array(String)}}, month) ORDER BY {by} {page} \
+        "SELECT formatRowNoNewline('JSONEachRow', *), assumeNotNull((SELECT {NAME} FROM {STANDS})) FROM ({rows}) \
+         ORDER BY {by} {page} \
          SETTINGS output_format_json_quote_64bit_integers = 0, output_format_json_quote_denormals = 0, \
                   enable_shared_storage_snapshot_in_query = 1",
-        select = question.select,
+        rows = rows(question, &answer.months_not_recorded),
         by = asked.order.by,
     )
 }
@@ -345,13 +344,13 @@ fn frame(
         let why = "it is of another request, or all was counted again since: ask without it";
         return Err(wrong("cursor", why.to_owned()));
     }
-    let mut params = params(question, asked, as_of, &answer.months_not_recorded);
-    params.push(("table", question.count.table.to_owned()));
+    let [to, since, until, kinds] = params(question, asked, as_of);
+    let table = ("table", question.count.table.to_owned());
     let counted = Counted {
         name: stands.name,
         as_of,
         of,
-        params,
+        params: vec![to, since, until, kinds, table],
     };
     Ok((answer, Some(counted)))
 }
@@ -423,24 +422,14 @@ fn counted_to(question: &Question, as_of: Date) -> Date {
 }
 
 /// The values of `Question::select` and of `statement`.
-fn params(
-    question: &Question,
-    asked: &Asked,
-    as_of: Date,
-    not_recorded: &[String],
-) -> Vec<(&'static str, String)> {
+fn params(question: &Question, asked: &Asked, as_of: Date) -> [(&'static str, String); 4] {
     let (since, until) = asked.months(as_of);
-    let list = |values: Vec<String>| format!("[{}]", values.join(","));
-    let not_recorded = not_recorded.iter().map(|month| format!("'{month}'"));
-    vec![
+    let kinds: Vec<String> = asked.kinds.iter().map(u16::to_string).collect();
+    [
         ("to", counted_to(question, as_of).to_string()),
         ("since", since.to_string()),
         ("until", until.to_string()),
-        (
-            "kinds",
-            list(asked.kinds.iter().map(u16::to_string).collect()),
-        ),
-        ("not_recorded", list(not_recorded.collect())),
+        ("kinds", format!("[{}]", kinds.join(","))),
     ]
 }
 
