@@ -1346,12 +1346,25 @@ async fn what_is_not_known_is_no_zero() {
         ch(&db, &sql).await;
     }
     let addr = open(&db).await;
-    let list = rows(&page(addr, "/stats/selective-absence").await, "relays");
-    let row = list.iter().find(|row| row[0] == "wss://r8.example");
-    assert_eq!(
-        row.unwrap()[1..5],
-        ["500", "not asked again yet", "0", "not asked again yet"]
-    );
+    let list = page(addr, "/stats/selective-absence").await;
+    let of_list = rows(&list, "relays");
+    let row = of_list.iter().find(|row| row[0] == "wss://r8.example");
+    let not = "not asked again yet";
+    assert_eq!(row.unwrap()[1..6], ["500", not, "—", not, "—"]);
+    let doc = document(addr, &list, 0).await;
+    let item = items(&doc)
+        .iter()
+        .find(|i| i["relay"] == "wss://r8.example");
+    for field in [
+        "missing_share",
+        "refused_or_never",
+        "removed",
+        "authors_standing_out",
+    ] {
+        let item = item.unwrap();
+        let said = (&item[field], &item["missing"][field]);
+        assert_eq!(said, (&Value::Null, &json!("not_audited")), "{field}");
+    }
     let one = "/stats/selective-absence?relay=wss://r8.example";
     let one = words(&page(addr, one).await);
     let says = "none of the 500 notes of November 2026 that were expected on the relay is known to be missing";
@@ -1620,7 +1633,7 @@ async fn a_long_time_ends_at_the_newest_month() {
         ),
         format!(
             "INSERT INTO delay_first (month, kind, b, late, ins, n) \
-             SELECT toYYYYMM({first}), kind, 3, 'no', {D}, 4000 {kinds}"
+             SELECT toYYYYMM({first}), kind, 3, 'no', {first}, 4000 {kinds}"
         ),
         // a delay is of the events of a month, and the year has fourteen months of them
         format!(

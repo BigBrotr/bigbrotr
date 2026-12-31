@@ -54,7 +54,7 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[census] write_probe` | `false` | a write to Nostr needs a key and consent (P12) | — |
 | `[census] geo_database`, `asn_database` | `""`: the check is `skip` | the files carry a licence that the user accepts | — |
 | `[census.publish] enabled` | `false` | P12: no writes to Nostr without a key and an explicit setting | — |
-| `[census.publish] relays` | `[]` | the program never chooses where to publish; required with `enabled = true` before v0.9; from v0.9 empty means served only, by the relay interface | — |
+| `[census.publish] relays` | `[]` | the program never chooses where to publish; empty: served only, by the relay interface | — |
 | `[census.publish] key_file` | unset: the identity key | one name per installation on the network | — |
 | `[census.publish] extended` | `false` | the extended facts have no known reader on public relays; the published events stay small | — |
 | `[census.publish] vantage` | `"auto"`: the 2-character geohash of the egress address from `geo_database`; none when the address is private or no database is given | NIP-66 gives the 10166 `g` so that readers can read the RTT values; 2 characters (about 1,250 × 625 km) name a region, not a house | start value (the length) |
@@ -460,7 +460,7 @@ Census reads `[collect] relays` and `networks` to know what to measure; there is
 | Key | Type | Meaning | From |
 |---|---|---|---|
 | `enabled` | boolean | publish NIP-66 events (10166, 30166) signed with the identity key | v0.5 |
-| `relays` | array of URLs | where 10166, 30166 and the monitor's relay list go; required with `enabled = true` | v0.5 |
+| `relays` | array of URLs | where 10166, 30166 and the monitor's relay list go; empty: served only, by the relay interface | v0.5 |
 | `key_file` | path | `"/run/secrets/<name>"`, the file `secrets/<name>` ([deploy.md#secrets](deploy.md#secrets)): publish with this key in place of the identity key, for a user who already publishes NIP-66 under an existing key | v0.5 |
 | `extended` | boolean | also publish the extended facts as extra tags; the monitor's own 10166 then carries one tag that names the format and its documentation URL ([nip66.md](nip66.md)) | v0.5 |
 | `vantage` | string: `"auto"`, a 2-character geohash, or `""` | the `g` tag of the monitor's own 10166 and the `vantage` of each `rounds` row: where this installation measures from ([nip66.md#announcement](nip66.md#announcement)); `""` leaves it out of both. `config check` prints the value in force when publication is on | v0.5 |

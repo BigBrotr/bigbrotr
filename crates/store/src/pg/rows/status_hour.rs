@@ -24,8 +24,8 @@ const GROWTH_HOURS: i32 = 14 * 24;
 /// A newest reading older than this is no reading of the last 7 days: maintain does not tick.
 const FRESH: Duration = Duration::from_secs(2 * 86_400);
 
-/// What maintain saw at the first tick of an hour. A sample (`disk_free`, `memory`, `delay_ms`) that this tick has not is of
-/// the first later one that has it (`fill`); `None`: no tick of the hour had it.
+/// What maintain saw at the first tick of an hour. A sample (`disk_free`, `memory`) that this tick has not is of the first
+/// later one that has it, and `delay_ms` is the highest of all ticks (`fill`); `None`: no tick of the hour had it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hour {
     pub at: SystemTime,
@@ -37,8 +37,16 @@ pub struct Hour {
     pub memory: Option<u64>,
     /// The events that collect has written since its first start: two hours in a row give those of the first.
     pub events: Option<u64>,
-    /// From the receipt of a live event to its row in ClickHouse, the 95th percentile.
+    /// From the receipt of a live event to its row in ClickHouse, the 95th percentile of the minute before a tick.
     pub delay_ms: Option<u64>,
+}
+
+/// What the row of an hour has of its samples.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Samples {
+    disk_free: bool,
+    memory: bool,
+    delay_ms: Option<u64>,
 }
 
 /// One reading of the size of the tables.
@@ -48,14 +56,14 @@ pub struct Reading {
     pub bytes: u64,
 }
 
-impl Hour {
-    /// Which samples it has: the free space, the memory and the delay.
-    pub fn samples(&self) -> [bool; 3] {
-        [
-            self.disk_free.is_some(),
-            self.memory.is_some(),
-            self.delay_ms.is_some(),
-        ]
+impl Samples {
+    /// Those of the row after `fill` with `hour`.
+    pub fn with(self, hour: &Hour) -> Samples {
+        Samples {
+            disk_free: self.disk_free || hour.disk_free.is_some(),
+            memory: self.memory || hour.memory.is_some(),
+            delay_ms: self.delay_ms.max(hour.delay_ms),
+        }
     }
 }
 
@@ -94,12 +102,13 @@ pub async fn put(c: &impl GenericClient, h: &Hour) -> Result<bool, Error> {
     get(&row, 0, at)
 }
 
-/// Gives the row of the hour of `h.at` the samples that it does not have. Its size of the tables and its count of events
-/// stay those of the first tick: an hour is counted from there.
+/// Gives the row of the hour of `h.at` the samples that it does not have, and the delay where it is higher: one slow minute
+/// is what a person looks for. Its size of the tables and its count of events stay those of the first tick: an hour is
+/// counted from there.
 pub async fn fill(c: &impl GenericClient, h: &Hour) -> Result<(), Error> {
     c.execute(
         "UPDATE status_hour SET disk_free = coalesce(disk_free, $2), memory = coalesce(memory, $3), \
-         delay_ms = coalesce(delay_ms, $4) WHERE hour = $1",
+         delay_ms = greatest(delay_ms, $4) WHERE hour = $1",
         &[
             &hour_of(h.at),
             &h.disk_free.map(bigint),
@@ -199,7 +208,7 @@ impl Coordination {
         .await
     }
 
-    /// A later tick of the hour adds the samples that its row does not have (`fill`).
+    /// A later tick of the hour adds its samples to the row (`fill`).
     pub async fn fill_hour(&self, hour: &Hour) -> Result<(), Error> {
         self.run(Again::Always, |c| async move {
             let filled = fill(&c, hour).await;

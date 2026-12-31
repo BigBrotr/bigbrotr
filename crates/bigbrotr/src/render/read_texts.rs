@@ -1689,10 +1689,17 @@ fn first_screen_fits() {
         }
         (item["missing_share"], item["missing"]) = (json!(1.0), json!({}));
         let item = &mut doc["items"][1];
-        (item["expected"], item["authors_standing_out"]) = (99_990_000_u64.into(), 0.into());
-        (item["refused_or_never"], item["audited"]) = (0.into(), 0.into());
-        (item["removed"], item["missing_share"]) = (Value::Null, Value::Null);
-        item["missing"] = json!({ "removed": "not_audited", "missing_share": "not_audited" });
+        (item["expected"], item["audited"]) = (99_990_000_u64.into(), 0.into());
+        item["missing"] = json!({});
+        for field in [
+            "removed",
+            "missing_share",
+            "refused_or_never",
+            "authors_standing_out",
+        ] {
+            item[field] = Value::Null;
+            item["missing"][field] = "not_audited".into();
+        }
         doc["authors"] = json!([]);
     });
     fits("stats selective-absence", &page(&doc, &TTY));

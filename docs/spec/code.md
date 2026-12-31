@@ -43,7 +43,7 @@ Rules:
 | `relay_status` | `collect`, at the 10 s tick for the relays whose values changed; `collect` and `census` for the pause after a refusal ([collect.md#backoff](collect.md#backoff)) | `serve`, CLI `status`, `collect`, `census` | the per-relay status and the shared refusal pause, also with ClickHouse down ([flow.md#status](flow.md#status)) |
 | `statement_wait` | each role, every 10 s of a wait | `maintain`, every tick | the alert `ClickHouseBusy` ([flow.md#alerts](flow.md#alerts)) |
 | `alert_state` | `maintain`, at each tick the rows that changed | `serve`, CLI `status` | firing and resolved alerts with their severity, the last delivery to `notify_url` and `heartbeat_url` ([flow.md#alerts](flow.md#alerts)) |
-| `status_hour` | `maintain`, once a UTC hour | `maintain`; `serve`, CLI `status` | the charts of the status page ([flow.md#hours](flow.md#hours)) and the growth of the last 7 days ([flow.md#growth](flow.md#growth)) |
+| `status_hour` | `maintain`, one row a UTC hour | `maintain`; `serve`, CLI `status` | the charts of the status page ([flow.md#hours](flow.md#hours)) and the growth of the last 7 days ([flow.md#growth](flow.md#growth)) |
 | `session_id` sequence | blocks of 1,000 per process | `collect`, `census` | session ids never reused, also after a restore |
 
 | Role | core | net | store | query | census | serve | jobs |

@@ -342,7 +342,7 @@ CREATE TABLE status_hour (               -- v0.3: what maintain saw at its first
   disk_free bigint,                      -- free bytes of the volume; NULL with no new row of governor
   memory    bigint,                      -- bytes of memory that collect uses; NULL while it does not run
   events    bigint,                      -- the events that collect has written since its first start (seen); NULL before the first
-  delay_ms  bigint                       -- from the receipt of a live event to its acknowledged row, p95 of the last minute; NULL with no live event in it
+  delay_ms  bigint                       -- from the receipt of a live event to its acknowledged row, p95 of the slowest minute of the hour; NULL with no live event in it
 );
 
 CREATE TABLE chain_token (               -- v0.2: one row, written once by migrate (id 1, ON CONFLICT DO NOTHING) and never changed: the end of every chain query id of collect (#writer-stopped)

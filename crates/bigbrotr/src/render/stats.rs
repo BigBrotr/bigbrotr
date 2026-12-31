@@ -945,6 +945,13 @@ impl Answer for StatsDelayDoc {
 
     fn facts(&self, style: &Style) -> Vec<Fact> {
         let mut facts = Vec::new();
+        let is_part = |item: &&Delay| item.events_live > 0 && item.p50_s.is_none();
+        let part = self.items.iter().flatten().rev().find(is_part);
+        let from = part.and_then(|item| item.live_from.as_deref());
+        let from = from.map(|day| {
+            format!("from {day}: a month that it did not hear from its first day has no delay")
+        });
+        facts.extend(some("live", from.into_iter().collect()));
         // The whole distribution of one month and kind; of more of them `--json` has it.
         if let Some([only]) = self.items.as_deref() {
             let mut by_bucket: Vec<(DelayBounds, u64)> = Vec::new();

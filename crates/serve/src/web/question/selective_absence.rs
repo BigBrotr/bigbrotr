@@ -258,13 +258,18 @@ fn missing(item: &SelectiveAbsence) -> Html {
     }
 }
 
+/// A number that is known when the share is, whose cell has the words.
+fn known(n: Option<u64>) -> Html {
+    n.map_or_else(|| state::unknown("—"), fmt::number)
+}
+
 fn what(item: &SelectiveAbsence) -> [Cell; 5] {
     [
         fmt::number(item.expected).into(),
         missing(item).into(),
-        fmt::number(item.refused_or_never).into(),
+        known(item.refused_or_never).into(),
         removed(item.removed, item.audited).into(),
-        fmt::number(item.authors_standing_out).into(),
+        known(item.authors_standing_out).into(),
     ]
 }
 
@@ -471,10 +476,7 @@ impl Expected {
             words: fmt::said(&words),
             change: None,
             also: vec![
-                (
-                    fmt::number(item.refused_or_never),
-                    "it never gave".to_owned(),
-                ),
+                (known(item.refused_or_never), "it never gave".to_owned()),
                 (removed(item.removed, item.audited), "it removed".to_owned()),
             ],
         };

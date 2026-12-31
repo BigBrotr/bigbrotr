@@ -51,9 +51,14 @@ pub struct Delay {
     pub events: u64,
     /// Those with a live arrival: the total of the histogram.
     pub events_live: u64,
-    /// The bucket that holds the nearest-rank median; null with no live arrival.
+    /// The first UTC day of the month, or after it, on which an event of any kind arrived here live, `YYYY-MM-DD`; null when
+    /// none did. Later than the first of the month, this installation did not hear the whole month: most of what came live of
+    /// it came late, so the histogram does not say how fast its events arrive.
+    pub live_from: Option<String>,
+    /// The bucket that holds the nearest-rank median; null with no live arrival, and in a month that live did not hear from
+    /// its first day.
     pub p50_s: Option<DelayBounds>,
-    /// The bucket that holds the nearest-rank 95th percentile; null with no live arrival.
+    /// The bucket that holds the nearest-rank 95th percentile; null as `p50_s`.
     pub p95_s: Option<DelayBounds>,
     /// The shortest delay first, then by class.
     pub buckets: Vec<DelayBucket>,
@@ -133,13 +138,14 @@ pub struct DelayBucket {
 }
 
 impl Delay {
-    /// The item of a month (`YYYY-MM`) and kind from its `events` and from its histogram, the events with a live arrival
-    /// by the column `b` and the class; `None` for a value of `b` that no delay has.
+    /// The item of a month (`YYYY-MM`) and kind from its `events`, from its histogram, the events with a live arrival by the
+    /// column `b` and the class, and from `live_from`; `None` for a value of `b` that no delay has.
     pub fn of(
         month: String,
         kind: u16,
         events: u64,
         histogram: &BTreeMap<(i8, Late), u64>,
+        live_from: Option<String>,
     ) -> Option<Delay> {
         let mut buckets = Vec::new();
         for ((b, late), events) in histogram.iter().filter(|(_, events)| **events > 0) {
@@ -150,6 +156,10 @@ impl Delay {
             });
         }
         let events_live = sum(&buckets.iter().map(|b| b.events).collect::<Vec<u64>>())?;
+        let is_whole = live_from
+            .as_deref()
+            .and_then(|day| day.strip_prefix(&*month))
+            == Some("-01");
         let nearest_rank = |percent: u128| {
             let rank = (u128::from(events_live) * percent).div_ceil(100);
             let mut seen = 0;
@@ -157,13 +167,15 @@ impl Delay {
                 seen += u128::from(b.events);
                 seen >= rank
             };
-            buckets.iter().find(reaches).map(|b| b.bounds)
+            let of = buckets.iter().find(reaches).filter(|_| is_whole);
+            of.map(|b| b.bounds)
         };
         Some(Delay {
             month,
             kind,
             events,
             events_live,
+            live_from,
             p50_s: nearest_rank(50),
             p95_s: nearest_rank(95),
             buckets,
