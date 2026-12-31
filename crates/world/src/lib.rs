@@ -22,7 +22,7 @@ pub use world::{Author, Relay, World};
 pub async fn story(program: &str, start: &str, play: impl AsyncFnOnce(&World)) {
     let world = World::new(program, start);
     let played = async {
-        play(&world).await;
+        Box::pin(play(&world)).await;
         Box::pin(close::close(&world)).await;
     };
     let played = AssertUnwindSafe(played).catch_unwind().await;
