@@ -334,7 +334,7 @@ impl Query {
         let turns = turns.await.ok().map(|turns| (turns.day, turns.written));
         // an answer names the table that failed, and its next try
         let failed = self.failed(rest).await;
-        let failed = failed.and_then(|failed| serde_json::to_string(&failed).ok());
+        let failed = serde_json::to_string(&failed).ok();
         let mut hash = DefaultHasher::new();
         (tables, turns, failed).hash(&mut hash);
         Some(hash.finish())

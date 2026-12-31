@@ -182,7 +182,7 @@ Tested by --self-test, in a temporary directory: the steps, the trust filter, th
 failure paths, the baseline of a red dev and the gh calls against a fake gh, which also plays hosted CI (a run of a branch is the test gate on
 its commit), and step 5 by a run of this tool with --owner. Not tested until a project runs it: GitHub itself.
 """
-import argparse, datetime, fcntl, functools, glob, itertools, json, os, re, shutil, subprocess, sys, tempfile, textwrap, threading, time
+import argparse, contextlib, datetime, fcntl, functools, glob, io, itertools, json, os, re, shutil, subprocess, sys, tempfile, textwrap, threading, time
 
 FIELDS = ("number,title,body,isDraft,headRefOid,createdAt,statusCheckRollup,closingIssuesReferences,comments,commits,files,changedFiles,"
           "author,isCrossRepository,state")
@@ -219,6 +219,7 @@ RUNS = 6                  # the trains of one round of a red train, beside dev a
                           # jobs of the others in the order of their runs. Not fewer runs for a larger train: a round that
                           # does not name the PR needs one more round, the time of one more run (docstring, step 3)
 SELF = os.path.abspath(__file__)
+MINE = open(SELF, "rb").read()  # this tool as this process read it
 
 def run(*cmd, cwd=None, check=True, env=None):
     p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env)
@@ -227,12 +228,15 @@ def run(*cmd, cwd=None, check=True, env=None):
     return p
 
 def land(car):
-    """Merge the PR. GitHub can refuse it for some seconds after the status was written ("base branch policy"): then again."""
+    """Merge the PR. GitHub can refuse it for some seconds after the status was written ("base branch policy"),
+    and can answer 502 when it is merged and when it is not: then again."""
     for wait in MERGE_WAIT + (0,):
         p = run("gh", "pr", "merge", str(car["number"]), "--squash", "--match-head-commit", car["head"], check=False)
-        if p.returncode == 0:
+        said = p.stderr + p.stdout
+        broken = re.search(r"\b(50[0234])\b", said)  # GitHub answered with an error of its own: the PR can be merged all the same
+        if p.returncode == 0 or broken and (gh_json("pr", "view", str(car["number"]), "--json", "state") or {}).get("state") == "MERGED":
             return
-        if not (wait and "base branch policy" in p.stderr + p.stdout):
+        if not (wait and (broken or "base branch policy" in said)):
             sys.exit("tools/merge-train: gh pr merge %s failed: %s" % (car["number"], (p.stderr or p.stdout).strip()))
         time.sleep(wait)
 
@@ -1297,20 +1301,24 @@ def self_test():
         print("--- 0b. a merge that the branch policy refuses for some seconds is tried again; another refusal, or no end, ends the train")
         tries, waits, real = [], [], run
         def answer(*cmd, **kw):
+            if cmd[:3] == ("gh", "pr", "view"):
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"state": "MERGED" if merged else "OPEN"}), "")
             tries.append(cmd)
             text = said[min(len(tries), len(said)) - 1]
             return subprocess.CompletedProcess(cmd, 1 if text else 0, "", text)
         policy = "X Pull request o/r#7 is not mergeable: the base branch policy prohibits the merge."
         try:
             globals()["run"], time.sleep = answer, waits.append
-            for said, n in (((policy, policy, ""), 3), (("",), 1), (("X the head changed",), 1), ((policy,), len(MERGE_WAIT) + 1)):
+            gateway = "non-200 OK status code: 502 Bad Gateway"
+            for said, n, merged in (((policy, policy, ""), 3, False), (("",), 1, False), (("X the head changed",), 1, False),
+                                    ((policy,), len(MERGE_WAIT) + 1, False), ((gateway, ""), 2, False), ((gateway,), 1, True)):
                 tries.clear(); waits.clear()
                 try:
                     land({"number": 7, "head": "abc"})
                     ended = False
                 except SystemExit as e:
                     ended = said[-1] in str(e)
-                assert len(tries) == n and waits == list(MERGE_WAIT[:n - 1]) and ended == bool(said[-1]), (said, tries, waits, ended)
+                assert len(tries) == n and waits == list(MERGE_WAIT[:n - 1]) and ended == bool(said[-1] and not merged), (said, tries, waits, ended)
         finally:
             globals()["run"], time.sleep = real, slept
         os.environ.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com",
@@ -2037,6 +2045,30 @@ def self_test():
             raise AssertionError("the owner train did not end: %d drop comments in 60 s" % sum(c.startswith("pr comment 30 ") for c in calls()[before:]))
         assert p.returncode == 0 and sum(c.startswith("pr comment 30 ") for c in calls()[before:]) == 1, (p.stdout, p.stderr)
         assert p.stdout.count("dropped #30: conflict in the train") == 1 and p.stdout.rstrip().endswith("train: empty"), p.stdout
+        print("--- 22b. a train brings its checkout to dev first, stops when it cannot, and starts again when its own code is an old one")
+        def follows(*state):
+            """(the exit code of follow() in the checkout `own`, one commit behind and then as `state` makes it; does it hold dev)"""
+            for c in (("switch", "-q", "dev"), ("reset", "-q", "--hard", "origin/dev"), ("reset", "-q", "--hard", "HEAD~1")) + state:
+                git(*c, cwd=own)
+            back, code = os.getcwd(), 0
+            os.chdir(own)
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    follow()
+            except SystemExit as e:
+                code = e.code
+            finally:
+                os.chdir(back)
+            return code, run("git", "merge-base", "--is-ancestor", "origin/dev", "HEAD", cwd=own, check=False).returncode == 0
+        mine = ("commit", "-q", "--allow-empty", "-m", "its own")
+        assert follows() == (0, True) and follows(("switch", "-q", "-C", "newer", "origin/dev"), mine) == (0, True), "behind, and a branch that holds dev"
+        assert follows(mine) == (4, False) and follows(("switch", "-q", "-C", "older")) == (4, False), "a commit of its own, and a branch without dev"
+        read, begun, start = MINE, [], os.execv
+        try:
+            globals()["MINE"], os.execv = b"an older tool", lambda *a: begun.append(a)
+            assert follows() == (0, True) and begun == [(SELF, [SELF] + sys.argv[1:])], begun
+        finally:
+            globals()["MINE"], os.execv = read, start
         print("--- 23. dev alone is the push run of that commit of dev: no run for it; red only by cargo audit is green; with no verdict from it, a run of its own")
         cancels = lambda made: [c for c in made if c.startswith("run cancel")]
         def pushed_dev(end, failed=(), **more):  # the push run 900 of the head of dev
@@ -2178,6 +2210,19 @@ def no_background_git():
     n = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
     os.environ.update({"GIT_CONFIG_COUNT": str(n + 1), "GIT_CONFIG_KEY_%d" % n: "maintenance.auto", "GIT_CONFIG_VALUE_%d" % n: "false"})
 
+def follow():
+    """Bring the checkout to origin/dev, or stop: a train runs the tools of dev (or of a branch that holds dev), never older ones.
+    A train that waited for the lock read its own code before the one before it landed: then it starts again."""
+    git("fetch", "--quiet", "origin", "dev", cwd=".")
+    if run("git", "merge-base", "--is-ancestor", "origin/dev", "HEAD", check=False).returncode and (
+            run("git", "symbolic-ref", "--short", "HEAD", check=False).stdout.strip() != "dev" or
+            run("git", "merge", "--ff-only", "--quiet", "origin/dev", check=False).returncode):
+        print("the checkout cannot follow dev: the run stops (docs/LOOP.md)")
+        sys.exit(4)
+    if open(SELF, "rb").read() != MINE:
+        sys.stdout.flush()
+        os.execv(SELF, [SELF] + sys.argv[1:])
+
 def main():
     no_background_git()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -2196,6 +2241,7 @@ def main():
         if not hold:
             print("train: running")
             sys.exit(0)
+        follow()
         stale_trains(".")
         for head in stale_branches("."):
             print("deleted the branch %s of a train that died" % head.replace("refs/heads/", ""))
@@ -2220,10 +2266,6 @@ def main():
     git("fetch", "--quiet", "origin", "dev", *["pull/%d/head" % c["number"] for c in cars], cwd=".")
     far, note = place(opt.local, cars, open_prs.issues, open_prs.trusted)
     code = train(os.getcwd(), cars, far=far, note=note)
-    if run("git", "symbolic-ref", "--short", "HEAD", check=False).stdout.strip() == "dev" and \
-            run("git", "merge", "--ff-only", "--quiet", "origin/dev", check=False).returncode:
-        print("the checkout cannot follow dev: the run stops (docs/LOOP.md)")
-        code = code or 4
     if code == 0 and train.moved:  # step 5: the next train, now, in a new process; the lock is free meanwhile
         sys.stdout.flush()
         os.execv(SELF, [SELF] + next_train(opt, train.dropped))

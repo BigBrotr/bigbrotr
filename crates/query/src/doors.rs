@@ -482,7 +482,7 @@ fn in_order(
         Some((since, until)) if after.is_none() && at(since) > at(until) => {
             Err(invalid(vec![ProblemField::new(
                 "since",
-                "after until".to_owned(),
+                "it is after until".to_owned(),
             )]))
         }
         _ => Ok(()),

@@ -12,7 +12,7 @@
     <li><b>seen</b>: counted from what a relay sent here. A relay that removes an event later does not lower it.</li>
     <li><b>covered</b>: this installation has read at least {{ fmt::quantity("90", "%") }} of a month on a relay. A number of a month names how many relays covered that month.</li>
     <li><b>low coverage</b>: under {{ fmt::quantity("80", "%") }} of the month is covered, by the number of the relays or by the events that they have. A number of such a month can be far too low.</li>
-    <li><b>audit</b>: a relay is asked again for events that it gave before. A relay that is not audited was not asked again yet.</li>
+    <li><b>audit</b>: a relay is asked again for events that it gave before. “Not asked again yet” says that no audit has come to it.</li>
     <li><b>absent</b>: a relay was asked for the time of an event and did not return it. It always stands with its proof.</li>
     <li><b>unknown</b>: no proof either way. It is never zero.</li>
     <li><b>kind</b>: the number in an event that says what it is: 1 is a text note, 7 a reaction.</li>
@@ -20,7 +20,7 @@
     <li><b>key</b>: the public key that signs an event, written as an npub. One person can have many keys, so keys are not people.</li>
   </ul>
   {%- if page.context.leads("/coverage") || page.context.leads("/stats") %}
-  <p class="cap">{% if page.context.leads("/coverage") %}What was asked of each relay, and what was not: <a href="/coverage">Coverage</a>. {% endif %}{% if page.context.leads("/stats") %}How one statistic is counted: “How it is counted” on its page (<a href="/stats">Statistics</a>).{% endif %}</p>
+  <p class="cap">{% if page.context.leads("/coverage") %}What was asked of each relay, and what was not: {{ Place::Coverage.link() }}. {% endif %}{% if page.context.leads("/stats") %}How one statistic is counted: “How it is counted” on its page ({{ Place::Statistics.link() }}).{% endif %}</p>
   {%- endif %}
 </section>
 <div class="grid">
@@ -31,7 +31,7 @@
   {%- if let Some(contact) = doc.identity.contact %}<dt>contact</dt><dd class="w">{% if let Some(href) = self.contact_href() %}<a href="{{ href }}"><code>{{ contact }}</code></a>{% else %}<code>{{ contact }}</code>{% endif %}<span class="note">the same contact that the <code>User-Agent</code> sends to relays</span></dd>{% endif -%}
   {%- if let Some(npub) = doc.source.npub %}<dt>key</dt><dd class="w"><code>{{ npub }}</code><span class="note">the identity key signs the exports of this installation</span></dd>{% endif -%}
   {%- if let Some(place) = self.measures_from() %}<dt>reads from</dt><dd class="w">{{ fmt::said(place) }}<span class="note">the place that every latency and every “does not answer” is a fact of</span></dd>{% endif -%}
-  <dt>access mode</dt><dd class="w">{% if self.is_public() %}public{% else %}private{% endif %}<span class="note">{% if self.is_public() %}an anonymous reader opens the public pages; the operator view needs a token{% if page.login() %} (<a href="/login">operator login</a>){% endif %}{% else %}every page needs a token{% endif %}</span></dd></dl>
+  <dt>access mode</dt><dd class="w">{% if self.is_public() %}public{% else %}private{% endif %}<span class="note">{% if self.is_public() %}an anonymous reader opens the public pages; the operator view needs a token{% if let Some(link) = page.login() %} ({{ link }}){% endif %}{% else %}every page needs a token{% endif %}</span></dd></dl>
 </section>
 <section class="block c-6" id="operators" aria-labelledby="h-operators">
   <div class="head"><h2 id="h-operators">For relay operators</h2></div>
@@ -40,7 +40,7 @@
   {%- if self.checks() %}<dt>it checks</dt><dd class="w"><code>open</code> and <code>read</code> every {{ fmt::quantity("30", "min") }} on a fresh connection, every {{ fmt::quantity("2", "h") }} while its live socket delivers; the <span class="nowrap">NIP-11</span> document, DNS and the certificate every {{ fmt::quantity("6", "h") }}</dd>{% endif -%}
   <dt>to limit it</dt><dd class="w">answer HTTP 429, 503 with <code>Retry-After</code>, or <code class="nowrap">CLOSED rate-limited:</code><span class="note">the host is paused, from {{ fmt::quantity("60", "s") }} up to {{ fmt::quantity("6", "h") }}; the relay page then says “waiting (rate limit)”</span></dd>
   <dt>to block it</dt><dd class="w">refuse the <code>User-Agent</code> or the address (HTTP 403)<span class="note">after {{ fmt::quantity("7", "days") }} it reads “refuses this installation” and gets one connection a day</span></dd>
-  {%- if let Some(more) = self.operators() %}<dt>more</dt><dd class="w"><a href="{{ more }}">{{ more }}</a><span class="note">how this installation sees one relay: its page (<a href="/relays">Relays</a>)</span></dd>{% endif -%}
+  {%- if let Some(more) = self.operators() %}<dt>more</dt><dd class="w"><a href="{{ more }}">{{ more }}</a><span class="note">how this installation sees one relay: its page ({{ Place::Relays.link() }})</span></dd>{% endif -%}
   </dl>
 </section>
 </div>
@@ -50,15 +50,15 @@
 <section class="block c-6" id="scope" aria-labelledby="h-scope">
   <div class="head"><h3 id="h-scope">Relays</h3></div>
   <dl class="facts"><dt>relays</dt><dd class="w">
-  {%- if self.of_registry() %}every active relay that it knows of{% else if let Some(n) = doc.collection.relays %}{{ fmt::relays(n) }} of a list{% else %}the relays of a list{% endif -%}
-  <span class="note">{% if self.of_registry() %}the list{% else %}those that its operator chose{% endif %}: <a href="/relays">Relays</a></span></dd>
+  {%- if self.of_registry() %}every active relay that it knows of{% else if let Some(n) = doc.collection.relays %}{{ fmt::relays(n) }} of a list{% endif -%}
+  <span class="note">{% if self.of_registry() %}the list{% else %}those that its operator chose{% endif %}: {{ Place::Relays.link() }}</span></dd>
   {%- if let Some(now) = now && !now.networks.is_empty() %}<dt>networks</dt><dd class="w">{% for network in now.networks %}{% if !loop.first %}, {% endif %}{{ network.as_str() }}{% endfor %}</dd>{% endif -%}
   <dt>it does</dt><dd class="w">{% if self.collects() && self.checks() %}it collects events and it checks relays{% else if self.collects() %}it collects events and checks no relay{% else if self.checks() %}it checks relays and collects no event{% else %}it asks no relay: the record holds what was imported{% endif %}</dd>
   {%- if let Some(now) = now %}<dt>history</dt><dd class="w">{% if now.since == "none" %}only what relays send from now on{% else if now.since == "all" %}every event that a relay gives{% else %}events from <span class="d nowrap">{{ now.since }}</span> on{% endif %}</dd>{% endif -%}
   <dt>record</dt><dd class="w">
   {%- if let Some(record) = doc.record -%}
   {%- if let (Some(first), Some(last)) = (record.first_insert_day.as_ref(), record.complete_to.as_ref()) %}stored on <span class="d nowrap">{{ first }}</span> to <span class="d nowrap">{{ last }}</span>{% else %}no complete day yet{% endif -%}
-  <span class="note">{% if let Some([first, last]) = record.covered_months %}months of the events that a session read to its end: <span class="d nowrap">{{ first }}</span> to <span class="d nowrap">{{ last }}</span>{% if page.context.leads("/coverage") %} (<a href="/coverage">Coverage</a>){% endif %}{% else %}no month of history is covered yet{% endif %}</span>
+  <span class="note">{% if let Some([first, last]) = record.covered_months %}months of the events that history read, whole or in part: <span class="d nowrap">{{ first }}</span> to <span class="d nowrap">{{ last }}</span>{% if page.context.leads("/coverage") %} ({{ Place::Coverage.link() }}){% endif %}{% else %}no month of history was read yet{% endif %}</span>
   {%- else %}{{ self.unknown("not known now") }}<span class="note">the record does not answer</span>{% endif -%}
   </dd></dl>
 </section>
@@ -101,8 +101,8 @@
 </section>
 <section class="block" id="reuse" aria-labelledby="h-reuse">
   <div class="head"><h2 id="h-reuse">How to cite and reuse</h2></div>
-  <dl class="facts">{% if page.context.leads("/stats") %}<dt>cite</dt><dd class="w">each statistic prints its line in “Cite, download, query”<span class="note">it names the last day in it, so the same number can be read again (<a href="/stats">Statistics</a>)</span></dd>{% endif %}
-  {%- if page.context.leads("/docs") %}<dt>API</dt><dd class="w"><a href="/docs">API reference</a>&nbsp;· <a href="/openapi.json"><code>/openapi.json</code></a><span class="note">the numbers of a page as JSON: the address is in its “Cite, download, query”</span></dd>{% endif %}
+  <dl class="facts">{% if page.context.leads("/stats") %}<dt>cite</dt><dd class="w">each statistic prints its line in “Cite, download, query”<span class="note">it names the last day in it, so the same number can be read again ({{ Place::Statistics.link() }})</span></dd>{% endif %}
+  {%- if page.context.leads("/docs") %}<dt>API</dt><dd class="w">{{ Place::Api.link() }}&nbsp;· <a href="/openapi.json"><code>/openapi.json</code></a><span class="note">the numbers of a page as JSON: the address is in its “Cite, download, query”</span></dd>{% endif %}
   <dt>export</dt><dd class="w">the public events as files, in Parquet or JSONL<span class="note">ask the operator of this installation</span></dd>
   <dt>licence</dt><dd class="w">the software is <code class="nowrap">{{ env!("CARGO_PKG_LICENSE") }}</code><span class="note">events belong to their authors</span></dd></dl>
 </section>

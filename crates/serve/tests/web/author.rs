@@ -88,7 +88,7 @@ async fn author_blocks_equal_document() {
     for target in [path.clone(), format!("/v1{path}")] {
         let answer = get(addr, &target).await;
         assert_eq!(answer.status, 200, "{}", answer.text());
-        let text = answer.text();
+        let text = answer.text().replace("<wbr>", "");
         assert!(text.contains("nwc.example/…"), "{target}: {text}");
         assert!(!text.contains(SECRET), "{target}: {text}");
     }
@@ -105,7 +105,7 @@ async fn author_blocks_equal_document() {
     let why = |reason: &str| match reason {
         "not_declared_for_writes" => "a read relay",
         "not_collected" => "not collected",
-        "not_covered" => "not covered",
+        "not_covered" => "not asked",
         "below_retention" => "below retention",
         other => panic!("{other}: {doc}"),
     };
@@ -311,4 +311,42 @@ async fn author_rank_blocks_equal_document() {
     ] {
         assert!(rank.contains(&tight(part)), "{part}: {rank}");
     }
+}
+
+// Property: the latest events are a block of the page of a key: where their read fails, the notice stands in their place, the
+// rest of the page is there, and nobody keeps it, as they do one that is whole. Source of truth: docs/spec/web.md#speed, "A
+// block whose read fails"; the signature, which only this read of the page needs and which this test's own database lacks.
+#[tokio::test]
+async fn the_latest_events_fail_alone() {
+    let db = story("mara", "a text").await;
+    listed(&db).await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let path = get(addr, &format!("/authors/{AUTHOR}")).await;
+    let path = path.header("location").unwrap().to_owned();
+    let page = async || {
+        let page = get(addr, &path).await;
+        assert_eq!(page.status, 200, "{}", page.text());
+        let kept = page.header("cache-control").unwrap().to_owned();
+        (
+            words(within(&tags(page.text()), "latest")),
+            words(&tags(page.text())),
+            kept,
+        )
+    };
+    let notice = "Its latest events could not be read this time.";
+    let (latest, _, kept) = page().await;
+    assert!(latest.contains("Ran the numbers again."), "{latest}");
+    assert_eq!(kept, "public, max-age=60");
+    ch(
+        &db,
+        "ALTER TABLE events DROP COLUMN sig SETTINGS mutations_sync = 2",
+    )
+    .await;
+    let (latest, whole, kept) = page().await;
+    assert!(latest.contains(notice), "{latest}");
+    assert!(!latest.contains("No event of this key"), "{latest}");
+    for says in ["mara@example.org", "wss://r1.example", "Events by kind"] {
+        assert!(whole.contains(says), "{says}: {whole}");
+    }
+    assert_eq!(kept, "no-store");
 }

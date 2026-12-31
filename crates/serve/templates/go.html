@@ -39,7 +39,7 @@
   {% call b::line() %}Come back later: the first checks of a new installation take some hours.{% endcall %}
   {% call b::line() %}The operator of this installation can check it now, on the host. This page changes nothing.{% endcall %}
   </ul>
-  <p class="ways">On the host:<code>{{ self.command("check", url) }}</code></p>
+  {%- if page.context.reader.is_ops() %}<p class="ways">On the host:<code>{{ self.command("check", url) }}</code></p>{% endif %}
 </section>
 {%- when Answer::NoRelay with { url, rules } %}
 {%- if !rules.is_empty() %}
@@ -54,7 +54,7 @@
   {% call b::line() %}<a href="{{ self.known(url) }}">The known relays with this host</a>: a relay can stand here with another path or port.{% endcall %}
   {% call b::line() %}To collect this relay, the operator of this installation adds it on the host. This page changes nothing.{% endcall %}
   </ul>
-  <p class="ways">On the host:<code>{{ self.command("add", url) }}</code></p>
+  {%- if page.context.reader.is_ops() %}<p class="ways">On the host:<code>{{ self.command("add", url) }}</code></p>{% endif %}
 </section>
 {%- when Answer::Secret %}
 <section class="block" id="instead" aria-labelledby="h-instead">
@@ -71,5 +71,7 @@
 {%- endif %}
 {% include "go-forms.html" %}
 {%- endmatch %}
+{%- if !self.is_secret() %}
 <p class="cap">The log of the site holds no word that was typed into the box. The database logs what it is asked, so it keeps the words of a search for 14 days.</p>
+{%- endif %}
 {% endblock %}

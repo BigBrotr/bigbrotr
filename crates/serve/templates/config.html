@@ -10,7 +10,7 @@
   <div class="head"><h2 id="h-keys">The file</h2><span class="aside">as the last <code>bigbrotr config env</code> read it</span></div>
   <table class="tbl own rows mid dense"><thead><tr><th>Key</th><th>Value</th></tr></thead><tbody>
   {%- for (key, value) in values -%}
-  <tr><td class="lead"><code>{{ key }}</code></td><td class="w br" data-k="value"><span class="say">{% if let Some(value) = value %}<code>{{ value }}</code>{% else %}not set{% endif %}</span></td></tr>
+  <tr><td class="lead"><code>{{ key }}</code></td><td class="w br" data-k="value"><span class="say">{% if let Some(value) = value %}<code class="any">{{ value }}</code>{% else %}not set{% endif %}</span></td></tr>
   {%- endfor -%}
   </tbody></table>
   <p class="cap">A role has a change once <code class="nowrap">docker compose up -d</code> has made it again. Secrets come from secret files under <code>secrets/</code>: a key that names one has its path here, and no page shows what is in it.</p>
@@ -32,7 +32,7 @@
   {%- endif %}
   <dt>disk guards</dt><dd class="w">inserts refused at {{ self.free(disk.refuse) }} free&nbsp;· live stops at {{ self.free(disk.collection_stop) }}&nbsp;· history stops at {{ self.free(disk.history_stop) }}<span class="note">an alert at {{ self.free(disk.alert) }}; computed again at each tick from the largest partition</span></dd>
   <dt>traffic</dt><dd class="w">{% if let Some(rate) = traffic.bandwidth_bytes_per_s %}history at most {{ fmt::bytes(rate) }} a second{% else %}no limit a second{% endif %}&nbsp;· {% if let Some(month) = traffic.transfer_per_month_bytes %}at most {{ fmt::bytes(month) }} a month{% else %}no limit a month{% endif %}<span class="note">{% if let Some(n) = traffic.live_relays %}the month leaves about {{ fmt::number(n) }} relays live, and the others are read each hour or each day; {% endif %}history takes what live leaves</span></dd>
-  <dt>filters</dt><dd class="w">live: {{ filters.live }}<span class="note">{% if filters.live_known %}live asks for the known kinds: those that a NIP names and those of the record; {% endif %}history: {{ filters.history }}{% if !filters.live_only.is_empty() %}; stored from live only: kinds <span class="d">{{ self.kinds() }}</span>{% endif %}</span></dd>
+  <dt>filters</dt><dd class="w">live: {{ filters.live }}<span class="note">history: {{ filters.history }}{% if !filters.live_only.is_empty() %}; stored from live only: kinds <span class="d">{{ self.kinds() }}</span>{% endif %}</span></dd>
   <dt>history start</dt><dd class="w"><span class="d nowrap">{{ loaded.history_from }}</span><span class="note">{{ self.history() }}</span></dd>
   <dt>relays see</dt><dd class="w"><code class="ua">{{ agent }}</code><span class="note">the <code>User-Agent</code>{% if anonymous.contact.is_some() %}, with the contact of <code>[identity]</code>{% else %}, with no contact{% endif %}</span></dd></dl>
 </section>
@@ -57,8 +57,8 @@
   <dt>one address</dt><dd class="w">{{ fmt::chosen(anonymous.limits.address_rows) }} rows read a minute&nbsp;· <span class="d">{{ anonymous.limits.address_open }}</span> requests at once<span class="note">an IPv4 address or an IPv6 /64. A page is one request; the rows of its reads count against the quota. Above it: <code class="nowrap">429 rate-limited</code></span></dd>
   <dt>all anonymous readers</dt><dd class="w">{{ fmt::chosen(anonymous.limits.anonymous_rows) }} rows read a minute, together<span class="note">so that many addresses cannot take more than this share</span></dd>
   <dt>relay interface</dt><dd class="w"><code>{% if anonymous.relay %}on{% else %}off{% endif %}</code>{% if !anonymous.relay %}<span class="note">this serve has no relay interface: no Nostr client can read this installation</span>{% endif %}</dd>
-  <dt>contact</dt><dd class="w">{% if let Some(contact) = anonymous.contact %}<code>{{ contact }}</code><span class="note">set: {% if page.context.leads("/about") %}<a href="/about">About</a>{% else %}the about page{% endif %} and the <code>User-Agent</code> show it</span>{% else %}not set<span class="note">nobody can reach you: set <code class="nowrap">[identity] contact</code></span>{% endif %}</dd></dl>
-  <p class="cap">{% if !anonymous.is_public %}To open the installation: set the key, then the steps of “How to change it” below. {% endif %}The budgets and the quotas are start values of this release; a token has its own quota in <code>secrets/serve_tokens</code>.</p>
+  <dt>contact</dt><dd class="w">{% if let Some(contact) = anonymous.contact %}<code>{{ contact }}</code><span class="note">set: {{ Place::About.link() }} and the <code>User-Agent</code> show it</span>{% else %}not set<span class="note">nobody can reach you: set <code class="nowrap">[identity] contact</code></span>{% endif %}</dd></dl>
+  <p class="cap">{% if !anonymous.is_public %}To open the installation: set the key, then the steps of “How to change it” above. {% endif %}The budgets and the quotas are start values of this release; a token has its own quota in <code>secrets/serve_tokens</code>.</p>
 </section>
 {%- if !roles.is_empty() %}
 <section class="block" id="roles" aria-labelledby="h-roles">

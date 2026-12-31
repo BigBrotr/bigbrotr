@@ -273,11 +273,14 @@ async fn reads(name: &str) {
             if status != case.answers.unwrap_or(row.answers) {
                 fails(&ask, format!("answers {status}"));
             }
+            for says in case.says.iter().filter(|says| !text.contains(*says)) {
+                fails(&ask, format!("does not say {says:?}"));
+            }
+            // alone under a head the word is a sentence, and begins as one
+            let lower = text.to_lowercase();
             let labels = case.missing.iter().map(|word| word.label());
-            for says in case.says.iter().map(String::as_str).chain(labels) {
-                if !text.contains(says) {
-                    fails(&ask, format!("does not say {says:?}"));
-                }
+            for says in labels.filter(|says| !lower.contains(says)) {
+                fails(&ask, format!("does not say {says:?}"));
             }
             for never in shape.never.iter().filter(|never| text.contains(*never)) {
                 fails(&ask, format!("says {never:?}"));

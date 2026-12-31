@@ -6,22 +6,26 @@ use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, AuthorsAsk, insert_day};
 
-use super::count::{AnswerMonth, Denominator, Said, Then, against, heads, reading, then_said};
-use super::over_time::{Line, MOST_DAYS, OverTime};
-use super::own::{Own, month_of, word};
-use super::periods::{Periods, Point, State};
-use super::{Asks, Counted, Question};
+use super::count::{
+    AnswerMonth, Denominator, Said, Then, against, heads, reading, then_drawn, then_name, then_said,
+};
+use super::newest::{Newest, Room, newest};
+use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
+use super::own::{Own, month_of, whole_of, word};
+use super::periods::{Periods, Point, State, months_failed};
+use super::{Answered, Asks, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
-use crate::web::blocks::{Choices, Source};
+use crate::web::blocks::{ANSWER, CHART, Choices, Source};
 use crate::web::chart::Value;
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::all;
 use crate::web::html::Html;
 use crate::web::state;
 
-const HOW: [&str; 5] = [
+const HOW: [&str; 6] = [
     "A key counts once in a period when an event of it has its date in that period. The date is the one that the author wrote \
      in the event (created_at).",
     "The day, the week and the month are three counts, each exact. A month is not the sum of its days: a key that signed on \
@@ -29,7 +33,8 @@ const HOW: [&str; 5] = [
     "A key is not a person: one person can hold many, and a program signs too.",
     "The one-time keys are counted apart. A group message (kind 445) and a gift wrap (kind 1059) are signed by a fresh key \
      each, so a key with no other event is no author.",
-    "Low coverage: fewer than 0.8 of the collected relays gave the month, by their number or weighted by their events.",
+    fmt::LOW,
+    fmt::CHANGE,
 ];
 
 pub(super) struct Authors {
@@ -39,6 +44,8 @@ pub(super) struct Authors {
 
 pub(super) struct Read {
     over_time: AuthorsDoc,
+    /// The periods that have no room on the page.
+    earlier: Option<Earlier>,
     /// The month of the answer, against another one.
     month: Option<(String, Result<AuthorsDoc, ReadError>)>,
 }
@@ -47,6 +54,11 @@ impl Asks for Authors {
     const NAME: &'static str = "authors";
     const PATH: &'static str = "/stats/authors";
     const NUMBERS: &'static str = "The keys that signed an event";
+    const GO_ON: [Go; 3] = [
+        Go::Question("author_volume"),
+        Go::Question("events"),
+        Go::Question("cited"),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Authors {
@@ -59,39 +71,40 @@ impl Asks for Authors {
         Authors { own, ask }
     }
 
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
-    }
-
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
-        let over_time = stats::authors(q, &self.ask, self.own.paging(MOST_DAYS), budget).await?;
-        let as_of = &over_time.citation.cut.as_of;
-        let months = if over_time.page.next.is_some() {
+        let paging = self.own.paging(MOST_DAYS);
+        let read = |range| {
             let ask = AuthorsAsk {
-                period: Some(Period::Month),
-                compare: None,
+                range,
                 ..self.ask.clone()
             };
-            Some(stats::authors(q, &ask, all(), budget).await?)
-        } else {
-            None
+            async move { stats::authors(q, &ask, paging, budget).await }
         };
-        let counted: Vec<String> = over_time
-            .items
-            .iter()
-            .flatten()
-            .filter_map(|item| self.month(&item.start, as_of))
-            .collect();
-        let of_months = months.iter().flat_map(|doc| doc.items.iter().flatten());
-        let of_months = of_months.filter_map(|item| item.start.get(..7));
-        let counted = counted.iter().map(String::as_str).chain(of_months);
-        let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
-        let month = match self.own.month_of_answer(as_of, counted, goes_on) {
+        let room = Room {
+            period: self.period(),
+            rows: 1,
+            page: MOST_DAYS,
+        };
+        let Newest {
+            doc: over_time,
+            earlier,
+        } = newest(&self.own, self.ask.range, room, read).await?;
+        let as_of = &over_time.citation.cut.as_of;
+        let ask = AuthorsAsk {
+            period: Some(Period::Month),
+            compare: None,
+            ..self.ask.clone()
+        };
+        let whole = whole_of(&over_time, stats::authors(q, &ask, all(), budget)).await?;
+        let counted = |doc: &AuthorsDoc| {
+            let items = doc.items.iter().flatten();
+            items
+                .filter_map(|item| self.month(&item.start, as_of))
+                .collect()
+        };
+        let docs = (&over_time, whole.as_ref());
+        let month = match self.own.month_of_answer(as_of, docs, counted) {
             Some((month, range)) => {
                 let ask = AuthorsAsk {
                     range,
@@ -103,7 +116,11 @@ impl Asks for Authors {
             }
             None => None,
         };
-        Ok(Read { over_time, month })
+        Ok(Read {
+            over_time,
+            earlier,
+            month,
+        })
     }
 
     fn question(&self) -> Question {
@@ -141,13 +158,16 @@ impl Asks for Authors {
             .collect();
         let mut question = Question {
             answer: self.answer(&points, read.month.as_ref()),
-            nothing: Some((
+            nothing: Some(periods.nothing(
                 "No key that signed an event".to_owned(),
-                periods.why_none(&self.own, None, span),
+                &self.own,
+                None,
+                span,
             )),
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question()
         };
         if question.silent.is_none() {
@@ -156,7 +176,8 @@ impl Asks for Authors {
             question.draw(self.over_time(doc, &points), &counted, next);
         }
         if let Some((month, Ok(total))) = &read.month {
-            let line = Denominator::of(&total.coverage, month);
+            let has_number = total.items.iter().flatten().next().is_some();
+            let line = Denominator::of(&total.coverage, month, has_number);
             question.under.extend(line.map(|line| line.line(context)));
         }
         question.under.extend(one_time(doc));
@@ -184,7 +205,8 @@ impl Authors {
         Periods {
             period: self.period(),
             as_of: &doc.citation.cut.as_of,
-            coverage: &doc.coverage,
+            coverage: Some(&doc.coverage),
+            failed: months_failed(&doc.complete),
             is_after_end: false,
             skipped: &[],
             left_out: &[],
@@ -201,9 +223,15 @@ impl Authors {
             let cells = against(item.against.as_ref(), authors);
             Some((Date::parse_day(&item.start)?.days(), cells))
         };
+        let then = |item: &AuthorsPerPeriod| {
+            let authors = |then: &AuthorsThen| fmt::float(then.authors);
+            let then = then_drawn(item.against.as_ref(), authors)?;
+            Some((Date::parse_day(&item.start)?.days(), then))
+        };
         let mut lines = vec![Line {
             values: points.iter().map(Point::drawn).collect(),
             beside: items().filter_map(cells).collect(),
+            then: items().filter_map(then).collect(),
             ..Line::default()
         }];
         let has_two_days = items().any(|item| item.two_days.is_some());
@@ -232,7 +260,7 @@ impl Authors {
             most_days: MOST_DAYS,
             lines,
             is_one_whole: true,
-            is_compared: self.ask.compare.is_some(),
+            against: self.ask.compare.map(then_name),
             heads: heads(self.ask.compare),
         }
     }
@@ -241,7 +269,7 @@ impl Authors {
         &self,
         points: &[Point],
         month: Option<&(String, Result<AuthorsDoc, ReadError>)>,
-    ) -> Option<Html> {
+    ) -> Option<Answered> {
         let total = month.and_then(|(_, total)| total.as_ref().ok());
         let item = total.and_then(|total| total.items.as_ref()?.first());
         let two_days = item.and_then(|item| item.two_days);
@@ -278,26 +306,29 @@ impl Authors {
 
     fn sources(&self, context: &Context, read: &Read, as_of_ms: i64) -> Vec<Source> {
         let views = ["bb.active_authors", "bb.coverage_month"];
-        let source = |json: String, sql: Option<String>| Source {
-            sql,
-            ..Source::new(&views, as_of_ms).of_list(context.json(json))
+        let source = |of, read: Option<&AuthorsDoc>, json: String| {
+            let source = Source::new(&views, as_of_ms).of_list(context.json(json));
+            source.of_part(of, read.map(|doc| &doc.citation))
         };
         let period = word(self.period());
         let limit = self.own.limit(MOST_DAYS).to_string();
-        let document = self
-            .own
-            .document(&[], &[("period", period), ("limit", &*limit)]);
+        let with = [("period", period), ("limit", &*limit)];
+        let document = self.own.document_after(read.earlier.as_ref(), &[], &with);
         let (from, to) = self.own.span(&read.over_time.range, self.period());
         let sql = format!(
             "SELECT start, authors\nFROM bb.active_authors\nWHERE period = '{period}' AND start >= '{}' AND start <= '{}'\nORDER BY start",
             fmt::day(from),
             fmt::day(to)
         );
-        let mut sources = vec![source(document, Some(sql))];
-        if let Some((month, _)) = &read.month {
+        let mut sources = vec![Source {
+            sql: Some(sql),
+            ..source(CHART, Some(&read.over_time), document)
+        }];
+        if let Some((month, total)) = &read.month {
             let compare = self.ask.compare.unwrap_or(Compare::Previous).as_str();
             let with = [("period", "month"), ("compare", compare)];
-            sources.push(source(self.own.of_month(month, &with), None));
+            let document = self.own.of_month(month, &with);
+            sources.push(source(ANSWER, total.as_ref().ok(), document));
         }
         sources
     }

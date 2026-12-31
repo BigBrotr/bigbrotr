@@ -910,9 +910,9 @@ fn no_value_absent_zero() {
         (
             "stats",
             &[
-                "/items/4/now",
-                "/items/4/links/now",
-                "/items/1/now/series/0",
+                "/items/1/now",
+                "/items/1/links/now",
+                "/items/5/now/series/0",
             ][..],
         ),
         (
@@ -1453,7 +1453,7 @@ fn a_wrong_value_is_shown() {
         "\"yesterday\" is not a day 2026-11-28"
     );
     assert_eq!(said("7", "more than 5"), "\"7\": more than 5");
-    assert_eq!(said("", "not a day"), "not a day");
+    assert_eq!(said("", "not a day"), "it is not a day");
     let shown = "x".repeat(40);
     assert_eq!(quoted(&shown), Some(format!("\"{shown}\"")));
     for hidden in [
@@ -1469,7 +1469,7 @@ fn a_wrong_value_is_shown() {
         "ws://localhost:7777/inbox",
     ] {
         assert_eq!(quoted(hidden), None, "{hidden}");
-        assert_eq!(said(hidden, "not a day"), "not a day");
+        assert_eq!(said(hidden, "not a day"), "it is not a day");
     }
     let control = quoted("a\u{1b}[31m\u{202e}\n").unwrap();
     assert!(!control.contains(['\u{1b}', '\u{202e}', '\n']), "{control}");
@@ -4540,8 +4540,8 @@ mod stats {
         }
     }
 
-    /// Property: a question has the theme under which the statistics index shows it. Source of truth: the table of
-    /// docs/spec/web.md#stats-index, which names the page of a question in the row of its theme.
+    /// Property: a question has the group under which the statistics index shows it, and the questions stand in its order.
+    /// Source of truth: the table of docs/spec/web.md#stats-index, which names the page of a question in the row of its group.
     #[test]
     fn themes_of_the_index() {
         let text = section("web.md", "stats-index");
@@ -4549,19 +4549,22 @@ mod stats {
         let rows: Vec<(&str, &str)> = rows
             .map(|row| (row.split('`').nth(1).unwrap(), row))
             .collect();
-        assert_eq!(rows.len(), 9, "{rows:?}");
+        assert_eq!(rows.len(), 5, "{rows:?}");
         for (token, _) in &rows {
             assert!(
                 serde_json::from_value::<Theme>(json!(token)).is_ok(),
                 "{token}"
             );
         }
-        let mut found = 0;
+        let (mut found, mut last) = (0, 0);
         for question in QUESTIONS {
             let page = format!("`/stats/{}`", question.name.replace('_', "-"));
             let theme = json!(question.theme);
             for (token, _) in rows.iter().filter(|(_, row)| row.contains(&page)) {
                 assert_eq!(theme, *token, "{page}");
+                let at = text.find(&page).unwrap();
+                assert!(at > last, "{page}");
+                last = at;
                 found += 1;
             }
         }

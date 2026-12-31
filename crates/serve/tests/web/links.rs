@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
 
-use bigbrotr_core::doc::RouteAccess;
+use bigbrotr_core::doc::{QUESTIONS, RouteAccess};
 use bigbrotr_query::LOOK;
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::testkit::TempDb;
@@ -16,6 +16,7 @@ use crate::common::{OPS, asked, get, keeping, start};
 use crate::first_day::{collecting, first_hour};
 use crate::markup::{Tag, tags};
 use crate::story::story;
+use crate::watched::words;
 
 /// So many addresses of one form are asked: another event, or another filter, has the links of the first ones.
 const OF_A_FORM: usize = 2;
@@ -251,6 +252,65 @@ pub(crate) fn kinds_without_a_link(tags: &[Tag]) -> Vec<String> {
     alone
 }
 
+/// The name of each page with one address (docs/spec/web.md#names); a page of the statistics has that of its question.
+fn name_of(path: &str) -> Option<&'static str> {
+    const PAGES: [(&str, &str); 16] = [
+        ("/relays", "Relays"),
+        ("/relays/compare", "Compare relays"),
+        ("/map", "Relays by country and network"),
+        ("/events", "Events"),
+        ("/kinds", "Kinds"),
+        ("/stats", "Statistics"),
+        ("/stats/summary", "How did the main numbers change?"),
+        ("/coverage", "Coverage"),
+        ("/rank", "Ranking"),
+        ("/about", "About"),
+        ("/status", "Status"),
+        ("/config", "Configuration"),
+        ("/login", "Operator login"),
+        ("/docs", "HTTP API"),
+        ("/docs/methods", "How it is counted"),
+        ("/docs/problems", "Error types"),
+    ];
+    let page = PAGES.iter().find(|(own, _)| *own == path);
+    let question = || {
+        let of = path.strip_prefix("/stats/")?.replace('-', "_");
+        QUESTIONS.iter().find(|question| question.name == of)
+    };
+    page.map(|(_, name)| *name)
+        .or_else(|| Some(question()?.asks))
+}
+
+/// The links of the page `target` that lead to another page as a whole and have other words than its name, or its name, a
+/// colon and what it answers. One with a filter or an anchor leads to a view and says what that has, and one to the page
+/// itself is a choice of it. A tab stands under its name, the verdict says the state, and the label of a number the number.
+fn other_names(target: &str, tags: &[Tag]) -> Vec<String> {
+    let own = target.split('?').next();
+    let mut other = Vec::new();
+    let mut within = "";
+    for (at, tag) in tags.iter().enumerate() {
+        match tag.name.as_str() {
+            "nav" | "p" if tag.is("tabs") || tag.is("fig-label") => within = &tag.name,
+            name if name.strip_prefix('/') == Some(within) => within = "",
+            _ => {}
+        }
+        let path = tag
+            .get("href")
+            .filter(|_| tag.name == "a" && within.is_empty() && !tag.is("verdict"));
+        let Some(name) = path.filter(|path| Some(*path) != own).and_then(name_of) else {
+            continue;
+        };
+        let words = tags[at..].iter().take_while(|tag| tag.name != "/a");
+        let words: String = words.map(|tag| tag.text.as_str()).collect();
+        let words = words.replace('\u{a0}', " ");
+        let rest = words.trim().strip_prefix(name);
+        if !rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(": ")) {
+            other.push(format!("{words:?} for {name:?}"));
+        }
+    }
+    other
+}
+
 /// The addresses that the answer of `target`, a link of the page `from`, leads to.
 async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) -> Vec<String> {
     let answer = if is_operator {
@@ -296,6 +356,8 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
             });
             assert!(kinds.is_empty(), "{target}: {kinds:?}");
         }
+        let other = other_names(target, &found);
+        assert!(other.is_empty(), "{target}: {other:?}");
         let wrong = out_of_place(&found);
         assert!(wrong.is_none(), "{target}: {wrong:?} is out of place");
         links.extend(
@@ -312,9 +374,9 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
 // Property (`web::every_link_leads_somewhere`): no link of any page that a reader can reach from the home answers an
 // error, on a small record and in the first hour, for a visitor and for an operator; the crawl meets each page of this
 // build, and none names one document in two source lines, has an id twice, or shows an internal name outside its closed
-// parts; each kind that a page names is a link to the page of the kind (`web::kind_links`), and a `<summary>` and a
+// parts; a link to a page has the name of that page; each kind that a page names is a link to the page of the kind (`web::kind_links`), and a `<summary>` and a
 // `<span>` hold what HTML allows there. Each test is a whole crawl for its reader, side by side with the others. Source of truth: the answers
-// themselves, the routes of the build, docs/spec/web.md#text, "An internal name", and #pages, "Links", and the content
+// themselves, the routes of the build, docs/spec/web.md#names, #text, "An internal name", and #pages, "Links", and the content
 // models of `summary` and `span` in the HTML standard (phrasing content; in a summary also one heading).
 #[tokio::test]
 async fn every_link_leads_somewhere_for_a_visitor() {
@@ -338,4 +400,128 @@ async fn small() -> TempDb {
     crate::author::listed(&small).await;
     collecting(&small).await;
     small
+}
+
+// Property: a page that refuses a value names each one with a whole clause, and has a link to the same address without
+// them, which answers. Source of truth: the `errors` that the page holds as JSON or that the document of the same address
+// gives, and the answers themselves.
+#[tokio::test]
+async fn a_refused_value_leads_out() {
+    let db = small().await;
+    let addr = start(crate::common::app(&db).await, http::api(), web::pages()).await;
+    for (target, wrong, rest) in [
+        (
+            "/relays?network=x&limit=10",
+            &["network"][..],
+            "/relays?limit=10",
+        ),
+        ("/relays?limit=0", &["limit"], "/relays"),
+        ("/relays?nothing=1", &["nothing"], "/relays"),
+        (
+            "/coverage?network=x&nothing=1",
+            &["network", "nothing"],
+            "/coverage",
+        ),
+        ("/kinds?nothing=1", &["nothing"], "/kinds"),
+        ("/rank?limit=x", &["limit"], "/rank"),
+        (
+            "/stats/events?since=2026-13&period=month",
+            &["since"],
+            "/stats/events?period=month",
+        ),
+        (
+            "/stats/events?kinds=1&family=note",
+            &["family"],
+            "/stats/events?kinds=1",
+        ),
+        ("/stats/events?limit=5&limit=6", &["limit"], "/stats/events"),
+    ] {
+        let answer = asked(addr, target, OPS).await;
+        assert_eq!(answer.status, 400, "{target}: {}", answer.text());
+        let page = tags(answer.text());
+        let from = page.iter().position(|t| t.text.contains("cannot be read"));
+        let from = from.unwrap_or_else(|| panic!("{target}: {}", answer.text()));
+        let to = page[from..].iter().position(|t| t.name == "/div").unwrap();
+        let notice = &page[from..from + to];
+        let words = words(notice);
+        for name in wrong {
+            let reason = words.split_once(&format!("{name}: ")).unwrap().1;
+            let is_clause = !["not ", "given ", "after "]
+                .iter()
+                .any(|part| reason.starts_with(part));
+            assert!(is_clause, "{target}: {words}");
+        }
+        let out = notice
+            .iter()
+            .find(|t| t.text.starts_with("The same page without"));
+        assert_eq!(
+            out.and_then(|t| t.get("href")),
+            Some(rest),
+            "{target}: {words}"
+        );
+        assert_eq!(asked(addr, rest, OPS).await.status, 200, "{target}: {rest}");
+    }
+}
+
+// Property: a command for the host stands on a page of the one who can run it, and on none of a visitor, who has the
+// words that say who can. Source of truth: docs/spec/web.md#states, and
+// the two pages of one address.
+#[tokio::test]
+async fn a_visitor_gets_no_command() {
+    let db = small().await;
+    let addr = start(crate::common::app(&db).await, http::api(), web::pages()).await;
+    let target = "/go?q=nowhere.example";
+    let both = [get(addr, target).await, asked(addr, target, OPS).await];
+    let [visitor, operator] = both.map(|answer| words(&tags(answer.text())));
+    let says = "the operator of this installation adds it on the host";
+    assert!(
+        visitor.contains(says) && operator.contains(says),
+        "{visitor}"
+    );
+    let command = "bigbrotr relay add";
+    assert!(operator.contains(command), "{operator}");
+    assert!(!visitor.contains(command), "{visitor}");
+
+    let no_census = "DELETE FROM role_status WHERE role = 'census'";
+    db.postgres().batch_execute(no_census).await.unwrap();
+    let addr = start(crate::common::app(&db).await, http::api(), web::pages()).await;
+    let both = [
+        get(addr, "/relays").await,
+        asked(addr, "/relays", OPS).await,
+    ];
+    let [visitor, operator] = both.map(|answer| words(&tags(answer.text())));
+    let says = "The census does not run, so no relay is checked from here.";
+    assert!(
+        visitor.contains(says) && operator.contains(says),
+        "{visitor}"
+    );
+    let command = "docker compose";
+    assert!(operator.contains(command), "{operator}");
+    assert!(!visitor.contains(command), "{visitor}");
+
+    // a walk by arrival from before the weeks that are kept
+    let older = "INSERT INTO by_arrival SELECT * REPLACE (epoch - 40 * 86400000 AS epoch) FROM by_arrival LIMIT 1";
+    crate::world::ch(&db, older).await;
+    let now = std::time::SystemTime::now();
+    let gone = bigbrotr_store::ops::rebuild::trim_arrivals(db.store(), 7, now);
+    assert!(gone.await.unwrap() > 0);
+    let target = "/events?sort=arrived_ms&arrived_since=2020-01-01";
+    let both = [get(addr, target).await, asked(addr, target, OPS).await];
+    let [visitor, operator] = both.map(|answer| words(&tags(answer.text())));
+    let says = "The walk by arrival no longer goes back so far";
+    assert!(
+        visitor.contains(says) && operator.contains(says),
+        "{visitor}"
+    );
+    // the document under them is what the API gives to every reader
+    let ways = |text: &str| {
+        text.split("The same answer as JSON")
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    for command in ["bigbrotr export", "MANIFEST.json of that folder"] {
+        assert!(ways(&operator).contains(command), "{operator}");
+        assert!(!ways(&visitor).contains(command), "{visitor}");
+    }
 }

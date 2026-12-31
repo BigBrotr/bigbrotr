@@ -5,15 +5,16 @@ Other causes of a missing event:
   NIP-70 protected events, size, rate or clock limits)
 - a removal can have a cause that no event records
 
-MONTH    KIND   EXPECTED  NEVER SERVED  REMOVED      AUDITED  MISSING
-2026-11      1       800           640  not audited        0   80.0 %
+MONTH    KIND   EXPECTED  NEVER SERVED  REMOVED  AUDITED  MISSING
+2026-11      1       800           640        —        0   80.0 %
   wss://paid.example.net
+  removed: not asked again yet
   the relay states: it asks for a payment, it asks for 20 bits of proof of work
-2026-11      1    50,000         1,200           50   40,000    2.5 %
+2026-11      1    50,000         1,200       50   40,000    2.5 %
   wss://relay.example.com
   82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2: 38 of 40
   missing (95.0 %), on 9 days
-2026-11  30023         0             0            0        0        —
+2026-11  30023         0             0        0        0        —
   wss://relay.example.org
 
 complete   to 2026-12-09
