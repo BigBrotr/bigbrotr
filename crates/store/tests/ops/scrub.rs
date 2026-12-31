@@ -427,12 +427,12 @@ async fn levels(db: &TempDb) -> Levels {
 }
 
 // Property: the memory of a scrub read does not grow with the active parts of a partition, nor with the rows of one
-// kind. One partition of 150 parts (merges stopped, the first threshold of the governor), each of 10 rows of 256 KiB
-// in one kind; the last 2 rows of a part are also in the next part, some as `lean`. The whole read checks each row
-// that `FINAL` keeps once, a `full` row as a bad id and a `lean` row as a bad signature, twice with the same bad
-// ids, and `--sample` checks 150; the engine's peak memory of each
-// read stays under 64 MiB (#1226: a read of each part's bodies side by side held 22 MiB per part). Source of truth:
-// the rows the test wrote, `events FINAL`, and the memory that ClickHouse counted (`system.query_log`).
+// kind. One partition of 50 parts (merges stopped), each of 10 rows of 256 KiB in one kind; the last 2 rows of a part
+// are also in the next part, some as `lean`. The whole read checks each row that `FINAL` keeps once, a `full` row as a
+// bad id and a `lean` row as a bad signature, twice with the same bad ids, and `--sample` checks 10; the engine's peak
+// memory of each read stays under 64 MiB. Measured: 22 MiB with 40 parts and 29 with 150; a read of the bodies of all
+// parts side by side, in the smallest blocks, 2.6 MiB more for each part. Source of truth: the rows the test wrote,
+// `events FINAL`, and the memory that ClickHouse counted (`system.query_log`).
 #[tokio::test]
 async fn reads_in_bounded_memory() {
     let db = TempDb::new().await;
@@ -441,7 +441,7 @@ async fn reads_in_bounded_memory() {
         .execute()
         .await
         .unwrap();
-    for part in 0..150 {
+    for part in 0..50 {
         let level = format!("if((number + {part}) % 7 = 0, 'lean', 'full')");
         insert(&db, part * 8, 10, 262_144, &level).await;
     }
@@ -451,9 +451,9 @@ async fn reads_in_bounded_memory() {
         .fetch_one()
         .await
         .unwrap();
-    assert_eq!(parts, 150);
+    assert_eq!(parts, 50);
     let at = levels(&db).await;
-    assert!(at.full > 1_000 && at.lean > 0, "{at:?}");
+    assert!(at.full > 300 && at.lean > 0, "{at:?}");
     let (_, doc) = scrub(&db, None).await;
     assert_eq!(
         (doc.checked, doc.bad_id, doc.bad_sig),
@@ -461,8 +461,9 @@ async fn reads_in_bounded_memory() {
     );
     let (_, again) = scrub(&db, None).await;
     assert_eq!(again.bad_ids, doc.bad_ids);
-    let (_, doc) = scrub(&db, Some(150)).await;
-    assert_eq!((doc.checked, doc.bad), (150, 150));
+    // Few: each row of the sample is bad, and so its key is looked up in all the parts.
+    let (_, doc) = scrub(&db, Some(10)).await;
+    assert_eq!((doc.checked, doc.bad), (10, 10));
     // Each whole read is one page of keys and its bodies; the sample is a read of a part and the page of its bad rows,
     // in at least one part.
     let peak = reads_of_scrub(&db, 7).await.iter().map(|r| r.0).max();

@@ -1905,20 +1905,23 @@ async fn a_kill_in_a_piece() {
         ..Wiring::default()
     };
     let mut first = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
+    let is_open = ("open".to_owned(), NOV_1, DEC_1);
     first
         .until("the bodies of one request", || async {
-            own::seen(&db, a, "req").await.len() == 500
-                && neg_rows(&db, a).await.iter().any(|(s, ..)| s == "open")
+            own::seen(&db, a, "req").await.len() == 500 && neg_rows(&db, a).await.contains(&is_open)
         })
         .await;
     first.kill().await;
-    let open: Vec<u64> = db
+    // Of the piece alone: the row of another session, which ended before the kill, can be on its way to the table still.
+    let piece: u64 = db
         .clickhouse()
-        .query("SELECT id FROM sessions FINAL WHERE method = 'neg' AND status = 'open'")
-        .fetch_all()
+        .query("SELECT id FROM sessions FINAL WHERE method = 'neg' AND status = 'open' AND t_from = ? AND t_to = ?")
+        .bind(NOV_1)
+        .bind(DEC_1)
+        .fetch_one()
         .await
         .unwrap();
-    assert!(!open.is_empty());
+    eprintln!("piece {piece} of {:?}", neg_rows(&db, a).await);
 
     let mut second = Role::start(&db, &own.relays, NOV_1).await;
     second
@@ -1930,16 +1933,14 @@ async fn a_kill_in_a_piece() {
     second.stop().await;
     let rows = neg_rows(&db, a).await;
     assert!(!rows.iter().any(|(s, ..)| s == "open"), "{rows:?}");
-    for id in open {
-        let status: String = db
-            .clickhouse()
-            .query("SELECT toString(status) FROM sessions FINAL WHERE id = ?")
-            .bind(id)
-            .fetch_one()
-            .await
-            .unwrap();
-        assert_eq!(status, "interrupted", "session {id}");
-    }
+    let status: String = db
+        .clickhouse()
+        .query("SELECT toString(status) FROM sessions FINAL WHERE id = ?")
+        .bind(piece)
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(status, "interrupted", "session {piece}: {rows:?}");
     let asked = own.asked(0);
     let twice = |id: &EventId| asked.iter().filter(|ids| ids.contains(id)).count() > 1;
     let twice = events.iter().filter(|e| twice(&e.id)).count();
