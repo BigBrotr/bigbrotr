@@ -1445,7 +1445,7 @@ mod tests {
                     Some(_) => {}
                     None => {
                         r.covered.push(*window);
-                        let paid = |v: &Window| coverage::gaps(&[*v], &[*window]);
+                        let paid = |v: &Window| gaps(&[*v], &[*window]);
                         r.owed = r.owed.iter().flat_map(paid).collect();
                     }
                 }

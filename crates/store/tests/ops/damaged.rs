@@ -280,7 +280,8 @@ async fn one_bad_partition() {
                 t_from: NOV,
                 t_to: DEC,
             };
-            assert_eq!(of.recovered, [lost], "{what}: {relay}");
+            let owed = of.owed(u64::MAX, None, false).1;
+            assert_eq!(owed, [lost], "{what}: {relay}");
         }
         // The rows that ask the month again are no read of a relay.
         assert_eq!(

@@ -20,6 +20,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::{EventId, Kind, Window};
 use bigbrotr_net::dial::{Dns, Resolve};
+use bigbrotr_net::proof::Seen;
 use bigbrotr_net::walk::{CheckResult, Fate, Filter, Outcome, Rejects, Step, Walk};
 pub(crate) use bigbrotr_replay::tap;
 use proptest::collection;

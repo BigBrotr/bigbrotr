@@ -552,15 +552,14 @@ async fn neg_session_open_across_the_pause() {
 // relay_sync::stop_runs_again, the pause. Property: the session of a window that `relay sync` queued is open when a prune
 // asks for its pause: it ends `interrupted`, and after the resume, with no restart of collect, the window is asked again
 // and its row ends `done`, though `since = "none"`. The relay has E and 7,500 events more, in one piece with no `COUNT`:
-// at least 15 requests of bodies, more than half a minute at the pace of a host, where the pause comes in 10 s. They share
-// 8 seconds; the oldest event has one of its own, so the answer that shows the set whole is short. Source of truth:
-// docs/spec/collect.md#relay-sync, #set-proof; the rows of `job` and `sessions` by SQL.
+// at least 15 requests of bodies, more than half a minute at the pace of a host, where the pause comes in 10 s. Source of
+// truth: docs/spec/collect.md#relay-sync; the rows of `job` and `sessions` by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_window_of_the_operator_goes_on_after_the_pause() {
     let db = TempDb::new().await;
     let e = event_at(SYNTHETIC_BASE + 100, "announced");
     let config = Config {
-        corpus: vec![e.clone(), event_at(SYNTHETIC_BASE - 100, "the oldest")],
+        corpus: vec![e.clone()],
         relays: 0,
         rate: Rate::off(),
         hostile: vec![Hostile::Advertise {

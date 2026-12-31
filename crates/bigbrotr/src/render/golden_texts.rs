@@ -137,6 +137,7 @@ fn relay_references() -> Vec<Reference> {
     largest_doc.url.clone_from(&far);
     largest_doc.aliases = vec![far.clone(); 5];
     largest_doc.twin = Some(far.clone());
+    largest_doc.leaves_out_ms = Some(1_798_970_400_000);
     (largest_doc.received.last_24h, largest_doc.received.total) = (u64::MAX, u64::MAX);
     let open = largest_doc.latest.open.as_mut().unwrap();
     (open.reason_text, open.reason) = (Some(words.clone()), Some("timeout".to_owned()));

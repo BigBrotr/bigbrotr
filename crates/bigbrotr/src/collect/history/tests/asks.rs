@@ -519,10 +519,9 @@ async fn restart(db: &TempDb, relays: &[(RelayId, RelayUrl)], first_step: u64) -
 
 // scheduler::gap_above_page_asked_again. Property: the part of a live gap above the relay's cut is asked again by
 // history: a paged and a NIP-77 replay relay cut each answer to a filter without `ids` at 500 events
-// (`Hostile::PageCap`); each stops, and 1,900 events of the 100 s before the end of its live session wait on it, fewer in
-// a second than the question after a set asks (docs/spec/collect.md#set-proof). The
+// (`Hostile::PageCap`); each stops, and 2,000 events of the 100 s before the end of its live session wait on it. The
 // recovery of each gets 500; then a history session of the relay's class covers the asked window of the recovery `ok`,
-// the record has a sighting of each of the 1,900 events on that relay, and no history `req` row has its `t_to` above
+// the record has a sighting of each of the 2,000 events on that relay, and no history `req` row has its `t_to` above
 // the second of its `started`: the rows of that shape are as many as the recovery requests in the request log.
 // Hostile: both relays cut below the page of the walk. Oracles: `sessions FINAL` and `sightings`, read with SQL of
 // this test; the request log of each replay relay; the events published.
@@ -537,7 +536,7 @@ async fn gap_above_page_asked_again() {
     let (net, relays, mut role) = role_on(&db, &classes, 0).await;
     for (i, ((relay, _), (.., class))) in relays.iter().zip(&classes).enumerate() {
         let events = live_gap(&mut role, &db, &net, (i, *relay), |end| {
-            gap_events(1_900, end, 1, &format!("gap {i}"))
+            gap_events(2_000, end, 1, &format!("gap {i}"))
         })
         .await;
         role.until("the recovery is closed", || async {
