@@ -202,6 +202,11 @@ impl Course {
         self.reads.map(|(asks, _)| asks)
     }
 
+    /// When what runs was ordered.
+    pub(super) fn reads_since(&self) -> Option<u64> {
+        self.reads.map(|(_, since)| since)
+    }
+
     /// Why it does not go on below some second, and from when on it is asked there again.
     pub(super) fn stuck(&self) -> Option<(Reason, u64)> {
         self.stuck.map(|s| (s.why, s.until))
