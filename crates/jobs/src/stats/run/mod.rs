@@ -201,7 +201,7 @@ pub(crate) async fn removed(job: Job<'_>, what: &[&str]) -> Result<Vec<(u32, u64
 }
 
 /// `sql` on the bulk door with its parameters, not sent yet. A `?` of the SQL stays a `?`: the values of a job
-/// statement have names. `{sent_ms:Int64}` is the time of this call, Unix ms, where the caller gives no value of that name.
+/// statement have names. `{sent_ms:Int64}` is the time of this call, Unix ms.
 pub(crate) fn open(
     store: &Store,
     sql: &str,
