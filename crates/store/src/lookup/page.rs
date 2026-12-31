@@ -96,7 +96,7 @@ pub(super) struct Row {
     pub(super) first_seen_ms: i64,
     delay_ms: Option<i64>,
     /// The address by which it came.
-    url: String,
+    address: String,
 }
 
 /// The word of one relay with what it stands on: `reason` with `unknown` alone, `absent_as_of_ms` with `absent`.
@@ -207,7 +207,7 @@ pub(super) async fn seen(reads: &Reads<'_>, id: &str) -> Result<Vec<Row>, Error>
         .query(&format!(
             "SELECT relay, method, access, import_id, toUnixTimestamp64Milli(min(noticed_at)) AS first_seen_ms, \
                     argMin(tuple(delay_ms), (noticed_at, url != relay, url)).1 AS delay_ms, \
-                    argMin(url, (noticed_at, url != relay, url)) AS url \
+                    argMin(url, (noticed_at, url != relay, url)) AS address \
              FROM {} WHERE change = 'appeared' GROUP BY relay, method, access, import_id \
              ORDER BY first_seen_ms, relay, method, access, import_id",
             view("bb.presence_changes_of", &[("id", &format!("'{id}'"))])
@@ -472,7 +472,7 @@ fn items(sightings: &Sightings<'_>, page: &[&Answer]) -> Result<Vec<EventRelay>,
             import_id: r.import_id,
             first_seen_ms: r.first_seen_ms,
             delay_ms: r.delay_ms,
-            alias: (r.url != r.relay).then(|| r.url.clone()),
+            alias: (r.address != r.relay).then(|| r.address.clone()),
         })
     };
     let item = |a: &&Answer| {

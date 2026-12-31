@@ -183,6 +183,7 @@ CREATE ROW POLICY restricted ON
 -- (`<table>_next`, `<table>_slice`, `<table>_part`) too, where no policy holds, because a policy goes by the name of its
 -- table. The test schema::public::the_grants_are_what_an_answer_reads compares the list with the statements.
 GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.presence_changes, SELECT ON bigbrotr.readings,
+    SELECT ON bigbrotr.read_pieces, SELECT ON bb.reading,
     SELECT ON bigbrotr.relays, SELECT ON bigbrotr.config_log, SELECT ON bigbrotr.id_index,
     SELECT ON bigbrotr.tags, SELECT ON bigbrotr.by_time, SELECT ON bigbrotr.by_author, SELECT ON bigbrotr.by_arrival,
     SELECT ON bigbrotr.relay_canon, SELECT ON bigbrotr.prune_log, SELECT ON bigbrotr.imports,

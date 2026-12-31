@@ -1255,13 +1255,11 @@ async fn relay_list_filters() {
     let relays = fifty();
     registry(&db, &relays).await;
     for r in relays.iter().filter(|r| r.id % 3 != 2) {
-        let class = if r.id % 3 == 0 { "nip77" } else { "paged" };
         status(
             &db,
             r.id,
             &Status {
                 socket: "connected",
-                class: Some(class),
                 at: NOW - MIN,
                 ..Status::default()
             },
@@ -1276,6 +1274,17 @@ async fn relay_list_filters() {
     .await;
     let rows = fifty_rows(&relays);
     world::checks(&db, &rows).await;
+    // a relay that compares ids is one that answered such a reading in 30 days: not one that refused it, nor one of before
+    let compared = |r: &R| match r.id % 6 {
+        0 => Rd::ok(r.id, "neg", 0, 1, NOW - DAY),
+        3 => Rd::ok(r.id, "neg", 0, 1, NOW - DAY)
+            .cut(1, "interrupted", "stopped")
+            .received(1),
+        1 => Rd::ok(r.id, "neg", 0, 1, NOW - DAY).cut(1, "refused", "error"),
+        _ => Rd::ok(r.id, "neg", 0, 1, NOW - 31 * DAY),
+    };
+    let all: Vec<Rd> = relays.iter().map(compared).collect();
+    fixture::readings(&db, &all).await;
     let store = reader(&db).await;
     let collect = discovered();
     let known = |f: RelayFilter| RelayFilter {
@@ -1346,7 +1355,7 @@ async fn relay_list_filters() {
                 nip: Some(77),
                 ..RelayFilter::default()
             }),
-            urls_of(&db, "s.class = 'nip77'").await,
+            urls_of(&db, "r.id % 3 = 0").await,
         ),
         // a collected relay with no status row is `probe`, the state it starts in; one that collect never asked has none
         (

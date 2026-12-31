@@ -240,7 +240,6 @@ pub(crate) async fn role(db: &TempDb, role: &str, at: i64, state: &str) {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Status {
     pub(crate) socket: &'static str,
-    pub(crate) class: Option<&'static str>,
     pub(crate) at: i64,
     pub(crate) refused_until: Option<i64>,
     pub(crate) refused_since: Option<i64>,
@@ -251,12 +250,11 @@ pub(crate) async fn status(db: &TempDb, relay: u32, s: &Status) {
     pg(
         db,
         &format!(
-            "INSERT INTO relay_status (relay, at, socket, class, refused_until, refused_since, seen_on_no_other, \
+            "INSERT INTO relay_status (relay, at, socket, refused_until, refused_since, seen_on_no_other, \
              attempts) \
-             VALUES ({relay}, {}, '{}', {}, {}, {}, {}, 0)",
+             VALUES ({relay}, {}, '{}', {}, {}, {}, 0)",
             ts(s.at),
             s.socket,
-            s.class.map_or("NULL".to_owned(), pq),
             s.refused_until.map_or("NULL".to_owned(), ts),
             s.refused_since.map_or("NULL".to_owned(), ts),
             opt(s.seen_on_no_other),
