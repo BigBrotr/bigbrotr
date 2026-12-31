@@ -817,6 +817,13 @@ mod sync {
         }
     }
 
+    /// The answer of a relay to `sub`: `events`, then `EOSE`.
+    fn events_of(sub: &str, events: &[&String]) -> Up {
+        let events = events.iter().map(|e| format!(r#"["EVENT","{sub}",{e}]"#));
+        let texts = events.chain([format!(r#"["EOSE","{sub}"]"#)]);
+        Up::Later(texts.map(|t| (Duration::ZERO, t)).collect())
+    }
+
     /// Property: a set is whole when the relay, asked once the bodies came for its events from the oldest one that the set
     /// names down, names no other: a `REQ` of 20 events and one of the usual page for each piece, up to that second. A piece of
     /// which every id is here already asks from the oldest one that collect knows, and an empty one asks its whole
@@ -912,25 +919,20 @@ mod sync {
     }
 
     /// Property: no set is whole without the answer that shows it. Silence, a `CLOSED`, an empty answer beside a set that names
-    /// an event, a full one, and one with an event that the set does not name or that is not in the filter: pages ask the
-    /// piece. Source of truth: docs/spec/collect.md#set-proof; the frames that the tap sends in place of the relay.
+    /// an event, a full one, and one with an event of the piece that the set does not name or with foreign events alone: pages
+    /// ask the piece. Source of truth: docs/spec/collect.md#set-proof; the frames that the tap sends in place of the relay.
     #[tokio::test(start_paused = true)]
     async fn every_other_answer_is_no_proof() {
         let (events, w) = signed(300);
         let json = |e: &Event| String::from_utf8(e.to_json()).unwrap();
         let other = json(&synthetic_at(1, T0 + DAY - 60)[0]);
         let newest = json(events.iter().max_by_key(|e| e.created_at).unwrap());
-        let one = move |e: String| {
-            move |sub: &str| {
-                let texts = [
-                    format!(r#"["EVENT","{sub}",{e}]"#),
-                    format!(r#"["EOSE","{sub}"]"#),
-                ];
-                Some(Up::Later(texts.map(|t| (Duration::ZERO, t)).into()))
-            }
-        };
+        let foreign = json(&synthetic_at(1, T0 - 30 * DAY)[0]);
+        let above = json(&sized_at(400, w.t_to - 1));
+        let one = |e: String| at_the_question(move |sub| Some(events_of(sub, &[&e])));
         // The oldest event of the set, and 19 above the message limit.
         let oldest = json(events.iter().min_by_key(|e| e.created_at).unwrap());
+        let with_oldest = [oldest.clone(), above];
         let large = move |sub: &str| {
             let above = "a".repeat(limits().message_max);
             let mut texts = vec![format!(r#"["EVENT","{sub}",{oldest}]"#)];
@@ -940,7 +942,7 @@ mod sync {
                 texts.into_iter().map(|t| (Duration::ZERO, t)).collect(),
             ))
         };
-        let plays: [(&str, Play); 7] = [
+        let plays: [(&str, Play); 9] = [
             ("silence", at_the_question(|_| Some(Up::Later(Vec::new())))),
             (
                 "closed",
@@ -954,8 +956,16 @@ mod sync {
                 "empty",
                 at_the_question(|sub| Some(Up::Answer(format!(r#"["EOSE","{sub}"]"#)))),
             ),
-            ("not named", at_the_question(one(other))),
-            ("not in the filter", at_the_question(one(newest))),
+            ("not named", one(other)),
+            ("not in the filter", one(newest)),
+            ("foreign alone", one(foreign)),
+            (
+                "not named, above the question",
+                at_the_question(move |sub| {
+                    let [oldest, above] = &with_oldest;
+                    Some(events_of(sub, &[oldest, above]))
+                }),
+            ),
             ("lost", at_the_question(|_| Some(Up::Close))),
             ("full of large ones", at_the_question(large)),
         ];
@@ -982,6 +992,32 @@ mod sync {
             assert_eq!((end.cut, stage.bodies.len()), (cut, 300 + n), "{n}");
             assert_eq!(end.window == w, cut.is_none(), "{n}");
         }
+    }
+
+    /// Property: a relay that adds an event of another month to each answer proves its sets as any other: the event is not
+    /// kept and says nothing of the set. Source of truth: the 300 events of the relay, and the one that the tap adds.
+    #[tokio::test(start_paused = true)]
+    async fn a_foreign_event_in_each_answer_hides_no_proof() {
+        let (events, w) = signed(300);
+        let json = |e: &Event| String::from_utf8(e.to_json()).unwrap();
+        let oldest = json(events.iter().min_by_key(|e| e.created_at).unwrap());
+        let foreign = json(&synthetic_at(1, T0 - 30 * DAY)[0]);
+        let play = Play {
+            up: Box::new(move |text| {
+                let sub = text.split('"').nth(3).unwrap_or_default();
+                match text.starts_with(r#"["REQ""#) && text.contains(r#""since":"#) {
+                    true => events_of(sub, &[&foreign, &oldest]),
+                    false => Up::Pass(text.to_owned()),
+                }
+            }),
+            ..Play::pass()
+        };
+        let (_net, tap, mut run) = tapped(events, 1_000_000, play).await;
+        let mut stage = Stage::new(u64::MAX);
+        let (end, _) = stage.session(&mut run, 101, w).await;
+        assert_eq!((end.status, end.window, end.cut), (Status::Ok, w, None));
+        assert_eq!(stage.bodies.len(), 300);
+        assert_eq!(questions(&tap.history()).len(), 2);
     }
 
     /// Property: a relay that takes its `limit` first and then leaves events out shows no set whole by an answer that these

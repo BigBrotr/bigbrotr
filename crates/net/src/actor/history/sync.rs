@@ -877,7 +877,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 limit: u32::try_from(limit).ok(),
             };
             let names = &c.proof.names;
-            let (mut came, mut named) = (0, true);
+            // `foreign`: those that say nothing of the set.
+            let (mut came, mut foreign, mut named) = (0, 0, true);
             b.r.past = limit;
             let answer = self
                 .ask(
@@ -894,12 +895,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                             Err(_) => return Fate::Out,
                         };
                         let known = names.contains(&name(&id));
+                        named &= known || !open.w.contains(at);
                         match (open.w.t_from..=until).contains(&at) {
                             // The session has it already.
                             true if known => Fate::Seen,
-                            inside => {
-                                named = false;
-                                if inside { Fate::New } else { Fate::Out }
+                            true => Fate::New,
+                            false => {
+                                foreign += 1;
+                                Fate::Out
                             }
                         }
                     },
@@ -910,7 +913,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             came += limit - b.r.past;
             let whole = match answer {
                 // An empty answer beside a set that names ids is none to this question.
-                Answer::Eose => came < SHOWN && named && (came > 0 || names.is_empty()),
+                Answer::Eose => came < SHOWN && named && (came > foreign || names.is_empty()),
                 Answer::Closed(_) => false,
                 // A rate is refused in the same words: the next session asks once more.
                 Answer::Refused { .. } if std::mem::replace(&mut c.proof.refused, true) => false,
