@@ -29,6 +29,10 @@ The best production code that can be written for this project. All of these hold
 - **Sturdy**: every queue, wait and piece of memory has a bound, an error is handled where something can be done about it, and a failure shows where it is and what to do.
 - **Even**: the same kind of thing has the same form everywhere.
 
+When two pull apart: right first, then clear, then the rest. A finding shows a red flag and the better form: one decision known to two modules, a layer with one user, a function that only passes on, a special case that a better rule would not need, a state kept twice, a vague name, a `bool` whose meaning the call does not show, a cost that grows with the whole record.
+
+The yardsticks: Beck's four rules of simple design, "A Philosophy of Software Design" (Ousterhout), Google's guide for code review, the Rust API Guidelines, ISO/IEC 25010; for tests Beck's Test Desiderata. Not taken from "Clean Code": functions of a few lines as a goal, a comment as a failure. A function is as long as its one idea.
+
 ### What the product promises, before any detail
 
 - The record never claims more than it saw: unknown is not zero, and nothing is lost in silence.
@@ -88,6 +92,7 @@ Few and good: together they cover all that the product does, and each one would 
 - **Deep where it is dangerous**: what can lose or falsify data, what a stranger can send, what a stop can cut in half, what is counted. There every edge has its case: empty, one, the largest, twice, late, out of order, cut, refused, the turn of a day, a month and a year.
 - **A test of one function alone** only where the function is hard by itself (a parser, a cut, a count) and the cases are too many to go through the product.
 - None for what the compiler or another test holds, for a constant, or for the words of a text.
+- It is red when what the product does changes, and only then; what is red says what is broken; the same result in any order, on any machine, at any hour.
 - A test names its property and an independent source of truth; a sentence of our own specification is none. One property has one test.
 - **Where a test stands**: in `tests/`, named by what the user asks and not by the file that answers. Rust lets only code of the same crate see what is private, so the test of a private piece that is hard by itself stands beside it, in a file of its own (`cut.rs`, `cut/tests.rs`). No test stands inside a file of the product.
 - One kit of events, relays and engines for all, one form for every file. Real engines of `compose.yaml`, never a mock; one database `t_UNIXSECONDS_RANDOM` per test; no sleep and no verdict by the wall clock.
