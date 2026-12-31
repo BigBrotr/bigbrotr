@@ -12,7 +12,7 @@ use super::{Links, Missing, RelaysBucket, Stored};
 format_word!(AuthorFormat, "bigbrotr.author/1");
 
 /// The outbox check counts the newest events of the author in its 90 days, this many (start value).
-pub const CHECKED_EVENTS: u16 = 10_000;
+pub const CHECKED_EVENTS: u16 = 1_000;
 
 /// One author: profile, counts per kind, follows, declared relays with the outbox check, where its events are
 /// found, events per month, its rank and the counts beside it.
@@ -42,8 +42,8 @@ pub struct AuthorDoc {
     pub one_time_key: bool,
     /// The span of `seen`, `expected` and `share` of each item of `relay_list`: `90d`.
     pub last: String,
-    /// The `created_at` of the oldest event of these three numbers, when the author has more than 10,000 events in the
-    /// span: then they are of its newest 10,000 alone. Absent when they are of the whole span.
+    /// The `created_at` of the oldest event of these three numbers, when the author has more than 1,000 events in the
+    /// span: then they are of its newest 1,000 alone. Absent when they are of the whole span.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "u64")]
     pub checked_from: Option<u64>,
@@ -84,12 +84,12 @@ pub struct AuthorDoc {
 }
 
 /// The events of the author of the last 90 days by the number of relays that this installation saw holding them: at
-/// most the newest 2,000 of that time, those that the outbox check can count, whatever became of them since.
+/// most the newest 1,000 of that time, those that the outbox check can count, whatever became of them since.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RelaysPerEvent {
-    /// The events counted, the newest first: 2,000 at most.
+    /// The events counted, the newest first: 1,000 at most.
     pub events: u64,
-    /// The events of those 90 days, also those over the 2,000.
+    /// The events of those 90 days, also those over the 1,000.
     pub of_events: u64,
     /// Those of `events` of which the record names no relay (`[storage] provenance`, a prune of the sightings, an
     /// import with none): in no other number here.
@@ -206,7 +206,7 @@ pub struct KindEvents {
     /// The kind number.
     pub kind: u16,
     pub events: u64,
-    /// The level at which the newest of these events is stored; null when a prune took that event.
+    /// The level at which the newest of these events is stored; null when a prune took that event, or the time ended before it was read (`missing`).
     pub level: Option<Stored>,
 }
 
@@ -222,8 +222,9 @@ pub struct MonthEvents {
 pub struct FoundOn {
     pub relay: String,
     pub events: u64,
-    /// The current `relay_list` holds the relay.
-    pub declared: bool,
+    /// The relay list of the author holds the relay. Null when no list is stored up to `complete_to`, or none with its
+    /// tags: what the author declares is not known then.
+    pub declared: Option<bool>,
     /// The share of the relay's (event, relay) pairs that come from authors who list it (`relay_declared`); null
     /// when the relay has no such pair.
     pub declared_share: Option<f64>,
@@ -395,7 +396,7 @@ pub struct DeclaredRelay {
     pub marker: Marker,
     /// The events of `expected` with a sighting on the relay, at the time of the request.
     pub seen: Option<u64>,
-    /// The author's events of the 90 days before the cut, or of the newest 10,000 of them (`checked_from`), that the relay
+    /// The author's events of the 90 days before the cut, or of the newest 1,000 of them (`checked_from`), that the relay
     /// was expected to hold and still has to: a version that is not the current one, a deleted event, an expired one and a
     /// request to vanish are in neither number.
     pub expected: Option<u64>,

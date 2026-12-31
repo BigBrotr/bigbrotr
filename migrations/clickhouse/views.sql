@@ -2015,8 +2015,8 @@ SELECT e.*, if(kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30
                        if(kind >= 30000, arrayFirst(t -> t[1] = 'd', tags)[2], '')), '') AS coordinate
 FROM bigbrotr.events AS e FINAL
 -- the events key range of each row, as in bb.feed: kind and created_at from the tuple in has(l, ...), the pubkey
--- prefix from startsWith, one term per row
-WHERE (startsWith(e.pubkey, l[1].3) OR startsWith(e.pubkey, l[2].3) OR startsWith(e.pubkey, l[3].3) OR startsWith(e.pubkey, l[4].3)
+-- prefix from startsWith, one term per row; PREWHERE, for with FINAL the engine reads every column of the granule else
+PREWHERE (startsWith(e.pubkey, l[1].3) OR startsWith(e.pubkey, l[2].3) OR startsWith(e.pubkey, l[3].3) OR startsWith(e.pubkey, l[4].3)
        OR startsWith(e.pubkey, l[5].3) OR startsWith(e.pubkey, l[6].3) OR startsWith(e.pubkey, l[7].3) OR startsWith(e.pubkey, l[8].3))
   AND has(l, (e.kind, e.created_at, substring(e.pubkey, 1, 4)))
   AND e.id = unhex({id:String})

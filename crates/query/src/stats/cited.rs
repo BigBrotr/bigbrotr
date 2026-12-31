@@ -1,12 +1,10 @@
 //! `stats cited`: the events that the most different authors referred to on one insert day, from `cited_day`, each with
 //! its stored body.
 
-use std::collections::HashMap;
-
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{
     AuthorRankRun, CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams, Denominator,
-    EventItem, Missing, MissingWord, Only, Period, Question, Reference,
+    Missing, MissingWord, Only, Period, Question, Reference,
 };
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::periods::Periods;
@@ -17,7 +15,7 @@ use super::ask::{Filter, Paging};
 use super::frame::{Frame, Origin, Reads, Start, Tables};
 use crate::cost::costed;
 use crate::cursor::hex32;
-use crate::{Budget, Newest, Query, ReadError};
+use crate::{Budget, Query, ReadError};
 
 pub(super) const TABLES: Tables = Tables {
     needed: &["cited_day"],
@@ -118,16 +116,15 @@ pub async fn cited(
     };
     let items = if known(("items", ask.reference)) {
         let [replies, quotes, reactions, reposts, zaps] = COUNTS.map(&mut known);
-        let (mut events, marks) = loop {
-            if let Some(read) = stored(r, &found).await? {
-                break read;
-            }
-            found.truncate(found.len() / 2);
+        let ids = found.iter().filter_map(|c| hex32(&c.id).map(EventId));
+        let ids: Vec<EventId> = ids.collect();
+        let mut texts = Box::pin(q.texts(&ids, r.rest)).await?;
+        if texts.rows < found.len() && texts.word.is_none() {
+            found.truncate(texts.rows);
             (has_next, last) = (true, found.last().map(|c| c.place));
-        };
-        missing.0.extend(marks.0);
-        // the index has an event that a prune took until its rebuild
-        found.retain(|c| ask.only.is_none() || events.contains_key(&c.id));
+        }
+        missing.0.extend(texts.missing.0);
+        missing.0.extend(texts.word.map(|word| ("items.event".to_owned(), word)));
         // A day is counted with one run, so the first row names it for all.
         let run = found.first().map_or(0, |c| c.run);
         if q.ranks && run != 0 {
@@ -136,10 +133,15 @@ pub async fn cited(
         if ranking.is_none() && !found.is_empty() {
             missing.0.push(("items.ranked".to_owned(), MissingWord::NotMeasured));
         }
-        let items = found.into_iter().map(|c| {
-            let event = events.remove(&c.id);
+        let items = found.into_iter().enumerate().filter_map(|(row, c)| {
+            let event = texts.of.remove(&c.id);
+            let stored = (row < texts.rows).then_some(event.is_some());
+            // the index has an event that a prune took until its rebuild
+            if ask.only.is_some() && stored == Some(false) {
+                return None;
+            }
             let n = c.counts;
-            CitedEvent {
+            Some(CitedEvent {
                 id: c.id,
                 authors: c.authors,
                 ranked: ranking.is_some().then_some(c.ranked),
@@ -148,10 +150,11 @@ pub async fn cited(
                 reactions: reactions.then_some(n.2),
                 reposts: reposts.then_some(n.3),
                 zaps: zaps.then_some(n.4),
+                stored,
                 level: event.as_ref().map(|e| e.level),
                 marks: event.as_ref().map(|e| e.marks),
                 event: event.map(|e| e.event),
-            }
+            })
         });
         frame.known(q, items.collect(), ("items", &[]), &mut missing)?
     } else {
@@ -196,33 +199,4 @@ pub(super) fn unknown(
         }
     }
     word
-}
-
-/// The stored events among `found`, by id, and what is not known of their marks. An event that is not here is proved
-/// missing, so `None` when they have no room on one page; one event always has.
-async fn stored(
-    r: Reads<'_>,
-    found: &[Counted],
-) -> Result<Option<(HashMap<String, EventItem>, Missing)>, ReadError> {
-    if found.is_empty() {
-        return Ok(Some(Default::default()));
-    }
-    let ids: Vec<EventId> = found
-        .iter()
-        .filter_map(|c| hex32(&c.id).map(EventId))
-        .collect();
-    let filter = crate::filter::Filter {
-        limit: u16::try_from(ids.len()).unwrap_or(u16::MAX),
-        ids,
-        ..crate::filter::Filter::default()
-    };
-    let page =
-        r.q.events(&filter, Newest::OfAnyDate, None, r.rest.left())
-            .await?;
-    if page.page.next.is_some() {
-        return Ok(None);
-    }
-    let items = page.items.unwrap_or_default().into_iter();
-    let items = items.map(|item| (item.event.id.clone(), item)).collect();
-    Ok(Some((items, page.missing)))
 }

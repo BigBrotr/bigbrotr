@@ -19,7 +19,7 @@ of at most 30 lines: the order, the design, what is done.
 **Decide.** Before a mechanism with states of its own (an epoch, a session, a
 count that is made again), and before a part of the rewrite, write half a
 page: what it has to do, its states, who may do what, what a kill leaves, the
-smallest form. The coordinator takes it to the lead, who answers it.
+simplest form. The coordinator takes it to the lead, who answers it.
 
 **Write** the whole thing, code, tests and texts, then compile.
 
@@ -36,7 +36,9 @@ each in the state file: what you ran or read, and the answer.
 
 1. Is it done as the issue asks, seen in the product itself (migrate, then the
    role), and not only in a test that sets the state by hand?
-2. Could it be written in fewer lines, with a simpler logic, and do the same?
+2. Is it the best production code that you can write for this ("What good is" in
+   `AGENTS.md`)? Is there a simpler design, a shorter clear form, a better place
+   or a better name?
    Is a fact in two places, a repair laid over a repair, a line that nothing
    needs?
 3. Which input breaks each new path?

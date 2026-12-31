@@ -553,13 +553,14 @@ pub(super) async fn forget(
     let cause = serde_json::json!({ "prune": id });
     let statistics = rebuild::queue_statistics(store, store.postgres(), &cause).await?;
     lock.prove().await?;
+    let of_run = format!("id = {run}");
     store
         .clickhouse()
-        .query("DELETE FROM imports WHERE id = ?")
-        .bind(run.get())
+        .query(&format!("DELETE FROM imports WHERE {of_run}"))
         .execute()
         .await
         .map_err(ch_error("delete the imports row"))?;
+    keys::gone(store, "imports", &of_run).await?;
     part_snapshot::forget(store.postgres(), "imports", &["all"]).await?;
     Ok(statistics
         .queued

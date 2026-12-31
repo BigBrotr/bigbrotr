@@ -37,6 +37,7 @@
       "reactions": 301,
       "reposts": 58,
       "zaps": 3,
+      "stored": true,
       "event": {
         "id": "c25bcd7780c43aaa36749ec7cc2e8d835c8d45adfb488639bdf2c57e7ff7ea93",
         "pubkey": "74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742",
@@ -63,6 +64,7 @@
       "reactions": 284,
       "reposts": 9,
       "zaps": 1,
+      "stored": false,
       "event": null,
       "level": null,
       "marks": null

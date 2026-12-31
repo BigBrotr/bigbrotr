@@ -21,16 +21,25 @@ CREATE OR REPLACE MACRO folder.path(file, name) AS
   regexp_replace(file, '(^|[/\\]+)' || name || '([/\\]+month=[^/\\]+)?[/\\]+part-[^/\\]+$', '');
 
 -- The name is a pattern, so the search writes the folder of a manifest as it writes the one of a table: also of one that
--- the list names in two ways, whose rows would count twice.
+-- the list names in two ways, whose rows would count twice. Several folders are one record when each holds what came after
+-- another of them, or all of an installation: the rows of a folder that is not in the list are in none of the others.
 CREATE OR REPLACE VIEW folder.manifest AS
+WITH hashed AS (SELECT b.filename, sha256(b.content) AS sha256 FROM read_blob(folder.files('MANIFEST.jso[n]')) AS b)
 SELECT regexp_replace(m.filename, '(^|[/\\]+)MANIFEST\.json$', '') AS path, m.created_ms,
        CASE WHEN m.format IS DISTINCT FROM 'bigbrotr.export/1'
             THEN error(concat(m.filename, ' has the format ', m.format, ', and these views read bigbrotr.export/1'))
             WHEN count(*) OVER (PARTITION BY m.filename) > 1
             THEN error(concat('the variable folders names the folder of ', m.filename, ' in two ways'))
+            WHEN NOT folder.one() AND m.cut.base_sha256 NOT IN (SELECT h.sha256 FROM hashed AS h)
+            THEN error(concat(m.filename, ' holds the rows after ', m.cut.after, ', and the variable folders does not ',
+                              'name the folder of the rows before: its MANIFEST.json has the SHA-256 ', m.cut.base_sha256))
+            WHEN min(m.source.npub) FILTER (WHERE m.cut.base_sha256 IS NULL) OVER ()
+                 <> max(m.source.npub) FILTER (WHERE m.cut.base_sha256 IS NULL) OVER ()
+            THEN error('the variable folders names folders of two installations: read those of each alone')
             ELSE m.cut.as_of END AS as_of
 FROM read_json(folder.files('MANIFEST.jso[n]'), filename = true, maximum_object_size = 67108864,
-               columns = {format: 'VARCHAR', created_ms: 'BIGINT', cut: 'STRUCT(as_of DATE)'}) AS m;
+               columns = {format: 'VARCHAR', created_ms: 'BIGINT', source: 'STRUCT(npub VARCHAR)',
+                          cut: 'STRUCT(as_of DATE, "after" DATE, base_sha256 VARCHAR)'}) AS m;
 
 -- The newest folder: of two with one cut, the later export.
 CREATE OR REPLACE VIEW folder.cut AS

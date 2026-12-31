@@ -1,14 +1,10 @@
 //! What collect does with a record that a damaged backup gave back (docs/spec/deploy.md#restore, "A damaged backup").
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
-use std::time::Duration;
 
 use bigbrotr_replay::Rate;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::ops::backup::manifest::Manifest;
-use bigbrotr_store::ops::backup::{ConfigFile, Run, run};
-use bigbrotr_store::ops::restore::{self, Restore};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::testkit::TempDb;
 
@@ -92,20 +88,7 @@ async fn damaged_month_is_asked_again() {
     assert_eq!(stored(&a).await, copies(&corpus, &ids));
 
     let target = s3::target(&s3::url(&format!("damaged-{}", a.name()))).await;
-    let backup = Run {
-        at: i64::try_from(this_month).unwrap(),
-        tag: None,
-        config: vec![ConfigFile {
-            name: "bigbrotr.toml",
-            bytes: b"[collect]\n".to_vec(),
-        }],
-        keep_days: None,
-        take_over: false,
-        lock_wait: Duration::from_secs(5),
-        daily: false,
-        s3_tries: 12,
-    };
-    let id = run(a.store(), &target, backup).await.unwrap().id;
+    let id = s3::backup(&a, &target, this_month).await;
     let bytes = target
         .get(&format!("backups/{id}/BACKUP.json"))
         .await
@@ -124,20 +107,7 @@ async fn damaged_month_is_asked_again() {
         .unwrap();
     target.delete(&file).await.unwrap();
 
-    let b = TempDb::unmigrated().await;
-    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{}.restored", b.name()));
-    let r = Restore {
-        id: &id,
-        from: None,
-        confirm: Some(&id),
-        secrets: std::path::Path::new("/nonexistent"),
-        users: &[],
-        config_out: &out,
-        lock_wait: Duration::from_secs(5),
-        s3_tries: 12,
-        sample: 100,
-    };
-    let doc = restore::run(b.store(), &target, &r).await.unwrap();
+    let (b, doc) = s3::restored(&target, &id).await;
     let damaged: Vec<_> = doc
         .damaged
         .iter()
@@ -145,10 +115,6 @@ async fn damaged_month_is_asked_again() {
         .collect();
     assert_eq!(damaged, [("events", &*month.to_string())]);
     assert!(!doc.ok && doc.damaged[0].instead.is_none(), "{doc:?}");
-    for folder in ["backups", "pieces"] {
-        target.remove(folder).await.unwrap();
-    }
-    target.delete("INSTALLATION.json").await.unwrap();
     let left = copies(&corpus[lost.len()..], &ids);
     assert_eq!(stored(&b).await, left);
     let events = "SELECT uniqExact(id) FROM events";

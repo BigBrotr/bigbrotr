@@ -106,7 +106,7 @@ pub(crate) fn author(doc: &AuthorDoc, npub: &str, style: &Style) -> String {
                     format!("{} {of}", percent(share))
                 });
                 let mut facts = vec![inert(&f.relay), counted(style, f.events, "event", "events")];
-                facts.extend((!f.declared).then(|| "not declared".to_owned()));
+                facts.extend((f.declared == Some(false)).then(|| "not declared".to_owned()));
                 facts.extend(share);
                 facts
             })

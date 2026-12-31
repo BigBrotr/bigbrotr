@@ -369,7 +369,7 @@ impl Store {
     }
 
     /// Every relay of the registry, as `relays` gives it, with the key of the endpoint and parent path of its URL and
-    /// the `endpoint` row of that key: the result of step 1 of the path test (docs/spec/census.md#alias-test), which
+    /// the `endpoint` row of that key: what a made-up path said there (docs/spec/census.md#alias-test), which
     /// the census reads for its round and collect for the one walk per endpoint (docs/spec/collect.md#one-walk). The
     /// key comes from the stored URL by the URL rules of `core`. A relay with no host row (an import pseudo relay) or
     /// whose stored URL the rules refuse has no key; the others go on. A row that breaks the rule of the table
@@ -393,7 +393,7 @@ impl Store {
             .await
     }
 
-    /// Writes one result of step 1 of the path test into the `endpoint` row of its key: a new row, or every column of
+    /// Writes what a made-up path said into the `endpoint` row of its key: a new row, or every column of
     /// the row that has it, so a second result replaces the first with its `catch_all_at`
     /// (docs/spec/census.md#alias-test). A key whose host has no `host` row is refused by its foreign key, and nothing
     /// is written. The write runs again after an end of its connection: it gives the row the same values.
@@ -529,7 +529,7 @@ pub(crate) async fn endpoints(
     if bad > 0 {
         tracing::warn!(
             rows = bad,
-            "endpoint rows with catch_all true and no valid answers of the random path: read as none"
+            "endpoint rows with catch_all true and no valid answers of the made-up path: read as none"
         );
     }
     let relays = relays
@@ -576,7 +576,7 @@ fn endpoint_key(relay: &Registered) -> Option<EndpointKey> {
 
 /// One row of `endpoint` read back, in the columns of `Store::relay_endpoints`. `None` for a row with `catch_all` true
 /// and no `random_access`, no `random_event`, or a `random_doc_norm` not of 32 bytes: no `Step1` holds it. With
-/// `catch_all` not true the answers of the random path are not read, as the table keeps them NULL then.
+/// `catch_all` not true the answers of the made-up path are not read, as the table keeps them NULL then.
 fn endpoint_row(r: &tokio_postgres::Row) -> Result<Option<Endpoint>, tokio_postgres::Error> {
     let step1 = match r.try_get::<_, Option<bool>>(4)? {
         None => Step1::NoResult,

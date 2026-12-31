@@ -25,7 +25,7 @@ use super::backup::{DEC, NOV, clean, entry, manifest, plan, start, target};
 use super::prune::{audited, canon_loader, confirmed, import, import_block, presence_as};
 use super::rebuild::commit;
 use super::restore::{
-    KEPT, OF_ROWS, SPANS_KEPT, SPANS_OF_ROWS, onto, read_times, rebuilt, seeded, spans,
+    KEPT, OF_ROWS, SPANS_KEPT, SPANS_OF_ROWS, changed, onto, read_times, rebuilt, seeded, spans,
 };
 
 /// The insert day of the second batch of `two_backups`: the one after that of `seeded`.
@@ -42,6 +42,7 @@ async fn two_months() -> TempDb {
     let all = "INSERT INTO config_log (at, config_hash, provenance, levels) \
                VALUES (now64(3) - 86400 * 400, '', 'all', '{}')";
     a.clickhouse().query(all).execute().await.unwrap();
+    changed(&a).await;
     a
 }
 
