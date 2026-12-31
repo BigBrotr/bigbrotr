@@ -26,7 +26,6 @@ pub(super) async fn presence(db: &TempDb, url: &RelayUrl, id: &EventId) -> Strin
     let at = UNIX_EPOCH.elapsed().unwrap().as_millis();
     let sql = Target {
         database: db.name().to_owned(),
-        reads_threads: 1,
     }
     .statement(&format!(
         "SELECT presence FROM bb.presence(relay = '{}', id = '{}', at = {at})",

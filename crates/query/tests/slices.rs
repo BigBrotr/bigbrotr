@@ -1210,9 +1210,7 @@ async fn row_limit_of_the_user() {
     let reader = db.reader().await;
     run(
         &db,
-        &format!(
-            "ALTER USER {reader} SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes', max_rows_to_read = 20000 CONST"
-        ),
+        &format!("ALTER USER {reader} MODIFY SETTINGS max_rows_to_read = 20000 CONST"),
     )
     .await;
     let limited = budget(20_000);

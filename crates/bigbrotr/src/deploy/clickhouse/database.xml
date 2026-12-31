@@ -3,9 +3,10 @@
        logs in as default, which users.d removes. -->
   <startup_scripts>
     <throw_on_error>true</throw_on_error>
-    <scripts>
+    <!-- A name that no other file has: ClickHouse joins elements of one name from two files, and a statement is lost. -->
+    <database>
       <query>CREATE DATABASE IF NOT EXISTS bigbrotr</query>
-    </scripts>
+    </database>
   </startup_scripts>
   <!-- The relay map loads when the server starts and when it is made: a statement that loads a dictionary at its first use
        is not held to its memory limit. -->

@@ -2517,6 +2517,13 @@ const EXITS_ONCE: &str = "services:\n  collect:\n    image: postgres:18\n    res
     if [ -e /once ]; then sleep 1000000 & wait; exit 0; fi; while [ ! -e /shared/go ]; do sleep 0.05; done; \
     touch /once; exit 1\"]\n";
 
+/// The file that `Stack::up` makes with the image of the run (`gates/access-file`), for a stack that starts with no such
+/// image: its ClickHouse has no user of a role, and nothing asks it for one.
+fn no_users(dir: &Path) {
+    std::fs::create_dir_all(dir.join("access")).unwrap();
+    std::fs::write(dir.join("access/access.xml"), "<clickhouse/>\n").unwrap();
+}
+
 /// A Compose project of the test, of the compose file `text`, in a folder of its own.
 fn temp_stack(text: &str) -> TempStack {
     let name = fresh_name();
@@ -2584,151 +2591,6 @@ fn remove_images_takes_only_the_tags_of_its_project() {
     let b_tag = tag(&b);
     drop(b);
     assert!(!exists(&b_tag));
-}
-
-/// The services of tests/load/compose.yaml with `migrate` in the busybox image: the shell of the test in place of the
-/// product, with every other setting of the service (user, secrets, read-only root, no capability).
-const MIGRATE_SHELL: &str =
-    "services:\n  migrate:\n    image: busybox:1.37\n    build: !reset null\n";
-
-/// Inside the `migrate` container, for each secret file of the user step: it is owned by the uid of the process, has
-/// mode 0600, and that process reads it. Prints one line per file, without its content.
-const SECRET_CHECK: &str = "for u in collect census reader reader_public; do f=/run/secrets/ch_$u; \
-    [ \"$(stat -L -c '%u %a' \"$f\")\" = \"$(id -u) 600\" ] && cat \"$f\" > /dev/null && echo \"ch_$u ok\" \
-    || echo \"ch_$u bad\"; done";
-
-/// The password of the user in the URL `url` of the compose file.
-fn url_password(url: &str) -> &str {
-    let auth = url.split_once("://").unwrap().1.split_once('@').unwrap().0;
-    auth.split_once(':').unwrap().1
-}
-
-// Property: the stack gives `migrate` the secret files of its user step (#1888): `ch_collect`, `ch_census`,
-// `ch_reader` and `ch_reader_public` of docs/spec/deploy.md#secrets, each a regular file of mode 0600 owned by the
-// uid of the harness, with
-// the one line of the password that the engine URLs of `migrate` and `collect` hold, so the step changes no login;
-// `migrate` runs as that uid and gid, and in its container, with its settings, each file is owned by the uid of the
-// process, has mode 0600 and is read. Hostile: a link at the name of a file (it is replaced, its target untouched) and
-// an earlier file of mode 0644 with other text. Race: a second prepare in the folder of a run, the files of the first
-// open (an open file keeps its whole text, and the name is a new file: never written in place). Restricted: in the
-// container a file of mode 0640 fails the check. Source of truth: the file rules of docs/spec/security.md#secrets, the owner of
-// /proc/self, the compose file as `docker compose config` resolves it, and `stat` and `id` of busybox.
-#[test]
-fn migrate_gets_its_secret_files() {
-    use std::io::Read as _;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
-    let name = fresh_name();
-    let dir = std::env::temp_dir().join(&name);
-    let secrets = dir.join("secrets");
-    std::fs::create_dir_all(&secrets).unwrap();
-    let outside = dir.join("outside");
-    std::fs::write(&outside, "untouched\n").unwrap();
-    std::os::unix::fs::symlink(&outside, secrets.join("ch_collect")).unwrap();
-    let census = secrets.join("ch_census");
-    std::fs::write(&census, "other\ntext\n").unwrap();
-    std::fs::set_permissions(&census, std::fs::Permissions::from_mode(0o644)).unwrap();
-
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let shell = dir.join("shell.yaml");
-    std::fs::write(&shell, MIGRATE_SHELL).unwrap();
-    let prepare = || {
-        stack::Stack::prepare(
-            &root.join("tests/load/compose.yaml"),
-            &dir,
-            &[],
-            &[],
-            "24GB",
-            0.0,
-        )
-        .unwrap()
-        .and_file(&shell)
-        .in_project(&name)
-    };
-    let t = TempStack {
-        stack: prepare(),
-        dir: dir.clone(),
-    };
-
-    let me = std::fs::metadata("/proc/self").unwrap();
-    let doc: serde_json::Value =
-        serde_json::from_str(&t.stack.run(&["config", "--format", "json"]).unwrap()).unwrap();
-    let migrate = &doc["services"]["migrate"];
-    assert_eq!(migrate["user"], format!("{}:{}", me.uid(), me.gid()));
-    let password = url_password(
-        migrate["environment"]["BIGBROTR_CLICKHOUSE_URL"]
-            .as_str()
-            .unwrap(),
-    );
-    let collect = doc["services"]["collect"]["environment"]["BIGBROTR_CLICKHOUSE_URL"]
-        .as_str()
-        .unwrap();
-    assert_eq!(url_password(collect), password);
-    let mounted: Vec<&str> = migrate["secrets"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|s| s["source"].as_str().unwrap())
-        .collect();
-    let users = ["collect", "census", "reader", "reader_public"];
-    assert_eq!(mounted, users.map(|u| format!("ch_{u}")));
-    for user in users {
-        let file = secrets.join(format!("ch_{user}"));
-        assert_eq!(
-            doc["secrets"][format!("ch_{user}")]["file"],
-            file.display().to_string()
-        );
-        let meta = std::fs::symlink_metadata(&file).unwrap();
-        assert!(meta.file_type().is_file(), "ch_{user}: not a regular file");
-        assert_eq!(meta.mode() & 0o7777, 0o600, "ch_{user}: the mode");
-        assert_eq!(meta.uid(), me.uid(), "ch_{user}: the owner");
-        assert!(
-            std::fs::read_to_string(&file).unwrap() == format!("{password}\n"),
-            "ch_{user}: the text"
-        );
-    }
-    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "untouched\n");
-
-    // The files of the first prepare stay whole for a reader that opened them; a new open reads the new files.
-    let mut first = std::fs::File::open(secrets.join("ch_reader")).unwrap();
-    let again = prepare();
-    let mut text = String::new();
-    first.read_to_string(&mut text).unwrap();
-    assert!(
-        text == format!("{password}\n"),
-        "an open file lost its text"
-    );
-    let meta = std::fs::metadata(secrets.join("ch_reader")).unwrap();
-    assert_eq!((meta.mode() & 0o7777, meta.uid()), (0o600, me.uid()));
-    assert_ne!(
-        first.metadata().unwrap().ino(),
-        meta.ino(),
-        "the file was written again in place, where a reader can see a part of it"
-    );
-
-    let check = || {
-        again
-            .run(&[
-                "run",
-                "--rm",
-                "--no-deps",
-                "-T",
-                "migrate",
-                "sh",
-                "-c",
-                SECRET_CHECK,
-            ])
-            .unwrap()
-    };
-    assert_eq!(
-        check(),
-        "ch_collect ok\nch_census ok\nch_reader ok\nch_reader_public ok\n"
-    );
-    std::fs::set_permissions(&census, std::fs::Permissions::from_mode(0o640)).unwrap();
-    assert_eq!(
-        check(),
-        "ch_collect ok\nch_census bad\nch_reader ok\nch_reader_public ok\n"
-    );
 }
 
 // Property: the reading of the row `idle` (`collect_container`, `collect_started_ms`) is equal at two reads with no
@@ -4041,7 +3903,7 @@ services:
     fn load_stack(overrides: &[&str]) -> TempStack {
         let name = fresh_name();
         let dir = std::env::temp_dir().join(&name);
-        std::fs::create_dir_all(&dir).unwrap();
+        super::no_users(&dir);
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut stack = stack::Stack::prepare(
             &root.join("tests/load/compose.yaml"),
@@ -5016,6 +4878,7 @@ mod volume {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&name);
         let volume = dir.join("volume");
         std::fs::create_dir_all(&volume).unwrap();
+        super::no_users(&dir);
         std::fs::File::create(volume.join("volume.img"))
             .unwrap()
             .set_len(BYTES)

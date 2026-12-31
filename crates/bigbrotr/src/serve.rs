@@ -23,6 +23,7 @@ use bigbrotr_store::governor::{Every, TICK};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::SchemaLock;
 use bigbrotr_store::migrations::secret::{Refused, Secret, read_secret};
+use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::role_status;
 use bigbrotr_store::{Error, Store};
 use tokio::net::TcpListener;
@@ -428,7 +429,7 @@ fn public_user(e: &Error) -> Failure {
     let mut failure = Failure::store(e);
     if e.refuses_login() {
         failure.problem.title = format!("ClickHouse refused the login of {PUBLIC_USER}");
-        failure.problem.fix = vec![SETS_PASSWORDS.to_owned()];
+        failure.problem.fix = vec![APPLY.to_owned()];
     }
     failure
 }
@@ -503,8 +504,6 @@ fn edge(text: Option<&str>) -> Result<Option<Block>, Failure> {
 
 /// Writes each missing secret file.
 const WRITES_SECRETS: &str = "bigbrotr init --secrets";
-/// Starts `migrate`, which sets the password of each ClickHouse user from its file (docs/spec/deploy.md#secrets).
-const SETS_PASSWORDS: &str = "docker compose up -d";
 
 /// The secret file `what` at `path`, under the file rules. A refusal holds no byte of it.
 fn secret(what: &str, path: &Path) -> Result<Secret, Failure> {
@@ -546,7 +545,7 @@ fn password(path: &Path) -> Result<String, Failure> {
         let fix = vec![
             format!("rm {}", shell_word(&crate::key::shown(path))),
             WRITES_SECRETS.to_owned(),
-            SETS_PASSWORDS.to_owned(),
+            APPLY.to_owned(),
         ];
         open::unusable(what, path, rule.to_owned(), fix)
     })?;

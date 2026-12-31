@@ -21,9 +21,12 @@ services:
     volumes:
       - {type: bind, source: "${ENGINE_DATA:?}/clickhouse", target: /var/lib/clickhouse, bind: {create_host_path: false}}
       - ${MULTIMONTH_CORPUS:?a copy of the test corpus, never the archive itself}/events:/corpus:ro
+      # The users and their limits, which the run makes with gates/access-file.
+      - {type: bind, source: "${ACCESS_FILE:?}", target: /etc/clickhouse-server/config.d/access.xml, read_only: true, bind: {create_host_path: false}}
     configs:
       - {source: multimonth-files, target: /etc/clickhouse-server/config.d/multimonth-files.xml}
       - {source: multimonth-logs, target: /etc/clickhouse-server/config.d/logs.xml}
+      - {source: multimonth-canon, target: /etc/clickhouse-server/users.d/canon.xml}
   postgres:
     ports: !override ["127.0.0.1:15632:5432"]
     command: !override ["postgres", "-c", "max_connections=500"]
@@ -33,6 +36,20 @@ services:
     mem_limit: "2000000000"
 
 configs:
+  # The user of the relay map, as the release makes it (crates/bigbrotr/src/deploy/clickhouse/users.xml).
+  multimonth-canon:
+    content: |
+      <clickhouse>
+        <users>
+          <canon_loader>
+            <no_password>1</no_password>
+            <networks><ip>127.0.0.1</ip><ip>::1</ip></networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <grants><query>GRANT SELECT ON bigbrotr.relay_canon</query></grants>
+          </canon_loader>
+        </users>
+      </clickhouse>
   multimonth-logs:
     content: |
       <clickhouse><logger><log>/var/lib/clickhouse/server.log</log>

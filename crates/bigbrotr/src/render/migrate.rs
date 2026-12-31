@@ -62,9 +62,9 @@ pub(crate) fn migrate(whole: &MigrateDoc, style: &Style) -> String {
     for r in &doc.rewrites {
         rewrite(&mut s, r);
     }
-    let files = [doc.statistics, doc.views];
-    if doc.pending.is_empty() && !files.contains(&FileState::Pending) {
-        let result = if doc.applied.is_empty() && !files.contains(&FileState::Applied) {
+    let files = [Some(doc.statistics), Some(doc.views), doc.access];
+    if doc.pending.is_empty() && !files.contains(&Some(FileState::Pending)) {
+        let result = if doc.applied.is_empty() && !files.contains(&Some(FileState::Applied)) {
             "nothing to apply"
         } else {
             "applied"
@@ -94,13 +94,14 @@ fn pending(s: &mut String, doc: &bigbrotr_store::MigrateDoc, style: &Style) {
         n => format!("{n} tables are counted again"),
     };
     let files = [
-        ("statistics", doc.statistics, again),
-        ("views", doc.views, "no row changes".to_owned()),
+        ("statistics", Some(doc.statistics), again),
+        ("views", Some(doc.views), "no row changes".to_owned()),
+        ("access", doc.access, "ClickHouse starts again".to_owned()),
     ];
     let waits = || {
         files
             .iter()
-            .filter(|(_, state, _)| *state == FileState::Pending)
+            .filter(|(_, state, _)| *state == Some(FileState::Pending))
     };
     let names = doc.pending.iter().map(|p| p.name.chars().count());
     let width = names
@@ -318,6 +319,7 @@ pub(super) mod tests {
             statistics: FileState::Current,
             counted_again: Vec::new(),
             views: FileState::Current,
+            access: Some(FileState::Current),
             backup,
             rewrites: Vec::new(),
             schema: SchemaAfter {
@@ -380,6 +382,7 @@ pub(super) mod tests {
         let nothing = doc(Vec::new(), check(BackupResult::NotNeeded, None), (14, 9));
         let mut views = doc(Vec::new(), check(BackupResult::NotNeeded, None), (14, 9));
         views.store.views = FileState::Pending;
+        views.store.access = Some(FileState::Pending);
         views.config = Some(changes(&[], &[]));
         let mut statistics = MigrateDoc {
             config: views.config.clone(),

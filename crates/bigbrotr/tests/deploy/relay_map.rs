@@ -44,7 +44,7 @@ fn over_its_limit(project: &Project, dictionary: &str) -> String {
 async fn a_first_use_of_the_relay_map_keeps_its_limit() {
     let install = generated();
     let services = released(&install, r#""127.0.0.1::8123""#);
-    let users = install.dir.join("users.xml");
+    let users = install.dir.join("clickhouse/users.d/users.xml");
     let with_loader = fs::read_to_string(&users).unwrap();
     let (from, to) = ("<canon_loader>", "</canon_loader>");
     let (start, end) = (
@@ -103,14 +103,8 @@ async fn a_first_use_of_the_relay_map_keeps_its_limit() {
     cases.run("canon, after migrate", || refused("canon"));
     // An upgrade: an installation of before views.sql has every object, and no word of the file.
     project.query("DROP TABLE bigbrotr.schema_views");
-    project.query("REVOKE ALL ON system.dictionaries FROM collect");
     migrate(&store, Mode::Apply).await.unwrap();
-    let rights =
-        "SELECT count() FROM system.grants WHERE user_name = 'collect' AND table = 'dictionaries'";
-    cases.run("canon, after an upgrade", || {
-        assert_ne!(project.query(rights), "0\n");
-        refused("canon");
-    });
+    cases.run("canon, after an upgrade", || refused("canon"));
     cases.run("canon_was, after a job made it", || {
         project
             .query("INSERT INTO bigbrotr.relay_canon (relay, canonical, version) VALUES (7, 8, 1)");

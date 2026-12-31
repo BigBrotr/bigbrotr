@@ -21,8 +21,7 @@ use super::{Census, Config, File, Finding, Identity, Publish, Rank, Service, Spl
 use crate::date::today;
 use crate::maintain;
 
-const SERVICES: [(Service, &str); 5] = [
-    (Service::Migrate, "migrate"),
+const SERVICES: [(Service, &str); 4] = [
     (Service::Collect, "collect"),
     (Service::Census, "census"),
     (Service::Maintain, "maintain"),
@@ -392,7 +391,7 @@ fn role_files_follow_the_table() {
 
     let files = |config: &Config| SERVICES.map(|(service, _)| role_file(config, service));
     let default = files(&Config::default());
-    assert_eq!(default, ["", "", "", "", ""], "no key at its default");
+    assert_eq!(default, ["", "", "", ""], "no key at its default");
     for (path, value) in SET {
         let config = alone("follow-table", path, value);
         let key = KEYS.iter().find(|k| k.path() == path).unwrap();
@@ -485,12 +484,9 @@ fn role_starts_from_its_keys() {
         assert_eq!(canary.is_ok(), service != Service::Census, "{name}");
         // The login of a URL is in no message, which a role logs.
         let login = "[collect]\nrelays = \"wss://user:hunter2@relay.example.com\"\n[resources]\nmemory = \"6GB\"\n";
-        if let Err(errors) = start(service, &format!("login-{name}"), login) {
-            assert!(!format!("{errors:?}").contains("hunter2"), "{errors:?}");
-            assert!(errors[0].message.contains("wss://…@relay.example.com"));
-        } else {
-            assert_eq!(service, Service::Migrate, "it does not read relays");
-        }
+        let errors = start(service, &format!("login-{name}"), login).unwrap_err();
+        assert!(!format!("{errors:?}").contains("hunter2"), "{errors:?}");
+        assert!(errors[0].message.contains("wss://…@relay.example.com"));
     }
 }
 
@@ -753,8 +749,7 @@ fn role_hash_inputs() {
         backup_url: Some(url),
         ..none
     };
-    let both = ["migrate", "maintain"];
-    assert_eq!(moved(&none, &backup("file:///mnt/a")), both);
+    assert_eq!(moved(&none, &backup("file:///mnt/a")), ["maintain"]);
     for (a, b) in [
         ("file:///mnt/a", "file:///mnt/b"),
         ("s3://bucket/a", "s3://bucket/b"),
@@ -764,7 +759,7 @@ fn role_hash_inputs() {
             "s3://bucket/a?endpoint=https://s3.example.com",
         ),
     ] {
-        assert_eq!(moved(&backup(a), &backup(b)), both, "{a} {b}");
+        assert_eq!(moved(&backup(a), &backup(b)), ["maintain"], "{a} {b}");
     }
     fn secrets<'a>(secrets: &'a [&'a str]) -> Given<'a> {
         Given {

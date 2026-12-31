@@ -21,8 +21,7 @@ use bigbrotr_core::service::Service;
 use crate::key::npub_text as npub;
 
 /// The services of the release `compose.yaml` that have a file in `deploy/roles/`, in the order in which they start.
-pub(crate) const INSTALLED: [Service; 5] = [
-    Service::Migrate,
+pub(crate) const INSTALLED: [Service; 4] = [
     Service::Collect,
     Service::Census,
     Service::Maintain,
@@ -67,7 +66,7 @@ pub(super) const LEVEL: &str = r#"level: `"full"`, `"lean"`, `"meta"` or `"skip"
 /// The path of the one key that a file must set (docs/spec/config.md#rules).
 pub(super) const REQUIRED: &str = "resources.memory";
 
-use Service::{Census, Collect, Maintain, Migrate, Serve};
+use Service::{Census, Collect, Maintain, Serve};
 
 /// A key of `[resources.memory_parts]`. The services that take a number from the split read all six, because each part
 /// follows the others.
@@ -79,7 +78,7 @@ macro_rules! part {
             release: "v0.6",
             takes: $takes,
             unit: Some("bytes"),
-            readers: &[Collect, Maintain, Migrate, Serve],
+            readers: &[Collect, Maintain, Serve],
             read: |file, item, config| {
                 if let Some(bytes) = file.memory_part($part, item) {
                     config.memory_parts[$part.at()] = bytes;
@@ -101,7 +100,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.1",
         takes: r#"array of URLs, or `"discovered"`"#,
         unit: None,
-        readers: &[Collect, Census, Maintain, Migrate, Serve],
+        readers: &[Collect, Census, Maintain, Serve],
         read: |file, item, config| {
             if let Some(list) = file.relay_list("collect.relays", item, true) {
                 config.relays = list.map_or(Relays::Discovered, Relays::Listed);
@@ -120,7 +119,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.1",
         takes: r#"array of `"clearnet"`, `"tor"`"#,
         unit: None,
-        readers: &[Collect, Census, Maintain, Migrate, Serve],
+        readers: &[Collect, Census, Maintain, Serve],
         read: |file, item, config| {
             if let Some(networks) = file.networks(item) {
                 config.networks = networks;
@@ -176,7 +175,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.3",
         takes: LEVEL,
         unit: None,
-        readers: &[Collect, Census, Maintain, Migrate, Serve],
+        readers: &[Collect, Census, Maintain, Serve],
         read: |file, item, config| {
             if let Some(level) = file.level("collect.default", "default", item) {
                 config.kinds.default.level = level;
@@ -191,7 +190,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.3",
         takes: "table: rule → level",
         unit: None,
-        readers: &[Collect, Census, Maintain, Migrate, Serve],
+        readers: &[Collect, Census, Maintain, Serve],
         read: |file, item, config| {
             if let Some(rules) = file.table("collect.kinds", item) {
                 file.kind_rules(rules, &mut config.kinds);
@@ -287,7 +286,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.1",
         takes: r#"size, at least what the services need together: `"3GB"` at the default keys"#,
         unit: Some("bytes"),
-        readers: &[Collect, Maintain, Migrate, Serve],
+        readers: &[Collect, Maintain, Serve],
         read: |file, item, config| config.memory = file.size("resources.memory", item, "11GB"),
         write: |c| c.memory.map(|bytes| string(&size::text(bytes))),
     },
@@ -297,7 +296,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.3",
         takes: r#"`"auto"` or a whole number from 1"#,
         unit: Some("cores"),
-        readers: &[Collect, Maintain, Migrate],
+        readers: &[Collect, Maintain],
         read: |file, item, config| {
             if let Some(cores) = file.cores(item) {
                 config.cores = cores;
@@ -569,7 +568,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.5",
         takes: "path to a `.mmdb` file",
         unit: None,
-        readers: &[Census, Collect, Maintain, Migrate, Serve],
+        readers: &[Census, Collect, Maintain, Serve],
         read: |file, item, config| {
             config.census.geo_database = file.database("census.geo_database", item);
         },
@@ -581,7 +580,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.5",
         takes: "path to a `.mmdb` file",
         unit: None,
-        readers: &[Census, Collect, Maintain, Migrate, Serve],
+        readers: &[Census, Collect, Maintain, Serve],
         read: |file, item, config| {
             config.census.asn_database = file.database("census.asn_database", item);
         },
@@ -659,7 +658,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.10",
         takes: "array of keys (`npub1…` or hex)",
         unit: None,
-        readers: &[Maintain, Collect, Migrate, Serve],
+        readers: &[Maintain, Collect, Serve],
         read: |file, item, config| {
             if let Some(seeds) = file.seeds(item) {
                 config.rank.seeds = seeds;
@@ -754,7 +753,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.6",
         takes: r#"array of `"web"`, `"api"`, `"relay"`, at least one"#,
         unit: None,
-        readers: &[Serve, Census, Collect, Maintain, Migrate],
+        readers: &[Serve, Census, Collect, Maintain],
         read: |file, item, config| {
             if let Some(surfaces) = file.surfaces(item) {
                 config.serve.surfaces = surfaces;

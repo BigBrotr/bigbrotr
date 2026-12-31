@@ -775,8 +775,8 @@ async fn discovery_limits_of_its_login() {
     let db = TempDb::new().await;
     let mut want = Vec::new();
     for (user, profile, workload) in [
-        ("census".to_owned(), "bb_jobs", "jobs"),
-        (db.reader().await, "bb_reader", "reads_operator"),
+        ("census".to_owned(), "bb_jobs".to_owned(), "jobs"),
+        (db.reader().await, db.own("bb_reader"), "reads_operator"),
     ] {
         let store = db.store_as(&user).await;
         assert_eq!(store.first_day(&[Events::Links]).await.unwrap(), None);
@@ -816,7 +816,7 @@ async fn discovery_limits_of_its_login() {
 // Property (hostile): a statement that needs more memory than one of a job may take fails alone through the door, with
 // code 241, and writes nothing: an `IN` set does not spill. Outside the door the same statement ends, with more memory
 // than the limit. Source of truth: the answers, the rows of the table, and `system.query_log` as the admin user. The
-// profile `bb_jobs` itself: `job_query_in_workload`, and `limits_follow_the_machine` for its values.
+// profile `bb_jobs` itself: `job_query_in_workload`, and `limits::limits_follow_the_share_and_the_cores` for its values.
 #[tokio::test]
 async fn limit_enforced() {
     const LIMIT: u64 = 50_000_000;

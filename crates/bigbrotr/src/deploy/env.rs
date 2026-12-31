@@ -3,7 +3,7 @@
 //! byte and does nothing; `write` does it; `installed` compares it with what is there, for `config check`, `status` and
 //! `doctor`. The install folder is the working folder, as in the `cli` service.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Write as _};
@@ -18,6 +18,7 @@ use bigbrotr_store::Error;
 use bigbrotr_store::applied::{self, SETTING};
 use bigbrotr_store::disk::Volume;
 use bigbrotr_store::migrations;
+use bigbrotr_store::migrations::access::{self, USERS};
 use bigbrotr_store::ops::backup::target::{Address, FILE_MOUNT};
 use bigbrotr_store::ops::backup::{COPIED, COPIES, COPIES_MOUNTED};
 use bigbrotr_store::pg::server_settings;
@@ -191,8 +192,8 @@ struct Input {
     toml: Toml,
     /// The path and the line of each file of `MADE` that is missing.
     made: Vec<(String, String)>,
-    /// The SHA-256 of the password in `secrets/ch_admin`, in hex.
-    admin: String,
+    /// The SHA-256 of the password of each ClickHouse user, `admin` and those of `USERS`, in hex.
+    passwords: BTreeMap<&'static str, String>,
     /// The line of `SUMS` for each file that this run reads and does not write.
     read: Vec<String>,
     /// The npub of `secrets/identity_key`; `None`: no key file.
@@ -571,16 +572,7 @@ fn dot_env() -> Result<DotEnv, Refusal> {
 /// One read of each input of the working folder.
 fn read(toml: Toml) -> Result<Input, Refusal> {
     let env = dot_env()?;
-    let admin = Path::new("secrets/ch_admin");
-    let password = |why: String| {
-        Refusal::new(
-            format!("the secret file {} cannot be used: {why}", admin.display()),
-            "bigbrotr init --secrets writes a missing one",
-        )
-    };
     let owner = owner_in(&env)?;
-    let secret = owner.read(admin).map_err(|why| password(why.to_string()))?;
-    let line = secret.line().map_err(|why| password(why.to_owned()))?;
     let key = Path::new(IDENTITY);
     let npub = crate::key::npub_of(key, owner).map_err(|why| {
         Refusal::new(
@@ -589,7 +581,7 @@ fn read(toml: Toml) -> Result<Input, Refusal> {
         )
     })?;
     let there = |name: &str| Path::new("secrets").join(name).is_file();
-    let mut read = vec![sum("secrets/ch_admin", secret.bytes())];
+    let mut read = Vec::new();
     for path in [IDENTITY, "compose.yaml"] {
         read.extend(owner.bytes(Path::new(path)).ok().map(|b| sum(path, &b)));
     }
@@ -623,12 +615,37 @@ fn read(toml: Toml) -> Result<Input, Refusal> {
             made.push((format!("secrets/{name}"), line));
         }
     }
+    let mut passwords = BTreeMap::new();
+    for user in ["admin"].into_iter().chain(USERS) {
+        let file = format!("secrets/ch_{user}");
+        // One that this run makes is not there yet.
+        let line = match made.iter().find(|(path, _)| *path == file) {
+            Some((_, line)) => {
+                read.push(sum(&file, line.as_bytes()));
+                line.trim_end().to_owned()
+            }
+            None => {
+                let refused = |why: String| {
+                    Refusal::new(
+                        format!("the secret file {file} cannot be used: {why}"),
+                        "bigbrotr init --secrets writes a missing one",
+                    )
+                };
+                let secret = owner.read(Path::new(&file));
+                let secret = secret.map_err(|why| refused(why.to_string()))?;
+                read.push(sum(&file, secret.bytes()));
+                let line = secret.line().map_err(|why| refused(why.to_owned()))?;
+                line.to_owned()
+            }
+        };
+        passwords.insert(user, sha256(line.as_bytes()));
+    }
     Ok(Input {
         read,
         env,
         toml,
         made,
-        admin: sha256(line.as_bytes()),
+        passwords,
         npub,
         notify: there("notify_url"),
         heartbeat: there("heartbeat_url"),
@@ -894,6 +911,11 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
     let publish = &input.toml.config.publish;
     let publish_key = publish.key_file.as_deref().filter(|_| publish.enabled);
     let publish_key = publish_key.map(publish_key_name).transpose()?;
+    let part = input.toml.split.clickhouse;
+    let limits = migrations::Machine {
+        clickhouse_share: part,
+        cores: Cpus::of(cores).of_clickhouse(),
+    };
     let engine: Vec<Planned> = [
         ("applied", include_str!("clickhouse/applied.xml").to_owned()),
         (
@@ -902,11 +924,16 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
         ),
         ("listen", include_str!("clickhouse/listen.xml").to_owned()),
         ("logs", include_str!("clickhouse/logs.xml").to_owned()),
-        ("machine", machine_xml(input.toml.split.clickhouse, cores)),
+        ("machine", machine_xml(part, cores)),
         ("storage", storage_xml(machine.backups().is_some())),
     ]
     .into_iter()
     .map(|(name, text)| file(&format!("deploy/clickhouse/config.d/{name}.xml"), &text))
+    // It holds the hash of each password.
+    .chain([private(
+        "deploy/clickhouse/config.d/access.xml".into(),
+        access::xml(limits, |user| input.passwords[user].clone()),
+    )])
     .collect();
     let added = Added::of(
         &input,
@@ -933,7 +960,7 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
         private(
             "deploy/clickhouse/users.d/users.xml".into(),
             include_str!("clickhouse/users.xml")
-                .replace("{admin}", &input.admin)
+                .replace("{admin}", &input.passwords["admin"])
                 .replace(
                     "{search_off}",
                     if input.toml.config.search.enabled {
@@ -970,7 +997,7 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
         text: wrapper(&input, &machine.project),
         mode: PROGRAM,
     });
-    // Not in `SUMS`: only the run that makes a missing secret has it, and no later one plans it.
+    // Not in `SUMS` as a file that a run writes: only the run that makes a missing secret has it, and no later one plans it.
     let made = input.made.iter().cloned();
     files.extend(made.map(|(path, line)| private(path, line)));
     let mut folders = machine.folders();
@@ -1010,8 +1037,8 @@ fn block(input: &Input, env_hash: &str) -> Vec<String> {
     let limit = |service: &str, bytes: u64| format!("{LIMIT}{service}={bytes}");
     // An alert target counts by its name: its content is a credential, and maintain reads it by itself.
     let secrets = hash(&format!(
-        "{}\nnotify_url {}\nheartbeat_url {}\nidentity_key {}\n",
-        input.admin,
+        "{:?}\nnotify_url {}\nheartbeat_url {}\nidentity_key {}\n",
+        input.passwords,
         input.notify,
         input.heartbeat,
         input.npub.as_deref().unwrap_or("none")
@@ -1302,7 +1329,7 @@ fn publish_key_name(path: &str) -> Result<String, Refusal> {
 /// limit (docs/spec/deploy.md#compose-yaml).
 struct Added {
     /// The hash of each role, which the name of its file holds.
-    roles: [(Service, String); 5],
+    roles: [(Service, String); 4],
     /// The hash of each engine, which its container holds (`engine_hash`).
     engines: [(Service, String); 2],
     /// In the order of the file.
@@ -1372,13 +1399,7 @@ impl Added {
             secrets: &targets,
         };
         let roles = crate::config::INSTALLED.map(|s| (s, role_hash(config, s, &given)));
-        let of_roles = [
-            &mut migrate,
-            &mut collect,
-            &mut census,
-            &mut maintain,
-            &mut serve,
-        ];
+        let of_roles = [&mut collect, &mut census, &mut maintain, &mut serve];
         for ((service, hash), added) in roles.iter().zip(of_roles) {
             added.line(FILE_OF_ROLE, &format!("{}:{MOUNTED_FILE}", service.name()));
             added
@@ -1577,13 +1598,20 @@ impl Plan {
             "bigbrotr has another version",
             "bigbrotr.toml changed",
             "your lines of .env changed",
-            "secrets/ch_admin, identity_key, notify_url or heartbeat_url changed",
+            "a password of ClickHouse, identity_key, notify_url or heartbeat_url in secrets/ changed",
         ];
+        let missing = |f: &&Planned| !Path::new(&f.path).exists();
+        let secrets = self.files.iter().filter(|f| f.path.starts_with("secrets/"));
+        let secrets = secrets.filter(missing);
+        let missing: Vec<String> = secrets.map(|f| format!("{} is missing", f.path)).collect();
+        // A password that this run makes is no change of a file.
+        let made = !missing.is_empty();
         let mut changed: Vec<String> = what
             .iter()
             .enumerate()
-            .filter(|(i, _)| was.get(*i) != now.get(*i))
+            .filter(|(i, _)| was.get(*i) != now.get(*i) && !(made && *i == 3))
             .map(|(_, what)| (*what).to_owned())
+            .chain(missing)
             .collect();
         if changed.is_empty() && old != new {
             let own = |lines: &[&str]| {
