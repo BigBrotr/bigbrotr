@@ -17,9 +17,9 @@ The order of the work: #2640. How a piece goes, and who does what: `docs/LOOP.md
 7. **Another one reads it** while it is tried, and repairs what is wrong.
 8. **Nobody waits.** The whole tests run on GitHub in the background.
 9. **Few and good tests**, written again with the piece. A test that hinders a better form and protects no promise goes. A test is never made weaker to be green.
-10. **Finished means**: it runs on staging, and the number that was bad is measured again.
+10. **Finished means**: it runs on the installation of `next`, and the number that was bad is measured again.
 
-**What never gives way**: no data lost or falsified; live does not stop; no secret in the open; the record of staging is not deleted; no feature goes without the yes of the owner.
+**What never gives way**: no data lost or falsified; live does not stop; no secret in the open; the record of the staging of `dev` is not deleted; no feature goes without the yes of the owner.
 
 ## The best form of today
 
@@ -63,16 +63,16 @@ The yardsticks: Beck's four rules of simple design, "A Philosophy of Software De
 
 - `cargo fmt --all`; for each crate that changed `cargo clippy -p <crate> --all-targets --locked -- -D warnings`; the tests of the piece: `cargo nextest run -p <crate> --test <file> --locked -E 'test(/^<module>::/)'`. Never `--workspace`: GitHub runs the rest.
 - A command over 4 minutes runs in the background, and you go on. `git push` stands alone in its command.
-- One piece is one pull request (`--body-file`): what a person has now, `Closes #N`, what was tried in the product, what is not done.
+- The work stands on the branch `next` (`docs/LOOP.md`). A finished piece is one comment on its issue (`--body-file`): what a person has now, the commits, what was tried in the product, what is not done. The issue is closed when `next` is in `dev`.
 
 ## Hard rules
 
-- Never relax a criterion or weaken a test. A check looks wrong: say so in the pull request.
-- Never merge, tag or write a status by hand, run `tools/merge-train` (the coordinator's), push with `--no-verify`, or push to `main`.
+- Never relax a criterion or weaken a test. A check looks wrong: say so on the issue.
+- Never tag or write a status by hand, push with `--no-verify`, or push to `main` or `dev`. `next` goes to `dev` once, at the end, by the lead.
 - A command that is refused ends there: not in another form, not in pieces, not by another agent. Report the exact command for the lead, and go on with what does not need it.
 - A core file (`PROTECTED` in `tools/profile`) is the owner's: a defect in it is one line to the lead.
 - **The code and its tests are the truth, `docs/spec/` is not.** Nobody brings a chapter up to date. A piece takes away what `docs/spec/` says about it: a promise gets a test, a reason that the code cannot say gets one comment, what a user needs goes into the guide, and the rest is deleted (#2752). A test that only compares the code with a chapter goes with it.
-- A row of `DECISIONS.md` is wrong: change it in the same pull request, with the reason in the row. Only a row marked "(the owner)" and a choice that would make another product wait for the lead.
+- A row of `DECISIONS.md` is wrong: change it with the piece, with the reason in the row. Only a row marked "(the owner)" and a choice that would make another product wait for the lead.
 - A choice costly to reverse (format, key, engine, dependency) needs a row in `DECISIONS.md`: the choice, its reason, the runner-up.
 - Until `1.0.0` everything may change: "it breaks data, users or formats" and "it is much work" are no reasons. A schema change edits `migrations/<engine>/0001_record.sql` or `views.sql` in place.
 - No secret anywhere: print no environment and no key file. No agent changes staging or reads its secrets.
