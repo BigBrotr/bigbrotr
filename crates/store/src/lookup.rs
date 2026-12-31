@@ -56,7 +56,7 @@ pub use cursor::RelayPlace;
 pub use door::{Door, Limit, Limits};
 pub use event::{Found, Head, Plan, Seen};
 pub use evidence::{LimitedCount, limited_rounds};
-pub use latest::{Keys, d_of, latest, versioned};
+pub use latest::{Keys, at_once, d_of, latest, versioned};
 pub use page::{EventRelayFilter, FirstRelays};
 pub use pages::{CheckFilter, SessionFilter};
 pub use registry::{Collect, Relays, silent};

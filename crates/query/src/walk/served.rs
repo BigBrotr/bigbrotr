@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use super::estimate::sum;
 use super::marks::Versioned;
-use super::{AUTHORS, Body, FINAL, Item, Reads, SET, Source, between, of_kinds, tagged};
+use super::{Body, FINAL, Item, Reads, SET, Source, between, of_kinds, tagged};
 use crate::cursor::Key;
 use crate::doors::USE_SQL;
 use crate::filter::Filter;
@@ -322,7 +322,7 @@ impl Reads<'_> {
             return Ok(None);
         }
         // a few versions, each by its key
-        if self.is_named(f) {
+        if self.named(f).is_some() {
             return Ok(None);
         }
         // the key of `events` has no `p` tag: a scan would read the events of others
@@ -332,7 +332,9 @@ impl Reads<'_> {
         let range = between(f.since.unwrap_or(0), f.until);
         let mut key: Vec<String> = of_kinds("kind", f).into_iter().collect();
         if !f.authors.is_empty() {
-            key.push(AUTHORS.to_owned());
+            // once for all the reads of the statement: as literals 1,000 of them pass the longest text of one
+            let authors = "SELECT toFixedString(unhex(arrayJoin({authors:Array(String)})), 32)";
+            key.push(format!("pubkey IN ({authors})"));
         }
         let key: String = key.iter().map(|c| format!(" AND {c}")).collect();
         let has_versions = |kind: &u16| Kind(*kind).has_versions();

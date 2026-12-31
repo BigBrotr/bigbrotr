@@ -30,7 +30,7 @@ const KEYS: usize = 200_000;
 /// The time of the newest request, by the kind and the hash of its target.
 type Requests = HashMap<(String, String), u64>;
 /// The `created_at` and id of the winner, by kind, pubkey and the hash of `d`.
-pub(super) type Winners = HashMap<(u16, String, String), (u64, String)>;
+type Winners = HashMap<(u16, String, String), (u64, String)>;
 
 /// What is known of the requests of the authors about the items of a page.
 #[derive(Clone, Copy)]
