@@ -245,6 +245,11 @@ impl Reading {
         self.wrong += 1;
     }
 
+    /// Too many events were not valid, or not of the question.
+    pub fn is_wrong(&self) -> bool {
+        self.wrong >= WRONG && self.wrong > (self.events + self.wrong) / 100
+    }
+
     /// The answer came to its end (`EOSE`).
     pub fn answered(&mut self) -> Option<Settled> {
         let came = mem::take(&mut self.came);
@@ -255,7 +260,7 @@ impl Reading {
 
     fn reads(&mut self, came: Came) -> Option<Settled> {
         let top = self.top?;
-        if self.wrong >= WRONG && self.wrong > (self.events + self.wrong) / 100 {
+        if self.is_wrong() {
             self.ask = Ask::Trouble;
             return None;
         }
@@ -264,8 +269,13 @@ impl Reading {
         match mem::replace(&mut self.ask, Ask::Trouble) {
             Ask::Page => match came.oldest {
                 Some(oldest) if oldest < top => return Some(self.goes_on(came, oldest)),
-                Some(_) if came.events >= self.limit => return self.by_kind(&came.kinds),
-                Some(_) => self.below(came.events),
+                Some(_) => {
+                    self.again = came.at_oldest;
+                    if came.events >= self.limit {
+                        return self.by_kind(&came.kinds);
+                    }
+                    self.below(came.events);
+                }
                 None => {
                     self.empty = self.since(top);
                     self.below(0);

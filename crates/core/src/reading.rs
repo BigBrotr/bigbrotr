@@ -17,7 +17,7 @@ pub enum Reason {
     TooLarge,
     /// The connection broke.
     ConnectionLost,
-    /// No answer in time.
+    /// No answer in time, or none with an event that the relay must have.
     NoAnswer,
     /// Too many of its events are not valid, or not what was asked.
     BadEvents,
@@ -51,6 +51,11 @@ impl Reason {
             self,
             Reason::TurnOver | Reason::Stopped | Reason::Paused | Reason::Lost
         )
+    }
+
+    /// The relay reads this only to who is logged in.
+    pub fn wants_login(self) -> bool {
+        matches!(self, Reason::Said(word) if word.wants_login())
     }
 
     /// Its word in the record. A text of the relay never gets there, only a word that we know.

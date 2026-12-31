@@ -151,3 +151,9 @@ pub(crate) fn live_event(event: &bigbrotr_core::Event) -> Vec<u8> {
     m.push(b']');
     m
 }
+
+/// The number of `key` in the filter of a request.
+pub(crate) fn number(request: &str, key: &str) -> Option<u64> {
+    let (_, value) = request.split_once(&format!(r#""{key}":"#))?;
+    value.split([',', '}']).next()?.parse().ok()
+}

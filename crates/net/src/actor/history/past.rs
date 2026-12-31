@@ -81,10 +81,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// again as one with a login: what came before it is of the reading without.
     pub(super) async fn past(&mut self, order: Order) {
         let ended = self.reads(&order, Access::Anon).await;
-        let asks_login = matches!(
-            ended.end,
-            End::Short { reason: Reason::Said(word), .. } if word.wants_login()
-        );
+        let asks_login = matches!(ended.end, End::Short { reason, .. } if reason.wants_login());
         self.ctx.report(Report::Ended(ended)).await;
         if asks_login && self.login().await == Login::Yes {
             let ended = self.reads(&order, Access::Auth).await;
@@ -148,7 +145,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             let question = match reading.next() {
                 reading::Next::Ask(question) => question.clone(),
                 reading::Next::Done => return Ok(()),
-                reading::Next::Trouble => return Err(p.broken.unwrap_or(Reason::BadEvents)),
+                reading::Next::Trouble if reading.is_wrong() => return Err(Reason::BadEvents),
+                reading::Next::Trouble => return Err(p.broken.unwrap_or(Reason::NoAnswer)),
             };
             let answer = self
                 .question(question, p, |seen| match seen {
@@ -208,7 +206,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     p.announced += there.len() as u64;
                     gone.iter().for_each(|id| _ = listed.remove(id));
                     listed.extend(there.iter().map(|(_, id)| *id));
-                    let came = self.announced(piece, need, gone, room, p).await?;
+                    let came = match self.announced(piece, need, gone, room, p).await {
+                        // The pages ask for the login, and get as far as the relay lets anyone read.
+                        Err(reason) if reason.wants_login() => {
+                            listing.broken();
+                            continue;
+                        }
+                        came => came?,
+                    };
                     served = came.ids;
                     listing.compared(Compared::Whole {
                         oldest: there
@@ -231,14 +236,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                             }
                             None => Fate::Wrong,
                         })
-                        .await?;
+                        .await;
                     match answer {
-                        Ok(()) => {
+                        Err(reason) if !reason.wants_login() => return Err(reason),
+                        Ok(Ok(())) => {
                             if let Some(settled) = listing.answered() {
                                 self.settled(settled, p).await?;
                             }
                         }
-                        Err(_) => listing.broken(),
+                        Err(_) | Ok(Err(_)) => listing.broken(),
                     }
                 }
                 listing::Next::Pages(piece) => {

@@ -179,6 +179,8 @@ pub(crate) struct Spawn {
     pub(crate) evidence: bool,
     pub(crate) auth: Option<Identity>,
     pub(crate) live_lists: Option<watch::Receiver<Arc<LiveLists>>>,
+    /// Where the reports of history go; `None`: to `Run::reports`, with those of live.
+    pub(crate) past: Option<actor::Sink>,
 }
 
 impl Spawn {
@@ -206,6 +208,7 @@ impl Spawn {
             evidence: false,
             auth: None,
             live_lists: None,
+            past: None,
         }
     }
 
@@ -264,7 +267,7 @@ impl Spawn {
         let actor = match self.live {
             true => {
                 let sinks = Sinks {
-                    history: live.clone(),
+                    history: self.past.unwrap_or_else(|| live.clone()),
                     live,
                 };
                 actor::spawn(of, url.clone(), stored, shared, pool, sinks)
@@ -320,29 +323,40 @@ impl Run {
         self.next().await
     }
 
+    /// The next report that is not how far the live reading got.
+    pub(crate) async fn news(&mut self) -> Report {
+        loop {
+            match self.next().await {
+                Report::SoFar(_) => {}
+                other => return other,
+            }
+        }
+    }
+
     pub(crate) async fn began(&mut self) -> Began {
-        match self.next().await {
+        match self.news().await {
             Report::Began(began) => began,
             other => panic!("want the begin of a reading, got {other:?}"),
         }
     }
 
     pub(crate) async fn ended(&mut self) -> Ended {
-        match self.next().await {
+        match self.news().await {
             Report::Ended(ended) => ended,
             other => panic!("want the end of a reading, got {other:?}"),
         }
     }
 
-    /// The reports until a reading ends, without its end.
-    pub(crate) async fn until_ended(&mut self) -> (Vec<Report>, Ended) {
-        let mut before = Vec::new();
-        loop {
-            match self.next().await {
-                Report::Ended(ended) => return (before, ended),
-                other => before.push(other),
-            }
+    pub(crate) async fn copy(&mut self) -> Admitted {
+        match self.news().await {
+            Report::Copy { copy, .. } => copy,
+            other => panic!("want a copy, got {other:?}"),
         }
+    }
+
+    /// The Unix milliseconds of the clock now.
+    pub(crate) fn now_ms(&self) -> i64 {
+        self.clock.unix_ms()
     }
 
     /// `stop`, and the reports that it gives to the end of the actor.
@@ -358,20 +372,44 @@ impl Run {
 
     /// One reading of the past to its end, answered as collect answers it from what `record` knows of the relay.
     pub(crate) async fn read(&mut self, order: Order, record: &mut Record) -> Read {
+        self.read_while(order, record, |_, _| ()).await
+    }
+
+    /// `read`, and `on` sees each report before it is answered.
+    pub(crate) async fn read_while(
+        &mut self,
+        order: Order,
+        record: &mut Record,
+        on: impl FnMut(&Handle, &Report),
+    ) -> Read {
         self.actor.read(order);
+        self.reading(record, on).await
+    }
+
+    /// The reading that begins next, as `read_while` answers it.
+    pub(crate) async fn reading(
+        &mut self,
+        record: &mut Record,
+        mut on: impl FnMut(&Handle, &Report),
+    ) -> Read {
         let mut read = Read {
             began: self.began().await,
             copies: Vec::new(),
             settled: Vec::new(),
+            so_far: Vec::new(),
+            came: HashSet::new(),
             ended: None,
         };
-        let mut came = HashSet::new();
         let mut judged = read.began.window.t_to;
         let mut asked = Vec::new();
+        // An id whose body the relay does not serve is there all the same.
+        let mut announced = HashSet::new();
         loop {
-            match self.next().await {
+            let report = self.next().await;
+            on(&self.actor, &report);
+            match report {
                 Report::Copy { copy, .. } => {
-                    came.insert(copy.event().id);
+                    read.came.insert(copy.event().id);
                     read.copies.push(copy);
                 }
                 Report::Settled { settled, .. } => read.settled.push(settled),
@@ -384,24 +422,30 @@ impl Run {
                 } => {
                     let gone: HashSet<EventId> = gone.into_iter().collect();
                     record.gone.retain(|id| !ids.contains(id));
-                    came.extend(ids.iter().copied());
-                    came.extend(record.there(window).filter(|id| !gone.contains(id)));
+                    announced.extend(ids.iter().copied());
+                    let there = record.there(window).filter(|id| !gone.contains(id));
+                    read.came.extend(there);
                     let lacks = ids.into_iter().filter(|id| !record.bodies.contains(id));
                     let _ = reply.send(lacks.collect());
                 }
                 Report::Judge {
-                    from, given, reply, ..
+                    from,
+                    given,
+                    so_far,
+                    reply,
+                    ..
                 } => {
+                    read.so_far.push((so_far, read.came.clone()));
                     if let Some(given) = given {
                         let lacks = asked.drain(..).filter(|id| !given.contains(id));
                         record.gone.extend(lacks);
-                        came.extend(given);
+                        read.came.extend(given);
                     }
                     let window = Window {
                         t_from: from,
                         t_to: judged,
                     };
-                    let missing = |id: &EventId| !came.contains(id);
+                    let missing = |id: &EventId| !read.came.contains(id) && !announced.contains(id);
                     asked = record.there(window).filter(missing).take(500).collect();
                     if asked.is_empty() {
                         judged = from;
@@ -481,6 +525,10 @@ pub(crate) struct Read {
     pub(crate) began: Began,
     pub(crate) copies: Vec<Admitted>,
     pub(crate) settled: Vec<Settled>,
+    /// The events that came, and the known ones that the relay announced.
+    pub(crate) came: HashSet<EventId>,
+    /// What each judged stretch said of the reading, with `came` at that moment.
+    pub(crate) so_far: Vec<(Ended, HashSet<EventId>)>,
     ended: Option<Ended>,
 }
 

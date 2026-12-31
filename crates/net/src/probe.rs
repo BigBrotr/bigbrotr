@@ -152,7 +152,7 @@ pub struct Answers {
 /// How step 3, `REQ {"until": now − 1 h, "limit": 1}`, ended, with step 4 after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum History {
-    /// An event at or below `until` arrived, and none above it: the step passed.
+    /// An event at or below `until` arrived, none above it, and the answer had its end, without which no page is read.
     Passed,
     /// `EOSE` with no `EVENT` before it: the claim "nothing older than 1 h" that step 4, `REQ {"ids": […]}`, checks.
     /// `Some`: whether the relay served one of the ids; `None`: step 4 did not go out (no id to ask, or its send
@@ -201,7 +201,7 @@ impl Answers {
                     }
                     // An event above `until` shows a relay that ignores `until`: no pass, whatever else came. An event
                     // that failed admission is no pass, and no empty answer either.
-                    answers.history = if below > 0 && above == 0 {
+                    answers.history = if below > 0 && above == 0 && end == End::Eose {
                         if asks.access == Access::Auth {
                             // Only a walk answers a challenge: NIP-77 would leave out what the relay keeps for a login.
                             answers.nip77 = None;
