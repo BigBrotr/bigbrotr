@@ -673,6 +673,11 @@ fn scale_and_keys_of_each_service() {
         let services = &install.compose()["services"];
         let scale = |service: &str| services[service]["scale"].as_u64().unwrap_or(1);
         assert_eq!([scale("collect"), scale("tor")], scales, "{case}");
+        // The ranking that maintain signs names the installation by its identity key, as the answers of serve do.
+        let npub = |service: &str| &services[service]["environment"]["BIGBROTR_IDENTITY_NPUB"];
+        let of_maintain = npub("maintain").as_str().unwrap();
+        assert!(of_maintain.starts_with("npub1"), "{case}: {of_maintain}");
+        assert_eq!(npub("maintain"), npub("serve"), "{case}");
         if census.contains("seeds = ") {
             // 64 and 256 MiB, each with the bound of the ranking, 11 GB / 16 = 687,500,000.
             let limit = |service: &str| services[service]["mem_limit"].as_str().unwrap();

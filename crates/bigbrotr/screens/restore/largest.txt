@@ -36,7 +36,8 @@ numbers     the next session is 9999999999999, not 9999999999999
 sample      9,999,999,999,999 events checked: 0 wrong ids, 9,999,999,999,999
             wrong signatures ✗
 orphans     9,999,999,999,999 events with no sighting in the backup removed
-            they came while it was written; collect fetches them again
+            collect fetches them again, and an import that had not ended
+            brings its own when you run it again
 indexes     no backup holds them: maintain builds each one again, id_index
             first and by_arrival last; until then a search that misses says
             "index incomplete", never "not found"

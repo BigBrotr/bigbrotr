@@ -919,7 +919,8 @@ async fn a_disk_with_no_room() {
 
 // Property (docs/spec/data.md#write-chain "After a restore"): an event in the backup with no sighting, as one written
 // after `sightings` was copied and before `events`: restore removes it with its transition and counts it
-// in `orphans_removed`. The events that have no sighting by design
+// in `orphans_removed`. It looks for them in parts that fit half the memory of ClickHouse, at most 8 GB, as `doctor` does, so
+// a large day does not stop a restore at its end. The events that have no sighting by design
 // stay with their transitions, and `doctor` counts 0 `events_without_sighting` and exits 0: one on a later insert day
 // whose provenance was `off`, and on the day of the first one an event that `prune_kept` names and one of a month whose
 // sightings `prune --provenance` removed. Source of truth: the four events planted here in the pause of the backup, the
@@ -1065,6 +1066,20 @@ async fn rows_written_during_the_backup() {
 
     t.case("an event without sighting");
     t.eq(doc.orphans_removed, 1);
+    // How large the parts of this check are goes by its limit (`doctor::open_days_read_in_parts`).
+    let counts: Vec<(String, String)> = b
+        .query_log(
+            "SELECT Settings['max_memory_usage'], assumeNotNull(toString(least(8000000000, intDiv(( \
+                 SELECT toUInt64(value) FROM system.server_settings WHERE name = 'max_server_memory_usage'), 2)))) \
+             FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+               AND startsWith(query, 'SELECT toUInt16(bitAnd(') AND has(tables, concat(current_database, '.events'))",
+            1,
+        )
+        .await;
+    t.ok(!counts.is_empty(), "the events are read in no parts");
+    for (limit, half) in counts {
+        t.eq(limit, half);
+    }
     let planted = [&orphan, &later, &kept, &pruned].map(|e| hex::encode(e.id.0));
     for table in ["events", "transitions"] {
         let left: Vec<String> = b

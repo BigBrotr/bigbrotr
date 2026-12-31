@@ -323,18 +323,19 @@ pub async fn running_imports(c: &impl GenericClient) -> Result<Vec<NonZeroU16>, 
     Ok(runs)
 }
 
-/// A run that did not end and can count on an event with no sighting of its own yet: a folder brings every event before
-/// the first sighting, and a block of a file of events holds both (docs/spec/data.md#import).
-const COUNTS_ON_EVENTS: &str = "name LIKE 'import:%' AND state = 'running' \
+/// The import of a folder, which brings every event before the first sighting; a block of a file of events holds both
+/// (docs/spec/data.md#import).
+const OF_A_FOLDER: &str = "name LIKE 'import:%' \
      AND NOT starts_with(coalesce(checkpoint -> 'source' ->> 'name', ''), 'jsonl:')";
 
-/// The imports of a folder that did not end, in the order of their ids, each running now or stopped.
+/// The imports of a folder that did not end, in the order of their ids, each running now or stopped: such a run can count
+/// on an event with no sighting of its own yet.
 pub async fn open_folders(c: &impl GenericClient) -> Result<Vec<NonZeroU16>, Error> {
     let at = "read the imports of a folder that did not end";
     let mut runs = Vec::new();
     for row in c
         .query(
-            &format!("SELECT name FROM job WHERE {COUNTS_ON_EVENTS}"),
+            &format!("SELECT name FROM job WHERE {OF_A_FOLDER} AND state = 'running'"),
             &[],
         )
         .await
@@ -348,11 +349,33 @@ pub async fn open_folders(c: &impl GenericClient) -> Result<Vec<NonZeroU16>, Err
     Ok(runs)
 }
 
+/// The import that started first of those that did not end, and the insert day of its start: from it on such a run can
+/// have written events with no sighting. `folders`: of the imports of a folder alone, whose events have none while the
+/// run stands; a block of a file lacks them only where it was cut. `None` with no such run.
+pub async fn first_unended(
+    c: &impl GenericClient,
+    folders: bool,
+) -> Result<Option<(BodyWriter, i32)>, Error> {
+    let at = "read the imports that did not end";
+    let of = if folders {
+        OF_A_FOLDER
+    } else {
+        "name LIKE 'import:%'"
+    };
+    let sql = format!(
+        "SELECT name, floor(extract(epoch FROM started) / 86400)::integer FROM job \
+         WHERE {of} AND state IN ('running', 'failed') AND started IS NOT NULL ORDER BY started LIMIT 1"
+    );
+    let row = c.query_opt(&sql, &[]).await.map_err(pg_error(at))?;
+    row.map(|r| Ok((get(&r, 0, at)?, get(&r, 1, at)?)))
+        .transpose()
+}
+
 /// Sets the runs of `open_folders` `failed`: each reads its source from the start when it goes on (`Store::import`), so an
 /// event that is removed now comes back with it.
 pub async fn start_over(c: &impl GenericClient) -> Result<(), Error> {
     c.execute(
-        &format!("UPDATE job SET state = 'failed', ended = now() WHERE {COUNTS_ON_EVENTS}"),
+        &format!("UPDATE job SET state = 'failed', ended = now() WHERE {OF_A_FOLDER} AND state = 'running'"),
         &[],
     )
     .await

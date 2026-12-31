@@ -182,7 +182,8 @@ impl Sessions {
 /// session that PostgreSQL ends with the process. The value is the start of the session; `None` when the user of the
 /// reader may not see it. A `migrate` that lives is one of them, by the lock that it holds from its start to its end; so
 /// are a collect that waits for a prune, by its lock `prune_waits`, that prune itself, as [`PRUNE_PAUSE`], and a removal
-/// of whole months, as [`REMOVAL`].
+/// of whole months, as [`REMOVAL`]. The value of the prune is when it last moved: it proves its lock `prune` on the
+/// session of that lock before each statement that writes, and with each step.
 pub type Live = BTreeMap<String, Option<SystemTime>>;
 
 /// The name in [`Live`] of a prune that has collect wait (docs/spec/collect.md#prune-pause).
@@ -197,7 +198,8 @@ pub(crate) async fn sessions(c: &impl GenericClient) -> Result<Sessions, Error> 
     let holders = holders_sql(&SCHEMA.to_string());
     let waits = holders_sql(Key::PRUNE_WAITS.sql());
     let migrate = holders_sql(&LOCK.to_string());
-    let prune = holders_sql(Key::PRUNE_PAUSE.sql());
+    let pause = holders_sql(Key::PRUNE_PAUSE.sql());
+    let prune = holders_sql(Key::PRUNE.sql());
     let [pass, day] = [Key::DAY_PASS, Key::DAY_JOB].map(|key| {
         let holders = holders_sql(key.sql());
         let name = holder(&key);
@@ -219,8 +221,8 @@ pub(crate) async fn sessions(c: &impl GenericClient) -> Result<Sessions, Error> 
              SELECT 'migrate', max(a.backend_start) FROM pg_stat_activity a \
              WHERE EXISTS (SELECT 1 FROM {migrate} AND l.pid = a.pid) HAVING count(*) > 0 \
              UNION ALL \
-             SELECT '{PRUNE_PAUSE}', max(a.backend_start) FROM pg_stat_activity a \
-             WHERE EXISTS (SELECT 1 FROM {prune} AND l.pid = a.pid) HAVING count(*) > 0 \
+             SELECT '{PRUNE_PAUSE}', max(a.state_change) FROM pg_stat_activity a \
+             WHERE EXISTS (SELECT 1 FROM {prune} AND l.pid = a.pid) HAVING EXISTS (SELECT 1 FROM {pause}) \
              UNION ALL \
              SELECT '{REMOVAL}', max(a.backend_start) FROM pg_stat_activity a WHERE {pass} OR {day} \
              HAVING count(*) > 0"

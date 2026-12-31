@@ -5,19 +5,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::manifest::{self, Manifest, Name};
 use super::piece::Pieces;
 use super::target::Target;
-use crate::ops::backup::ROOM_DAYS;
 use crate::pg::rows::job::TargetRoom;
 use crate::{Error, Store, ch_error};
 
 const DAY_MS: i64 = 86_400_000;
 
-/// The room of the target after the backups `all`, newest last. `cutoff_later`: the cutoff of the expiry in 30 days, of
-/// `Run::keep_days`; `proven`: the last proven backup of each part.
+/// How far ahead the room of the target is shown.
+const ROOM_DAYS: u32 = 30;
+
+/// The room of the target after the backups `all`, newest last. `kept_days`: `Run::keep_days`; `proven`: the last proven
+/// backup of each part.
 pub(super) async fn of(
     store: &Store,
     target: &Target,
     all: &[Manifest],
-    (cutoff_later, kept_days): (&str, Option<u32>),
+    kept_days: Option<u32>,
     proven: &BTreeMap<Name, String>,
 ) -> Result<TargetRoom, Error> {
     let pieces = Pieces::read(target).await?;
@@ -35,8 +37,10 @@ pub(super) async fn of(
         used_bytes: pieces.bytes() + folders.values().sum::<u64>(),
         free_bytes: free,
         in_30_days_bytes: daily(all).map(|daily| {
-            let kept = manifest::kept(all, cutoff_later, proven);
-            stay(all, &kept, &pieces, &folders) + daily * ROOM_DAYS.unsigned_abs()
+            // Of the backups of now, those that stay with one more on each of these days.
+            let left = kept_days.map(|days| days.saturating_sub(ROOM_DAYS));
+            let kept = manifest::kept(all, left, proven);
+            stay(all, &kept, &pieces, &folders) + daily * u64::from(ROOM_DAYS)
         }),
         kept_days,
     })
