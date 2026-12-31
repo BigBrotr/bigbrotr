@@ -1,0 +1,168 @@
+use bigbrotr_core::Window;
+use proptest::prelude::*;
+
+use super::{DAY, HOUR, LATE, Now, Times, Why, proof, rest, wait};
+
+/// Noon of a day that is long after the oldest second wanted.
+const NOW: u64 = 1_000 * DAY + 12 * HOUR;
+const SINCE: u64 = 900 * DAY;
+
+fn w(t_from: u64, t_to: u64) -> Window {
+    Window { t_from, t_to }
+}
+
+fn at(now: u64) -> Now {
+    Now {
+        now,
+        since: SINCE,
+        again: true,
+    }
+}
+
+#[test]
+fn a_new_relay_is_read_from_now_down() {
+    let mut times = Times::default();
+    assert_eq!(times.next(at(NOW)), Some((Why::New, w(SINCE, NOW))));
+    // One turn read a part of it.
+    times.read(w(NOW - 5 * DAY, NOW), NOW);
+    times.heard(NOW, NOW + 600);
+    assert_eq!(
+        times.next(at(NOW + 600)),
+        Some((Why::New, w(SINCE, NOW - 5 * DAY)))
+    );
+}
+
+#[test]
+fn a_gap_of_live_is_read_at_once_with_the_minutes_before_it() {
+    let mut times = Times::default();
+    times.read(w(SINCE, NOW), NOW);
+    times.heard(NOW, NOW + 5 * HOUR);
+    times.heard(NOW + 6 * HOUR, NOW + 7 * HOUR);
+    let gap = w(NOW + 5 * HOUR - LATE, NOW + 6 * HOUR);
+    assert_eq!(times.next(at(NOW + 7 * HOUR)), Some((Why::New, gap)));
+    times.read(gap, NOW + 7 * HOUR);
+    assert_eq!(times.next(at(NOW + 7 * HOUR)), None);
+}
+
+/// With no live, the last day is read every hour, and never less than an hour of it.
+#[test]
+fn a_relay_with_no_live_is_read_each_hour() {
+    let mut times = Times::default();
+    times.read(w(SINCE, NOW), NOW);
+    assert_eq!(times.next(at(NOW + HOUR - 1)), None);
+    let now = NOW + HOUR;
+    assert_eq!(times.next(at(now)), Some((Why::New, w(now - DAY, now))));
+}
+
+/// A day is read when it is 1, 2, 4, 8 days old, and so on, and what is due side by side is one window.
+#[test]
+fn a_day_is_read_again_when_its_age_doubled() {
+    let end = 1_000 * DAY;
+    let mut times = Times::default();
+    times.read(w(SINCE, end - DAY), end);
+    times.heard(end - DAY, end + 300 * DAY + LATE);
+    let mut ages = Vec::new();
+    for hour in 0..200 * 24 {
+        let now = end + hour * HOUR;
+        // Every other day of these is read as it falls due too.
+        while let Some((why, window)) = times.next(at(now)) {
+            assert_eq!(why, Why::Again);
+            if window.contains(end - 1) {
+                ages.push((now - end) / DAY);
+            }
+            times.read(window, now);
+        }
+    }
+    assert_eq!(ages, [1, 2, 4, 8, 16, 32, 64, 128]);
+}
+
+#[test]
+fn reading_again_waits_for_a_gap_and_goes_before_the_past() {
+    let mut times = Times::default();
+    times.read(w(NOW - 10 * DAY, NOW - 2 * DAY), NOW - 2 * DAY);
+    times.heard(NOW - 2 * DAY, NOW - 5 * HOUR);
+    times.heard(NOW - HOUR, NOW);
+    let gap = w(NOW - 5 * HOUR - LATE, NOW - HOUR);
+    assert_eq!(times.next(at(NOW)), Some((Why::New, gap)));
+    times.read(gap, NOW);
+    let (why, window) = times.next(at(NOW)).unwrap();
+    assert_eq!((why, window.t_to), (Why::Again, 999 * DAY));
+    let past = Some((Why::New, w(SINCE, NOW - 10 * DAY)));
+    assert_eq!(
+        times.next(Now {
+            again: false,
+            ..at(NOW)
+        }),
+        past
+    );
+}
+
+#[test]
+fn how_long_a_relay_waits() {
+    assert_eq!(rest(10, 25), 30, "a quarter of its time");
+    assert_eq!((rest(10, 100), rest(0, 25)), (0, 0));
+    assert_eq!([0, 90, 9 * DAY].map(|t| wait(NOW - t, NOW)), [60, 90, DAY]);
+    assert_eq!(proof(None, NOW), NOW - HOUR);
+    assert_eq!(proof(Some(NOW - 60), NOW), NOW - HOUR);
+    assert_eq!(proof(Some(NOW - 3 * DAY), NOW), NOW - 3 * DAY);
+}
+
+#[derive(Clone, Debug)]
+enum Input {
+    Heard(u64, u64),
+    Read(u64, u64),
+}
+
+/// The same, hour by hour: 0 is neither heard nor read, 1 heard, and the rest is when it was read.
+fn plain(hours: &mut [u64], input: &Input, turn: u64) {
+    let (range, what) = match *input {
+        Input::Heard(from, to) => (from..to, 1),
+        Input::Read(from, to) => (from..to, turn + 2),
+    };
+    for hour in range {
+        let hour = &mut hours[usize::try_from(hour).unwrap()];
+        if what > 1 || *hour == 0 {
+            *hour = what;
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(5_000))]
+
+    #[test]
+    fn the_parts_say_what_a_list_of_hours_says(
+        inputs in prop::collection::vec((any::<bool>(), 0..90_u64, 0..40_u64), 0..25),
+    ) {
+        let mut times = Times::default();
+        let mut hours = vec![0; 140];
+        for (turn, (is_read, from, length)) in (0..).zip(inputs) {
+            let to = from + length;
+            let input = if is_read { Input::Read(from, to) } else { Input::Heard(from, to) };
+            plain(&mut hours, &input, turn);
+            match input {
+                Input::Heard(from, to) => times.heard(from * HOUR, to * HOUR + LATE),
+                Input::Read(from, to) => times.read(w(from * HOUR, to * HOUR), turn),
+            }
+        }
+        for pair in times.0.windows(2) {
+            prop_assert!(pair[0].to <= pair[1].from);
+            prop_assert!(pair[0].to < pair[1].from || pair[0].at != pair[1].at);
+        }
+        for (n, hour) in (0..).zip(&hours) {
+            let part = times.0.iter().find(|p| w(p.from, p.to).contains(n * HOUR));
+            let says = part.map_or(0, |p| p.at.map_or(1, |turn| turn + 2));
+            prop_assert_eq!(says, *hour, "hour {}", n);
+        }
+        // Whoever reads what is named, in turns of any length, comes to the end of what is new.
+        let now = Now { now: 139 * HOUR, since: 3 * HOUR, again: false };
+        for turn in 0.. {
+            let Some((why, window)) = times.next(now) else { break };
+            prop_assert!(why == Why::New && turn < 300);
+            let from = window.t_from.max(window.t_to.saturating_sub(7 * HOUR));
+            times.read(Window { t_from: from, ..window }, 1_000);
+        }
+        let is_new = |n: u64| !times.0.iter().any(|p| w(p.from, p.to).contains(n * HOUR));
+        prop_assert!(!(3..138).any(is_new));
+    }
+}

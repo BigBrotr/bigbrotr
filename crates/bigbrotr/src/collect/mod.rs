@@ -16,6 +16,10 @@
 
 mod admit;
 mod budget;
+#[cfg(test)]
+mod changes;
+#[cfg(test)]
+mod due;
 mod elsewhere;
 mod evidence;
 mod flow;
@@ -36,6 +40,8 @@ mod share;
 mod spot;
 mod stages;
 mod sync;
+#[cfg(test)]
+mod whole;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};

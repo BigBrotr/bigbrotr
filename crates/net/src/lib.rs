@@ -14,6 +14,7 @@ pub mod neg;
 pub mod probe;
 pub mod publish;
 pub mod read_back;
+pub mod reading;
 pub mod records;
 pub mod refused;
 pub mod site;
