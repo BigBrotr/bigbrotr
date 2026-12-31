@@ -7,6 +7,7 @@ use bigbrotr_core::doc::{
     ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadFormat, ArrivalSpreadMeaning, KBand, Missing,
     MissingWord, NoParams, Period, Question,
 };
+use bigbrotr_store::migrations::view;
 use clickhouse::Row as ChRow;
 use serde::Deserialize;
 
@@ -99,12 +100,14 @@ pub async fn arrival_spread(
         };
         let sql = format!(
             "SELECT month, kind, kb, arraySort(groupArray((b, events))) AS buckets FROM (\
-           SELECT month, kind, kb, b, sum(n) AS events FROM bigbrotr.arrival_spread FINAL \
-           WHERE ins <= {cut} AND month BETWEEN {from} AND {to}{recorded}{of} \
-           GROUP BY month, kind, kb, b HAVING events > 0) \
+           SELECT toYYYYMM(t.month) AS month, kind, relays_from AS kb, \
+                  toInt8(bitCount(under_ms - 1)) AS b, toUInt64(sum(t.events)) AS events FROM {counted} AS t \
+           WHERE toUInt16(day) <= {cut} - 8 AND toYYYYMM(t.month) BETWEEN {from} AND {to}{recorded}{of} \
+           GROUP BY ALL HAVING events > 0) \
          GROUP BY month, kind, kb HAVING {after} ORDER BY {order}, kind, kb LIMIT {limit}",
             cut = frame.day,
-            recorded = frame.recorded("month"),
+            counted = view("bb.arrival_spread", &[]),
+            recorded = frame.recorded("toYYYYMM(t.month)"),
             of = of_kinds(&kinds),
             after = after.as_deref().unwrap_or("true"),
             limit = frame.limit + 1,

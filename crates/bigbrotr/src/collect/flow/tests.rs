@@ -1584,7 +1584,7 @@ fn ahead_options<'a>(clickhouse: &'a [Migration], clock: &'a Manual) -> Options<
     Options {
         files: Files {
             clickhouse,
-            ..Files::BINARY
+            ..Files::binary()
         },
         clock,
         ..Options::new()

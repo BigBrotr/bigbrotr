@@ -25,8 +25,8 @@ pub(crate) const DAY: u64 = 86_400;
 /// A slice that holds every row of a test.
 pub(crate) const ONE: u64 = 1_000_000_000;
 
-/// The tables of the day job, in the order of docs/spec/statistics.md#day-job.
-pub(crate) const TABLES: [&str; 32] = [
+/// The tables of the day job, in the order of docs/spec/statistics.md#day-job; not those of `core::questions`.
+pub(crate) const TABLES: [&str; 31] = [
     "kind_day",
     "relay_day",
     "relay_kind_month",
@@ -44,7 +44,6 @@ pub(crate) const TABLES: [&str; 32] = [
     "list_span",
     "write_relay_span",
     "author_relay",
-    "arrival_spread",
     "relay_removal_month",
     "delay_first",
     "relay_lag",
@@ -120,6 +119,8 @@ impl Rig {
         for table in TABLES.iter().chain(&["deletion_log"]) {
             rig.checkpoint(table, D - 1, "ok").await;
         }
+        let none = "SELECT toDate(0), toDate(0), 0, 0, 0, 0 WHERE 0";
+        rig.db.counted("arrival_spread", D - 1, none).await;
         rig.pg("UPDATE collect_stop SET clean = true").await;
         rig
     }
@@ -300,13 +301,14 @@ impl Rig {
         .await;
     }
 
-    /// Each table with its `done_ins` and its `state`, in the order of `TABLES`; not the log that the end of a day writes.
+    /// Each table with its `done_ins` and its `state`, in the order of `TABLES`; not the log that the end of a day writes, and
+    /// not the tables of `core::questions`.
     pub(crate) async fn checkpoints(&self) -> Vec<(String, i32, String)> {
         let rows = self
             .db
             .postgres()
             .query(
-                "SELECT tbl, done_ins, state FROM derived WHERE tbl != 'deletion_log' \
+                "SELECT tbl, done_ins, state FROM derived WHERE tbl NOT IN ('deletion_log', 'arrival_spread') \
                  ORDER BY array_position($1::text[], tbl)",
                 &[&TABLES.as_slice()],
             )
@@ -323,11 +325,12 @@ impl Rig {
     pub(crate) async fn run_k(&self, day: i32, limits: impl Into<Limits>) -> Report {
         let limits = limits.into();
         let mut all = Report::default();
-        let logs = async || -> (i32, String) {
+        let logs = async || -> (i32, String, Vec<String>) {
             let sql = "SELECT coalesce((SELECT 1000 * done_ins + epoch FROM derived WHERE tbl = 'deletion_log'), 0), \
                        coalesce((SELECT checkpoint::text FROM job WHERE name = 'headline'), '')";
             let row = self.db.postgres().query_one(sql, &[]).await.unwrap();
-            (row.get(0), row.get(1))
+            let counted = "SELECT table, max(at) FROM counted GROUP BY table ORDER BY table";
+            (row.get(0), row.get(1), self.read(counted).await)
         };
         loop {
             let before = logs().await;

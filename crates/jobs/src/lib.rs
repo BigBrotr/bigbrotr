@@ -3,6 +3,7 @@
 
 use bigbrotr_core::doc::{Document, schema_of};
 
+pub mod count;
 pub mod graph;
 pub mod io;
 pub mod nip85;

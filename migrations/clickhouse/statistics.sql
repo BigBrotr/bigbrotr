@@ -575,20 +575,28 @@ CREATE TABLE IF NOT EXISTS relay_reach (
 ) ENGINE = ReplacingMergeTree ORDER BY (day, relay)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
--- The tables of v0.8 (docs/spec/statistics.md#v08): what relays give and keep. The first two have ins in the key, so a
--- step again writes the same row; the four month tables have the partition of their month, which a run replaces whole.
-
--- Events by the time between their first and last local live arrival on distinct relays within 7 days, once per event
-CREATE TABLE IF NOT EXISTS arrival_spread (
-  month UInt32 COMMENT 'Month of created_at, YYYYMM.',
-  kind  UInt16 COMMENT 'Event kind.',
-  kb    UInt8  COMMENT 'Band of the relays with a live arrival within the 7 days, by its lower bound: 2, 3 (3-4), 5 (5-9), 10 (10-19), 20 (20-49), 50 (50 and more).',
-  b     Int8   COMMENT 'Bucket of the spread: 0 under 1 ms; i: 2^(i-1) <= spread < 2^i ms.',
-  ins   UInt16 COMMENT 'Insert day of the step: 8 days after the first live arrival.',
-  n     UInt64 COMMENT 'Events of the bucket.'
-) ENGINE = ReplacingMergeTree ORDER BY (month, kind, kb, b, ins)
+-- What of the tables of core::questions counts (crates/jobs/src/count.rs). A statement writes its number into each of its
+-- rows, and a row counts once a row of this table names that number: this insert, of one block, is the one moment in which
+-- a number changes for a reader. A statement that failed or was killed is never named.
+CREATE TABLE IF NOT EXISTS counted (
+  table    LowCardinality(String)            COMMENT 'The table.',
+  state    Enum8('stands' = 1, 'coming' = 2) COMMENT 'stands: what every reader sees. coming: all counted again, of which a part is done; it has no fills when none is on its way.',
+  at       DateTime64(3)                     COMMENT 'When this was written; the newest row holds.',
+  day      Date                              COMMENT 'The last closed day of which the table has all; of a coming one that of its months.',
+  began    Date                              COMMENT 'The last closed day at the start of the count of all that these numbers come from.',
+  month    Nullable(UInt32)                  COMMENT 'Of a coming one: its last month of created_at that is done, as a partition value.',
+  map      UInt32                            COMMENT 'The version of the relay map by which two addresses are one relay.',
+  rule     UInt64                            COMMENT 'The first 8 bytes of the SHA-256 of the statement that counts.',
+  fills    Array(UInt64)                     COMMENT 'The numbers of the statements whose rows count.',
+  rows     UInt64                            COMMENT 'How many rows they wrote. With fewer in the table a part was lost, and all is counted again.',
+  left_out Array(String)                     COMMENT 'The events that no statement had the memory for: created_at and the first 8 bytes of the id.'
+) ENGINE = ReplacingMergeTree(at) ORDER BY (table, state)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
+-- The tables that it names follow this file: store::counted writes them from the columns of each question.
+
+-- The tables of v0.8 (docs/spec/statistics.md#v08): what relays give and keep. The first one has ins in the key, so a
+-- step again writes the same row; the four month tables have the partition of their month, which a run replaces whole.
 
 -- What a relay did when a spot check asked it for an id by id
 CREATE TABLE IF NOT EXISTS id_checks (

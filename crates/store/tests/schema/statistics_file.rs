@@ -15,7 +15,7 @@ use bigbrotr_store::{Error, Store};
 /// The statement of `STATISTICS` that makes `table`.
 fn statement(table: &str) -> &'static str {
     let head = format!("CREATE TABLE IF NOT EXISTS {table} (");
-    statements(STATISTICS)
+    statements(&STATISTICS)
         .into_iter()
         .find(|s| s.contains(&head))
         .unwrap()
@@ -40,7 +40,7 @@ async fn run(store: &Store, statistics: &str) -> Result<MigrateDoc, Error> {
     let o = Options {
         files: Files {
             statistics: Some(statistics),
-            ..Files::BINARY
+            ..Files::binary()
         },
         reads: &[("author_volume_month", &["kind_day"])],
         ..Options::new()
@@ -244,7 +244,7 @@ async fn a_first_run_that_stopped_leaves_no_table() {
         with("kind_day", KEY.0, KEY.1).replacen(second, &second.replace("UInt32", "NoType"), 1);
     run(db.store(), &both).await.unwrap_err();
     assert_eq!(key(&db).await, "kind, day, ins");
-    let doc = run(db.store(), STATISTICS).await.unwrap();
+    let doc = run(db.store(), &STATISTICS).await.unwrap();
     assert!(
         doc.applied.is_empty() && doc.counted_again.is_empty(),
         "{doc:?}"
@@ -262,7 +262,7 @@ async fn a_table_with_no_mark_is_counted_again() {
     counted(&db).await;
     let marks = "SELECT name FROM system.tables WHERE database = currentDatabase() AND startsWith(comment, 'statistics.sql ')";
     let marked: Vec<String> = db.clickhouse().query(marks).fetch_all().await.unwrap();
-    assert_eq!(marked.len(), statements(STATISTICS).len());
+    assert_eq!(marked.len(), statements(&STATISTICS).len());
     for table in &marked {
         ch(&db, &format!("ALTER TABLE {table} MODIFY COMMENT ''")).await;
     }
@@ -281,7 +281,7 @@ async fn a_table_with_no_mark_is_counted_again() {
         all.map(|table| format!("rebuild:{table}")).to_vec(),
     );
     assert_eq!(states(&db).await, wait);
-    let doc = run(db.store(), STATISTICS).await.unwrap();
+    let doc = run(db.store(), &STATISTICS).await.unwrap();
     assert_eq!(doc.counted_again, ["relay_day"]);
     assert_eq!(states(&db).await, wait);
     let left = migrations::migrate(db.store(), Mode::Check).await.unwrap();

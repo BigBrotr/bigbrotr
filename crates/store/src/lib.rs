@@ -13,6 +13,7 @@ pub mod chain;
 pub mod client;
 pub mod config_log;
 pub mod coordination;
+pub mod counted;
 pub mod coverage;
 pub mod dedupe;
 pub mod discover;

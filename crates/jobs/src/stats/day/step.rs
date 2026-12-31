@@ -229,9 +229,6 @@ impl Step {
                 "(month UInt32, kind UInt16, b Int8, ins UInt16, relay UInt32, minute UInt32, second UInt64, n UInt64) \
                  ENGINE = MergeTree ORDER BY (ins, relay, minute)",
             ),
-            "arrival_spread" => {
-                Some("AS arrival_spread ENGINE = MergeTree ORDER BY (month, kind, kb, b, ins)")
-            }
             "relay_removal_month" => Some(
                 "AS relay_removal_month ENGINE = MergeTree ORDER BY (relay, month, w_month, ins)",
             ),
@@ -502,22 +499,6 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         after: &[],
         place: Place::Attach,
         fill: Fill::Slices("author_relay"),
-    },
-    Step {
-        table: "arrival_spread",
-        pass: &[],
-        tags: Tags::None,
-        relays: true,
-        month: Some(OF_MONTH),
-        after: &[],
-        place: Place::Attach,
-        fill: Fill::Range {
-            file: "arrival_spread",
-            // The arrivals of 8 days before, and those written just after midnight.
-            of: "sightings",
-            back: (8, 7),
-            windows: None,
-        },
     },
     Step {
         table: "relay_removal_month",

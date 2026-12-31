@@ -11,15 +11,21 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 
 use bigbrotr_core::clock;
+use bigbrotr_core::questions::COUNTS;
 use sha2::{Digest, Sha256};
 
 use super::users::{USERS, drop_unreadable};
 use super::{Target, code, filled, run_statement, statements};
 use crate::client::Client;
+use crate::counted;
 use crate::{Error, Store, ch_error};
 
-/// The file. Each of its statements is safe to run again (docs/spec/data.md#global-objects).
-pub const VIEWS: &str = include_str!("../../../../migrations/clickhouse/views.sql");
+/// The text of the file, and after it the view of each count of `core::questions`. Each of its statements is safe to run again (docs/spec/data.md#global-objects).
+pub static VIEWS: LazyLock<String> = LazyLock::new(|| {
+    let file = include_str!("../../../../migrations/clickhouse/views.sql");
+    let of_counts = COUNTS.iter().map(|count| counted::view(count));
+    [file.to_owned()].into_iter().chain(of_counts).collect()
+});
 
 /// The runs of the file on this database, the newest last: `sha256` is that of the file (`sha256`), empty for a run that
 /// has not ended, and `names` are what `names` finds.
@@ -170,7 +176,7 @@ pub(super) fn names(file: &str) -> BTreeSet<String> {
 
 /// The body of each view, by the name that the file gives it.
 static BODIES: LazyLock<HashMap<&'static str, &'static str>> =
-    LazyLock::new(|| statements(VIEWS).into_iter().filter_map(body).collect());
+    LazyLock::new(|| statements(&VIEWS).into_iter().filter_map(body).collect());
 
 /// The name and the body of the statement of a view, without its columns and its comment.
 fn body(statement: &'static str) -> Option<(&'static str, &'static str)> {

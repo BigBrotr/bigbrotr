@@ -5,7 +5,8 @@ use nostr::prelude::{Event, Kind, PublicKey, Signature, Timestamp, UnsignedEvent
 use secp256k1::{Keypair, schnorr};
 
 pub(crate) const DAY_MS: i64 = 86_400_000;
-/// The first moment of day 1, 1 March 2026 in UTC. It is fixed, so each run of a story has the same days and months.
+/// The first moment of day 1, 1 March 2026 in UTC. It is fixed, so each run of a story has the same days and months. Day 0 is
+/// the day before, and so on back to the first day of that year.
 pub(crate) const DAY_ONE_MS: i64 = 1_772_323_200_000;
 
 /// A moment of a world, in Unix ms. A story writes it as `day 2 01:00`, `day 1 12:00:01.500`.
@@ -36,8 +37,8 @@ impl From<&str> for Moment {
 impl Moment {
     /// The day in UTC as a document writes it, `2026-03-01`.
     pub(crate) fn date(self) -> String {
-        let (mut year, mut month) = (2026, 3);
-        let mut day = self.0.div_euclid(DAY_MS) - DAY_ONE_MS / DAY_MS;
+        let (mut year, mut month) = (2026, 1);
+        let mut day = self.0.div_euclid(DAY_MS) - DAY_ONE_MS / DAY_MS + 59;
         loop {
             let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
             let days = match month {
@@ -108,9 +109,17 @@ pub(crate) struct Script {
     pub(crate) relays: Vec<String>,
     pub(crate) got: Vec<Got>,
     pub(crate) away: Vec<Away>,
+    /// The first of each two is a second address of the relay of the other.
+    pub(crate) second: Vec<(usize, usize)>,
 }
 
 impl Script {
+    /// The relay that the address `relay` counts as.
+    pub(crate) fn counts_as(&self, relay: usize) -> usize {
+        let of = self.second.iter().find(|(second, _)| *second == relay);
+        of.map_or(relay, |(_, of)| *of)
+    }
+
     /// The time in which `relay` was away at `at`.
     pub(crate) fn away_at(&self, relay: usize, at: Moment) -> Option<Away> {
         let mut times = self.away.iter().copied();

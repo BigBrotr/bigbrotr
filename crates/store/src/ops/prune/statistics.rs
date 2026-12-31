@@ -10,6 +10,7 @@ use bigbrotr_core::{clock, unix_ms};
 use serde::Deserialize;
 
 use super::{Lock, author, room};
+use crate::counted;
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk};
 use crate::ops::bulk;
@@ -43,6 +44,8 @@ pub enum By {
     Day,
     /// The monthly job, which counts a month again when it has grown (docs/spec/statistics.md#monthly).
     Month,
+    /// `jobs::count`, whose rows count once `counted` names their statement.
+    Named,
 }
 
 /// A statistics table whose rows of a removed month stay.
@@ -92,7 +95,7 @@ pub const TABLES: [Kept; 28] = [
     kept("author_day", OF_DAY, Of::Events, By::Day),
     // The month of a list, which holds also in the months after it.
     kept("write_relay_span", OF_LIST, Of::Events, By::RowOfDay),
-    kept("arrival_spread", OF_MONTH, Of::Sightings, By::RowOfDay),
+    kept("arrival_spread", OF_DATE, Of::Sightings, By::Named),
     kept(
         "relay_removal_month",
         "multiIf(w_month < 202001, 0, w_month >= 204001, 1, w_month)",
@@ -305,13 +308,17 @@ async fn one(
     let at = at.max(earlier.iter().map(|c| c.at + 1).max().unwrap_or(0));
     let ins = match table.by {
         By::RowOfDay => "ins",
-        By::Day | By::Month => "0",
+        By::Day | By::Month | By::Named => "0",
+    };
+    let of_rows = match table.by {
+        By::Named => format!(" AND fill IN ({})", counted::stands(name)),
+        _ => String::new(),
     };
     let month = table.month;
     ch.query(&format!(
         "INSERT INTO {COPIES} (month, tbl, at, row, done, canon, rows) \
          SELECT toUInt32({month}), '{name}', {at}, toString(tuple(*)), {ins}, 0, 0 FROM {name} \
-         WHERE {month} IN {gone:?} SETTINGS final = 1, max_partitions_per_insert_block = 0"
+         WHERE {month} IN {gone:?}{of_rows} SETTINGS final = 1, max_partitions_per_insert_block = 0"
     ))
     .execute()
     .await

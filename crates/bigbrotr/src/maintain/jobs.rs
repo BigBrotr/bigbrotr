@@ -507,7 +507,7 @@ impl Jobs {
                 rank: settings.rank,
                 search: Search::new(settings.search),
                 quiet_ms: settings.quiet_hour.utc_ms(),
-                files: Files::BINARY,
+                files: Files::binary(),
                 turns: Turns::default(),
             }),
             loaded: false,

@@ -148,12 +148,15 @@ pub struct Files<'a> {
 }
 
 impl<'a> Files<'a> {
-    pub const BINARY: Files<'static> = Files {
-        clickhouse: CLICKHOUSE,
-        postgres: POSTGRES,
-        statistics: Some(STATISTICS),
-        views: Some(VIEWS),
-    };
+    /// Those of this binary.
+    pub fn binary() -> Files<'static> {
+        Files {
+            clickhouse: CLICKHOUSE,
+            postgres: POSTGRES,
+            statistics: Some(&STATISTICS),
+            views: Some(&VIEWS),
+        }
+    }
 
     pub fn of(self, engine: Engine) -> &'a [Migration] {
         match engine {
@@ -168,7 +171,7 @@ impl<'a> Files<'a> {
 }
 
 pub fn list(engine: Engine) -> &'static [Migration] {
-    Files::BINARY.of(engine)
+    Files::binary().of(engine)
 }
 
 /// What a role and a command say while a migration waits, or a table of the statistics is that of another build, which can
@@ -261,7 +264,7 @@ impl Options<'static> {
     /// The files and the kind registry of this binary, no backup target, no flag, `SCHEMA_WAIT` on the wall clock.
     pub fn new() -> Options<'static> {
         Options {
-            files: Files::BINARY,
+            files: Files::binary(),
             reads: &[],
             kinds: &LINES,
             dry_run: false,
@@ -292,7 +295,7 @@ struct Row {
 /// Returns the steps that were pending, in the order of application: ClickHouse first, then PostgreSQL, each by
 /// version, then the statistics and the views.
 pub async fn migrate(store: &Store, mode: Mode) -> Result<Vec<Step>, Error> {
-    let files = Files::BINARY;
+    let files = Files::binary();
     match mode {
         Mode::Check => Ok(pending(store, files, On::Any).await?.todo.steps()),
         Mode::Apply => Ok(run_locked(store, &Options::new()).await?.applied.steps()),
@@ -513,7 +516,7 @@ fn check_known(files: Files<'_>, engine: Engine, rows: &[Row]) -> Result<(), Err
 /// that says how an installation is or that changes its files, so a ClickHouse that does not answer in `NOW` and a ledger
 /// that cannot be read refuse nothing here. `clickhouse`: the URL of a user that reads its ledger.
 pub async fn refused(c: &Coordination, clickhouse: Option<&str>) -> Option<Error> {
-    let files = Files::BINARY;
+    let files = Files::binary();
     let checked = |engine, rows: &[Row]| {
         check_fingerprints(files, engine, rows).and_then(|()| check_known(files, engine, rows))
     };
@@ -532,8 +535,8 @@ pub async fn refused(c: &Coordination, clickhouse: Option<&str>) -> Option<Error
             tokio::try_join!(
                 clickhouse_open(&ch),
                 clickhouse_ledger(&ch),
-                statistics::change(&ch, STATISTICS),
-                views::wait(&ch, VIEWS)
+                statistics::change(&ch, &STATISTICS),
+                views::wait(&ch, &VIEWS)
             )
         };
         let ((open, tables), rows, change, waits) =
@@ -1071,7 +1074,7 @@ mod tests {
         use crate::migrations::{CLICKHOUSE, STATISTICS};
 
         let files = CLICKHOUSE.iter().map(|file| (file.name, file.sql));
-        for (name, sql) in files.chain([("statistics.sql", STATISTICS)]) {
+        for (name, sql) in files.chain([("statistics.sql", STATISTICS.as_str())]) {
             let code = sql.lines().map(|l| l.split("--").next().unwrap_or(""));
             let found: Vec<&str> = code
                 .filter(|l| l.to_uppercase().contains("PROJECTION"))

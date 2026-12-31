@@ -313,7 +313,7 @@ async fn reader_cannot_raise_limits() {
 /// on the shared engine (docs/spec/code.md#isolation): a test that needs a reader with a wrong password, or that runs these
 /// statements many times, does it on a user of its own name, never on the reader of every other test.
 fn user_statements(user: &str) -> Vec<String> {
-    statements(VIEWS)
+    statements(&VIEWS)
         .into_iter()
         .map(|s| {
             let code: Vec<&str> = s

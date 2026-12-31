@@ -2340,7 +2340,7 @@ async fn month_end_waits_for_space() {
     let _lock = db.store().collect_lock().await.unwrap();
     // 3 EB: more than any disk of a test.
     let min = 3_000_000_000_000_000_000;
-    let mut m = with_files(&db, Files::BINARY, DiskFreeMin::Bytes(min)).await;
+    let mut m = with_files(&db, Files::binary(), DiskFreeMin::Bytes(min)).await;
     m.jobs.table = &MONTHLY;
     let (started, now) = until_idle_with(&db, &mut m, JUNE + DAY_MS + 3 * HOUR_MS).await;
     assert_eq!(started, ["monthly"]);
@@ -3399,7 +3399,7 @@ async fn migrated(db: &TempDb, heavy: &[Migration], confirm: Option<&str>) -> Fi
     let clickhouse: Vec<Migration> = CLICKHOUSE.iter().chain(heavy).copied().collect();
     let files = Files {
         clickhouse: clickhouse.leak(),
-        ..Files::BINARY
+        ..Files::binary()
     };
     let o = Options {
         files,

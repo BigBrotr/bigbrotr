@@ -3,6 +3,7 @@
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use bigbrotr_core::{Event, EventId, Kind, PubKey};
 use bigbrotr_replay::{Config, Handle, Rate, Server};
@@ -10,8 +11,8 @@ use secp256k1::Keypair;
 use serde_json::Value;
 use tokio::sync::OnceCell;
 
-use crate::install::{Host, Installation, until};
-use crate::proxy::{Shared, lock};
+use crate::install::{Host, Installation, until, until_each};
+use crate::proxy::{Cuts, Shared, lock};
 use crate::script::{Away, DAY_MS, DAY_ONE_MS, Got, Moment, Note, Script, note};
 use crate::truth::{self, Known, Record, Truth};
 
@@ -61,6 +62,7 @@ impl World {
                 relays: Vec::new(),
                 got: Vec::new(),
                 away: Vec::new(),
+                second: Vec::new(),
             }),
             now: Mutex::new(start.into()),
             installation: OnceCell::new(),
@@ -135,10 +137,18 @@ impl World {
     async fn connected(&self, relay: usize) {
         let handle = self.handle(relay);
         let url = lock(&self.script).relays[relay].clone();
+        let addresses = self.addresses(relay).len();
         until(&format!("a live subscription at {url}"), async || {
-            handle.live_subscriptions(0) > 0
+            handle.live_subscriptions(0) >= addresses
         })
         .await;
+    }
+
+    /// All addresses of the relay that listens at the address `relay`.
+    fn addresses(&self, relay: usize) -> Vec<usize> {
+        let relays = lock(&self.relays);
+        let is_one = |at: &usize| Arc::ptr_eq(&relays[*at], &relays[relay]);
+        (0..relays.len()).filter(is_one).collect()
     }
 
     /// The time stands at `at`, and every relay that can be reached has been heard there.
@@ -146,24 +156,29 @@ impl World {
         installation.host.clock.stand(at);
         *lock(&self.now) = at;
         let script = self.script();
-        for relay in 0..script.relays.len() {
-            if script.away_at(relay, at).is_none() {
-                self.heard(relay).await;
-            }
-        }
+        let is_there = |relay: &usize| script.away_at(*relay, at).is_none();
+        let relays: Vec<usize> = (0..script.relays.len()).filter(is_there).collect();
+        self.heard(&relays).await;
     }
 
-    /// Collect has read all that the relay sent.
-    async fn heard(&self, relay: usize) {
-        let handle = self.handle(relay);
-        handle.ping(0);
-        until("the answer to a ping", async || handle.answered(0)).await;
+    /// Collect has read all that `relays` sent.
+    async fn heard(&self, relays: &[usize]) {
+        let relays: Vec<_> = relays.iter().map(|relay| self.handle(*relay)).collect();
+        for relay in &relays {
+            relay.ping(0);
+        }
+        let all = async || relays.iter().all(|relay| relay.answered(0));
+        // A day has 720 steps, so this wait is most of the time of a story.
+        until_each(Duration::from_millis(1), "the answers to a ping", all).await;
     }
 
     /// Plays the time up to `to`: each relay goes and comes back at its moment.
     async fn go(&self, to: Moment) {
         let installation = self.installation().await;
         installation.stop("maintain").await;
+        // What ran since the last `until` is over.
+        let ran = installation.host.clock.now().max(*lock(&self.now));
+        *lock(&self.now) = ran;
         loop {
             let now = *lock(&self.now);
             let changes: Vec<Moment> = lock(&self.script)
@@ -227,11 +242,53 @@ impl World {
         let over = Moment(at.0 - DAY_MS).date();
         if at.0 >= DAY_ONE_MS + DAY_MS {
             until(&format!("the statistics of {over}"), async || {
+                if lock(&self.seen).cuts.now {
+                    installation.kill("maintain");
+                    lock(&self.seen).cuts.now = false;
+                    installation.start("maintain").await;
+                }
                 let meta = installation.get("/v1/meta").await;
                 let meta: Value = serde_json::from_str(&meta).unwrap_or_default();
                 meta["statistics"]["complete_to"] == over.as_str()
             })
             .await;
+        }
+        let second = self.script().second.len() as u64;
+        until("the counts by the newest relay map", async || {
+            // Each second address is in the map, and no count that stands is of an older one.
+            let sql = "SELECT toUInt8(ifNull((SELECT uniqExact(relay) FROM relay_canon WHERE relay != canonical) = ?, 0) \
+                         AND NOT has(groupArrayIf(map != (SELECT max(version) FROM relay_canon), state = 'stands'), true)) \
+                       FROM counted FINAL";
+            let ch = installation.db.clickhouse();
+            let done = ch.query(sql).bind(second).fetch_one::<u8>().await;
+            done.is_ok_and(|done| done == 1)
+        })
+        .await;
+    }
+
+    /// `until`, and maintain is killed once at each statement to ClickHouse that has one of `words`: the engine has done it, and
+    /// maintain has no answer. How many times it was killed.
+    pub async fn until_killed_at(&self, words: &'static [&'static str], at: &str) -> usize {
+        lock(&self.seen).cuts = Cuts {
+            at: words,
+            ..Cuts::default()
+        };
+        self.until(at).await;
+        std::mem::take(&mut lock(&self.seen).cuts).done.len()
+    }
+
+    /// A person runs `args`.
+    pub async fn runs<const N: usize>(&self, args: [&str; N]) -> String {
+        self.installation().await.runs("cli", &args).await
+    }
+
+    /// Collect ends and starts again.
+    pub async fn restarts_collect(&self) {
+        let installation = self.installation().await;
+        installation.stop("collect").await;
+        installation.start("collect").await;
+        for relay in 0..self.script().relays.len() {
+            self.connected(relay).await;
         }
     }
 
@@ -244,14 +301,22 @@ impl World {
     /// terminal has `says`: values that a person worked out, a tab between two, against a mistake that the oracle and the
     /// product share. At the end of the story the question is asked again, in every other way.
     pub async fn asks<const N: usize>(&self, args: [&str; N], known: Known, says: &'static str) {
-        let asked = Asked {
-            args: args.map(str::to_owned).to_vec(),
-            known,
-            says,
-        };
+        let asked = self.asks_now(args, known, says).await;
+        lock(&self.asked).push(asked);
+    }
+
+    /// `asks` for an answer that another one follows: it is not asked again at the end.
+    pub async fn asks_now<const N: usize>(
+        &self,
+        args: [&str; N],
+        known: Known,
+        says: &'static str,
+    ) -> Asked {
+        let args = args.map(str::to_owned).to_vec();
+        let asked = Asked { args, known, says };
         self.answered(self.installation().await, &asked, Record::Collected)
             .await;
-        lock(&self.asked).push(asked);
+        asked
     }
 
     pub(crate) fn asked(&self) -> Vec<Asked> {
@@ -304,7 +369,34 @@ impl Author {
     }
 }
 
-impl Relay<'_> {
+impl<'w> Relay<'w> {
+    /// Another address of this relay, which the installation collects as if it were a relay of its own.
+    pub fn second_address(&self, path: &str) -> Relay<'w> {
+        let (world, url) = (self.world, format!("{}{path}", self.url()));
+        assert!(
+            !world.installation.initialized(),
+            "{url}: the relays come before the events"
+        );
+        let relay = world.handle(self.index);
+        let mut relays = lock(&world.relays);
+        relays.push(relay);
+        lock(&world.script).relays.push(url);
+        Relay {
+            world,
+            index: relays.len() - 1,
+        }
+    }
+
+    /// A person finds that this is a second address of `of`.
+    pub async fn is_the_same_as(&self, of: &Relay<'_>) {
+        let (url, target) = (self.url(), of.url());
+        let confirm = format!("--confirm={url}");
+        self.world
+            .runs(["relay", "alias", &url, "--of", &target, &confirm])
+            .await;
+        lock(&self.world.script).second.push((self.index, of.index));
+    }
+
     pub fn url(&self) -> String {
         lock(&self.world.script).relays[self.index].clone()
     }
@@ -325,15 +417,14 @@ impl Relay<'_> {
         world.go(at).await;
         let event = sent(&note.event);
         lock(&world.seen).sighted.entry(event.id.0).or_default();
-        let got = Got {
-            relay: self.index,
-            note: note.clone(),
-            at,
-        };
-        lock(&world.script).got.push(got);
+        // Who listens at two addresses of a relay hears it twice.
+        for relay in world.addresses(self.index) {
+            let note = note.clone();
+            lock(&world.script).got.push(Got { relay, note, at });
+        }
         world.handle(self.index).publish(0, event);
         if lock(&world.script).away_at(self.index, at).is_none() {
-            world.heard(self.index).await;
+            world.heard(&[self.index]).await;
         }
     }
 }

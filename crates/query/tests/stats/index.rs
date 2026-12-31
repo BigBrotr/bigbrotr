@@ -531,8 +531,7 @@ async fn not_available_by_an_older_month() {
     let db = world().await;
     log(&db, D).await;
     starts(&db, [(FIRST - 30, "all"), (FIRST - 10, "off")]).await;
-    let old = format!("202501, 1, 2, 6, {}, 9", FIRST - 20);
-    insert(&db, "arrival_spread", "month, kind, kb, b, ins, n", &[&old]).await;
+    analytics::spreads(&db, &[(202_501, 1, 2, 6, FIRST - 20, 9)]).await;
     let old = format!("202501, 1, 1, {}, 9", FIRST - 20);
     insert(&db, "replication", "month, kind, k, ins, delta", &[&old]).await;
     let q = query(&db).await;

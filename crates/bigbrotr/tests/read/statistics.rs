@@ -79,7 +79,6 @@ async fn installed() -> (TempDb, Env, Ev) {
              ('2026-11-01', 'family', 0, 'note', 0, 1, 2, 0, [2], {day}), \
              ('2026-11-01', 'family', 0, 'note', 2, 1, 2, 0, [], {day})"
         ),
-        format!("INSERT INTO arrival_spread VALUES (202611, 1, 2, 4, {day}, 9)"),
         format!("INSERT INTO id_checks VALUES (1, 202611, 'announced', {day}, 8, 2, 1)"),
         format!("INSERT INTO deletion_compliance VALUES (202611, 1, 1, 5, 0, 1, 2, {day})"),
         format!("INSERT INTO no_holder_left VALUES (202611, 1, 9, 3, 1, 2, {day})"),
@@ -102,6 +101,8 @@ async fn installed() -> (TempDb, Env, Ev) {
     ] {
         record::ch(&db, &sql).await;
     }
+    let spread = format!("SELECT toDate({day} - 8), toDate('2026-11-01'), 1, 2, 16, 9");
+    db.counted("arrival_spread", day, &spread).await;
     (db, env, e)
 }
 

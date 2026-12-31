@@ -19,8 +19,7 @@ use crate::rig::{A, B, D, DAY, Ev, Numbers, ONE, Rig, T, after, hex32};
 use crate::run::{limited, memory, sent};
 
 /// The tables that are sums over events.
-const SUMS: [&str; 10] = [
-    "arrival_spread",
+const SUMS: [&str; 9] = [
     "author_relay",
     "relay_day",
     "relay_first",
@@ -860,8 +859,7 @@ async fn direct(rig: &Rig, day: i32, whole: &[(u32, u32)]) {
 
 // Property: on days that each closed alone, as those of an installation, with lists that came after the notes of their
 // authors and rows written after midnight, every sum over events equals its rebuild after each of two relay maps, where
-// aliases part and other addresses join. The spread of the arrivals is counted 8 days after them, so the first map
-// finds none. The eight authors have most of the events before the first map, and a list of each names a changed
+// aliases part and other addresses join. The eight authors have most of the events before the first map, and a list of each names a changed
 // address: so it leaves the tables of the lists alone to a rebuild. Source of truth: `rebuild::run`, whose rows the
 // other tests compare with direct queries, and for the tables of the lists these queries here too, on each day and after
 // each map.
@@ -874,7 +872,7 @@ async fn drawn_days() {
         direct(&rig, day, &[(3, 1), (5, 1)]).await;
     }
     let first = [(5, 5), (6, 2), (8, 1)];
-    sums_after(&rig, D + 1, &first, 2, &["arrival_spread"]).await;
+    sums_after(&rig, D + 1, &first, 2, &[]).await;
     direct(&rig, D + 1, &[(3, 1), (6, 2), (8, 1)]).await;
     differences(&rig, &["relay_day"], 1).await;
     differences(&rig, &OF_LISTS, 0).await;

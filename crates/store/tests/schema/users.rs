@@ -757,7 +757,7 @@ async fn collect_reads_error_counts() {
     let admin: u64 = ch.query(NOT_ENOUGH_SPACE).fetch_one().await.unwrap();
     assert!(admin >= after, "admin {admin}, collect {after}");
 
-    let grant = bigbrotr_store::migrations::statements(bigbrotr_store::migrations::VIEWS)
+    let grant = bigbrotr_store::migrations::statements(&bigbrotr_store::migrations::VIEWS)
         .into_iter()
         .find(|s| s.contains(" ON system.errors TO collect"))
         .unwrap()
@@ -982,7 +982,7 @@ async fn replaces(url: &str) -> usize {
 // the three workloads that follow them, once: its next start replaces none. Source of truth: the statements of the
 // schema file, each run once by the first start, and `system.query_log`.
 async fn same_definitions_are_not_replaced(url: &str, db: &TempDb, dir: &Path) {
-    let made = migrations::statements(migrations::VIEWS)
+    let made = migrations::statements(&migrations::VIEWS)
         .iter()
         .filter(|s| {
             ["CREATE OR REPLACE RESOURCE", "CREATE OR REPLACE WORKLOAD"]

@@ -1,6 +1,8 @@
 //! The oracle: what the product has to answer, computed from the script with plain loops. This file names no crate of ours,
 //! no SQL and no number that the product gave. What the product chooses for itself, the oracle knows only within bounds.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 
 use crate::script::{Away, DAY_MS, Moment, Note, Script};
@@ -14,6 +16,8 @@ pub enum Known {
     Heard(usize),
     /// `stats events`: how many events were written on each day that is over.
     EventsByDay,
+    /// `stats arrival-spread`: how long an event took from the first relay to the last.
+    Spread,
 }
 
 /// Which record is asked: the one that the roles wrote, or one that has it from there.
@@ -61,6 +65,7 @@ impl Truth {
             Known::RelaysOf(note) => self.relays_of(note),
             Known::Heard(relay) => self.heard(*relay, record),
             Known::EventsByDay => self.events_by_day(),
+            Known::Spread => self.spread(),
         }
     }
 
@@ -115,6 +120,59 @@ impl Truth {
         }
         items.reverse();
         json!({ "items": only("method", "live", &items) })
+    }
+
+    /// An event counts from the 8th day after the one on which it came first: 7 days are over then for a relay that is late.
+    fn spread(&self) -> Value {
+        let day = |at: i64| at.div_euclid(DAY_MS);
+        let mut arrivals: BTreeMap<(Moment, &str), BTreeMap<usize, i64>> = BTreeMap::new();
+        for got in &self.script.got {
+            if self.script.away_at(got.relay, got.at).is_none() {
+                let of = arrivals
+                    .entry((got.note.created_at, &got.note.id))
+                    .or_default();
+                let at = of
+                    .entry(self.script.counts_as(got.relay))
+                    .or_insert(got.at.0);
+                *at = got.at.0.min(*at);
+            }
+        }
+        let mut items: BTreeMap<(String, i64), Vec<i64>> = BTreeMap::new();
+        for ((created_at, _), of) in &arrivals {
+            let first = of.values().copied().min().unwrap_or_default();
+            let within: Vec<i64> = of
+                .values()
+                .map(|at| at - first)
+                .filter(|ms| *ms <= 7 * DAY_MS)
+                .collect();
+            let relays = i64::try_from(within.len()).unwrap_or(i64::MAX);
+            if relays >= 2 && day(first) + 8 <= day(self.now.0) - 1 {
+                let steps = [50, 20, 10, 5, 3, 2];
+                let from = steps
+                    .into_iter()
+                    .find(|step| *step <= relays)
+                    .unwrap_or_default();
+                let of = items
+                    .entry((created_at.date()[..7].to_owned(), from))
+                    .or_default();
+                of.push(within.into_iter().max().unwrap_or_default());
+            }
+        }
+        // The steps of the time: under 1 ms, and then each twice the one before.
+        let step = |ms: i64| {
+            let mut to = 1;
+            while to <= ms {
+                to *= 2;
+            }
+            json!({ "from_ms": to / 2, "to_ms": to })
+        };
+        let item = |((month, from), mut times): ((String, i64), Vec<i64>)| {
+            times.sort_unstable();
+            let at = |percent: usize| step(times[(times.len() * percent).div_ceil(100) - 1]);
+            json!({ "month": month, "kind": 1, "k_band": from, "events": times.len(),
+                    "p50_ms": at(50), "p95_ms": at(95), "max_ms": at(100) })
+        };
+        json!({ "items": items.into_iter().map(item).collect::<Vec<_>>() })
     }
 
     fn events_by_day(&self) -> Value {

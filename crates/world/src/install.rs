@@ -34,6 +34,16 @@ pub(crate) const TOKEN: &str = "bbt_0123456789abcdef0123456789abcdef0123456789ab
 pub(crate) struct Clock(PathBuf);
 
 impl Clock {
+    /// The time of the product now.
+    pub(crate) fn now(&self) -> Moment {
+        let text = std::fs::read_to_string(&self.0).unwrap_or_default();
+        let (word, ms) = text.trim().split_once(' ').unwrap_or_default();
+        let ms = ms
+            .parse::<i64>()
+            .unwrap_or_else(|e| panic!("the time {text:?}: {e}"));
+        Moment(if word == "at" { ms } else { host_ms() - ms })
+    }
+
     fn tell(&self, text: &str) {
         let next = self.0.with_extension("next");
         let told = std::fs::write(&next, text).and_then(|()| std::fs::rename(&next, &self.0));
@@ -47,12 +57,15 @@ impl Clock {
 
     /// The time is `at` now, and runs from there.
     pub(crate) fn run(&self, at: Moment) {
-        let host = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let host = i64::try_from(host.as_millis()).unwrap_or(i64::MAX);
-        self.tell(&format!("behind {}\n", host - at.0));
+        self.tell(&format!("behind {}\n", host_ms() - at.0));
     }
+}
+
+fn host_ms() -> i64 {
+    let host = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from(host.as_millis()).unwrap_or(i64::MAX)
 }
 
 /// What the installations of a world have in common.
@@ -328,6 +341,11 @@ impl Installation {
         .await;
     }
 
+    /// Ends the role as a loss of power does.
+    pub(crate) fn kill(&self, role: &'static str) {
+        drop(lock(&self.roles).remove(role));
+    }
+
     /// What a person needs to see of a story that failed: the end of each log, and the last statements.
     pub(crate) fn tell(&self) {
         for (role, of) in lock(&self.roles).iter() {
@@ -391,11 +409,16 @@ pub(crate) struct Ended {
 }
 
 /// Waits until `is` holds; at the deadline it names `what`.
-pub(crate) async fn until(what: &str, mut is: impl AsyncFnMut() -> bool) {
+pub(crate) async fn until(what: &str, is: impl AsyncFnMut() -> bool) {
+    until_each(Duration::from_millis(20), what, is).await;
+}
+
+/// `until`, which looks again after `wait`.
+pub(crate) async fn until_each(wait: Duration, what: &str, mut is: impl AsyncFnMut() -> bool) {
     let first = Instant::now();
     while !is().await {
         assert!(first.elapsed() < DEADLINE, "not in {DEADLINE:?}: {what}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(wait).await;
     }
 }
 

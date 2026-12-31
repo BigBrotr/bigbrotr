@@ -467,7 +467,9 @@ async fn stopped_file_finishes() {
 /// views. The tables of `STATISTICS`, which come before the views, have tests of their own (`schema::statistics_file`).
 fn ch_files() -> Vec<(String, &'static str)> {
     let numbered = CLICKHOUSE.iter().map(|m| (m.file(), m.sql));
-    numbered.chain([("views.sql".to_owned(), VIEWS)]).collect()
+    numbered
+        .chain([("views.sql".to_owned(), VIEWS.as_str())])
+        .collect()
 }
 
 /// A case that panicked fails the test with its own message.
@@ -492,7 +494,7 @@ async fn run_again(share: usize, whole: Arc<Vec<(String, String)>>) {
     run(VIEWS_LEDGER).await.unwrap();
     for (file, sql) in ch_files() {
         if sql == VIEWS {
-            for s in statements(STATISTICS) {
+            for s in statements(&STATISTICS) {
                 run(s).await.unwrap();
             }
         }
@@ -538,7 +540,7 @@ async fn stopped_at(
         files: Files {
             clickhouse: &CLICKHOUSE[..j],
             postgres: POSTGRES,
-            statistics: (j == CLICKHOUSE.len()).then_some(STATISTICS),
+            statistics: (j == CLICKHOUSE.len()).then_some(STATISTICS.as_str()),
             views: None,
         },
         ..Options::new()
@@ -926,7 +928,7 @@ fn with(extra: &[Migration]) -> Vec<Migration> {
 fn files(clickhouse: &[Migration]) -> Files<'_> {
     Files {
         clickhouse,
-        ..Files::BINARY
+        ..Files::binary()
     }
 }
 

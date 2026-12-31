@@ -290,7 +290,7 @@ mod tests {
     // of the file.
     #[test]
     fn statements_are_the_file_with_the_derived_values() {
-        let statements = crate::migrations::statements(crate::migrations::VIEWS);
+        let statements = crate::migrations::statements(&crate::migrations::VIEWS);
         let find = |head: &str| *statements.iter().find(|s| s.contains(head)).unwrap();
         let statement = find("ALTER SETTINGS PROFILE bb_reader SETTINGS");
         let words = |s: &str| -> Vec<String> {

@@ -259,10 +259,6 @@ async fn statistics(db: &TempDb) {
             format!("(1, 'anon', 'req', [(1793491200, 1796860000, [])], [], [], {D})"),
         ),
         (
-            "arrival_spread (month, kind, kb, b, ins, n)",
-            format!("(202611, 1, 2, 4, {D}, 9), (202611, 1, 3, 6, {D}, 5)"),
-        ),
-        (
             "id_checks (relay, month, claim, ins, served, not_served, not_checkable)",
             // the last row is of the targets of deletion requests: in no answer
             format!(
@@ -325,6 +321,10 @@ async fn statistics(db: &TempDb) {
     ] {
         run(db, &format!("INSERT INTO {table} VALUES {rows}")).await;
     }
+    let spreads = format!(
+        "SELECT toDate({D} - 8), toDate('2026-11-01'), 1, r.1, r.2, r.3 FROM (SELECT arrayJoin([(2, 16, 9), (3, 64, 5)]) AS r)"
+    );
+    db.counted("arrival_spread", D, &spreads).await;
     run(
         db,
         "INSERT INTO author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), min(ins) \

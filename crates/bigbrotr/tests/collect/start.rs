@@ -1365,7 +1365,7 @@ fn migrate_ahead(db: &TempDb) -> (JoinHandle<Result<MigrateDoc, Error>>, Arc<Man
         let o = Options {
             files: Files {
                 clickhouse: &clickhouse,
-                ..Files::BINARY
+                ..Files::binary()
             },
             clock: &*of_run,
             ..Options::new()
@@ -1672,7 +1672,7 @@ async fn unmigrated_waits_then_starts() {
             postgres: &[],
             statistics: None,
             views: None,
-            ..Files::BINARY
+            ..Files::binary()
         },
         ..Options::new()
     };

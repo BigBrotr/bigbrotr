@@ -264,7 +264,8 @@ impl Source {
             Question::Relay => of(&relay::TABLES, "bigbrotr.relay_span"),
             Question::ArrivalSpread => of(
                 &arrival_spread::TABLES,
-                "bigbrotr.arrival_spread WHERE n > 0 AND month IN ({recorded})",
+                "bigbrotr.arrival_spread WHERE toYYYYMM(month) IN ({recorded}) AND fill IN (\
+                 SELECT arrayJoin(fills) FROM bigbrotr.counted FINAL WHERE table = 'arrival_spread' AND state = 'stands')",
             ),
             Question::SpotChecks => of(
                 &spot_checks::TABLES,

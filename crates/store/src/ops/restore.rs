@@ -896,8 +896,8 @@ fn known(m: &Manifest) -> Files<'static> {
     Files {
         clickhouse,
         postgres: upto(Engine::Postgres, m.schema.postgres),
-        statistics: Files::BINARY.statistics.filter(|_| whole),
-        views: Files::BINARY.views.filter(|_| whole),
+        statistics: Files::binary().statistics.filter(|_| whole),
+        views: Files::binary().views.filter(|_| whole),
     }
 }
 

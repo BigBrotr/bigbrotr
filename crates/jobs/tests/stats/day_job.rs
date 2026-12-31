@@ -172,9 +172,8 @@ async fn steps_in_order() {
     let sent = sent(&rig, 40).await;
     let first = |kind: &str| sent.iter().position(|k| k == kind).unwrap();
     let last = |kind: &str| sent.iter().rposition(|k| k == kind).unwrap();
-    // These two start from arrivals of 8 days before and from removals, and there is none.
-    let of_no_row = ["arrival_spread", "relay_removal_month"];
-    for table in TABLES.iter().filter(|table| !of_no_row.contains(table)) {
+    // This one starts from removals, and there is none.
+    for table in (TABLES.iter()).filter(|table| **table != "relay_removal_month") {
         assert!(last("day_new") < first(table), "{table}: {sent:?}");
     }
     for (table, before) in [

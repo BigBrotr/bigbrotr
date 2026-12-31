@@ -1425,7 +1425,7 @@ async fn migrate(
     let o = Options {
         files: Files {
             clickhouse,
-            ..Files::BINARY
+            ..Files::binary()
         },
         clock,
         ..Options::new()

@@ -48,6 +48,47 @@ FROM bigbrotr.absence_pairs
 WHERE class != 'out'
   AND (served OR declared AND (author, relay) IN (SELECT author, relay FROM lists WHERE others > 0 AND there * 5 >= others * 4));
 
+-- Not a view of bb: what a removal took from the record whole, so that no count gives it again. months: as partition values.
+-- kinds: each with the day of its removal and the month before which its events went, YYYYMM; 0: every month.
+CREATE OR REPLACE VIEW removed_whole AS
+SELECT groupUniqArrayArrayIf(JSONExtract(arg, 'Array(UInt32)'), what IN ('months', 'provenance', 'keep')) AS months,
+       groupArrayArrayIf(arrayMap(kind -> (kind, toDate(at, 'UTC'), toUInt32(JSONExtractUInt(arg, 'before'))),
+                                  JSONExtract(arg, 'kinds', 'Array(UInt16)')), what = 'kind') AS kinds
+FROM bigbrotr.prune_log FINAL;
+
+-- Not a view of bb: the live arrivals that a count reads, one row for each address, of the events that came live from the
+-- day {first} to {last}, the 1st of January 1970: ever. One piece of the record: created_at from {from_s} to {to_s}, the id
+-- from {from_id} to {to_id}. The relay map is that of the version {map}, as a value, so a later one changes no count that
+-- runs, and the rows come in the order of the key of sightings.
+-- An event of a month or a kind that a removal took can have been counted before it went, so it is in no row when it comes
+-- again; one of a kind is dated after the day of the removal to be a new one. Nor is an event that a removal takes now, of
+-- which a part of the arrivals can be gone.
+CREATE OR REPLACE VIEW live_arrival AS
+WITH
+  (SELECT (groupArray(relay), groupArray(canonical)) FROM (
+     SELECT relay, argMax(canonical, version) AS canonical FROM bigbrotr.relay_canon
+     WHERE version <= {map:UInt32} GROUP BY relay)) AS map,
+  (SELECT (months, kinds) FROM bigbrotr.removed_whole) AS gone
+SELECT created_at, id, kind, toStartOfMonth(toDateTime(least(created_at, 4294967295), 'UTC')) AS month,
+       transform(relay, map.1, map.2, relay) AS canonical, toUnixTimestamp64Milli(first_seen) AS at_ms
+FROM bigbrotr.sightings
+WHERE created_at BETWEEN {from_s:UInt64} AND {to_s:UInt64} AND id BETWEEN unhex({from_id:String}) AND unhex({to_id:String})
+  AND method IN ('live', 'live_auth') AND src = 0
+  AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
+  AND NOT has(gone.1, multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1, toYYYYMM(month)))
+  AND NOT arrayExists(k -> k.1 = kind AND created_at < toUnixTimestamp(toDateTime(k.2 + 1, 'UTC'))
+                           AND (k.3 = 0 OR toYYYYMM(month) < k.3), gone.2)
+  AND (created_at, id) NOT IN (
+    SELECT created_at, id FROM bigbrotr.prune_keys WHERE created_at BETWEEN {from_s:UInt64} AND {to_s:UInt64})
+  -- an arrival is written on its day or just after midnight
+  AND ({first:Date} = toDate(0) OR (created_at, id) IN (
+    SELECT created_at, id FROM bigbrotr.sightings
+    WHERE created_at BETWEEN {from_s:UInt64} AND {to_s:UInt64}
+      AND id BETWEEN unhex({from_id:String}) AND unhex({to_id:String})
+      AND method IN ('live', 'live_auth') AND src = 0
+      AND ins BETWEEN toUInt16({first:Date}) AND toUInt16({last:Date}) + 1
+      AND toDate(first_seen, 'UTC') BETWEEN {first:Date} AND {last:Date}));
+
 -- The writer users. A grant names the database of the engine URL or one system table, never system.* or *.*.
 
 -- The writer user of collect (docs/spec/code.md#isolation). Users are global and every test database migrates
@@ -317,7 +358,7 @@ GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.sightings, SELECT ON bigbrot
     SELECT ON bigbrotr.seen_only_here, SELECT ON bigbrotr.replication_month, SELECT ON bigbrotr.delay_first,
     SELECT ON bigbrotr.kinds, SELECT ON bigbrotr.headline_log, SELECT ON bigbrotr.deletion_log, SELECT ON bigbrotr.seen_day,
     SELECT ON bigbrotr.cited_day, SELECT ON bigbrotr.author_volume_month, SELECT ON bigbrotr.author_cohort,
-    SELECT ON bigbrotr.author_dist, SELECT ON bigbrotr.relay_reach, SELECT ON bigbrotr.arrival_spread,
+    SELECT ON bigbrotr.author_dist, SELECT ON bigbrotr.relay_reach, SELECT ON bigbrotr.arrival_spread, SELECT ON bigbrotr.counted,
     SELECT ON bigbrotr.id_checks, SELECT ON bigbrotr.deletion_compliance, SELECT ON bigbrotr.no_holder_left,
     SELECT ON bigbrotr.selective_absence, SELECT ON bigbrotr.selective_absence_author,
     SELECT ON bigbrotr.author_counts, SELECT ON bigbrotr.rank_runs, SELECT ON bigbrotr.rank,
@@ -1682,24 +1723,6 @@ INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GR
 LEFT JOIN bigbrotr.nip11_facts AS f ON f.relay = h.relay
 SETTINGS join_use_nulls = 0
 COMMENT 'The newest horizon of the latest audit day of each relay and access, and of each kind that the relay drops sooner than the rest, beside the retention that the relay declares. A relay whose audits found no horizon more than 3 days above the start of its window has no row.';
-
-CREATE OR REPLACE VIEW bb.arrival_spread (
-  month   Date           COMMENT 'Month of created_at, UTC, as its first day.',
-  kind    UInt16         COMMENT 'Event kind.',
-  k_band  UInt8          COMMENT 'Band of the relays with a live arrival, by its lower bound: 2, 3 (3-4), 5 (5-9), 10 (10-19), 20 (20-49), 50 (50 and more). The spread grows with it: never add two bands.',
-  from_ms UInt64         COMMENT 'Start of the bucket of the spread, included, milliseconds.',
-  to_ms   UInt64         COMMENT 'End of the bucket, excluded.',
-  events  UInt64         COMMENT 'Events of the bucket.',
-  as_of   Nullable(Date) COMMENT 'The last insert day in the counts, UTC.'
-) AS
-WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'arrival_spread') AS done
-SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month, t.kind AS kind, t.kb AS k_band,
-       intDiv(to_ms, 2) AS from_ms, bitShiftLeft(toUInt64(1), t.b) AS to_ms,   -- b = 0: from 0 to 1
-       sum(t.n) AS events, toDate(nullIf(done, 0)) AS as_of
-FROM bigbrotr.arrival_spread AS t FINAL
-WHERE t.ins <= done
-GROUP BY t.month, t.kind, t.kb, t.b
-COMMENT 'Events with a live arrival on 2 relays or more, by the time between the first and the last of these arrivals within 7 days, as this host saw them by its clock, also while that clock was wrong. The time does not say how an event came to a relay: clients send to several relays, and some relays copy events from others.';
 
 -- An answer is of one address, so the answers of two addresses add: the relay is that of the loaded map.
 CREATE OR REPLACE VIEW bb.id_checks (
@@ -3145,7 +3168,7 @@ SELECT view, family, parameters, answers, cost, example FROM values(
   ('bb.arrival_spread', 'statistics', NULL,
    'How far apart did the live arrivals of one event on several relays come?',
    'ms: a few rows per month, kind and band',
-   'SELECT k_band, from_ms, to_ms, sum(events) AS events FROM bb.arrival_spread WHERE month = ''2026-11-01'' AND kind = 1 GROUP BY k_band, from_ms, to_ms ORDER BY k_band, from_ms'),
+   'SELECT relays_from, under_ms, sum(events) AS events FROM bb.arrival_spread WHERE month = ''2026-11-01'' AND kind = 1 GROUP BY ALL ORDER BY ALL'),
   ('bb.id_checks', 'statistics', NULL,
    'Does a relay give the ids that it lists, and those that it leaves out?',
    'ms: a few rows per relay and month',

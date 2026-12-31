@@ -190,7 +190,7 @@ async fn migrate_dry_run_applies_nothing() {
             clickhouse: &[],
             statistics: None,
             views: None,
-            ..Files::BINARY
+            ..Files::binary()
         },
         ..Options::new()
     };

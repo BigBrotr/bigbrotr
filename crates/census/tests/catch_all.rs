@@ -905,7 +905,7 @@ async fn no_result_waits_over_a_pause() {
     let o = Options {
         files: Files {
             clickhouse: &files,
-            ..Files::BINARY
+            ..Files::binary()
         },
         clock: &migrate_clock,
         ..Options::new()

@@ -161,7 +161,7 @@ mod tests {
             line(&form.unwrap_or_else(|e| panic!("{e}: {sql}")))
         };
         let target = Target::of(db.store().clickhouse()).await.unwrap();
-        let all = [CLICKHOUSE[0].sql, STATISTICS, VIEWS]
+        let all = [CLICKHOUSE[0].sql, STATISTICS.as_str(), VIEWS.as_str()]
             .map(statements)
             .concat();
         assert!(all.len() > 250, "{}", all.len());

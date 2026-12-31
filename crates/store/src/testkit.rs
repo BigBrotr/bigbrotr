@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::Provenance;
+use bigbrotr_core::questions::COUNTS;
 use bigbrotr_core::{EventId, Kind, PubKey};
 use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
 use serde_json::Value;
@@ -26,6 +27,7 @@ use tokio::task::JoinHandle;
 use crate::chain::queue::{self, Items};
 use crate::chain::{self, Clock, Item, Rows};
 use crate::client::{Client, Places};
+use crate::counted::{self, Counts};
 use crate::dedupe::KnownId;
 use crate::dedupe::fallback::Key;
 use crate::dedupe::known::stored;
@@ -609,7 +611,7 @@ impl TempDb {
             .expect("the database and the cores of ClickHouse");
         let to = format!(" TO {user}");
         let mut sqls: Vec<String> = Vec::new();
-        for statement in statements(VIEWS) {
+        for statement in statements(&VIEWS) {
             // The word `reader`, not the profile `bb_reader`; the comment lines before a statement are no code.
             let code: Vec<&str> = statement
                 .lines()
@@ -815,6 +817,28 @@ impl TempDb {
             );
             ch.query(&sql).execute().await.expect("the engine refusal");
         }
+    }
+
+    /// `rows`, a SELECT of all columns after the number, as the rows of one more statement that counts for the table `table`
+    /// of `core::questions`, which has all closed days to `day` then.
+    pub async fn counted(&self, table: &str, day: impl TryInto<u16>, rows: &str) {
+        let count = COUNTS.iter().find(|count| count.table == table);
+        let count = count.expect("a table of a question");
+        let mut counts = Counts::read(&self.store, count).await.expect("what counts");
+        let mut stands = counts.stands.take().unwrap_or_default();
+        let fill = stands.fills.len() as u64 + 1;
+        let sql = format!("INSERT INTO {table} SELECT {fill}, * FROM ({rows})");
+        let sent = self.clickhouse().query(&sql).execute().await;
+        sent.unwrap_or_else(|e| panic!("{sql}: {e}"));
+        stands.fills.push(fill);
+        stands.day = day.try_into().ok().expect("a day");
+        stands.map = counted::map(&self.store).await.expect("the relay map");
+        stands.rule = counted::rule(count);
+        stands.rows = counted::rows_of(&self.store, count, &stands.fills)
+            .await
+            .expect("its rows");
+        counts.stands = Some(stands);
+        counts.write(&self.store, count).await.expect("its numbers");
     }
 
     /// A census that gave its heartbeat at `at`, and whose words of the `active` relays hold for a day from it.

@@ -208,7 +208,10 @@ fn the_server_has_the_generated_settings(stack: &Stack, backups: &Path) {
         database: "small".into(),
         reads_threads: 1,
     };
-    let files = CLICKHOUSE.iter().map(|m| m.sql).chain([STATISTICS]);
+    let files = CLICKHOUSE
+        .iter()
+        .map(|m| m.sql)
+        .chain([STATISTICS.as_str()]);
     let schema = files.flat_map(statements);
     let tables = schema.filter_map(|sql| {
         let at = ["CREATE TABLE ", "CREATE MATERIALIZED VIEW "].map(|head| sql.find(head));

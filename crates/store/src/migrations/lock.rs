@@ -77,7 +77,7 @@ impl SchemaLock {
     /// The migrations that are pending, as `Mode::Check`, with the PostgreSQL ledger read on the connection of the lock:
     /// so the read proves the hold, and it waits for no other call on `store`.
     pub async fn pending(&self, store: &Store) -> Result<Vec<Step>, Error> {
-        let pending = super::pending(store, Files::BINARY, On::Lock(&self.client)).await?;
+        let pending = super::pending(store, Files::binary(), On::Lock(&self.client)).await?;
         Ok(pending.todo.steps())
     }
 

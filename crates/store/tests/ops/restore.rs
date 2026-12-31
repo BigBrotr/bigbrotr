@@ -631,7 +631,7 @@ async fn backup_verify_restores_counts() {
         &Options {
             files: Files {
                 clickhouse: &clickhouse,
-                ..Files::BINARY
+                ..Files::binary()
             },
             dry_run: true,
             backup: Some(&unread),

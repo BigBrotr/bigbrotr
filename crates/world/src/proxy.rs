@@ -1,7 +1,7 @@
 //! The one way from the product to its engines in a world. It knows each statement, the role that sent it, and whether the
 //! engine answered it: one HTTP request to ClickHouse, one `Execute` or one `Query` to PostgreSQL.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -53,6 +53,32 @@ pub(crate) struct Seen {
     pub(crate) statements: Vec<Statement>,
     /// How many times the id of an event of the script is in the rows of the sightings that ClickHouse has taken.
     pub(crate) sighted: HashMap<[u8; 32], usize>,
+    pub(crate) cuts: Cuts,
+}
+
+/// The statements at which maintain is killed: when the engine has done one, and before maintain knows it.
+#[derive(Default)]
+pub(crate) struct Cuts {
+    /// Each statement of ClickHouse that has one of these words, once.
+    pub(crate) at: &'static [&'static str],
+    /// Those that maintain was killed at, without their digits.
+    pub(crate) done: BTreeSet<String>,
+    /// Maintain waits for an answer that never comes.
+    pub(crate) now: bool,
+}
+
+impl Cuts {
+    fn falls(&mut self, role: &str, text: &str) -> bool {
+        let is_one = role == "maintain" && self.at.iter().any(|word| text.contains(word));
+        // Two of one process at once: the kill ends both.
+        if !is_one || self.now {
+            return false;
+        }
+        self.now = self
+            .done
+            .insert(text.replace(|c: char| c.is_ascii_digit(), ""));
+        self.now
+    }
 }
 
 impl Seen {
@@ -135,7 +161,7 @@ async fn forward(
     let body = body.collect().await?.to_bytes();
     let text = statement(head.uri.query().unwrap_or_default(), &body);
     let sights = text.contains("INSERT INTO") && text.contains("sightings");
-    let statement = Statement::new(role, Engine::ClickHouse, text);
+    let statement = Statement::new(role, Engine::ClickHouse, text.clone());
     let sent = statement.sent;
     let n = {
         let mut seen = lock(seen);
@@ -148,6 +174,10 @@ async fn forward(
         .send_request(Request::from_parts(head, Full::new(body.clone())))
         .await?;
     lock(seen).statements[n].took = Some(sent.elapsed());
+    let falls = lock(seen).cuts.falls(role, &text);
+    if falls {
+        return std::future::pending().await;
+    }
     // An insert has no rows to answer: its head comes once the rows are in.
     if sights && answer.status().is_success() {
         let mut seen = lock(seen);

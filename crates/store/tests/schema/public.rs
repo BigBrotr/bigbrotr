@@ -345,7 +345,7 @@ fn public_reader_is_the_one_of_the_spec() {
         .and_then(|(_, rest)| rest.split_once("```"))
         .map(|(block, _)| block)
         .unwrap();
-    let file = public(VIEWS);
+    let file = public(&VIEWS);
     assert_eq!(file.len(), 9, "{file:#?}");
     assert_eq!(file, public(block));
 }
@@ -423,7 +423,7 @@ fn a_statement_of_the_core_has_no_setting() {
 // and those functions, the views of the schema file, and `OF_THE_OPERATOR`.
 #[test]
 fn the_grants_are_what_an_answer_reads() {
-    let statements = [CLICKHOUSE[0].sql, STATISTICS, VIEWS]
+    let statements = [CLICKHOUSE[0].sql, STATISTICS.as_str(), VIEWS.as_str()]
         .map(statements)
         .concat();
     let made =

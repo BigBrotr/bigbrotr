@@ -11,8 +11,7 @@ const D2: u16 = 20_761;
 const D3: u16 = 20_762;
 
 /// The views of this file, each with the name of its table and an order that no two of its rows share.
-const VIEWS: [(&str, &str); 20] = [
-    ("arrival_spread", "month, kind, k_band, from_ms"),
+const VIEWS: [(&str, &str); 19] = [
     ("author_counts", "pubkey"),
     ("delay_first", "month, kind, to_s, late"),
     ("deletion_compliance", "month, relay, kind"),
@@ -148,7 +147,6 @@ async fn views_of_empty_tables() {
 
     let db = database().await;
     for (view, row) in [
-        ("arrival_spread", format!("(202611, 1, 2, 0, {D1}, 1)")),
         ("id_checks", format!("(1, 202611, 'known', {D1}, 1, 1, 1)")),
         (
             "relay_first",
@@ -181,47 +179,13 @@ async fn views_of_empty_tables() {
     }
 }
 
-// Property: bb.arrival_spread and bb.id_checks sum the insert days up to as_of: a key written twice counts once, the
-// day after the checkpoint is not in, two bands of k and two buckets stay apart, a sum reaches 2^64 - 1, and the first
-// and the last month of a created_at read as their first days. bb.id_checks adds the rows of an alias to its canonical
-// relay, keeps the two rates apart, each over its own classified answers, NULL (never 0) when there is none, and leaves
-// deleted_target out. Source of truth: the rows written here, summed by hand; docs/spec/statistics.md#arrival-spread
-// and #id-checks.
+// Property: bb.id_checks sums the insert days up to as_of: a key written twice counts once, and the day after the checkpoint is
+// not in. It adds the rows of an alias to its canonical relay, keeps the two rates apart, each over its own classified
+// answers, NULL (never 0) when there is none, and leaves deleted_target out. Source of truth: the rows written here, summed by
+// hand; docs/spec/statistics.md#id-checks.
 #[tokio::test]
-async fn v08_views_sum_over_ins() {
+async fn id_checks_sum_over_ins() {
     let db = database().await;
-    let twice = format!("INSERT INTO arrival_spread VALUES (202611, 1, 3, 0, {D2}, 7)");
-    for sql in [
-        &format!(
-            "INSERT INTO arrival_spread VALUES (202611, 1, 3, 0, {D1}, 5), (202611, 1, 3, 10, {D2}, 2), \
-             (202611, 1, 5, 10, {D1}, 1), (197001, 1, 2, 1, {D1}, 1), (210602, 1, 2, 30, {D1}, 1), \
-             (202611, 1, 3, 0, {D3}, 100), \
-             (202612, 65535, 50, 1, {D1}, 18446744073709551614), (202612, 65535, 50, 1, {D2}, 1)"
-        ),
-        &twice,
-        &twice,
-    ] {
-        run(&db, sql).await;
-    }
-    done(&db, "arrival_spread", D2).await;
-    assert_eq!(
-        read(&db, "arrival_spread").await,
-        [
-            "1970-01-01 1 2 1 2 1 2026-11-04",
-            "2026-11-01 1 3 0 1 12 2026-11-04",
-            "2026-11-01 1 3 512 1024 2 2026-11-04",
-            "2026-11-01 1 5 512 1024 1 2026-11-04",
-            "2026-12-01 65535 50 1 2 18446744073709551615 2026-11-04",
-            "2106-02-01 1 2 536870912 1073741824 1 2026-11-04",
-        ]
-    );
-    done(&db, "arrival_spread", D3).await;
-    assert_eq!(
-        read(&db, "arrival_spread").await[1],
-        "2026-11-01 1 3 0 1 112 2026-11-05",
-        "the next day ended"
-    );
-
     run(
         &db,
         "INSERT INTO relay_canon VALUES (2, 1, 1, now64(3), 'alias-test')",

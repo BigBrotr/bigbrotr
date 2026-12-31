@@ -86,11 +86,6 @@ pub(crate) async fn fill(db: &TempDb, months: u32, relays: u32) {
             events("r2")
         ),
         format!(
-            "INSERT INTO arrival_spread (month, kind, kb, b, ins, n) \
-             SELECT {month}, kind, band, b, {D}, intDiv(400000 / band, 1 + abs(b - 6 - band / 5)) \
-             FROM numbers({months}) {kinds} ARRAY JOIN [2, 3, 5, 10, 20, 50] AS band ARRAY JOIN range(30) AS b"
-        ),
-        format!(
             "INSERT INTO id_checks (relay, month, claim, ins, served, not_served, not_checkable) \
              SELECT relay, {month}, c.1, {D}, c.2, c.3 + relay % 7, relay % 4 FROM {numbers} \
              ARRAY JOIN [('announced', 118, 2), ('known', 3, 80)] AS c WHERE relay != 5"
@@ -198,6 +193,11 @@ pub(crate) async fn fill(db: &TempDb, months: u32, relays: u32) {
         )
         .await;
     }
+    let spreads = format!(
+        "SELECT toDate({D} - 8), {first}, kind, band, bitShiftLeft(1::UInt32, b), intDiv(400000 / band, 1 + abs(b - 6 - band / 5)) \
+         FROM numbers({months}) {kinds} ARRAY JOIN [2, 3, 5, 10, 20, 50] AS band ARRAY JOIN range(30) AS b"
+    );
+    db.counted("arrival_spread", D, &spreads).await;
 }
 
 /// So many relays with long names after the twenty of the fixture.
@@ -1085,10 +1085,10 @@ async fn a_relay_with_no_row_says_it_of_itself() {
         format!("INSERT INTO id_checks VALUES (4, 202611, 'deleted_target', {D} - 9, 0, 1, 0)");
     ch(&db, &check).await;
     let more = format!(
-        "INSERT INTO arrival_spread (month, kind, kb, b, ins, n) \
-         SELECT 202611, 100 + number, band, 6, {D}, 2000000 + number FROM numbers(150) ARRAY JOIN [2, 3, 5, 10, 20, 50] AS band"
+        "SELECT toDate({D} - 8), toDate('2026-11-01'), 100 + number, band, 64, 2000000 + number \
+         FROM numbers(150) ARRAY JOIN [2, 3, 5, 10, 20, 50] AS band"
     );
-    ch(&db, &more).await;
+    db.counted("arrival_spread", D, &more).await;
     let addr = open(&db).await;
     for (path, wanted) in [
         ("overlap", "The relay shares no event with another one"),

@@ -7,7 +7,7 @@ use bigbrotr_store::ops::prune::Month;
 use super::common::bodies;
 use super::*;
 
-/// Events of `arrival_spread`: month, kind, band, bucket, insert day, events.
+/// Events of `arrival_spread`: month, kind, band, the power of 2 of the time, the day with which they count, events.
 const SPREADS: [(u32, u16, u8, u8, u16, u32); 12] = [
     (202_610, 1, 2, 0, FIRST, 1),
     (202_611, 1, 2, 0, FIRST, 1),
@@ -20,9 +20,9 @@ const SPREADS: [(u32, u16, u8, u8, u16, u32); 12] = [
     // twenty events: the 95th percentile is the one before the largest
     (202_611, 1, 3, 7, FIRST, 19),
     (202_611, 1, 3, 30, D, 1),
-    // a bucket with no event left, and the last bucket that there is
+    // a time with no event left, and the longest one that 7 days hold
     (202_611, 7, 50, 2, FIRST, 0),
-    (202_611, 7, 50, 52, FIRST, 2),
+    (202_611, 7, 50, 30, FIRST, 2),
     (202_612, 1, 5, 1, D, 3),
 ];
 
@@ -86,12 +86,23 @@ pub(super) async fn run_again(db: &TempDb, day: u16) {
     october(db, day).await;
 }
 
+/// `rows`, as `SPREADS`, count in `arrival_spread`.
+pub(super) async fn spreads(db: &TempDb, rows: &[(u32, u16, u8, u8, u16, u32)]) {
+    let row = |(month, kind, band, b, day, n): &(u32, u16, u8, u8, u16, u32)| {
+        let month = format!("toDate('{}-{:02}-01')", month / 100, month % 100);
+        format!(
+            "SELECT toDate({day} - 8), {month}, {kind}, {band}, {}, {n}",
+            1_u64 << b
+        )
+    };
+    let rows: Vec<String> = rows.iter().map(row).collect();
+    db.counted("arrival_spread", D, &rows.join(" UNION ALL "))
+        .await;
+}
+
 /// The rows of the tables of these questions, over the relays and the insert days of `world`.
 pub(super) async fn fill(db: &TempDb) {
-    let spreads = SPREADS
-        .map(|(month, kind, band, b, ins, n)| format!("{month}, {kind}, {band}, {b}, {ins}, {n}"));
-    let spreads = spreads.each_ref().map(String::as_str);
-    insert(db, "arrival_spread", "month, kind, kb, b, ins, n", &spreads).await;
+    spreads(db, &SPREADS).await;
     let answers = ANSWERS.map(
         |(relay, month, claim, ins, [served, not_served, unknown])| {
             format!("{relay}, {month}, '{claim}', {ins}, {served}, {not_served}, {unknown}")
@@ -327,8 +338,7 @@ async fn most_events_first() {
     ];
     let columns = "month, relay, kind, told, still_served, still_announced, removed, as_of";
     insert(&db, "deletion_compliance", columns, &same).await;
-    let bands = ["202611, 9, 5, 4, 20796, 8", "202611, 7, 2, 4, 20796, 8"];
-    insert(&db, "arrival_spread", "month, kind, kb, b, ins, n", &bands).await;
+    spreads(&db, &[(202_611, 9, 5, 4, D, 8), (202_611, 7, 2, 4, D, 8)]).await;
     for (question, count) in [
         ("arrival-spread", "events"),
         ("deletion-compliance", "told"),

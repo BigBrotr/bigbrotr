@@ -743,7 +743,7 @@ Each statistic below has a test that compares the table with a direct query on a
 
 | Statistic | Test | Confounding case in the fixture |
 |---|---|---|
-| arrival spread across relays | `arrival_spread_equals_direct` | a live arrival after the 7-day horizon; a `req` sighting; an alias address; an import pseudo relay; a step run twice |
+| arrival spread across relays | `spread::an_event_counts_once_by_its_relays_and_its_time` | a live arrival after the 7 days; a `req` and a `neg` sighting; an alias address; an import and its pseudo relay; an arrival written after midnight |
 | answers to id checks, two rates | `id_checks_equals_direct`, `id_checks_rates_never_pooled` | a paged relay with only `known` samples (no "announced" rate, not 0); `not_checkable` answers; a `deleted_target` row that the rates leave out |
 | deletion compliance on relays that received the request | `deletion_compliance_equals_direct` | a relay that held the target and never had the request; a relay that served the target to the check; a `gone` row, then an `ok` audit with no row; a `gone` row, then a sighting; a horizon; a gift wrap for an author who vanished (not told) |
 | no audited holder still has it | `no_holder_left_equals_direct` | an event `back` on one holder; an event that one holder gave again with no `back`; a holder never audited; a copy gone below a horizon; a superseded version |

@@ -100,9 +100,12 @@ fn list_equals_directory() {
             "{engine}"
         );
     }
-    for (file, text) in [("statistics.sql", STATISTICS), ("views.sql", VIEWS)] {
+    for (file, text) in [
+        ("statistics.sql", STATISTICS.as_str()),
+        ("views.sql", VIEWS.as_str()),
+    ] {
         let file = migrations_dir(Engine::ClickHouse).join(file);
-        assert_eq!(std::fs::read_to_string(file).unwrap(), text);
+        assert!(text.starts_with(&std::fs::read_to_string(file).unwrap()));
     }
 
     let copy = Path::new(env!("CARGO_TARGET_TMPDIR"))

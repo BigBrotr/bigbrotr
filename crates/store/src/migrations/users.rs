@@ -152,14 +152,14 @@ pub(super) async fn drop_unreadable(ch: &Client, users: &[&str]) -> Result<(), E
 /// reads on this machine; with none, half the cores of the server.
 async fn access(store: &Store, threads: Option<u64>) -> Result<(), Error> {
     // With another file there, its rights are not those of this one: `migrate` sets them.
-    if views::wait(store.clickhouse(), VIEWS).await? {
+    if views::wait(store.clickhouse(), &VIEWS).await? {
         return Ok(());
     }
     let mut target = Target::of(store.clickhouse()).await?;
     if let Some(threads) = threads {
         target.reads_threads = threads;
     }
-    for (i, statement) in statements(VIEWS).into_iter().enumerate() {
+    for (i, statement) in statements(&VIEWS).into_iter().enumerate() {
         let code = code(statement);
         if !ACCESS.iter().any(|k| code.starts_with(k)) {
             continue;

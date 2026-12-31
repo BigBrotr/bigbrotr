@@ -21,7 +21,7 @@ fn with(text: &str, from: &str, to: &str) -> String {
 
 /// The statement of `views.sql` that holds `part`, which no other one holds.
 fn statement(part: &str) -> &'static str {
-    let mut found = statements(VIEWS).into_iter().filter(|s| s.contains(part));
+    let mut found = statements(&VIEWS).into_iter().filter(|s| s.contains(part));
     let one = found.next().unwrap();
     assert_eq!(found.next(), None, "{part}");
     one
@@ -31,9 +31,9 @@ fn statement(part: &str) -> &'static str {
 fn another() -> String {
     let gone = statement("CREATE OR REPLACE VIEW bb.relay_list (");
     let right = statement("GRANT INSERT ON ip_info TO census");
-    let mut text = with(VIEWS, gone, "SELECT 1");
+    let mut text = with(&VIEWS, gone, "SELECT 1");
     text = with(&text, right, "SELECT 1");
-    for policy in statements(VIEWS) {
+    for policy in statements(&VIEWS) {
         if policy.contains("CREATE ROW POLICY") {
             text = with(&text, policy, "SELECT 1");
         }
@@ -49,7 +49,7 @@ async fn run(store: &Store, views: &str) -> Result<MigrateDoc, Error> {
     let o = Options {
         files: Files {
             views: Some(views),
-            ..Files::BINARY
+            ..Files::binary()
         },
         ..Options::new()
     };
@@ -237,7 +237,7 @@ async fn a_stop_leaves_the_password_of_reader() {
     let db = TempDb::on_clickhouse(&own.url()).await;
     let set = "ALTER USER reader IDENTIFIED WITH sha256_password BY 'secret'";
     ch(&db, set).await;
-    let stops = format!("{VIEWS}SELECT throwIf(1)");
+    let stops = format!("{}SELECT throwIf(1)", *VIEWS);
     run(db.store(), &stops).await.unwrap_err();
     let url = format!(
         "http://reader:secret@{}/{}",
@@ -259,13 +259,13 @@ async fn a_stop_in_the_middle_says_migrate() {
     migrations::migrate(db.store(), Mode::Apply).await.unwrap();
     record(&db).await;
     let (first, held) = (made(&db).await, rows(&db).await);
-    let all = statements(VIEWS);
+    let all = statements(&VIEWS);
     // Before the first right, and in the middle of them.
     for at in [
         statement("CREATE USER IF NOT EXISTS collect"),
         all[all.len() / 2],
     ] {
-        let stops = with(VIEWS, at, &format!("SELECT throwIf(1);\n{at}"));
+        let stops = with(&VIEWS, at, &format!("SELECT throwIf(1);\n{at}"));
         let e = run(db.store(), &stops).await.unwrap_err();
         assert!(e.to_string().contains("views.sql"), "{e}");
         let waits = migrations::migrate(db.store(), Mode::Check).await.unwrap();
@@ -305,7 +305,7 @@ async fn a_role_holds_the_views_off() {
     let o = Options {
         files: Files {
             views: Some(&views),
-            ..Files::BINARY
+            ..Files::binary()
         },
         clock: &clock,
         ..Options::new()
@@ -333,7 +333,7 @@ async fn check(db: &TempDb, sql: String) -> Result<MigrateDoc, Error> {
     let o = Options {
         files: Files {
             clickhouse: &clickhouse,
-            ..Files::BINARY
+            ..Files::binary()
         },
         dry_run: true,
         ..Options::new()
@@ -397,10 +397,10 @@ async fn one_more_hidden_kind_is_another_schema() {
                    WHERE database = currentDatabase() AND table = 'events'";
         db.clickhouse().query(sql).fetch_one().await.unwrap()
     };
-    let doc = run(db.store(), &hides(VIEWS, same)).await.unwrap();
+    let doc = run(db.store(), &hides(&VIEWS, same)).await.unwrap();
     assert_eq!(doc.views, FileState::Current);
     assert_eq!(hidden().await, format!("kind NOT IN ({same})"));
-    let doc = run(db.store(), &hides(VIEWS, more)).await.unwrap();
+    let doc = run(db.store(), &hides(&VIEWS, more)).await.unwrap();
     assert_eq!(doc.views, FileState::Applied);
     assert_eq!(hidden().await, format!("kind NOT IN ({more})"));
 }

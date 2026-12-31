@@ -4,6 +4,7 @@
 
 use std::time::Instant;
 
+use bigbrotr_core::questions::COUNTS;
 use serde_json::Value;
 
 use crate::install::Installation;
@@ -145,7 +146,15 @@ async fn counted_again(installation: &Installation) {
     assert!(!tables.is_empty(), "no statistic was counted");
     for table in &tables {
         let rows = async || -> Vec<String> {
-            let sql = format!("SELECT toString(tuple(*)) AS row FROM `{table}` FINAL ORDER BY row");
+            // Of a table that names what counts, what a reader sees.
+            let sql = if COUNTS.iter().any(|count| count.table == table) {
+                let columns = "* EXCEPT events, sum(events)";
+                format!(
+                    "SELECT toString(tuple({columns})) AS row FROM bb_{table} GROUP BY ALL ORDER BY row"
+                )
+            } else {
+                format!("SELECT toString(tuple(*)) AS row FROM `{table}` FINAL ORDER BY row")
+            };
             let rows = ch.query(&sql).fetch_all().await;
             rows.unwrap_or_else(|e| panic!("{table}: {e}"))
         };

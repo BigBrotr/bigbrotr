@@ -9,6 +9,7 @@ pub(super) mod moved;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant, SystemTime};
 
+use bigbrotr_core::questions::COUNTS;
 use bigbrotr_core::{clock, unix_ms};
 use bigbrotr_store::canon;
 use bigbrotr_store::governor::Turns;
@@ -29,7 +30,7 @@ use crate::stats::run::place::{self, Next};
 use crate::stats::run::{
     self, FROM_EVENTS, FROM_SIGHTINGS, InTurns, Job, Limits, Session, removed,
 };
-use crate::stats::{health, richer, sql};
+use crate::stats::{counts, health, richer, sql};
 
 /// What a rebuild does with the rows of a month that a prune action removed whole: the record cannot give them again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,7 +104,7 @@ pub enum Said {
 }
 
 /// Who hears what a run says.
-type Tell<'a> = &'a (dyn Fn(Said) + Sync);
+pub(super) type Tell<'a> = &'a (dyn Fn(Said) + Sync);
 
 /// What a rebuild that drops every removed month takes away.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -253,7 +254,12 @@ fn find(name: &str) -> Result<Table, Error> {
 
 /// The tables that a rebuild can write.
 pub fn names() -> Result<Vec<&'static str>, Error> {
-    Ok(tables()?.into_iter().map(Table::name).collect())
+    let of_counts = COUNTS.iter().map(|count| count.table);
+    Ok(tables()?
+        .into_iter()
+        .map(Table::name)
+        .chain(of_counts)
+        .collect())
 }
 
 /// The tables that are made from others that a rebuild can write, each with those that it reads.
@@ -266,6 +272,9 @@ pub fn reads() -> Result<Vec<(&'static str, &'static [&'static str])>, Error> {
 /// What a rebuild of the table `name` takes away when it drops every removed month that the table still counts. It takes
 /// no lock, waits for no go-ahead and changes nothing.
 pub async fn leaving(job: Job<'_>, name: &str) -> Result<Leaving, Error> {
+    if let Some(count) = counts::of(name) {
+        return counts::leaving(job, count).await;
+    }
     let table = find(name)?;
     let gone = table.gone(job).await?;
     let (months, rows) = counted(job, table, &gone).await?;
@@ -298,6 +307,9 @@ pub async fn leaving(job: Job<'_>, name: &str) -> Result<Leaving, Error> {
 /// month are counted from the record as it is. A table with months that is made from another one loses those that the
 /// other one lost, and the plan of that one named it (`Leaving::tables`).
 pub async fn uncounted(job: Job<'_>, name: &str) -> Result<Vec<u32>, Error> {
+    if counts::of(name).is_some() {
+        return Ok(Vec::new());
+    }
     let table = find(name)?;
     let gone = table.gone(job).await?;
     if gone.is_empty() || table.keeps() {
@@ -317,6 +329,9 @@ pub async fn uncounted(job: Job<'_>, name: &str) -> Result<Vec<u32>, Error> {
 /// What a row of the table `name` needs of the months that a prune removed, though its own month is in the record: every
 /// rebuild counts such rows otherwise, or not at all. `None`: nothing, or no month was removed.
 pub async fn depends_on(job: Job<'_>, name: &str) -> Result<Option<&'static str>, Error> {
+    if counts::of(name).is_some() {
+        return Ok(None);
+    }
     let table = find(name)?;
     Ok(table.depends_on(&table.gone(job).await?))
 }
@@ -435,6 +450,14 @@ pub async fn asked(
     k: u64,
     tell: Tell<'_>,
 ) -> Result<Option<(Ended, u64)>, Error> {
+    if let Some(count) = counts::of(name) {
+        bigbrotr_store::ops::unmigrated(job.store).await?;
+        load_map(job, now, tell).await?;
+        let session = Session::open(job).await?;
+        let closed = last_closed(job.store, &session, now).await?;
+        let closed = closed.ok_or(Error::NoClosedDay)?;
+        return counts::asked(job, count, drop, closed, tell).await;
+    }
     let ran = told(job, &[name], Removed::Drop(drop), now, k.into(), Some(tell)).await?;
     let Some(mut report) = ran else {
         return Ok(None);
@@ -1606,6 +1629,7 @@ mod tests {
             })
             .collect();
         let mut copied: Vec<_> = (TABLES.iter())
+            .filter(|table| table.by != By::Named)
             .map(|table| {
                 let of = match table.of {
                     Of::Events => "events",

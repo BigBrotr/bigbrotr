@@ -12,6 +12,7 @@ mod urls;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::questions::COUNTS;
 use bigbrotr_store::Store;
 use bigbrotr_store::disk;
 use bigbrotr_store::ops::doctor::{self, Day};
@@ -20,6 +21,7 @@ use bigbrotr_store::pg::rows::derived::{self, State};
 use bigbrotr_store::pg::rows::job;
 use serde_json::json;
 
+use crate::stats::counts;
 use crate::stats::deletion_log;
 use crate::stats::failed::{self, Piece};
 use crate::stats::headline::{self, Mark};
@@ -41,6 +43,7 @@ pub fn tables_of_insert_days() -> Vec<&'static str> {
     (STEPS.iter())
         .filter(|step| !step.of_census())
         .map(|step| step.table)
+        .chain(COUNTS.iter().map(|count| count.table))
         .collect()
 }
 
@@ -137,6 +140,11 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
     let session = Session::open(job).await?;
     let tables = tables(job, &session, now, &[]).await?;
     let waits = tables.next_day().is_some() || !tables.whole().is_empty();
+    if let Some(closed) = tables.closed
+        && counts::due(job, &session, closed).await?
+    {
+        return Ok(true);
+    }
     let mark = Mark::read(&session).await?;
     Ok(waits || mark.is_due(job, &session).await? || deletion_log::due(&session).await?)
 }
@@ -188,11 +196,16 @@ pub async fn run(
         return Ok(None);
     }
     moved::sweep(job, &session).await?;
-    let report = days(job, &session, now, limits, &[]).await?;
+    let mut report = days(job, &session, now, limits, &[]).await?;
     // The end of the session frees the lock too, but some moments after the return: a run right after this one would
     // still meet it.
     session.unlock(LOCK).await?;
     session.unlock(JOB).await?;
+    if let Some(closed) = report.closed {
+        let (failures, waits) = counts::run(job, &session, closed).await?;
+        report.failed.extend(failures);
+        report.waits |= waits;
+    }
     Ok(Some(report))
 }
 

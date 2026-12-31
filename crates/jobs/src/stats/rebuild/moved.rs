@@ -28,13 +28,12 @@ use crate::stats::run::{
 use crate::stats::sql;
 
 /// The tables whose rows are sums over events.
-const SUMS: [&str; 9] = [
+const SUMS: [&str; 8] = [
     "relay_day",
     "relay_kind_month",
     "seen_day",
     "replication",
     "author_relay",
-    "arrival_spread",
     "relay_lag",
     "relay_first",
     "restricted_served",

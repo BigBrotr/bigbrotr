@@ -80,7 +80,6 @@ pub(super) async fn world(db: &TempDb) -> [String; 2] {
         format!(
             "author_volume_month SELECT addMonths(toStartOfMonth(toDate({day})), -1), 'kind', 1, '', 0, 1, 40, 1, [40], {day}"
         ),
-        format!("arrival_spread VALUES (202611, 1, 2, 4, {day}, 9)"),
         format!(
             "id_checks VALUES (1, 202611, 'announced', {day}, 18, 2, 1), \
              (1, 202611, 'deleted_target', {day}, 1, 1, 0)"
@@ -110,6 +109,8 @@ pub(super) async fn world(db: &TempDb) -> [String; 2] {
     ] {
         record::ch(db, &format!("INSERT INTO {row}")).await;
     }
+    let spread = format!("SELECT toDate({day} - 8), toDate('2026-11-01'), 1, 2, 16, 9");
+    db.counted("arrival_spread", day, &spread).await;
     ranking(db, &author, u16::try_from(day).unwrap()).await;
     [event, author]
 }

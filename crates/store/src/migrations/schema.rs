@@ -147,7 +147,7 @@ async fn read_views(store: &Store) -> Result<Vec<View>, Error> {
 
 /// The views of `bb` that this binary makes, in name order.
 fn made() -> Vec<String> {
-    let names = super::views::names(super::VIEWS);
+    let names = super::views::names(&super::VIEWS);
     let of_bb = |name: String| name.strip_prefix("bb.").map(str::to_owned);
     names.into_iter().filter_map(of_bb).collect()
 }

@@ -49,8 +49,7 @@ pub(crate) const MONTHLY: [&str; 8] = [
 pub(crate) const OF_AUTHORS: [&str; 3] = ["author_volume_month", "author_cohort", "author_dist"];
 
 /// The tables whose rows count canonical relays (docs/spec/statistics.md#rebuild, "a relay map reload").
-const OF_RELAYS: [&str; 25] = [
-    "arrival_spread",
+const OF_RELAYS: [&str; 24] = [
     "author_dist",
     "author_relay",
     "coverage_month",
@@ -140,6 +139,9 @@ async fn run(rig: &Rig, tables: &[&str], removed: Removed<'_>, day: i32, k: u64)
 pub(crate) async fn rows(rig: &Rig, table: &str) -> Vec<String> {
     let from = match table {
         "list_span" => "SELECT * EXCEPT (written, gone) FROM list_span FINAL".to_owned(),
+        "arrival_spread" => {
+            "SELECT * EXCEPT events, sum(events) FROM bb_arrival_spread GROUP BY ALL".to_owned()
+        }
         "relay_declared"
         | "relay_list_stats"
         | "author_volume_month"
@@ -826,7 +828,7 @@ async fn kept_rows(rig: &Rig, month: u32) -> Vec<String> {
     } in statistics::TABLES
     {
         let sql = format!(
-            "SELECT '{table}', toValidUTF8(toString(tuple(*))) AS row FROM {table} WHERE {of} = {month} ORDER BY row \
+            "SELECT '{table}', toValidUTF8(toString(tuple(* EXCEPT fill))) AS row FROM {table} WHERE {of} = {month} ORDER BY row \
              SETTINGS final = 1"
         );
         found.extend(rig.read(&sql).await);
@@ -1049,7 +1051,7 @@ async fn leaving_is_what_goes() {
         .await;
     assert!(ticks.unwrap().is_empty());
     of_months.sort_unstable();
-    // Those with rows here: `arrival_spread`, `relay_removal_month` and `restricted_served` have none.
+    // Those with rows here: `relay_removal_month` and `restricted_served` have none.
     let with_a_month = [
         "active_authors",
         "author_cohort",
@@ -1344,7 +1346,7 @@ fn on_three_and_one(at: u64, n: u64) -> [Ev; 3] {
 }
 
 /// The tables with a month whose rows count canonical relays, so they read `sightings`.
-/// `arrival_spread`, `relay_removal_month` and `restricted_served` have a month too, and no row here.
+/// `relay_removal_month` and `restricted_served` have a month too, and no row here.
 const MONTHS_OF_RELAYS: [&str; 11] = [
     "holder_month",
     "no_holder_left",
@@ -2169,7 +2171,7 @@ async fn migrate(rig: &Rig, file: &str) -> Result<MigrateDoc, bigbrotr_store::Er
     let o = Options {
         files: Files {
             statistics: Some(file),
-            ..Files::BINARY
+            ..Files::binary()
         },
         reads: &rebuild::reads().unwrap(),
         ..Options::new()
@@ -2179,10 +2181,10 @@ async fn migrate(rig: &Rig, file: &str) -> Result<MigrateDoc, bigbrotr_store::Er
 
 /// `STATISTICS` with `from`, which the statement of each of `tables` has once, as `to`.
 fn another(tables: &[&str], from: &str, to: &str) -> String {
-    let mut file = STATISTICS.to_owned();
+    let mut file = STATISTICS.to_string();
     for table in tables {
         let head = format!("CREATE TABLE IF NOT EXISTS {table} (");
-        let one = statements(STATISTICS)
+        let one = statements(&STATISTICS)
             .into_iter()
             .find(|s| s.contains(&head));
         let one = one.unwrap();

@@ -485,7 +485,7 @@ impl Spread {
         // the view has the newest numbers alone
         let sql = self.ask.as_of.is_none().then(|| {
             format!(
-                "SELECT month, k_band, from_ms, to_ms, events\nFROM bb.arrival_spread\nWHERE kind = {kinds} AND month >= '{}' AND month <= '{}'\nORDER BY month, k_band, from_ms",
+                "SELECT month, relays_from, under_ms, sum(events) AS events\nFROM bb.arrival_spread\nWHERE kind = {kinds} AND month >= '{}' AND month <= '{}'\nGROUP BY ALL\nORDER BY ALL",
                 fmt::day(from),
                 fmt::day(to)
             )

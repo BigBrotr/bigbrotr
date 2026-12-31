@@ -8,10 +8,14 @@
 //! rows of the table (docs/spec/data.md#prune-stats), which fit no other columns, so `migrate` refuses such a file.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 use std::time::Duration;
+
+use bigbrotr_core::questions::COUNTS;
 
 use super::{Target, fingerprint, statements};
 use crate::client::Client;
+use crate::counted;
 use crate::disk::OF_A_STEP;
 use crate::ops::prune::statistics::copies;
 use crate::ops::rebuild::{self, Left};
@@ -20,7 +24,12 @@ use crate::pg::rows::{derived, job};
 use crate::problem::OLD_RELEASE;
 use crate::{Error, Store, ch_error, pg_error};
 
-pub const STATISTICS: &str = include_str!("../../../../migrations/clickhouse/statistics.sql");
+/// The text of the file, and after it the table of each count of `core::questions`.
+pub static STATISTICS: LazyLock<String> = LazyLock::new(|| {
+    let file = include_str!("../../../../migrations/clickhouse/statistics.sql");
+    let of_counts = COUNTS.iter().map(|count| counted::table(count));
+    [file.to_owned()].into_iter().chain(of_counts).collect()
+});
 
 /// The start of each mark; the name of the table and the fingerprint of its statement follow (docs/spec/data.md#fingerprint).
 const MARK: &str = "statistics.sql ";
@@ -99,7 +108,7 @@ fn column(item: &[(&str, i32)]) -> Option<String> {
 
 /// The columns of each table of `STATISTICS`.
 pub(crate) fn columns_now() -> BTreeMap<&'static str, String> {
-    let tables = wanted(STATISTICS).into_iter();
+    let tables = wanted(&STATISTICS).into_iter();
     tables.map(|(name, table)| (name, table.columns)).collect()
 }
 
@@ -367,11 +376,11 @@ mod tests {
             PROJECTION p (SELECT a, c ORDER BY a)
         ) ENGINE = MergeTree ORDER BY a;";
         let db = TempDb::new().await;
-        let file = format!("{STATISTICS}\n{ODD}");
+        let file = format!("{}\n{ODD}", *STATISTICS);
         let wanted: BTreeMap<String, String> = (wanted(&file).into_iter())
             .map(|(name, table)| (name.to_owned(), table.columns))
             .collect();
-        assert_eq!(wanted.len(), statements(STATISTICS).len() + 1);
+        assert_eq!(wanted.len(), statements(&STATISTICS).len() + 1);
         let ch = db.store().clickhouse();
         ch.query_raw(ODD).execute().await.unwrap();
         let copy = "INSERT INTO prune_stats (tbl, month, at) SELECT arrayJoin(?), 202211, 1";
