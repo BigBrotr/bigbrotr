@@ -498,7 +498,7 @@ Measured with one alias of a small relay on 6 M events, 18 M sightings and the l
 <a id="roll-up"></a>
 ## Roll-up
 
-Not built yet: #3063. The key of 19 tables has the insert day, so each insert day adds rows of its own to them, one for each cell that it touched, and nothing joins them later: `kind_day`, `relay_day`, `relay_kind_month`, `replication`, `delay_first`, `relay_lag`, `author_relay`, `relay_removal_month`, `id_checks`, `zap_month`, `zap_signer_month`, `author_counts`, `facet_month`, `relay_first`, `restricted_served`, `facet_day`, `cited_day`, `seen_day`. They grow with the days, not only with the events, and a read sums all days.
+Not built yet: #3063. The key of 18 tables has the insert day, so each insert day adds rows of its own to them, one for each cell that it touched, and nothing joins them later: `kind_day`, `relay_day`, `relay_kind_month`, `replication`, `delay_first`, `relay_lag`, `author_relay`, `relay_removal_month`, `id_checks`, `zap_month`, `zap_signer_month`, `author_counts`, `facet_month`, `relay_first`, `restricted_served`, `facet_day`, `cited_day`, `seen_day`. They grow with the days, not only with the events, and a read sums all days. `arrival_spread` grows so too, by the day on which its events came first.
 
 One insert day of a large installation, its first closed one, 2026-12-29, with events of 88 months in it (measured on staging):
 
@@ -2121,7 +2121,7 @@ The question, its columns and the statement that counts it stand in one file, `c
 
 - *What is an arrival* says the view `live_arrival`: a `live` or `live_auth` sighting of this installation (`src = 0`), as in `delay_first`. A `req`, `neg` or `import` time is never one ([#rules](#rules)), and two addresses of one relay are one relay, by the map that the statement names.
 - *An event counts once*, on the day on which it came first, and from the 8th day after it on: 7 days are over then. So the first rows are those of the insert day 8 days after the first start of collect, and until then the answer names that day (`first_day`). An arrival after the 7 days changes nothing. A live row is written within seconds, so its insert day is the day of its arrival or the next one, and a count of days reads both.
-- *An event of a removed month or kind* counts as it did before the removal, and never again when it comes again: its earlier arrivals are gone, so nothing says when it came first.
+- *An event of a removed month or kind* counts as it did before the removal, and never again when it comes again: its earlier arrivals are gone, so nothing says when it came first. Of a kind this holds for a `created_at` up to the day of the removal: nothing tells an event with a later one, a date in the future when it was removed, from a new event.
 - *Never pooled:* the time grows with the number of relays, so a row has the step of that number (2, 3, 5, 10, 20, 50) and the read gives each of them the steps of the time that hold the nearest-rank p50 and p95 and the largest one.
 
 Questions: q-65. Needs: provenance `all`, live collection. The stories of the test world hold the counts against plain loops over what the relays sent (`crates/bigbrotr/tests/world.rs`), and `spread::an_event_counts_once_by_its_relays_and_its_time` holds the edges against a direct query over `sightings`.
