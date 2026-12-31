@@ -1,18 +1,15 @@
-"""The analytics pages of v0.8 (web.md#stats, statistics.md#v08): five questions about what relays give and keep,
-each answered only on events that the relay was expected to hold or was asked for, each with its denominator; and
-their three blocks on the relay page (web.md#relay).
+"""The analytics pages of v0.8 (web.md#stats, statistics.md#v08): four questions about what relays give and keep, each
+answered only on events that the relay was expected to hold or was asked for, each with its denominator; and their three
+blocks on the relay page (web.md#relay). The page of the arrival spread has no drawing: the product has it.
 
-Files: stats-arrival-spread.html, stats-spot-checks.html, stats-deletion-compliance.html, stats-no-holder-left.html,
-stats-selective-absence.html, stats-v08.html (the questions of v0.8 on /stats), relay-analytics.html (the relay page
-with the blocks of v0.8). The states (web.md#states): stats-arrival-spread-not-recorded.html (provenance off for the
-month), stats-no-holder-left-provenance.html (provenance off, then on), stats-deletion-compliance-meta.html (kinds 5
-and 62 stored at meta), stats-selective-absence-list.html (a relay list of 3 relays), stats-analytics-monitor-only.html
+Files: stats-spot-checks.html, stats-deletion-compliance.html, stats-no-holder-left.html, stats-selective-absence.html,
+stats-v08.html (the questions of v0.8 on /stats), relay-analytics.html (the relay page with the blocks of v0.8). The states
+(web.md#states): stats-no-holder-left-provenance.html (provenance off, then on), stats-deletion-compliance-meta.html (kinds
+5 and 62 stored at meta), stats-selective-absence-list.html (a relay list of 3 relays), stats-analytics-monitor-only.html
 (monitor only), stats-deletion-compliance-as-of.html (422: a month table has no as_of).
 
 Every number is a field of its document: no total or share is computed here that the document does not carry.
 """
-import math
-
 import sample as S
 import web as W
 from routes import relay as R
@@ -70,161 +67,6 @@ def pct_or(served, not_served, rate, min_answers=20):
 
 def host(url):
     return W.relay(url)
-
-
-# ---------------------------------------------------------------- arrival spread
-# The buckets of the table: b = 0 is a spread under 1 ms; b = i is 2^(i-1) <= spread < 2^i ms (statistics.md).
-BANDS = [(2, "2", 2_104_330, 8.6, 2.0), (3, "3 to 4", 3_880_117, 9.4, 2.0), (5, "5 to 9", 3_402_881, 10.3, 2.1),
-         (10, "10 to 19", 1_204_226, 11.6, 2.2), (20, "20 to 49", 402_117, 13.0, 2.3), (50, "50 or more", 18_904, 14.6, 2.4)]
-B_MAX = 30                                              # 2^29 ms is 6.2 days: the horizon of 7 days ends in b = 30
-
-
-def apportion(total, weights):
-    s = sum(weights)
-    raw = [total * w / s for w in weights]
-    out = [int(x) for x in raw]
-    for i in sorted(range(len(raw)), key=lambda i: raw[i] - out[i], reverse=True)[:total - sum(out)]:
-        out[i] += 1
-    return out
-
-
-def raw_buckets(total, centre, sigma, kb):
-    """Events per bucket b of one band: most spreads near the centre (log2 ms), and a tail of late copies."""
-    w = [math.exp(-((b - centre) / sigma) ** 2 / 2) for b in range(B_MAX + 1)]
-    tail = 0.035 * sum(w) / 14
-    w = [x + (tail if 16 <= b <= (29 if kb < 50 else 26) else 0) for b, x in enumerate(w)]
-    w[0] = 0 if kb >= 5 else w[0]
-    return apportion(total, w)
-
-
-def bounds(b):
-    return (0, 1) if b == 0 else (2 ** (b - 1), 2 ** b)
-
-
-def nearest(raw, p):
-    """The bucket of the nearest-rank p-th value."""
-    rank, acc = math.ceil(p * sum(raw)), 0
-    for b, v in enumerate(raw):
-        acc += v
-        if acc >= rank:
-            return b
-    return len(raw) - 1
-
-
-HORIZON_MS = 7 * 86_400_000                            # the last bucket ends at the horizon of 7 days
-
-
-def shown_label(lo, hi):
-    """The words of a chart row: milliseconds up to 131,072 ms, then the unit a reader counts in."""
-    a_, b_ = bounds(lo)[0], min(bounds(hi)[1], HORIZON_MS)
-    if lo == 0:
-        return f"under {b_:,} ms"
-    return f"{a_:,} to {b_:,} ms" if b_ <= 131_072 else span_words(a_, b_).replace(NB, " ")
-
-
-# Every row of a chart is two buckets, a factor of 4 in time, so no row is wider than another and a bar is never a
-# peak by its width. The last row takes bucket 30 too: it ends at the horizon of 7 days (a factor of 4.5).
-SHOWN = [(b, b + 1) for b in range(0, 28, 2)] + [(28, B_MAX)]
-SPREAD = {kb: raw_buckets(total, c, s, kb) for kb, _, total, c, s in BANDS}
-SPREAD_JSON = "/v1/stats/arrival-spread?month=2026-11&kinds=1"
-SPREAD_SQL = ("SELECT k_band, from_ms, to_ms, sum(events) AS events\nFROM bb.arrival_spread\n"
-              "WHERE month = '2026-11-01' AND kind = 1\nGROUP BY k_band, from_ms, to_ms\nORDER BY k_band, from_ms;")
-
-
-def band_rows(kb):
-    raw = SPREAD[kb]
-    return [(shown_label(lo, hi), sum(raw[lo:hi + 1]), None, None) for lo, hi in SHOWN]
-
-
-def span_words(lo, hi):
-    """A long span in the unit a reader counts in, the unit of its end: 268,435,456 to 536,870,912 ms is 3.1 to 6.2 d."""
-    unit, size = next((u, s) for u, s in (("d", 86_400_000), ("h", 3_600_000), ("min", 60_000), ("s", 1_000), ("ms", 1))
-                      if hi >= 2 * s)
-
-    def one(v):
-        return f"{v / size:.1f}".rstrip("0").rstrip(".")
-    return f"{one(lo)} to {one(hi)}{NB}{unit}"
-
-
-def bound_cell(b, long=False):
-    """A bucket [from, to) in ms; the unit never parts from its number. long: the same span in days or hours after it."""
-    lo, hi = bounds(b)
-    out = f'<span class="nowrap">{n(lo)} to {n(hi)}{NB}<span class="unit">ms</span></span>'
-    if long and hi >= 120_000:
-        out += f' <span class="unit nowrap">({span_words(lo, hi)})</span>'
-    return out
-
-
-def spread_fields():
-    """The fields of /stats/arrival-spread: one list, for the page and for each of its states."""
-    return [W.field("month", "Created in", value="2026-11"),
-            W.field("kinds", "Only these", value="1"),
-            W.field("since", "Created from", placeholder="2026-06"),
-            W.field("until", "Created to", placeholder="2026-11"),
-            ST.as_of_field()]
-
-
-def spread_table(bands=BANDS):
-    rows = []
-    for kb, words, total, *_ in bands:
-        raw = SPREAD[kb]
-        top = max(b for b, v in enumerate(raw) if v)
-        rows.append([d(kb), words, n(total), bound_cell(nearest(raw, .5)), bound_cell(nearest(raw, .95)),
-                     bound_cell(top, long=True)])
-    return W.table([C("Band <code>k_band</code>", "key"), C("Relays with a live arrival", "words"),
-                    C("Events", "num"), C("p50", "val", br=True), C("p95", "val"), C("Largest", "val")],
-                   rows, size="wide", dense=True)
-
-
-SPREAD_Q = "How long until an event is on more relays?"
-SPREAD_CLI = "arrival-spread --month 2026-11 --kinds 1"
-SPREAD_MEANING = ("For one event, the time between its first and its last local live arrival on distinct relays within 7 "
-                  "days of the first one.")
-SPREAD_HOW = [
-    "Only live arrivals count, at this host, on the relays it holds live sockets to: a <code>req</code>, "
-    "<code>neg</code> or import time is never an arrival. Clients send to several relays, other clients send "
-    "again, and some relays copy from others.",
-    "An event is in the band of the number of relays with a live arrival of it. The spread grows with the number of "
-    "relays, so two bands are never pooled: there is no line for all events.",
-    "Each value is a bucket of the table, <code>[from, to)</code> in milliseconds; the buckets double. The last "
-    f"bucket ends at the horizon of {q(7, 'd')}.",
-    f"Each row of a chart is two buckets, a factor of {d(4)} in time, so every row but the first and the last has the "
-    "same width on a log scale. Each band is drawn on its own scale: compare the shapes, not the bar lengths.",
-    "Another host sees other spreads.",
-]
-SPREAD_RELATED = [("How late does an event arrive here?", "/stats/delay"), ("Which relays deliver first?", "/stats/first-arrival"),
-                  ("What share is on one relay only?", "/stats/replication")]
-SPREAD_FACTS = [f"kind {d(1)}", d(S.MONTH), "live arrivals at this host only"]
-
-
-def spread_answer():
-    b34 = SPREAD[3]
-    return ST.answer([
-        dict(label=f"Events with a live arrival on 2 relays or more, {d(S.MONTH)}", num=W.big(sum(b[2] for b in BANDS)),
-             lines=[f"{n(sum(b[2] for b in BANDS))} events of kind {d(1)}"]),
-        dict(label="Half of the events on 3 to 4 relays, within", num=q(f"{bounds(nearest(b34, .5))[1]:,}", "ms"),
-             lines=[f"the bucket {bound_cell(nearest(b34, .5))}"]),
-        dict(label="95 % of them, within", num=q(f"{bounds(nearest(b34, .95))[1]:,}", "ms"),
-             lines=[f"the bucket {bound_cell(nearest(b34, .95))}"]),
-    ], W.src(["bb.arrival_spread"], json=SPREAD_JSON, sql=SPREAD_SQL))
-
-
-def spread_page():
-    charts = W.group(
-        "spread", "Events by spread, one chart per band", None,
-        *[W.block(f"k{kb}", f"Band {d(kb)}: {words} relays", W.chart(f"an-spread-{kb}"),
-                  aside=f"{n(total)} events", span=6, h=3) for kb, words, total, *_ in BANDS])
-    bands = W.block("bands", "By band of the number of relays", spread_table(),
-                    aside=f"kind {d(1)}{SEP}by <code>created_at</code>, {d(S.MONTH)}", span=12,
-                    source=W.src(["bb.arrival_spread"], json=SPREAD_JSON, sql=SPREAD_SQL))
-    form = ST.change_block("/stats/arrival-spread", spread_fields(), month_links("/stats/arrival-spread", "&kinds=1"), span=12)
-    return ST.qpage("stats-arrival-spread.html", "/stats/arrival-spread", SPREAD_Q, "speed", json=SPREAD_JSON,
-                    cli=f"bigbrotr stats {SPREAD_CLI}", facts=SPREAD_FACTS, answer_=spread_answer(), meaning_=SPREAD_MEANING,
-                    main=[bands, form], extra=charts, how=SPREAD_HOW, how_more=how_more("arrival-spread"),
-                    use_=use("arrival-spread", "2026-11, kinds 1", "params none", SPREAD_CLI, SPREAD_JSON, True, sql=SPREAD_SQL),
-                    related_=SPREAD_RELATED,
-                    description=(f"Kind 1, {S.MONTH}: the time from the first to the last live arrival of an event across "
-                                 f"relays, per band of the number of relays. Data to {S.COMPLETE_TO}."))
 
 
 # ---------------------------------------------------------------- spot checks: what a relay answered when asked again by id
@@ -731,21 +573,6 @@ def sa_list_page():
                     state="a relay list of 3 relays in place of the registry")
 
 
-# ---------------------------------------------------------------- arrival spread, not recorded
-def spread_not_recorded_page():
-    note = W.notice("note", f"Not recorded: provenance was off in {d(S.MONTH)}",
-                    f"Provenance is <code>off</code> since {W.day('2026-10-14')}, so this installation keeps no sighting "
-                    "and no arrival time: the spread of an event across relays was not recorded. It is not a spread of 0.",
-                    "Turning provenance on records arrivals from the apply of the change on; it cannot bring back the "
-                    "months before.",
-                    ways=['[collect] provenance = "all"', "bigbrotr config check", APPLY])
-    form = ST.change_block("/stats/arrival-spread", spread_fields(), span=12)
-    return ST.qpage("stats-arrival-spread-not-recorded.html", "/stats/arrival-spread", SPREAD_Q, "speed", json=SPREAD_JSON,
-                    cli=f"bigbrotr stats {SPREAD_CLI}", facts=SPREAD_FACTS, note=note, meaning_=SPREAD_MEANING, main=[form],
-                    how=SPREAD_HOW, how_more=how_more("arrival-spread"), related_=SPREAD_RELATED, public=False,
-                    state="provenance off for the month")
-
-
 # ---------------------------------------------------------------- monitor only
 def monitor_page():
     note = W.notice("note", "Not collected: this installation runs only the census",
@@ -757,7 +584,7 @@ def monitor_page():
     return ST.qpage("stats-analytics-monitor-only.html", "/stats/no-holder-left", NHL_Q, "removal", json=NHL_JSON, cli=None,
                     facts=NHL_FACTS[:2], complete_words="not collected", note=note, meaning_=NHL_MEANING, how=NHL_HOW,
                     how_more=how_more("no-holder-left"), related_=NHL_RELATED, public=False, disabled=W.MONITOR_OFF,
-                    state="monitor only (the same words on the five pages of v0.8)")
+                    state="monitor only (the same words on the four pages of v0.8)")
 
 
 # ---------------------------------------------------------------- the questions at v0.8
@@ -767,8 +594,8 @@ def v08_rows():
     d11 = next(r for r in DC if r[0] == S.RELAY and r[1] == 1)
     m = d(S.MONTH)
     return [
-        ("speed", "/stats/arrival-spread", "How long until an event is on more relays?",
-         f"kind {d(1)}, {m}, {d(3)} to {d(4)} relays: half of the events within {bound_cell(nearest(SPREAD[3], .5))}", None, "", None),
+        ("speed", "/stats/arrival-spread", "How fast does an event spread to other relays?",
+         f"kind {d(1)}, {m}, {d(3)} to {d(4)} relays: half of the events within {q('1,024', 'ms')}", None, "", None),
         ("removal", "/stats/spot-checks", "Do relays serve what they announce?",
          f"asked in {m}: {n(IDC_RELAYS)} relays with spot checks", None, "", None),
         ("removal", "/stats/deletion-compliance", "Do relays remove what authors delete?",
@@ -860,15 +687,6 @@ def relay_page():
 
 
 # ---------------------------------------------------------------- the charts of these pages
-CHARTS = {f"an-spread-{kb}": {"form": "hbars", "src": ["bb.arrival_spread"], "asof": S.AS_OF, "src_line": False,
-                              "data": {"rows": band_rows(kb), "what": f"Events by arrival spread, band {kb}",
-                                       # the words of the six charts are said once, in the intro of their group
-                                       "above": f"events by spread across {words} relays; this band's own scale; "
-                                                f"kind 1, created {S.MONTH}",
-                                       "tip": "events", "col_label": "Spread", "col_value": "Events"}}
-          for kb, words, *_ in BANDS}
-
-
 def nhl_more(prov=None):
     """The other fields of each month, in the numbers of the chart: the chart draws none_left, the table has all four."""
     def col(i):
@@ -880,6 +698,7 @@ HOLDER = ("a holder is a relay with a sighting of the event; an event counts onl
           "first sighting there and its latest audit found the event gone with no cause")
 
 
+CHARTS = {}
 CHARTS["an-nhl-month"] = {"form": "hbars", "src": ["bb.no_holder_left"], "asof": S.AS_OF, "src_line": False,
                           "data": {"rows": [(m, NHL[m][3], None, None) for m in NHL], "more": nhl_more(),
                                    "what": "Events no audited holder still has, per month",
@@ -894,14 +713,10 @@ CHARTS["an-nhl-provenance"] = {"form": "hbars", "src": ["bb.no_holder_left"], "a
                                         "below": HOLDER,
                                         "tip": "events", "col_label": "Month", "col_value": "No audited holder has it"}}
 # the JSON and SQL of each chart (charts.py reads API through chart_data): its source line links them
-API = {f"an-spread-{kb}": (SPREAD_JSON, "SELECT from_ms, to_ms, sum(events) AS events\nFROM bb.arrival_spread\n"
-                                        f"WHERE month = '2026-11-01' AND kind = 1 AND k_band = {kb}\n"
-                                        "GROUP BY from_ms, to_ms\nORDER BY from_ms;")
-       for kb, *_ in BANDS}
-API["an-nhl-month"] = API["an-nhl-provenance"] = (NHL_JSON, NHL_SQL)
+API = {"an-nhl-month": (NHL_JSON, NHL_SQL), "an-nhl-provenance": (NHL_JSON, NHL_SQL)}
 
 
 def pages():
-    return [spread_page(), idc_page(), dc_page(), nhl_page(), sa_page(), index_page(), relay_page(),
-            spread_not_recorded_page(), nhl_provenance_page(), dc_meta_page(), sa_list_page(), monitor_page(),
+    return [idc_page(), dc_page(), nhl_page(), sa_page(), index_page(), relay_page(),
+            nhl_provenance_page(), dc_meta_page(), sa_list_page(), monitor_page(),
             dc_as_of_page()]

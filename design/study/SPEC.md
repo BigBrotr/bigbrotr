@@ -299,8 +299,7 @@ Open points of the product pages. Each is a "could": taste or polish, no wrong f
 - `stats-replication`, `stats-delay`: the order of the By kind rows is not explained, and the selected kind is not marked.
 - `stats-delay` at 390 px: "the rest" stays on the events line where the other rows wrap.
 - Forms of the statistics: legends write the parameter in brackets ("One row per (period)"), labels do not.
-- Forms of the statistics: a hint under one field sets the height of the whole row, so Show starts 40 to 60 px under the last field (`stats-relay-reach`, `stats-zaps`, `stats-arrival-spread`).
-- `stats-arrival-spread`: each row of a band chart joins two buckets of the table, so the chart is coarser than the table under it.
+- Forms of the statistics: a hint under one field sets the height of the whole row, so Show starts 40 to 60 px under the last field (`stats-relay-reach`, `stats-zaps`).
 - `stats-no-holder-left`: one count in two forms ("15.1 M" in the figure, the exact count in the table).
 - `stats-relay-reach`, `relay-reach`: the median columns do not repeat "30 d"; the window is in the title of the page and of the block.
 - `rank-from`: the block "From another key" holds only the form.

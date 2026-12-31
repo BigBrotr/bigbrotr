@@ -256,7 +256,6 @@ DRAWN.update({
 
 # analytics: the routes of the analytics pages of v0.8 (tools/routes/analytics.py)
 DRAWN.update({
-    "/stats/arrival-spread": "stats-arrival-spread.html",
     "/stats/deletion-compliance": "stats-deletion-compliance.html",
     "/stats/no-holder-left": "stats-no-holder-left.html",
     "/stats/selective-absence": "stats-selective-absence.html",
