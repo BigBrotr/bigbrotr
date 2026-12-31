@@ -36,7 +36,7 @@ use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::health::{self, Words};
 use crate::pg::rows::job;
 use crate::pg::rows::open_epoch::{self, BodyWriter};
-use crate::pg::rows::own_events::{self, Publication};
+use crate::pg::rows::own_events;
 use crate::pg::rows::path_pace;
 use crate::pg::rows::registry;
 use crate::pg::rows::relay_status::{
@@ -448,32 +448,10 @@ impl Coordination {
         .await
     }
 
-    /// `own_events::signer`.
-    pub async fn own_signer(&self) -> Result<Option<[u8; 32]>, Error> {
+    /// `own_events::signers`.
+    pub async fn own_signers(&self) -> Result<Vec<own_events::Signer>, Error> {
         self.run(Again::Always, |c| async move {
-            let signer = own_events::signer(&c).await;
-            (c, signer)
-        })
-        .await
-    }
-
-    /// `own_events::has`.
-    pub async fn has_own(&self, publication: Publication) -> Result<bool, Error> {
-        self.run(Again::Always, |c| async move {
-            let has = own_events::has(&c, publication).await;
-            (c, has)
-        })
-        .await
-    }
-
-    /// `own_events::signers_of`.
-    pub async fn own_signers(
-        &self,
-        publication: Publication,
-        pubkeys: &[[u8; 32]],
-    ) -> Result<Vec<[u8; 32]>, Error> {
-        self.run(Again::Always, |c| async move {
-            let signers = own_events::signers_of(&c, publication, pubkeys).await;
+            let signers = own_events::signers(&c).await;
             (c, signers)
         })
         .await
@@ -515,12 +493,11 @@ impl Coordination {
     /// `own_events::versions`.
     pub async fn own_versions(
         &self,
-        publications: &[Publication],
         pubkeys: &[[u8; 32]],
         addrs: Option<&[String]>,
     ) -> Result<Vec<own_events::Version>, Error> {
         self.run(Again::Always, |c| async move {
-            let versions = own_events::versions(&c, publications, pubkeys, addrs).await;
+            let versions = own_events::versions(&c, pubkeys, addrs).await;
             (c, versions)
         })
         .await

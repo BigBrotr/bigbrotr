@@ -164,18 +164,18 @@ impl Reads<'_> {
         f: &Filter,
         page: Option<Key>,
     ) -> Result<(Vec<(Key, String)>, Option<Key>), ReadError> {
-        let owned = self.owned(f).await?;
-        let own = match &owned {
-            Some(owned) => self.own(f, owned, page, usize::from(f.limit)).await?,
-            None => Vec::new(),
+        let keys = self.owned(f);
+        let own = match keys.is_empty() {
+            true => Vec::new(),
+            false => self.own(f, &keys, page, usize::from(f.limit)).await?,
         };
         let (mut rows, mut next) = self.bodies_of_page(f, page, None).await?;
-        if let Some(owned) = &owned {
+        if !keys.is_empty() {
             // the row over the `limit` says that there are more, also when the own versions replace rows of this page
             if next.is_none() && rows.len() > usize::from(f.limit) {
                 next = rows.last().map(Body::key).transpose()?;
             }
-            let held = self.held(owned, &rows).await?;
+            let held = self.held(&keys, &rows).await?;
             rows.retain(|row| row.version().is_none_or(|copy| !held.has_for(&copy)));
             // the copies of events with no versions, such as a deletion
             let ids: HashSet<&str> = own.iter().map(|own| own.id.as_str()).collect();
@@ -220,10 +220,11 @@ impl Reads<'_> {
     }
 
     async fn count_of(&mut self, f: &Filter) -> Result<u64, ReadError> {
-        let Some(owned) = self.owned(f).await? else {
+        let keys = self.owned(f);
+        if keys.is_empty() {
             return self.number(f).await;
-        };
-        let (own, rest) = self.own_set(f, &owned).await?;
+        }
+        let (own, rest) = self.own_set(f, &keys).await?;
         let rest = match rest {
             Some(rest) => self.number(&rest).await?,
             None => 0,
@@ -267,10 +268,11 @@ impl Reads<'_> {
     }
 
     async fn ids_of(&mut self, f: &Filter, most: usize) -> Result<Vec<(u64, EventId)>, ReadError> {
-        let Some(owned) = self.owned(f).await? else {
+        let keys = self.owned(f);
+        if keys.is_empty() {
             return self.ids(f, most).await;
-        };
-        let (mut ids, rest) = self.own_set(f, &owned).await?;
+        }
+        let (mut ids, rest) = self.own_set(f, &keys).await?;
         if let Some(rest) = rest {
             ids.extend(self.ids(&rest, most).await?);
         }

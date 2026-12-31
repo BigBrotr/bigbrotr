@@ -7,6 +7,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use bigbrotr_core::doc::AccessMode;
 use bigbrotr_core::nip19::{self, Input};
+use bigbrotr_query::Publication;
 use bigbrotr_query::filter::{DEFAULT_LIMIT, MAX_LIMIT};
 use serde::Serialize;
 use tokio::sync::Mutex;
@@ -99,17 +100,19 @@ async fn write(app: &App) -> Result<String, Problem> {
     let about = &app.installation.about;
     let contact = about.contact.as_deref();
     let key = contact.and_then(key_of);
-    let signs = app.own_key().await?;
+    let signers = app.own_signers().await?;
+    let of = |publication| signers.iter().find(|s| s.publication == publication);
+    let monitor = of(Publication::Nip66);
     let supported_nips = [
         (1, true),
         (11, true),
         (42, true),
         (45, true),
         (50, has_search),
-        (66, signs.is_some()),
+        (66, monitor.is_some()),
         (67, true),
         (77, true),
-        (85, app.serves_ranks().await?),
+        (85, of(Publication::Nip85).is_some()),
     ];
     let document = Document {
         name: app.installation.name().unwrap_or("a BigBrotr installation"),
@@ -123,7 +126,7 @@ async fn write(app: &App) -> Result<String, Problem> {
         version: &about.software.version,
         contact: contact.filter(|_| key.is_none()),
         pubkey: key,
-        signs: signs.map(|key| hex::encode(key.0)),
+        signs: monitor.map(|signer| hex::encode(signer.pubkey)),
         supported_nips: supported_nips
             .into_iter()
             .filter_map(|(nip, is_served)| is_served.then_some(nip))
