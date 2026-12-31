@@ -591,7 +591,7 @@ async fn jobs_go_between_two_partitions() {
             ..daily("compaction", Work::Compaction)
         },
     ];
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     events(&db, JANUARY, 20).await;
     events(&db, JANUARY - 1_000, 20).await;
@@ -633,7 +633,7 @@ async fn a_compaction_comes_back_soon_after_a_late_live() {
         go_ahead: false,
         ..daily("compaction", Work::Compaction)
     }];
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     events(&db, JANUARY, 20).await;
     repeats(&db).await;
@@ -948,7 +948,7 @@ async fn backup_under_a_disk_guard() {
 // and docs/spec/flow.md#disk (4/3 and 5/3 of `disk_free_min`), the free space of `system.disks`, `derived`, `rank_runs`.
 #[tokio::test]
 async fn daily_statistics_go_on_past_the_history_guard() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let relay = relay(&db, "a").await;
     let day = |n: i64| JUNE + n * DAY_MS;
@@ -1131,7 +1131,7 @@ async fn in_the_day<'a>(db: &'a TempDb, facts: &Facts, min: u64) -> Maintain<'a>
 // of truth: docs/spec/flow.md#jobs-wait, the last run and the `governor` row written here.
 #[tokio::test]
 async fn a_due_backup_waits_for_the_day() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let s3 = s3(&db).await;
     admin(&db, 0).await;
     let _lock = db.store().collect_lock().await.unwrap();
@@ -1176,7 +1176,7 @@ async fn a_backup_does_not_wait_for_a_job_that_stands_still() {
         (Some(Bulk::Stop), true),
         (Some(Bulk::Days), false),
     ] {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let s3 = s3(&db).await;
         admin(&db, 0).await;
         let _lock = db.store().collect_lock().await.unwrap();
@@ -1305,7 +1305,7 @@ async fn announce_cancels_bulk() {
 // fire), the rows read here.
 #[tokio::test]
 async fn a_lost_lock_holds_back_no_alert() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = db.postgres_url();
     let mut m = maintain(&db, &url, courier(None, None)).await;
     let store = db.store_as("census").await;
@@ -1496,7 +1496,7 @@ async fn a_stopped_prune_ends_at_a_tick() {
 // 1"), the rows of `job` and `derived`, and a count of `events` against `id_index`.
 #[tokio::test]
 async fn queued_locator_is_rebuilt() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let stored = synthetic_at(5, JANUARY);
     Box::pin(import(&db, [block(&stored)])).await;
@@ -1605,7 +1605,7 @@ async fn queued_locator_is_rebuilt() {
 // does. Source of truth: docs/spec/code.md#maintain-jobs, the rows of `job` read here.
 #[tokio::test]
 async fn a_failing_locator_stops_no_other() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     Box::pin(import(&db, [block(&synthetic_at(5, JANUARY))])).await;
     let _lock = db.store().collect_lock().await.unwrap();
@@ -1652,7 +1652,7 @@ async fn a_failing_locator_stops_no_other() {
 // its hour again. Source of truth: the starts of the job, and the events with no row in `id_index`.
 #[tokio::test]
 async fn a_rebuild_goes_on_once_a_damaged_part_is_out() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     Box::pin(import(&db, [block(&synthetic_at(5, JANUARY))])).await;
     let _lock = db.store().collect_lock().await.unwrap();
@@ -1781,7 +1781,7 @@ async fn daily_jobs() {
 // docs/spec/code.md#maintain-jobs, and the `job` rows by SQL.
 #[tokio::test]
 async fn a_refetch_goes_in_steps() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let mut m = working(&db, no_target()).await;
     collect(&db, 0, Bulk::Pause, NOW).await;
@@ -1819,7 +1819,7 @@ async fn a_refetch_goes_in_steps() {
 // not before. Source of truth: docs/spec/code.md#maintain-jobs, the status row and `alert_state` read here.
 #[tokio::test]
 async fn a_failing_job_stops_no_other() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let facts = Facts {
         backup_url: Some("s3://none/none?endpoint=http://127.0.0.1:9".to_owned()),
@@ -1854,7 +1854,7 @@ async fn a_failing_job_stops_no_other() {
 // here, docs/spec/code.md#maintain-jobs.
 #[tokio::test]
 async fn starts_count_the_kills() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let m = working(&db, no_target()).await;
     let with = Arc::clone(&m.jobs.with);
@@ -1885,7 +1885,7 @@ async fn starts_count_the_kills() {
 // here, docs/spec/code.md#maintain-jobs.
 #[tokio::test]
 async fn starts_end_with_their_work() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let mut m = working(&db, no_target()).await;
     let (_, after) = until_idle(&mut m, NOW).await;
@@ -1908,7 +1908,7 @@ async fn starts_end_with_their_work() {
 // docs/spec/code.md#maintain-jobs, the three rows with no signature written here.
 #[tokio::test]
 async fn a_wrong_row_raises_scrub_failed() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     // A source can state a `lean` event: with no content its id cannot be checked. These three have no signature.
     let mut unsigned = Block::default();
@@ -1942,7 +1942,7 @@ async fn a_wrong_row_raises_scrub_failed() {
 // the `xmin` of the rows of `part_snapshot`.
 #[tokio::test]
 async fn two_maintains_run_one_heavy_job() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     events(&db, JANUARY, 3).await;
     let mut first = working(&db, no_target()).await;
@@ -2306,7 +2306,7 @@ async fn a_failed_month_holds_back_no_other() {
 #[tokio::test]
 async fn month_end_waits_for_space() {
     static MONTHLY: [Job; 1] = [daily("monthly", Work::Monthly)];
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     // The day on which May ended, and the one before it as the last run of the table.
     let day = JUNE / DAY_MS;
@@ -2399,7 +2399,7 @@ fn seed(seed: usize) -> View {
 // record with no run.
 #[tokio::test]
 async fn the_last_word_on_the_ranking_stands() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let last = json!({ "run": 412, "as_of": "2027-06-01", "passes": 84, "converged": true });
     let said =
@@ -2458,7 +2458,7 @@ async fn ranking_alone(db: &TempDb, now: i64) -> Maintain<'_> {
 // docs/spec/statistics.md#rank ("The job"); the part cut here on the disk of the engine.
 #[tokio::test]
 async fn a_broken_run_is_dropped() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let relay = relay(&db, "a").await;
     let day = |n: i64| JUNE + n * DAY_MS;
@@ -2629,7 +2629,7 @@ async fn backup_between_steps_of_the_ranking() {
 // bytes an edge and 24 a node.
 #[tokio::test]
 async fn rank_daily_after_follow_span() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let relay = relay(&db, "a").await;
     let day = |n: i64| JUNE + n * DAY_MS;
@@ -2749,7 +2749,7 @@ async fn rank_daily_after_follow_span() {
 // with its tries and the next one until a run is made. Source of truth: docs/spec/statistics.md#rank ("The job"), the times of the looks here.
 #[tokio::test]
 async fn the_due_time_stands() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let relay = relay(&db, "a").await;
     let day = |n: i64| JUNE + n * DAY_MS;
@@ -2987,7 +2987,7 @@ async fn nip85_after_converged_run_only() {
             .try_into()
             .unwrap()
     };
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let relay = relay(&db, "a").await;
     let day = |n: i64| JUNE + n * DAY_MS;
@@ -3125,7 +3125,7 @@ async fn table_rows(db: &TempDb, table: &str) -> Vec<String> {
 // and the table of docs/spec/code.md#maintain-jobs; the one round written here, which ends after the day.
 #[tokio::test]
 async fn day_of_the_census() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let round = JUNE + DAY_MS - MINUTE_MS;
     for sql in [
@@ -3160,7 +3160,7 @@ async fn day_of_the_census() {
 // reads the record month by month and not day by day.
 #[tokio::test]
 async fn jobs_without_collect() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let (a, b) = (relay(&db, "a").await, relay(&db, "b").await);
     let may = u64::try_from(JUNE / 1000).unwrap() - 20 * 86_400;
@@ -3227,7 +3227,7 @@ async fn jobs_without_collect() {
 // the arithmetic of this test on the derived shares.
 #[tokio::test]
 async fn slice_size_from_shares() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let seeds = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/example.toml");
     let example = std::fs::read_to_string(seeds).unwrap();
     for (memory, about) in [("11GB", 5_800_000_u64), ("3GB", 1_200_000)] {
@@ -3294,7 +3294,7 @@ async fn keep_rows(db: &TempDb) -> Vec<String> {
 // Source of truth: docs/spec/config.md#keep, the months planted here, `system.parts`.
 #[tokio::test]
 async fn keep_removes_a_month_a_day() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     five_months(&db).await;
     let held = async || -> Vec<String> {
@@ -3331,7 +3331,7 @@ async fn keep_removes_a_month_a_day() {
 // docs/spec/data.md#postgresql ("The `keep` announcement"), the months planted here.
 #[tokio::test]
 async fn a_changed_keep_runs_at_start() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     five_months(&db).await;
     for (day, last) in [(1, Keep::default()), (2, keep_months(6))] {
@@ -3802,7 +3802,7 @@ async fn migration_stays_with_clickhouse_down() {
 // status row and the sizes of the engine.
 #[tokio::test]
 async fn text_index_follows_the_key() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let with_key = async |m: &mut Maintain<'_>, search: Option<KindRuns>| {
         let store = db.store_as(&name(&db)).await;
@@ -3880,7 +3880,7 @@ async fn text_index_follows_the_key() {
 // of the engine after the schema file, and the granules that the index leaves for a word of no event.
 #[tokio::test]
 async fn a_build_of_an_index_that_is_gone_starts_again() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let _lock = db.store().collect_lock().await.unwrap();
     let mut m = working(&db, no_target()).await;
@@ -3937,7 +3937,7 @@ async fn a_build_of_an_index_that_is_gone_starts_again() {
 // that the engine refuses are in `search_failed_inserts` of the store.
 #[tokio::test]
 async fn search_memory_stop() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let with_key = async |m: &mut Maintain<'_>, search: Option<KindRuns>| {
         let store = db.store_as(&name(&db)).await;
@@ -4050,7 +4050,7 @@ async fn lag_stats() {
             ..daily("rebuilds", Work::Rebuilds)
         },
     ];
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let relay = relay(&db, "a").await;
     let may = u64::try_from(JUNE / 1000).unwrap() - 20 * 86_400;
@@ -4127,7 +4127,7 @@ async fn lag_compact() {
         go_ahead: false,
         ..daily("compaction", Work::Compaction)
     }];
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     events(&db, JANUARY, 20).await;
     repeats(&db).await;
@@ -4198,7 +4198,7 @@ async fn lag_compact() {
 // ("Backup runs"), the rows planted here by SQL.
 #[tokio::test]
 async fn lag_backup() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let (mut m, registry) = lagging(&db, &[]).await;
     m.target = Some("file");
@@ -4231,7 +4231,7 @@ async fn lag_backup() {
 // test writes.
 #[tokio::test]
 async fn a_spill_is_told() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let mut m = working(&db, no_target()).await;
     collect(&db, 0, Bulk::Pause, NOW).await;
@@ -4286,7 +4286,7 @@ async fn a_spill_is_told() {
 // engine), docs/spec/statistics.md#spills, the row of `system.query_log` that the test writes.
 #[tokio::test]
 async fn a_job_that_ended_holds_no_tick() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let (hold, held) = tokio::sync::watch::channel(false);
     let (store, own) = tokio::join!(behind(&db, held.clone()), behind(&db, held));
