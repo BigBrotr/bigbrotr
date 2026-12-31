@@ -2,8 +2,8 @@
 //! at the end of the job of a closed insert day. `deletion` keeps what the record had of each event id that a request
 //! names, so a day looks up its new requests and its new events, and no older one but after a removal.
 
+use bigbrotr_core::clock;
 use bigbrotr_core::policy::RESTRICTED;
-use bigbrotr_core::{clock, unix_ms};
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::locator::{self, Look};
 use bigbrotr_store::ops::doctor::{self, Day};
@@ -130,7 +130,7 @@ async fn look_up(job: Job<'_>, session: &Session, d: u16) -> Result<(), Error> {
         ("d", d.into()),
         // no day after a look at every request: it finds what arrived too
         ("d1", (last + 1).into()),
-        ("at", unix_ms(clock::now()).into()),
+        ("at", clock::now_ms().into()),
         ("every", every.into()),
         ("again", (removal.is_none() || removal != removed).into()),
         ("removed", (removal != Some(0)).into()),

@@ -34,16 +34,23 @@ async fn map_cdn_apart() {
     };
     // 1, 2 and 3 in Germany, 4 and 5 in the United States; `said` joins the cells of a row
     let countries = words("countries");
-    for row in ["1 DE360.0 %", "2 US240.0 %", "1 relay has no place"] {
+    for row in [
+        "1 Germany (DE)360.0 %",
+        "2 United States (US)240.0 %",
+        "1 relay has no place",
+    ] {
         assert!(countries.contains(row), "{row}: {countries}");
     }
     let numbers = words("numbers");
-    assert!(numbers.contains("DE33US22"), "{numbers}");
+    assert!(
+        numbers.contains("Germany (DE)33United States (US)22"),
+        "{numbers}"
+    );
     // 6 and 7 are behind one address
     let answer = words("main");
     for part in [
         "2 countries have a known relay",
-        "60.0 % of the relays with a place are in DE",
+        "60.0 % of the relays with a place: Germany (DE)",
         "2 behind a CDN, on 1 address, in no country",
     ] {
         assert!(answer.contains(part), "{part}: {answer}");
@@ -61,10 +68,7 @@ async fn map_cdn_apart() {
 
     // the census has ended no day
     let days = words("answered");
-    assert!(
-        days.contains("Relays that answered, by network: not yet"),
-        "{days}"
-    );
+    assert!(days.contains("Not counted yet."), "{days}");
 
     assert_eq!(asked(addr, "/map?scope=all", OPS).await.status, 400);
 
@@ -84,7 +88,7 @@ async fn map_cdn_apart() {
         counts["scope"].as_str().unwrap()
     );
     let stats = tags(asked(addr, "/stats", OPS).await.text());
-    let answer = answer_of(&stats, "Where do the relays answer from?");
+    let answer = answer_of(&stats, "Relays by country and network: where they are");
     assert_eq!(answer, said, "{counts}");
 
     // the registry still has the places when the configuration names no geo database: the map shows none, and so does the
@@ -92,7 +96,7 @@ async fn map_cdn_apart() {
     let app = private(&db, query(&db, "bigbrotr").await).await;
     let addr = start(app, http::api(), web::pages()).await;
     let stats = tags(asked(addr, "/stats", OPS).await.text());
-    let answer = answer_of(&stats, "Where do the relays answer from?");
+    let answer = answer_of(&stats, "Relays by country and network: where they are");
     assert!(answer.starts_with("clearnet has the most: "), "{answer}");
 }
 

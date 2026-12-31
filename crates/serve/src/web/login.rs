@@ -8,17 +8,17 @@ use axum::body::Bytes;
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use bigbrotr_core::{clock, unix_ms};
+use bigbrotr_core::clock;
 
 use super::blocks::Title;
 use super::fmt;
 use super::head::Context;
 use super::html::Html;
-use super::page::{Page, Reader};
+use super::page::{Page, Place, Reader};
 use crate::access::{SESSION_S, end_session};
 use crate::http::{App, Client, Problem, params};
 
-pub(super) const PATH: &str = "/login";
+pub(super) const PATH: &str = Place::Login.path();
 
 #[derive(Template)]
 #[template(path = "login.html")]
@@ -93,7 +93,7 @@ fn open(app: &App, context: Context, client: Client, secret: &str) -> Result<Res
             .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         return Ok(response);
     };
-    let now_s = u64::try_from(unix_ms(clock::now()) / 1000).unwrap_or_default();
+    let now_s = u64::try_from(clock::now_ms() / 1000).unwrap_or_default();
     let mut response = home();
     let session = app.access.open_session(&token, now_s, client.is_https);
     response.headers_mut().insert(header::SET_COOKIE, session);
@@ -108,15 +108,11 @@ fn home() -> Response {
 fn page(context: Context, refused: bool) -> Html {
     Html::of(&LoginPage {
         page: Page {
-            title: "Operator login".to_owned(),
+            title: Place::Login.name().to_owned(),
             context,
             ..Page::default()
         },
-        title: Title {
-            kind: "Operator login".to_owned(),
-            ..Title::default()
-        }
-        .into(),
+        title: Title::at(Place::Login).into(),
         refused,
         hours: (SESSION_S / 3600).to_string(),
     })

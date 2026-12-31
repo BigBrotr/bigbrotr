@@ -12,7 +12,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::relay_state::Words;
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_core::{RelayId, clock, unix_ms};
+use bigbrotr_core::{RelayId, clock};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -289,7 +289,7 @@ fn any<T: PartialEq>(set: &[T], v: &T) -> bool {
 
 /// The collected relays whose URL is no secret (docs/spec/census.md#url-rules, R11), by URL.
 pub async fn collected_relays(door: Door<'_>, collect: &Collect) -> Result<Vec<RelayUrl>, Error> {
-    let now_ms = unix_ms(clock::now());
+    let now_ms = clock::now_ms();
     let registry = registry::all(door.store, collect, now_ms, Log::LeftOut).await?;
     let mut relays: Vec<RelayUrl> = registry
         .iter()

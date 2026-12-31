@@ -512,4 +512,4 @@ Owner steps: the owner opens the small PR and closes #2241 when the small PR is 
 <a id="open"></a>
 ## Open points
 
-- `rtt-read` under this installation's own load. The census `read` runs while collect may read history from the same host, and a relay that queues the requests of one address then answers this monitor more slowly than a client with no load. The `open` rows hold `host_sockets`. The 7-day run of v1.0 compares, per software family, the median `read` time of the rows with and without a history session of this installation on the host; when they differ, only the idle rows enter the published median.
+- `rtt-read` under this installation's own load. The census `read` runs while collect may read history from the same host, and a relay that queues the requests of one address then answers this monitor more slowly than a client with no load. The `open` rows hold `host_sockets`. The 7-day run compares, per software family, the median `read` time of the rows with and without a history session of this installation on the host; when they differ, only the idle rows enter the published median.

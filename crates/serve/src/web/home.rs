@@ -6,13 +6,13 @@ use std::sync::Arc;
 
 use askama::Template;
 use axum::extract::State;
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{
     By, Change, CollectionRole, FirstCount, Headline, Last, MissingWord, Moved, Period,
     RelayCountsDoc, RelayScope, RelaysBy, RoleState, Seen, Sightings, StatsEventsDoc,
     StatsSummaryDoc, StatusDoc, StatusHour, StatusHoursDoc, SummaryItem,
 };
 use bigbrotr_core::time::{Axis as Along, Date, End, Time, created_day, parse};
-use bigbrotr_core::{clock, unix_ms};
 use bigbrotr_query::stats::{
     self, EventsAsk, GroupsAsk, Paging, Range, Since, Sort, SummaryAsk, When,
 };
@@ -25,15 +25,25 @@ use super::go;
 use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::movement;
-use super::page::Page;
-use super::question;
+use super::page::{Page, Place};
+use super::question::{self, is_low_number};
 use super::relay_cells as cells;
-use super::state::{self, Lens};
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem};
 
 pub(super) const PATH: &str = "/";
 const TITLE: &str = "The Nostr network as this installation sees it";
+
+/// The pages that the home leads to at its end.
+const WAYS: [Place; 7] = [
+    Place::Relays,
+    Place::Kinds,
+    Place::Statistics,
+    Place::Coverage,
+    Place::Map,
+    Place::Ranking,
+    Place::About,
+];
 /// The largest kinds that the page names.
 const KINDS: usize = 5;
 /// The months of a small chart at most, and the days of the charts of days, the last closed one with them.
@@ -53,7 +63,7 @@ pub(super) async fn home(
     p.one("tables", params::word::<String>);
     p.done()?;
     let (q, budget) = (visit.query(), visit.budget());
-    let now_ms = unix_ms(clock::now());
+    let now_ms = clock::now_ms();
     let roles = q.collection().await?.roles;
     let collects = roles.contains(&CollectionRole::Collect);
     let only_checks = !collects && roles.contains(&CollectionRole::Census);
@@ -78,7 +88,7 @@ pub(super) async fn home(
         first_count,
         ..Known::default()
     };
-    known.up = known.unless_failed("Relays up", up);
+    known.up = known.unless_failed("The relays that are up", up);
     if let Some(day) = known.day().and_then(Date::parse_day) {
         let names = [Headline::EventsDay, Headline::RelaysAnswered];
         let days = headlines(&visit, &names, Some(day.days() + 1 - DAYS));
@@ -90,13 +100,14 @@ pub(super) async fn home(
             }
         };
         let (days, families) = visit.both(days, families).await;
-        known.days = known.unless_failed("The last 30 days", days);
-        known.families = families.and_then(|read| known.unless_failed("Events by family", read));
+        known.days = known.unless_failed("The events and the relays of the last 30 days", days);
+        known.families =
+            families.and_then(|read| known.unless_failed("The events of each family", read));
     }
     if only_checks {
         let from = now_ms.div_euclid(fmt::DAY_MS) - DAYS;
         let days = headlines(&visit, &[Headline::RelaysAnswered], Some(from)).await;
-        known.days = known.unless_failed("The last 30 days", days);
+        known.days = known.unless_failed("The relays that answered in the last 30 days", days);
     }
     if known.month().is_none() {
         // Before the first complete month: what is here so far. A status that cannot be read takes no page away.
@@ -114,6 +125,10 @@ pub(super) async fn home(
             Err(ReadError::QueryTooBroad { .. }) => None,
             read => known.unless_failed("The largest kinds", read),
         };
+    }
+    if known.has_low() {
+        // a status that cannot be read takes the line of the past away, and no page
+        known.past = app.installation.status().await.ok().and_then(past);
     }
     let page = Page {
         tables,
@@ -227,6 +242,8 @@ struct Known {
     hours: Option<StatusHoursDoc>,
     sightings: Option<Sightings>,
     kinds: Option<KindsSoFar>,
+    /// How much of the past is read, while that is why a coverage can be low.
+    past: Option<String>,
     /// A notice for each block whose read failed.
     failed: Vec<Html>,
 }
@@ -237,7 +254,8 @@ impl Known {
         match read {
             Ok(doc) => Some(doc),
             Err(e) => {
-                self.failed.extend((!is_absent(&e)).then(|| failed(of, &e)));
+                self.failed
+                    .extend((!is_absent(&e)).then(|| failed(Some(of), &e)));
                 None
             }
         }
@@ -262,6 +280,13 @@ impl Known {
     fn day(&self) -> Option<&str> {
         let doc = self.days.as_ref().or(self.months.as_ref())?;
         Some(&doc.complete.complete_to)
+    }
+
+    /// `9 December 2026`: the last day of the numbers, where the events by day end before it.
+    fn ended(&self) -> Option<String> {
+        let to = self.day()?;
+        let last = self.of(Headline::EventsDay).pop()?.start.as_deref()?;
+        (last < to).then(|| question::said(to))
     }
 
     /// What the page shows as it was a day before, because the job of the last day has not counted it yet.
@@ -293,6 +318,12 @@ impl Known {
         self.status.as_ref()?.stored.filter(|stored| *stored > 0)
     }
 
+    /// A number of the page, or the one that it is read against, is of a month of low coverage.
+    fn has_low(&self) -> bool {
+        let months = [Headline::EventsMonth, Headline::AuthorsMonth];
+        months.iter().any(|name| has_low_mark(&self.of(*name)))
+    }
+
     /// No role asks a relay.
     fn only_imports(&self) -> bool {
         !self.collects && !self.only_checks
@@ -309,6 +340,8 @@ impl Known {
 
 /// What an installation with no complete month has so far.
 struct SoFar {
+    /// Nothing is collected, so the kinds are those of a record from before or from an import.
+    is_stored: bool,
     since: Option<Html>,
     kinds: Vec<Kind>,
     /// The numbers of the kinds are no exact counts.
@@ -327,8 +360,12 @@ struct Kind {
 #[template(path = "home.html")]
 struct HomePage {
     page: Page,
+    /// What BigBrotr does, and from how many relays this installation collects.
+    does: String,
     field: Html,
     tiles: Option<Html>,
+    /// What a number of the tiles has to have beside it: which are of the day before, and what low coverage is.
+    beside: Vec<Html>,
     so_far: Option<SoFar>,
     /// The new events by hour, and since when.
     hours: Option<(Html, Html)>,
@@ -439,7 +476,27 @@ impl HomePage {
         let is_first = known.month().is_none();
         let so_far = is_first.then(|| so_far(context, known)).flatten();
         let changes = known.months.iter().flat_map(|doc| &doc.changes);
+        let to_come = known.day().zip(Some(known.to_come()));
+        let to_come = to_come.filter(|(_, what)| !what.is_empty());
+        let to_come = to_come.map(|(day, what)| {
+            let day = question::said(day);
+            fmt::said(&format!(
+                "Not counted up to {day} yet: {}.",
+                what.join(", ")
+            ))
+        });
+        let low = known.has_low().then(|| match &known.past {
+            Some(past) => fmt::said(&format!(
+                "{} The past is still being read: {past}.",
+                fmt::LOW
+            )),
+            None => fmt::said(fmt::LOW),
+        });
+        // the setting is for who can change it
+        let level = (known.only_checks && context.reader.is_ops()).then(|| fmt::said(LEVEL));
         HomePage {
+            does: does(known),
+            beside: to_come.into_iter().chain(low).chain(level).collect(),
             field: go::field("", Some("Open an event, an author, a relay or a kind")),
             tiles: (!tiles.is_empty()).then(|| {
                 let what = "The headline numbers";
@@ -447,7 +504,12 @@ impl HomePage {
             }),
             so_far,
             hours: by_hour.map(|(head, chart)| (head, chart.figure)),
-            days: by_day.map(|chart| chart.figure),
+            days: by_day.map(|chart| {
+                Html::of(&Days {
+                    figure: chart.figure,
+                    ended: known.ended(),
+                })
+            }),
             families,
             changes: sentences(context, changes),
             notices: notice(known, now_ms)
@@ -474,19 +536,48 @@ impl HomePage {
     }
 }
 
+/// Why an installation that checks relays has no event.
+const LEVEL: &str = "Every kind is skip in [collect] of the configuration, so no event is collected. With a level for a kind \
+                     it collects.";
+
+/// The line under the title, for a reader who has seen neither the project nor this installation: what BigBrotr is, and
+/// what this one does.
+fn does(known: &Known) -> String {
+    let relays = known.up.as_ref().map(|doc| doc.total);
+    let here = match relays {
+        _ if known.only_imports() => "asks no relay: it shows what was imported.".to_owned(),
+        Some(0) if known.collects => "has found no relay yet.".to_owned(),
+        Some(relays) if known.collects => {
+            format!("collects from {}.", fmt::counted(relays, "relay"))
+        }
+        // the count could not be read
+        None if known.collects => "collects from the relays that it finds.".to_owned(),
+        // the registry has relays that the census never asks: an alias, a blocked one
+        _ => "checks relays and collects no events.".to_owned(),
+    };
+    format!(
+        "BigBrotr reads public Nostr relays, keeps their events and counts them. This installation {here}"
+    )
+}
+
+/// How much of the past is read, while a relay is not done: "12 of 92 relays done, 30 begun".
+fn past(status: StatusDoc) -> Option<String> {
+    let relays = &status.roles.collect.as_ref()?.relays;
+    let is_done = u64::from(relays.history_done) >= relays.collected();
+    (!is_done).then(|| relays.history_words(fmt::count))
+}
+
 /// What the numbers count, where the page has them.
 fn method(known: &Known) -> Vec<Html> {
     let Some(day) = known.day() else {
         return Vec::new();
     };
-    let to_come = match known.to_come() {
-        none if none.is_empty() => String::new(),
-        some => format!(" Not counted up to that day yet: {}.", some.join(", ")),
-    };
-    let line = format!("The numbers are counted once a day, and complete to {day}.{to_come}");
+    let line = format!("The numbers are counted once a day, and complete to {day}.");
     if !known.collects {
         return vec![fmt::said(&line)];
     }
+    // where a number of the page has the mark, the line under the numbers says it
+    let low = (!known.has_low()).then(|| fmt::LOW.to_owned());
     let lines = [
         line,
         "Events seen: each event counts once, in the month or the day that its author wrote in it (created_at), however \
@@ -495,12 +586,10 @@ fn method(known: &Known) -> Vec<Html> {
         "Keys: a key with an event of the month, once. One person can hold many keys. The keys that sign one event, as \
          those of gift wraps do, are left out."
             .to_owned(),
-        "A change is between two closed periods. “Low coverage” stands where fewer than 0.8 of the collected relays \
-         gave the month, or where those that gave it have fewer than 0.8 of the events of the three months before: the \
-         number can be low because this installation read less."
-            .to_owned(),
+        fmt::CHANGE.to_owned(),
     ];
-    lines.iter().map(|line| fmt::said(line)).collect()
+    let lines = lines.into_iter().chain(low);
+    lines.map(|line| fmt::said(&line)).collect()
 }
 
 /// The address of the document of the same headlines.
@@ -518,9 +607,9 @@ fn summary_path(doc: &StatsSummaryDoc) -> String {
 
 /// `November 2026`, from `2026-11`.
 pub(super) fn month_said(month: &str) -> String {
-    match Date::parse_day(&format!("{month}-01")) {
+    match fmt::first_of(month) {
         Some(day) => {
-            let (year, month, _) = fmt::civil(day.days());
+            let (year, month, _) = fmt::civil(day);
             fmt::month_said(year, month)
         }
         None => month.to_owned(),
@@ -537,10 +626,28 @@ fn value(item: Option<&&SummaryItem>) -> Value {
     let Some(item) = item else {
         return Value::None(MissingWord::NotRecorded.label());
     };
-    match item.coverage {
-        Some(coverage) if coverage.low_coverage => Value::Low(item.last.value.0),
-        _ => Value::Whole(item.last.value.0),
+    if is_low_number(item) {
+        Value::Low(item.last.value.0)
+    } else {
+        Value::Whole(item.last.value.0)
     }
+}
+
+fn is_low_at(items: &[&SummaryItem], start: &str) -> bool {
+    let of = |item: &&&SummaryItem| item.start.as_deref() == Some(start);
+    items
+        .iter()
+        .find(of)
+        .is_some_and(|item| is_low_number(item))
+}
+
+/// The number of the last period, or the one that it is read against, says "low coverage".
+fn has_low_mark(items: &[&SummaryItem]) -> bool {
+    let Some(last) = items.last() else {
+        return false;
+    };
+    let before = last.compared.as_ref();
+    is_low_number(last) || before.is_some_and(|before| is_low_at(items, &before.start))
 }
 
 /// The tile of a number of a month with its months, and their table; none before the first complete month.
@@ -575,19 +682,18 @@ fn headline(
         is_narrow: false,
     };
     let chart = chart::small(&frame, &plot, &values.collect::<Vec<_>>());
-    let is_low = |item: &SummaryItem| item.coverage.is_some_and(|of| of.low_coverage);
-    let low = if is_low(last) { " (low coverage)" } else { "" };
+    let low = if is_low_number(last) {
+        " (low coverage)"
+    } else {
+        ""
+    };
     let count = fmt::whole(last.last.value.0);
     let change = last.compared.as_ref().map(|before| {
         let day = Date::parse_day(&before.start).map(|day| fmt::civil(day.days()));
         let month = day.map_or("", |(_, month, _)| fmt::month_name(month));
-        let is_before = |item: &&&SummaryItem| item.start.as_ref() == Some(&before.start);
-        let low_before = items
-            .iter()
-            .find(is_before)
-            .is_some_and(|item| is_low(item));
+        let low_before = is_low_at(items, &before.start);
         let has_changed = last.coverage_changed == Some(true);
-        let reading = Reading::of((low_before, is_low(last)), has_changed);
+        let reading = Reading::of((low_before, is_low_number(last)), has_changed);
         fmt::against(count, fmt::whole(before.value.0), month, reading)
     });
     let tile = Tile {
@@ -618,6 +724,17 @@ fn days(items: &[&SummaryItem]) -> Option<(Plot<'static>, Vec<Value>)> {
     Some((plot, values.collect()))
 }
 
+/// The chart of the days, and why it ends before the day that the page names as its last one.
+#[derive(Template)]
+#[template(
+    source = r#"{{ figure }}{% if let Some(day) = ended %}<p class="cap">The events of {{ day }} are not counted here yet.</p>{% endif %}"#,
+    ext = "html"
+)]
+struct Days {
+    figure: Html,
+    ended: Option<String>,
+}
+
 /// The families of the month with their part of its events.
 fn ranked(context: &Context, doc: &StatsEventsDoc, month: &str) -> Option<Html> {
     let items = doc.items.as_ref().filter(|items| !items.is_empty())?;
@@ -628,8 +745,8 @@ fn ranked(context: &Context, doc: &StatsEventsDoc, month: &str) -> Option<Html> 
     let named: Vec<(&str, Option<String>, u64)> = items
         .iter()
         .filter_map(|item| {
-            let family = item.group.family?.as_str();
-            Some((family, link(family), item.numbers.events))
+            let family = item.group.family?;
+            Some((family.name(), link(family.as_str()), item.numbers.events))
         })
         .collect();
     let rows: Vec<Rank<'_>> = named
@@ -650,7 +767,7 @@ fn ranked(context: &Context, doc: &StatsEventsDoc, month: &str) -> Option<Html> 
     let ranking = Ranking {
         things: "Family",
         unit: "Events",
-        whole: Whole::Parts(rows.iter().map(|row| row.value).sum()),
+        whole: Whole::Parts(["family", "families"]),
         rows: 8,
         compared: Compared::Nothing,
     };
@@ -826,6 +943,7 @@ fn so_far(context: &Context, known: &Known) -> Option<SoFar> {
     let history = history.map(|relays| relays.history_words(fmt::count));
     let as_of_ms = status.map_or(0, |status| status.as_of_ms);
     (!kinds.is_empty() || seen.is_some()).then(|| SoFar {
+        is_stored: !known.collects,
         since: seen.map(|seen| since(seen, as_of_ms)),
         is_about: found.is_some_and(|found| found.is_about),
         kinds,
@@ -874,28 +992,9 @@ fn notice(known: &Known, now_ms: i64) -> Option<Html> {
         }
         .into()
     };
-    if known.only_imports() {
-        return Some(note(
-            "This installation holds imported data and asks no relay",
-            vec![state::words(
-                Lens::Unknown,
-                "not collected: relays, coverage and every number of the network",
-            )],
-        ));
-    }
+    // the line under the title says what this installation does
     if !known.collects {
-        return Some(note(
-            "This installation checks relays and collects no events",
-            vec![
-                state::words(
-                    Lens::Unknown,
-                    "not collected: events, keys, coverage and every number of them",
-                ),
-                fmt::said(
-                    "Every kind is skip in [collect] of its configuration. With a level for a kind it collects.",
-                ),
-            ],
-        ));
+        return None;
     }
     if let Some(day) = known.day() {
         return question::behind(day, now_ms);
@@ -915,20 +1014,22 @@ fn notice(known: &Known, now_ms: i64) -> Option<Html> {
         return Some(note(
             "One of the first counts failed",
             vec![fmt::said(&format!(
-                "The numbers on this page are what this installation has so far, not yet numbers of the network. {}. \
-                 The others come here one after the other.",
-                first.when()
+                "The numbers on this page are what this installation has so far, not yet numbers of the network. {}.{}",
+                first.when(),
+                match first.is_in_doubt() {
+                    true => "",
+                    false => " The others come here one after the other.",
+                }
             ))],
         ));
     }
-    let next = match first.and_then(|first| first.at_ms) {
-        Some(at) => format!(
+    let at = first.and_then(|first| first.at_ms);
+    let next = match first.filter(|first| first.is_in_doubt()) {
+        Some(first) => fmt::sentence(&first.when()),
+        None if let Some(at) = at => format!(
             "A day is counted after midnight UTC: come back at {} UTC.",
             fmt::moment(at, To::Minute)
         ),
-        None if let Some(first) = first.filter(|first| first.is_in_doubt()) => {
-            format!("{}.", first.when())
-        }
         None => {
             "The days that ended are being counted now: the numbers come here one after the other."
                 .to_owned()
@@ -965,24 +1066,35 @@ mod tests {
         }
     }
 
-    // Property: with no collect the notice says which of the two it is: an installation that checks relays, or one that
-    // asks none and holds imported data. Source of truth: docs/spec/web.md#states ("Monitor only", "Import only").
+    // Property: the line under the title says what this installation does: it collects from its relays, it checks relays, or
+    // it asks none and holds imported data; a number that is not known is not said as 0, and no notice says it again. Source
+    // of truth: docs/spec/web.md#home and #states ("Monitor only", "Import only").
     #[test]
-    fn what_an_installation_with_no_collect_is() {
-        let of = |only_imports: bool| {
-            let known = Known {
-                only_checks: !only_imports,
-                ..Known::default()
-            };
-            notice(&known, 0).unwrap().as_str().to_owned()
+    fn the_line_says_what_an_installation_does() {
+        let of = |collects: bool, only_checks: bool| Known {
+            collects,
+            only_checks,
+            ..Known::default()
         };
-        let (checks, imports) = (of(false), of(true));
-        assert!(checks.contains("This installation checks relays and collects no events"));
-        assert!(imports.contains("This installation holds imported data and asks no relay"));
-        assert!(
-            !imports.contains("checks relays") && !imports.contains("skip"),
-            "{imports}"
-        );
+        let (reads, checks, imports) = (of(true, false), of(false, true), of(false, false));
+        let says = |known: &Known| {
+            does(known)
+                .split("This installation ")
+                .nth(1)
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(says(&reads), "collects from the relays that it finds.");
+        assert_eq!(says(&checks), "checks relays and collects no events.");
+        // the relays of the registry: an alias and a blocked one, which nobody checks, are two of them
+        let counts = include_str!("../../../core/tests/golden/relay_counts-1.json");
+        let known = Known {
+            up: Some(serde_json::from_str(counts).unwrap()),
+            ..of(false, true)
+        };
+        assert_eq!(says(&known), says(&checks));
+        assert_eq!(says(&imports), "asks no relay: it shows what was imported.");
+        assert!(notice(&checks, 0).is_none() && notice(&imports, 0).is_none());
     }
 
     // Property: each kind of change is one sentence with both values, and one of a number that the page does not show is

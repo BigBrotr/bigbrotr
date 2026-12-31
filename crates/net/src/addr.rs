@@ -29,11 +29,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use bigbrotr_core::clock;
 use bigbrotr_core::pace::{Conns, HOST_CONNS, OwnHosts, Pace, RELAY_CONNS};
 use bigbrotr_core::path::{Opens, Path};
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::url::{Network, RelayUrl, reached};
-use bigbrotr_core::{clock, unix_ms};
 use tokio::sync::{Notify, mpsc};
 
 use crate::dial::{DialError, Outcomes, Tcp};
@@ -112,7 +112,7 @@ impl Clock for TokioClock {
     }
 
     fn unix_ms(&self) -> i64 {
-        unix_ms(clock::now())
+        clock::now_ms()
     }
 
     fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {

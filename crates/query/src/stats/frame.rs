@@ -4,13 +4,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{
-    AnswerRange, AvailableDays, Citation, Cited, Complete, Cost, Cut, Denominator, FailedTable,
-    KeptMonth, Link, Missing, MissingWord, MonthCoverage, MonthKindCoverage, ProblemField,
-    Question, Rebuilding, Sought, StatsLinks, StatsPage, params_slot,
+    AnswerRange, AvailableDays, Citation, Cited, Complete, Cost, Cut, Denominator, KeptMonth, Link,
+    Missing, MissingWord, MonthCoverage, MonthKindCoverage, ProblemField, Question, Rebuilding,
+    Sought, StatsLinks, StatsPage, params_slot,
 };
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{clock, unix_ms};
 use bigbrotr_store::Engine;
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::migrations;
@@ -26,7 +26,7 @@ use crate::complete::Ground;
 use crate::denominator::{self, Weights, month_kindless_weighed, month_name, month_weighed};
 use crate::doors::{USE_SQL, of_relay, refused, rows};
 use crate::error::date;
-use crate::failed;
+use crate::failed::Failures;
 use crate::filter::invalid;
 use crate::provenance::{Days, is_in};
 use crate::{Budget, Query, ReadError, Rest};
@@ -215,7 +215,7 @@ pub(super) struct State {
 impl State {
     /// The state of `table` at the end of yesterday when no role gives it a row.
     fn of_nothing(table: &str) -> State {
-        let today = unix_ms(clock::now()) / 86_400_000;
+        let today = clock::now_ms() / 86_400_000;
         State {
             tbl: table.to_owned(),
             done_ins: u16::try_from(today - 1).unwrap_or_default(),
@@ -265,8 +265,8 @@ pub(super) struct Frame<const N: usize> {
     /// The last insert day that the tables have.
     pub(super) newest: u16,
     states: BTreeMap<String, State>,
-    /// The tables that failed, of any question; `None`: not known (`Query::failed`).
-    failed: Option<Vec<FailedTable>>,
+    /// The tables that failed, of any question.
+    failures: Failures,
     /// `Tables::by_run`: why no month of the answer is counted.
     no_month: Option<NoMonth>,
     /// The role that gives the numbers is off and never gave one: there is no number at all.
@@ -316,7 +316,7 @@ impl<const N: usize> Frame<N> {
                 None => r.no_statistics(&lacking).await,
             });
         }
-        let failed = r.q.failed(r.rest).await;
+        let failures = r.q.failed(r.rest).await;
         let newest = tables.newest(question, written, done);
         let range = |cut| filter.range.with_its_start(filter.period, cut);
 
@@ -402,7 +402,7 @@ impl<const N: usize> Frame<N> {
             limit,
             newest,
             states,
-            failed,
+            failures,
             no_month,
             holds_nothing,
             cut,
@@ -422,8 +422,7 @@ impl<const N: usize> Frame<N> {
         match self.done(table) {
             _ if self.holds_nothing => Some(MissingWord::NotCollected),
             None => {
-                let failed = self.failed.as_deref().unwrap_or_default();
-                let failed = failed::of(failed, |name| name == table, None);
+                let (failed, _) = self.failures.among(|name| name == table, None);
                 Some(failed.map_or(MissingWord::NotYet, |_| MissingWord::Failed))
             }
             Some(_) => None,
@@ -526,13 +525,6 @@ impl<const N: usize> Frame<N> {
         of.map(|(month, day)| (*month, *day)).collect()
     }
 
-    /// The failed table that the answer lacks rows of: one whose days are of an earlier cut are not missing in it.
-    fn failed_table(&self) -> Option<&FailedTable> {
-        let is_newest = self.day == self.newest || !self.question.per_insert_day();
-        let is_read = |table: &str| is_newest && self.states.contains_key(table);
-        failed::of(self.failed.as_deref()?, is_read, Some(self.months))
-    }
-
     /// The last insert day that the tables of the answer have.
     pub(super) fn complete_to(&self) -> String {
         date(self.newest.into())
@@ -540,7 +532,11 @@ impl<const N: usize> Frame<N> {
 
     /// How complete the tables of the answer are; `missing` gets the word of what is not known of it.
     pub(super) fn complete(&self, missing: &mut Missing) -> Complete {
-        missing.0.extend(failed::not_read(self.failed.as_ref()));
+        // the days of an earlier cut lack nothing of a table that failed since
+        let is_newest = self.day == self.newest || !self.question.per_insert_day();
+        let is_read = |table: &str| is_newest && self.states.contains_key(table);
+        let (failed, unknown) = self.failures.among(is_read, Some(self.months));
+        missing.0.extend(unknown);
         // a table with no complete day has no good state, and its part of the answer is null
         let rebuilding = self.states.values();
         let rebuilding = rebuilding.filter(|s| s.is_rebuilding && s.done_ins > 0);
@@ -550,7 +546,7 @@ impl<const N: usize> Frame<N> {
                 since_ms: s.updated_ms,
                 good_as_of: date(s.done_ins.into()),
             }),
-            failed: self.failed_table().cloned(),
+            failed,
         }
     }
 

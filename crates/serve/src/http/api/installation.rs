@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use axum::Extension;
 use axum::extract::State;
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{KindsDoc, MetaDoc, StatusDoc, StatusHoursDoc};
 use bigbrotr_query::KindsAsk;
 use bigbrotr_query::config::ConfigDoc;
 
+use super::Answer;
 use super::given::{HowFar, Registry};
-use super::{Answer, now_ms};
 use crate::http::params::{self, Params};
 use crate::http::{App, Caller, Document, Routes};
 
@@ -44,7 +45,7 @@ async fn kinds(
         families: p.list("family", params::word),
     };
     p.done()?;
-    Ok(Document(caller.query().kinds(&ask, now_ms())?))
+    Ok(Document(caller.query().kinds(&ask, clock::now_ms())?))
 }
 
 // The operator resources take no `Caller`, so they answer also while the queue of the reads of ClickHouse is full:

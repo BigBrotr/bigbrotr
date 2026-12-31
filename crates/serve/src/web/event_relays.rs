@@ -12,6 +12,7 @@ use bigbrotr_query::EventRelayFilter;
 use super::blocks::Source;
 use super::event::{cause, reason, reasons, same_instant, title, word};
 use super::fmt::{self, To};
+use super::go_on::Go;
 use super::head::{Context, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
@@ -67,7 +68,9 @@ pub(super) async fn page(
                 )),
                 ..Source::new(&["bb.presence_of"], list.as_of_ms)
             }],
-            ..visit.page(format!("Relays of event {}", fmt::cut_id(&doc.event.id)))
+            ..visit
+                .page(format!("Relays of event {}", fmt::cut_id(&doc.event.id)))
+                .going_on(&[Go::Question("replication"), Go::Place(Place::Coverage)])
         },
         title: title(context, doc),
         event: &doc.event.id,

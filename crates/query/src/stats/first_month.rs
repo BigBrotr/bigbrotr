@@ -1,7 +1,7 @@
 //! When a question of the job of the months has its first month (docs/spec/api.md#first-count).
 
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{FirstCount, MissingWord, NextJob, Period};
-use bigbrotr_core::{clock, unix_ms};
 
 use super::ask::{first_day, next_month};
 use super::frame::{ByRun, Reads, State};
@@ -164,7 +164,7 @@ impl Reads<'_> {
             since: since.first().copied().unwrap_or(u64::MAX),
             job_ms: next.find(|next| next.job == MONTHLY).map(|job| job.at_ms),
         };
-        Ok(Some(first.count(unix_ms(clock::now()))))
+        Ok(Some(first.count(clock::now_ms())))
     }
 }
 

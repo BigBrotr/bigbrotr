@@ -82,7 +82,7 @@ async fn config_page() {
             Value::String(text) => all_words.contains(text),
             Value::Bool(is_on) => {
                 let of_it = if path == "filters.live_known" {
-                    "the known kinds"
+                    "the kinds that a NIP names and those of the record"
                 } else {
                     "seed list"
                 };

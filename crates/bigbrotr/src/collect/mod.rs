@@ -232,7 +232,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         clock: Arc::new(clock::now),
     };
     let tally = stages::Tally::new(
-        crate::date::now_ms(),
+        clock::now_ms(),
         &config.since.to_string(),
         (derived.split.collect, derived.collect_gap),
         loaded,
@@ -685,7 +685,7 @@ impl Inputs<'_> {
             let last_acks = || {
                 for lane in Lane::ALL {
                     if let Some(ack) = *acks_rx.of(lane).borrow() {
-                        let at_ms = crate::date::now_ms();
+                        let at_ms = clock::now_ms();
                         admit::acknowledged(&of_stop, &handles.admission, at_ms, lane, &ack);
                     }
                 }
@@ -1072,7 +1072,7 @@ async fn start(
         .map(|w| w.with_metrics(metrics.clone()));
     // The repair of both lanes runs on one connection (`Writer::complete_journal`).
     let writer = &mut writers.live;
-    let now_ms = crate::date::now_ms();
+    let now_ms = clock::now_ms();
     // A kill (the memory limit, a crash of the host) lets no process write why it ends, so the next start says it.
     if !clean {
         tracing::warn!("the last run ended without a stop line");
@@ -1745,7 +1745,7 @@ mod tests {
         let (config, derived) = checked_of("next-run", LIVE_ONLY);
         let (_, handles) = crate::metrics::registry();
         let tally = stages::Tally::new(
-            crate::date::now_ms(),
+            clock::now_ms(),
             "none",
             (derived.split.collect, Duration::ZERO),
             String::new(),
@@ -1756,7 +1756,7 @@ mod tests {
             months,
             ..stages::Progress::default()
         });
-        let before = tally.collect(crate::date::now_ms(), &stages::Reading::default());
+        let before = tally.collect(clock::now_ms(), &stages::Reading::default());
         assert_eq!((before.history.months, before.history.months_done), (85, 3));
         let ch = std::env::var("BB_TEST_CLICKHOUSE")
             .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());
@@ -1817,7 +1817,7 @@ mod tests {
             Err(Ended::Store(e)) => panic!("{e}"),
             Err(_) => panic!("another end"),
         }
-        let after = tally.collect(crate::date::now_ms(), &stages::Reading::default());
+        let after = tally.collect(clock::now_ms(), &stages::Reading::default());
         assert_eq!((after.history.months, after.history.months_done), (0, 0));
         assert_eq!(after.since_ms, before.since_ms, "the start of the process");
     }

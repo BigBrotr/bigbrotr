@@ -67,7 +67,7 @@ pub(crate) fn starts(role: Role) -> SystemTime {
 
 /// The start of collect, before it reads its file: `starts` for its part of the `governor` row.
 pub(crate) fn collect_starts() {
-    let now_ms = crate::date::now_ms();
+    let now_ms = clock::now_ms();
     noted(async |c: Coordination| {
         let counts = engine_answers(User::Collect).await;
         c.start_collect(now_ms, counts).await

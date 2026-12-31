@@ -16,7 +16,7 @@ use std::time::Duration;
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Access, RelayId, clock, unix_ms};
+use bigbrotr_core::{Access, RelayId, clock};
 use futures_util::StreamExt;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
@@ -90,7 +90,7 @@ pub struct Wall;
 
 impl Clock for Wall {
     fn now_ms(&self) -> i64 {
-        unix_ms(clock::now())
+        clock::now_ms()
     }
 
     fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {

@@ -8,11 +8,11 @@ use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{FromRequest, FromRequestParts, Request};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, StatusCode, header};
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{GroupBy, ProblemField};
 use bigbrotr_core::near::near;
 use bigbrotr_core::time::{Date, End};
 use bigbrotr_core::url::{RelayUrl, reference};
-use bigbrotr_core::{clock, unix_ms};
 use bigbrotr_query::filter::{DEFAULT_LIMIT, MAX_LIMIT};
 use bigbrotr_query::meta::MAX_BODY;
 use bigbrotr_query::{Cursor, Filter, ReadError};
@@ -52,7 +52,7 @@ fn take_cursor(pairs: &mut Vec<(String, String)>) -> Result<Option<Cursor>, Read
     match cursors.as_slice() {
         [] => Ok(None),
         [text] => Cursor::parse(text).map(Some),
-        _ => Err(refused("cursor", "given twice")),
+        _ => Err(refused("cursor", "it is given twice")),
     }
 }
 
@@ -62,13 +62,13 @@ impl<S: Send + Sync> FromRequest<S> for Asked {
     async fn from_request(request: Request, _: &S) -> Result<Asked, Problem> {
         let (parts, body) = request.into_parts();
         let mut pairs = pairs(parts.uri.query().unwrap_or_default())?;
-        let now_ms = unix_ms(clock::now());
+        let now_ms = clock::now_ms();
         if parts.method != Method::POST {
             return Ok(Asked::of_parameters(pairs, now_ms)?);
         }
         let cursor = take_cursor(&mut pairs)?;
         if !pairs.is_empty() {
-            let reason = "a field of the body, not a parameter";
+            let reason = "it is a field of the body, not a parameter";
             let errors = pairs.iter();
             let errors = errors.map(|(name, _)| ProblemField::new(name, reason.to_owned()));
             let errors = errors.collect();
@@ -99,13 +99,14 @@ impl<S: Sync> FromRequestParts<S> for Counted {
         let by = p.one("by", word);
         let names = p.pairs.iter().map(|(name, _)| name);
         let of_a_list = names.filter(|name| OF_A_LIST.contains(&name.as_str()));
-        p.errors.extend(
-            of_a_list.map(|name| ProblemField::new(name, "not a parameter of a count".to_owned())),
-        );
+        p.errors
+            .extend(of_a_list.map(|name| {
+                ProblemField::new(name, "it is not a parameter of a count".to_owned())
+            }));
         if !p.errors.is_empty() {
             return Err(ReadError::InvalidFilter { errors: p.errors }.into());
         }
-        let now_ms = unix_ms(clock::now());
+        let now_ms = clock::now_ms();
         let filter = Filter::of_parameters(&p.pairs, now_ms)?;
         Ok(Counted { filter, by })
     }
@@ -145,10 +146,18 @@ impl Params {
         };
         Ok(Params {
             asked,
+            ..Params::given(pairs)
+        })
+    }
+
+    /// The same of parameters that were read before.
+    pub(crate) fn given(pairs: Vec<(String, String)>) -> Params {
+        Params {
+            asked: AsFile::default(),
             pairs,
             known: Vec::new(),
             errors: Vec::new(),
-        })
+        }
     }
 
     /// The value of `name` as `read` reads it.
@@ -161,7 +170,7 @@ impl Params {
         let value = match values.as_slice() {
             [] => return None,
             [value] => read(value).map_err(|reason| ProblemField::of(name, value, &reason)),
-            _ => Err(ProblemField::new(name, "given twice".to_owned())),
+            _ => Err(ProblemField::new(name, "it is given twice".to_owned())),
         };
         self.kept(value)
     }
@@ -202,7 +211,7 @@ impl Params {
         if self.has(name) {
             let beside: Vec<&str> = others.iter().copied().filter(|o| self.has(o)).collect();
             for other in beside {
-                self.refuse(other, &format!("not beside {name}"));
+                self.refuse(other, &format!("it cannot stand beside {name}"));
             }
         }
     }
@@ -259,7 +268,7 @@ impl Params {
         } = self;
         for (name, _) in pairs {
             if !errors.iter().any(|e| e.field == name) {
-                let mut reason = "not a parameter of this route".to_owned();
+                let mut reason = "there is no such parameter here".to_owned();
                 if let Some(meant) = near(&name, known.iter().map(String::as_str)) {
                     reason += &format!("; did you mean {meant}?");
                 }

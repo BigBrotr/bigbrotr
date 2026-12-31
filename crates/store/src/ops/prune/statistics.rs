@@ -301,7 +301,7 @@ async fn one(
     let name = table.table;
     let ch = bulk::limited(store.clickhouse());
     let failed = || ch_error(format!("copy the removed months of {name}"));
-    let at = u64::try_from(unix_ms(clock::now())).unwrap_or(0);
+    let at = u64::try_from(clock::now_ms()).unwrap_or(0);
     let at = at.max(earlier.iter().map(|c| c.at + 1).max().unwrap_or(0));
     let ins = match table.by {
         By::RowOfDay => "ins",

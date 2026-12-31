@@ -31,7 +31,6 @@ use crate::config::{
     Checked, Config, DiskFreeMin, Finding, IndexRow, OF_THE_RELAYS, Relays, connections_short,
     kinds, live_above_the_cap, size, sized_values, whole_gb,
 };
-use crate::date::now_ms;
 use crate::doc::{KeepPlan, LargePlan, PublishPlan, RankPlan, RankPublishPlan, SearchPlan, Source};
 use crate::host::tor_proxy;
 use crate::key::{KeyFile, file_mode, identity, npub_text};
@@ -305,7 +304,7 @@ pub(crate) fn applied(
         rows.await.map_err(|e| e.to_string())
     });
     match rows {
-        Ok(rows) => Applied::of(now, rows.governor.as_ref(), &rows.roles, now_ms()),
+        Ok(rows) => Applied::of(now, rows.governor.as_ref(), &rows.roles, clock::now_ms()),
         Err(_) => {
             notes.push("the status rows are not read, so no role is compared".to_owned());
             Applied::default()

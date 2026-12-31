@@ -25,7 +25,7 @@ use super::state::{self, Lens};
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem};
 
-pub(super) const PATH: &str = "/status";
+pub(super) const PATH: &str = Place::Status.path();
 const JSON: &str = "/v1/status";
 
 /// `GET /status`; `refresh=off`: the page without its script.
@@ -264,7 +264,7 @@ fn roles(doc: &StatusDoc) -> Vec<Role> {
     let role = |name, since_ms, age_s: u64| Role {
         name,
         since: fmt::instant(since_ms, To::Second),
-        age: fmt::quantity(&fmt::count(age_s), "s"),
+        age: fmt::said(&fmt::lasted(age_s)),
         prunes: false,
     };
     let of = [

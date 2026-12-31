@@ -14,9 +14,9 @@ mod probe;
 use std::collections::HashSet;
 use std::time::Duration;
 
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{MissingWord, SetupGap, Sightings, Verdict, every_key_required};
 use bigbrotr_core::service::{self, Service};
-use bigbrotr_core::{clock, unix_ms};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -441,7 +441,7 @@ async fn applied(store: &Store, file: &File) -> Result<Applied, Error> {
             Ok((governor::read(pg).await?, role_status::list(pg).await?))
         })
         .await?;
-    let now_ms = unix_ms(clock::now());
+    let now_ms = clock::now_ms();
     Ok(Applied::of(installed, governor.as_ref(), &roles, now_ms))
 }
 

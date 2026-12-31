@@ -3238,7 +3238,7 @@ async fn every_kept_backup_restores(db: &TempDb, target: &Target, n: &mut u32) -
     all.len()
 }
 
-// Property (`backup_expiry_keeps_bases`, docs/spec/deploy.md#backup, EXIT v0.3 row 16): 40 simulated days of one
+// Property (`backup_expiry_keeps_bases`, docs/spec/deploy.md#backup): 40 simulated days of one
 // backup a day, with rows each day into 2025-01, the month 2025-02 unchanged since day 0, and `prune --before 2025-01`
 // on day 20, which drops 2024-11 and 2024-12. On day 36 and day 40 the target holds the backups of the last 35 days
 // and each of them restores, partition by partition, to the rows of its manifest; the unchanged month keeps its one
@@ -3427,7 +3427,7 @@ async fn json_matches_schema() {
     clean(&target).await;
 }
 
-/// The keys of the settled backup documents that tests/acceptance/v0.3-restore.sh reads, with the JSON type of each:
+/// The keys of the settled backup documents that tests/acceptance/restore.sh reads, with the JSON type of each:
 /// (file, key, type). A key of an item of an array has `[]` after the array (`tables[].rows`). Listed by hand from the
 /// jq lines of the script; `epoch.insert_day` is `epoch.ins` in the script until #2388.
 const READ_KEYS: [(&str, &str, &str); 17] = [
@@ -3507,10 +3507,10 @@ fn unread(files: &BTreeMap<&str, Value>) -> Vec<String> {
     out
 }
 
-// Property (#1985): each committed schema of a backup document has each key that the held-out script of
-// docs/EXIT.md#v0.3 row 5 reads, with the type it reads, and the `format` value it compares; a schema without one of
+// Property (#1985): each committed schema of a backup document has each key that the script of the
+// restore reads, with the type it reads, and the `format` value it compares; a schema without one of
 // them, or with another type or value, fails the check, which names it. Source of truth: the keys of
-// tests/acceptance/v0.3-restore.sh, listed by hand in `READ_KEYS` and `READ_FORMATS`; the committed files.
+// tests/acceptance/restore.sh, listed by hand in `READ_KEYS` and `READ_FORMATS`; the committed files.
 #[test]
 fn schemas_hold_the_read_keys() {
     let files: BTreeMap<&str, Value> = [

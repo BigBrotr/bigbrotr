@@ -370,7 +370,7 @@ async fn steps(
         .execute()
         .await
         .map_err(ch_error(format!("empty {} for its rebuild", tbl.as_str())))?;
-    let emptied = Some(unix_ms(clock::now()));
+    let emptied = Some(clock::now_ms());
     lock.built(&jobs, 0, emptied).await?;
     if hooks.halted(|s| *s == Step::Truncated).await {
         return Ok(Rebuild::Done(doc));

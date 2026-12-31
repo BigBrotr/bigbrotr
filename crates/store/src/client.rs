@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use bigbrotr_core::clock;
-use bigbrotr_core::time::unix_ms;
 use clickhouse::error::{Error, Result};
 use clickhouse::query::{BytesCursor, RowCursor};
 use clickhouse::sql::Bind;
@@ -135,7 +134,7 @@ impl Refusals {
 
     fn wait(&self, part: &'static str) -> Waiting {
         let id = self.0.next.fetch_add(1, Ordering::Relaxed);
-        lock(&self.0.waiting).insert(id, (part, unix_ms(clock::now())));
+        lock(&self.0.waiting).insert(id, (part, clock::now_ms()));
         Waiting {
             refusals: self.clone(),
             id,

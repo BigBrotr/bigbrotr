@@ -17,7 +17,7 @@ use bigbrotr_core::doc::{
     ServeStatus, SetupGap, SetupId, SetupState, Sightings, StatusDoc, StatusFormat, TextIndexStop,
     Traffic, Verdict, VerdictState, VerifyCycle, failed_first,
 };
-use bigbrotr_core::num::{disk_size, float, whole};
+use bigbrotr_core::num::{disk_sizes, float, whole};
 use bigbrotr_core::path::Kept;
 use bigbrotr_core::service::{self, Service};
 use bigbrotr_core::time::age;
@@ -45,6 +45,7 @@ use serde_json::{Map, Value, json};
 use crate::search::TEXT_INDEX;
 use crate::{Query, ReadError};
 pub use roles::PRUNE;
+pub(crate) use roles::runs;
 use roles::{
     CAUSES, COLLECT, COLLECTION_PAUSED, Life, MAINTAIN, ROLE_DOWN, ROLE_LATE, RoleRow, down_fix,
     of_part,
@@ -415,13 +416,14 @@ fn first_check() -> Verdict {
 /// `4.1 GB free, live stops below 41 GB`: the value of `CollectionPaused`. `left`: the free space above which the guard
 /// is left.
 pub fn paused_value(free: u64, guards: Guards) -> String {
-    let limit = if free < guards.collection {
-        format!("stops below {}", disk_size(guards.collection))
+    let (what, limit) = if free < guards.collection {
+        ("stops below", guards.collection)
     } else {
         let left = guards.collection.saturating_add(guards.resume);
-        format!("starts again above {}", disk_size(left))
+        ("starts again above", left)
     };
-    format!("{} free, live {limit}", disk_size(free))
+    let [free, limit] = disk_sizes(free, limit);
+    format!("{free} free, live {what} {limit}")
 }
 
 /// The verdict of docs/spec/flow.md#alerts at the time of the read, on the roles `lives`: a disk below the collection
@@ -709,6 +711,8 @@ pub struct GovernorRow {
     /// `disk_free_min` of the last governor tick, the one source of the disk thresholds (`guards`): the file gives
     /// `"auto"` only its floor.
     pub disk_free_min_bytes: u64,
+    /// The engine refusal is off on a disk under `disk_free_min` (docs/spec/flow.md#disk).
+    pub refusal_off: bool,
     /// What the governor adds to the sizes when it knows it; each `None` when the row does not hold it.
     pub credit_zero_since_ms: Option<i64>,
     /// What lowered the credit last, while it is below its cap (docs/spec/flow.md#credit-cut).
@@ -1097,6 +1101,7 @@ fn governor_row(g: &Governor, limits: &Limits, now_ms: i64) -> Result<GovernorRo
         reason: g.reason.clone(),
         tables_bytes: size("tables_bytes")?,
         disk_free_min_bytes: size("disk_free_min_bytes")?,
+        refusal_off: read_part(&g.stages, "store", "refusal_off").unwrap_or(false),
         credit_zero_since_ms: read_part(&g.stages, "store", "credit_zero_since_ms"),
         credit_cut: read_part(&g.stages, "store", "credit_cut"),
         largest_partition: read_part(&g.stages, "store", "largest_partition"),

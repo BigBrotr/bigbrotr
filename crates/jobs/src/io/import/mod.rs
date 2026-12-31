@@ -729,7 +729,7 @@ impl<'s> Work<'s> {
         self.aliases =
             registry::reload(self.run.job.store, pg, self.number, self.run.now_ms).await?;
 
-        let ended_ms = bigbrotr_core::unix_ms(clock::now());
+        let ended_ms = clock::now_ms();
         self.row(source, Some(ended_ms)).await?;
         let Progress {
             events, sightings, ..

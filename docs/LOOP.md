@@ -6,7 +6,7 @@ Three steps, one after the other (`ROADMAP.md`). The list of a step is the open 
 2. **The rewrite**: the whole repository is read and written again, part by part, until a reader finds nothing to make better.
 3. **`1.0.0`**: what only days on real machines prove.
 
-A piece of a later step is not begun early. A thing found on the way goes to its home (`AGENTS.md`, "Where a find goes") and stops nobody.
+A piece of a later step begins early only when it touches nothing that the step changes and takes no hand from it: the lead says so. A thing found on the way goes to its home (`AGENTS.md`, "Where a find goes") and stops nobody.
 
 ## Who does what
 
@@ -17,7 +17,7 @@ A piece of a later step is not begun early. A thing found on the way goes to its
 | An `implementer` | One issue, or one part of the rewrite, from the first line to `dev` |
 | A `reviewer` | Reads what it did not write, repairs what it can, says yes or no |
 
-At most eight agents that compile at once: the machine is shared, and more of them make all slower. An agent with no work of the step ends.
+At most six agents, four of them that compile: the machine is shared, and more of them make all slower. The compilers write to one disk (`/work`), the databases to the other (`/data`) or to memory; a copy with much data is one at a time. An agent with no work of the step ends.
 
 ## How a change goes in
 
@@ -47,19 +47,25 @@ Report what reached the product, never how many are at work.
 
 The product, its features and its numbers stay. Nothing else is a given: no crate, module, type, name, signature, table or test is kept because it is there. A rewrite that tries to fit into the form of today only moves the lines.
 
-**First the whole, on paper.** The shape that the product would have if it were begun now by somebody who knows all that we know: the few ideas that it stands on, the crates and modules, what each one owns, the path of an event from the socket to the page. The lead writes it, and every part is a piece of it.
+**First the whole, on paper.** The shape that the product would have if it were begun now by somebody who knows all that we know: the few ideas that it stands on, the crates and modules, what each one owns, the path of an event from the socket to the page. It is in #2640, and every part is a piece of it.
 
-**Then the parts, the one with the most to win first**: where the most lines, faults or work go away. What is already in its best form is left alone, and the author says so. One author has one part, whole:
+**Then one part as the model.** It is written first, with its tests and its texts, and polished until the lead would show it to anybody. It fixes the style of all the others: how a module begins, how things are named, how an error is told, how a statement is written, how a test reads. Each author reads it before beginning, and a reader holds the new part beside it.
+
+**Then the parts, the one with the most to win first**: where the most lines, faults or work go away. At the end nothing stands in the old style, in code or in tests: what is good already is brought to the same form, and is not written new for its own sake. One author has one part, whole:
 
 1. **Read** the code from its first line to its last, with its callers. Write on half a page what it has to do, seen from outside, and the smallest form that does all of it. The lead answers within the hour.
 2. **Ask of each thing**: does the product need it? Is it there twice? Is there a simpler logic with the same result? Is there a cheaper way to read, to write, to compute it? Would a reader who sees it for the first time understand it? Would I be proud to show it?
-3. **Write** it as new, change every caller, and take the old one away in the same pull request, with its tests and its texts.
-4. **Prove** it from outside: the same commands, pages, documents and numbers, before and after, on real data; and what it costs, before and after. The tests that hold this go through the product, so they survive the rewrite. A test that knew the old inside goes with it.
+3. **Write** it as new, change every caller, and take the old one away in the same pull request, with its tests and its chapter of the specification (#2752 says where each sentence of it goes).
+4. **Prove** it from outside: the same commands, pages, documents and numbers, before and after, on real data; and what it costs, before and after. The tests that hold this go through the product, and stand before the part is begun, so they survive it. A test that knew the old inside goes with it, once the new ones find the faults that it found.
 5. A reader who does not know the part reads it as a stranger. What can be shorter or clearer, that reader writes. The part is done when a fresh reader finds nothing more.
 
 **Then the whole again**, a second time and a third, until a reader cannot say how it could be written better.
 
-Two parts that share a file are not written at the same time.
+**How the old becomes the new.** Each part goes into `dev` by itself, whole: the new code stands at once in its last place and with its last name, those of the design, and the same pull request takes the old code and the old tests away. So `dev` always runs, always has one form of each thing, and staging runs it the next day. No `new_`, no `_v2`, no `old` folder, no switch between two forms. Where a part must talk to one that is still old, it does so in one small file that says which part takes it away. The state before the rewrite is the tag `v0.1.0`: nobody keeps a copy in the tree. There is no one large branch for all: nobody could try it before its end, and every repair would be made twice.
+
+The new tests of a part run first against the old code, and pass; then the same tests run against the new. That is the proof that nothing was lost.
+
+Two parts that share a file are not written at the same time. At the end one author looks at the names and the tree alone, as a stranger does, and changes what does not say what it holds.
 
 ## An owner change
 

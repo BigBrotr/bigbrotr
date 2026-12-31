@@ -4433,7 +4433,11 @@ async fn kinds_stop_names_what_is_left() {
         of.map(|b| b.level).collect()
     };
     let one = |level: &str| BTreeSet::from([level.to_owned()]);
-    let full = async |db: &TempDb| engine_refusal(db, u64::MAX / 2).await;
+    // Under the collection guard, 4/3 of the refusal, and the engine still takes the row that says `done`.
+    let full = async |db: &TempDb| {
+        let free = bigbrotr_store::disk::volume(db.store()).await.unwrap().free;
+        db.refuse_inserts_under(free / 10 * 9).await;
+    };
 
     let (db, _) = form_setup_of(&[4, 1059]).await;
     let list = || kinds("4,1059", Some(Poorer::Lean), None, Level::Lean);
@@ -4448,7 +4452,7 @@ async fn kinds_stop_names_what_is_left() {
     assert_eq!(levels(&db, 4).await, one("lean"));
     assert_eq!(levels(&db, 1059).await, one("full"));
     assert_eq!(log(&db).await.len(), 1);
-    engine_refusal(&db, 0).await;
+    db.refuse_inserts_under(1).await;
     let doc = confirmed(db.store(), list()).await;
     assert_eq!(
         doc.kinds.iter().map(|k| k.events).collect::<Vec<_>>(),
@@ -4471,7 +4475,7 @@ async fn kinds_stop_names_what_is_left() {
         text.contains("prune_log row 1 stays running at step 2 of 3"),
         "{text}"
     );
-    engine_refusal(&db, 0).await;
+    db.refuse_inserts_under(1).await;
     let doc = confirmed(db.store(), list()).await;
     assert_eq!(doc.finished, [1]);
     assert_eq!(levels(&db, 4).await, one("lean"));
@@ -4926,22 +4930,12 @@ async fn removed_marker() {
     doctor_clean(&db).await;
 }
 
-/// The engine refusal of `events` at `bytes`, as maintain writes it from `disk_free_min` (docs/spec/flow.md#disk).
-async fn engine_refusal(db: &TempDb, bytes: u64) {
-    db.clickhouse()
-        .query(&format!(
-            "ALTER TABLE events MODIFY SETTING min_free_disk_bytes_to_perform_insert = {bytes}"
-        ))
-        .execute()
-        .await
-        .unwrap();
-}
-
-// Property (restricted: a full disk; the reviews of #2192): with the engine refusal of `events` above the free space,
-// so free space is under the collection guard, `--kinds 4 --to lean` and `--author` are refused with exit 1 (not
+// Property (restricted: a full disk; the reviews of #2192): with the engine refusal of every record table above the free
+// space, so free space is under the collection guard, `--kinds 4 --to lean` and `--author` are refused with exit 1 (not
 // enough disk), as a dry run too, and write no row. A `--to lean` stopped after step 0 then waits for room: `prune
-// --before 2024-12` drops its month beside it, the start of maintain (`finish_running`) finishes nothing and returns,
-// and `doctor` exits 0 with the warning. A third prune while the drop runs exits 1 and names both rows: the drop
+// --before 2024-12` drops its month beside it, for which it takes the refusal off, and with the refusal off no other
+// rewrite begins; the start of maintain (`finish_running`) finishes nothing and returns, and `doctor` exits 0 with the
+// warning. A third prune while the drop runs exits 1 and names both rows: the drop
 // runs in another process, the rewrite waits for room. Once the engine has room the next start finishes the rewrite,
 // and each row of kind 4 left is `lean`. A form by key stopped after step 2 waits the same way, without a pause of
 // collect. Before the fix, the drop and the start ran the insert of the waiting row first and failed with it. Source
@@ -4954,7 +4948,7 @@ async fn level_on_a_full_disk() {
     let before = bodies(&db).await;
     let lean = kinds("4", Some(Poorer::Lean), None, Level::Lean);
     let author = Action::Author(events[2].pubkey);
-    engine_refusal(&db, u64::MAX / 2).await;
+    db.refuse_inserts_under(u64::MAX / 2).await;
     for action in [lean.clone(), author.clone()] {
         for dry_run in [true, false] {
             let name = action.name();
@@ -4970,11 +4964,11 @@ async fn level_on_a_full_disk() {
     assert!(forms_logged(&db).await.is_empty());
     assert_eq!(bodies(&db).await, before);
 
-    engine_refusal(&db, 0).await;
+    db.refuse_inserts_under(1).await;
     prune::apply_with(db.store(), lean.clone(), Hooks::killed(0))
         .await
         .unwrap();
-    engine_refusal(&db, u64::MAX / 2).await;
+    db.refuse_inserts_under(u64::MAX / 2).await;
     let third = async {
         let e = prune::apply(db.store(), author.clone(), Some(&author.name()), false)
             .await
@@ -4996,6 +4990,8 @@ async fn level_on_a_full_disk() {
     .await
     .unwrap();
     assert_eq!((doc.finished, doc.months), (Vec::new(), vec![202_411]));
+    let refused = prune::apply(db.store(), author.clone(), None, true).await;
+    assert!(matches!(refused, Err(Error::PruneNoRoom { .. })));
     assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
     let (code, doc) = doctor(&db).await;
     assert_eq!(code, 0, "{doc:?}");
@@ -5012,7 +5008,7 @@ async fn level_on_a_full_disk() {
         [("level", "running"), ("months", "done")]
     );
 
-    engine_refusal(&db, 0).await;
+    db.refuse_inserts_under(1).await;
     assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
     let fours: Vec<Body> = bodies(&db)
         .await
@@ -5031,10 +5027,10 @@ async fn level_on_a_full_disk() {
     prune::apply_with(db.store(), author, Hooks::killed(2))
         .await
         .unwrap();
-    engine_refusal(&db, u64::MAX / 2).await;
+    db.refuse_inserts_under(u64::MAX / 2).await;
     assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
     assert!(!prune::pause_held(db.store()).await.unwrap());
-    engine_refusal(&db, 0).await;
+    db.refuse_inserts_under(1).await;
     assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![3]);
     let left: u64 = db
         .clickhouse()
@@ -5045,6 +5041,66 @@ async fn level_on_a_full_disk() {
         .unwrap();
     assert_eq!(left, 0);
     doctor_clean(&db).await;
+}
+
+// Property (restricted: a full disk): a prune by author that stopped with its events gone and its row still `running` does
+// not hold up `prune --before`, which ends it first and then drops its month. Source of truth: docs/spec/flow.md#disk ("The
+// guards must not block the way out"), `prune_log`.
+#[tokio::test]
+async fn a_full_disk_ends_a_prune_with_nothing_left() {
+    let (db, events, _) = setup().await;
+    let author = Action::Author(events[2].pubkey);
+    prune::apply_with(db.store(), author, Hooks::killed(3))
+        .await
+        .unwrap();
+    db.refuse_inserts_under(u64::MAX / 2).await;
+    let doc = prune_m(db.store()).await.unwrap();
+    assert_eq!(doc.finished, [1]);
+    let logged = forms_logged(&db).await;
+    let logged: Vec<_> = logged
+        .iter()
+        .map(|r| (r.0.as_str(), r.3.as_str()))
+        .collect();
+    assert_eq!(logged, [("author", "done"), ("months", "done")]);
+}
+
+// Property (restricted: a full disk): `prune --before` that has to wait for the epochs of a killed collect says so and
+// takes the engine refusal off, so that the start of collect which it asks for writes them; then the same prune drops its
+// month, and the event of the epoch is stored. Source of truth: docs/spec/flow.md#disk ("The guards must not block the way
+// out"), the ids of `events` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_disk_takes_the_epochs_that_come_again() {
+    let (mut db, events, relays) = setup().await;
+    let old: BTreeSet<String> = of(&events, |e| e.created_at < m_start())
+        .iter()
+        .map(|e| hex::encode(e.id.0))
+        .collect();
+    let before = ids_in(&db, "events", "1").await;
+    assert!(!old.is_empty() && old.is_subset(&before));
+    db.sync_with(|| Ok(()));
+    let new = synthetic_at(1, m_start() + 40 * 86_400).remove(0);
+    let mut writer = db.writer().await;
+    let mut epoch = testkit::epoch(0);
+    epoch.push(copy(&new, relays[0], W_MS), Seen::New);
+    testkit::seal(&mut epoch, SEAL_MS, W_MS);
+    db.refuse_inserts_under(u64::MAX / 2).await;
+    let refused = testkit::commit(&mut writer, &mut epoch).await;
+    refused.unwrap_err();
+    drop(writer);
+    let refused = db.writer().await.complete_journal().await.unwrap_err();
+    assert!(
+        refused.to_string().contains("NOT_ENOUGH_SPACE"),
+        "{refused}"
+    );
+
+    let e = prune_m(db.store()).await.unwrap_err();
+    assert!(matches!(e, Error::CollectNotStopped { .. }), "{e}");
+    assert_eq!(ids_in(&db, "events", "1").await, before);
+    db.writer().await.complete_journal().await.unwrap();
+    prune_m(db.store()).await.unwrap();
+    let mut left = &before - &old;
+    left.insert(hex::encode(new.id.0));
+    assert_eq!(ids_in(&db, "events", "1").await, left);
 }
 
 /// The rows of `events` of `pubkey` and of `sightings` of its events, each stored copy (no `FINAL`).
@@ -5086,7 +5142,7 @@ async fn stop_for_room_keeps_the_row() {
     let e = prune::apply_with(
         db.store(),
         Action::Author(author),
-        Hooks::awaiting(2, engine_refusal(&db, u64::MAX / 2)),
+        Hooks::awaiting(2, db.refuse_inserts_under(u64::MAX / 2)),
     )
     .await
     .unwrap_err();
@@ -5118,7 +5174,7 @@ async fn stop_for_room_keeps_the_row() {
     assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
     assert_eq!(fence_token(&db).await, token);
 
-    engine_refusal(&db, 0).await;
+    db.refuse_inserts_under(1).await;
     assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
     assert_ne!(fence_token(&db).await, token);
     assert_eq!(rows_of_author(&db, author).await, (0, 0));
@@ -5181,7 +5237,7 @@ async fn level_writes_only_missing_copies() {
     let e = prune::apply_with(
         db.store(),
         lean,
-        Hooks::awaiting(0, engine_refusal(&db, u64::MAX / 2)),
+        Hooks::awaiting(0, db.refuse_inserts_under(u64::MAX / 2)),
     )
     .await
     .unwrap_err();
@@ -5190,7 +5246,7 @@ async fn level_writes_only_missing_copies() {
     assert!(e.to_string().contains("step 0 of 3"), "{e}");
     assert_eq!(fours_at(&db, "lean").await, 4);
 
-    engine_refusal(&db, 0).await;
+    db.refuse_inserts_under(1).await;
     let lost: Vec<String> = db
         .clickhouse()
         .query("SELECT DISTINCT _part FROM events WHERE kind = 4 AND level = 'lean'")
@@ -5246,7 +5302,7 @@ async fn level_stops_for_room_before_its_deletes() {
             (12, 12)
         );
         merges(&db, "START").await;
-        engine_refusal(&db, u64::MAX / 2).await;
+        db.refuse_inserts_under(u64::MAX / 2).await;
     };
     let e = prune::apply_with(db.store(), lean, Hooks::awaiting(2, copied))
         .await
@@ -5278,7 +5334,7 @@ async fn level_stops_for_room_before_its_deletes() {
         BTreeMap::from([("full".to_owned(), 12)])
     );
 
-    engine_refusal(&db, 0).await;
+    db.refuse_inserts_under(1).await;
     assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
     assert_eq!(
         (fours_at(&db, "full").await, fours_at(&db, "lean").await),

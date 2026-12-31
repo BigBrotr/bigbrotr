@@ -1081,7 +1081,7 @@ async fn keep_proofs(
     found: &Backups,
     stay: &[&Manifest],
 ) -> Result<(), Error> {
-    let known = Proofs::read(target, &found.folders(), unix_ms(clock::now())).await?;
+    let known = Proofs::read(target, &found.folders(), clock::now_ms()).await?;
     own.still(target).await?;
     for m in stay {
         if let Err(e) = known.write(target, m).await {
@@ -1132,7 +1132,7 @@ async fn backup(
         });
     }
     let newest = found.all.last();
-    let proofs = Proofs::read(target, &found.folders(), unix_ms(clock::now())).await?;
+    let proofs = Proofs::read(target, &found.folders(), clock::now_ms()).await?;
 
     let (postgres, files, (pg_schema, pg_files), cut) =
         copy_postgres(lock.pg(), target, id).await?;

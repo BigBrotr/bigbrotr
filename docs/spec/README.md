@@ -25,7 +25,7 @@ This folder is the specification of BigBrotr: the decided design, one version on
 | [code.md](code.md) | crates, dependency rules, interfaces between crates, errors, logs, metric names, tests, load test, replay server, gate |
 | [../ARCHITECTURE.md](../ARCHITECTURE.md) | one page: what freezes, the data model, the size budget; links into this folder |
 
-The plan (releases, issues, decisions) is in `ROADMAP.md` and `DECISIONS.md` at the root of the repository; the exit tables are in `docs/EXIT.md`.
+The plan (releases, issues, decisions) is in `ROADMAP.md` and `DECISIONS.md` at the root of the repository; what a release must show is in `docs/EXIT.md`.
 
 <a id="cite"></a>
 ## How to cite
@@ -78,7 +78,7 @@ Words: `deprecat-`, `legacy-`, `compat-`, `obsolete-`, `old_`, `_v2`.
 
 Dead code: `crates/net/src/addr/cdn.rs` (the build script).
 
-A failure names the file, the line and the rule. The v1.0 exit runs the test again on the release commit ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 16).
+A failure names the file, the line and the rule.
 
 <a id="vocabulary"></a>
 ## Vocabulary
@@ -236,7 +236,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | dedupe map | The in-memory map of the newest ids, so an event that a relay sends again costs one id check, not a read or a second write. | `ingest.dedupe_hit_share` | "answered by the dedupe map 99.6 %" | `status collect -v` | A C D | "cache", "bloom filter" |
 | known read | The read of the record that decides whether a copy whose id the dedupe map lacks is new ([collect.md#known-read](collect.md#known-read)). | `dedupe.waiting` | "waiting 1,204" | `status collect -v` | C D | "fallback" (the read by the key of `events`) |
 | guard | a threshold of free disk space at which work stops: history first, then live | `disk.history_guard_bytes`, `disk.collection_guard_bytes` | "the history guard", "the collection guard" | `status disk` | A C L | `*_stop_bytes`; "watermark" |
-| audit | A NIP-77 history pass over windows already covered, on a schedule, to find events added to a relay or gone from it ([collect.md#audit](collect.md#audit)). | `removals.audited` | "audited", "not audited" | — | A C W | "rescan", "verify" (a backup has the word) |
+| audit | A NIP-77 history pass over windows already covered, on a schedule, to find events added to a relay or gone from it ([collect.md#audit](collect.md#audit)). | `removals.audited` | "audited", "not asked again yet" | — | A C W | "rescan", "verify" (a backup has the word) |
 | spot check | A request by id that tests a claim of a session: an id the relay served before (`known`), announced (`announced`), or that another relay holds (`elsewhere`) ([collect.md#spot-checks](collect.md#spot-checks)); also the target of a deletion request that the relay received (`deleted_target`), which tests no claim of the session. Each id asked is one row with its claim and its outcome: `served`, `not_served` or `not_checkable` ([data.md#samples](data.md#samples)), from v0.3. The raw table and its section keep the name `samples` until the schema issue renames them. | `bb.spot_check`, `/v1/stats/spot-checks`, `bigbrotr.stats.spot_checks/1` | "asked again by id" | `stats spot-checks` | A C S X | `sample` (a statistical sample has the word), `id-checks` |
 | gone · back | after a sighting, an audit asked the relay again over the time of the event and the event was not in the answer, or it is below a retention horizon · it was there again | `presence.gone`, `gone_by_cause`; `transitions[].change` | "Not returned when asked again"; "back" | "gone 1: unexplained 1" | A C W S X | `stopped` (what the relay does for every reader; final); "deleted", "lost", "removed" (they state a cause) |
 | retention horizon | the `created_at` below which an audited relay holds nothing, of the kinds that the audit asked for: one for the whole relay, and one for each kind that it drops sooner | `proof.retention {t_from, t_min, kind}`; `bb.retention` | "below the horizon 2026-11-29 00:00:00", "below the kind 1 horizon 2026-11-29 00:00:00" | the same | A C S X | "cutoff", "TTL" |
@@ -254,7 +254,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | served | the relay sent the event (`live`, `req` or `import`), and no removal of it there is in force ([data.md#presence](data.md#presence)) | `served` | "served by" | "served on 4" | all | "has it", "holding it now" (a sighting does not say that the relay still has it) |
 | announced | the relay listed the id in a NIP-77 set and never sent it | `announced` | "announced by" | "announced on 1" | all | "advertised", "claimed" |
 | absent | a closed session covered the event's time without it, or it is gone; always with its proof | `absent`, `absent_as_of_ms`, `proof` | "absent at the last check on" | head `PRESENCE` `absent` | all | "missing", "not found on", "does not have it" |
-| unknown | no proof either way; always with one reason: `not_asked`, `refused`, `not_provable`, `restricted_kind`, `removed` | `unknown`, `reason`, `unknown_by_reason` | "not asked", "unknown: refused", "cannot be proved", "restricted kind", "removed here" | "unknown on 34: not asked 29 · …" | all | zero, "no data", "failed" |
+| unknown | no proof either way; always with one reason: `not_asked`, `refused`, `not_provable`, `restricted_kind`, `removed` | `unknown`, `reason`, `unknown_by_reason` | "not asked", "refused", "not provable", "private kind", "removed here" | "unknown on 34: not asked 29 · …" | all | zero, "no data", "failed" |
 | seen on N | served and announced together, as a heading only, then split | no field | "Seen on 26 relays" | "seen on 26: served 24, announced 2" | C W | a field `seen`; "available on", "exists on" |
 | at | the instant of a presence answer | `at_ms`; the parameter `at` | "at 2027-05-14 09:41:12 UTC" | `--at <time>` | A C W | "as of" (the cut) |
 | proof | what proves an `absent`: a session, a transition or a retention horizon | `proof` with one of `session`, `transition`, `retention` | "session 81388120 neg anon over …, ok" | head `PROOF` | A C W | "evidence" (a round has evidence) |
@@ -276,7 +276,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | complete to | the newest insert day that the statistics job finished: the default cut | `complete_to` | "complete to 2026-12-08" | the line `complete` | A C W | "updated" (a page drawn today can be complete to three days ago) |
 | rebuilding | a statistics table is being built again; the answer is its last good state | `rebuilding {since_ms, good_as_of}` | "rebuilding since T; numbers as of D" | the same | A C W | an error |
 | failed | the last run of a statistics table failed, or it waits behind one that did ([statistics.md#failed](statistics.md#failed)) | `failed {table, waits_for, why, reason, months, since_ms, tries, tried_ms, next_ms}`, `roles.maintain.failed[]` | "overlap failed for 2019-12: there was not enough memory for it" | the same | A C W | "not yet", "being counted" |
-| cite | one line that lets a reader get the same number again; it names the installation | `cite`; `links.self` | "Use these numbers" is the block; the line keeps its name | the line `cite` | A C W X | "reference", "permalink" for the line |
+| cite | one line that lets a reader get the same number again; it names the installation | `cite`; `links.self` | "Cite, download, query" is the block; the line keeps its name | the line `cite` | A C W X | "reference", "permalink" for the line |
 | day · month | a UTC day or month of the axis that the document names | `day`, `month` (`"2026-11"`; a date in SQL) | "2026-11" | `--month 2026-11` | all | `202611` (a number that jumps on a chart axis) |
 | period | the grain of a series: `day`, `week` (ISO, from Monday), `month` | `params.period`; an item has `start` | "per day", "per week", "per month" | `--period` | A C W | `period` in each item; "interval", "bucket" |
 | last | a span that ends now or at the cut | `"last": "7d"`; a fixed definition may be a suffix (`events_30d`, `last_24h`) | "in 7 days", "30 d" | — | A C W | `window`, `d1` |
@@ -343,7 +343,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | cost | what one answer took: the rows that ClickHouse read for it and the time of its reads | `cost {rows, ms}` | — | `-v` | A C | "budget" (the limit), "price" |
 | budget | the read limit of one request: rows, time, memory | `budget {max_rows_to_read, max_time_ms}` | "over the budget of one request" | exit 2 | A C W | "quota" (per minute), "timeout" |
 | quota | the rows that a token or an address may read in a minute | the third field of a token; the RateLimit headers | "rate limit" | `token new --rows-per-minute` | A C | "budget", "throttle" |
-| missing word | the known cause of a `null`: `not_recorded`, `not_collected`, `not_audited`, `not_tested`, `not_measured`, `not_yet`, `failed`, `not_kept_per_insert_day`, `over_budget`, `not_read`, `no_login`, `restricted_kind`, `not_scanned` | `missing.<path>` | the token with spaces ("not recorded"); `not_measured` reads "not measured by this installation", `not_yet` "not yet: after the next count", `not_read` "unknown: ClickHouse did not give it", `no_login` "unknown: no login for ClickHouse here", `not_scanned` "not read: a scan gives the event only" | the same | A C W | a sentence as a value; a page that works the case out |
+| missing word | the known cause of a `null`: `not_recorded`, `not_collected`, `not_audited`, `not_tested`, `not_measured`, `not_yet`, `failed`, `not_kept_per_insert_day`, `over_budget`, `not_read`, `no_login`, `restricted_kind`, `not_scanned` | `missing.<path>` | its label ("not counted yet"), the one list of [web.md#states](web.md#states) | the same | A C W | a sentence as a value; a page that works the case out |
 | links | paths to the documents that a client would else build by hand | `links {self, …}` | "JSON" | — | A W | "hrefs", `_links` |
 | problem | an error, as one document with a stable type | `bigbrotr.problem/1`; `type`, `title`, `status`, `detail`, `fix`, `request_id` | the title, then the ways forward | `error:` on stderr; the exit code | A C W | "error" as the document name, "exception" |
 | fix | the commands or steps to go on, the most likely first | `fix[]` | after `fix:`, on its own line | the same | A C W L | "hint", "suggestion", "remediation" |
@@ -407,10 +407,10 @@ They have no field. [web.md](web.md) owns their use; they are here so that one s
 |---|---|---|
 | What each relay offers · What this installation has from each relay | the two views of the relay list, each named as its table (`view=directory` and `view=collection`); "Collection" is a tab of the relay page | "Record" (the vocabulary has the word), "Monitor" |
 | How it is counted | the block with `meaning`, the axis and what is left out; it links the methods page of the documentation | "Methodology", "Notes", "Caveats" |
-| Use these numbers | the block with the cite line, the permalink, JSON, CSV, SQL and the command | "Cite this" (one use of six), "Export", "Share" |
+| Cite, download, query | the block with the cite line, the permalink, JSON, CSV, SQL and the command | "Cite this" (one use of six), "Export", "Share" |
 | The numbers | the table twin of a chart | "Data", "Table" |
 | context line | the line of a page that says whose view this is and the time of the data | "banner", "header" |
-| operator login · log out | the token session | "sign in" (no account exists) |
+| Operator login · log out | the token session | "sign in" (no account exists) |
 
 <a id="closed-lists"></a>**The closed lists.** A value that is not in its list is a bug. A list has one spelling. "Open" means: a release may add a value, and a
 client accepts a value that it does not know.

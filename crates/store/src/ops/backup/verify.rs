@@ -386,7 +386,7 @@ async fn act(
     let mut waits = None;
     let work = async {
         // What is known of every backup at the target, with the proofs of this run, for the file beside the backup.
-        let mut known = Proofs::read(target, &found.folders(), unix_ms(clock::now())).await?;
+        let mut known = Proofs::read(target, &found.folders(), clock::now_ms()).await?;
         // Under the lock (`Target::write_collection`). A failed write proves nothing about a chain: no proof row, no
         // mark.
         target.write_collection(store.clickhouse()).await?;
@@ -403,7 +403,7 @@ async fn act(
                 ok: row.ok,
                 detail: row.detail.clone(),
             };
-            known.add(row, unix_ms(clock::now()));
+            known.add(row, clock::now_ms());
         }
         'queues: for (queue, least) in queues(&m.tables, &before, scope) {
             let mut proven = 0;
@@ -414,7 +414,7 @@ async fn act(
                 // `--all` restores each one, or names it as one with no room.
                 let came_back = scope == Scope::Next
                     && last.is_some_and(|p| p.restored.as_ref() == Some(&restored));
-                let waits = last.is_some_and(|p| proven_lately(p, (all, m), unix_ms(clock::now())));
+                let waits = last.is_some_and(|p| proven_lately(p, (all, m), clock::now_ms()));
                 if proven >= least && (started.elapsed() >= v.time || waits) {
                     break;
                 }
@@ -471,7 +471,7 @@ async fn act(
                     restored: (way == Way::Restore).then_some(restored),
                 };
                 backup_proof::put(lock.pg(), &row).await?;
-                known.add(beside(&row), unix_ms(clock::now()));
+                known.add(beside(&row), clock::now_ms());
                 // The row stands, so a target that takes no file now does not end the proofs of the others.
                 doc.unwritten = write(&own, &known, target, m).await?;
                 doc.ok &= proof.ok;
@@ -744,7 +744,7 @@ pub(crate) async fn cycle_of(
     pg: &tokio_postgres::Client,
     all: &[Manifest],
 ) -> Result<Option<Cycle>, Error> {
-    Ok(standing(all, &proofs(pg).await?, unix_ms(clock::now())))
+    Ok(standing(all, &proofs(pg).await?, clock::now_ms()))
 }
 
 /// `cycle_of` on `proofs`. The cycle is the newest one of the proofs of record partitions (0 with none), and `done` the
@@ -1021,7 +1021,7 @@ async fn postgres(
             restored: None,
         };
         backup_proof::put(pg, &row).await?;
-        known.add(beside(&row), unix_ms(clock::now()));
+        known.add(beside(&row), clock::now_ms());
         out.push(PostgresProof {
             table: f.table.clone(),
             rows: f.rows,

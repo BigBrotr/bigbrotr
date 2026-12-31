@@ -32,8 +32,8 @@ mod views;
 
 use std::time::Duration;
 
+use bigbrotr_core::clock;
 use bigbrotr_core::kinds::{LINES, Line, RESTRICTED};
-use bigbrotr_core::{clock, unix_ms};
 use serde::{Deserialize, Serialize};
 
 pub use self::cmd::{
@@ -849,7 +849,7 @@ async fn apply_clickhouse(store: &Store, m: &Migration, target: &Target) -> Resu
     .param("version", m.version)
     .param("name", m.name)
     .param("sha256", m.sha256())
-    .param("applied", unix_ms(clock::now()))
+    .param("applied", clock::now_ms())
     .execute()
     .await
     .map_err(ch_error(format!(

@@ -15,7 +15,7 @@ use super::{
 };
 use crate::cli::{Failure, Global, Out, Style};
 use crate::config::{self, seeds::Seeds};
-use crate::date::{self, unix_ms};
+use crate::date::{self};
 use crate::https::HttpsClient;
 use crate::key::shown;
 
@@ -102,7 +102,7 @@ fn test(global: &Global, out: &Out) -> Result<u8, Failure> {
         .map(|(config, _)| config)
         .unwrap_or_default();
     let instance = crate::maintain::instance(&config, crate::env(crate::config::INSTANCE));
-    let post = NotifyDoc::test(&instance, unix_ms(clock::now()));
+    let post = NotifyDoc::test(&instance, clock::now_ms());
     let client = web().map_err(|why| {
         Failure::internal("the TLS of the alert targets does not start".into(), why)
     })?;

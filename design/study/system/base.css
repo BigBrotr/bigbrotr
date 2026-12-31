@@ -190,6 +190,10 @@ dl.facts > dd.w { font-family: var(--font-text); }
 .tbl td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: calc(14ch + var(--s-4)); }   /* a long stored value (a tag value, a URL) breaks anywhere, in a column that holds 14 letters at least */
 .tbl th:last-child, .tbl td:last-child { padding-right: 0; }
 .tbl th.num, .tbl td.num { text-align: right; }
+/* a state in the place of a number is one line, as a number is; on a phone a long one has two in a table that scrolls, so
+   that its column can be seen whole beside the first one */
+.tbl td.num .state.w { white-space: nowrap; }
+@media (max-width: 560px) { .scroll-x > .tbl td.num .state.w { display: inline-block; width: max-content; max-width: 20ch; white-space: normal; } }
 .tbl > tbody:last-child > tr:last-child > td { border-bottom: 0; }
 /* The row that the URL names (#anchor, :target) is selected; .sel is the same row in a picture.
    The sign is the soft ground and a violet edge of 2 px. Its text stays in the columns of the other rows: the
@@ -231,9 +235,10 @@ pre.term::before { color: var(--term-dim); }
     .scroll-x:has(> .tbl:not(:has(tr > :nth-child(4)))) { --scrolls: 0; }   /* a table of two or three columns fits */
   }
 }
-.scroll-x > .tbl { min-width: 640px; }
-/* a table of two or three columns needs no such width: it fits a phone as it is, and nothing is out of sight */
-.scroll-x > .tbl:not(:has(tr > :nth-child(4))) { min-width: 0; }
+/* A table of numbers is as wide as its content, so that a number stands beside its date and not at the other edge of the
+   page; a column of words keeps 14 letters, and the box scrolls when that is wider than the page. */
+.scroll-x > .tbl { width: auto; }
+.scroll-x > .tbl td.w:not(:first-child) { min-width: calc(14ch + var(--s-4)); }
 
 /* ---------- code ---------- */
 /* Code has two tones and no syntax colours: ink for the code, muted for a comment. Colour means a state, and

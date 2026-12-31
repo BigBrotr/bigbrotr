@@ -3,11 +3,11 @@
 
 use std::collections::BTreeSet;
 
-use bigbrotr_core::doc::{LEFT_OUT, MissingWord, MonthCoverage, Period};
+use bigbrotr_core::doc::{Complete, LEFT_OUT, MissingWord, MonthCoverage, Period, SummaryItem};
 use bigbrotr_core::time::Date;
 
 use super::own::{Own, month_of};
-use crate::web::chart::Value;
+use crate::web::chart::{PartOf, Value};
 use crate::web::fmt;
 use crate::web::home::{last_month, month_before, month_said};
 
@@ -15,19 +15,30 @@ use crate::web::home::{last_month, month_before, month_said};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum State {
     Whole,
-    /// Few of the relays gave it.
+    /// Few of the relays gave it, or history asked none of them for it.
     Low,
+    /// Its last count failed: the number has what the counts before it had.
+    Failed,
     /// It has not ended.
-    Running,
+    Running {
+        /// So far few of the relays gave it.
+        is_low: bool,
+    },
 }
 
 impl State {
+    pub(super) fn is_running(self) -> bool {
+        matches!(self, State::Running { .. })
+    }
+
     /// After the name of the period.
     pub(super) fn words(self) -> &'static str {
         match self {
             State::Whole => "",
             State::Low => " (low coverage)",
-            State::Running => " so far",
+            State::Failed => " (its last count failed)",
+            State::Running { is_low: false } => " so far",
+            State::Running { is_low: true } => " so far (low coverage)",
         }
     }
 
@@ -35,7 +46,11 @@ impl State {
         match self {
             State::Whole => Value::Whole(value),
             State::Low => Value::Low(value),
-            State::Running => Value::so_far(value),
+            State::Failed => Value::Part(value, PartOf::Ended("its last count failed".to_owned())),
+            State::Running { is_low: false } => Value::so_far(value),
+            State::Running { is_low: true } => {
+                Value::Part(value, PartOf::Running("so far, low coverage".to_owned()))
+            }
         }
     }
 }
@@ -69,8 +84,10 @@ pub(super) struct Periods<'a> {
     pub period: Period,
     /// The last insert day of the numbers, `2026-12-09`.
     pub as_of: &'a str,
-    /// The coverage of the months; none in a document that has another one.
-    pub coverage: &'a [MonthCoverage],
+    /// The coverage of the months; `None` in a document that has another one, or none.
+    pub coverage: Option<&'a [MonthCoverage]>,
+    /// The months whose last count failed (`months_failed`).
+    pub failed: &'a [String],
     /// The table has a month after its end alone.
     pub is_after_end: bool,
     pub skipped: &'a [u16],
@@ -96,9 +113,18 @@ impl Periods<'_> {
         }
     }
 
+    /// The last count of the month of `start` failed.
+    fn has_failed(&self, start: &str) -> bool {
+        let month = start.get(..7).unwrap_or(start);
+        self.failed.iter().any(|failed| failed == month)
+    }
+
     pub(super) fn state(&self, start: &str, is_low: bool) -> State {
+        if self.has_failed(start) {
+            return State::Failed;
+        }
         match (self.is_closed(start), is_low) {
-            (false, _) => State::Running,
+            (false, is_low) => State::Running { is_low },
             (true, true) => State::Low,
             (true, false) => State::Whole,
         }
@@ -106,8 +132,9 @@ impl Periods<'_> {
 
     /// The state of the period of `start` by the coverage of its month.
     pub(super) fn state_of(&self, start: &str) -> State {
-        let of = coverage_of(self.coverage, start);
-        self.state(start, of.is_some_and(|of| of.low_coverage))
+        let of_month = |of| coverage_of(of, start).map(|of| of.low_coverage);
+        let is_low = self.coverage.is_some_and(|of| is_low(of_month(of)));
+        self.state(start, is_low)
     }
 
     /// The state of `month`, whatever the periods of the chart are.
@@ -135,6 +162,8 @@ impl Periods<'_> {
             LEFT_OUT
         } else if is_in(self.skipped) {
             MissingWord::NotCollected.label()
+        } else if self.has_failed(&fmt::day(start)) {
+            MissingWord::Failed.label()
         } else if self.is_after_end && !self.is_closed(&fmt::day(start)) {
             MissingWord::NotYet.label()
         } else {
@@ -142,18 +171,32 @@ impl Periods<'_> {
         }
     }
 
-    /// Why no period of the request has a number of `kind`, in one sentence. `span`: the first and the last day of its
-    /// periods.
-    pub(super) fn why_none(&self, own: &Own, kind: Option<u16>, (from, to): (i64, i64)) -> String {
+    /// What stands in the place of an answer where no period of the request has a number of `kind`: that there is nothing,
+    /// `lead`, or that the kind is not counted, and why, in one sentence. `span`: the first and the last day of its periods.
+    pub(super) fn nothing(
+        &self,
+        lead: String,
+        own: &Own,
+        kind: Option<u16>,
+        (from, to): (i64, i64),
+    ) -> (String, String) {
         let cut = Date::parse_day(self.as_of).map_or(0, Date::days);
         // by month the periods start after the request does, when it starts inside a month
         let since = own.given("since").and_then(fmt::first_of).unwrap_or(from);
         let until = own.given("until").and_then(fmt::last_day);
         let last = until.map_or(cut, |until| until.min(cut));
-        match (kind, self.none(kind, from)) {
-            (Some(kind), LEFT_OUT) => format!("The question never counts the kind {kind}."),
+        let why = match (kind, self.none(kind, from)) {
+            (Some(kind), LEFT_OUT) => {
+                return (
+                    format!("Kind {kind} is not counted here"),
+                    "This question leaves it out: “How it is counted” says why.".to_owned(),
+                );
+            }
             (Some(kind), why) if why == MissingWord::NotCollected.label() => {
-                format!("Kind {kind} is not collected by this installation (level skip).")
+                return (
+                    format!("Kind {kind} is not collected by this installation"),
+                    "It asks no relay for it.".to_owned(),
+                );
             }
             _ if since > cut => format!("The numbers end on {}.", fmt::day_said(cut)),
             _ if from > last => {
@@ -181,8 +224,26 @@ impl Periods<'_> {
                     .collect::<Vec<_>>()
                     .join(" ")
             }
-        }
+        };
+        (lead, why)
     }
+}
+
+/// The months that the last count of a table of a document did not make.
+pub(super) fn months_failed(complete: &Complete) -> &[String] {
+    let failed = complete.failed.as_ref();
+    failed.map_or(&[], |failed| &failed.months)
+}
+
+/// Whether a number is of few relays, by the `low_coverage` of its month in a document that says one of its months. No
+/// month is whole because it is missing there: history asked no relay for it, and its number is of what came by the way.
+pub(in crate::web) fn is_low(low_coverage: Option<bool>) -> bool {
+    low_coverage.unwrap_or(true)
+}
+
+/// `is_low` of a number of the headline log.
+pub(in crate::web) fn is_low_number(item: &SummaryItem) -> bool {
+    item.name.has_coverage() && is_low(item.coverage.map(|of| of.low_coverage))
 }
 
 /// The months of `list` that begin on the days `from` to `to`, as a chart draws a month that is not recorded. `starts`: the
@@ -215,7 +276,7 @@ pub(super) fn not_recorded<'a>(
     days.map(|day| (day, Value::None(word))).collect()
 }
 
-/// How the month of `start` was read; `None`: not known.
+/// How the month of `start` was read; `None`: history did not ask for it.
 pub(super) fn coverage_of<'a>(
     coverage: &'a [MonthCoverage],
     start: &str,
@@ -236,14 +297,15 @@ mod tests {
         let of = |as_of, is_after_end| Periods {
             period: Period::Month,
             as_of,
-            coverage: &[],
+            coverage: None,
+            failed: &[],
             is_after_end,
             skipped: &[],
             left_out: &[],
             none: "no key seen",
         };
         let november = fmt::first_of("2026-11").unwrap();
-        let waits = "not yet: after the next count";
+        let waits = "not counted yet";
         for (as_of, is_after_end, is_closed, none) in [
             ("2026-11-29", true, false, waits),
             ("2026-11-30", true, false, waits),
@@ -256,6 +318,33 @@ mod tests {
             assert_eq!(periods.none(Some(1), november), none, "{as_of}");
             let last = last_month(&ended_by(as_of, is_after_end));
             assert_eq!(last.as_deref() == Some("2026-11"), is_closed, "{as_of}");
+        }
+    }
+
+    // Property: a month whose first count failed has no number because of that: it is not "none seen", also where its table
+    // has a later day, and the months beside it keep their words. Source of truth: docs/spec/web.md#states, "Statistic that
+    // failed".
+    #[test]
+    fn a_month_whose_count_failed_is_not_none_seen() {
+        let failed = ["2026-10".to_owned()];
+        let periods = Periods {
+            period: Period::Month,
+            as_of: "2026-12-09",
+            coverage: None,
+            failed: &failed,
+            is_after_end: true,
+            skipped: &[],
+            left_out: &[],
+            none: "no key seen",
+        };
+        for (month, word) in [
+            ("2026-09", "no key seen"),
+            ("2026-10", "failed, tried again"),
+            ("2026-11", "no key seen"),
+            ("2026-12", "not counted yet"),
+        ] {
+            let start = fmt::first_of(month).unwrap();
+            assert_eq!(periods.none(Some(1), start), word, "{month}");
         }
     }
 }

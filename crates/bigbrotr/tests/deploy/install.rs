@@ -1,5 +1,5 @@
-//! deploy/staging/install and a run on the staging stack (docs/EXIT.md, "Runs": the run's build replaces the soak
-//! for the time of the run). Each test runs the real script on a staging folder of its own under CARGO_TARGET_TMPDIR,
+//! deploy/staging/install and a run on the staging stack (docs/spec/deploy.md#staging: the build of the run holds the
+//! stack for the time of the run). Each test runs the real script on a staging folder of its own under CARGO_TARGET_TMPDIR,
 //! with the run folders of the 65-minute runs in it, and the commit of a build folder that the test made (never HEAD,
 //! which can move while the test runs); a test that starts a stack starts a real Compose project of its own, never
 //! bigbrotr-staging.
@@ -91,8 +91,8 @@ fn git(repo: &Path, args: &[&str]) -> Output {
 
 // Property: while RUN_START is under 65 minutes (3,900 s) old, in the future, or not a Unix time in ms (empty, half
 // written, words, more digits than a time), install exits 1 with one line that names RUN_START, and touches nothing:
-// no build folder, no `current`, RUN_START and the oracle folder as they were. Source of truth: docs/EXIT.md "Runs"
-// (the run's build holds the stack for the time of the run; the run is 65 min, docs/EXIT.md#v0.1 row 1).
+// no build folder, no `current`, RUN_START and the oracle folder as they were. Source of truth:
+// docs/spec/deploy.md#staging (the build of a run holds the stack for its first 65 minutes).
 #[test]
 fn install_refuses_during_a_run() {
     let sha = head(&root());
@@ -109,8 +109,8 @@ fn install_refuses_during_a_run() {
         ("1797252117008x".to_owned(), "not a Unix time"),
         ("9".repeat(30), "not a Unix time"),
     ];
-    // The run folders of v0.1-collect.sh and v0.2-run.sh: a run of either holds the stack.
-    for folder in ["run65m", "run-v0.2"] {
+    // The folders of two runs of tests/acceptance/run.sh: a run of either holds the stack.
+    for folder in ["run-65m", "run-7d"] {
         for (value, want) in &young {
             let (_folder, dir, _) = staging("refuse");
             let run = dir.join(folder);
@@ -144,27 +144,27 @@ fn install_refuses_during_a_run() {
     }
 }
 
-// Property: a v0.2 run that started while an earlier v0.1 run is over still holds the stack: install reads every run
+// Property: a run that started while an earlier one is over still holds the stack: install reads every run
 // folder, not only the first, so a stale RUN_START of 4,000 s beside a young one refuses, names the young one and
-// touches neither. Source of truth: docs/EXIT.md "Runs" (the run's build holds the stack for the time of the run).
+// touches neither. Source of truth: docs/spec/deploy.md#staging (the build of a run holds the stack).
 #[test]
 fn install_refuses_while_a_second_run_holds() {
     let (_folder, dir, _) = staging("second");
     let sha = head(&root());
     let now = now_ms();
-    for (folder, start) in [("run65m", now - 4_000_000), ("run-v0.2", now - 60_000)] {
+    for (folder, start) in [("run-65m", now - 4_000_000), ("run-7d", now - 60_000)] {
         std::fs::create_dir_all(dir.join(folder)).unwrap();
         std::fs::write(dir.join(folder).join("RUN_START"), start.to_string()).unwrap();
     }
     let out = install(&root(), &dir, &sha);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(
-        stderr(&out).contains("run-v0.2/RUN_START"),
+        stderr(&out).contains("run-7d/RUN_START"),
         "{}",
         stderr(&out)
     );
-    assert_eq!(names(&dir), [".install.lock", "run-v0.2", "run65m"]);
-    assert_eq!(names(&dir.join("run65m")), ["RUN_START"]);
+    assert_eq!(names(&dir), [".install.lock", "run-65m", "run-7d"]);
+    assert_eq!(names(&dir.join("run-65m")), ["RUN_START"]);
 }
 
 // Property: a second install while one holds $STAGING/.install.lock exits 1 with one line and touches nothing.
@@ -239,9 +239,9 @@ fn build(dir: &Path, project: &str, services: &str) {
 
 // Property: with no run (no run folder; a run folder with no RUN_START, as the start mode leaves it before its first
 // write) or with a run that is over (RUN_START 4,000 s old), install switches the build: exit 0, `current` names the
-// new build, the folder of the old build is gone, and every old RUN_START (v0.1 and v0.2) is removed, so the check of
-// a run fails and cannot count the rows of two builds; the oracle folder stays. Source of truth: docs/EXIT.md "Runs"
-// (a run counts the rows of one build since RUN_START) and docs/spec/deploy.md#staging (a new build replaces the old one).
+// new build, the folder of the old build is gone, and every old RUN_START is removed, so the check of
+// a run fails and cannot count the rows of two builds; the oracle folder stays. Source of truth:
+// docs/spec/deploy.md#staging (a run counts the rows of one build since RUN_START; a new build replaces the old one).
 #[test]
 fn install_switch_ends_the_run() {
     let (_folder, dir, project) = staging("switch");
@@ -254,7 +254,7 @@ fn install_switch_ends_the_run() {
     let _cleanup = Cleanup {
         dir: dir.join(&sha),
     };
-    let (run, run2) = (dir.join("run65m"), dir.join("run-v0.2"));
+    let (run, run2) = (dir.join("run-65m"), dir.join("run-7d"));
     let start = (now_ms() - 4_000_000).to_string();
     let cases: [(&str, Option<&str>); 3] = [
         ("no run folder", None),
@@ -521,7 +521,7 @@ fn install_failure_keeps_the_old_stack() {
     let (old, new) = (dir.join("old"), dir.join(&sha));
     let _cleanup = Cleanup { dir: old.clone() };
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let run = dir.join("run-v0.2");
+    let run = dir.join("run-7d");
     std::fs::create_dir_all(&run).unwrap();
     // A migrate that finds the mark of the test in the data, says `why` and ends with exit code 2.
     let migrate = |why: &str| {
@@ -611,16 +611,15 @@ fn install_failure_keeps_the_old_stack() {
 // well. Hostile words (an unknown option, the option after the SHA, the option
 // twice, two SHAs) exit 1 with one line that gives the usage and touch nothing; a run that holds the stack refuses
 // --fresh before anything is dropped. Source of truth: the file in the data folder, docs/spec/deploy.md#staging (only
-// `--fresh` drops the data) and docs/EXIT.md "Runs" (a run holds the stack; its check counts only the
-// rows since RUN_START).
+// `--fresh` drops the data; a run holds the stack, and its check counts only the rows since RUN_START).
 #[test]
 fn install_fresh_starts_on_empty_engines() {
     let (_folder, dir, project) = staging("fresh");
     let sha = head(&root());
     let (old, new) = (dir.join("old"), dir.join(&sha));
     let _cleanup = Cleanup { dir: new.clone() };
-    let (run, mark) = (dir.join("run-v0.2/RUN_START"), dir.join("data/mark"));
-    std::fs::create_dir_all(dir.join("run-v0.2")).unwrap();
+    let (run, mark) = (dir.join("run-7d/RUN_START"), dir.join("data/mark"));
+    std::fs::create_dir_all(dir.join("run-7d")).unwrap();
     let over = (now_ms() - 4_000_000).to_string();
     let used = || {
         std::fs::create_dir_all(dir.join("data")).unwrap();

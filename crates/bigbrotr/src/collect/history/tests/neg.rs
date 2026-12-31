@@ -3,6 +3,7 @@
 //! (`own::Own`).
 
 use bigbrotr_core::Kind;
+use bigbrotr_core::clock;
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
 use bigbrotr_store::migrations::Target;
 
@@ -411,14 +412,14 @@ async fn forged_body_counted() {
     .unwrap();
     let relays = relays(&db, &net).await;
     let f = relays[0].0;
-    let before = crate::date::now_ms();
+    let before = clock::now_ms();
     let mut role = Role::start(&db, &relays, NOV_1).await;
     let db = &db;
     role.until("F's neg row of 2023-11", || async {
         november_neg(db, f).await.is_some()
     })
     .await;
-    let after = crate::date::now_ms();
+    let after = clock::now_ms();
     assert_eq!(verdicts(&role.verdicts, "bad_sig"), 1);
     assert_eq!(
         role.board.invalid_between(before, after),

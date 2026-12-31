@@ -4,7 +4,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
-use std::time::{Instant, UNIX_EPOCH};
+use std::time::Instant;
 
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{ConnectInfo, FromRequestParts, MatchedPath, Request, State};
@@ -142,6 +142,7 @@ pub(super) async fn front(
     let reader = caller.as_ref().map_or_else(|| app.nobody(), |c| c.reader());
     let head = Head {
         method: request.method().clone(),
+        uri: request.uri().clone(),
         api,
         headers: conditional(request.headers()),
         context: Context::of(&app, mounted, reader, client, request.headers()),
@@ -224,6 +225,7 @@ pub(super) async fn front(
 /// What the answer needs of the head of its request, which the router takes.
 struct Head {
     method: Method,
+    uri: Uri,
     /// The API answers with a problem document; a page of the web interface with a page.
     api: bool,
     headers: HeaderMap,
@@ -365,8 +367,7 @@ impl Head {
             let body = serde_json::to_vec(&doc).unwrap_or_default();
             ("application/problem+json", body)
         } else {
-            let context = self.context.clone().with_verdict(app).await;
-            let page = web::error::page(&doc, context);
+            let page = web::error::page(app, &doc, &self.uri, self.context.clone()).await;
             (web::HTML, page.as_str().as_bytes().to_vec())
         };
         parts
@@ -497,8 +498,7 @@ fn known(method: &Method) -> &'static str {
 }
 
 fn now_ms() -> u64 {
-    let since = clock::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+    u64::try_from(clock::now_ms()).unwrap_or(0)
 }
 
 /// A ULID: 48 bits of the time in milliseconds and 80 random bits, in 26 characters of Crockford's base 32, so the

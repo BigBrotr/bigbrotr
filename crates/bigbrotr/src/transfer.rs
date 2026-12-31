@@ -65,7 +65,7 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
             disk_free_min: config.disk_free_min.of_store(),
             turns: None,
         };
-        let now_ms = bigbrotr_core::unix_ms(clock::now());
+        let now_ms = clock::now_ms();
         match cmd {
             IoCmd::Export(cmd) => {
                 let version = bigbrotr_net::VERSION;

@@ -1,5 +1,6 @@
 //! The alert rules on the rows that the flow of collect writes (docs/spec/flow.md#alerts).
 
+use bigbrotr_core::clock;
 use bigbrotr_store::coordination::Ledger;
 use bigbrotr_store::pg::rows::alert_state::State;
 
@@ -82,7 +83,7 @@ async fn live_lag_high_while_an_epoch_is_held() {
     net.publish(0, e.clone());
     let tally = role.tally.clone();
     reached("the copy waits", || async {
-        tally.live_lag_s(now_ms() + 1_000) > 0.0
+        tally.live_lag_s(clock::now_ms() + 1_000) > 0.0
     })
     .await;
     let mut held = Vec::new();

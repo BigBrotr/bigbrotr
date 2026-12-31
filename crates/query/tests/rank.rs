@@ -871,5 +871,5 @@ async fn a_run_that_failed() {
         &json!({"state": "ready", "in_force": 4, "last": null, "over": null}),
     )
     .await;
-    assert_eq!(said().await, (None, Some(MissingWord::NotRead)));
+    assert_eq!(said().await, (None, Some(MissingWord::NotYet)));
 }

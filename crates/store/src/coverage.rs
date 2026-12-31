@@ -195,7 +195,7 @@ impl Store {
                    WHERE method = 'live' AND status != 'open' AND bytes > 0 AND started >= toDateTime(?, 'UTC') - INTERVAL 90 DAY) \
                  WHERE ended > last - INTERVAL 7 DAY GROUP BY relay HAVING sum(s) >= 3600",
             )
-            .bind(unix_ms(clock::now()) / 1_000)
+            .bind(clock::now_ms() / 1_000)
             .fetch_all()
             .await
             .map_err(ch_error("read the live bytes of each relay"))?;

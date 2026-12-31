@@ -8,7 +8,7 @@ use bigbrotr_core::doc::{
     CollectionOf, CollectionRole, CollectionScope, DmWithoutAuth, Health, MissingWord,
     RelayCountsDoc, RelayItem, RelayScope, RelayState, RelaysBy, RelaysDoc,
 };
-use bigbrotr_core::{relay_state, shell_word};
+use bigbrotr_core::{clock, relay_state, shell_word};
 use bigbrotr_query::{ReadError, RelayFilter, Sort, missing};
 use serde::Deserialize;
 
@@ -23,11 +23,10 @@ use super::relay;
 use super::relay_cells as cells;
 use super::state;
 use crate::http::Problem;
-use crate::http::api::now_ms;
 use crate::http::api::relays::matching;
 use crate::http::params::{self, Params};
 
-pub(super) const PATH: &str = "/relays";
+pub(super) const PATH: &str = Place::Relays.path();
 const JSON: &str = "/v1/relays";
 /// The sizes of a page; the first is that of a request that names none.
 const SIZES: [u16; 3] = [50, 100, 500];
@@ -128,11 +127,11 @@ pub(super) async fn relays(
         here,
     };
     Ok(Html::of(&ListPage::new(
-        visit.page("Relays"),
+        visit.at(Place::Relays),
         &asked,
         &doc,
         health,
-        now_ms(),
+        clock::now_ms(),
     )))
 }
 
@@ -675,10 +674,10 @@ impl ListPage {
         now_ms: i64,
     ) -> ListPage {
         let context = &base.context;
-        let mut notices = notices(asked);
+        let mut notices = notices(asked, context.reader.is_ops());
         let health = match health {
             Some(Err(e)) => {
-                notices.push(failed("Relays up", &e));
+                notices.push(failed(Some("The relays that are up"), &e));
                 None
             }
             Some(Ok(doc)) => Some(doc),
@@ -708,11 +707,7 @@ impl ListPage {
         });
         let is_first = !asked.address.has("cursor");
         ListPage {
-            title: Title {
-                kind: "Relays".to_owned(),
-                ..Title::default()
-            }
-            .into(),
+            title: Title::at(Place::Relays).into(),
             answer: answer(doc, asked, health.as_ref()),
             notices,
             views: views(asked),
@@ -743,7 +738,6 @@ impl ListPage {
             next,
             page: Page {
                 as_of_ms: Some(doc.as_of_ms),
-                place: Some(Place::Relays),
                 numbers: vec![Html::of(&Registry::new(doc, asked))],
                 method: columns.iter().map(|c| fmt::said(c.method)).collect(),
                 sources: vec![source],
@@ -847,10 +841,10 @@ fn answer(doc: &RelaysDoc, asked: &Asked, health: Option<&RelayCountsDoc>) -> Ht
         ],
     };
     Answer {
-        value: fmt::number(n),
+        value: fmt::number(n).into(),
         words: Html::text(&words),
-        change: None,
         also,
+        ..Answer::default()
     }
     .into()
 }
@@ -926,8 +920,8 @@ impl Registry {
     }
 }
 
-/// What this installation does not do, with the way to change it.
-fn notices(asked: &Asked) -> Vec<Html> {
+/// What this installation does not do, with the way to change it for the one who can.
+fn notices(asked: &Asked, is_ops: bool) -> Vec<Html> {
     let mut notices = Vec::new();
     if !asked.runs(CollectionRole::Collect) {
         let (lead, line) = if asked.runs(CollectionRole::Census) {
@@ -946,9 +940,12 @@ fn notices(asked: &Asked) -> Vec<Html> {
     }
     if !asked.runs(CollectionRole::Census) {
         notices.push((
-            "Health, reach, open time and checks: not measured by this installation",
+            "Health, reach, open time and checks: not measured here",
             "The census does not run, so no relay is checked from here. What was collected stays.",
-            vec![missing::START_CENSUS.to_owned()],
+            is_ops
+                .then(|| missing::START_CENSUS.to_owned())
+                .into_iter()
+                .collect(),
         ));
     }
     let notice = |(lead, line, ways): (&str, &str, Vec<String>)| {

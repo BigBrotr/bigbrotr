@@ -10,7 +10,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use bigbrotr_core::{clock, unix_ms};
+use bigbrotr_core::clock;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -136,7 +136,7 @@ pub async fn page(target: &Target, limit: usize, after: Option<&str>) -> Result<
             })
         })
         .transpose()?;
-    let now = unix_ms(clock::now());
+    let now = clock::now_ms();
     let found = Backups::read(target).await?;
     let known = What {
         proofs: Proofs::read(target, &found.folders(), now).await?,

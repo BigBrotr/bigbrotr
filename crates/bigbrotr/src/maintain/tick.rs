@@ -160,7 +160,7 @@ impl Engine<'_> {
             loop {
                 tokio::time::sleep(wait).await;
                 let since = store.refused_since_ms();
-                if since.is_some_and(|ms| unix_ms(clock::now()) - ms >= waited_ms) {
+                if since.is_some_and(|ms| clock::now_ms() - ms >= waited_ms) {
                     return EngineHeld::Busy;
                 }
                 if tokio::time::timeout(wait, store.clickhouse_answers())

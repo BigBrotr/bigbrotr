@@ -9,7 +9,7 @@
 use std::cmp::Ordering;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::{clock, unix_ms};
+use bigbrotr_core::clock;
 use serde::{Deserialize, Serialize};
 
 use super::Hooks;
@@ -294,7 +294,7 @@ impl Checkpoint {
     /// The end of a round, or of its run that stopped, which left a partition when `is_left`. A time later than now comes
     /// from a clock that was ahead: it counts from now.
     fn waits(&mut self, is_left: bool) {
-        let now_ms = unix_ms(clock::now());
+        let now_ms = clock::now_ms();
         let since = self.waits_since.map_or(now_ms, |since| since.min(now_ms));
         self.waits_since = is_left.then_some(since);
     }
@@ -343,7 +343,7 @@ pub async fn run_with(
         .map_err(ch_error("read the database"))?;
     let before = Checkpoint::read(store).await?;
     let mut round = before.clone();
-    round.begin(unix_ms(clock::now()));
+    round.begin(clock::now_ms());
     let mut report = Report::default();
     // Each pass reads the engines again: a try that a merge of the partition held took minutes.
     loop {
@@ -451,7 +451,7 @@ async fn read_plan(store: &Store, min: DiskFreeMin) -> Result<Plan, Error> {
              GROUP BY table, part ORDER BY table, part",
         )
         .bind(names)
-        .bind(unix_ms(clock::now()) / 1_000)
+        .bind(clock::now_ms() / 1_000)
         .fetch_all()
         .await
         .map_err(ch_error("read the record partitions"))?;

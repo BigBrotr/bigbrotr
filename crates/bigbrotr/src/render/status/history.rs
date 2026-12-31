@@ -155,7 +155,7 @@ fn present_left(p: &PresentLeft, style: &Style) -> String {
         )
     } else {
         format!(
-            "then the newest profiles and lists from before {before}, which {relays} already {}",
+            "then the profiles and lists from before {before}: {relays} {} them already",
             if p.relays == 1 { "gives" } else { "give" }
         )
     }

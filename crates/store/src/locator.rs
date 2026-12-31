@@ -68,7 +68,7 @@ pub struct Incomplete {
 impl Look {
     /// The signs of `locator` now, for a caller with a session of its own.
     pub async fn take(pg: &Client, locator: Locator) -> Result<Look, Error> {
-        let at_ms = unix_ms(clock::now());
+        let at_ms = clock::now_ms();
         // one trip for the two: `tokio-postgres` sends them in a pipeline
         let (unfinished, row) = tokio::try_join!(
             open_epoch::unfinished(pg),

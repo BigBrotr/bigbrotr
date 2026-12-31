@@ -4,8 +4,8 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{Behind, CountCoverage, Cut, MissingWord, Sought};
-use bigbrotr_core::{clock, unix_ms};
 use bigbrotr_store::coverage::CoverageAt;
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::{Engine, migrations};
@@ -111,10 +111,7 @@ impl Query {
 
     /// What a count rests on now, and a hash of what can take from a coverage (`NOW`).
     async fn ground(&self, rest: Rest) -> Result<(Ground, u64), LookupError> {
-        let now = format!(
-            "fromUnixTimestamp64Milli(toInt64({}))",
-            unix_ms(clock::now())
-        );
+        let now = format!("fromUnixTimestamp64Milli(toInt64({}))", clock::now_ms());
         let sql = NOW.replace("{NOW}", &now);
         let rows = self.read::<(String, u64, u64, String)>(&sql, "ground of a count", rest);
         let mut rows = rows.await?;

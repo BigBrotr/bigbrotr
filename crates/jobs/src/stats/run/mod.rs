@@ -14,7 +14,7 @@ mod slices;
 
 use std::time::{Duration, Instant};
 
-use bigbrotr_core::{clock, unix_ms};
+use bigbrotr_core::clock;
 use bigbrotr_store::Store;
 use bigbrotr_store::client::{Query, RowStream};
 use bigbrotr_store::disk::DiskFreeMin;
@@ -133,7 +133,7 @@ async fn send(
 ) -> Result<Duration, Error> {
     let _turn = may_start(job).await?;
     session.prove().await?;
-    let query = query.param("now", unix_ms(clock::now()));
+    let query = query.param("now", clock::now_ms());
     let start = Instant::now();
     query.execute().await.map_err(failed(kind))?;
     Ok(start.elapsed())

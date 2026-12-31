@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Access, Event, EventId, Kind, Level, Method, RelayId, clock, unix_ms};
+use bigbrotr_core::{Access, Event, EventId, Kind, Level, Method, RelayId, clock};
 use serde_json::{Map, Value};
 use tokio_postgres::{Client, GenericClient};
 
@@ -428,7 +428,7 @@ impl ImportWriter {
         let sql = format!(
             "UPDATE job SET state = 'done', ended = to_timestamp({} / 1000.0) WHERE id = {job}; \
              SELECT pg_advisory_unlock({})",
-            unix_ms(clock::now()),
+            clock::now_ms(),
             key.sql()
         );
         let done = async {

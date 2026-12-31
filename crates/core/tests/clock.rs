@@ -10,14 +10,16 @@ const MINUTE_MS: u128 = 60_000;
 const HOUR_MS: u128 = 60 * MINUTE_MS;
 const TOLD_MS: u128 = 1_772_366_400_000;
 
-/// It prints `now`, and what a time of the host one hour ago is on the clock, both in Unix ms.
+/// The crate root that the clock is compiled in. It prints `now_ms`, and what a time of the host one hour ago is on the
+/// clock, both in Unix ms.
 const MAIN: &str = r#"
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 fn main() {
     let an_hour_ago = clock::of_host(SystemTime::now() - Duration::from_hours(1));
-    for t in [clock::now(), an_hour_ago] {
-        println!("{}", t.duration_since(UNIX_EPOCH).unwrap().as_millis());
-    }
+    println!("{}\n{}", clock::now_ms(), unix_ms(an_hour_ago));
+}
+fn unix_ms(t: SystemTime) -> i64 {
+    t.duration_since(UNIX_EPOCH).unwrap().as_millis() as i64
 }
 "#;
 

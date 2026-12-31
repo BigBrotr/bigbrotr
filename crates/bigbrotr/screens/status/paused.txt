@@ -1,5 +1,5 @@
 $ bigbrotr status
-verdict   fail · CollectionPaused: 41 GB free, live stops below 41 GB
+verdict   fail · CollectionPaused: 41.0 GB free, live stops below 41.3 GB
           since 09:12 UTC
           more: bigbrotr status disk
 Nothing was deleted, and nothing stored was lost.

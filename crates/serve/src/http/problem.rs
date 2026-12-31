@@ -137,11 +137,11 @@ impl Problem {
         Problem::rate_limited(Quota::Busy, retry_after_s, None)
     }
 
-    /// `503 busy`: the queue of the class of the caller is full.
+    /// `503 busy`: the queue of the class of the caller, or the line of its site, is full.
     pub fn busy() -> Problem {
         Problem::waits(
             "Too many requests at once",
-            "too many reads of this class of readers run or wait",
+            "too many reads run or wait before this one",
         )
     }
 

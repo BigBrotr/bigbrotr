@@ -10,7 +10,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 
-use bigbrotr_core::{clock, unix_ms};
+use bigbrotr_core::clock;
 use sha2::{Digest, Sha256};
 
 use super::users::{USERS, drop_unreadable};
@@ -111,7 +111,7 @@ async fn write(
     let sql = "INSERT INTO schema_views \
                SELECT greatest(fromUnixTimestamp64Milli(toInt64(?), 'UTC'), max(applied) + INTERVAL 1 MICROSECOND), ?, ? FROM schema_views";
     ch.query(sql)
-        .bind(unix_ms(clock::now()))
+        .bind(clock::now_ms())
         .bind(sha256)
         .bind(names)
         .execute()

@@ -32,7 +32,7 @@ use std::fmt::Write;
 use std::num::NonZeroU16;
 use std::pin::Pin;
 use std::sync::PoisonError;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use bigbrotr_core::nip19::{self, AUTHOR_FORMS, Input};
 use bigbrotr_core::service::Service;
@@ -55,7 +55,7 @@ use crate::pg::rows::repeats::{self, Table};
 use crate::pg::rows::{epoch_journal, job};
 use crate::writer::doubt::{self, DOUBT};
 use crate::writer::{Lowering, RemovalDoor, Rewrite, Runs};
-use crate::{Error, Store, ch_error, pg_error, postgres_client};
+use crate::{Error, Store, ch_error, disk, pg_error, postgres_client};
 
 pub use self::import::ImportDoc;
 use self::import::Undo;
@@ -659,7 +659,7 @@ async fn act(
     let free = if plans.iter().all(Plan::is_empty) {
         None
     } else {
-        Some(crate::disk::volume(store).await?.free)
+        Some(disk::volume(store).await?.free)
     };
     let held = HeldDoc::read(store).await?;
     Ok(action.doc(plans, held, not_counted_by, false, finished, free))
@@ -715,7 +715,7 @@ pub async fn keep_with(store: &Store, month: Month, hooks: Hooks<'_, u8>) -> Res
 }
 
 async fn keep_hooked(store: &Store, month: Month, mut hooks: Hooks<'_, u8>) -> Result<Kept, Error> {
-    let today = Month::of_day(u64::try_from(now_ms()).unwrap_or(0) / 86_400_000);
+    let today = Month::of_day(u64::try_from(clock::now_ms()).unwrap_or(0) / 86_400_000);
     let stored = parts(store, &["events", "sightings"]).await?;
     let first = first_kept(today, stored.iter().map(|p| p.value));
     if month < FIRST || month >= first {
@@ -833,6 +833,9 @@ async fn carry_out(
     let mut changed = false;
     for (at, plan) in plans.iter_mut().enumerate() {
         let statistics = plan.statistics();
+        if !statistics.removed().is_empty() {
+            disk::take_refusal_off(store).await?;
+        }
         let Some(mut form) = plan.form.clone() else {
             // Nothing found, or only `samples` months: a drop of `samples` needs no row, and a run that stops before
             // it is done again whole by the next prune.
@@ -1620,6 +1623,9 @@ async fn finish_locked(
             );
             continue;
         };
+        // A rewrite that comes here has room, or no partition left: then its end, which writes its row, must not hold up the
+        // removal that frees the disk.
+        disk::take_refusal_off(store).await?;
         if matches!(run.form, Form::Marked(_)) && run.step == 0 {
             // Its selection is not made again: the run ends with the keys that it has (docs/spec/data.md#marked-level), and
             // the call of the log puts them onto the disk.
@@ -2144,7 +2150,7 @@ impl Run {
             .fetch_one()
             .await
             .map_err(ch_error("read the last prune id"))?;
-        let now = now_ms();
+        let now = clock::now_ms();
         let mut run = Run {
             id: last + 1,
             at_ms: now,
@@ -2165,7 +2171,7 @@ impl Run {
     async fn log(&mut self, store: &Store, lock: &Lock, state: &str) -> Result<(), Error> {
         store.disk().sync(self.since).await?;
         lock.prove().await?;
-        self.updated_ms = now_ms().max(self.updated_ms + 1);
+        self.updated_ms = clock::now_ms().max(self.updated_ms + 1);
         store
             .clickhouse()
             .query(
@@ -2207,12 +2213,6 @@ impl Run {
             self.step
         )
     }
-}
-
-fn now_ms() -> i64 {
-    clock::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// The steps after the last one logged, each idempotent: it names its rows by the arguments of the row and by

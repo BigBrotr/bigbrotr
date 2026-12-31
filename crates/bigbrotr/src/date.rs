@@ -12,11 +12,6 @@ pub(crate) fn unix_s(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// The system clock in Unix milliseconds: the clock of collect, of which W is a time.
-pub(crate) fn now_ms() -> i64 {
-    unix_ms(clock::now())
-}
-
 /// Today in UTC, from the system clock.
 pub(crate) fn today() -> Date {
     let secs = unix_s(clock::now());

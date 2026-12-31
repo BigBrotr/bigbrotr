@@ -69,7 +69,9 @@ use bigbrotr_core::permit::Credit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Partition;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
-use bigbrotr_core::{Access, Class, EventId, Kind, Method, RelayId, SessionId, Window, refusal};
+use bigbrotr_core::{
+    Access, Class, EventId, Kind, Method, RelayId, SessionId, Window, clock, refusal,
+};
 use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_net::actor::status::{NoLive, Outcome, Socket};
 use bigbrotr_net::actor::{
@@ -113,7 +115,7 @@ use super::stages;
 use super::sync::{Came, Syncs};
 use crate::config::live_cap::{LiveTraffic, Priced};
 use crate::config::{self, Demand};
-use crate::date::{now_ms, unix_ms, unix_s};
+use crate::date::{unix_ms, unix_s};
 use crate::metrics::{SpotKind, SpotResult};
 use crate::probe;
 
@@ -626,7 +628,7 @@ impl Runner {
         }
         self.time_goes_on();
         let now = self.now;
-        let at = now_ms();
+        let at = clock::now_ms();
         if let Err(e) = self.registry(at).await {
             tracing::warn!(error = %e, "registry not read; the actors stay until the next read");
         }
@@ -1577,7 +1579,7 @@ impl Runner {
         if let Some(result) = broad_result(&p) {
             self.parts
                 .board
-                .spot(relay, now_ms(), SpotKind::Probe, result);
+                .spot(relay, clock::now_ms(), SpotKind::Probe, result);
         }
         let written = {
             let _rows = self.parts.board.write().await;
@@ -3120,7 +3122,7 @@ impl Checker {
         } else {
             let stretch = (&check.stretch, window);
             self.pools
-                .sample(check.relay, stretch, (seed, now_ms()))
+                .sample(check.relay, stretch, (seed, clock::now_ms()))
                 .await?
         };
         Ok(Asks {
@@ -3169,7 +3171,7 @@ async fn requests_before(
     loop {
         match store.deletion_requests((oldest, at(started)), cut).await {
             Ok(before) => {
-                hub.requests_before(before, most, (unix_ms(oldest), now_ms()));
+                hub.requests_before(before, most, (unix_ms(oldest), clock::now_ms()));
                 return;
             }
             Err(e) => {

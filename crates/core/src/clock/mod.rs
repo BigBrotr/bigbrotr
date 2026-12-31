@@ -15,6 +15,11 @@ pub fn now() -> SystemTime {
     SystemTime::now()
 }
 
+/// `now` in Unix ms.
+pub fn now_ms() -> i64 {
+    crate::unix_ms(now())
+}
+
 /// `then`, a time that the host gave to another program, as the start of a session in PostgreSQL, on this clock.
 pub fn of_host(then: SystemTime) -> SystemTime {
     #[cfg(feature = "test-clock")]

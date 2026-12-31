@@ -15,27 +15,26 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::time::{created, created_day};
 use bigbrotr_core::url::escape;
-use bigbrotr_core::{EventId, Kind, shell_word};
+use bigbrotr_core::{EventId, Kind, clock, shell_word};
 use bigbrotr_query::filter::DEFAULT_LIMIT;
-use bigbrotr_query::missing::{self, Part};
+use bigbrotr_query::missing::Part;
 use bigbrotr_query::resolve::is_secret;
 use bigbrotr_query::search::SearchNow;
 use bigbrotr_query::{Budget, EventSort, Filter, Newest, NoSearch, Query, ReadError, Wait};
 
 use super::address::Address;
-use super::blocks::{Add, Field, Notice, Source, Title, Tone};
+use super::blocks::{Add, Field, Notice, Source, Title, Tone, is_for_host, without};
 use super::event::{cut, level};
 use super::fmt::{self, To, Whole};
 use super::head::{Context, Share, Visit};
 use super::html::Html;
-use super::page::{Page, Place};
+use super::page::{Page, Place, Reader};
 use super::person::Person;
 use super::state::{self, Lens};
-use crate::http::api::now_ms;
 use crate::http::params::{self, Asked};
 use crate::http::{App, Problem};
 
-pub(super) const PATH: &str = "/events";
+pub(super) const PATH: &str = Place::Events.path();
 const JSON: &str = "/v1/events";
 
 /// The page sizes that the list offers.
@@ -94,7 +93,7 @@ fn secret(visit: &Visit, given: &[(String, String)]) -> Option<Response> {
     let address = Address(left.collect());
     Some(super::answer(
         StatusCode::BAD_REQUEST,
-        wrong(visit.page("Events"), &address, &errors),
+        wrong(visit.at(Place::Events), &address, &errors),
     ))
 }
 
@@ -111,10 +110,10 @@ pub(super) async fn events(
     if own.0 != given {
         return Ok(Redirect::to(&own.to(PATH, &[], &[])).into_response());
     }
-    let now_ms = now_ms();
+    let now_ms = clock::now_ms();
     let mut asked = match Asked::of_parameters(given, now_ms) {
         Err(ReadError::InvalidFilter { errors }) => {
-            let page = wrong(visit.page("Events"), &own, &errors);
+            let page = wrong(visit.at(Place::Events), &own, &errors);
             return Ok(super::answer(StatusCode::BAD_REQUEST, page));
         }
         asked => asked?,
@@ -197,10 +196,18 @@ pub(super) async fn events(
             e @ (ReadError::QueryTooBroad { .. }
             | ReadError::SearchUnavailable(_)
             | ReadError::SearchBuilding { .. }),
-        ) => return Ok(refusal(visit.page("Events"), &own, &asked.filter, form, &e)),
+        ) => {
+            return Ok(refusal(
+                visit.at(Place::Events),
+                &own,
+                &asked.filter,
+                form,
+                &e,
+            ));
+        }
         // two fields that do not go together, as words with the order of arrival
         Err(ReadError::InvalidFilter { errors }) => {
-            let page = wrong(visit.page("Events"), &own, &errors);
+            let page = wrong(visit.at(Place::Events), &own, &errors);
             return Ok(super::answer(StatusCode::BAD_REQUEST, page));
         }
         Err(e) => return Err(e.into()),
@@ -240,9 +247,11 @@ pub(super) async fn events(
         total,
         behind,
         later,
-        uncollected: here.as_ref().and_then(uncollected),
+        uncollected: here
+            .as_ref()
+            .and_then(|here| uncollected(visit.context(), here)),
     };
-    let page = EventsPage::new(visit.page("Events"), &asked, form, &list);
+    let page = EventsPage::new(visit.at(Place::Events), &asked, form, &list);
     Ok(Html::of(&page).into_response())
 }
 
@@ -758,11 +767,11 @@ struct Shown<'a> {
 }
 
 /// In an installation that reads no relay, no event comes: an empty list is not the absence of one.
-fn uncollected(here: &CollectionScope) -> Option<Html> {
+fn uncollected(context: &Context, here: &CollectionScope) -> Option<Html> {
     let word = MissingWord::NotCollected;
     let collects = here.roles.contains(&CollectionRole::Collect);
-    let why = missing::reason(word, Part::Record, here);
-    (!collects).then(|| state::block("Events", word, &why))
+    let why = context.why(word, Part::Record, here);
+    (!collects).then(|| state::block(Some("Events"), word, &why))
 }
 
 /// The page of a list.
@@ -877,6 +886,13 @@ impl<'a> EventsPage<'a> {
         }
     }
 
+    /// The number of the events of the filter. A 0 is not known of kinds that the list leaves out, stored or not.
+    fn said_total(&self) -> Option<&Total> {
+        let is_left_out = !self.list.restricted_kinds.is_empty();
+        let total = self.total.as_ref();
+        total.filter(|_| self.rows != Some(0) || !is_left_out)
+    }
+
     /// The next page has rows, or the reader asks it for new events.
     fn next_words(&self) -> &'static str {
         if self.is_at_end {
@@ -907,10 +923,16 @@ impl<'a> EventsPage<'a> {
         fmt::instant(self.list.page.as_of_ms, To::Minute)
     }
 
-    /// `Not stored here: a, b and 3 more`, each list of names with its words.
+    /// `Not stored here: a, b and 3 more`, each list of names with its words. To a reader without a token the document says
+    /// of a private message what it says of an id that nothing has, whatever the kinds of the filter are, and so does the
+    /// page.
     fn names(&self) -> [(&'static str, Vec<String>, usize); 2] {
+        let not_found = match self.page.context.reader {
+            Reader::Token { .. } => "Not stored here",
+            Reader::Visitor | Reader::Stranger => "Not stored here, or shown only with a token",
+        };
         [
-            ("Not stored here", &self.not_found),
+            (not_found, &self.not_found),
             ("Shown only with a token", &self.restricted),
         ]
         .map(|(words, names)| {
@@ -942,7 +964,6 @@ fn page(
 ) -> Page {
     Page {
         as_of_ms: Some(as_of_ms),
-        place: Some(Place::Events),
         json: json.into_iter().collect(),
         cli: Some(cli(address, filter)),
         share: Some(Share {
@@ -960,9 +981,8 @@ fn title(sort: Option<EventSort>) -> Html {
         EventSort::ArrivedMs => "The events in the order in which this installation stored them",
     });
     Title {
-        kind: "Events".to_owned(),
         facts: order.into_iter().map(Html::text).collect(),
-        ..Title::default()
+        ..Title::at(Place::Events)
     }
     .into()
 }
@@ -972,7 +992,7 @@ fn untagged(list: &EventsDoc) -> Option<Html> {
     let why = without_tags(&list.untagged_kinds)?;
     let (what, line) = match list.items {
         None => (
-            "Not measured by this installation",
+            "Not measured here",
             "There is no count and no list of the events with this tag: “0 events” would say something else.",
         ),
         Some(_) => (
@@ -1005,7 +1025,7 @@ fn skipped(list: &EventsDoc) -> Option<Html> {
         ),
     };
     let notice = Notice {
-        lead: format!("{what} not collected by this installation (level skip)"),
+        lead: format!("{what} not collected by this installation"),
         lines: vec![Html::text(&line)],
         ..Notice::default()
     };
@@ -1121,14 +1141,14 @@ fn wrong(base: Page, address: &Address, errors: &[ProblemField]) -> Html {
     let notice = Notice {
         tone: Tone::Error,
         lead: "This filter cannot be read".to_owned(),
-        lines: errors.iter().map(|e| sentence(address, e)).collect(),
+        lines: {
+            let lines = errors.iter().map(|e| sentence(address, e));
+            lines.chain(without(PATH, address, errors)).collect()
+        },
         ..Notice::default()
     };
     Html::of(&Refused {
-        page: Page {
-            place: Some(Place::Events),
-            ..base
-        },
+        page: base,
         title: title(None),
         form: Form {
             is_open: true,
@@ -1181,12 +1201,13 @@ fn sentence(address: &Address, error: &ProblemField) -> Html {
         let value = at.parse().ok().and_then(|at: usize| values.get(at));
         Some((value.copied(), format!("is not {what}")))
     };
-    let (value, reason) = of_shown.or_else(of_place).unwrap_or_else(|| {
-        let of_value = error.reason.starts_with("not ");
-        let verb = if of_value { "is " } else { "" };
-        let value = values.first().copied().filter(|_| of_value);
-        (value, format!("{verb}{}", error.reason))
-    });
+    let of_field = || match error.reason.strip_prefix("it ") {
+        Some(rest) if rest.starts_with("is not ") && !values.is_empty() => {
+            (Some(values[0]), rest.to_owned())
+        }
+        _ => (None, error.reason.clone()),
+    };
+    let (value, reason) = of_shown.or_else(of_place).unwrap_or_else(of_field);
     let unknown = !field.is_empty() && !is_field(field);
     Html::of(&Sentence {
         href: is_there.then(|| format!("#f-{}", escape(field))),
@@ -1234,8 +1255,10 @@ fn refused(
     let is_broad = matches!(e, ReadError::QueryTooBroad { .. });
     let json = base.context.json(json_of(own, filter));
     let fits = doc.fits.flatten().map(|fits| fits.since);
-    let adds = doc.fix.iter();
     let is_ops = base.context.reader.is_ops();
+    // `while_built` says a command for the host in the words of the page
+    let is_waiting = matches!(e, ReadError::SearchBuilding { .. });
+    let adds = (doc.fix.iter()).filter(|way| is_ops || is_waiting || !is_for_host(way));
     let status = base.context.to("/status", "").filter(|_| is_ops);
     let from = match e {
         ReadError::SearchBuilding { from, .. } => *from,
@@ -1279,7 +1302,10 @@ fn refused(
         notice: notice.into(),
         status: doc.status,
         kind: doc.kind.rsplit('#').next().unwrap_or_default().to_owned(),
-        estimate: doc.estimate.map(|e| (thousands(e.rows), e.plan)),
+        estimate: doc
+            .estimate
+            .filter(|_| is_ops)
+            .map(|e| (thousands(e.rows), e.plan)),
         has_forms: matches!(e, ReadError::SearchUnavailable(NoSearch::Off)),
     })
 }
@@ -1347,7 +1373,7 @@ fn change(fix: &str, fits: Option<u64>, address: &Address, filter: &Filter) -> A
             why: String::new(),
         };
     }
-    let now_s = u64::try_from(now_ms() / 1000).unwrap_or_default();
+    let now_s = u64::try_from(clock::now_ms() / 1000).unwrap_or_default();
     let until = filter.until.map_or(now_s, |until| until.min(now_s));
     let since = fits.unwrap_or_else(|| {
         let shorter = until.saturating_sub(NARROW_S);
@@ -1366,7 +1392,6 @@ mod tests {
     use bigbrotr_core::doc::{KindRange, MissingWord};
     use bigbrotr_core::policy::KindRuns;
 
-    use super::super::Reader;
     use super::super::html::read;
     use super::*;
 
@@ -1409,7 +1434,7 @@ mod tests {
             doc.skipped_kinds = vec![20_001];
         };
         let page = page_of("kinds=20001", none, None);
-        let lead = "Kind 20001 is not collected by this installation (level skip)";
+        let lead = "Kind 20001 is not collected by this installation";
         assert!(page.contains(lead), "{page}");
         assert!(!page.contains("id=\"list\""), "{page}");
         let some = |doc: &mut EventsDoc| doc.skipped_kinds = vec![20_001];
@@ -1432,7 +1457,7 @@ mod tests {
         };
         let why = "stored events of kind 7 can be without their tags";
         let page = page_of("kinds=1,7", none, None);
-        let lead = format!("Not measured by this installation: {why}");
+        let lead = format!("Not measured here: {why}");
         assert!(page.contains(&lead), "{page}");
         assert!(!page.contains("id=\"list\""), "{page}");
         assert!(!page.contains("only with a token"), "{page}");
@@ -1455,9 +1480,9 @@ mod tests {
         assert!(page.contains(total), "{page}");
     }
 
-    // Property: a reader without a token is told which kinds the list leaves out, and which of the asked ids need a token; a
-    // filter of such kinds alone has no list, and the page does not say that none is stored. With a token no word of it is
-    // there. Source of truth: docs/spec/security.md#public-mode.
+    // Property: a reader without a token is told which kinds the list leaves out, and which of the asked coordinates need a
+    // token; an id that is not found can be that of a private message, and no word says that it is not stored; a filter of
+    // such kinds alone has no list. With a token no word of it is there. Source of truth: docs/spec/security.md#public-mode.
     #[test]
     fn a_visitor_reads_what_is_left_out() {
         let visitor = |doc: &mut EventsDoc| {
@@ -1481,6 +1506,29 @@ mod tests {
             !page.contains("id=\"list\"") && !page.contains("not collected"),
             "{page}"
         );
+        let asked = |kinds: &'static [u16]| {
+            move |doc: &mut EventsDoc| {
+                doc.restricted_kinds = kinds.to_vec();
+                doc.not_found = Some(vec!["cd".repeat(32)]);
+                (doc.items, doc.page.next) = (Some(Vec::new()), None);
+            }
+        };
+        let id = "cd".repeat(32);
+        let of_id = format!("ids={id}");
+        let page = read(&page_of(&of_id, asked(&[4, 78]), Some(Total::Is(0))));
+        for words in [
+            "Not stored here, or shown only with a token: cdcd",
+            "No event that is shown without a token matches this filter.",
+        ] {
+            assert!(page.contains(words), "{words}: {page}");
+        }
+        for words in ["No stored event", "0 events"] {
+            assert!(!page.contains(words), "{words}: {page}");
+        }
+        // the id can be of a kind that the filter does not have
+        let page = read(&page_of(&format!("ids={id}&kinds=1"), asked(&[]), None));
+        let words = "Not stored here, or shown only with a token: cdcd";
+        assert!(page.contains(words), "{page}");
         let page = page_of("kinds=1", |_| {}, None);
         assert!(!page.contains("only with a token"), "{page}");
     }
@@ -1554,7 +1602,8 @@ mod tests {
     }
 
     // Property (`web::refused_filter_keeps_the_form`): the page of a filter that nobody can read quotes each wrong value
-    // with what it must be, leads to its field, and the field has what the reader wrote. Source of truth:
+    // with what it must be, leads to its field and to the filter without it, and the field has what the reader wrote.
+    // Source of truth:
     // docs/spec/web.md#events, and the limits of docs/spec/api.md#query-core.
     #[test]
     fn a_wrong_value_is_quoted() {
@@ -1616,6 +1665,9 @@ mod tests {
                 assert!(page.contains(&kept), "{query}: {kept}: {page}");
             }
         }
+        let out = "<a href=\"/events?kinds=1\">The same page without <code>since</code></a>.";
+        let both = page("kinds=1&since=soon");
+        assert!(both.contains(out), "{both}");
         let hostile = page("kinds=%22%3E%3Cscript%3E&%3Cb%3E=1");
         assert!(
             !hostile.contains("<script>") && !hostile.contains("<b>="),

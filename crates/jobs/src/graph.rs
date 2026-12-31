@@ -488,7 +488,7 @@ impl Run<'_> {
             ("run", run.into()),
             ("cut", self.cut.into()),
             ("started", unix_ms(started).into()),
-            ("ended", unix_ms(clock::now()).into()),
+            ("ended", clock::now_ms().into()),
             ("seeds_hash", hex::encode(self.view.hash()).into()),
             ("algorithm", RANK_ALGORITHM.into()),
             ("nodes", found.nodes.into()),
