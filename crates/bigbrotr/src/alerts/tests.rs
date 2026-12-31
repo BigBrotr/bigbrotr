@@ -236,7 +236,7 @@ pub(super) fn calm() -> Inputs {
 /// reads: the start value of each, written here by hand from the cell, as an input at it (`under`) and one past it
 /// (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 20] = [
+const BY_HAND: [(&str, Edit, Edit); 21] = [
     (
         "CollectionPaused",
         |i| i.paused = Some(false),
@@ -261,6 +261,11 @@ const BY_HAND: [(&str, Edit, Edit); 20] = [
         "ClickHouseBusy",
         |i| i.busy.waits = vec![("collect".into(), 60_000)],
         |i| i.busy.waits = vec![("collect".into(), 60_001), ("census".into(), 9)],
+    ),
+    (
+        "PruneStands",
+        |i| i.prune_still_ms = Some(3_600_000),
+        |i| i.prune_still_ms = Some(3_600_001),
     ),
     (
         "NothingLive",
@@ -466,7 +471,7 @@ fn hold_by_hand(name: &str) -> u64 {
 // Property: the list holds exactly the eight alerts and two warnings of v0.2, `CommitSlow`, and the rules of v0.3
 // (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`,
 // `EngineDown`, `NothingLive`, `RoleLate`, `CollectionPaused`), `RelayMapCycle` and `DerivedLag` of v0.4,
-// `TextIndexStopped` of v0.9, `ClickHouseBusy`, `LiveStopped` and `DiskSyncLate` of v1.0, once each; each has the
+// `TextIndexStopped` of v0.9, `ClickHouseBusy`, `LiveStopped`, `DiskSyncLate` and `PruneStands` of v1.0, once each; each has the
 // severity, what it says and the fix of its row, and the hold time and the start value of its condition: at the start
 // value the condition does not hold, past it, it does; its sentence for `schema alerts` has the same numbers. Source of truth: the alerts table and the warnings table of
 // docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556, #1895, and the v0.3 list of its Release line.

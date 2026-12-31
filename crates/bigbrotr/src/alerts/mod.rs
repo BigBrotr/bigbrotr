@@ -24,9 +24,10 @@ use bigbrotr_store::lookup::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH, SEEN_ON_
 use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::governor::Live;
 use bigbrotr_store::pg::rows::relay_status::Listed;
-use bigbrotr_store::pg::rows::role_status::Role;
+use bigbrotr_store::pg::rows::role_status::{PRUNE_PAUSE, Role};
 
 use crate::config::FromKeys;
+use crate::date::unix_ms;
 use crate::render::form::{age, few, mb, size};
 use crate::site::here;
 use crate::status::stages::{CHAIN_HOT, LIVE_LAG_S, Late, PARTS_HOT};
@@ -51,6 +52,8 @@ const ENGINE_MS: i64 = 60_000;
 /// `ClickHouseBusy`: a role waits this long for ClickHouse to take a statement (start value), before its late tick is an
 /// alert of its own.
 const BUSY_MS: i64 = 60_000;
+/// `PruneStands`: longer than one statement of a prune takes on a disk that keeps up (start value).
+const PRUNE_STANDS_MS: i64 = 3_600_000;
 /// The rule of the inserts that the engine refused, and how long after the last one it ends (start value): the refusals
 /// of one fault come in bursts, a tick with none between them.
 const INSERT_REJECTED: &str = "InsertRejected";
@@ -235,6 +238,8 @@ pub(crate) struct Inputs {
     pub(crate) clickhouse_restarts: Option<usize>,
     /// The roles that ClickHouse refuses statements of; none waits in the default.
     pub(crate) busy: Busy,
+    /// How long the prune that has collect wait has moved nothing, ms; `None` with none.
+    pub(crate) prune_still_ms: Option<i64>,
     /// The column `rejected` of the `governor` row: `RejectedInserts` of the engine since its start.
     pub(crate) rejected_total: Option<u64>,
     /// The inserts that the engine rejected with less than `REFUSED_MS` between them, from the evaluations before
@@ -517,6 +522,28 @@ pub(crate) const RULES: &[Rule] = &[
                is stored until it takes them",
         fix: "stop the program whose user the value names; `docker compose restart --no-deps clickhouse` ends every \
               statement, and no stored row is lost",
+    },
+    Rule {
+        name: "PruneStands",
+        severity: Severity::Critical,
+        sends: true,
+        tells: &[Part::Collect],
+        when: "a prune that has collect wait has done no step, no partition and no statement that writes for 1 h",
+        condition: |i| {
+            let still = i.prune_still_ms.filter(|ms| *ms > PRUNE_STANDS_MS)?;
+            let still = age(u64::try_from(still).unwrap_or(0));
+            Some(format!(
+                "the prune has moved nothing for {still}, and collect waits for it"
+            ))
+        },
+        hold_s: 0,
+        at_once: None,
+        exists: always,
+        because: &CAUSES,
+        read: in_rows,
+        says: "a prune stands still, and collect waits for it: what the relays send now is not read",
+        fix: "`bigbrotr doctor` names the prune and its step; stop it where it runs, then `docker compose restart \
+              maintain`, which goes on from that step",
     },
     Rule {
         name: NOTHING_LIVE,
@@ -1228,6 +1255,8 @@ pub(crate) fn inputs(
         postgres_restarts: None,
         clickhouse_restarts: None,
         busy: beside.busy.clone(),
+        prune_still_ms: (rows.sessions.live.get(PRUNE_PAUSE).copied().flatten())
+            .map(|moved| now_ms.saturating_sub(unix_ms(moved))),
         live,
         paused,
         // 0 says that no copy waits: with a live relay, or in a process that had the time to have one.

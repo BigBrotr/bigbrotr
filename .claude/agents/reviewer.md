@@ -20,11 +20,11 @@ in. Form your own view before you read its text and its commit messages.
    or at a plain restart; a page that says what it cannot know; a sentence of
    the specification that the code does not hold; a test that does not test
    what it names, that waits on the wall clock, or that cannot be red.
-2. **Is this the shortest clear form of it?** The same thing twice, a repair
-   over a repair, an old form beside the new, a layer with one user, a case
+2. **Is it the best production code for this?** ("What good is" in
+   `AGENTS.md`, with its red flags.) Also: a repair over a repair, an old form beside the new, a layer with one user, a case
    that a better rule would not need, a name that misleads, a text longer than
-   its matter. Prove it: write the smaller form in a few lines. What you
-   cannot write is no finding.
+   its matter. Prove it: write the better form. What you cannot write is no
+   finding.
 
 **Read** `gh pr diff <N>`, the issues that it closes, and at the head
 (`git fetch origin pull/<N>/head && git show FETCH_HEAD:<path>`) the whole

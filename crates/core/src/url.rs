@@ -67,6 +67,21 @@ impl RelayUrl {
         self.url.get(self.host.0..self.host.1).unwrap_or_default()
     }
 
+    /// What somebody has to buy to have names of his own: the last two labels of the host. The names of an overlay network
+    /// and the addresses cost nothing, so each network is one domain, and all addresses are one.
+    pub fn domain(&self) -> &str {
+        match self.network {
+            Network::Clearnet if self.ip.is_some() => "address",
+            Network::Clearnet => {
+                let host = self.host();
+                let mut dots = host.rmatch_indices('.');
+                let last_two = dots.nth(1).and_then(|(dot, _)| host.get(dot + 1..));
+                last_two.unwrap_or(host)
+            }
+            overlay => overlay.as_str(),
+        }
+    }
+
     /// The address when the host is an IP literal: the dial guard counts it as the answer of the resolver.
     pub fn ip(&self) -> Option<IpAddr> {
         self.ip

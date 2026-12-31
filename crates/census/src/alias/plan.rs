@@ -11,16 +11,17 @@ use bigbrotr_store::pg::rows::endpoint::{Endpoint, Step1};
 use bigbrotr_store::pg::{EndpointKey, Network, RelayEndpoint, State};
 
 use super::turn_of;
-use crate::catch_all::{NO_RESULT_MS, is_due};
+use crate::catch_all::{NO_RESULT_MS, RETEST_MS, is_due};
 
 /// The registry rows of one host as a pass reads them: its relays with the references of its endpoints, and its
 /// `endpoint` rows.
 pub struct View<'r> {
     pub registry: Registry<'r>,
     pub rows: &'r HashMap<EndpointKey, Endpoint>,
-    /// A test of the host said separate, so its paths can be relays of their own.
-    pub separate: bool,
 }
+
+/// A URL that stays undecided is tested again after this long (start value, docs/spec/census.md#alias-retest).
+const UNDECIDED_MS: i64 = 7 * NO_RESULT_MS;
 
 /// A test that is due.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,8 +39,9 @@ pub struct Memory {
     pub waits: HashMap<EndpointKey, i64>,
     /// The hosts of which a test was held (`Held`), with the time from which their tests go on.
     pub held: HashMap<u32, i64>,
-    /// The endpoint tests that did not say alias: the path aliases there get their own tests.
-    pub own: HashSet<EndpointKey>,
+    /// The addresses with a doubtful verdict of the rule before this one (`Store::earlier_verdicts`), read once a run; one
+    /// that gets a new verdict leaves.
+    pub earlier: Option<HashSet<String>>,
     /// The aliases that a test found separate and that failed their validation since.
     pub ladders: HashMap<RelayId, Ladder>,
     /// The hosts of which a NIP-11 document changed, with the time of the pass that learned it: a test made before it
@@ -68,40 +70,12 @@ impl<'r> View<'r> {
         View {
             registry: Registry::new(relays),
             rows,
-            separate: false,
-        }
-    }
-
-    /// The `doc_norm` that makes a path of `key` an alias alone at `now_ms`: that of its random path, on a host of which
-    /// no test said separate (docs/spec/census.md#one-document).
-    pub fn one_document(&self, key: &EndpointKey, now_ms: i64) -> Option<[u8; 32]> {
-        let row = self.rows.get(key)?;
-        match &row.step1 {
-            Step1::CatchAll(random) if !self.separate && !is_due(Some(row), now_ms) => {
-                random.doc_norm
-            }
-            _ => None,
         }
     }
 
     /// The `alias_of` of `relay`.
     pub fn target(&self, relay: Option<RelayId>) -> Option<RelayId> {
         self.registry.relay(relay?)?.alias.of
-    }
-
-    /// The reference of the path test of the URL with `key`, of `relay` when it is one: none for the reference itself.
-    pub fn path_reference(
-        &self,
-        relay: Option<RelayId>,
-        key: &EndpointKey,
-    ) -> Option<&'r RelayEndpoint> {
-        match relay {
-            Some(id) if self.target(relay).is_some() => self.registry.reference_for(id, key),
-            _ => self
-                .registry
-                .reference(key)
-                .filter(|r| Some(r.relay.id) != relay),
-        }
     }
 
     /// The URL of a relay on the endpoint of `key`.
@@ -128,20 +102,10 @@ impl<'r> View<'r> {
     pub fn pair_alias(&self, r: &RelayEndpoint) -> bool {
         r.alias.of.is_some() && self.pair_of(r).map(|t| t.relay.id) == r.alias.of
     }
-
-    /// The path aliases of `key` that a test decides: not those of the user.
-    pub fn path_aliases(&self, key: &EndpointKey) -> impl Iterator<Item = &'r RelayEndpoint> {
-        self.registry
-            .relays()
-            .iter()
-            .filter(move |r| r.key.as_ref() == Some(key))
-            .filter(|r| r.relay.state == State::Alias && !r.alias.operator && !self.pair_alias(r))
-    }
 }
 
 /// The next test of the host of `view` at `now_ms`, but those of `done`, which this pass made: the pair tests, which
-/// can move the reference of an endpoint, then the endpoint tests, which can spare the path aliases a test, then the
-/// own tests, those of bot words first.
+/// can move the reference of an endpoint, then the endpoint tests, then the path tests in the order of `turn_of`.
 pub fn next(view: &View<'_>, memory: &Memory, now_ms: i64, done: &[Task]) -> Option<Task> {
     let due: Vec<&RelayEndpoint> = view
         .registry
@@ -194,23 +158,34 @@ fn endpoints(view: &View<'_>) -> Vec<EndpointKey> {
     keys.into_values().collect()
 }
 
-/// Whether the endpoint test of `key` is due: its step 1 is, or the time of a path alias of `key` came, or a document
-/// of the host changed. Not while it waits after a test with no result, nor for the aliases that get their own tests.
+/// Whether the endpoint test of `key` is due: what its made-up path said is old, or a document of the host changed. Not
+/// while it waits after a test with no result.
 fn endpoint_due(view: &View<'_>, memory: &Memory, key: &EndpointKey, now_ms: i64) -> bool {
     if memory.waits.get(key).is_some_and(|at| *at > now_ms) {
         return false;
     }
     let row = view.rows.get(key);
     let last = row.and_then(|r| r.catch_all_at).map(unix_ms);
-    is_due(row, now_ms)
-        || forward(memory, key.host, last, now_ms)
-        || (!memory.own.contains(key)
-            && view.one_document(key, now_ms).is_none()
-            && view.path_aliases(key).any(|r| came(r, now_ms)))
+    is_due(row, now_ms) || forward(memory, key.host, last, now_ms)
+}
+
+/// The wait after a test of `r` that decides nothing: a day, and a week after each one that follows such a wait
+/// (docs/spec/census.md#alias-retest).
+pub fn undecided_ms(r: &RelayEndpoint) -> i64 {
+    match wait(r) {
+        Some(NO_RESULT_MS | UNDECIDED_MS) => UNDECIDED_MS,
+        _ => NO_RESULT_MS,
+    }
+}
+
+/// From the last test of `r` to its next one.
+fn wait(r: &RelayEndpoint) -> Option<i64> {
+    let last = r.alias.at_ms.zip(r.alias.recheck_ms);
+    last.map(|(at, next)| next.saturating_sub(at))
 }
 
 /// Whether the time of the next test of `r` came.
-pub fn came(r: &RelayEndpoint, now_ms: i64) -> bool {
+fn came(r: &RelayEndpoint, now_ms: i64) -> bool {
     r.alias.recheck_ms.is_none_or(|at| at <= now_ms)
 }
 
@@ -238,7 +213,14 @@ fn relay_due(view: &View<'_>, memory: &Memory, r: &RelayEndpoint, now_ms: i64) -
     {
         return ladder.next_ms <= now_ms;
     }
-    let ready = came(r, now_ms) || forward(memory, key.host, r.alias.at_ms, now_ms);
+    let row = view.rows.get(key);
+    // The host routes by path since its last test, so each path that answers is a relay of its own.
+    let by_path = row
+        .is_some_and(|e| e.step1 == Step1::ByPath && e.catch_all_at.map(unix_ms) > r.alias.at_ms);
+    // What the rule of today leaves undecided waits less.
+    let earlier = memory.earlier.as_ref();
+    let earlier = wait(r) == Some(RETEST_MS) && earlier.is_some_and(|e| e.contains(&r.relay.url));
+    let ready = came(r, now_ms) || earlier || forward(memory, key.host, r.alias.at_ms, now_ms);
     // The state of `other` changed after the last test of `r`.
     let since = |other: &RelayEndpoint| r.alias.at_ms.is_none_or(|at| other.alias.state_ms > at);
     // The target is down, and a discovery pass found `r` since its last test.
@@ -253,10 +235,7 @@ fn relay_due(view: &View<'_>, memory: &Memory, r: &RelayEndpoint, now_ms: i64) -
         (State::Active, twin) => {
             let pair = twin
                 .is_some_and(|t| t.relay.state == State::Active && (ready || since(t) || since(r)));
-            let catch_all = view
-                .rows
-                .get(key)
-                .is_some_and(|e| matches!(e.step1, Step1::CatchAll(_)));
+            let catch_all = row.is_some_and(|e| matches!(e.step1, Step1::CatchAll(_)));
             pair || (ready && catch_all && reference.is_some_and(|x| x.relay.id != r.relay.id))
         }
         (State::Alias, Some(twin)) if r.alias.of == Some(twin.relay.id) => match twin.relay.state {
@@ -265,10 +244,7 @@ fn relay_due(view: &View<'_>, memory: &Memory, r: &RelayEndpoint, now_ms: i64) -
             // The alias counts under the canonical relay of its twin, and a block of the user is never dialled.
             State::Alias | State::Blocked => false,
         },
-        (State::Alias, _) => {
-            let own = memory.own.contains(key) || view.one_document(key, now_ms).is_some();
-            reference.is_some() && ((own && ready) || mentioned())
-        }
+        (State::Alias, _) => reference.is_some() && (ready || by_path || mentioned()),
         (State::Dormant | State::Blocked, _) => false,
     }
 }
@@ -349,8 +325,8 @@ mod tests {
     const ROOT: &str = "wss://h.example";
 
     // Property: with nothing due a pass makes no test. A NIP-11 document of the host that changed after the last tests
-    // makes them due: the pair test first, then the endpoint tests, the root first, then the own tests of the `active`
-    // paths, those of bot words first; an alias of the endpoint gets none of its own. A test less than a day old is not
+    // makes them due: the pair test first, then the endpoint tests, the root first, then the path tests, those of bot
+    // words last. A test less than a day old is not
     // moved by it, and a change that is older than the test moves nothing. A relay of an overlay network, one of the
     // user's decisions, a `dormant` and a `blocked` one get no test. Source of truth: the tests and the triggers of
     // docs/spec/census.md#alias-retest, its line on the user's decision, docs/spec/census.md#networks; the cases
@@ -374,14 +350,14 @@ mod tests {
         let mut memory = Memory::default();
         assert_eq!(pass(&relays, &memory, T), Vec::<String>::new());
         memory.changed.insert(1, T - HOUR);
-        let all = ["5", "e", "e", "e/v1", "3", "2"];
+        let all = ["5", "e", "e", "e/v1", "2", "3", "4"];
         assert_eq!(pass(&relays, &memory, T), all);
         memory.changed.insert(1, T - 11 * DAY);
         assert_eq!(pass(&relays, &memory, T), Vec::<String>::new());
         // Tested 20 h ago, and the document changed again since.
         memory.changed.insert(1, T - HOUR);
         relays[1].alias.at_ms = Some(T - 20 * HOUR);
-        assert_eq!(pass(&relays, &memory, T), ["5", "e", "e", "e/v1", "3"]);
+        assert_eq!(pass(&relays, &memory, T), ["5", "e", "e", "e/v1", "3", "4"]);
         assert_eq!(pass(&relays, &memory, T + 4 * HOUR), all);
     }
 
@@ -425,11 +401,63 @@ mod tests {
         assert_eq!(pass(&relays, &memory, T - 1), Vec::<String>::new());
         assert_eq!(pass(&relays, &memory, T), ["2"]);
 
-        relays[1].alias.recheck_ms = Some(T);
-        let key = relays[0].key.clone().unwrap();
         memory = Memory::default();
+        let key = relays[0].key.clone().unwrap();
+        memory.changed.insert(1, T - HOUR);
+        assert_eq!(pass(&relays, &memory, T), ["e", "2"]);
         memory.waits.insert(key, T + DAY);
+        assert_eq!(pass(&relays, &memory, T), ["2"]);
+        relays[1].alias.at_ms = Some(T + DAY);
         assert_eq!(pass(&relays, &memory, T + DAY - 1), Vec::<String>::new());
         assert_eq!(pass(&relays, &memory, T + DAY), ["e"]);
+    }
+
+    // Property: an address with a doubtful verdict of the rule before is due at once, the root first and the bot words
+    // last, and once: neither when its new verdict is written, nor when that leaves it undecided, which waits a day after
+    // the first such test and a week after each later one. One that a person decided is not due. Source of truth: "What the
+    // rule before left" and "Undecided" of docs/spec/census.md#alias-retest; the cases written out here.
+    #[test]
+    fn doubtful_verdicts_are_tested_once_more() {
+        let mut relays = vec![
+            relay(1, "wss://h.example/echo", State::Alias, Some(2)),
+            relay(2, "wss://h.example/inbox", State::Active, None),
+            relay(3, "wss://h.example/chat", State::Active, None),
+            relay(4, ROOT, State::Alias, Some(2)),
+            relay(5, "wss://h.example/by-hand", State::Alias, Some(2)),
+            relay(6, "wss://h.example/sure", State::Alias, Some(2)),
+        ];
+        relays[4].alias.operator = true;
+        let mut memory = Memory::default();
+        let doubtful = [0, 2, 3, 4].map(|i: usize| relays[i].relay.url.clone());
+        memory.earlier = Some(doubtful.into());
+        assert_eq!(pass(&relays, &memory, T), ["4", "3", "1"]);
+        assert_eq!(undecided_ms(&relays[2]), DAY);
+        for (wait, next) in [(DAY, 7 * DAY), (7 * DAY, 7 * DAY)] {
+            relays[2].alias.at_ms = Some(T);
+            relays[2].alias.recheck_ms = Some(T + wait);
+            assert_eq!(undecided_ms(&relays[2]), next);
+            assert_eq!(pass(&relays, &memory, T), ["4", "1"]);
+        }
+    }
+
+    // Property: when a made-up path of the endpoint is refused since the last test of an alias there, the alias is due,
+    // and an `active` path relay is not. Source of truth: "Routes by path" of docs/spec/census.md#alias-retest.
+    #[test]
+    fn a_host_that_routes_by_path_now() {
+        let relays = [
+            relay(1, ROOT, State::Active, None),
+            relay(2, "wss://h.example/x", State::Alias, Some(1)),
+            relay(3, "wss://h.example/y", State::Active, None),
+        ];
+        let mut rows = catch_all(&relays);
+        for (since, due) in [(T - HOUR, Some(2)), (T - 11 * DAY, None)] {
+            for row in rows.values_mut() {
+                row.step1 = Step1::ByPath;
+                row.catch_all_at = Some(UNIX_EPOCH + Duration::from_millis(since.unsigned_abs()));
+            }
+            let view = View::new(&relays, &rows);
+            let task = next(&view, &Memory::default(), T, &[]);
+            assert_eq!(task, due.map(|id| Task::Relay(RelayId(id))));
+        }
     }
 }

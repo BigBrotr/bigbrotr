@@ -211,6 +211,23 @@ mod url {
         );
     }
 
+    // Property: names that cost nothing more are of one domain, whatever the port and the path: those below one bought
+    // name, those of an overlay network, and the addresses. Source of truth: docs/spec/census.md#kept-answers.
+    #[test]
+    fn names_that_cost_nothing_are_one_domain() {
+        let onion = |c: &str| format!("ws://{}.onion", c.repeat(56));
+        for (url, want) in [
+            ("wss://example.com", "example.com"),
+            ("wss://a.b.example.com:7777/x", "example.com"),
+            ("wss://1.2.3.4", "address"),
+            ("wss://[2606:4700::1111]/x", "address"),
+            (&onion("a"), "tor"),
+            (&onion("b"), "tor"),
+        ] {
+            assert_eq!(ok(url).domain(), want, "{url}");
+        }
+    }
+
     #[test]
     fn vector_r10_localhost() {
         assert_eq!(

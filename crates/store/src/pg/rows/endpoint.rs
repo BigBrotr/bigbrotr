@@ -1,4 +1,4 @@
-//! `endpoint`: the result of step 1 of the path test, one row per (host, scheme, port, parent path), cached 30 days
+//! `endpoint`: what a made-up path said, one row per (host, scheme, port, parent path), cached 30 days
 //! (docs/spec/census.md#alias-test). The census runs the step; this keeps its result.
 
 use std::time::SystemTime;
@@ -15,7 +15,7 @@ text_enum! {
     }
 }
 
-/// What the random path of a catch-all endpoint answered, for the document rule (docs/spec/census.md#document-rule).
+/// What the made-up path of a catch-all endpoint answered (docs/spec/census.md#alias-test).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Random {
     /// The access answer: `""`, `"auth"`, or the `CLOSED` prefix.
@@ -26,7 +26,7 @@ pub struct Random {
     pub doc_norm: Option<[u8; 32]>,
 }
 
-/// The result of step 1. Only a catch-all endpoint has the answers of its random path: the type holds the rule "all
+/// What a made-up path said. Only a catch-all endpoint has its answers: the type holds the rule "all
 /// NULL when `catch_all` is not true" of docs/spec/data.md#postgresql.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step1 {
