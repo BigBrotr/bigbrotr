@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::Event;
 use bigbrotr_core::url::canonical;
-use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
+use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_replay::{Hostile, Rate};
 use bigbrotr_store::migrations::{
     self, CLICKHOUSE, Files, MigrateDoc, Migration, Mode, Options, SchemaLock,
@@ -1655,8 +1655,7 @@ async fn postgres_tables(db: &TempDb) -> i64 {
 // `pg_locks`, `pg_tables` and `collect_stop` by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unmigrated_waits_then_starts() {
-    // Its probe finds the event, so its live session may start (docs/spec/collect.md#live-proof).
-    let net = replay(1, synthetic(1), Rate::off()).await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
     // The user `collect` of the server, which the schema file makes: a new engine has it only after a first `migrate`.
     let _users = TempDb::new().await;
     let db = TempDb::unmigrated().await;

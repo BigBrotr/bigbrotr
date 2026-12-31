@@ -8,7 +8,6 @@ use std::sync::atomic::AtomicBool;
 use bigbrotr_net::addr::OTHER_SOCKETS;
 use bigbrotr_replay::fixtures;
 
-use super::asks::write_class;
 use super::neg::verdicts;
 use super::*;
 use crate::collect::flow::{Sample, Shares};
@@ -588,15 +587,13 @@ async fn history_leaves_live_its_connections() {
 // left: its live `pos` is the end of the last live session, the first recovery asks from it − 120 s, and `pos` stays
 // until that recovery gets its `EOSE`. Source of truth: docs/spec/collect.md#live ("Recovery after a gap", "A relay has
 // one actor at a time"); the end of the live session and `cursor` by SQL, the `REQ` that the replay relay read.
-// Hostile: at its return the relay answers no `REQ` with an `EOSE`. An earlier probe proved that it answers broad filters:
-// it has no event, so no probe of this run could.
+// Hostile: at its return the relay answers no `REQ` with an `EOSE`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn gap_of_a_relay_that_comes_back() {
     let db = TempDb::new().await;
     let net = replay(1, Vec::new(), ReplayClass::Paged).await;
     let relays = relays(&db, &net).await;
     let relay = relays[0].0;
-    write_class(&db, relay, Class::Paged).await;
     let mut role = Role::start_with(&db, &relays, START_S, discovered(1)).await;
     role.until("the live session", || async {
         live_sessions(&db, relay).await.len() == 1 && net.live_subscriptions(0) == 1
@@ -654,7 +651,7 @@ async fn gap_of_a_relay_that_comes_back() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_live_end_comes_before_the_next_actor() {
     let db = TempDb::new().await;
-    let net = replay(1, synthetic(1), ReplayClass::Paged).await;
+    let net = replay(1, Vec::new(), ReplayClass::Paged).await;
     let relays = relays(&db, &net).await;
     let relay = relays[0].0;
     let mut role = Role::start_with(&db, &relays, START_S, discovered(1)).await;
@@ -693,14 +690,13 @@ async fn the_live_end_comes_before_the_next_actor() {
 // Property: a relay has one actor at a time: one that leaves the registry and comes back at each read, while its
 // sessions open, never has two live sessions at one time, and has one at the end. Source of truth:
 // docs/spec/collect.md#live ("A relay has one actor at a time"); the live sessions by SQL. Race: the relay is `active`
-// again before its actor has ended. The probe of an empty relay proves no live session, so an earlier one did.
+// again before its actor has ended.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_actor_at_a_time() {
     let db = TempDb::new().await;
     let net = replay(1, Vec::new(), ReplayClass::Paged).await;
     let relays = relays(&db, &net).await;
     let relay = relays[0].0;
-    write_class(&db, relay, Class::Paged).await;
     let mut role = Role::start_with(&db, &relays, START_S, discovered(1)).await;
     let actors = Arc::clone(&role.actors);
     let runs = || read_actors(&actors).contains_key(&relay);
@@ -1031,65 +1027,5 @@ async fn the_first_live_session_goes_on_where_the_walks_stopped() {
             asked,
             "restarts {restarts}, killed {killed}: walks up to {top}, live from {live}"
         );
-    }
-}
-
-// Property: a relay with no event waits for hours, and no live row covers a
-// second of it. Its first event, of 2 h before the plan's first instant, is stored once, and one live session starts with
-// it and counts it. The time before that session has no hole: a relay with NIP-77 is asked by its hourly windows, any other
-// one from the probe that finds the event on, down to `since`. Source of truth: docs/spec/collect.md#live-proof; the
-// windows of the closed sessions of history, by SQL.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_first_event_of_an_empty_relay() {
-    for class in [ReplayClass::Paged, ReplayClass::Nip77(Nip77::default())] {
-        let db = TempDb::new().await;
-        let net = bigbrotr_replay::Server::spawn(Config {
-            corpus: Vec::new(),
-            relays: 1,
-            rate: Rate::off(),
-            hostile: Vec::new(),
-            classes: vec![class],
-            served_log: None,
-        })
-        .await
-        .unwrap();
-        let relays = relays(&db, &net).await;
-        let relay = relays[0].0;
-        let mut role = Role::start_with(&db, &relays, DEC_1, discovered(1)).await;
-        let steps = Arc::clone(&role.steps);
-        role.until("the probe", || async {
-            matches!(probe_row(&db, relay).await, Some((Some(_), Some(_))))
-        })
-        .await;
-        let first = steps.load(Ordering::SeqCst);
-        role.until("four hours with no event", || async {
-            steps.load(Ordering::SeqCst) > first + 4 * 3_600 / STEP_S
-        })
-        .await;
-        assert_eq!(live_sessions(&db, relay).await, []);
-        assert_eq!(net.live_subscriptions(0), 1);
-
-        net.publish(0, synthetic_at(1, START_S - 7_200).remove(0));
-        let proof = START_S + (steps.load(Ordering::SeqCst) + 1) * STEP_S;
-        role.until("history over the time before the proof", || async {
-            let of = written(&db).await;
-            of.get(&relay.0).is_some_and(|w| holds(w, DEC_1, proof))
-        })
-        .await;
-        role.stop().await;
-        let rows: Vec<(String, u64)> = db
-            .clickhouse()
-            .query("SELECT toString(status), found FROM sessions FINAL WHERE method = 'live'")
-            .fetch_all()
-            .await
-            .unwrap();
-        assert_eq!(rows, [("ok".to_owned(), 1)]);
-        let stored: u64 = db
-            .clickhouse()
-            .query("SELECT count() FROM events")
-            .fetch_one()
-            .await
-            .unwrap();
-        assert_eq!(stored, 1);
     }
 }

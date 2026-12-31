@@ -13,7 +13,7 @@ use bigbrotr_core::relay_state::{
     Failing, NotAsked, Standing, Words, sentence, waits_for_its_check,
 };
 use bigbrotr_core::service::Service;
-use bigbrotr_core::{Class, shell_word};
+use bigbrotr_core::shell_word;
 use bigbrotr_query::missing;
 use bigbrotr_store::lookup::Candidates;
 
@@ -437,7 +437,7 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
     }
     s.row("live", &live(style, shown));
     if let Some(now) = shown.now.as_ref().filter(|_| style.detail) {
-        sockets_now(&mut s, now, shown.relay.class, style);
+        sockets_now(&mut s, now, style);
     }
     let c = &doc.received;
     let all = [c.total, c.announced.total, c.rejected, c.open_sessions];
@@ -844,15 +844,6 @@ fn live(style: &Style, shown: &RelayShown) -> Vec<Vec<String>> {
     let session = match (l.session, l.since_ms) {
         (Some(id), Some(t)) => format!("session {} open since {} UTC", count(style, id), second(t)),
         (Some(id), None) => format!("session {} open", count(style, id)),
-        _ if l.socket == "connected"
-            && (shown.now.as_ref()).is_some_and(|now| now.broad_filters_refused.is_none()) =>
-        {
-            let why = match shown.relay.class {
-                Some(_) => "its probe found no event, so it is not known to answer",
-                None => "its probe has not run yet",
-            };
-            format!("no live session: {why}")
-        }
         _ => "no live session".to_owned(),
     };
     let mut socket = format!("socket {}", inert_line(&l.socket));
@@ -923,9 +914,8 @@ fn live(style: &Style, shown: &RelayShown) -> Vec<Vec<String>> {
     lines
 }
 
-/// The limits that collect keeps to at this relay and its host, what the relay refuses, and what waits for it. `class`: of
-/// its last probe.
-fn sockets_now(s: &mut Screen<'_>, now: &RelayNow, class: Option<Class>, style: &Style) {
+/// The limits that collect keeps to at this relay and its host, what the relay refuses, and what waits for it.
+fn sockets_now(s: &mut Screen<'_>, now: &RelayNow, style: &Style) {
     let n = |v: i64| count(style, unsigned(v));
     let size = |v: Option<i64>| or_dash(v, |v| bytes(unsigned(v)));
     let h = &now.host;
@@ -980,7 +970,6 @@ fn sockets_now(s: &mut Screen<'_>, now: &RelayNow, class: Option<Class>, style: 
         "serves",
         &[vec![
             match now.broad_filters_refused {
-                None if class.is_some() => "broad filters not known: no event yet",
                 None => "broad filters not probed",
                 Some(false) => "broad filters served",
                 Some(true) => "broad filters refused",

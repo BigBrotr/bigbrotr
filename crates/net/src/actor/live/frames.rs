@@ -325,12 +325,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         sub: &str,
         at: i64,
     ) -> Option<&'c mut Running> {
-        if sub == c.live.sub {
-            if !c.live.taken {
-                self.took(c);
-            }
-            // Its filter names no id: the relay answers a broad one.
-            self.ctx.proven.store(true, Ordering::Relaxed);
+        if sub == c.live.sub && !c.live.taken {
+            self.took(c);
         }
         match sub {
             _ if sub == c.live.sub && c.live.session.is_some() => c.live.session.as_mut(),
@@ -510,13 +506,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         // from that request on: the gap that an answered recovery left at its request time ends, and a recovery that
         // still runs leaves none (only its `EOSE` reads `gap_unread`, so one that ended with no answer changes
         // nothing). A number of an earlier subscription matches nothing.
-        // One that waits for the proof of its relay reads nothing yet (docs/spec/collect.md#live-proof).
-        let reads = c.live.session.is_some();
-        if c.live.reads_gap.take() == Some(self.live_sub) && reads {
+        if c.live.reads_gap.take() == Some(self.live_sub) {
             self.gap_from_ms = None;
             self.note_reads(c);
         }
-        if c.gap_waits.take() == Some(self.live_sub) && reads {
+        if c.gap_waits.take() == Some(self.live_sub) {
             c.gap_unread = None;
         }
     }

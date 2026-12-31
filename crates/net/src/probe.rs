@@ -45,25 +45,6 @@ pub struct Probed {
     pub steps: Vec<Step>,
 }
 
-impl Probed {
-    /// The broad-filters flag as the probe measured it (docs/spec/collect.md#class): what step 4 found when it went out;
-    /// `false` when step 3 did not end with an empty `EOSE`, so the relay made no claim that step 4 tests; `None` when
-    /// step 3 was empty and step 4 had no id to ask, or step 3 did not go out.
-    pub fn broad_filters(&self) -> Option<bool> {
-        let mut flag = None;
-        for step in &self.steps {
-            match *step {
-                Step::History { end, events, .. } => {
-                    flag = (end != End::Eose || events > 0).then_some(false);
-                }
-                Step::Ids { .. } => flag = Some(self.probe.broad_filters_refused),
-                Step::Live { .. } | Step::Nip77 { .. } => {}
-            }
-        }
-        flag
-    }
-}
-
 /// One request of the probe that went out, and its answer. `ms`: from the send of the request to the end of its
 /// answer, on the monotonic clock of the actor; the waits for the dial, a permit and the host ceiling come before it.
 /// `asks`: how it went out. A step that a relay refused by its filter, or for AUTH, goes out again, as an entry more.
