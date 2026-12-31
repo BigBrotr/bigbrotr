@@ -734,18 +734,14 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<Listed>, Error> {
     rows.iter().map(|r| decode(r, at)).collect()
 }
 
-/// Each relay with a `given_at`, and that second.
-pub async fn given(c: &impl GenericClient) -> Result<Vec<(RelayId, u64)>, Error> {
-    let at = "read when each relay gave an event";
-    let sql = "SELECT relay, given_at FROM relay_status WHERE given_at IS NOT NULL ORDER BY relay";
-    let rows = c.query(sql, &[]).await.map_err(pg_error(at))?;
-    rows.iter()
-        .map(|r| {
-            let (relay, given): (i32, i64) = (get(r, 0, at)?, get(r, 1, at)?);
-            let relay = RelayId(u32::try_from(relay).unwrap_or(0));
-            Ok((relay, u64::try_from(given).unwrap_or(0)))
-        })
-        .collect()
+/// The `given_at` of `relay`.
+pub async fn given_at(c: &impl GenericClient, relay: RelayId) -> Result<Option<u64>, Error> {
+    let at = "read when a relay gave an event";
+    let sql = "SELECT given_at FROM relay_status WHERE relay = $1 AND given_at >= 0";
+    let relay = i32::try_from(relay.0).unwrap_or(i32::MAX);
+    let row = c.query_opt(sql, &[&relay]).await.map_err(pg_error(at))?;
+    let given: Option<i64> = row.map(|r| get(&r, 0, at)).transpose()?;
+    Ok(given.and_then(|at| u64::try_from(at).ok()))
 }
 
 /// The relays whose row has the socket state `connected`.

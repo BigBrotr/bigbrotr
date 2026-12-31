@@ -462,8 +462,7 @@ pub(super) struct Runner {
     /// The relays with a history session that ended `violation` or `inconsistent`, with its end in Unix seconds, until
     /// `judge` has read it back.
     failed: BTreeMap<RelayId, u64>,
-    /// Held by each read of the ids of step 4 of a probe.
-    step_ids: Arc<probe::StepIds>,
+    popular: Arc<probe::Popular>,
     probed_tx: mpsc::UnboundedSender<(RelayId, Option<Probed>)>,
     probed_rx: mpsc::UnboundedReceiver<(RelayId, Option<Probed>)>,
     /// The audits whose final row waits (`Closing`), and those whose rows are read.
@@ -546,7 +545,7 @@ impl Runner {
             unprobed: BTreeSet::new(),
             unreached: Ladder::default(),
             failed: BTreeMap::new(),
-            step_ids: Arc::default(),
+            popular: Arc::default(),
             probed_tx,
             probed_rx,
             closing: HashMap::new(),
@@ -1579,7 +1578,7 @@ impl Runner {
         }
     }
 
-    /// Probes `relay`, with the ids of `probe::StepIds` for step 4. A read of them that fails probes nothing: the
+    /// Probes `relay`, with the ids of `probe::step_ids` for step 4. A read of them that fails probes nothing: the
     /// next read of the probes tries again.
     fn probe(&mut self, relay: RelayId, now: SystemTime) {
         self.probing.insert(relay);
@@ -1587,10 +1586,11 @@ impl Runner {
             Arc::clone(&self.parts.store),
             Arc::clone(&self.parts.actors),
         );
-        let (step_ids, tx) = (Arc::clone(&self.step_ids), self.probed_tx.clone());
+        let (popular, tx) = (Arc::clone(&self.popular), self.probed_tx.clone());
         let seed = self.spread.hash_one(relay.0);
         tokio::spawn(async move {
-            let probed = match step_ids.of(&store, Some(relay), now, seed).await {
+            let ids = probe::step_ids((&store, &popular), Some(relay), now, seed).await;
+            let probed = match ids {
                 Ok(ids) => {
                     // The actor of now: a registry change can have stopped the one of the step.
                     let result = read_actors(&actors).get(&relay).map(|h| h.probe(ids));
