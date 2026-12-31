@@ -1,5 +1,4 @@
-//! The NIP-77 client: the reconciliation as a pure state machine (docs/spec/collect.md#nip77). No socket, no clock,
-//! no task: the session sends what `Step::Send` holds and ends on every other step. The reconciliation is the pinned
+//! The NIP-77 client: the reconciliation as a pure state machine. No socket, no clock, no task: the session sends what `Step::Send` holds and ends on every other step. The reconciliation is the pinned
 //! `negentropy` crate; the frames are those of `msg`. The server side is `server`.
 
 use std::collections::HashSet;
@@ -17,17 +16,15 @@ mod server;
 pub use room::{ListPermit, ListRoom};
 pub use server::{Caps, RECORD, Refused, Room, Seat, ServerSet, Session};
 
-/// The largest message inside a NIP-77 session, in bytes (docs/spec/flow.md#path, step 2).
+/// The largest message inside a NIP-77 session, in bytes.
 pub const MESSAGE_MAX: usize = 2 << 20;
-/// The client frame limit lies in these bounds (docs/spec/collect.md#class): the smallest limit that the negentropy
-/// reference accepts, and the strfry frame. Our largest frame in hex is so about 1 MB, below `MESSAGE_MAX`.
+/// The client frame limit lies in these bounds: the smallest limit that the negentropy reference accepts, and the
+/// strfry frame. Our largest frame in hex is so about 1 MB, below `MESSAGE_MAX`.
 pub const FRAME_MIN: u64 = 4_096;
 pub const FRAME_MAX: u64 = 500_000;
-/// The largest relay set of one window (start value, `actor::Limits::neg_set_max`): a window is cut to at most
-/// 1,000,000 events, strfry's `maxSyncEvents` (docs/spec/collect.md#nip77, "Windows").
+/// The largest set that a relay compares: strfry's `maxSyncEvents`.
 pub const SET_MAX: usize = 1_000_000;
-/// The most ids that a reconciliation keeps before its window is cut (start value, `actor::Limits::neg_kept_max`,
-/// docs/spec/flow.md#neg-lists).
+/// The most ids that a reconciliation keeps before its window is cut (start value of `actor::Limits::neg_kept_max`).
 pub const KEPT_MAX: usize = 65_536;
 
 /// Why a reconciliation ended early. Caused by the other side: a session state, never a program error.
@@ -37,8 +34,8 @@ pub enum NegError {
     EmptyWindow,
     /// A frame over `MESSAGE_MAX`, read no further.
     TooLarge,
-    /// Not a `COUNT`, `NEG-MSG` or `NEG-ERR` frame of its shape, in strict JSON; or, for the reconciliation, a
-    /// frame of another type; or, for the server side, a payload with a range that is not of the protocol's layout.
+    /// Not a `NEG-MSG` or `NEG-ERR` frame of its shape, in strict JSON; or, for the reconciliation, a frame of
+    /// another type; or, for the server side, a payload with a range that is not of the protocol's layout.
     Malformed,
     /// The `NEG-MSG` payload is not hex of whole bytes.
     BadHex,
@@ -71,24 +68,18 @@ impl From<Malformed> for NegError {
 pub enum Step {
     Send(ClientMsg),
     /// `need`: the relay has them, we did not see them there; NIP-77 sends ids only, so no `created_at` comes with
-    /// them. `have`: we saw them there, the relay no longer has them. Both sorted, no id twice, no id in both.
-    /// `remote_ids`: the size of the relay's set for the window, local ids − `have` + `need`.
+    /// them. `have`: we saw them there, the relay no longer has them. No id twice, no id in both.
     Done {
         need: Vec<EventId>,
-        have: Vec<(EventId, u64)>,
-        remote_ids: u64,
+        have: Vec<EventId>,
     },
-    /// `NEG-ERR blocked`: the set is too large; `max` is the largest the relay serves, when it says so.
-    Blocked {
-        max: Option<u64>,
-        reason: String,
-    },
+    /// `NEG-ERR blocked`: the set is too large for the relay.
+    Blocked,
     Error(NegError),
 }
 
 /// The ids that this installation saw on the relay, each with its `created_at`, in the order of the protocol and no
-/// id twice. The pieces of a session read it in place, so the set is in memory once (about 40 B per id,
-/// docs/spec/collect.md#nip77).
+/// id twice. The pieces of a reading read it in place, so the set is in memory once (about 40 B per id).
 #[derive(Clone, Debug, Default)]
 pub struct Local(Arc<Vec<(u64, EventId)>>);
 
@@ -136,8 +127,7 @@ pub struct Client {
 
 impl Client {
     /// `window`: the `created_at` window, `t_to` excluded. Only local ids inside it enter the set; so an id with
-    /// `created_at` 2^64 − 1 never does, the value the protocol keeps for its open bound
-    /// (docs/spec/collect.md#req-walk, rule 10). `frame_limit` is held between `FRAME_MIN` and `FRAME_MAX`.
+    /// `created_at` 2^64 − 1 never does, the value the protocol keeps for its open bound. `frame_limit` is held between `FRAME_MIN` and `FRAME_MAX`.
     /// `kept_max`: the most ids of the two lists together. The relay's set can be larger: an id that both sides have
     /// is in no list.
     pub fn new(
@@ -191,8 +181,8 @@ impl Client {
         &self.sub
     }
 
-    /// `NEG-OPEN` with the window as `since` and `until` (both included by NIP-01), and `kinds` when the session lists
-    /// them: the local set then holds ids of those kinds only (`actor::LocalSet`).
+    /// `NEG-OPEN` with the window as `since` and `until` (both included by NIP-01), and `kinds` when the reading lists
+    /// them: the local set then holds ids of those kinds only.
     pub fn open(&self, kinds: Option<Arc<[Kind]>>) -> ClientMsg {
         ClientMsg::NegOpen {
             sub: self.sub.clone(),
@@ -228,12 +218,9 @@ impl Client {
             RelayMsg::NegMsg { sub, .. } | RelayMsg::NegErr { sub, .. } if *sub != self.sub => {
                 Step::Error(NegError::UnknownSub)
             }
-            RelayMsg::NegErr { reason, max, .. } => {
+            RelayMsg::NegErr { reason, .. } => {
                 if reason == "blocked" || reason.starts_with("blocked:") {
-                    Step::Blocked {
-                        max: *max,
-                        reason: reason.clone(),
-                    }
+                    Step::Blocked
                 } else {
                     Step::Error(NegError::Closed {
                         reason: reason.clone(),
@@ -293,8 +280,8 @@ impl Client {
         }
     }
 
-    /// The lists, read against the local set: `have` gets each id's `created_at`, and `need` loses every local id,
-    /// which only a relay that lists one id in two ranges can put there.
+    /// The lists, read against the local set: `have` keeps the local ids alone, and `need` loses them, which only a relay
+    /// that lists one id in two ranges can put there.
     fn done(&mut self) -> Step {
         self.sort();
         let (listed, mut need) = (
@@ -303,10 +290,10 @@ impl Client {
         );
         let mut have = Vec::with_capacity(listed.len());
         let mut local = Vec::new();
-        for (at, id) in self.local.ids() {
+        for (_, id) in self.local.ids() {
             let key = Id::from_byte_array(id.0);
             if listed.binary_search(&key).is_ok() {
-                have.push((*id, *at));
+                have.push(*id);
             }
             if need.binary_search(&key).is_ok() {
                 local.push(key);
@@ -316,13 +303,8 @@ impl Client {
             local.sort_unstable();
             need.retain(|id| local.binary_search(id).is_err());
         }
-        let need: Vec<EventId> = need.into_iter().map(|id| EventId(*id)).collect();
-        let remote = self.local.at.len() - have.len() + need.len();
-        Step::Done {
-            need,
-            have,
-            remote_ids: u64::try_from(remote).unwrap_or(u64::MAX),
-        }
+        let need = need.into_iter().map(|id| EventId(*id)).collect();
+        Step::Done { need, have }
     }
 }
 

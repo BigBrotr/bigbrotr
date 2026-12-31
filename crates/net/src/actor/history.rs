@@ -23,7 +23,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::{
-    Control, Cost, Ctx, Deliveries, GOODBYE_WAIT, Order, Report, Running, delivery, report_ends,
+    Control, Ctx, Deliveries, GOODBYE_WAIT, Order, Report, Running, delivery, report_ends,
     stop_signal, write,
 };
 use crate::addr::{Kind, Reach, RequestSlot, Table};
@@ -70,14 +70,14 @@ pub(super) struct History<R> {
     subs: u64,
     /// The largest negentropy frame of ours, in bytes before hex: halved when a relay breaks off right after one.
     frame_limit: usize,
+    /// The start of the last reading.
+    begun_ms: i64,
     /// The seconds that a piece can have whose lists this relay compares (`listing::Listing`).
     length: u64,
     /// What the socket received in the bucket that runs, shared with `report_ends`.
     delivered: Arc<watch::Sender<Deliveries>>,
     /// New with each dial.
     nip42: Nip42,
-    /// The messages that came while nothing ran: the next reading counts them.
-    held: Cost,
     /// The work in hand found the socket open, and no question of it went out yet.
     stood: bool,
     /// The question that went out last, while the relay can have closed such a socket before it.
@@ -182,10 +182,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             socket: None,
             subs: 0,
             frame_limit: FRAME_START,
+            begun_ms: 0,
             length: u64::MAX,
             delivered: Arc::default(),
             nip42: Nip42::default(),
-            held: Cost::default(),
             stood: false,
             unheard: None,
             event_bytes: EVENT_BYTES,
@@ -562,7 +562,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Ok(permit) => Some(permit),
             Err(reason) => return Answer::Halt(reason),
         };
-        let (bytes, received) = (s.cost.bytes, s.received);
+        let (bytes, received) = (s.bytes, s.received);
         s.past = events;
         let text = msg(sub.id.clone()).encode();
         let answer = self.exchange(text, sub, s, &mut reserve, fate).await;
@@ -570,7 +570,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.credit(&None);
         let came = usize::try_from(s.received.saturating_sub(received)).unwrap_or(0);
         if came > 0 && matches!(answer, Answer::Whole) {
-            self.measured(came, s.cost.bytes.saturating_sub(bytes));
+            self.measured(came, s.bytes.saturating_sub(bytes));
         }
         answer
     }
@@ -671,7 +671,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     }
                 }
                 Ok(RelayMsg::Eose { sub: of }) if of == sub.id => {
-                    s.cost.pages += 1;
+                    s.answers += 1;
                     self.keep(socket);
                     self.ctx.shared.table.on_success(&self.ctx.url);
                     return Answer::Whole;
@@ -811,8 +811,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.ctx.shared.clock.now() + self.ctx.silent()
     }
 
-    /// The next text frame before `deadline`, with the permit of its bytes out of `reserve`. Each message counts in `s`, or
-    /// in the next reading. Our own waits, for the budget and for the room of a frame, are no silence: they move `deadline`.
+    /// The next text frame before `deadline`, with the permit of its bytes out of `reserve`. Each message counts in
+    /// `s`. Our own waits, for the budget and for the room of a frame, are no silence: they move `deadline`.
     async fn read(
         &mut self,
         socket: &mut Socket,
@@ -882,9 +882,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let at = self.ctx.shared.clock.unix_ms();
         match frame {
             Some(Ok(Message::Text(text))) => {
-                self.received(s, Cost::message(text.len()));
-                self.ctx
-                    .served(u64::try_from(text.len()).unwrap_or(u64::MAX));
+                self.read_bytes(s, u64::try_from(text.len()).unwrap_or(u64::MAX));
                 // A challenge holds for the socket, whatever it came in.
                 self.nip42.read(text.as_bytes());
                 self.deliver(Some(text.as_bytes()), at, deadline).await;
@@ -897,14 +895,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 if let Some(Mark::Head { head, .. }) = &mark {
                     self.deliver(Some(head), at, deadline).await;
                 }
-                let cost = match mark {
-                    Some(Mark::Head { bytes, .. }) => Cost::dropped(1, bytes),
-                    Some(Mark::Tail { bytes }) => Cost::dropped(0, bytes),
+                let (is_new, bytes) = match mark {
+                    Some(Mark::Head { bytes, .. }) => (true, bytes),
+                    Some(Mark::Tail { bytes }) => (false, bytes),
                     Some(Mark::Large { .. }) | None => return Err(Read::Limit),
                 };
-                self.ctx.served(cost.bytes);
-                self.received(s.as_deref_mut(), cost);
-                if cost.messages > 0 {
+                self.read_bytes(s.as_deref_mut(), bytes);
+                if is_new {
                     // One for each event that was asked: a relay cannot hold the socket with them.
                     let past = s.as_deref().and_then(|s| s.past.checked_sub(1));
                     let (Some(s), Some(past)) = (s, past) else {
@@ -930,11 +927,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// `cost` counts in `s`; with no session, in the next one.
-    fn received(&mut self, s: Option<&mut Running>, cost: Cost) {
-        match s {
-            Some(s) => s.cost += cost,
-            None => self.held += cost,
+    /// Bytes of a message that the socket read, also of one that is dropped. What comes while nothing runs is of no
+    /// reading.
+    fn read_bytes(&self, s: Option<&mut Running>, bytes: u64) {
+        self.ctx
+            .note(|s| s.served_today = s.served_today.saturating_add(bytes));
+        if let Some(s) = s {
+            s.read(bytes);
         }
     }
 
@@ -1063,11 +1062,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 }
 
 impl<R> Ctx<R> {
-    /// The bytes of a message that the history socket read, also of one that is dropped.
-    fn served(&self, bytes: u64) {
-        self.note(|s| s.served_today = s.served_today.saturating_add(bytes));
-    }
-
     fn silence(&self) {
         self.note(|s| s.silence_closes = s.silence_closes.saturating_add(1));
     }

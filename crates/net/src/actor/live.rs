@@ -26,7 +26,7 @@ use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::status::{Counted, Rate, ReqFilter, Socket as SocketState};
 use super::{
-    Control, Cost, Ctx, Deliveries, FirstAnswer, Ladder, OwnFault, Report, Running, Stop, spread,
+    Control, Ctx, Deliveries, FirstAnswer, Ladder, OwnFault, Report, Running, Stop, spread,
     stop_signal, write,
 };
 use crate::addr::{Kind, RequestSlot};
@@ -93,8 +93,10 @@ pub(super) struct Actor<R> {
     violations: u32,
     /// The clock times of the fixed refusals of a filter that the relay had taken (`LATE_REFUSALS`).
     late_refusals: VecDeque<Duration>,
-    /// The messages of a socket that ended before its reading began: the next one counts them.
-    held: Cost,
+    /// The bytes of a socket that ended before its reading began: the next one counts them.
+    held: u64,
+    /// The start of the last reading.
+    begun_ms: i64,
     /// The `EVENT` messages of the live socket in the span of the live rate that runs.
     rate: Rate,
     /// What the live socket received in the bucket that runs (`Report::Delivered`).
@@ -391,7 +393,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             not_before_ms: ladder.next_attempt_ms,
             violations: 0,
             late_refusals: VecDeque::new(),
-            held: Cost::default(),
+            held: 0,
+            begun_ms: 0,
             rate: Rate::new(Duration::ZERO),
             delivered: Deliveries::default(),
         }
@@ -598,7 +601,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             auth_wait: None,
             unsigned: false,
         };
-        c.s.cost = std::mem::take(&mut self.held);
+        c.s.bytes = std::mem::take(&mut self.held);
         self.rate = Rate::new(now);
         let after = self.read_on(&mut c).await;
         // The bytes after the last frame: pings, marks, a frame not read to its end.
@@ -610,7 +613,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.count_pause(span);
         }
         self.ctx.note(|s| s.live_rate = 0.0);
-        self.held = c.s.cost;
+        self.held = c.s.bytes;
         after
     }
 

@@ -66,39 +66,40 @@ use status::{Fault, NoLive, Outcome, ReqFilter};
 /// The 1% rule: a session ends `violation` when its bad ids and signatures are more than `Limits::invalid_permille`
 /// of the copies it received and at least this many.
 const INVALID_MIN: u64 = 10;
-/// A WebSocket message may hold one event of `max_event_size` and its frame (docs/spec/config.md#event-size).
+/// A WebSocket message may hold one event of `max_event_size` and its frame.
 const MESSAGE_SLACK: usize = 1024;
 /// A clean stop waits this long at most for its goodbye to the relay.
 const GOODBYE_WAIT: Duration = Duration::from_secs(1);
 /// A send that the relay has not taken after this long ends the socket: a relay that stops reading fills the
 /// socket buffers, and a send without a limit would then hold the actor, its timers and its stop forever. The actor
-/// reads nothing while a send waits, so the start value is the live pause limit (docs/spec/collect.md#live).
+/// reads nothing while a send waits, so the start value is the live pause limit.
 const SEND_WAIT: Duration = Duration::from_secs(10);
 
-/// The limits of the actors of one installation. `start` gives the start values of the spec.
+/// The limits of the actors of one installation. `start` gives their start values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// A copy whose canonical size is above it is `too_large` (docs/spec/config.md#event-size).
+    /// A copy whose canonical size is above it is `too_large`.
     pub max_event_size: u32,
-    /// The token bucket of a live subscription: events a second, and the burst (docs/spec/collect.md#live).
+    /// The token bucket of a live subscription: events a second, and the burst.
     pub live_per_s: u32,
     pub burst: u32,
-    /// The largest WebSocket message of a socket, and inside a NIP-77 session (docs/spec/flow.md#path, step 2).
+    /// The largest WebSocket message of a socket, and inside a NIP-77 comparison.
     pub message_max: usize,
     pub neg_message_max: usize,
-    /// The need and have ids that a reconciliation keeps at most before its window is cut
-    /// (docs/spec/flow.md#neg-lists).
+    /// The need and have ids that a comparison keeps at most before its window is cut.
     pub neg_kept_max: usize,
-    /// Seconds without an answer inside a request: a history request ends `interrupted`
-    /// (docs/spec/collect.md#req-walk, rule 8). `silent_tor_s` is the limit of a Tor relay.
+    /// The events of the longest stretch of a reading: collect holds what came of a stretch in memory until it is judged.
+    pub stretch: u64,
+    /// The seconds in which an answer has to come; `silent_tor_s` is that of a Tor relay, whose circuit can be built again
+    /// meanwhile.
     pub silent_s: u32,
     pub silent_tor_s: u32,
-    /// The 1% rule (docs/spec/collect.md#verification), in thousandths of the copies received: an integer, so that
-    /// 10 bad of 1,000 is exactly at the limit and not above it.
+    /// The 1% rule, in thousandths of the copies received: an integer, so that 10 bad of 1,000 is exactly at the limit and
+    /// not above it.
     pub invalid_permille: u32,
 }
 
-/// The most ids of one request by ids (docs/spec/collect.md#class, "Limits from measurement").
+/// The most ids of one request by ids.
 const IDS_PER_FILTER: usize = 500;
 /// An id in a request: its 64 hex digits, their quotes and the comma.
 const ID_BYTES: usize = 67;
@@ -118,6 +119,7 @@ impl Limits {
                 .saturating_add(MESSAGE_SLACK),
             neg_message_max: 2 << 20,
             neg_kept_max: neg::KEPT_MAX,
+            stretch: 10_000,
             silent_s: 30,
             silent_tor_s: 90,
             invalid_permille: 10,
@@ -192,42 +194,9 @@ pub struct Ended {
     pub bytes: u64,
     /// Whether the relay compares lists (NIP-77), when the reading showed it.
     pub has_lists: Option<bool>,
-}
-
-/// What a session cost: `SessionEnd::{messages, bytes, pages}`. Each message counts in one session only.
-#[derive(Clone, Copy, Debug, Default)]
-struct Cost {
-    messages: u64,
-    bytes: u64,
-    pages: u64,
-}
-
-impl Cost {
-    /// One message with a payload of `len` bytes.
-    fn message(len: usize) -> Self {
-        Self {
-            messages: 1,
-            bytes: u64::try_from(len).unwrap_or(u64::MAX),
-            pages: 0,
-        }
-    }
-
-    /// `bytes` of a message above the message limit, as they are read and dropped: `messages` is 1 with the first.
-    fn dropped(messages: u64, bytes: u64) -> Self {
-        Self {
-            messages,
-            bytes,
-            pages: 0,
-        }
-    }
-}
-
-impl std::ops::AddAssign for Cost {
-    fn add_assign(&mut self, more: Self) {
-        self.messages = self.messages.saturating_add(more.messages);
-        self.bytes = self.bytes.saturating_add(more.bytes);
-        self.pages = self.pages.saturating_add(more.pages);
-    }
+    /// The work of the `Order` is done. False only for a reading of the past without a login that another one, with it, goes
+    /// on from.
+    pub is_last: bool,
 }
 
 /// What an actor sends to collect.
@@ -653,7 +622,7 @@ impl Handle {
 
     /// The kinds that the next reading of `part` asks; `None`: every kind. The known copies of an order have these alone.
     pub fn asks(&self, part: Part) -> Option<Arc<[Kind]>> {
-        self.history.part(part).kinds()
+        self.history.part(part)
     }
 
     /// The newest status snapshot of the relay (`status`): a clone, so the reader holds nothing of the actor. The day
@@ -885,6 +854,14 @@ impl<R> Clone for Ctx<R> {
     }
 }
 
+/// The start of a reading that begins at `at`, Unix milliseconds. With the relay and the method it names the reading in the
+/// record, so two that begin in one millisecond, as at a login on a relay that is near, have two.
+fn begins(last: &mut i64, at: i64) -> i64 {
+    let is_taken = (0..1_000).contains(&last.saturating_sub(at));
+    *last = if is_taken { *last + 1 } else { at };
+    *last
+}
+
 /// What one reading, or one fetch, counts while it runs.
 struct Running {
     started_ms: i64,
@@ -892,7 +869,9 @@ struct Running {
     method: Method,
     /// `Shared::policy`, but in a check of the probe, whose copies pass the full verification whatever their kind.
     policy: Arc<KindPolicy>,
-    cost: Cost,
+    bytes: u64,
+    /// The answers that came to their end.
+    answers: u64,
     received: u64,
     invalid: u64,
     rejected: BTreeMap<String, u32>,
@@ -900,7 +879,7 @@ struct Running {
     skips_stored: bool,
     /// The last copy at `skip` that `admit` read for collect, until the caller takes it (`Ctx::skip`).
     skip: Option<Skipped>,
-    /// While ids are asked for: the id of each body that was rejected and that parses, with the `pages` at its last copy
+    /// While ids are asked for: the id of each body that was rejected and that parses, with `answers` at its last copy
     /// and whether it counted as invalid. An id that a cut answer leaves is asked again and brings the same body.
     bad: Option<HashMap<EventId, (u64, bool)>>,
     /// The clock time at which the last question went out.
@@ -920,6 +899,13 @@ impl Running {
         self.within
             .zip(self.sent)
             .map(|(within, sent)| sent + within)
+    }
+
+    /// A message of `len` bytes, or a part of one, was read for it.
+    fn read(&mut self, len: impl TryInto<u64>) {
+        self.bytes = self
+            .bytes
+            .saturating_add(len.try_into().unwrap_or(u64::MAX));
     }
 
     fn rejects(&mut self, reason: &str) {
@@ -973,10 +959,10 @@ impl Running {
         };
         let invalid = matches!(reject, Reject::BadId | Reject::BadSig);
         if let (Some(event), Some(bad)) = (event, &mut self.bad) {
-            let pages = self.cost.pages;
-            let (last, counted) = bad.get(&event.id).copied().unwrap_or((pages, false));
-            bad.insert(event.id, (pages, counted || invalid));
-            if last < pages && (counted || !invalid) {
+            let answers = self.answers;
+            let (last, counted) = bad.get(&event.id).copied().unwrap_or((answers, false));
+            bad.insert(event.id, (answers, counted || invalid));
+            if last < answers && (counted || !invalid) {
                 // On neither side of the 1% rule.
                 self.received -= 1;
                 return Ok(Err(reject));
@@ -1039,7 +1025,8 @@ impl<R> Ctx<R> {
             access,
             method,
             policy: Arc::clone(&self.shared.policy),
-            cost: Cost::default(),
+            bytes: 0,
+            answers: 0,
             received: 0,
             invalid: 0,
             rejected: BTreeMap::new(),
@@ -1065,8 +1052,9 @@ impl<R> Ctx<R> {
             end,
             received: s.received,
             rejected: s.rejected.clone(),
-            bytes: s.cost.bytes,
+            bytes: s.bytes,
             has_lists: s.has_lists,
+            is_last: true,
         }
     }
 
@@ -1125,7 +1113,7 @@ impl<R> Ctx<R> {
         self.refused(&answer).await
     }
 
-    /// Sends one request of the actor: a `REQ`, a `COUNT`, a `NEG-OPEN`, a `REQ` by ids. Every one goes out here and
+    /// Sends one question of the actor: a `REQ`, by ids or not, or a `NEG-OPEN`. Every one goes out here and
     /// nowhere else, and each one that went out counts in the day of the relay (`Shared::asks`). The caller starts its
     /// silence clock after the send: the wait for the slot is not silence. `Err` as `write`.
     async fn request(

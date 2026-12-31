@@ -1,30 +1,15 @@
-//! The filter of the history of one relay (docs/spec/collect.md#class, "The second filter"): what the policy says, or
-//! a list of the known kinds on a relay that refuses a filter with no kinds. The probe finds which one the relay takes,
+//! The filter of the history of one relay: what the policy says, or a list of the known kinds on a relay that refuses a
+//! filter with no kinds. The probe finds which one the relay takes,
 //! and every history request has it until the next probe.
 
 use std::sync::Arc;
 
 use bigbrotr_core::Kind;
-use bigbrotr_core::policy::{EPHEMERAL, KindList, Kinds, LiveLists};
+use bigbrotr_core::policy::{EPHEMERAL, Kinds, LiveLists};
 use tokio::sync::watch;
 
 use super::Part;
 use super::status::ReqFilter;
-
-/// The kinds that a history session asks, and the note of its row.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct HistoryAsks {
-    pub(super) kinds: Arc<Kinds>,
-    /// The list that `kinds` comes from: the row names it.
-    pub(super) listed: Option<KindList>,
-}
-
-impl HistoryAsks {
-    /// The `kinds` of the requests; `None` asks for all kinds.
-    pub(super) fn kinds(&self) -> Option<Arc<[Kind]>> {
-        self.kinds.asked()
-    }
-}
 
 /// The filter that the relay takes now, and the lists that it can name.
 pub(super) struct HistoryFilter {
@@ -51,28 +36,23 @@ impl HistoryFilter {
         self.now.send_replace(filter);
     }
 
-    fn now(&self) -> HistoryAsks {
-        self.of(*self.now.borrow())
-    }
-
-    pub(super) fn part(&self, part: Part) -> HistoryAsks {
+    /// The kinds that a reading of `part` asks now; `None`: every kind.
+    pub(super) fn part(&self, part: Part) -> Option<Arc<[Kind]>> {
+        let kinds = self.kinds(*self.now.borrow());
         match part {
-            Part::All => self.now(),
-            Part::Present => self.present(),
+            Part::All => kinds.asked(),
+            Part::Present => kinds.below_since().asked(),
         }
     }
 
-    /// The kinds of the present state of people alone, which are read below the oldest second that the installation wants.
-    fn present(&self) -> HistoryAsks {
-        HistoryAsks {
-            kinds: Arc::new(self.now().kinds.below_since()),
-            listed: None,
-        }
+    /// The kinds that `filter` asks; `None`: every kind.
+    pub(super) fn of(&self, filter: ReqFilter) -> Option<Arc<[Kind]>> {
+        self.kinds(filter).asked()
     }
 
-    /// What `filter` asks. A list has no ephemeral kind here, as history finds none of those; with a policy that lists
-    /// nothing now, it is the filter of the policy.
-    pub(super) fn of(&self, filter: ReqFilter) -> HistoryAsks {
+    /// A list has no ephemeral kind here, as history finds none of those; with a policy that lists nothing now, it is the
+    /// filter of the policy.
+    fn kinds(&self, filter: ReqFilter) -> Arc<Kinds> {
         let list = self.lists.as_ref().and_then(|lists| {
             let lists = lists.borrow();
             match filter {
@@ -82,20 +62,11 @@ impl HistoryFilter {
             }
         });
         let Some(list) = list else {
-            return HistoryAsks {
-                kinds: Arc::clone(&self.own),
-                listed: None,
-            };
+            return Arc::clone(&self.own);
         };
-        let stored = list
-            .kinds()
-            .iter()
-            .copied()
-            .filter(|k| !EPHEMERAL.contains(&k.0));
-        HistoryAsks {
-            kinds: Arc::new(Kinds::Kept(stored.collect())),
-            listed: Some(list),
-        }
+        let is_stored = |k: &Kind| !EPHEMERAL.contains(&k.0);
+        let stored = list.kinds().iter().copied().filter(is_stored);
+        Arc::new(Kinds::Kept(stored.collect()))
     }
 
     /// The filters of the probe, in the order in which it tries them: one with no kinds, as the policy wants every kind

@@ -158,7 +158,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 RelayMsg::NegMsg { sub: of, payload } if *of == sub => {
                     largest = largest.max(u64::try_from(payload.len()).unwrap_or(u64::MAX));
                     rounds = rounds.saturating_add(1);
-                    s.cost.pages += 1;
                 }
                 RelayMsg::NegErr { sub: of, .. } if *of == sub => {}
                 _ => continue,
@@ -198,19 +197,19 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     is_fresh = true;
                     deadline = self.deadline();
                 }
-                Step::Done { need, have, .. } => {
+                Step::Done { need, have } => {
                     self.ctx.shared.table.on_success(&self.ctx.url);
                     self.leave(socket, client.close()).await;
                     return Ok(Listed::Is {
                         need,
-                        have: have.into_iter().map(|(id, _)| id).collect(),
+                        have,
                         room,
                         rounds,
                         largest,
                     });
                 }
                 // The relay closed the comparison with its `NEG-ERR`.
-                Step::Blocked { .. } => {
+                Step::Blocked => {
                     self.keep(socket);
                     return Ok(Listed::Not(Compared::TooLarge));
                 }

@@ -1,8 +1,6 @@
-//! What the build puts into the sources of `net`. The version that the installation names, `BIGBROTR_VERSION`: with
-//! the commit when the build is not a release (docs/spec/collect.md#user-agent). The CDN ranges,
-//! `config/cdn-ranges.txt`: they ship inside the one static binary, so every role's address table has them with no
-//! file at run time (docs/spec/census.md#pace). A build without the file ships no range; a file that cannot be read
-//! or does not parse fails the build.
+//! What the build puts into the sources of `net`: the version that the installation names, `BIGBROTR_VERSION`, with the
+//! commit when the build is no release; and the CDN ranges, `config/cdn-ranges.txt`, so that every role has them with no
+//! file at run time. A build without that file ships no range; one that cannot be read or does not parse fails the build.
 
 use std::path::PathBuf;
 
@@ -14,30 +12,25 @@ use std::path::PathBuf;
 )]
 #[path = "src/addr/cdn.rs"]
 mod cdn;
+#[path = "src/version.rs"]
+mod version;
 
 /// The commit of a build that is not a release. A release build sets none.
 const COMMIT: &str = "BIGBROTR_BUILD_COMMIT";
 
-/// `<version>`, and `+<the first 7 digits of the commit>` when `COMMIT` is set. Only the form that git prints passes,
-/// so one commit has one name, and an empty or cut value never gives the version of a release.
-fn version() -> Result<String, String> {
-    let version = env!("CARGO_PKG_VERSION");
-    let Some(commit) = std::env::var_os(COMMIT) else {
-        return Ok(version.to_owned());
-    };
-    let hex = |c: &&str| c.len() == 40 && c.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    match commit.to_str().filter(hex) {
-        Some(commit) => Ok(format!("{version}+{}", &commit[..7])),
-        None => Err(format!(
-            "{COMMIT} is {commit:?}: set it to the 40 hex digits of the commit as git prints them, or unset it for \
-             a release"
-        )),
-    }
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo::rerun-if-env-changed={COMMIT}");
-    println!("cargo::rustc-env=BIGBROTR_VERSION={}", version()?);
+    let commit = std::env::var_os(COMMIT);
+    // What is no UTF-8 is no commit.
+    let commit = commit.map(|c| c.into_string().unwrap_or_default());
+    let version = version::version(env!("CARGO_PKG_VERSION"), commit.as_deref());
+    let version = version.ok_or_else(|| {
+        format!(
+            "{COMMIT} is {commit:?}: set it to the 40 hex digits of the commit as git prints them, or unset it for a \
+             release"
+        )
+    })?;
+    println!("cargo::rustc-env=BIGBROTR_VERSION={version}");
 
     let config = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?).join("../../config");
     // The folder, not the file: a file that does not exist yet would run this script at every build.

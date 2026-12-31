@@ -15,17 +15,12 @@ use tokio::sync::oneshot;
 
 use super::lists::Listed;
 use super::{Answer, Given, History, Login, Sub};
-use crate::actor::{Began, Ended, Order, Report, Running, Verdict, stop_signal};
+use crate::actor::{Began, Ended, Order, Report, Running, Verdict, begins, stop_signal};
 use crate::dial::Resolve;
 use crate::listing::{self, Compared, Listing};
 use crate::msg::{ClientMsg, Filter};
 use crate::neg::{ListPermit, Local};
 use crate::reading::{self, Fate, Question, Reading, Settled};
-
-/// The events of the longest stretch (start value): the reading holds what came of a stretch in memory until it is judged. The
-/// first one is a single answer, and each is twice as long as the one before: a relay that gives one answer a time still
-/// gets on.
-const STRETCH: u64 = 10_000;
 
 /// What one reading holds while it runs.
 struct Past {
@@ -41,9 +36,11 @@ struct Past {
     settled: u64,
     /// All from this second up is judged too, so it counts as read.
     judged: u64,
-    /// The known copies that the relay announced.
+    /// The events that collect holds from the lists alone: announced, and not given as a body.
     announced: u64,
-    /// The events that came, or were announced, before the stretch that runs, and those at which it is judged.
+    /// The events that came, or were announced, before the stretch that runs, and those at which it is judged. The first
+    /// one is a single answer, and each is twice as long as the one before, up to `Limits::stretch`: a relay that gives one
+    /// answer a time still gets on.
     before: u64,
     stretch: u64,
     /// Why the last answer was broken: the reason of a reading that ends in trouble.
@@ -77,13 +74,19 @@ impl Seen {
 }
 
 impl<R: Resolve + Send + Sync + 'static> History<R> {
-    /// Reads what `order` asks and reports its end. A relay that asks for a login gets it once, and the reading then begins
-    /// again as one with a login: what came before it is of the reading without.
-    pub(super) async fn past(&mut self, order: Order) {
-        let ended = self.reads(&order, Access::Anon).await;
-        let asks_login = matches!(ended.end, End::Short { reason, .. } if reason.wants_login());
+    /// Reads what `order` asks and reports its end. A relay that asks for a login gets it once, and another reading goes on
+    /// with it below the time that the first one read: no copy is compared in both.
+    pub(super) async fn past(&mut self, mut order: Order) {
+        let mut ended = self.reads(&order, Access::Anon).await;
+        if let End::Short { reached, reason } = ended.end
+            && reason.wants_login()
+        {
+            ended.is_last = self.login().await != Login::Yes;
+            order.window.t_to = reached;
+        }
+        let goes_on = !ended.is_last;
         self.ctx.report(Report::Ended(ended)).await;
-        if asks_login && self.login().await == Login::Yes {
+        if goes_on {
             let ended = self.reads(&order, Access::Auth).await;
             self.ctx.report(Report::Ended(ended)).await;
         }
@@ -99,7 +102,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut p = Past {
             s: self.ctx.running(access, method),
             sub: self.sub(),
-            kinds: self.ctx.history.part(order.part).kinds(),
+            kinds: self.ctx.history.part(order.part),
             events: self.ctx.at_most(order.events),
             proof: order.proof,
             until: self.ctx.shared.clock.now() + order.turn,
@@ -110,6 +113,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             stretch: 1,
             broken: None,
         };
+        p.s.started_ms = begins(&mut self.begun_ms, p.s.started_ms);
         let began = Began {
             relay: self.ctx.relay,
             started_ms: p.s.started_ms,
@@ -203,7 +207,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         .filter(is_there)
                         .copied()
                         .collect();
-                    p.announced += there.len() as u64;
+                    let held = there.len() + need.len();
                     gone.iter().for_each(|id| _ = listed.remove(id));
                     listed.extend(there.iter().map(|(_, id)| *id));
                     let came = match self.announced(piece, need, gone, room, p).await {
@@ -215,6 +219,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         came => came?,
                     };
                     served = came.ids;
+                    // Those that came count with the answers.
+                    let lists = held.saturating_sub(served.len());
+                    p.announced += u64::try_from(lists).unwrap_or(u64::MAX);
                     listing.compared(Compared::Whole {
                         oldest: there
                             .first()
@@ -359,7 +366,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let came = p.s.received + p.announced - p.before;
         if came >= p.stretch {
             self.judge(p).await?;
-            p.stretch = (2 * came).min(STRETCH);
+            p.stretch = (2 * came).min(self.ctx.shared.limits.stretch);
             p.before += came;
         }
         Ok(())

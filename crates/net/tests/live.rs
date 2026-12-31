@@ -21,6 +21,7 @@ use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, sized_at, synthetic_at};
 use bigbrotr_replay::tap::{Play, Tap, Up};
 use bigbrotr_replay::{Handle, Hostile, Refusal};
 use common::actor::{BASE_MS, Record, Spawn, config, identity, replay};
+use common::log;
 use tokio::sync::{mpsc, watch};
 use tokio::time::sleep;
 
@@ -469,6 +470,61 @@ async fn a_login() {
     assert_eq!(run.began().await.access, Access::Anon);
     sleep(secs(3_600)).await;
     assert_eq!(net.counters(0).auths.len(), 0);
+}
+
+// Property: the log holds no byte of the key, and none that a relay chose: not its challenge, its refusal or its answer.
+// Source of truth: words that only the relay of this test says, and the key.
+#[tokio::test(start_paused = true)]
+async fn a_login_leaves_nothing_in_the_log() {
+    const SECRET: [u8; 32] = [7; 32];
+    let text = log::Text::of_this_thread();
+    let net = relay(None).await;
+    for accepted in [true, false] {
+        for is_live in [true, false] {
+            let says = Play {
+                up: Box::new(move |text| {
+                    let word = text.split('"').nth(3).unwrap();
+                    let answers = if text.starts_with(r#"["AUTH""#) {
+                        let id = text.split(r#""id":""#).nth(1).unwrap();
+                        vec![format!(
+                            r#"["OK","{}",{accepted},"restricted: markok"]"#,
+                            &id[..64]
+                        )]
+                    } else {
+                        vec![
+                            r#"["AUTH","markchallenge"]"#.to_owned(),
+                            format!(r#"["CLOSED","{word}","auth-required: markclosed"]"#),
+                        ]
+                    };
+                    Up::Later(answers.into_iter().map(|t| (Duration::ZERO, t)).collect())
+                }),
+                ..Play::pass()
+            };
+            let tap = Tap::play(net.addr(0), says).await;
+            let mut spawn = Spawn::at(tap.addr);
+            spawn.live = is_live;
+            spawn.auth = Some(identity(Signer::from_secret(SECRET).unwrap(), Some(0)));
+            let mut run = spawn.start();
+            if !is_live {
+                let mut record = Record::default();
+                let window = Window {
+                    t_from: 0,
+                    t_to: SYNTHETIC_BASE,
+                };
+                run.read(record.order(window, false), &mut record).await;
+            }
+            sleep(secs(600)).await;
+            run.stop(Stop::Clean).await;
+            let sent = tap.log();
+            assert!(sent.iter().any(|f| f.out && f.head().0 == "AUTH"));
+        }
+    }
+    let said = text.take();
+    assert!(!said.is_empty());
+    let key: String = SECRET.iter().map(|b| format!("{b:02x}")).collect();
+    for bad in ["mark", key.as_str(), &format!("{SECRET:?}")] {
+        assert!(!said.contains(bad), "{bad}");
+    }
 }
 
 // Property: while the clock of this host is wrong no login goes out, which is a fault of ours and none of the relay; the

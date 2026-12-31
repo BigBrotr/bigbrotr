@@ -247,7 +247,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     fn kinds(&self, tries: &[ReqFilter]) -> Option<Arc<[Kind]>> {
         match tries.first() {
             None | Some(ReqFilter::All) => None,
-            Some(&filter) => self.ctx.history.of(filter).kinds(),
+            Some(&filter) => self.ctx.history.of(filter),
         }
     }
 
@@ -354,7 +354,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         let mut s = self.ctx.running(Access::Anon, Method::Neg);
         let asks = form(tries, Access::Anon);
-        let kinds = self.ctx.history.of(asks.filter).kinds();
+        let kinds = self.ctx.history.of(asks.filter);
         let listed = self.compare(hour, kinds, &Local::default(), &mut s).await;
         let ms = self.took(&s);
         let done = match listed.map_err(|_| NoResult)? {

@@ -1,4 +1,6 @@
-//! Everything that talks to a relay: the dial guard and the NIP-11 GET through it, the SOCKS5 proxy of Tor relays, the per-address table, one actor per relay with its live session, the verify pool that checks its copies, the message codec, the REQ walk, the NIP-77 client, the class probe, the validation of a candidate, the DNS records and the TLS handshake of the census checks, NIP-42 AUTH, the delivery of one signed event, and the read of one event of this installation.
+//! Everything that talks to a relay, and to nothing else: one actor for each relay, which reads its present and its past;
+//! the guard that every connection goes through; the table of what each address can take; the checks of the census; what
+//! the installation signs and sends.
 
 pub mod actor;
 pub mod addr;
@@ -24,14 +26,15 @@ pub mod ssl;
 pub mod stream;
 pub mod validate;
 pub mod verify;
+#[cfg(test)]
+mod version;
 mod way;
 
 use std::fmt;
 
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
-/// The documentation site, the one source of each of its URLs (docs/spec/product.md, "The documentation site URL"):
-/// the operators page of `USER_AGENT` is built from it. A macro, so that `concat!` builds constants from it.
+/// The documentation site, the one source of each of its URLs: the operators page of `USER_AGENT` is built from it. A macro, so that `concat!` builds constants from it.
 #[macro_export]
 macro_rules! site {
     () => {
@@ -43,8 +46,8 @@ macro_rules! site {
 /// (`build.rs`).
 pub const VERSION: &str = env!("BIGBROTR_VERSION");
 
-/// The `User-Agent` of every upgrade and every HTTP request of the installation (docs/spec/collect.md#user-agent):
-/// the software, its version (`VERSION`) and the operators page. It names no person: an operator contact comes only
+/// The `User-Agent` of every upgrade and every HTTP request of the installation: the software, its version (`VERSION`) and
+/// the operators page. It names no person: an operator contact comes only
 /// from `[identity] contact` (`user_agent`).
 pub const USER_AGENT: &str = concat!(
     "bigbrotr/",
@@ -54,8 +57,8 @@ pub const USER_AGENT: &str = concat!(
     "/operators)"
 );
 
-/// The `User-Agent` with `; <contact>` after the operators page when `[identity] contact` is set, else `USER_AGENT`
-/// (docs/spec/config.md#identity). The contact goes inside the comment of the header (RFC 9110, 5.6.5), so it must
+/// The `User-Agent` with `; <contact>` after the operators page when `[identity] contact` is set, else `USER_AGENT`.
+/// The contact goes inside the comment of the header (RFC 9110, 5.6.5), so it must
 /// not end the comment or the header: only visible ASCII other than `(`, `)` and `\`; a URI has no space.
 // Not a parser: the contact is the operator's own setting, checked byte by byte against one set.
 pub fn user_agent(contact: Option<&str>) -> Result<HeaderValue, BadContact> {

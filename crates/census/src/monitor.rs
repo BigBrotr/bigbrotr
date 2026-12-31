@@ -583,7 +583,6 @@ impl Reader {
             RelayMsg::Event { .. }
             | RelayMsg::Eose { .. }
             | RelayMsg::Closed { .. }
-            | RelayMsg::Count { .. }
             | RelayMsg::NegMsg { .. }
             | RelayMsg::NegErr { .. } => None,
         }

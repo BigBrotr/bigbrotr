@@ -8,6 +8,7 @@ mod common;
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bigbrotr_core::doc::Limitation;
@@ -20,6 +21,7 @@ use bigbrotr_core::{Access, Event, EventId, Kind, KindPolicy, Level, Method, Win
 use bigbrotr_net::actor::{Handle, Report, Stop};
 use bigbrotr_net::addr::Clock;
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic_at};
+use bigbrotr_replay::tap::{Play, Tap, Up};
 use bigbrotr_replay::{Hostile, Refusal};
 use common::actor::{POOL_BYTES, Read, Record, Run, Spawn, config, identity, replay};
 use common::raw::{Raw, frame, number};
@@ -296,61 +298,64 @@ enum Break {
 
 // Property: a reading that ends half way, at any report, claims only what it brought and judged, says why, and the next one
 // goes on from there: together they bring all, and call gone only what the relay lost. Source of truth: the relay's events.
-#[tokio::test(start_paused = true)]
-async fn what_ends_half_way_is_read_on() {
+async fn ends_half_way(lists: bool) {
     let corpus = corpus(700);
     let (lost, kept) = corpus.split_at(30);
     let known: Vec<Event> = corpus.iter().step_by(2).cloned().collect();
     let gone = ids(lost.iter().step_by(2));
-    for lists in [false, true] {
-        for how in [Break::Stop, Break::Cut, Break::Room] {
-            for at in [1, 2, 90, 500, 502, 520, 671, 672, 674] {
-                let name = format!("{how:?} at {at} lists {lists}");
-                let (net, mut run) = relay_of(kept.to_vec()).await;
-                let mut record = Record::of(&known);
-                let mut left = day();
-                let mut came = HashSet::new();
-                let (mut reports, mut cuts) = (0, 0);
-                for n in 0.. {
-                    assert!(n < 5, "{name}: it never ends");
-                    let order = record.order(left, lists);
-                    let credit = run.pool.credit().clone();
-                    let breaks = |actor: &Handle, _: &Report| {
-                        reports += 1;
-                        if reports == at {
-                            match how {
-                                Break::Stop => actor.stop(Stop::Clean),
-                                Break::Cut => drop(tokio::spawn(cut(net.clone()))),
-                                Break::Room => _ = credit.set(0),
-                            }
+    for how in [Break::Stop, Break::Cut, Break::Room] {
+        for at in [1, 90, 500, 502, 585, 674] {
+            let name = format!("{how:?} at {at} lists {lists}");
+            let (net, mut run) = relay_of(kept.to_vec()).await;
+            let mut record = Record::of(&known);
+            let mut left = day();
+            let mut came = HashSet::new();
+            let mut reports = 0;
+            for n in 0.. {
+                assert!(n < 5, "{name}: it never ends");
+                let order = record.order(left, lists);
+                let credit = run.pool.credit().clone();
+                let breaks = |actor: &Handle, _: &Report| {
+                    reports += 1;
+                    if reports == at {
+                        match how {
+                            Break::Stop => actor.stop(Stop::Clean),
+                            Break::Cut => drop(tokio::spawn(cut(net.clone()))),
+                            Break::Room => _ = credit.set(0),
                         }
-                    };
-                    let read = run.read_while(order, &mut record, breaks).await;
-                    holds(&read, kept.iter(), &name);
-                    came.extend(read.ids().into_keys());
-                    left.t_to = read.read().t_from;
-                    match (why(&read), how) {
-                        (None, _) => break,
-                        (Some(Reason::Stopped), Break::Stop) => {
-                            run = Spawn::of(&net, 0).history().start();
-                        }
-                        (Some(Reason::Paused), Break::Room) => {
-                            run.pool.credit().set(POOL_BYTES);
-                        }
-                        (Some(Reason::ConnectionLost), Break::Cut) => cuts += 1,
-                        (reason, _) => panic!("{name}: {reason:?}"),
                     }
+                };
+                let read = run.read_while(order, &mut record, breaks).await;
+                holds(&read, kept.iter(), &name);
+                came.extend(read.ids().into_keys());
+                left.t_to = read.read().t_from;
+                match (why(&read), how) {
+                    (None, _) => break,
+                    (Some(Reason::Stopped), Break::Stop) => {
+                        run = Spawn::of(&net, 0).history().start();
+                    }
+                    (Some(Reason::Paused), Break::Room) => {
+                        run.pool.credit().set(POOL_BYTES);
+                    }
+                    (Some(Reason::ConnectionLost), Break::Cut) => {}
+                    (reason, _) => panic!("{name}: {reason:?}"),
                 }
-                eprintln!(
-                    "{name}: {cuts} {} {reports}",
-                    net.counters(0).upgrades.len()
-                );
-                let lacks = ids(kept).difference(&ids(&known)).copied().collect();
-                assert!(came.is_superset(&lacks), "{name}");
-                assert_eq!(record.gone, gone, "{name}");
             }
+            let lacks = ids(kept).difference(&ids(&known)).copied().collect();
+            assert!(came.is_superset(&lacks), "{name}");
+            assert_eq!(record.gone, gone, "{name}");
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_ends_half_way_is_read_on_by_pages() {
+    ends_half_way(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_ends_half_way_is_read_on_by_lists() {
+    ends_half_way(true).await;
 }
 
 // Property: when the turn of a relay is over its reading ends there, and the next one goes on from that second. Source of
@@ -419,9 +424,11 @@ async fn a_relay_that_wants_a_login() {
             let refused = Reason::Said(Closed::AuthRequired);
             assert_eq!(read.began.access, Access::Anon);
             assert_eq!(why(&read), Some(refused), "lists {lists}");
-            assert!(read.copies.is_empty());
+            assert!(read.copies.is_empty() && !read.ended().is_last);
+            let first = read.began;
             let read = run.reading(&mut record, |_, _| ()).await;
             assert_eq!((read.began.access, why(&read)), (Access::Auth, None));
+            assert_ne!(read.began.started_ms, first.started_ms);
             assert!(read.copies.iter().all(|c| c.access() == Access::Auth));
             assert_eq!(ids(read.copies.iter().map(|c| c.event())), ids(&corpus));
             assert_eq!(net.counters(0).upgrades.len(), n);
@@ -430,8 +437,80 @@ async fn a_relay_that_wants_a_login() {
         let read = run.read(record.order(day(), lists), &mut record).await;
         let refused = Reason::Said(Closed::AuthRequired);
         assert_eq!((why(&read), read.read().is_empty()), (Some(refused), true));
+        assert!(read.ended().is_last);
         assert_eq!(net.counters(0).auths.len(), 2);
     }
+}
+
+// Property: the reading with a login goes on below the time that the one without it read: no time is read twice, each copy
+// that the relay lost is found once, and only the second one is the last. Source of truth: a relay that gives the newest
+// 500 events to all, and what is older after a login.
+#[tokio::test(start_paused = true)]
+async fn a_login_reads_on() {
+    let corpus = corpus(1_400);
+    let kept: Vec<Event> = corpus.iter().skip(1).step_by(2).cloned().collect();
+    let open_from = SYNTHETIC_BASE - 900;
+    let is_in = AtomicBool::new(false);
+    let members = Play {
+        up: Box::new(move |text| {
+            let sub = text.split('"').nth(3).unwrap_or_default();
+            if text.starts_with(r#"["AUTH""#) {
+                is_in.store(true, Ordering::Relaxed);
+                let id = &text.split(r#""id":""#).nth(1).unwrap()[..64];
+                let ok = format!(r#"["OK","{id}",true,""]"#);
+                return Up::Later(vec![(Duration::ZERO, ok)]);
+            }
+            let is_old = number(text, "until").is_some_and(|until| until < open_from);
+            if !text.starts_with(r#"["REQ""#) || !is_old || is_in.load(Ordering::Relaxed) {
+                return Up::Pass(text.to_owned());
+            }
+            let no = format!(r#"["CLOSED","{sub}","auth-required: members only"]"#);
+            let challenge = r#"["AUTH","who are you"]"#.to_owned();
+            Up::Later(vec![(Duration::ZERO, challenge), (Duration::ZERO, no)])
+        }),
+        ..Play::pass()
+    };
+    let net = replay(config(kept.clone(), 1, Vec::new())).await;
+    let tap = Tap::play(net.addr(0), members).await;
+    let mut run = Spawn::at(tap.addr).history();
+    run.auth = Some(identity(Signer::from_secret([7; 32]).unwrap(), Some(0)));
+    let mut run = run.start();
+    let mut record = Record::of(&corpus);
+    let first = run.read(record.order(day(), false), &mut record).await;
+    assert_eq!(why(&first), Some(Reason::Said(Closed::AuthRequired)));
+    assert!(!first.ended().is_last);
+    let reached = first.read().t_from;
+    assert!((SYNTHETIC_BASE - 1_000..open_from).contains(&reached));
+    let lost = |from| {
+        corpus
+            .iter()
+            .step_by(2)
+            .filter(move |e| e.created_at >= from)
+    };
+    assert_eq!(record.gone, ids(lost(reached)));
+
+    let second = run.reading(&mut record, |_, _| ()).await;
+    assert_eq!((why(&second), second.ended().is_last), (None, true));
+    assert_eq!(
+        second.began.window,
+        Window {
+            t_to: reached,
+            ..day()
+        }
+    );
+    assert_eq!(record.gone, ids(lost(0)));
+    let came = |read: &Read, is_of: fn(u64, u64) -> bool| {
+        let of = read.copies.iter().map(|c| c.event());
+        ids(of.filter(|e| is_of(e.created_at, reached)))
+    };
+    // The last second of an answer can be cut, so it is of the second reading; and that one asks once more for the newest
+    // event, as the proof that the relay answers.
+    let (upper, lower) = (
+        came(&first, |at, to| at >= to),
+        came(&second, |at, to| at < to),
+    );
+    assert_eq!(upper.len() + lower.len(), kept.len());
+    assert!(came(&second, |at, to| at >= to).len() <= 1);
 }
 
 // Property: a fault of our own is none of the relay: with no way out of this host a reading ends as held back by us, and

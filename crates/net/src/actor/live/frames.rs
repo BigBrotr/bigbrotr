@@ -19,7 +19,7 @@ use super::{
 };
 use crate::actor::status::{NoLive, ReqFilter};
 use crate::actor::{
-    Began, Cost, FirstAnswer, GOODBYE_WAIT, OwnFault, Report, Stop, created_at, delivery, unix_s,
+    Began, FirstAnswer, GOODBYE_WAIT, OwnFault, Report, Stop, begins, created_at, delivery, unix_s,
 };
 use crate::dial::Resolve;
 use crate::limit::Mark;
@@ -43,12 +43,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
 
     /// A live reading begins at `at`: what comes from now on is heard.
     pub(super) async fn starts(&mut self, c: &mut Conn, at: i64) {
-        c.s.started_ms = at;
+        c.s.started_ms = begins(&mut self.begun_ms, at);
         c.live.is_heard = true;
         c.so_far_at = Some(self.ctx.shared.clock.now() + SO_FAR);
         let began = Began {
             relay: self.ctx.relay,
-            started_ms: at,
+            started_ms: c.s.started_ms,
             access: c.s.access,
             method: Method::Live,
             window: Window::EMPTY,
@@ -165,9 +165,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// a dropped one whose end never came.
     pub(super) fn settle(&mut self, c: &mut Conn) {
         if let Some((text, _)) = c.pending.take() {
-            c.s.cost += Cost::message(text.len());
+            c.s.read(text.len());
         }
-        c.s.cost += Cost::dropped(0, c.socket.ws.get_ref().unmarked());
+        c.s.read(c.socket.ws.get_ref().unmarked());
     }
 
     /// A text frame and the permit of its bytes. `Some` when it ends the socket.
@@ -181,7 +181,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let parsed = RelayMsg::parse(text);
         let received = self.ctx.shared.table.metrics().received(Method::Live);
         c.socket.ws.get_mut().count_read(&received);
-        c.s.cost += Cost::message(text.len());
+        c.s.read(text.len());
         // Not NIP-01: counted and dropped.
         let msg = parsed.ok()?;
         match msg {
@@ -222,19 +222,18 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 }
                 None
             }
-            // `parse` reads no `COUNT` and no `NEG-*`: each is `Other`. A challenge is kept for the socket; the `OK`
+            // `parse` reads no `NEG-*`: each is `Other`. A challenge is kept for the socket; the `OK`
             // of its `AUTH` decides the requests that wait for it.
-            RelayMsg::Other
-            | RelayMsg::Count { .. }
-            | RelayMsg::NegMsg { .. }
-            | RelayMsg::NegErr { .. } => match c.nip42.read(text) {
-                Some(true) => {
-                    self.auth_ok(c, at).await;
-                    None
+            RelayMsg::Other | RelayMsg::NegMsg { .. } | RelayMsg::NegErr { .. } => {
+                match c.nip42.read(text) {
+                    Some(true) => {
+                        self.auth_ok(c, at).await;
+                        None
+                    }
+                    Some(false) => self.auth_failed(c).await,
+                    None => None,
                 }
-                Some(false) => self.auth_failed(c).await,
-                None => None,
-            },
+            }
         }
     }
 
@@ -316,7 +315,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let (head, bytes) = match mark {
             Mark::Head { head, bytes } => (head, bytes),
             Mark::Tail { bytes } => {
-                c.s.cost += Cost::dropped(0, bytes);
+                c.s.read(bytes);
                 return None;
             }
             Mark::Large { bytes } => return self.large(c, bytes, at).await,
@@ -324,7 +323,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         self.deliver(c, Some(&head), at).await;
         // A message in fragments that passed the limit after it took bytes of the message pool.
         c.pooled.clear();
-        c.s.cost += Cost::dropped(1, bytes);
+        c.s.read(bytes);
         let Some(sub) = RelayMsg::event_sub(&head) else {
             return Some(self.close(c, at, Cause::MessageLimit).await);
         };
