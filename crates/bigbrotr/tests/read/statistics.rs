@@ -421,7 +421,7 @@ fn compare_needs_a_number() {
         assert_eq!(problem(&out), "/docs/problems#invalid-filter", "{command}");
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["errors"][0]["field"], "compare", "{command}");
-        let with = "events, replication, authors, author-volume, deletions have one";
+        let with = "events, authors, author-volume, replication, deletions have one";
         assert!(super::text(&out.stderr).contains(with), "{command}");
     }
     assert_eq!(problem(&run("events", "century")), "/docs/problems#usage");
@@ -440,7 +440,7 @@ fn commands_of(path: &str) -> Vec<String> {
 }
 
 // Property: `stats` with no question lists each question that the binary answers, one item and one row each, with the
-// sentence of its own document and a theme of the page; the number now is that of the log, `null` with its word where
+// sentence of its own document and a group of the page; the number now is that of the log, `null` with its word where
 // there is none. An installation where collect has nothing to read has each question that counts events as not
 // collected, and the reach as not measured while no census runs. Source of truth: the help of `bigbrotr stats`, the
 // routes of the OpenAPI document, the documents of the questions, the table of docs/spec/web.md#stats-index, the row of
@@ -481,7 +481,7 @@ async fn stats_index_is_the_list() {
 
     let web = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/spec/web.md");
     let web = std::fs::read_to_string(web).unwrap();
-    let (_, table) = web.split_once("| Theme | Token | Questions |").unwrap();
+    let (_, table) = web.split_once("| Group | Token | Questions |").unwrap();
     let (table, _) = table.split_once("\n\n").unwrap();
     let theme_of = |question: &str| {
         let route = match question {

@@ -193,8 +193,8 @@ async fn count_equals_req() {
         assert_eq!(client.count(&filters).await, want, "{filters:?}");
         counts.push(ids.len());
     }
-    // all of the 64 but body 8 (meta) and the two replaced profiles of A1
-    assert_eq!((counts[0], counts[5]), (61, 0));
+    // all of the 64, where of the 12 profiles and the 12 articles only the newest of the 4 authors and the 4 addresses stand
+    assert_eq!((counts[0], counts[5]), (64 - 24 + 8, 0));
 }
 
 // Property: a filter with no `until` has no end: `REQ`, `COUNT` and a NIP-77 session give also an event that is dated

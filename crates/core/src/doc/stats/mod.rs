@@ -69,7 +69,7 @@ pub use meaning::{
     Counted, DelayMeaning, DeletionComplianceMeaning, DeletionsMeaning, EventsMeaning,
     GROUP_CONTAINMENT, GROUP_MIN_SHARED, MIN_ANSWERS, MIN_CHECKS, NoHolderLeftMeaning,
     OneGroupMeaning, OverlapMeaning, QUESTIONS, REACH_DAYS, RELAY_SHARE, RelayCensusMeaning,
-    RelayMeaning, RelayReachMeaning, ReplicationMeaning, SelectiveAbsenceMeaning,
+    RelayMeaning, RelayReachMeaning, ReplicationMeaning, SUMMARY_ASKS, SelectiveAbsenceMeaning,
     SpotChecksMeaning, StatsQuestion, Theme, ZapsMeaning, built as questions_of_the_build,
 };
 pub use no_holder_left::{NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFormat};
@@ -99,7 +99,7 @@ pub use spot_checks::{
 pub use zaps::{Unverified, ZapClass, ZapTarget, Zaps, ZapsDoc, ZapsFormat};
 
 /// The words of a kind that a question never counts, on every surface (docs/spec/web.md#states).
-pub const LEFT_OUT: &str = "left out of this question";
+pub const LEFT_OUT: &str = "not counted for this kind";
 
 /// The coverage of one month in the kind-less form: the denominator of the counts of that month.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

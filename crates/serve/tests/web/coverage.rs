@@ -171,12 +171,15 @@ async fn one_row_per_relay() {
     let shown = rows(&tags(neg.text()), "relays");
     // its one window that stopped, and the band says why
     assert_eq!(shown[0].last().unwrap(), "1", "{shown:?}");
-    assert!(shown[0][1].contains("neg · refused"), "{shown:?}");
+    assert!(
+        shown[0][1].contains("comparison of ids · refused"),
+        "{shown:?}"
+    );
 
     let own = asked(addr, "/relays/wss/r1.example?view=collection", OPS).await;
     let methods = rows(&tags(own.text()), "history");
     let methods: Vec<&str> = methods.iter().map(|row| row[0].as_str()).collect();
-    assert_eq!(methods, ["neg", "req"]);
+    assert_eq!(methods, ["comparison of ids", "history"]);
 }
 
 // Property (docs/spec/web.md, "Statistic that failed"): the page and the relay page say that the last count of the windows
@@ -369,6 +372,14 @@ async fn seconds_are_no_months_on_both_pages() {
         months.ends_with("8 more\u{a0}· 11 seconds in all"),
         "{months}"
     );
+
+    // no session of history is written here, as for windows that the operator asked apart: the words are of these windows
+    let far = "back to 2020-01, but for 11 s";
+    let row = said(row);
+    assert!(row.contains(far) && !row.contains("not asked"), "{row}");
+    let own = said(&own);
+    let words = format!("The past of this relay: {far}");
+    assert!(own.contains(&words), "{own}");
 }
 
 // Property: where the read of one of the two lists fails, its notice stands in its place and the other list is there;
@@ -377,10 +388,14 @@ async fn seconds_are_no_months_on_both_pages() {
 #[tokio::test]
 async fn one_list_fails_alone() {
     for (table, lost, kept) in [
-        ("coverage_month", "By month: not read this time", "relays"),
+        (
+            "coverage_month",
+            "The months could not be read this time.",
+            "relays",
+        ),
         (
             "coverage_span",
-            "By relay: not read this time",
+            "The windows of each relay could not be read this time.",
             "nums-months",
         ),
     ] {

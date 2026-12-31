@@ -6,6 +6,8 @@ pub(crate) mod schema;
 
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
@@ -112,6 +114,11 @@ async fn open(db: &TempDb, user: &str, ranks: bool) -> App {
 pub(crate) async fn public(db: &TempDb) -> App {
     let operator = Box::pin(query(db, &db.reader().await)).await;
     let anonymous = Box::pin(query(db, &visitor(db).await)).await;
+    public_over(db, operator, anonymous).await
+}
+
+/// The same with the two queries given.
+pub(crate) async fn public_over(db: &TempDb, operator: Query, anonymous: Query) -> App {
     let mut installation = Box::pin(installation(&db.postgres_url())).await;
     installation.about.access_mode = AccessMode::Public;
     App::public(access(), operator, anonymous, installation).limited(HOUR)
@@ -306,7 +313,8 @@ fn loaded() -> Loaded {
             live_known: true,
             history_kinds: None,
             live_only: Vec::new(),
-            live: "all kinds".to_owned(),
+            live: "the kinds that a NIP names and those of the record; all kinds on a relay that takes no list"
+                .to_owned(),
             history: "all kinds".to_owned(),
         },
         history_from: "all".to_owned(),
@@ -488,7 +496,26 @@ pub(crate) async fn send_from(
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut answer = Vec::new();
     stream.read_to_end(&mut answer).await.unwrap();
-    Answer::parse(&answer)
+    let answer = Answer::parse(&answer);
+    if (answer.header("content-type")).is_some_and(|kind| kind.starts_with("text/html")) {
+        keep_page(target, answer.status, &answer.body);
+    }
+    answer
+}
+
+/// Writes a page and its address into the folder that `BB_PAGES` names, for a person who looks at the pages of the tests:
+/// `web.the_home_page.003.200.html` is the fourth page of a test, answered with 200. Without `BB_PAGES`, nothing.
+pub(crate) fn keep_page(url: &str, status: u16, html: &[u8]) {
+    static PAGES: AtomicUsize = AtomicUsize::new(0);
+    let Some(folder) = std::env::var_os("BB_PAGES") else {
+        return;
+    };
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or("test").replace("::", ".");
+    let n = PAGES.fetch_add(1, Ordering::Relaxed);
+    let path = |end| Path::new(&folder).join(format!("{test}.{n:03}.{status}.{end}"));
+    std::fs::write(path("html"), html).unwrap();
+    std::fs::write(path("url"), url).unwrap();
 }
 
 /// `get` with the token of `secret`.

@@ -15,7 +15,7 @@ use bigbrotr_store::governor::{
 };
 use bigbrotr_store::metrics;
 use bigbrotr_store::pg::rows::governor as row;
-use bigbrotr_store::pg::rows::refetch;
+use bigbrotr_store::pg::rows::{refetch, role_status};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::transfer::{MonthCount, Received};
 use bigbrotr_store::writer::Lane;
@@ -963,7 +963,7 @@ async fn held_epoch_halves_credit() {
 // Property: a governor that no writer feeds (both chain senders dropped, as for the tick of a job while collect is
 // stopped) reads L = 0, so its calm ticks raise the credit and give bulk work `may_start`.
 // Source of truth: the collect-stopped exception of docs/spec/flow.md#governor (the job goes ahead by the result of
-// its own tick; EXIT v0.4 row 3) and the failing sequence of PR #1103's second review (6 ticks of `pause`, L = 5.0).
+// its own tick) and the failing sequence of PR #1103's second review (6 ticks of `pause`, L = 5.0).
 #[tokio::test]
 async fn unfed_governor_lets_bulk_start() {
     let db = TempDb::new().await;
@@ -1520,6 +1520,8 @@ async fn thresholds_of_row(db: &TempDb) -> (serde_json::Value, Option<serde_json
 // partition; the next tick of collect names it again. Restricted: on an engine where maintain never wrote the refusal
 // a prune reads 0, and its tick, which holds no guard, keeps the value of the row; with no row before it, or a row whose
 // value is no size, it writes 0, never no key. A 0 of collect's own governor (a file with "0GB") is written as it is.
+// On a disk under the value the row says that the engine refuses nothing, as after a removal that took the refusal off or
+// with a value that is new and above the free space, and has no key for it else.
 // Source of truth: docs/spec/flow.md#status (the keys of `store`) and #disk (the 10 GB floor of `"auto"`), system.parts
 // read here, the setting that `apply_engine_setting` left in system.tables, the values given to each governor.
 #[tokio::test]
@@ -1600,8 +1602,14 @@ async fn row_carries_disk_free_min() {
     // A value that no engine of this test has: every guard of it is above the free space.
     let high = 1_u64 << 60;
     let (mut sized, _w) = governor(DiskFreeMin::Bytes(high));
-    sized.tick(db.store(), time(DEC_13_NOON)).await.unwrap();
-    assert_eq!(thresholds_of_row(&db).await, (high.into(), None));
+    let role = db.store_as("collect").await;
+    for (refusal, off) in [(high, None), (0, Some(true.into())), (1, Some(true.into()))] {
+        db.refuse_inserts_under(refusal).await;
+        sized.tick(&role, time(DEC_13_NOON)).await.unwrap();
+        assert_eq!(thresholds_of_row(&db).await, (high.into(), None));
+        let store = &stages_by_sql(&db).await.unwrap()["store"];
+        assert_eq!(store.get("refusal_off"), off.as_ref());
+    }
     gov::go_ahead(db.store(), FREE).await;
     assert_eq!(thresholds_of_row(&db).await, (high.into(), None));
     let r = row::read(db.postgres()).await.unwrap().unwrap();
@@ -1706,6 +1714,67 @@ async fn zero_since_of_row(db: &TempDb) -> Option<u64> {
     let r = row::read(db.postgres()).await.unwrap().unwrap();
     let ms = r.stages["store"].get("credit_zero_since_ms")?;
     Some(ms.as_u64().unwrap() / 1000)
+}
+
+// Property: what the census received in the month, which it counts in its own row, counts in the month once, over the ticks and
+// a restart of collect: the two together stop history at the cap. Bytes of the month before count nowhere. Source of truth:
+// the sums, by hand.
+#[tokio::test]
+async fn the_census_counts_in_the_month() {
+    let db = TempDb::new().await;
+    let pool = Pool::new(MB, MAX, MB);
+    let received = Received::default();
+    let cap = 1_000 * MB;
+    let governor = || {
+        transfer_governor(
+            &pool,
+            cap,
+            received.clone(),
+            metrics::StoreMetrics::default(),
+        )
+    };
+    let census = async |day: u64, used: u64| {
+        let count = MonthCount {
+            day,
+            used,
+            ..MonthCount::default()
+        };
+        let fields = serde_json::json!({ "transfer": count });
+        let row = role_status::RoleStatus {
+            role: role_status::Role::Census,
+            at: time(DEC_13_NOON),
+            state: role_status::State::Running,
+            since: time(DEC_13_NOON),
+            fields: fields.as_object().unwrap().clone(),
+        };
+        role_status::upsert(db.postgres(), &row).await.unwrap();
+    };
+    received.history(5 * MB);
+    let (mut g, _w) = governor();
+    let mut t = DEC_13_NOON;
+    let (december, november) = (20_800, 20_780);
+    for (row, used) in [
+        (None, 5),
+        (Some((november, 700)), 5),
+        (Some((december, 30)), 35),
+        (None, 35),
+        (Some((december, 31)), 36),
+    ] {
+        if let Some((day, mb)) = row {
+            census(day, mb * MB).await;
+        }
+        run(&mut g, &db, &[t]).await;
+        assert_eq!(month_of_row(&db).await.used, used * MB, "{row:?}");
+        t += 10;
+    }
+    let (mut g, _w) = governor();
+    raise_credit(&mut g, &pool, &db, t).await;
+    assert_eq!(month_of_row(&db).await.used, 36 * MB);
+
+    census(december, 995 * MB).await;
+    run(&mut g, &db, &[t + 300]).await;
+    assert_eq!(pool.credit().get(), 0);
+    assert_eq!(month_of_row(&db).await.used, cap);
 }
 
 // Property: the governor counts the bytes the sockets received into the month of its row; when history used the day's

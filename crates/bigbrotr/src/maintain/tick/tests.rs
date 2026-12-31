@@ -442,8 +442,8 @@ async fn collection_paused_is_critical() {
             assert_eq!(verdict.reason.as_deref(), Some("CollectionPaused"));
             assert_eq!(verdict.fix, ["bigbrotr status disk"]);
             let value = match tick {
-                1 => "13 GB free, live stops below 13 GB",
-                _ => "14 GB free, live starts again above 14 GB",
+                1 => "13.30 GB free, live stops below 13.33 GB",
+                _ => "13.9 GB free, live starts again above 14.0 GB",
             };
             assert_eq!(verdict.value.as_deref(), Some(value));
             // A restart of collect at the guard: a clean stop is no end of the pause.
@@ -1734,6 +1734,50 @@ async fn a_prune_is_no_alert() {
         m.courier.heartbeat_row().unwrap().notified_at,
         Some(at(during))
     );
+    unlock(m).await;
+}
+
+// alerts::a_prune_that_stands_is_told. Property: a prune that has collect wait and has moved nothing for an hour is
+// `PruneStands`, with how long; one that moved less than an hour ago is not, however long it runs, and the end of the
+// prune ends the alert. Source of truth: the clock of PostgreSQL and the statements that the session with the lock
+// `prune` sends here; docs/spec/flow.md#alerts (`PruneStands`: 1 h).
+#[tokio::test]
+async fn a_prune_that_stands_is_told() {
+    let db = TempDb::new().await;
+    let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
+    let (lock, pause) = (db.postgres_beside().await, db.postgres_beside().await);
+    for (session, key) in [(&lock, "prune"), (&pause, "prune_pause")] {
+        let take = format!("SELECT pg_advisory_lock(hashtext('{key}'))");
+        session.batch_execute(&take).await.unwrap();
+    }
+    let stands = async || -> bool { firing(&db).await.contains(&"PruneStands".to_owned()) };
+    let of_postgres = async || -> i64 {
+        let sql = "SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint";
+        db.postgres().query_one(sql, &[]).await.unwrap().get(0)
+    };
+    let last = async || {
+        let (_, sessions) = db.store().roles_alive().await.unwrap();
+        sessions.live.get("prune_pause").copied()
+    };
+    let before = last().await;
+    lock.batch_execute("SELECT 1").await.unwrap();
+    assert!(last().await > before, "{before:?}");
+    let (minute, moved) = (60_000, of_postgres().await);
+    m.tick(at(moved + 59 * minute)).await;
+    assert!(!stands().await);
+    m.tick(at(moved + 62 * minute)).await;
+    assert!(stands().await);
+    let value = stored_row(&db, "PruneStands").await.value.unwrap();
+    assert!(
+        value.starts_with("the prune has moved nothing for 1 h"),
+        "{value}"
+    );
+    drop((lock, pause));
+    while last().await.is_some() {
+        tokio::task::yield_now().await;
+    }
+    m.tick(at(moved + 63 * minute)).await;
+    assert!(!stands().await);
     unlock(m).await;
 }
 

@@ -1,7 +1,7 @@
 $ bigbrotr stats overlap --month 2026-11 --relay wss://relay.example.org
-—  not in the stored set
+—  not among the 1,000 largest
 
 groups     2026-11: 912 distinct content groups
            one group: wss://a.relay.example.org, wss://b.relay.example.org
-missing    2026-11: not in the stored set (SQL recipe 13)
+missing    2026-11: not among the 1,000 largest (SQL recipe 13)
 complete   to 2026-12-09

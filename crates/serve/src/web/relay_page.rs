@@ -6,10 +6,12 @@ use std::sync::Arc;
 
 use askama::Template;
 use axum::extract::{RawQuery, State};
+use axum::response::{IntoResponse, Response};
 use bigbrotr_core::doc::{
-    DayEvents, Health, HealthDay, MissingWord, Received, RelayAlert, RelayDoc, RelayState,
-    SeenOnNoOther, StatsRelayDoc,
+    CollectionRole, DayEvents, Health, HealthDay, MissingWord, Received, RelayAlert, RelayDoc,
+    RelayState, SeenOnNoOther, StatsRelayDoc,
 };
+use bigbrotr_core::relay_state::NotAsked;
 use bigbrotr_core::time::Date;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{relay_lines, shell_word};
@@ -18,14 +20,15 @@ use bigbrotr_query::{ReadError, missing};
 use serde::Deserialize;
 
 use super::address::Address;
-use super::blocks::{Answer, Source, Title};
+use super::blocks::{Answer, Source, Title, or_unread};
 use super::chart::{self, Axis, Chart, Frame, Plot, Tables, Value};
+use super::go_on::{self, Go};
 use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
 use super::relay_cells as cells;
 use super::relay_facts::{self, Fact};
-use super::{about, events, fmt, question, relay, relay_tabs, state};
+use super::{about, events, fmt, go, question, relay, relay_tabs, state};
 use crate::http::api::now_ms;
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem, Relay, link};
@@ -58,9 +61,21 @@ impl Tab {
         (Tab::Sessions, "sessions", "Sessions"),
         (Tab::Docs, "docs", "Documents"),
     ];
+
+    /// What the tab reads beside the document of the relay.
+    fn reads(self) -> &'static str {
+        match self {
+            Tab::Summary => "The statistics of 30 days",
+            Tab::Checks => "Its checks",
+            Tab::Collection => "The events of this relay",
+            Tab::Sessions => "Its sessions",
+            Tab::Docs => "Its NIP-11 documents",
+        }
+    }
 }
 
 /// What a tab has of its own: its blocks, and what they give to the frame of the page.
+#[derive(Default)]
 pub(super) struct Part {
     pub body: Html,
     pub numbers: Vec<Html>,
@@ -75,9 +90,29 @@ pub(super) struct Of<'a> {
     /// The request, for the links of a list.
     pub address: &'a Address,
     pub now_ms: i64,
+    /// Why no event of the relay is counted: `NOT_COLLECTED` until its document is read.
+    pub not_collected: &'a str,
 }
 
 impl Of<'_> {
+    /// Why a block of the relay has no data here.
+    pub(super) fn why(&self, word: MissingWord) -> missing::Reason {
+        let text = match word {
+            MissingWord::NotCollected => self.not_collected,
+            MissingWord::NotMeasured => "no census round checks this relay from here",
+            MissingWord::NotRecorded => {
+                "this installation did not store in these days which relays had an event"
+            }
+            MissingWord::NotYet => "the next daily count adds them",
+            MissingWord::Failed => "the last count failed, and it is tried again",
+            _ => "the document of the relay has no value of them",
+        };
+        missing::Reason {
+            text: text.to_owned(),
+            fix: None,
+        }
+    }
+
     pub(super) fn path(&self) -> String {
         link("/relays", self.url, None)
     }
@@ -107,7 +142,7 @@ pub(super) async fn relay(
     RawQuery(query): RawQuery,
     tables: Tables,
     mut p: Params,
-) -> Result<Html, Problem> {
+) -> Result<Response, Problem> {
     p.one("tables", params::word::<String>);
     let tab: Tab = p.one("view", params::word).unwrap_or_default();
     let list = relay_tabs::List::of(tab, &mut p);
@@ -119,30 +154,50 @@ pub(super) async fn relay(
         visit: &visit,
         address: &address,
         now_ms,
+        not_collected: NOT_COLLECTED,
     };
     let (q, budget) = (visit.query(), visit.budget());
     let read = relay_tabs::read(tab, &of, &list);
     let (doc, read) = visit.both(q.relay(&url, budget), read).await;
-    let doc = doc?;
+    let doc = match doc {
+        Ok(doc) => doc,
+        Err(e) => return go::no_relay(&visit, &e).ok_or_else(|| e.into()),
+    };
     let base = page(visit.page(format!("{} · relay", url.host())), &url, &doc);
     if doc.state == RelayState::Alias {
-        return Ok(Html::of(&AliasPage::new(base, &of, &doc)));
+        return Ok(Html::of(&AliasPage::new(base, &of, &doc)).into_response());
     }
-    let read = read?;
-    let part = match &read {
-        relay_tabs::Read::Summary(stats) => summary(&of, &app, &doc, stats.as_deref()),
-        read => relay_tabs::part(&of, &doc, read, &list),
+    let compared = go_on::with(super::compare::PATH, "r", url.as_str());
+    let base = base.going_on(&[
+        Go::Thing(
+            super::compare::PATH,
+            compared,
+            "Compare it with another relay",
+        ),
+        Go::Of("overlap", "relay", url.as_str().to_owned()),
+    ]);
+    let read = or_unread(tab.reads(), read)?;
+    let not_collected = not_collected(&visit, &doc).await;
+    let of = Of {
+        not_collected: &not_collected,
+        ..of
     };
-    let (stats, answer) = match &read {
-        relay_tabs::Read::Summary(stats) => (stats.as_deref(), answer(&doc, stats.as_deref())),
-        _ => (None, None),
+    let stats = match &read {
+        Ok(relay_tabs::Read::Summary(stats)) => stats.as_deref(),
+        _ => None,
+    };
+    let (part, answer) = match (&read, tab) {
+        // the summary has more than its statistics
+        (_, Tab::Summary) => (summary(&of, &app, &doc, stats), answer(&doc, stats)),
+        (Ok(read), _) => (relay_tabs::part(&of, &doc, read, &list), None),
+        (Err(_), _) => (Part::default(), None),
     };
     let mut sources = vec![of.source(RELAY, doc.as_of_ms, of.document(None))];
     sources.extend(part.sources);
     Ok(Html::of(&RelayPage {
         title: Title {
             kind: "Relay".to_owned(),
-            id: Some(relay::name(&doc.url)),
+            id: Some(relay::title(&doc.url)),
             facts: head(visit.context(), &doc, now_ms),
             ..Title::default()
         }
@@ -150,6 +205,7 @@ pub(super) async fn relay(
         lines: lines(&doc, now_ms),
         answer,
         tabs: tabs(&of, tab),
+        unread: read.as_ref().err().map(|unread| unread.notice.clone()),
         body: part.body,
         page: Page {
             as_of_ms: Some(doc.as_of_ms),
@@ -163,12 +219,13 @@ pub(super) async fn relay(
             sources,
             ..base
         },
-    }))
+    })
+    .into_response())
 }
 
 /// The statistics of a relay that the summary reads: of the last 30 days, so that they do not count the overlap of every
 /// month. The reach has a window of its own.
-pub(super) async fn of_30_days(of: &Of<'_>) -> Result<Option<StatsRelayDoc>, Problem> {
+pub(super) async fn of_30_days(of: &Of<'_>) -> Result<Option<StatsRelayDoc>, ReadError> {
     let since = When::parse(&since_30_days(of.now_ms));
     let since = since.map_or(Since::Recent, Since::At);
     statistics(of, Range { since, until: None }).await
@@ -178,7 +235,7 @@ pub(super) async fn of_30_days(of: &Of<'_>) -> Result<Option<StatsRelayDoc>, Pro
 pub(super) async fn statistics(
     of: &Of<'_>,
     range: Range,
-) -> Result<Option<StatsRelayDoc>, Problem> {
+) -> Result<Option<StatsRelayDoc>, ReadError> {
     let ask = RelayAsk {
         url: of.url.clone(),
         range,
@@ -186,7 +243,7 @@ pub(super) async fn statistics(
     };
     match stats::relay(of.visit.query(), &ask, of.visit.budget()).await {
         Err(ReadError::NoStatistics { .. }) => Ok(None),
-        doc => Ok(Some(doc?)),
+        doc => doc.map(Some),
     }
 }
 
@@ -237,7 +294,7 @@ impl AliasPage {
         AliasPage {
             title: Title {
                 kind: "Relay".to_owned(),
-                id: Some(relay::name(&doc.url)),
+                id: Some(relay::title(&doc.url)),
                 ..Title::default()
             }
             .into(),
@@ -263,6 +320,8 @@ struct RelayPage {
     lines: Vec<Html>,
     answer: Option<Html>,
     tabs: Vec<(&'static str, String, bool)>,
+    /// In the place of what the tab reads.
+    unread: Option<Html>,
     body: Html,
 }
 
@@ -287,8 +346,9 @@ fn head(context: &Context, doc: &RelayDoc, now_ms: i64) -> Vec<Html> {
         RelayState::Blocked => "blocked by the operator of this installation",
     })];
     let health = relay_facts::health(doc);
-    facts
-        .push(health.unwrap_or_else(|| state::unknown("health not measured by this installation")));
+    facts.push(health.unwrap_or_else(|| {
+        state::unknown(&format!("health {}", MissingWord::NotMeasured.label()))
+    }));
     facts.extend(relay_facts::waits(doc));
     facts.push(Html::text(doc.network.as_str()));
     let collected = if doc.collected {
@@ -401,10 +461,10 @@ fn answer(doc: &RelayDoc, stats: Option<&StatsRelayDoc>) -> Option<Html> {
         (fmt::rounded(n), words)
     });
     let answer = Answer {
-        value,
+        value: value.into(),
         words,
-        change: None,
         also: open.into_iter().chain(events).collect(),
+        ..Answer::default()
     };
     Some(answer.into())
 }
@@ -508,7 +568,7 @@ impl NoOther {
             share: fmt::share(o.share),
             events: fmt::number(o.events),
             among: o.relays_covered,
-            is_low: o.low_coverage == Some(true),
+            is_low: question::is_low(o.low_coverage),
             declared: [d.yes, d.no, d.unknown].map(fmt::number),
             is_old: end.is_some_and(|end| now_ms / fmt::DAY_MS - end > 30),
         }
@@ -526,10 +586,14 @@ fn summary(of: &Of<'_>, app: &App, doc: &RelayDoc, stats: Option<&StatsRelayDoc>
             None | Some(MissingWord::NotYet | MissingWord::Failed) => {
                 words(Html::of(&SoFar(doc.received)))
             }
-            Some(word) => words(state::block("Events seen", word, &why(word))),
+            Some(word) => words(state::block(
+                Some("The events of this relay"),
+                word,
+                &of.why(word),
+            )),
         },
     };
-    let health = health(doc, last);
+    let health = health(of, doc, last);
     let agent = app.installation.user_agent();
     let contact = app.installation.about.contact.as_deref();
     let html = Html::of(&Summary {
@@ -588,23 +652,45 @@ pub(super) fn month_of(doc: &RelayDoc) -> Option<&str> {
     month.map(String::as_str)
 }
 
-/// Why a block of one relay has no data here.
-pub(super) fn why(word: MissingWord) -> missing::Reason {
-    let text = match word {
-        MissingWord::NotCollected => {
-            "this installation does not collect from this relay: it is not active, the list of relays to collect does \
-             not name it, its network is off, or collect is off"
-        }
-        MissingWord::NotMeasured => "no census round checks this relay from here",
-        MissingWord::NotRecorded => "the relays of an event were not recorded in these days",
-        MissingWord::NotYet => "the daily count has not come to it",
-        MissingWord::Failed => "the last count of it failed, and it is tried again",
-        _ => "the document of the relay has no value here",
-    };
-    missing::Reason {
-        text: text.to_owned(),
-        fix: None,
+/// Why no event of a relay is counted, where nothing says more.
+pub(super) const NOT_COLLECTED: &str = "this installation does not collect from the relay now";
+
+/// The one cause why no event of the relay is counted. Of a relay that is collected it is that the statistics, which read
+/// the registry of the record, are behind the one of PostgreSQL; a block that counts one kind knows whether it is skipped.
+async fn not_collected(visit: &Visit, doc: &RelayDoc) -> String {
+    if doc.collected {
+        return "the statistics do not know yet that this installation collects from the relay"
+            .to_owned();
     }
+    // with no answer of PostgreSQL the relay has its own cause, but for the list
+    let here = visit.query().collection().await.ok();
+    if let Some(here) = &here
+        && !here.roles.contains(&CollectionRole::Collect)
+    {
+        return missing::reason(MissingWord::NotCollected, missing::Part::Record, here).text;
+    }
+    let cause = match (doc.state, doc.not_asked) {
+        (RelayState::Alias, _) => "the address is another name of a relay",
+        (RelayState::Blocked, _) => "the operator of this installation blocked the relay",
+        (_, Some(word @ NotAsked::NetworkOff)) => word.says(doc.network),
+        (_, Some(NotAsked::Imported)) => {
+            "an import brought the relay, and no check has said that it answers"
+        }
+        (RelayState::Dormant, None) => {
+            "the relay is dormant, and this installation collects from active relays alone"
+        }
+        (RelayState::Active, None) => match here.and_then(|here| here.relays) {
+            Some(1) => return "this installation collects from one relay, not this one".to_owned(),
+            Some(n) => {
+                let n = fmt::count(n);
+                return format!(
+                    "it is none of the {n} relays that this installation collects from"
+                );
+            }
+            None => NOT_COLLECTED,
+        },
+    };
+    cause.to_owned()
 }
 
 /// Words in the place of a chart.
@@ -616,11 +702,15 @@ fn words(figure: Html) -> Chart {
 }
 
 /// The rounds of the last 30 closed days, or the words for none.
-fn health(doc: &RelayDoc, last: i64) -> Chart {
+fn health(of: &Of<'_>, doc: &RelayDoc, last: i64) -> Chart {
     let days = doc.health_days.as_deref().unwrap_or_default();
     if days.is_empty() && !relay_facts::is_measured(doc) {
         let word = MissingWord::NotMeasured;
-        return words(state::block("Health and reach", word, &why(word)));
+        return words(state::block(
+            Some("Its health and its reach"),
+            word,
+            &of.why(word),
+        ));
     }
     if days.is_empty() {
         return words(say("No closed day has a census round of this relay yet."));

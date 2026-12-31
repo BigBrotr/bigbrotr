@@ -2,22 +2,23 @@
 //! (`bigbrotr.stats.one_group/1`). It says where they were seen, never that no other relay has them.
 
 use bigbrotr_core::doc::{CollectionScope, Common, MissingWord, OneGroup, OneGroupDoc, Period};
-use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, OneGroupAsk};
 
 use super::author_volume::rest_of;
 use super::count::Denominator;
+use super::newest::{Newest, Room, newest};
 use super::one_month::{ByMonth, if_counted, of_list};
-use super::over_time::{Line, MOST_DAYS, OverTime};
+use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::{Periods, not_recorded};
+use super::periods::{Periods, months_failed, not_recorded};
 use super::table::{self, Cell, Head, Table};
-use super::{Asks, Block, Body, Counted, Question};
+use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::one_group_of;
 use crate::http::params::Params;
-use crate::web::blocks::{Answer, Choice, Choices, Source, failed};
-use crate::web::chart::Value;
+use crate::web::blocks::{ANSWER, Answer, CHART, Choice, Choices, Shown, Source, TABLE, failed};
+use crate::web::chart::{Value, share_bar};
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
@@ -26,7 +27,7 @@ use crate::web::{fmt, relay, state};
 /// The rows of the table of the groups, whose names strangers write; the document has them all.
 const ROWS: usize = 50;
 
-const HOW: [&str; 5] = [
+const HOW: [&str; 6] = [
     "An event is here when every relay on which this installation saw it has the same host, or the same address, AS, country, \
      network, operator or software: each is a count of its own, over the same events.",
     "The host and the network are in the URL of a relay. The address, its AS and its country are those of the newest check of \
@@ -35,6 +36,7 @@ const HOW: [&str; 5] = [
      in the number.",
     "On one relay: the event was seen on exactly one relay, so it is in one group whatever the group is.",
     "The date is the one that the author wrote in the event (created_at). A month is counted after its end.",
+    fmt::LOW,
 ];
 
 pub(super) struct Alone {
@@ -45,6 +47,8 @@ pub(super) struct Alone {
 pub(super) struct Read {
     /// Each month, by what the relays have in common.
     months: OneGroupDoc,
+    /// The months that have no room on the page.
+    earlier: Option<Earlier>,
     month: Option<OfMonth>,
     scope: CollectionScope,
 }
@@ -62,22 +66,21 @@ impl Asks for Alone {
     const NAME: &'static str = "one_group";
     const PATH: &'static str = "/stats/one-group";
     const NUMBERS: &'static str = "The events on the relays of one group";
+    const GO_ON: [Go; 3] = [
+        Go::Question("replication"),
+        Go::Question("overlap"),
+        Go::Question("relay_census"),
+    ];
     type Read = Read;
 
-    fn of(mut own: Own, p: &mut Params) -> Alone {
+    /// A month has a row for each property, and fewer rows would leave out that of the chart.
+    fn least() -> u16 {
+        u16::try_from(Common::EVERY.len()).unwrap_or_default()
+    }
+
+    fn of(own: Own, p: &mut Params) -> Alone {
         let ask = one_group_of(p);
-        // a month has a row for each property, and fewer rows would leave out that of the chart
-        let of_a_month = u16::try_from(Common::EVERY.len()).unwrap_or_default();
-        own.page.limit = own.page.limit.max(of_a_month);
         Alone { own, ask }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
@@ -88,13 +91,25 @@ impl Asks for Alone {
             ..self.ask.clone()
         };
         let paging = self.own.paging(all().limit);
-        let months = stats::one_group(q, &every, paging, budget).await?;
-        let goes_on = months.page.next.is_some();
-        let of = months.months();
+        let read = |range| {
+            let ask = OneGroupAsk {
+                range,
+                ..every.clone()
+            };
+            async move { stats::one_group(q, &ask, paging, budget).await }
+        };
+        let rows = Common::EVERY.len();
+        let Newest {
+            doc: months,
+            earlier,
+        } = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
         let as_of = &months.citation.cut.as_of;
-        let Some((month, range)) = self.own.month_of_answer(as_of, of, goes_on) else {
+        let counted = |doc: &OneGroupDoc| doc.months().map(str::to_owned).collect();
+        let month = self.own.month_of_answer(as_of, (&months, None), counted);
+        let Some((month, range)) = month else {
             return Ok(Read {
                 months,
+                earlier,
                 month: None,
                 scope,
             });
@@ -104,7 +119,9 @@ impl Asks for Alone {
             by: self.ask.by,
             ..of_month.clone()
         };
-        let is_cut = goes_on || self.own.address.has("cursor");
+        // a number of its month alone has a line of its own; the document of the months has it too, where the request names
+        // a property
+        let is_apart = months.goes_on() || self.own.address.has("cursor") || self.ask.by.is_none();
         let read = |ask, is_read: bool| async move {
             match is_read {
                 true => if_counted(stats::one_group(q, ask, all(), budget))
@@ -113,11 +130,12 @@ impl Asks for Alone {
                 false => None,
             }
         };
-        let total = read(&of_month, is_cut);
+        let total = read(&of_month, is_apart);
         let groups = read(&of_groups, self.ask.by.is_some());
         let (total, groups) = visit.both(total, groups).await;
         Ok(Read {
             months,
+            earlier,
             month: Some(OfMonth {
                 month,
                 total,
@@ -162,13 +180,16 @@ impl Asks for Alone {
         let span = self.own.span(&doc.range, Period::Month);
         let mut question = Question {
             answer: self.answer(read),
-            nothing: Some((
+            nothing: Some(periods(doc).nothing(
                 "No event was seen on a relay".to_owned(),
-                periods(doc).why_none(&self.own, None, span),
+                &self.own,
+                None,
+                span,
             )),
             silent: doc.silent(),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question()
         };
         if question.silent.is_none() {
@@ -180,8 +201,9 @@ impl Asks for Alone {
         }
         if let Some(of) = &read.month {
             let coverage = of.total.as_ref().and_then(|doc| doc.as_ref().ok());
-            let coverage = &coverage.unwrap_or(doc).coverage;
-            let line = Denominator::of(coverage, &of.month);
+            let doc = coverage.unwrap_or(doc);
+            let has_number = doc.months().any(|month| *month == of.month);
+            let line = Denominator::of(&doc.coverage, &of.month, has_number);
             question.under.extend(line.map(|line| line.line(context)));
             question.parts.extend(self.each(context, read, of));
         }
@@ -265,15 +287,12 @@ fn counted(doc: &OneGroupDoc) -> impl Iterator<Item = &OneGroup> {
     doc.items.iter().flatten()
 }
 
-fn first_day(month: &str) -> Option<i64> {
-    Date::parse_day(&format!("{month}-01")).map(Date::days)
-}
-
 fn periods(doc: &OneGroupDoc) -> Periods<'_> {
     Periods {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
-        coverage: &doc.coverage,
+        coverage: Some(&doc.coverage),
+        failed: months_failed(&doc.complete),
         is_after_end: true,
         skipped: &[],
         left_out: &[],
@@ -311,13 +330,13 @@ impl Alone {
                 None if item.of_events == 0 => Value::None(periods.none),
                 None => Value::None(MissingWord::NotMeasured.label()),
             };
-            Some((first_day(&item.month)?, value))
+            Some((fmt::first_of(&item.month)?, value))
         };
         let beside = |item: &OneGroup| {
             let events = item.events.map(fmt::count).unwrap_or_default();
             let others = [item.of_events, item.on_one_relay, item.not_known].map(fmt::count);
             let cells = [events].into_iter().chain(others).collect();
-            Some((first_day(&item.month)?, cells))
+            Some((fmt::first_of(&item.month)?, cells))
         };
         let span = self.own.span(&doc.range, Period::Month);
         let of_page = (last, doc.goes_on());
@@ -336,7 +355,7 @@ impl Alone {
                 ..Line::default()
             }],
             is_one_whole: false,
-            is_compared: false,
+            against: None,
             heads: ["events", "of events", "on one relay", "not known"]
                 .map(str::to_owned)
                 .into(),
@@ -352,22 +371,25 @@ impl Alone {
         Ok(counted(doc).filter(|item| item.month == of.month).collect())
     }
 
-    fn answer(&self, read: &Read) -> Option<Html> {
+    fn answer(&self, read: &Read) -> Option<Answered> {
         let of = read.month.as_ref()?;
+        let doc = of.total.as_ref().and_then(|total| total.as_ref().ok());
+        let state = periods(doc.unwrap_or(&read.months)).state_of_month(&of.month);
         let month = month_said(&of.month);
         let items = match Self::of_month(read, of) {
             Ok(items) => items,
-            Err(e) => return Some(failed(&format!("The events of {month}"), e)),
+            Err(e) => return Some(failed(Some(&format!("The events of {month}")), e).into()),
         };
         let item = items.into_iter().find(|item| item.by == self.by())?;
         let words = words(self.by());
         let of_events = fmt::counted(item.of_events, "event");
         let answer = match (item.events, item.share) {
             (Some(events), share) => Answer {
-                value: fmt::rounded(events),
+                value: Shown::Count(events),
                 words: fmt::said(&format!(
-                    "{} of {month} seen {}",
+                    "{} of {month}{} seen {}",
                     fmt::things(events, "event"),
+                    state.words(),
                     words.only
                 )),
                 change: None,
@@ -384,7 +406,7 @@ impl Alone {
                     .collect(),
             },
             (None, _) => Answer {
-                value: state::value(None, "events", &item.missing),
+                value: Shown::Words(state::value(None, "events", &item.missing)),
                 words: fmt::said(&format!(
                     "the {} of no relay was known when the {of_events} of {month} were counted",
                     words.name
@@ -415,16 +437,19 @@ impl Alone {
             Head::Words(first),
             Head::Number("Events"),
             Head::Number("Share"),
+            Head::Bar,
             Head::Number("Notes"),
             Head::Number("On one relay"),
             Head::Number("Not known"),
         ];
         let row = |(name, item): (Cell, &OneGroup)| {
-            let cells = cells(item).map(Cell::from);
+            let [events, share, notes, on_one, unknown] = cells(item);
+            let bar = item.share.map(share_bar).unwrap_or_default();
+            let cells = [events, share, bar, notes, on_one, unknown].map(Cell::from);
             [name].into_iter().chain(cells).collect()
         };
         let (rows, more): (Vec<Vec<Cell>>, _) = match (&of.groups, self.ask.by) {
-            (Some(Err(e)), _) => return block(failed(&head, e)),
+            (Some(Err(e)), _) => return block(failed(None, e)),
             (Some(Ok(doc)), Some(by)) => {
                 // the answer says that the property is not known
                 doc.items.as_ref()?;
@@ -458,31 +483,41 @@ impl Alone {
 
     fn sources(&self, context: &Context, read: &Read, as_of_ms: i64) -> Vec<Source> {
         let views = ["bb.holder_month", "bb.coverage_month"];
-        let source = |json: String, sql: Option<String>| Source {
-            sql,
-            ..Source::new(&views, as_of_ms).of_list(context.json(json))
+        let source = |of, read: Option<&OneGroupDoc>, json: String| {
+            let source = Source::new(&views, as_of_ms).of_list(context.json(json));
+            source.of_part(of, read.map(|doc| &doc.citation))
         };
         let limit = self.own.limit(all().limit).to_string();
-        let document = self.own.document(&["by"], &[("limit", &*limit)]);
+        let document =
+            self.own
+                .document_after(read.earlier.as_ref(), &["by"], &[("limit", &*limit)]);
         let (from, to) = self.own.span(&read.months.range, Period::Month);
         let dim = self.by().as_str();
+        // a month with no row of the property has none here: it was not measured, which is no 0
         let sql = format!(
-            "SELECT month, sum(events) AS events, sum(on_one_relay) AS on_one_relay\nFROM bb.holder_month\nWHERE dim = 'no_other_{dim}' AND month >= '{}' AND month <= '{}'\nGROUP BY month\nORDER BY month",
+            "SELECT month, sumIf(h.events, dim != 'cover') AS events, sumIf(h.events, dim = 'cover') AS of_events,\n       sumIf(h.on_one_relay, dim != 'cover') AS on_one_relay\nFROM bb.holder_month AS h\nWHERE dim IN ('no_other_{dim}', 'cover') AND month >= '{}' AND month <= '{}'\nGROUP BY month\nHAVING countIf(dim != 'cover') > 0\nORDER BY month",
             fmt::day(from),
             fmt::day(to)
         );
-        let mut sources = vec![source(document, Some(sql))];
+        let mut sources = vec![Source {
+            sql: Some(sql),
+            ..source(CHART, Some(&read.months), document)
+        }];
         if let Some(of) = &read.month {
-            if of.total.is_some() {
-                sources.push(source(self.own.of_month(&of.month, &[("by", "")]), None));
+            if let Some(total) = &of.total {
+                let document = self.own.of_month(&of.month, &[("by", "")]);
+                sources.push(source(ANSWER, total.as_ref().ok(), document));
             }
-            if let (Some(_), Some(by)) = (&of.groups, self.ask.by) {
+            if let (Some(groups), Some(by)) = (&of.groups, self.ask.by) {
                 let sql = format!(
                     "SELECT key, events, notes, on_one_relay\nFROM bb.holder_month\nWHERE dim = 'no_other_{dim}' AND month = '{}-01'\nORDER BY events DESC, key",
                     of.month
                 );
                 let document = self.own.of_month(&of.month, &[("by", by.as_str())]);
-                sources.push(source(document, Some(sql)));
+                sources.push(Source {
+                    sql: Some(sql),
+                    ..source(TABLE, groups.as_ref().ok(), document)
+                });
             }
         }
         sources

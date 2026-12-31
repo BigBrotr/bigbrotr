@@ -8,7 +8,9 @@ use bigbrotr_core::time::age;
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::applied::STALE_MS;
 use bigbrotr_store::pg::rows::alert_state::{Alert, State as AlertState};
-use bigbrotr_store::pg::rows::role_status::{PRUNE_PAUSE, RESTARTS_MS, Role, Sessions, State};
+use bigbrotr_store::pg::rows::role_status::{
+    PRUNE_PAUSE, RESTARTS_MS, Role, RoleStatus, Sessions, State,
+};
 
 use super::stages::Collect;
 use super::{Rows, Runs, field};
@@ -131,6 +133,12 @@ impl RoleRow {
         let age = age(u64::try_from(self.age_ms).unwrap_or(0));
         format!("{}{LATE}{age}{held}", self.role)
     }
+}
+
+/// Whether the role of `row` runs, by its row alone: nobody stopped it, and its last tick is no older than that of a
+/// process which hangs.
+pub(crate) fn runs(row: &RoleStatus, now_ms: i64) -> bool {
+    row.state != State::Stopped && now_ms.saturating_sub(unix_ms(row.at)) <= LATE_MS
 }
 
 /// The name of a role of `role_status`.

@@ -720,6 +720,49 @@ async fn an_address_asked_for_many_times_stands_once() {
     assert_eq!(filled, [4]);
 }
 
+// Property: an author of the month who asked 5,000 times to be forgotten, each time on 2,000 relays by name, stops neither
+// the month nor the removals of a day: no statement of the month is refused. Source of truth: the note written here, which
+// the relay that gave the last request still had, and `system.query_log`.
+#[tokio::test]
+async fn an_author_with_many_long_requests_stops_nothing() {
+    const LIMIT: u64 = 192 << 20;
+    let rig = Rig::new().await;
+    monthly_rows(&rig).await;
+    relays(&rig, 2_000).await;
+    let (author, asked) = (hex32(0xa0, 1), START + DAY);
+    let note = Ev::new(1, &author, START, &hex32(0xe0, 1), D);
+    let last = Ev::new(62, &author, asked + 4_999, &format!("{:064x}", 4_999), D);
+    rig.write(&[
+        note.unseen().seen(20, "live", T, D).seen(21, "live", T, D),
+        last.unseen().seen(20, "live", ASKED, D),
+    ])
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO deletion (tk, target, author, scope, del_ca, last) \
+         WITH (SELECT arrayStringConcat(groupArray(url), ' ') FROM relays) AS every \
+         SELECT 'v', unhex('{author}'), unhex('{author}'), concat('wss://x', toString(number), '.example ', every), \
+                {asked} + number, ({asked} + number, unhex(leftPad(hex(number), 64, '0'))) \
+         FROM numbers(5000) SETTINGS max_block_size = 500"
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO transitions (created_at, id, relay, at, ended, state, session, ins) \
+         SELECT {START}, unhex('{}'), 21, toDateTime64({ASKED} + 60, 3), toDateTime64({ASKED} + 61, 3), 'gone', 1, {D}",
+        hex32(0xe0, 1)
+    ))
+    .await;
+    compliance_within(&rig, LIMIT).await;
+    assert_eq!(over_memory(&rig, LIMIT).await, Vec::<String>::new());
+    assert_eq!(rig.read(ROWS).await, ["20 1 1 0 0 0"]);
+    let causes = format!(
+        "SELECT relay, cause FROM gone_causes(a = {START}, b = {START}, i = '{}', j = '{}', d1 = {D}, d2 = {D}) \
+         SETTINGS max_memory_usage = {LIMIT}, max_threads = 2",
+        "00".repeat(32),
+        "ff".repeat(32)
+    );
+    assert_eq!(rig.read(&causes).await, ["21 deleted"]);
+}
+
 // Property: 400,000 requests of one author in one second that name one note do not fit one statement, which is cut between
 // their ids: the note is told on the relay that gave the first half of them, and on the one that gave the other. Source of
 // truth: the two relays written here, and `system.query_log`.

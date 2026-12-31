@@ -20,7 +20,6 @@ use hyper::client::conn::http1;
 use hyper::header::{ACCEPT, AGE, DATE, HOST, HeaderMap, HeaderValue, LOCATION, USER_AGENT};
 use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use tokio::net::TcpStream;
 use tokio::time::Instant;
 use tokio_tungstenite::MaybeTlsStream;
 use url::{ParseError, Url};
@@ -28,6 +27,7 @@ use url::{ParseError, Url};
 use crate::addr::{Kind, Table};
 use crate::dial::{self, DialError, Guard, Reached, Resolve, Wire};
 use crate::refused::http_date_ms;
+use crate::stream::Stream;
 
 /// The `Accept` header of a NIP-11 GET.
 pub const NIP11: &str = "application/nostr+json";
@@ -421,7 +421,7 @@ enum Answer {
 /// One HTTP/1.1 GET of `url` over `stream`, which the guard checked. The connection runs beside the exchange and
 /// ends with it.
 async fn get(
-    stream: MaybeTlsStream<TcpStream>,
+    stream: MaybeTlsStream<Stream>,
     url: &HttpUrl,
     accept: &str,
     agent: &HeaderValue,

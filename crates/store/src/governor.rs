@@ -18,7 +18,7 @@ use crate::disk::{self, DiskFreeMin, Guards, PartitionSize, TableSize, Volume};
 use crate::metrics::{LaneLabel, StoreMetrics, TableLabel};
 use crate::pg::Again;
 pub use crate::pg::rows::governor::{Bulk, Guard as Disk, Live};
-use crate::pg::rows::{governor as row, refetch};
+use crate::pg::rows::{governor as row, refetch, role_status};
 use crate::transfer::{MonthCount, Received};
 use crate::writer::Lane;
 use crate::{Error, Store, calendar, ch_error};
@@ -410,6 +410,8 @@ struct Reading {
     delayed: u64,
     rejected: u64,
     volume: Volume,
+    /// The engine refusal of `events`, in bytes; 0: off.
+    refusal: u64,
     /// The rows of `refetch`.
     refetch: u64,
 }
@@ -421,7 +423,7 @@ const READ_MAX: Duration = Duration::from_secs(5);
 async fn read(store: &Store) -> Result<Reading, Error> {
     let at = "read the governor signals";
     let engine = tokio::time::timeout(READ_MAX, read_engine(store, at)).await;
-    let (partitions, (merge_tasks, merge_size, uptime, delayed, rejected), volume) =
+    let (partitions, (merge_tasks, merge_size, uptime, delayed, rejected), volume, refusal) =
         engine.unwrap_or_else(|_| Err(ch_error(at)(clickhouse::error::Error::TimedOut)))?;
     let refetch = store.postgres_run(Again::Always, refetch::count).await?;
     Ok(Reading {
@@ -432,16 +434,17 @@ async fn read(store: &Store) -> Result<Reading, Error> {
         delayed,
         rejected,
         volume,
+        refusal,
         refetch: u64::try_from(refetch).unwrap_or(0),
     })
 }
 
 /// What `read` takes from ClickHouse: the partitions, (the merge tasks, the size of their pool, the uptime, the delayed
-/// and the rejected inserts), and the volume.
+/// and the rejected inserts), the volume and the engine refusal.
 async fn read_engine(
     store: &Store,
     at: &str,
-) -> Result<(Vec<PartitionSize>, (i64, i64, u64, u64, u64), Volume), Error> {
+) -> Result<(Vec<PartitionSize>, (i64, i64, u64, u64, u64), Volume, u64), Error> {
     let partitions = disk::partitions(store).await?;
     // One row of aggregates: a metric, an event or an error that has no row yet counts 0. A refusal for free disk
     // (code 243) leaves `RejectedInserts` as it was; `system.errors` counts it once per refused insert, and `remote = 0`
@@ -460,7 +463,9 @@ async fn read_engine(
         .fetch_one()
         .await
         .map_err(ch_error(at))?;
-    Ok((partitions, counters, disk::volume(store).await?))
+    let volume = disk::volume(store).await?;
+    let refusal = disk::refusal(store, "events", volume.total).await?;
+    Ok((partitions, counters, volume, refusal))
 }
 
 // The lint guards against a silent cut. A ratio or a REAL column needs a float; the loss in the last bits of a
@@ -651,15 +656,11 @@ pub(crate) fn fresh(row: &row::Governor, now: SystemTime) -> bool {
     age <= ROW_FRESH
 }
 
-/// The count of the month in the `stages` of a row; that of a new installation where it has none.
-fn counted(stages: &serde_json::Value, at: SystemTime) -> MonthCount {
-    serde_json::from_value(stages["transfer"].clone()).unwrap_or_else(|_| MonthCount::start(at))
-}
-
 /// The bytes of the month at `at`, as the last tick of collect counted them.
 pub async fn month(store: &Store, at: SystemTime) -> Result<MonthCount, Error> {
     let row = store.postgres_run(Again::Always, row::read).await?;
-    Ok(counted(&row.map(|r| r.stages).unwrap_or_default(), at).at(at))
+    let stages = row.map(|r| r.stages).unwrap_or_default();
+    Ok(MonthCount::kept(stages.get("transfer"), at).at(at))
 }
 
 // docs/spec/config.md#resources.
@@ -831,6 +832,7 @@ impl Governor {
             None => {
                 let row = store.postgres_run(Again::Always, row::read).await?;
                 if self.job {
+                    kept_free_min = row.as_ref().and_then(|r| r.disk_free_min());
                     self.said = row.as_ref().map(|r| State {
                         credit: u64::try_from(r.credit).unwrap_or(0),
                         live: r.live,
@@ -840,15 +842,21 @@ impl Governor {
                 }
                 let stages = row.map(|r| r.stages).unwrap_or_default();
                 if self.job {
-                    kept_free_min = stages["store"]["disk_free_min_bytes"].as_u64();
                     // What the memory of the last collect held: a job has none.
                     kept_most = stages["store"]["wanted_max"].as_u64();
                 }
-                counted(&stages, at)
+                MonthCount::kept(stages.get("transfer"), at)
             }
         };
         let (live, history) = self.received.take();
-        let month = month.at(at).add(live, history);
+        let mut month = month.at(at).add(live, history);
+        // A read that fails leaves the bytes of the census to the next tick.
+        if let Ok(Some(census)) = store
+            .postgres_run(Again::Always, role_status::census_transfer)
+            .await
+        {
+            month = month.with_census(MonthCount::kept(Some(&census), at));
+        }
         self.month = Some(month);
         let used = month.waits(cap, at);
         // The cap gets smaller while collect finds relays.
@@ -872,6 +880,7 @@ impl Governor {
                 if sizes.disk_free_min_bytes == 0 {
                     sizes.disk_free_min_bytes = kept_free_min.unwrap_or(0);
                 }
+                sizes.refusal_off = (r.refusal..sizes.disk_free_min_bytes).contains(&r.volume.free);
                 let step = step(&s, &self.state, max, &guards, used);
                 // The state of a start lets nothing start, so a first tick that finds a limit passed changes nothing: its
                 // row names that limit all the same.
@@ -1131,6 +1140,10 @@ struct Sizes {
     /// The tick is of a prune, by the engine refusal; no key in another row.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     of_refusal: bool,
+    /// The free space is under `disk_free_min` and the engine refuses nothing: a removal took the refusal off
+    /// (`disk::take_refusal_off`), or `disk_free_min` is new and waits for the room; no key else.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    refusal_off: bool,
     /// The partition that `"auto"` follows; no key when it follows none.
     #[serde(skip_serializing_if = "Option::is_none")]
     largest_partition: Option<Largest>,
@@ -1223,6 +1236,7 @@ impl Sizes {
             volume_bytes: volume.total,
             disk_free_min_bytes: min.value(volume, partitions),
             of_refusal: matches!(min, DiskFreeMin::Refusal(_)),
+            refusal_off: false,
             largest_partition: min.follows(partitions).map(|p| Largest {
                 table: p.table.clone(),
                 partition: p.partition.clone(),

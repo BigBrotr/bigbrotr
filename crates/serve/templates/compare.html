@@ -4,6 +4,9 @@
 {% include "relays-tabs.html" %}
 <ul class="inline sub"><li>{{ fmt::number(columns.len()) }} relays side by side</li><li>each number keeps its own base</li><li><a href="{{ list }}">tick other relays in the list</a></li></ul>
 {% include "compare-unknown.html" %}
+{%- for notice in unread %}
+{{ notice }}
+{%- endfor %}
 <section class="block" id="facts" aria-labelledby="h-facts">
   <div class="head"><h2 id="h-facts">Side by side</h2></div>
   <div class="scroll-x" tabindex="0"><table class="tbl dense cmp" aria-label="The relays side by side"><thead><tr><th>Fact</th>{% for column in columns %}<th>{{ column.name }}</th>{% endfor %}</tr></thead>
@@ -24,6 +27,9 @@
   <div class="head"><h2 id="h-overlap">The same events, <span class="d">{{ month }}</span></h2><span class="aside">by the date of the events</span></div>
   <ul class="changes">{% for pair in pairs %}<li>{% if let Some([there, back, shared]) = pair.shares %}{{ there }} of the events of {{ pair.a }} are also on {{ pair.b }}; {{ back }} the other way ({{ shared }} shared).{% else %}{{ pair.a }} and {{ pair.b }}: {{ pair.none }}{% endif %}</li>{% endfor %}</ul>
 </section>
+{%- endif %}
+{%- if let Some(notice) = no_pairs %}
+<section class="block" id="overlap">{{ notice }}</section>
 {%- endif %}
 {%- if let Some(health) = health %}
 <section class="block" id="health" aria-labelledby="h-health">

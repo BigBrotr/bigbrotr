@@ -19,11 +19,12 @@ use bigbrotr_query::{Filter, Newest, missing};
 use serde_json::Value as Json;
 
 use super::address::Address;
-use super::blocks::{Answer, First, Source, Title, more_in};
+use super::blocks::{Answer, First, Source, Title, more_in, or_unread};
 use super::chart::{
     self, Axis, Chart, Compared, Frame, Part, Plot, Rank, Ranking, Share as Of, Tables, Value,
     Whole,
 };
+use super::go_on::{self, Go};
 use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
@@ -78,15 +79,21 @@ pub(super) async fn author(
             q.events(&filter, Newest::ToNow(now_ms()), None, budget),
         )
         .await;
-    let (doc, latest) = (doc?, latest?);
+    let doc = doc?;
+    let latest = or_unread("Its latest events", latest)?.map_err(|unread| unread.notice);
     let person = Person::of(&doc.pubkey, doc.profile.as_ref()).ok_or_else(Problem::internal)?;
     let installation = &app.installation;
     let operator = Operator {
         name: installation.name().map(str::to_owned),
         contact: installation.about.contact.clone(),
     };
-    let base = visit.page(format!("Author {}", person.short()));
-    let page = AuthorPage::new(base, &doc, &latest, person, operator, tables);
+    let of_events = go_on::with("/events", "authors", &person.npub);
+    let base = visit.page(format!("Author {}", person.short())).going_on(&[
+        Go::Thing("/events", of_events, "All the events of this author"),
+        Go::Question("author_volume"),
+        Go::Place(Place::Ranking),
+    ]);
+    let page = AuthorPage::new(base, &doc, latest.as_ref(), person, operator, tables);
     Ok(Html::of(&page).into_response())
 }
 
@@ -165,8 +172,8 @@ struct AuthorPage<'a> {
     json: Option<String>,
     /// What this page has nothing of, in sentences.
     absent: Vec<String>,
-    latest: Html,
-    has_latest: bool,
+    /// `None`: no event of the key is dated up to now.
+    latest: Option<Html>,
     all_events: String,
     about: Option<String>,
     operator: Operator,
@@ -176,7 +183,7 @@ impl<'a> AuthorPage<'a> {
     fn new(
         base: Page,
         doc: &'a AuthorDoc,
-        latest: &EventsDoc,
+        latest: Result<&EventsDoc, &Html>,
         person: Person,
         operator: Operator,
         tables: Tables,
@@ -263,8 +270,11 @@ impl<'a> AuthorPage<'a> {
             asked: First::of(asked.into_iter(), TARGETS, |_| 0),
             seeds: First::of(seeds.iter(), SEEDS, |_| 0),
             json,
-            has_latest: latest.items.as_ref().is_some_and(|items| !items.is_empty()),
-            latest: events::latest(&context, latest.items.as_deref().unwrap_or_default()),
+            latest: match latest.map(|latest| latest.items.as_deref().unwrap_or_default()) {
+                Ok([]) => None,
+                Ok(items) => Some(events::latest(&context, items)),
+                Err(unread) => Some(unread.clone()),
+            },
             all_events: address(&[]),
             about: doc.profile.as_ref().and_then(about),
             operator,
@@ -427,7 +437,7 @@ fn reason(why: Option<OutboxReason>) -> &'static str {
         Some(OutboxReason::NoEvents) => "no event of the 90 days that this relay has to hold",
         Some(OutboxReason::NotRecorded) => "not recorded",
         Some(OutboxReason::Removed) => "removed",
-        Some(OutboxReason::NotCovered) => "not covered",
+        Some(OutboxReason::NotCovered) => "not asked",
         Some(OutboxReason::BelowRetention) => "below retention",
         Some(OutboxReason::NotYet) => MissingWord::NotYet.label(),
         Some(OutboxReason::OverBudget) => MissingWord::OverBudget.label(),
@@ -548,7 +558,7 @@ fn ranked(context: &Context, kinds: &[Kept]) -> Html {
     let ranking = Ranking {
         things: "Kind",
         unit: "Events",
-        whole: Whole::Parts(rows.iter().map(|row| row.value).sum()),
+        whole: Whole::Parts(["kind", "kinds"]),
         rows: 10,
         compared: Compared::Nothing,
     };
@@ -680,10 +690,10 @@ fn answer(doc: &AuthorDoc) -> Option<Html> {
     });
     let also = had.into_iter().chain(declared);
     let answer = Answer {
-        value: fmt::number(events),
+        value: fmt::number(events).into(),
         words: Html::text(&words),
-        change: None,
         also: also.chain(alone).chain(elsewhere).collect(),
+        ..Answer::default()
     };
     Some(answer.into())
 }
@@ -779,7 +789,7 @@ fn method(doc: &AuthorDoc) -> Vec<Html> {
         ),
         (
             doc.relays_per_event.is_some(),
-            "Relays per event: the events of the last 90 days, the newest 2,000 of them, by how many relays this \
+            "Relays per event: the events of the last 90 days, the newest 1,000 of them, by how many relays this \
              installation saw holding each. On no relay that it declared: the author named relays for its events at \
              that time, and the event was seen on none of them.",
         ),
@@ -906,7 +916,12 @@ mod tests {
         let person = Person::of(&doc.pubkey, doc.profile.as_ref()).unwrap();
         let (base, tables) = (Page::default(), Tables::Closed);
         let html = Html::of(&AuthorPage::new(
-            base, doc, &latest, person, operator, tables,
+            base,
+            doc,
+            Ok(&latest),
+            person,
+            operator,
+            tables,
         ))
         .to_string();
         let Some(id) = id else {
@@ -928,6 +943,8 @@ mod tests {
             .next()
             .filter(|_| id.is_some())
             .unwrap_or(&html);
+        // a place where a long word can break is no space
+        let html = html.replace("<wbr>", "");
         let text: Vec<&str> = html
             .split('<')
             .map(|part| part.split_once('>').map_or("", |(_, text)| text))
@@ -996,7 +1013,7 @@ mod tests {
         let person = Person::of(&doc.pubkey, doc.profile.as_ref()).unwrap();
         let (base, tables) = (Page::default(), Tables::Closed);
         let operator = Operator::default();
-        let page = AuthorPage::new(base, &doc, &latest, person, operator, tables);
+        let page = AuthorPage::new(base, &doc, Ok(&latest), person, operator, tables);
         let page = Html::of(&page).to_string();
         assert!(
             page.contains("No event of this key is dated up to now"),
@@ -1204,7 +1221,7 @@ mod tests {
                 name: Some("Example Observatory".to_owned()),
                 contact: Some("ops@example.org".to_owned()),
             };
-            let page = AuthorPage::new(base, &doc, &latest, person, operator, Tables::Closed);
+            let page = AuthorPage::new(base, &doc, Ok(&latest), person, operator, Tables::Closed);
             let page = Html::of(&page).to_string();
             assert!(page.contains(r#"<a href="/v1/authors/"#), "{page}");
             assert!(!page.contains("&#38;&#38;"), "{page}");
@@ -1318,7 +1335,7 @@ mod tests {
             &[
                 "wss:// relay.damus.io none 2023-01-01 54 of 61",
                 "inbox.example.org read – a read relay",
-                "paid.example.net write 2026-06-01 not covered",
+                "paid.example.net write 2026-06-01 not asked",
                 "last 90 days",
                 "Seen of expected, 90 d",
             ],
@@ -1326,7 +1343,7 @@ mod tests {
         // more events than the check takes: it says of which, and no number of the block is of the 90 days
         doc.checked_from = Some(1_796_083_200);
         let of_these = [
-            "its newest 10,000 events since 2026-12-01 · to 2026-12-09",
+            "its newest 1,000 events since 2026-12-01 · to 2026-12-09",
             "54 of 61",
         ];
         says(&doc, "declared", &of_these);

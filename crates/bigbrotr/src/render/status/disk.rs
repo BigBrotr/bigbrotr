@@ -214,8 +214,15 @@ fn answer(doc: &DiskDoc) -> (String, Next) {
             (true, true) => ": nothing new is stored",
             (true, false) => ": history waits, and new events are still stored",
         };
+        let refusal = match doc.refusal_off {
+            true => format!(
+                "ClickHouse refuses no insert until {} are free again, so that a removal can end. ",
+                disk_size(doc.refuse_bytes)
+            ),
+            false => String::new(),
+        };
         let ways = "Make room: the ways are below.";
-        let text = format!("The disk is almost full{stops}. {NOTHING_LOST} {ways}");
+        let text = format!("The disk is almost full{stops}. {NOTHING_LOST} {refusal}{ways}");
         (text, Next::Said)
     } else if doc.free_bytes < doc.alert_bytes {
         let text = format!(
@@ -350,7 +357,7 @@ fn thresholds(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
             room(
                 doc.refuse_bytes,
                 doc.free_bytes < doc.refuse_bytes,
-                "refused",
+                if doc.refusal_off { "off" } else { "refused" },
             ),
         ),
     ];

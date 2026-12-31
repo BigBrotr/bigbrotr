@@ -55,7 +55,7 @@ use crate::pg::rows::repeats::{self, Table};
 use crate::pg::rows::{epoch_journal, job};
 use crate::writer::doubt::{self, DOUBT};
 use crate::writer::{Lowering, RemovalDoor, Rewrite, Runs};
-use crate::{Error, Store, ch_error, pg_error, postgres_client};
+use crate::{Error, Store, ch_error, disk, pg_error, postgres_client};
 
 pub use self::import::ImportDoc;
 use self::import::Undo;
@@ -659,7 +659,7 @@ async fn act(
     let free = if plans.iter().all(Plan::is_empty) {
         None
     } else {
-        Some(crate::disk::volume(store).await?.free)
+        Some(disk::volume(store).await?.free)
     };
     let held = HeldDoc::read(store).await?;
     Ok(action.doc(plans, held, not_counted_by, false, finished, free))
@@ -833,6 +833,9 @@ async fn carry_out(
     let mut changed = false;
     for (at, plan) in plans.iter_mut().enumerate() {
         let statistics = plan.statistics();
+        if !statistics.removed().is_empty() {
+            disk::take_refusal_off(store).await?;
+        }
         let Some(mut form) = plan.form.clone() else {
             // Nothing found, or only `samples` months: a drop of `samples` needs no row, and a run that stops before
             // it is done again whole by the next prune.
@@ -865,7 +868,7 @@ async fn carry_out(
         }
         // Before the row, so a month that `prune_log` names has its copy, and before the pause, which it would make long.
         let seen = statistics::copy(store, lock, statistics, &Seen::new()).await?;
-        let pause = Pause::of(store, &form, hooks.bound).await?;
+        let pause = Pause::of(store, lock, &form, hooks.bound).await?;
         let mut run = Run::start(store, lock, form).await?;
         changed = true;
         plan.id = Some(run.id);
@@ -1620,6 +1623,9 @@ async fn finish_locked(
             );
             continue;
         };
+        // A rewrite that comes here has room, or no partition left: then its end, which writes its row, must not hold up the
+        // removal that frees the disk.
+        disk::take_refusal_off(store).await?;
         if matches!(run.form, Form::Marked(_)) && run.step == 0 {
             // Its selection is not made again: the run ends with the keys that it has (docs/spec/data.md#marked-level), and
             // the call of the log puts them onto the disk.
@@ -1628,7 +1634,7 @@ async fn finish_locked(
             run.step = 1;
             run.log(store, lock, "running").await?;
         }
-        let pause = Pause::of(store, &run.form, hooks.bound).await?;
+        let pause = Pause::of(store, lock, &run.form, hooks.bound).await?;
         tracing::info!(
             id = run.id,
             step = run.step,
@@ -1698,6 +1704,7 @@ impl Pause {
     /// events at the level of their time.
     async fn of(
         store: &Store,
+        lock: &Lock,
         form: &Form,
         bound: Option<Duration>,
     ) -> Result<Option<Pause>, Error> {
@@ -1708,6 +1715,9 @@ impl Pause {
             }
             return Ok(None);
         }
+        // `PruneStands` reads when this session last answered: what the prune waited for until now, as a day of the
+        // statistics, held up nobody.
+        lock.prove().await?;
         Pause::take(store, bound.unwrap_or(STOP_WAIT), form)
             .await
             .map(Some)
@@ -2296,6 +2306,7 @@ async fn remove(
         // A stop freed the pause of collect, and the keys lack the newer versions that it wrote since; a restore brings no
         // key back. `events` holds every version until step 3.
         present::write(store, lock, run.id, &run.form).await?;
+        present::name(store, lock, run.id).await?;
     }
     for step in run.step + 1..=3 {
         if step == 1 && !run.form.has_keys() {
@@ -2457,9 +2468,17 @@ async fn torn(store: &Store, lock: &Lock, run: &Run, kept: Month) -> Result<u64,
     );
     let mut rows = 0;
     for (table, key) in POINTERS {
-        rows += delete_marked(store, lock, table, &window, key).await?;
+        rows += delete_marked(store, lock, table, &window, key, Beside::Nobody).await?;
     }
     Ok(rows)
+}
+
+/// Who writes the table while a delete runs. A row that is left after it says that the delete was not made only where
+/// nobody writes: beside collect it can be a row of just now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    Nobody,
+    Collect,
 }
 
 /// A lightweight delete of the rows of `table` that `filter` keeps, under a proof of the lock, and the mark
@@ -2472,6 +2491,7 @@ async fn delete_marked(
     table: Table,
     filter: &str,
     key: &str,
+    beside: Beside,
 ) -> Result<u64, Error> {
     let ch = bulk::limited(store.clickhouse());
     let name = table.as_str();
@@ -2491,6 +2511,9 @@ async fn delete_marked(
         sent.map_err(ch_error(format!("delete the rows of {name}")))
     })
     .await?;
+    if beside == Beside::Nobody {
+        keys::gone(store, name, filter).await?;
+    }
     // A lightweight delete frees its space when maintain compacts the partition. The marks follow their delete with
     // no proof of their own: they name only the partitions that this delete touched.
     let at = SystemTime::now();

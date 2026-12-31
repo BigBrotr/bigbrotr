@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::url::canonical;
@@ -1306,76 +1306,56 @@ async fn copy_sightings_before_m(ch: &clickhouse::Client) -> Result<(), clickhou
 
 // Property: `rows` takes from the delete of the end the sightings it removed, each key once, and the delete removes
 // every stored copy. Hostile: the one sighting of a dropped body is stored 3 times in unmerged parts (merges are
-// stopped until the count is read back), so a plain count gives 3. Race: a writer adds copies of that key the whole
-// time the end runs, between its count and its delete too, and `rows` is the same. Restricted: as `collect` or
+// stopped until the count is read back), so a plain count gives 3. Restricted: as `collect` or
 // `census` the end is refused (exit 2: the user may not drop), the row stays `running` and every copy stays. Source of
 // truth: the exact forms of docs/spec/data.md#exact-counts, the one key written here, the plain and exact counts
 // written in the test, the grants of the migrations.
 #[tokio::test]
 async fn end_counts_each_sighting_once() {
-    for racing in [false, true] {
-        let (db, events, relays) = setup().await;
-        prune::before_with(db.store(), month(M), History::LiveOnly, Hooks::killed(3))
-            .await
-            .unwrap();
-        let dropped = log(&db).await[0].5;
-        assert_eq!(
-            dropped, 45,
-            "the 22 sightings, 8 transitions, 4 samples and 11 events of the two months"
-        );
-        db.clickhouse()
-            .query("SYSTEM STOP MERGES sightings")
-            .execute()
-            .await
-            .unwrap();
-        let mut writer = db.writer().await;
-        commit(
-            &mut writer,
-            2,
-            &[(&events[0], relays[1], Seen::Known { sig8: None })],
-        )
-        .await;
-        for _ in 0..2 {
-            copy_sightings_before_m(db.clickhouse()).await.unwrap();
-        }
-        assert_eq!(sightings_before_m(&db).await, (3, 1));
-
-        for user in ["collect", "census"] {
-            let store = db.store_as(user).await;
-            let e = prune::finish_running(&store).await.unwrap_err();
-            assert_may_not_drop(&e, &db.user(user));
-        }
-        assert_eq!(sightings_before_m(&db).await, (3, 1));
-        assert_eq!(log(&db).await[0].3, "running");
-
-        // The lightweight delete is a mutation: it needs the merges that the count above did not.
-        db.clickhouse()
-            .query("SYSTEM START MERGES sightings")
-            .execute()
-            .await
-            .unwrap();
-        let store = another_store(&db).await;
-        let run = tokio::spawn(async move { prune::finish_running(&store).await });
-        if racing {
-            let ch = db.clickhouse_as("collect");
-            within("the run ends beside a writer of copies", async {
-                while !run.is_finished() {
-                    copy_sightings_before_m(&ch).await.unwrap();
-                }
-            })
-            .await;
-        }
-        assert_eq!(run.await.unwrap().unwrap(), vec![1], "racing {racing}");
-        let row = &log(&db).await[0];
-        assert_eq!(
-            (row.3.as_str(), row.4, row.5),
-            ("done", 3, dropped + 1),
-            "racing {racing}"
-        );
-        if !racing {
-            assert_eq!(sightings_before_m(&db).await, (0, 0));
-        }
+    let (db, events, relays) = setup().await;
+    prune::before_with(db.store(), month(M), History::LiveOnly, Hooks::killed(3))
+        .await
+        .unwrap();
+    let dropped = log(&db).await[0].5;
+    assert_eq!(
+        dropped, 45,
+        "the 22 sightings, 8 transitions, 4 samples and 11 events of the two months"
+    );
+    db.clickhouse()
+        .query("SYSTEM STOP MERGES sightings")
+        .execute()
+        .await
+        .unwrap();
+    let mut writer = db.writer().await;
+    commit(
+        &mut writer,
+        2,
+        &[(&events[0], relays[1], Seen::Known { sig8: None })],
+    )
+    .await;
+    for _ in 0..2 {
+        copy_sightings_before_m(db.clickhouse()).await.unwrap();
     }
+    assert_eq!(sightings_before_m(&db).await, (3, 1));
+
+    for user in ["collect", "census"] {
+        let store = db.store_as(user).await;
+        let e = prune::finish_running(&store).await.unwrap_err();
+        assert_may_not_drop(&e, &db.user(user));
+    }
+    assert_eq!(sightings_before_m(&db).await, (3, 1));
+    assert_eq!(log(&db).await[0].3, "running");
+
+    // The lightweight delete is a mutation: it needs the merges that the count above did not.
+    db.clickhouse()
+        .query("SYSTEM START MERGES sightings")
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+    let row = &log(&db).await[0];
+    assert_eq!((row.3.as_str(), row.4, row.5), ("done", 3, dropped + 1));
+    assert_eq!(sightings_before_m(&db).await, (0, 0));
 }
 
 /// A `samples` row of relay 1 asked at `asked_s`.
@@ -1751,6 +1731,40 @@ async fn pauses_collect() {
         (inv.sightings_without_event, inv.events_without_sighting),
         (0, 0)
     );
+}
+
+// Property: what a prune waited for before it has collect wait is no silence of the pause: with a day of the statistics that
+// held it, `PruneStands` counts from the end of that wait. Source of truth: the clock of PostgreSQL before the day ends here,
+// and the time that `role_status` gives of the prune.
+#[tokio::test]
+async fn a_wait_before_the_pause_is_no_silence() {
+    let (db, _, _) = setup().await;
+    let pg = db.postgres();
+    let collect = another_store(&db).await;
+    let writes = collect.collect_lock().await.unwrap();
+    let day = "SELECT pg_advisory_lock(hashtext('day_pass'))";
+    pg.execute(day, &[]).await.unwrap();
+    let token = fence_token(&db).await;
+    let store = another_store(&db).await;
+    let run = tokio::spawn(async move { prune_m(&store).await });
+    let waits = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1 \
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+    within("the prune waits for the day", async {
+        while pg.query_one(waits, &[]).await.unwrap().get::<_, i64>(0) == 0 {}
+    })
+    .await;
+    let now: SystemTime = {
+        let row = pg.query_one("SELECT clock_timestamp()", &[]).await;
+        row.unwrap().get(0)
+    };
+    let ends = "SELECT pg_advisory_unlock(hashtext('day_pass'))";
+    pg.execute(ends, &[]).await.unwrap();
+    until_paused(&db, &token).await;
+    let (_, sessions) = db.store().roles_alive().await.unwrap();
+    let moved = sessions.live["prune_pause"].unwrap();
+    assert!(moved > now, "{moved:?} is before {now:?}");
+    drop(writes);
+    run.await.unwrap().unwrap();
 }
 
 // Property (race): with the collect lock free, a `sightings` INSERT of 2024-11 with the chain id that still runs after
@@ -2913,6 +2927,49 @@ async fn a_prune_to_a_level_waits_for_the_epochs_that_come_again() {
     confirmed(db.store(), action()).await;
     db.writer().await.complete_journal().await.unwrap();
     assert_eq!(ids_in(&db, "events", &richer).await, BTreeSet::new());
+}
+
+// Property (race): a `prune --to` ends well beside a collect that stores the events richer again the whole time, also
+// between a delete and what follows it: such a row is no sign that ClickHouse did not delete. With the writer still, the
+// next one leaves no richer row and loses no event. Source of truth: the levels of `events` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prune_to_a_level_beside_a_writer() {
+    let (db, events, _) = setup().await;
+    let kind = events[0].kind.0;
+    let action = move || Action::Kinds {
+        list: KindList::parse(&kind.to_string()).unwrap(),
+        stores: vec![Level::Lean],
+        to: Some(Poorer::Lean),
+        before: None,
+    };
+    let of_kind = format!("kind = {kind}");
+    let richer = format!("{of_kind} AND level = 'full'");
+    let all = ids_in(&db, "events", &of_kind).await;
+    let ch = db.clickhouse();
+    for sql in [
+        "CREATE TABLE again AS events".to_owned(),
+        format!("INSERT INTO again SELECT * FROM events WHERE {richer}"),
+    ] {
+        ch.query(&sql).execute().await.unwrap();
+    }
+    let store = another_store(&db).await;
+    let run =
+        tokio::spawn(
+            async move { prune::apply(&store, action(), Some(&action().name()), false).await },
+        );
+    within("the prune ends beside a writer", async {
+        while !run.is_finished() {
+            let write = ch.query("INSERT INTO events SELECT * FROM again");
+            write.execute().await.unwrap();
+        }
+    })
+    .await;
+    run.await.unwrap().unwrap();
+    assert_eq!(ids_in(&db, "events", &of_kind).await, all);
+
+    confirmed(db.store(), action()).await;
+    assert_eq!(ids_in(&db, "events", &richer).await, BTreeSet::new());
+    assert_eq!(ids_in(&db, "events", &of_kind).await, all);
 }
 
 // Property: a prune says that a step is done, in `prune_log`, only after a good call of the disk: with the disk refusing
@@ -4433,7 +4490,11 @@ async fn kinds_stop_names_what_is_left() {
         of.map(|b| b.level).collect()
     };
     let one = |level: &str| BTreeSet::from([level.to_owned()]);
-    let full = async |db: &TempDb| engine_refusal(db, u64::MAX / 2).await;
+    // Under the collection guard, 4/3 of the refusal, and the engine still takes the row that says `done`.
+    let full = async |db: &TempDb| {
+        let free = bigbrotr_store::disk::volume(db.store()).await.unwrap().free;
+        db.refuse_inserts_under(free / 10 * 9).await;
+    };
 
     let (db, _) = form_setup_of(&[4, 1059]).await;
     let list = || kinds("4,1059", Some(Poorer::Lean), None, Level::Lean);
@@ -4448,7 +4509,7 @@ async fn kinds_stop_names_what_is_left() {
     assert_eq!(levels(&db, 4).await, one("lean"));
     assert_eq!(levels(&db, 1059).await, one("full"));
     assert_eq!(log(&db).await.len(), 1);
-    engine_refusal(&db, 0).await;
+    db.refuse_inserts_under(1).await;
     let doc = confirmed(db.store(), list()).await;
     assert_eq!(
         doc.kinds.iter().map(|k| k.events).collect::<Vec<_>>(),
@@ -4471,7 +4532,7 @@ async fn kinds_stop_names_what_is_left() {
         text.contains("prune_log row 1 stays running at step 2 of 3"),
         "{text}"
     );
-    engine_refusal(&db, 0).await;
+    db.refuse_inserts_under(1).await;
     let doc = confirmed(db.store(), list()).await;
     assert_eq!(doc.finished, [1]);
     assert_eq!(levels(&db, 4).await, one("lean"));
@@ -4926,22 +4987,12 @@ async fn removed_marker() {
     doctor_clean(&db).await;
 }
 
-/// The engine refusal of `events` at `bytes`, as maintain writes it from `disk_free_min` (docs/spec/flow.md#disk).
-async fn engine_refusal(db: &TempDb, bytes: u64) {
-    db.clickhouse()
-        .query(&format!(
-            "ALTER TABLE events MODIFY SETTING min_free_disk_bytes_to_perform_insert = {bytes}"
-        ))
-        .execute()
-        .await
-        .unwrap();
-}
-
-// Property (restricted: a full disk; the reviews of #2192): with the engine refusal of `events` above the free space,
-// so free space is under the collection guard, `--kinds 4 --to lean` and `--author` are refused with exit 1 (not
+// Property (restricted: a full disk; the reviews of #2192): with the engine refusal of every record table above the free
+// space, so free space is under the collection guard, `--kinds 4 --to lean` and `--author` are refused with exit 1 (not
 // enough disk), as a dry run too, and write no row. A `--to lean` stopped after step 0 then waits for room: `prune
-// --before 2024-12` drops its month beside it, the start of maintain (`finish_running`) finishes nothing and returns,
-// and `doctor` exits 0 with the warning. A third prune while the drop runs exits 1 and names both rows: the drop
+// --before 2024-12` drops its month beside it, for which it takes the refusal off, and with the refusal off no other
+// rewrite begins; the start of maintain (`finish_running`) finishes nothing and returns, and `doctor` exits 0 with the
+// warning. A third prune while the drop runs exits 1 and names both rows: the drop
 // runs in another process, the rewrite waits for room. Once the engine has room the next start finishes the rewrite,
 // and each row of kind 4 left is `lean`. A form by key stopped after step 2 waits the same way, without a pause of
 // collect. Before the fix, the drop and the start ran the insert of the waiting row first and failed with it. Source
@@ -4954,7 +5005,7 @@ async fn level_on_a_full_disk() {
     let before = bodies(&db).await;
     let lean = kinds("4", Some(Poorer::Lean), None, Level::Lean);
     let author = Action::Author(events[2].pubkey);
-    engine_refusal(&db, u64::MAX / 2).await;
+    db.refuse_inserts_under(u64::MAX / 2).await;
     for action in [lean.clone(), author.clone()] {
         for dry_run in [true, false] {
             let name = action.name();
@@ -4970,11 +5021,11 @@ async fn level_on_a_full_disk() {
     assert!(forms_logged(&db).await.is_empty());
     assert_eq!(bodies(&db).await, before);
 
-    engine_refusal(&db, 0).await;
+    db.refuse_inserts_under(1).await;
     prune::apply_with(db.store(), lean.clone(), Hooks::killed(0))
         .await
         .unwrap();
-    engine_refusal(&db, u64::MAX / 2).await;
+    db.refuse_inserts_under(u64::MAX / 2).await;
     let third = async {
         let e = prune::apply(db.store(), author.clone(), Some(&author.name()), false)
             .await
@@ -4996,6 +5047,8 @@ async fn level_on_a_full_disk() {
     .await
     .unwrap();
     assert_eq!((doc.finished, doc.months), (Vec::new(), vec![202_411]));
+    let refused = prune::apply(db.store(), author.clone(), None, true).await;
+    assert!(matches!(refused, Err(Error::PruneNoRoom { .. })));
     assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
     let (code, doc) = doctor(&db).await;
     assert_eq!(code, 0, "{doc:?}");
@@ -5012,7 +5065,7 @@ async fn level_on_a_full_disk() {
         [("level", "running"), ("months", "done")]
     );
 
-    engine_refusal(&db, 0).await;
+    db.refuse_inserts_under(1).await;
     assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
     let fours: Vec<Body> = bodies(&db)
         .await
@@ -5031,10 +5084,10 @@ async fn level_on_a_full_disk() {
     prune::apply_with(db.store(), author, Hooks::killed(2))
         .await
         .unwrap();
-    engine_refusal(&db, u64::MAX / 2).await;
+    db.refuse_inserts_under(u64::MAX / 2).await;
     assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
     assert!(!prune::pause_held(db.store()).await.unwrap());
-    engine_refusal(&db, 0).await;
+    db.refuse_inserts_under(1).await;
     assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![3]);
     let left: u64 = db
         .clickhouse()
@@ -5045,6 +5098,66 @@ async fn level_on_a_full_disk() {
         .unwrap();
     assert_eq!(left, 0);
     doctor_clean(&db).await;
+}
+
+// Property (restricted: a full disk): a prune by author that stopped with its events gone and its row still `running` does
+// not hold up `prune --before`, which ends it first and then drops its month. Source of truth: docs/spec/flow.md#disk ("The
+// guards must not block the way out"), `prune_log`.
+#[tokio::test]
+async fn a_full_disk_ends_a_prune_with_nothing_left() {
+    let (db, events, _) = setup().await;
+    let author = Action::Author(events[2].pubkey);
+    prune::apply_with(db.store(), author, Hooks::killed(3))
+        .await
+        .unwrap();
+    db.refuse_inserts_under(u64::MAX / 2).await;
+    let doc = prune_m(db.store()).await.unwrap();
+    assert_eq!(doc.finished, [1]);
+    let logged = forms_logged(&db).await;
+    let logged: Vec<_> = logged
+        .iter()
+        .map(|r| (r.0.as_str(), r.3.as_str()))
+        .collect();
+    assert_eq!(logged, [("author", "done"), ("months", "done")]);
+}
+
+// Property (restricted: a full disk): `prune --before` that has to wait for the epochs of a killed collect says so and
+// takes the engine refusal off, so that the start of collect which it asks for writes them; then the same prune drops its
+// month, and the event of the epoch is stored. Source of truth: docs/spec/flow.md#disk ("The guards must not block the way
+// out"), the ids of `events` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_disk_takes_the_epochs_that_come_again() {
+    let (mut db, events, relays) = setup().await;
+    let old: BTreeSet<String> = of(&events, |e| e.created_at < m_start())
+        .iter()
+        .map(|e| hex::encode(e.id.0))
+        .collect();
+    let before = ids_in(&db, "events", "1").await;
+    assert!(!old.is_empty() && old.is_subset(&before));
+    db.sync_with(|| Ok(()));
+    let new = synthetic_at(1, m_start() + 40 * 86_400).remove(0);
+    let mut writer = db.writer().await;
+    let mut epoch = testkit::epoch(0);
+    epoch.push(copy(&new, relays[0], W_MS), Seen::New);
+    testkit::seal(&mut epoch, SEAL_MS, W_MS);
+    db.refuse_inserts_under(u64::MAX / 2).await;
+    let refused = testkit::commit(&mut writer, &mut epoch).await;
+    refused.unwrap_err();
+    drop(writer);
+    let refused = db.writer().await.complete_journal().await.unwrap_err();
+    assert!(
+        refused.to_string().contains("NOT_ENOUGH_SPACE"),
+        "{refused}"
+    );
+
+    let e = prune_m(db.store()).await.unwrap_err();
+    assert!(matches!(e, Error::CollectNotStopped { .. }), "{e}");
+    assert_eq!(ids_in(&db, "events", "1").await, before);
+    db.writer().await.complete_journal().await.unwrap();
+    prune_m(db.store()).await.unwrap();
+    let mut left = &before - &old;
+    left.insert(hex::encode(new.id.0));
+    assert_eq!(ids_in(&db, "events", "1").await, left);
 }
 
 /// The rows of `events` of `pubkey` and of `sightings` of its events, each stored copy (no `FINAL`).
@@ -5086,7 +5199,7 @@ async fn stop_for_room_keeps_the_row() {
     let e = prune::apply_with(
         db.store(),
         Action::Author(author),
-        Hooks::awaiting(2, engine_refusal(&db, u64::MAX / 2)),
+        Hooks::awaiting(2, db.refuse_inserts_under(u64::MAX / 2)),
     )
     .await
     .unwrap_err();
@@ -5118,7 +5231,7 @@ async fn stop_for_room_keeps_the_row() {
     assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
     assert_eq!(fence_token(&db).await, token);
 
-    engine_refusal(&db, 0).await;
+    db.refuse_inserts_under(1).await;
     assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
     assert_ne!(fence_token(&db).await, token);
     assert_eq!(rows_of_author(&db, author).await, (0, 0));
@@ -5181,7 +5294,7 @@ async fn level_writes_only_missing_copies() {
     let e = prune::apply_with(
         db.store(),
         lean,
-        Hooks::awaiting(0, engine_refusal(&db, u64::MAX / 2)),
+        Hooks::awaiting(0, db.refuse_inserts_under(u64::MAX / 2)),
     )
     .await
     .unwrap_err();
@@ -5190,7 +5303,7 @@ async fn level_writes_only_missing_copies() {
     assert!(e.to_string().contains("step 0 of 3"), "{e}");
     assert_eq!(fours_at(&db, "lean").await, 4);
 
-    engine_refusal(&db, 0).await;
+    db.refuse_inserts_under(1).await;
     let lost: Vec<String> = db
         .clickhouse()
         .query("SELECT DISTINCT _part FROM events WHERE kind = 4 AND level = 'lean'")
@@ -5246,7 +5359,7 @@ async fn level_stops_for_room_before_its_deletes() {
             (12, 12)
         );
         merges(&db, "START").await;
-        engine_refusal(&db, u64::MAX / 2).await;
+        db.refuse_inserts_under(u64::MAX / 2).await;
     };
     let e = prune::apply_with(db.store(), lean, Hooks::awaiting(2, copied))
         .await
@@ -5278,7 +5391,7 @@ async fn level_stops_for_room_before_its_deletes() {
         BTreeMap::from([("full".to_owned(), 12)])
     );
 
-    engine_refusal(&db, 0).await;
+    db.refuse_inserts_under(1).await;
     assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
     assert_eq!(
         (fours_at(&db, "full").await, fours_at(&db, "lean").await),

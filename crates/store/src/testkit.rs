@@ -429,6 +429,23 @@ impl TempDb {
         }
     }
 
+    /// Runs `sql` in the PostgreSQL database of this pair, on a connection of its own, for a caller that cannot wait.
+    pub fn postgres_now(&self, sql: &str) {
+        let url = self.postgres_url();
+        let run = || {
+            let mut runtime = tokio::runtime::Builder::new_current_thread();
+            let runtime = runtime.enable_all().build().expect("a runtime");
+            runtime.block_on(async {
+                let (pg, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+                    .await
+                    .expect("PostgreSQL of BB_TEST_POSTGRES");
+                tokio::spawn(connection);
+                pg.batch_execute(sql).await.expect("the SQL of the test");
+            });
+        };
+        std::thread::scope(|s| s.spawn(run).join()).expect("the SQL ran");
+    }
+
     /// Lets new connections into the PostgreSQL database of this pair, or refuses them (`ALTER DATABASE …
     /// ALLOW_CONNECTIONS`, on an admin connection: PostgreSQL refuses it on the database itself). The open connections
     /// stay: a PostgreSQL that takes no new connection, for this database only.
@@ -796,6 +813,25 @@ impl TempDb {
             .execute()
             .await
             .expect("GRANT INSERT");
+    }
+
+    /// The engine refuses inserts into every record table under `free` bytes of free space, as maintain sets it
+    /// (`disk::apply_engine_setting`): above the free space of the disk, as when the disk filled up after that; 1: the
+    /// disk has room.
+    pub async fn refuse_inserts_under(&self, free: u64) {
+        let ch = self.clickhouse();
+        let record = "SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'record'";
+        let tables: Vec<String> = ch
+            .query(record)
+            .fetch_all()
+            .await
+            .expect("the record tables");
+        for table in tables {
+            let sql = format!(
+                "ALTER TABLE `{table}` MODIFY SETTING min_free_disk_bytes_to_perform_insert = {free}"
+            );
+            ch.query(&sql).execute().await.expect("the engine refusal");
+        }
     }
 
     /// A census that gave its heartbeat at `at`, and whose words of the `active` relays hold for a day from it.

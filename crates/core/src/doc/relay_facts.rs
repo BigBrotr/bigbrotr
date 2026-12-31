@@ -358,7 +358,7 @@ impl KindKept {
 }
 
 impl RelayKeeps {
-    /// `90 d measured`, `no limit seen` or `not audited`; after a comma the kinds that the relay drops sooner: `kind 1: 7 d`,
+    /// `90 d measured`, `no limit seen` or `not asked again yet`; after a comma the kinds that the relay drops sooner: `kind 1: 7 d`,
     /// or their number.
     pub fn measured_label(&self) -> String {
         let whole = match (self.audited_ms, self.horizon_s) {

@@ -5,6 +5,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::MissingWord;
 use super::status::every_key_required;
 use crate::time::{age, at_second};
 
@@ -66,6 +67,19 @@ pub struct FailedTable {
     pub next_ms: Option<i64>,
 }
 
+/// The next try with no time: it runs, or comes as soon as maintain runs.
+const DUE: &str = "the next try is due";
+
+/// Why nobody can say now whether a count failed, by the word of `failed` in `missing`: the state of the jobs is what
+/// maintain last said, in PostgreSQL. A role that does not run is named, and no engine that answers.
+pub fn unknown_failure(word: MissingWord) -> &'static str {
+    match word {
+        MissingWord::NotMeasured => "maintain does not run",
+        MissingWord::NotYet => "maintain has not read the state of its jobs yet",
+        _ => "PostgreSQL does not answer",
+    }
+}
+
 impl FailedTable {
     /// `overlap failed for 2019-12: there was not enough memory for it`; `replication_month waits for overlap, which
     /// failed: there was not enough memory for it`.
@@ -117,7 +131,7 @@ impl FailedTable {
                 let wait = u64::try_from(next.saturating_sub(now_ms)).unwrap_or(0);
                 format!("the next try is at {}, in {}", at_minute(next), age(wait))
             }
-            None => "the next try is due now, or runs".to_owned(),
+            None => DUE.to_owned(),
         }
     }
 
@@ -125,7 +139,7 @@ impl FailedTable {
     pub fn next_at(&self) -> String {
         match self.next_ms {
             Some(next) => format!("the next try is at {}", at_minute(next)),
-            None => "the next try runs or follows this run".to_owned(),
+            None => DUE.to_owned(),
         }
     }
 
@@ -198,7 +212,7 @@ mod tests {
         assert_eq!(
             two.clause(SINCE),
             "overlap waits for relay_day, which failed: there was not enough memory for it; 2 tries since 2026-12-29 \
-             02:54 UTC; the next try is due now, or runs"
+             02:54 UTC; the next try is due"
         );
         assert_eq!(failed(None, &[]).next(SINCE + 3_600_000), None);
         let all = [failed(None, &[]), failed(Some("x"), &[]), failed(None, &[])];

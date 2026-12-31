@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Events made and signed for one acceptance run, with keys made for it (docs/EXIT.md#v0.4 row 3).
+"""Events made and signed for one acceptance run, with keys made for it (tests/acceptance/import.sh).
 
 No BigBrotr code: Python standard library only, with the NIP-01 serialization and the BIP-340 curve of oracle.py.
 

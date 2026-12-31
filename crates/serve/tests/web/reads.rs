@@ -5,6 +5,7 @@ use bigbrotr_serve::{http, web};
 use crate::common::{OPS, app, asked, get, start};
 use crate::first_day::collecting;
 use crate::home::numbers;
+use crate::markup::{tags, within};
 use crate::recorded::{AUTHOR, world_with};
 
 /// The tables with a row for each event, for each of its tags or for each relay that had it.
@@ -85,10 +86,12 @@ async fn no_chart_reads_raw_events() {
         ("/stats/relay-reach", 4),
         ("/stats/relay-census", 6),
         ("/stats/relay-census?by=software", 3),
-        ("/stats/one-group", 11),
+        // the document of the months, and that of the month of the answer, which the line to cite names
+        ("/stats/one-group", 22),
         ("/stats/one-group?by=country", 21),
-        (author.as_str(), 12),
-        (document.as_str(), 8),
+        // one of them is the months that the author has, so that the others open no other one
+        (author.as_str(), 13),
+        (document.as_str(), 9),
         (latest.as_str(), 4),
     ];
     let mark = "SELECT 'the next page'";
@@ -105,7 +108,10 @@ async fn no_chart_reads_raw_events() {
             doors.len() * 2,
         )
         .await;
-    let of_doors = sent.split(|(sql, _)| sql.starts_with(mark)).skip(1);
+    let of_doors: Vec<_> = sent
+        .split(|(sql, _)| sql.starts_with(mark))
+        .skip(1)
+        .collect();
     let raw_of = |sent: &[(String, String)]| -> Vec<String> {
         let is_raw = |table: &str| RAW.iter().any(|raw| table.ends_with(&format!(".{raw}")));
         // the log names no table for a table function, and the marks of a table grow with its rows
@@ -114,7 +120,10 @@ async fn no_chart_reads_raw_events() {
         });
         raw.map(|(sql, _)| sql.clone()).collect()
     };
-    let read: Vec<(usize, Vec<String>)> = of_doors.map(|sent| (sent.len(), raw_of(sent))).collect();
+    let read: Vec<(usize, Vec<String>)> = of_doors
+        .iter()
+        .map(|sent| (sent.len(), raw_of(sent)))
+        .collect();
     assert_eq!(read.len(), doors.len());
     let raw_at = |door: &str| -> &[String] {
         let at = doors.iter().position(|(d, _)| *d == door).unwrap();
@@ -133,12 +142,72 @@ async fn no_chart_reads_raw_events() {
         };
         assert_eq!(raw.len(), wanted, "{door}: {raw:#?}");
     }
-    // one assertion for every page, so that one run says all the numbers
-    let sent: Vec<(&str, usize)> = doors
-        .iter()
-        .zip(&read)
-        .map(|((door, _), (n, _))| (*door, *n))
-        .collect();
-    let is_within = sent.iter().zip(&doors).all(|((_, n), (_, most))| n <= most);
-    assert!(is_within, "{sent:?}");
+    // one assertion for every page, so that one run says all that send more
+    let over = doors.iter().zip(&of_doors);
+    let over = over.filter(|((_, most), sent)| sent.len() > *most);
+    let over = over.map(|((door, most), sent)| {
+        let sent: Vec<&str> = sent.iter().map(|(sql, _)| sql.as_str()).collect();
+        format!("{door}: {} for {most}\n{}", sent.len(), sent.join("\n"))
+    });
+    let over: Vec<String> = over.collect();
+    assert!(over.is_empty(), "{}", over.join("\n\n"));
+}
+
+// Property (`web::every_page_goes_on`): a page ends with two or three links to go on, also where it has nothing to show or
+// where the request is wrong; each leads to a page that answers, and a link to a question has the words of its title. Source
+// of truth: the pages that they lead to, over the same socket.
+#[tokio::test]
+async fn every_page_goes_on() {
+    let db = world_with(&numbers()).await;
+    collecting(&db).await;
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    let moved = get(addr, &format!("/authors/{AUTHOR}")).await;
+    let author = moved.header("location").unwrap().to_owned();
+    let event = format!("/events/{}", crate::recorded::id(3));
+    let holders = format!("{event}?presence=served");
+    let mut leads = std::collections::BTreeMap::new();
+    for (path, status) in [
+        ("/relays", 200),
+        ("/relays?q=nowhere", 200),
+        ("/relays/compare", 200),
+        ("/relays/compare?r=wss://r1.example&r=wss://r2.example", 200),
+        ("/map", 200),
+        ("/relays/wss/r1.example", 200),
+        ("/relays/wss/r1.example?view=sessions", 200),
+        ("/events", 200),
+        ("/events?kinds=x", 400),
+        (event.as_str(), 200),
+        (holders.as_str(), 200),
+        (author.as_str(), 200),
+        ("/kinds", 200),
+        ("/kinds/1", 200),
+        ("/stats", 200),
+        ("/stats/events", 200),
+        ("/coverage", 200),
+        ("/rank", 200),
+        ("/about", 200),
+    ] {
+        let answer = asked(addr, path, OPS).await;
+        assert_eq!(answer.status, status, "{path}: {}", answer.text());
+        let page = tags(answer.text());
+        let links = within(&page, "related").iter();
+        let links: Vec<(String, String)> = links
+            .filter_map(|t| Some((t.get("href")?.to_owned(), t.text.trim().to_owned())))
+            .filter(|(href, _)| !href.starts_with("#s-"))
+            .collect();
+        assert!((2..=3).contains(&links.len()), "{path}: {links:?}");
+        leads.extend(links);
+    }
+    assert!(leads.len() > 15, "{leads:?}");
+    for (href, words) in leads {
+        let answer = asked(addr, &href, OPS).await;
+        assert_eq!(answer.status, 200, "{href}: {}", answer.text());
+        let page = tags(answer.text());
+        let title = page.iter().find(|t| t.name == "h1").unwrap();
+        let is_question = href.starts_with("/stats/");
+        assert!(
+            !is_question || title.text.trim() == words,
+            "{href}: {words}"
+        );
+    }
 }

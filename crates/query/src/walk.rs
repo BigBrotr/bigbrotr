@@ -28,13 +28,15 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{EventBody, EventItem, Marks, ProblemField, SeenOn, Sought, Stored};
 use bigbrotr_core::kinds::RESTRICTED;
+use bigbrotr_core::nip19::Coordinate;
+use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Partition;
 use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::{EventId, Kind};
 use bigbrotr_store::locator::{Locator, Look};
-use bigbrotr_store::lookup::{AT_ONCE, Limit};
+use bigbrotr_store::lookup::{AT_ONCE, Limit, Version, at_once};
 use serde::Deserialize;
 
 use self::estimate::{Cost, of_keys};
@@ -57,6 +59,9 @@ const FOUND: usize = 8_192;
 /// The most rows of one statement of a list of ids, which wants up to a million: a row takes about 200 bytes with its
 /// place in the walk, and serve holds those of a statement together.
 const LISTED: usize = 20_000;
+/// The rows of a list whose bodies are read first (start value). Each can be a wait for the disk, so the pace of a step says
+/// how many rows the next one takes (`next_step`).
+pub(crate) const FIRST: usize = 25;
 /// The most key ranges in one read of `events`: the longest page, one row more, and the row of its cursor again. A plain
 /// statement of them has about 70 KB, and the longest one stays under `FIELD_BYTES`.
 pub(crate) const TERMS: u16 = 502;
@@ -78,7 +83,7 @@ const BODY: &str = "sig, tags, content, level, ins, search_text";
 const IN_ORDER: &str = "SETTINGS read_in_order_use_buffering = 0, max_block_size = 1024";
 /// The most bytes of the events of a page, as JSON (start value, docs/spec/api.md#pagination): serve holds a page until
 /// its client has read it.
-const PAGE_BYTES: u64 = 1 << 20;
+pub(crate) const PAGE_BYTES: u64 = 1 << 20;
 /// The bytes of an item beside its content and its tags, at most.
 const ITEM_BYTES: u64 = 512;
 /// The steps of `log_comment`: `query <plan> estimate` and `query <plan> read`.
@@ -370,6 +375,9 @@ const SET: u64 = 1_000_000;
 /// and holds each in memory for its `DISTINCT`, about 200 bytes (measured on 26.8.73): a quarter of the budget of the
 /// operator, 50 million, would be 10 GB.
 const SORTED: u64 = 2_000_000;
+/// The most current versions that a filter of a relay names by its authors and kinds (start value): all authors that it can
+/// have, each with a few kinds.
+const NAMED: usize = 5_000;
 /// The rows of one granule of `by_time`: what the place of one body costs in each part of the table.
 const OF_TIME: u64 = 1_024;
 
@@ -721,6 +729,14 @@ impl Source {
     }
 }
 
+/// The rows that the next step of a list takes, one at least: as many as half of the time `left` is enough for, at the pace
+/// of a step that took `took` for `rows`.
+pub(crate) fn next_step(rows: usize, took: Duration, left: Duration) -> usize {
+    let rows = u64::try_from(rows).unwrap_or(u64::MAX);
+    let next = count::in_time(rows, took, left / 2);
+    usize::try_from(next).unwrap_or(usize::MAX).max(1)
+}
+
 /// The (`created_at`, id or id prefix in lower-case hex) of a row: the order of a walk.
 type Group = (u64, String);
 
@@ -814,6 +830,8 @@ pub(crate) struct Reads<'q> {
     relay: Vec<u32>,
     /// What `current_versions` found, read once.
     current: Option<Vec<Option<Loc>>>,
+    /// What `last_day` found.
+    day: Option<u16>,
     /// What is known of the requests about the items so far.
     marked: Option<Asked>,
     /// The search of the filter.
@@ -928,6 +946,7 @@ impl<'q> Reads<'q> {
             full: None,
             relay: Vec::new(),
             current: None,
+            day: None,
             marked: None,
             question,
             is_served: false,
@@ -1102,6 +1121,9 @@ impl<'q> Reads<'q> {
             Some(Plan::Address) => take(self.by_coordinates(f, page).await?),
             // `by_arrival` reads it
             Some(_) => return Err(self.too_broad(TooBroad::NoPath, fix(f))),
+            None if let Some(of) = self.named(f) => {
+                self.by_name(f, page, &of, want, take).await?;
+            }
             None => {
                 let paths = path.map_or_else(|| self.paths(f), |path| vec![path]);
                 match self.newest_first(f, page, paths, want, &mut take).await {
@@ -1119,6 +1141,80 @@ impl<'q> Reads<'q> {
             }
         }
         Ok(())
+    }
+
+    /// The replaceable events that `f` names by its authors and kinds, where it asks a relay for no others: each has one
+    /// version to serve, and `current` leads to it.
+    fn named(&self, f: &Filter) -> Option<Vec<Coordinate>> {
+        let is_replaceable = |kind: &u16| Kind(*kind).class() == Some(KindClass::Replaceable);
+        let is_named = self.is_served
+            && self.share == Share::Open
+            && f.search.is_none()
+            && f.relay.is_none()
+            && !f.kinds.is_empty()
+            && f.kinds.iter().all(is_replaceable)
+            && (1..=NAMED).contains(&(f.authors.len() * f.kinds.len()));
+        is_named.then(|| {
+            let of_kind = |kind: &u16| {
+                let kind = Kind(*kind);
+                f.authors.iter().map(move |pubkey| Coordinate {
+                    kind,
+                    pubkey: *pubkey,
+                    d: String::new(),
+                })
+            };
+            f.kinds.iter().flat_map(of_kind).collect()
+        })
+    }
+
+    /// `named`: the current version of each of `of`, then the bodies of the newest ones, as many as the page lacks at a time.
+    async fn by_name<T: Item>(
+        &mut self,
+        f: &Filter,
+        page: Option<Key>,
+        of: &[Coordinate],
+        want: Option<usize>,
+        mut take: impl FnMut(Vec<T>),
+    ) -> Result<(), ReadError> {
+        self.plan = Plan::Address;
+        self.first.get_or_insert(self.plan);
+        let current = self.current(f, of).await?;
+        let place = |loc: &Loc| (Reverse(loc.created_at), loc.idp.clone());
+        let after = page.map(|page| (Reverse(page.at), hex::encode(page.id.0)));
+        let is_asked = |loc: &Loc| {
+            f.since.is_none_or(|since| loc.created_at >= since)
+                && f.until.is_none_or(|until| loc.created_at <= until)
+                && after.as_ref().is_none_or(|after| place(loc) > *after)
+        };
+        let mut locs: Vec<Loc> = current.into_iter().flatten().filter(is_asked).collect();
+        locs.sort_by_cached_key(place);
+        let (mut rest, mut have) = (locs.as_slice(), 0);
+        let mut n = want.unwrap_or(usize::MAX);
+        while !rest.is_empty() && self.full.is_none() && want.is_none_or(|want| have < want) {
+            let (part, others) = rest.split_at(n.min(TERMS.into()).min(rest.len()));
+            let ids: Vec<String> = part.iter().map(|loc| loc.idp.clone()).collect();
+            let rows: Vec<T> = self.bodies(f, page, part, &Member::Ids(&ids)).await?;
+            have += rows.len();
+            self.held += rows.iter().map(Item::bytes).sum::<u64>();
+            take(rows);
+            let last = part.last().map(|loc| (loc.created_at, loc.idp.clone()));
+            self.at = self.full.or(last.as_ref().map(end_of)).or(self.at);
+            // the versions that the page lacks now are of bodies without their content
+            (rest, n) = (others, usize::MAX);
+        }
+        Ok(())
+    }
+
+    /// The last closed insert day of the table `current`, read once for a request; 0 before the first one, and while the
+    /// table is not whole, as after the engine lost a part of it: then every version is read.
+    async fn last_day(&mut self, f: &Filter) -> Result<u16, ReadError> {
+        if let Some(day) = self.day {
+            return Ok(day);
+        }
+        let sql = "SELECT max(if(state = 'ok', done_ins, 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'current'";
+        let day = self.read::<u16>(sql, f).await?.first().copied();
+        self.day = day;
+        Ok(day.unwrap_or(0))
     }
 
     /// The paths of a walk of `f`. A party reads by its keys alone, and the words of a search on the bodies that they lead
@@ -1719,14 +1815,37 @@ impl<'q> Reads<'q> {
         self.seen_on_relay(f, rows).await
     }
 
-    /// The current version of each coordinate of `f`, in their order, its whole id as `idp` of its key range: the read of
-    /// `store::lookup`, once for a request.
+    /// The current version of each coordinate of `f`, in their order, once for a request.
     async fn current_versions(&mut self, f: &Filter) -> Result<Vec<Option<Loc>>, ReadError> {
         if let Some(current) = &self.current {
             return Ok(current.clone());
         }
-        let mut current = Vec::with_capacity(f.coordinates.len());
-        for part in f.coordinates.chunks(AT_ONCE) {
+        let current = self.current(f, &f.coordinates).await?;
+        self.current = Some(current.clone());
+        Ok(current)
+    }
+
+    /// The current version of each of `of`, in their order, its whole id as `idp` of its key range: a read of
+    /// `store::lookup`. That of an address is `versions`, as at every other door of one: a removal by id leaves its row in the
+    /// table `current` until the next rebuild, and the answer would show that something was there.
+    async fn current(
+        &mut self,
+        f: &Filter,
+        of: &[Coordinate],
+    ) -> Result<Vec<Option<Loc>>, ReadError> {
+        let mut current = Vec::with_capacity(of.len());
+        if of.is_empty() {
+            return Ok(current);
+        }
+        let day = match self.is_served {
+            true => Some(self.last_day(f).await?),
+            false => None,
+        };
+        let mut others = of;
+        while !others.is_empty() {
+            let n = day.map_or(AT_ONCE.min(others.len()), |_| at_once(others));
+            let part;
+            (part, others) = others.split_at(n);
             // the engine takes 0 for no limit
             let room = (self.budget.max_rows_to_read - self.kept.0).saturating_sub(self.spent);
             if room == 0 {
@@ -1737,7 +1856,13 @@ impl<'q> Reads<'q> {
                 max_time: self.remaining(f)?,
             });
             // on the heap: every read of the walk holds this one
-            let read = Box::pin(self.q.door(rest).versions(part)).await;
+            let door = self.q.door(rest);
+            let read = match day {
+                Some(day) => Box::pin(door.current(day, part)).await,
+                None => Box::pin(door.versions(part)).await.map(|(versions, read)| {
+                    (versions.into_iter().map(|of| of.current).collect(), read)
+                }),
+            };
             let (versions, read) = read.map_err(|e| {
                 let of = Some(self.rows(self.spent));
                 match e.limit() {
@@ -1751,16 +1876,16 @@ impl<'q> Reads<'q> {
             if !self.has_room(0) {
                 return Err(self.too_broad(TooBroad::Versions, fix(f)));
             }
-            current.extend(part.iter().zip(versions).map(|(c, of)| {
-                of.current.map(|v| Loc {
+            let loc = |(c, v): (&Coordinate, Option<Version>)| {
+                v.map(|v| Loc {
                     kind: c.kind.0,
                     created_at: v.created_at,
                     pk: hex::encode(&c.pubkey.0[..8]),
                     idp: hex::encode(v.id.0),
                 })
-            }));
+            };
+            current.extend(part.iter().zip(versions).map(loc));
         }
-        self.current = Some(current.clone());
         Ok(current)
     }
 
@@ -2412,6 +2537,17 @@ fn event_id(text: &str) -> Result<EventId, ReadError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Property: the next step of a list is as long as half of the time that is left is enough for at the pace of the step
+    // before, and never empty. Source of truth: the times written here.
+    #[test]
+    fn the_pace_of_a_list() {
+        let ms = Duration::from_millis;
+        assert_eq!(next_step(25, ms(1_000), ms(4_000)), 50);
+        assert_eq!(next_step(25, ms(10), ms(4_990)), 6_237);
+        assert_eq!(next_step(25, ms(4_900), ms(100)), 1);
+        assert_eq!(next_step(25, Duration::ZERO, Duration::ZERO), 1);
+    }
 
     fn tagged(values: Vec<String>) -> Filter {
         let mut f = Filter {

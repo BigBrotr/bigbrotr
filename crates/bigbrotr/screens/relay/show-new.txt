@@ -6,9 +6,9 @@ state       ◌ active    not known yet
 discovered  2024-03-11 08:02:51 UTC · source event
 live        socket probe · sockets live 0, history 0
             no live session
-keeps       not audited
-access      not measured by this installation
+keeps       not asked again yet
+access      not measured here
 writes      not tested
-declared    not yet: after the next count
+declared    not counted yet
 more:       bigbrotr stats relay wss://relay.example.com
             bigbrotr relay show wss://relay.example.com -v

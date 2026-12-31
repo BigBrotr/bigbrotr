@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{
-    CheckItem, ChecksDoc, EventDoc, Nip11VersionDoc, Nip11VersionsDoc, ProblemField,
+    CheckItem, ChecksDoc, EventDoc, MissingWord, Nip11VersionDoc, Nip11VersionsDoc, ProblemField,
     RelayCountsDoc, RelayDoc, RelaysBy, RelaysDoc, SessionsDoc, Sought,
 };
 use bigbrotr_core::time::{Axis, Time};
@@ -381,7 +381,25 @@ impl Rest {
         }
     }
 
-    /// The first half of the time that is left, for reads that an answer can do without.
+    /// What `reads` gives as an extra of an answer (docs/spec/api.md#extras): it has the first half of the time that is left,
+    /// and the word of `missing` stands in its place where this or another limit of the budget ends it.
+    pub(crate) async fn extra<T, E: Unfit>(
+        self,
+        reads: impl AsyncFnOnce(Rest) -> Result<T, E>,
+    ) -> Result<Result<T, MissingWord>, E> {
+        let rest = self.half();
+        // as `within`: with no time left the reads do not start
+        if rest.ends <= Instant::now() {
+            return Ok(Err(MissingWord::OverBudget));
+        }
+        match tokio::time::timeout_at(rest.ends.into(), reads(rest)).await {
+            Err(_) => Ok(Err(MissingWord::OverBudget)),
+            Ok(Err(e)) if e.is_unfit() => Ok(Err(MissingWord::OverBudget)),
+            Ok(read) => read.map(Ok),
+        }
+    }
+
+    /// The first half of the time that is left, for several reads that share one part of it.
     pub(crate) fn half(self) -> Rest {
         let now = Instant::now();
         let left = self.ends.saturating_duration_since(now);
@@ -411,6 +429,23 @@ impl Rest {
         tokio::time::timeout_at(self.ends.into(), reads)
             .await
             .unwrap_or_else(|_| Err(late("the time of the request")))
+    }
+}
+
+/// An error of a read that can have passed a limit of its budget.
+pub(crate) trait Unfit {
+    fn is_unfit(&self) -> bool;
+}
+
+impl Unfit for LookupError {
+    fn is_unfit(&self) -> bool {
+        self.limit().is_some()
+    }
+}
+
+impl Unfit for ReadError {
+    fn is_unfit(&self) -> bool {
+        matches!(self, ReadError::QueryTooBroad { .. })
     }
 }
 
@@ -451,7 +486,7 @@ fn in_order(
         Some((since, until)) if after.is_none() && at(since) > at(until) => {
             Err(invalid(vec![ProblemField::new(
                 "since",
-                "after until".to_owned(),
+                "it is after until".to_owned(),
             )]))
         }
         _ => Ok(()),
@@ -501,3 +536,6 @@ pub(crate) fn refused(
         fits: None,
     }
 }
+
+#[cfg(test)]
+mod tests;

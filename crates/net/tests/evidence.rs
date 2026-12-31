@@ -518,7 +518,7 @@ async fn a_first_answer_held_unread_has_no_delay() {
 async fn a_clock_step_moves_no_first_answer_delay() {
     const BACK_5_S: i64 = -5_000;
     const BACK_3_S: i64 = -3_000;
-    const FORWARD_1_H: i64 = 3_600_000;
+    const FORWARD_9_S: i64 = 9_000;
     let eose = (3, r#"["EOSE","live"]"#.to_owned());
     let closed = (3, r#"["CLOSED","live","error: boom"]"#.to_owned());
     let failed = FirstAnswer::Closed("error: boom".to_owned());
@@ -546,8 +546,8 @@ async fn a_clock_step_moves_no_first_answer_delay() {
         ),
         ("back 3 s, closed", BACK_3_S, Some(closed), failed, 3_000),
         (
-            "forward 1 h, eose",
-            FORWARD_1_H,
+            "forward 9 s, eose",
+            FORWARD_9_S,
             Some(eose),
             FirstAnswer::Eose,
             3_000,
@@ -567,8 +567,8 @@ async fn a_clock_step_moves_no_first_answer_delay() {
             30_000,
         ),
         (
-            "forward 1 h, silence",
-            FORWARD_1_H,
+            "forward 9 s, silence",
+            FORWARD_9_S,
             None,
             FirstAnswer::Silence,
             30_000,

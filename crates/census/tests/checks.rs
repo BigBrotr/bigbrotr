@@ -1023,7 +1023,7 @@ mod host {
     // end of the hour the census has had its part again. In any time the stored census `open` and `nip11` rows and the connections of collect are at most 12 to a relay and one
     // more each 5 min, and 60 to the host and one more each minute, and together they are the count of the budget rows.
     // Source of truth: docs/spec/census.md#pace, rules 2 and 6 (the connections counted from `checks` are those of the
-    // budget) and #host-part (the part of 10), docs/spec/collect.md#limits, docs/EXIT.md#v0.3 row 11; the `checks` rows
+    // budget) and #host-part (the part of 10), docs/spec/collect.md#limits; the `checks` rows
     // read with SQL, the counts of `relay_status` read with `Coordination::host`, and the upgrades that the replay relays
     // counted.
     #[tokio::test]
@@ -1944,23 +1944,27 @@ mod pace {
         assert_eq!(first_times(&seen), [0, 1_000, 60_000, 0, 1_000, 60_000]);
     }
 
-    // Property: the alias tests take their requests under the same ceiling: of two due endpoints of one host (its root
-    // and `/v1`), the first gets the `REQ` of its random path at 0 and the two of its comparison together once the
-    // minute has room for both, and the second the `REQ` of its random path a minute after those; each `REQ` goes out at
-    // the instant of its upgrade, and each endpoint gets its row. Source of truth: the census column of
-    // docs/spec/collect.md#limits (requests 2 a minute), step 3 of docs/spec/census.md#alias-test (both `REQ`s at the
-    // same moment); the upgrades and `REQ`s that the replay relay counted, read at each time of a clock that moves only
-    // while the census waits on it, and the rows read with SQL.
+    // Property: the alias tests take their requests under the same ceiling: the first four `REQ`s of a due endpoint, of
+    // its made-up path, of the relay that it reaches and of two addresses there, go out two a minute, each at the instant
+    // of its upgrade, and the endpoint gets its row. Source of truth: the census column of
+    // docs/spec/collect.md#limits (requests 2 a minute); the upgrades and `REQ`s that the replay relay counted, read at
+    // each time of a clock that moves only while the census waits on it, and the rows read with SQL.
     #[tokio::test]
     async fn step_1_takes_the_census_ceiling() {
         let db = TempDb::new().await;
-        let net = Server::spawn(config(1, Vec::new())).await.unwrap();
+        // Enough events that one look decides.
+        let net = Server::spawn(Config {
+            corpus: bigbrotr_replay::fixtures::synthetic(100),
+            ..config(1, Vec::new())
+        })
+        .await
+        .unwrap();
         let mut hosts = Fixed::default();
         hosts
             .0
             .insert("one.test".into(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
         let port = net.addr(0).port();
-        for path in ["/a", "/v1/a"] {
+        for path in ["/a", "/b", "/c"] {
             let url = format!("ws://one.test:{port}{path}");
             relay(&db, &url, "active", "up").await;
         }
@@ -1984,10 +1988,11 @@ mod pace {
         passed.unwrap();
         let at = first_times(&seen);
         assert_eq!(at[..4], at[4..]);
-        assert!(at[0] == 0 && at[1] == at[2], "{at:?}");
-        assert!((60_000..61_000).contains(&at[1]), "{at:?}");
-        assert!((120_000..122_000).contains(&at[3]), "{at:?}");
-        assert_eq!(catch_all_rows(&db).await, 2);
+        assert!(at[0] == 0 && at[1] < 60_000, "{at:?}");
+        for (first, third) in [(at[0], at[2]), (at[1], at[3])] {
+            assert!((60_000..122_000).contains(&(third - first)), "{at:?}");
+        }
+        assert_eq!(catch_all_rows(&db).await, 1);
     }
 }
 

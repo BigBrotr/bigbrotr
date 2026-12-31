@@ -4,12 +4,14 @@
 use askama::Template;
 use bigbrotr_core::Kind;
 use bigbrotr_core::doc::{Against, Compare, MonthCoverage, Period};
+use bigbrotr_core::kinds::Family;
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 
+use super::Answered;
 use super::own::{Own, month_of};
-use super::periods::{Point, State, coverage_of};
-use crate::web::blocks::{Answer, failed};
+use super::periods::{Point, State, coverage_of, is_low};
+use crate::web::blocks::{Answer, Shown, failed};
 use crate::web::fmt::{self, Reading};
 use crate::web::head::Context;
 use crate::web::home::month_said;
@@ -21,10 +23,9 @@ pub(super) fn reading(
     (then, now): (&str, &str),
     has_changed: bool,
 ) -> Reading {
-    match [then, now].map(|month| coverage_of(coverage, month)) {
-        [Some(then), Some(now)] => Reading::of((then.low_coverage, now.low_coverage), has_changed),
-        _ => Reading::Unknown,
-    }
+    let of_month = |month| coverage_of(coverage, month).map(|of| of.low_coverage);
+    let [then, now] = [then, now].map(|month| is_low(of_month(month)));
+    Reading::of((then, now), has_changed)
 }
 
 /// `November`, for the month before; `November 2025`, for a year before.
@@ -70,13 +71,17 @@ pub(super) struct Said<'a> {
 impl Said<'_> {
     /// The number of the month `of`, with that of the period that ended last or still runs beside it. `points`: those of
     /// the chart.
-    pub(super) fn answer(&self, points: &[Point], of: Option<&AnswerMonth<'_>>) -> Option<Html> {
+    pub(super) fn answer(
+        &self,
+        points: &[Point],
+        of: Option<&AnswerMonth<'_>>,
+    ) -> Option<Answered> {
         let of = of?;
         let (value, then) = match &of.now {
             Ok(now) => now.as_ref()?,
             Err(e) => {
                 let of = format!("{} of {}", self.of, month_said(of.month));
-                return Some(failed(&of, e));
+                return Some(failed(Some(&of), e).into());
             }
         };
         let newest = points.last().and_then(|point| {
@@ -85,7 +90,7 @@ impl Said<'_> {
             let words = match (self.period, point.state) {
                 (Period::Day, state) => format!("on {day}{}", state.words()),
                 (Period::Week, state) => format!("in the week of {day}{}", state.words()),
-                (Period::Month, State::Running) if month != of.month => {
+                (Period::Month, State::Running { .. }) if month != of.month => {
                     format!("in {}{}", month_said(&month), point.state.words())
                 }
                 (Period::Month, _) => return None,
@@ -93,9 +98,9 @@ impl Said<'_> {
             Some((fmt::number(point.value), words))
         });
         // a month that runs stands against none: it has fewer days
-        let change = then.as_ref().filter(|_| of.state != State::Running);
+        let change = then.as_ref().filter(|_| !of.state.is_running());
         let answer = Answer {
-            value: fmt::rounded(*value),
+            value: Shown::Count(*value),
             words: fmt::said(&format!(
                 "{} in {}{}",
                 (self.what)(*value),
@@ -111,12 +116,52 @@ impl Said<'_> {
 
 /// The heads of the two columns of a request with `compare`.
 pub(super) fn heads(compare: Option<Compare>) -> Vec<String> {
-    let of = match compare {
-        None => return Vec::new(),
-        Some(Compare::Previous) => "the period before",
-        Some(Compare::Year) => "a year before",
+    let of = compare.map(then_name);
+    of.map_or_else(Vec::new, |of| vec![of.to_owned(), "change".to_owned()])
+}
+
+/// The name of the other period of a request with `compare`.
+pub(super) fn then_name(compare: Compare) -> &'static str {
+    match compare {
+        Compare::Previous => "the period before",
+        Compare::Year => "a year before",
+    }
+}
+
+/// The number of the other period, for the chart.
+pub(super) fn then_drawn<C>(of: Option<&Against<C>>, value: impl Fn(&C) -> f64) -> Option<f64> {
+    of?.compared.as_ref().map(value)
+}
+
+/// The same for a share, where a change would read as points.
+pub(super) fn heads_of_share(compare: Option<Compare>) -> Vec<String> {
+    let mut heads = heads(compare);
+    if let Some(change) = heads.last_mut() {
+        "relative change".clone_into(change);
+    }
+    heads
+}
+
+/// The share of the other month under the answer: "October: 21.4 %". `of`: its month and its share.
+pub(super) fn share_then<C>(
+    against: Option<&Against<C>>,
+    compare: Option<Compare>,
+    of: impl Fn(&C) -> (String, f64),
+) -> Option<Html> {
+    let against = against?;
+    let (month, share) = against.compared.as_ref().map(of)?;
+    let month = then_said(&format!("{month}-01"), compare);
+    let why = if against.coverage_changed {
+        format!(", {}", fmt::APART)
+    } else {
+        String::new()
     };
-    vec![of.to_owned(), "change".to_owned()]
+    Some(fmt::said(&format!("{month}: {}{why}", percent(share))))
+}
+
+/// `21.4 %`, as the numbers of a chart print a share; nothing for one that is no number.
+pub(super) fn percent(share: f64) -> String {
+    fmt::percent(share).map_or_else(String::new, |share| format!("{share} %"))
 }
 
 /// Their cells: the number of the other period, and the change on it, which is that of the document.
@@ -125,7 +170,7 @@ pub(super) fn against<C>(of: Option<&Against<C>>, value: impl Fn(&C) -> String) 
         return Vec::new();
     };
     let change = match of.change {
-        Some(_) if of.coverage_changed => "read from other relays".to_owned(),
+        Some(_) if of.coverage_changed => fmt::APART.to_owned(),
         Some(change) => signed(change),
         None => String::new(),
     };
@@ -141,21 +186,25 @@ pub(super) fn signed(change: f64) -> String {
 /// Of how many relays the numbers of a month are.
 pub(super) struct Denominator<'a> {
     pub month: &'a str,
-    pub covered: u64,
-    pub collected: u64,
+    /// The relays that covered it, and those that were collected; `None`: history asked none of them for it.
+    pub relays: Option<(u64, u64)>,
     pub is_low: bool,
     /// The coverage is that of one kind.
     pub kind: Option<u16>,
 }
 
 impl<'a> Denominator<'a> {
-    pub(super) fn of(coverage: &'a [MonthCoverage], month: &str) -> Option<Denominator<'a>> {
-        let of = coverage_of(coverage, month)?;
-        Some(Denominator {
-            month: &of.month,
-            covered: of.relays_covered,
-            collected: of.relays_collected,
-            is_low: of.low_coverage,
+    /// `None`: the month has no number (`has_number`) and no coverage, so there is nothing to say of its relays.
+    pub(super) fn of(
+        coverage: &[MonthCoverage],
+        month: &'a str,
+        has_number: bool,
+    ) -> Option<Denominator<'a>> {
+        let of = coverage_of(coverage, month);
+        (has_number || of.is_some()).then(|| Denominator {
+            month,
+            relays: of.map(|of| (of.relays_covered, of.relays_collected)),
+            is_low: is_low(of.map(|of| of.low_coverage)),
             kind: None,
         })
     }
@@ -164,22 +213,18 @@ impl<'a> Denominator<'a> {
     pub(super) fn line(&self, context: &Context) -> Html {
         #[derive(Template)]
         #[template(
-            source = r#"{% if is_none %}No relay was collected in {{ month }}{% else %}{{ covered }} of {{ collected }} collected relays {% if let Some(href) = href %}<a href="{{ href }}">covered</a>{% else %}covered{% endif %} {{ month }}{% endif %}{% if let Some(kind) = kind %} for kind {{ kind }}{% endif %}{% if is_low && !is_none %}: low coverage{% endif %}"#,
+            source = r#"{% match relays %}{% when None %}No relay was asked for the history of {{ month }}{% when Some((_, 0)) %}No relay was collected in {{ month }}{% when Some((covered, collected)) %}{{ fmt::number(covered) }} of {{ fmt::number(collected) }} collected relays {% if let Some(href) = href %}<a href="{{ href }}">covered</a>{% else %}covered{% endif %} {{ month }}{% endmatch %}{% if let Some(kind) = kind %} for kind {{ kind }}{% endif %}{% if is_low %}: low coverage{% endif %}"#,
             ext = "html"
         )]
         struct ReadFrom {
-            is_none: bool,
-            covered: Html,
-            collected: Html,
+            relays: Option<(u64, u64)>,
             href: Option<String>,
             month: String,
             kind: Option<Html>,
             is_low: bool,
         }
         Html::of(&ReadFrom {
-            is_none: self.collected == 0,
-            covered: fmt::number(self.covered),
-            collected: fmt::number(self.collected),
+            relays: self.relays,
             href: context.to("/coverage", &format!("?month={}", self.month)),
             month: month_said(self.month),
             kind: self.kind.map(|kind| context.kind_link(kind)),
@@ -205,23 +250,28 @@ pub(super) fn of_which(own: &Own) -> Option<String> {
             .flat_map(|v| v.split(','))
             .collect()
     };
-    let families = of("family");
-    let (one, many, words) = if families.is_empty() {
+    let name = |word| {
+        let of = Family::ALL.into_iter().find(|of| of.as_str() == word);
+        of.map_or(word, |of| of.name())
+    };
+    let families: Vec<&str> = of("family").into_iter().map(name).collect();
+    // the name of a family can have a comma of its own
+    let (one, many, words, between) = if families.is_empty() {
         let mut kinds = of("kinds");
         kinds.sort_by_key(|kind| kind.trim().parse::<u16>().ok());
         kinds.dedup();
-        ("kind", "kinds", kinds)
+        ("kind", "kinds", kinds, ", ")
     } else {
-        ("the family", "the families", families)
+        ("the family", "the families", families, "; ")
     };
     match words.len() {
         0 => None,
-        1 => Some(format!("{one} {}", words.join(", "))),
+        1 => Some(format!("{one} {}", words.join(between))),
         n if n > NAMED => {
-            let first = words.get(..NAMED)?.join(", ");
+            let first = words.get(..NAMED)?.join(between);
             let more = u64::try_from(n - NAMED).unwrap_or_default();
             Some(format!("{many} {first} and {} more", fmt::count(more)))
         }
-        _ => Some(format!("{many} {}", words.join(", "))),
+        _ => Some(format!("{many} {}", words.join(between))),
     }
 }

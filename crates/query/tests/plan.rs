@@ -12,17 +12,18 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::EventsDoc;
 use bigbrotr_core::nip19::{Coordinate, Input};
-use bigbrotr_core::{EventId, Kind, PubKey};
+use bigbrotr_core::{Digest, EventId, Kind, PubKey, Sha256};
 use bigbrotr_query::{Budget, Cursor, Filter, Newest, Query, ReadError, plan};
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::testkit::{self, TempDb};
 use common::fixture::{A2, A3, A4, Ev, TWIN1, fixture, id_of, insert_events, tag};
 use common::whole::Whole as _;
 use common::{
-    A1, ALL, ANSWER, INS, Reads, T0, bodies, budget, by, counted, database, direct, filter, ids_of,
-    next_of, now, query, query_on, rebuild, rows, run, too_broad, with_limit,
+    A1, ALL, ANSWER, INS, Reads, T0, bodies, budget, by, counted, database, direct, done, filter,
+    ids_of, next_of, now, query, query_on, rebuild, rows, run, too_broad, with_limit,
 };
 use futures_util::future::join_all;
+use serde_json::json;
 
 /// The author of the 1,000 addresses of `limits_run`.
 const A5: &str = "5555555555555555555555555555555555555555555555555555555555555555";
@@ -648,6 +649,40 @@ async fn every_door_has_one_current_version() {
     );
     assert_eq!(event.versions.map(NonZeroU64::get), Some(2));
     assert_eq!(profile.versions.get(), 2);
+}
+
+// Property: an address whose newest version was removed by its id has the one before it, and one whose only version was
+// removed is `not_found`, as an address that never had one, although the table `current` names the removed ones until its next
+// rebuild. Source of truth: the bodies written here, and docs/spec/data.md#stays-removed (a removed event leaves no answer).
+#[tokio::test]
+async fn a_removed_version_is_not_the_current_one() {
+    let db = database().await;
+    let day = u64::try_from(INS).unwrap() * 86_400;
+    bodies(
+        &db,
+        "kept",
+        1,
+        ["0", &format!("unhex('{A1}')"), &day.to_string(), "[]"],
+    )
+    .await;
+    for author in [A1, A2] {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO current SELECT 0, unhex('{author}'), '', ({day} + 5, bitNot(SHA256('removed {author}'))), 2"
+            ),
+        )
+        .await;
+    }
+    done(&db, "current", INS, "ok").await;
+    rebuild(&db, &ALL).await;
+    let addresses = [A1, A2, A3].map(|author| format!("0:{author}:"));
+    let f = filter(&json!({ "coordinates": addresses }).to_string());
+    let q = query(&db).await;
+    let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
+    let kept = hex::encode(Sha256::digest("kept0"));
+    assert_eq!(ids_of(&page), [kept]);
+    assert_eq!(page.not_found.as_deref(), Some(&addresses[1..]));
 }
 
 // Property: each page item has the fields of its level, `as_of_ms` and `plan` are on every page, and the boundary

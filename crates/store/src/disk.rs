@@ -153,6 +153,12 @@ fn float(x: u64) -> f64 {
     x as f64
 }
 
+// The part under one byte is no free space.
+#[allow(clippy::as_conversions)]
+fn whole(x: f64) -> u64 {
+    x as u64
+}
+
 /// `x × n / d` without overflow; a result above `u64::MAX` is `u64::MAX`.
 fn scale(x: u64, n: u64, d: u64) -> u64 {
     u64::try_from(u128::from(x) * u128::from(n) / u128::from(d)).unwrap_or(u64::MAX)
@@ -322,6 +328,11 @@ struct EngineSetting {
 }
 
 impl EngineSetting {
+    const OFF: EngineSetting = EngineSetting {
+        bytes: 0,
+        ratio: 0.0,
+    };
+
     fn of(min: DiskFreeMin, parts: &[PartitionSize]) -> EngineSetting {
         match min {
             DiskFreeMin::Auto => EngineSetting {
@@ -339,6 +350,11 @@ impl EngineSetting {
                 ratio: f64::from(p) / 100.0,
             },
         }
+    }
+
+    /// The free space under which the engine refuses, on a disk of `total` bytes.
+    fn under(&self, total: u64) -> u64 {
+        self.bytes.max(whole(self.ratio * float(total)))
     }
 
     /// Whether a table with `has` keeps it. The value of `"auto"` falls when a merge removes rows of the largest
@@ -359,46 +375,92 @@ fn step_up(bytes: u64) -> u64 {
     bytes.div_ceil(step).saturating_mul(step)
 }
 
-/// Writes the engine refusal of `min` into each record table that does not hold it (`is_kept_by`), with `ALTER TABLE … MODIFY
-/// SETTING` (per table on ClickHouse 26.8), so a new `"auto"` value reaches the engine without a `migrate` run. The
-/// store is the admin user. maintain calls it at its tick (docs/spec/flow.md#disk). Returns the tables it changed.
-pub async fn apply_engine_setting(store: &Store, min: DiskFreeMin) -> Result<Vec<String>, Error> {
-    let want = EngineSetting::of(min, &partitions(store).await?);
-    let at = "write the engine refusal";
+/// The names of the record tables, for `refusals`.
+const RECORD: &str = "SELECT name FROM system.tables \
+                      WHERE database = currentDatabase() AND storage_policy = 'record'";
+
+/// The engine refusal of each table that the query `tables` names.
+async fn refusals(store: &Store, tables: &str) -> Result<Vec<(String, EngineSetting)>, Error> {
     // A table setting shows only in `engine_full`; an unset one is the server default 0 (system.merge_tree_settings
     // holds the server defaults, not the table values). The engine writes that text for each table that `name` leaves:
     // with the policy as the only filter that is every one of the database, 75 ms in place of 15.
-    let tables: Vec<(String, u64, f64)> = store
+    let rows: Vec<(String, u64, f64)> = store
         .clickhouse()
-        .query(
+        .query(&format!(
             "SELECT name, \
                toUInt64OrZero(extract(engine_full, 'min_free_disk_bytes_to_perform_insert = ([0-9]+)')), \
                toFloat64OrZero(extract(engine_full, 'min_free_disk_ratio_to_perform_insert = ([0-9.e+-]+)')) \
-             FROM system.tables WHERE database = currentDatabase() AND name IN \
-               (SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'record') \
-             ORDER BY name",
-        )
+             FROM system.tables WHERE database = currentDatabase() AND name IN ({tables}) ORDER BY name"
+        ))
         .fetch_all()
         .await
-        .map_err(ch_error(at))?;
+        .map_err(ch_error("read the engine refusal"))?;
+    let of = |(table, bytes, ratio)| (table, EngineSetting { bytes, ratio });
+    Ok(rows.into_iter().map(of).collect())
+}
+
+/// The free space under which the engine refuses inserts into `table`, on a disk of `total` bytes; 0: never.
+pub(crate) async fn refusal(store: &Store, table: &str, total: u64) -> Result<u64, Error> {
+    let refusals = refusals(store, &format!("'{table}'")).await?;
+    Ok(refusals.first().map_or(0, |(_, has)| has.under(total)))
+}
+
+/// Writes `want` into `table`, with `ALTER TABLE … MODIFY SETTING`: per table on ClickHouse 26.8.
+async fn refuse(store: &Store, table: &str, want: EngineSetting) -> Result<(), Error> {
+    store
+        .clickhouse()
+        .query(&format!(
+            "ALTER TABLE `{table}` MODIFY SETTING min_free_disk_bytes_to_perform_insert = {}, \
+             min_free_disk_ratio_to_perform_insert = {}",
+            want.bytes, want.ratio
+        ))
+        .execute()
+        .await
+        .map_err(ch_error("write the engine refusal"))
+}
+
+/// Writes the engine refusal of `min` into each record table that does not hold it (`is_kept_by`), so a new `"auto"`
+/// value reaches the engine without a `migrate` run. While the free space is under it nothing is written: a refusal that
+/// comes on then stops the removal too that would make room (`take_refusal_off`). The store is the admin user. maintain
+/// calls it at its tick (docs/spec/flow.md#disk). Returns the tables it changed.
+pub async fn apply_engine_setting(store: &Store, min: DiskFreeMin) -> Result<Vec<String>, Error> {
+    let want = EngineSetting::of(min, &partitions(store).await?);
+    let volume = volume(store).await?;
     let mut changed = Vec::new();
-    for (table, bytes, ratio) in tables {
-        if want.is_kept_by(&EngineSetting { bytes, ratio }, min) {
-            continue;
+    if volume.free < want.under(volume.total) {
+        return Ok(changed);
+    }
+    for (table, has) in refusals(store, RECORD).await? {
+        if !want.is_kept_by(&has, min) {
+            refuse(store, &table, want).await?;
+            changed.push(table);
         }
-        store
-            .clickhouse()
-            .query(&format!(
-                "ALTER TABLE `{table}` MODIFY SETTING min_free_disk_bytes_to_perform_insert = {}, \
-                 min_free_disk_ratio_to_perform_insert = {}",
-                want.bytes, want.ratio
-            ))
-            .execute()
-            .await
-            .map_err(ch_error(at))?;
-        changed.push(table);
     }
     Ok(changed)
+}
+
+/// Takes the engine refusal off every record table when the free space is under it: a removal of whole months writes some
+/// rows before it frees anything, and waits for collect, which holds the epoch that the engine refused.
+/// `apply_engine_setting` puts it on again once there is room.
+pub(crate) async fn take_refusal_off(store: &Store) -> Result<(), Error> {
+    let volume = volume(store).await?;
+    let refusals = refusals(store, RECORD).await?;
+    if refusals
+        .iter()
+        .any(|(_, has)| volume.free < has.under(volume.total))
+    {
+        for (table, _) in refusals
+            .iter()
+            .filter(|(_, has)| *has != EngineSetting::OFF)
+        {
+            refuse(store, table, EngineSetting::OFF).await?;
+        }
+        tracing::warn!(
+            free = volume.free,
+            "the disk is under disk_free_min: the engine refusal is off until there is room again"
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -482,7 +482,7 @@ pub(crate) fn references() -> Vec<Reference> {
         let mut spread = items[0].clone();
         (spread["question"], spread["asks"]) = (
             "arrival-spread".into(),
-            "How long until an event is on more relays?".into(),
+            "How fast does an event spread to other relays?".into(),
         );
         (spread["available"], spread["first_day"]) = (false.into(), "2026-11-22".into());
         items.push(spread);
@@ -1401,8 +1401,8 @@ fn an_answer_with_no_row_says_why() {
     let doc: RelayReachDoc = changed("stats.relay_reach", |doc| {
         (doc["items"], doc["missing"]) = (Value::Null, json!({ "items": "not_measured" }));
     });
-    says(&doc, "not measured by this installation");
-    beside(&doc, "items: not measured by this installation");
+    says(&doc, "not measured here");
+    beside(&doc, "items: not measured here");
     let doc = first_spread();
     let first = "not yet: an event has 7 days to arrive, so the first rows are those of insert day 2026-12-17";
     says(&doc, first);
@@ -1411,8 +1411,8 @@ fn an_answer_with_no_row_says_why() {
         doc["items"] = json!([]);
         doc["not_stored"] = json!([{ "month": "2026-11", "recipe": 13 }]);
     });
-    says(&doc, "not in the stored set");
-    beside(&doc, "2026-11: not in the stored set (SQL recipe 13)");
+    says(&doc, "not among the 1,000 largest");
+    beside(&doc, "2026-11: not among the 1,000 largest (SQL recipe 13)");
 }
 
 /// The columns that a line may take: the citation keeps a longer word whole, and so does the cursor.
@@ -1437,7 +1437,7 @@ fn author_counts_say_their_time() {
     let mut doc: AuthorDoc = golden("author");
     doc.checked_from = Some(1_796_083_200);
     let cut = of_author(&doc);
-    let of_newest = "seen 54 of 61 in its newest 10,000 since 2026-12-01 (89 %)";
+    let of_newest = "seen 54 of 61 in its newest 1,000 since 2026-12-01 (89 %)";
     assert!(
         cut.contains(of_newest) && !cut.contains("61 in 90 d"),
         "{cut}"
@@ -1465,7 +1465,7 @@ fn a_failed_coverage_is_said() {
     let added: Vec<&str> = said.lines().filter(|line| !whole.contains(line)).collect();
     assert_eq!(
         added,
-        ["missing a count that failed: unknown: PostgreSQL did not give it"]
+        ["missing a count that failed: unknown: PostgreSQL does not answer"]
     );
 }
 
@@ -1603,8 +1603,12 @@ fn first_screen_fits() {
         &page(&golden::<DeletionsDoc>("stats.deletions"), &TTY),
     );
     let doc: StatsIndexDoc = changed("stats", |doc| {
-        for i in 0..4 {
-            let now = &mut doc["items"][i]["now"];
+        let items = doc["items"].as_array_mut().unwrap().iter_mut();
+        // some questions have no number of now
+        for now in items
+            .map(|item| &mut item["now"])
+            .filter(|now| now.is_object())
+        {
             (now["low_coverage"], now["coverage_changed"]) = (true.into(), true.into());
             now["change"] = json!(1234.5);
         }
@@ -1725,10 +1729,10 @@ fn first_screen_fits() {
 
 // Property: `stats` has one line for each question, with the question in words: those with a number first, with the
 // number of the last month; one that is not there is under them with its reason, never a zero, and a change over two
-// coverages says so. The names of both parts are one column, however long. With `-v` each has what it counts. `stats
-// summary` prints the first value where it is another one, what changed, and the names that this build does not know. A
-// pipe has the bare values, and no unit in them. Source of truth: the golden documents, whose numbers are by hand;
-// docs/spec/web.md#states.
+// coverages says so. Every question is whole, however long a name of the other part is. With `-v` each has what it
+// counts. `stats summary` prints the first value where it is another one, what changed, and the names that this build
+// does not know. A pipe has the bare values, and no unit in them. Source of truth: the golden documents, whose numbers
+// are by hand; docs/spec/web.md#states.
 #[test]
 fn headlines_in_words() {
     let index: StatsIndexDoc = changed("stats", |doc| {
@@ -1741,7 +1745,9 @@ fn headlines_in_words() {
     let text = stats::index(&index, &TTY);
     for item in &index.items {
         let line = text.lines().find(|line| line.contains(&item.asks)).unwrap();
-        assert_eq!(line.find(&item.asks), Some(21), "{text}");
+        // "author-volume" and "deletion-compliance" are the longest names of the two parts
+        let after = if item.now.is_some() { 15 } else { 21 };
+        assert_eq!(line.find(&item.asks), Some(after), "{text}");
     }
     let of = |start: &str| {
         let line = text.lines().find(|l| l.starts_with(start)).unwrap();
@@ -1753,7 +1759,7 @@ fn headlines_in_words() {
     );
     assert_eq!(
         of("replication "),
-        "replication How many notes are on one relay? 46.6 % -3.0 %"
+        "replication How many notes are on one relay only? 46.6 % -3.0 %"
     );
     assert_eq!(of("authors "), "authors How many keys published?");
     assert!(text.starts_with("                "), "{text}");
@@ -1774,7 +1780,7 @@ fn headlines_in_words() {
             .collect::<Vec<_>>(),
         [
             "missing    delay: not recorded",
-            "           the number of authors: not yet: after the next count",
+            "           the number of authors: not counted yet",
             "complete   to 2026-12-09",
             "more       bigbrotr stats <question>"
         ]
@@ -1783,12 +1789,12 @@ fn headlines_in_words() {
         stats::no_answer(&index),
         [
             "missing\tdelay: not recorded",
-            "missing\tthe number of authors: not yet: after the next count"
+            "missing\tthe number of authors: not counted yet"
         ]
     );
     let piped = stats::index(&index, &PIPE);
     assert_eq!(piped.lines().count(), 9, "{piped}");
-    let first = "events\t2026-11-01\t56204118\t0.07696657988331673\t2026-12-09\tevents\tsize\tPublished events by kind";
+    let first = "events\t2026-11-01\t56204118\t0.07696657988331673\t2026-12-09\tevents\tpublished\tPublished events by kind";
     assert!(piped.starts_with(first), "{piped}");
     assert!(
         piped.contains("\nauthors\t—\t—\t—\t2026-12-09\t—\tkeys\t"),
@@ -1961,7 +1967,7 @@ fn words_of_what_is_missing() {
     let text = page(&doc, &TTY);
     for line in [
         "—  no rows\n",
-        "\nmissing    marked, targets: not kept per insert day\n",
+        "\nmissing    marked, targets: not kept by day\n",
         "rebuilding since 2026-12-09 10:42:17 UTC; numbers as of 2026-12-08\n",
     ] {
         assert!(text.contains(line), "{line}\n{text}");
@@ -2031,6 +2037,22 @@ fn walk<D: Paged>(pages: &[D], style: &Style) -> String {
 fn bars(text: &str) -> Vec<usize> {
     let bar = |line: &str| line.chars().filter(|c| *c == '█').count();
     text.lines().map(bar).filter(|cells| *cells > 0).collect()
+}
+
+// Property: a cited event that was not looked up says so, never that this record lacks it. Source of truth:
+// docs/spec/api.md#extras, and the golden document with `stored` null.
+#[test]
+fn a_cited_event_that_was_not_read() {
+    let doc: CitedDoc = changed("stats.cited", |doc| {
+        doc["items"][1]["stored"] = Value::Null;
+    });
+    let text = page(&doc, &TTY);
+    let says = "31 ranked · not looked up for this answer";
+    assert!(text.contains(says), "{text}");
+    assert!(
+        !text.contains("not in this record") && !text.contains("--only stored"),
+        "{text}"
+    );
 }
 
 // Property: the pages of a walk are one table: the first one says for all whether a row has a bar, and the longest bar is
@@ -2190,14 +2212,33 @@ fn an_answer_names_its_periods() {
     assert!(text.contains("covered 11 of 1,482 in 2026-11"), "{text}");
 }
 
-// Property: an answer whose `failed` was not read says so on its line `missing`, with the engine that has it. Source of
-// truth: docs/spec/statistics.md#failed.
+// Property: an answer of which nobody knows whether a run failed says so on its line `missing`, with the one cause: a role
+// that does not run is named, and no database. Source of truth: docs/spec/statistics.md#failed.
 #[test]
-fn a_failure_that_was_not_read() {
-    let ranked: RankDoc = changed("rank", |doc| {
-        doc["missing"] = json!({ "failed": "not_read" });
-    });
-    let line = "missing    a count that failed: unknown: PostgreSQL did not give it\n";
-    let text = of_rank(&ranked, &TTY);
-    assert!(text.contains(line), "{text}");
+fn a_failure_that_nobody_knows() {
+    let count = "a count that failed";
+    for (path, what, word, cause) in [
+        ("failed", count, "not_measured", "maintain does not run"),
+        (
+            "failed",
+            count,
+            "not_yet",
+            "maintain has not read the state of its jobs yet",
+        ),
+        ("failed", count, "not_read", "PostgreSQL does not answer"),
+        (
+            "failed.next_ms",
+            "the next try",
+            "not_measured",
+            "maintain does not run",
+        ),
+    ] {
+        let ranked: RankDoc = changed("rank", |doc| {
+            doc["missing"] = json!({ path: word });
+        });
+        let text = of_rank(&ranked, &TTY);
+        let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = format!("missing {what}: unknown: {cause} ");
+        assert!(words.contains(&line), "{text}");
+    }
 }

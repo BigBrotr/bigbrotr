@@ -129,7 +129,7 @@ text_enum! {
 const NEW_SOCKET: Socket = Socket::Probe;
 
 /// The columns of the tick with their types, in the order of `Tick`. `jsonb` columns bind as text (`super::Json`).
-const TICK: [(&str, &str); 31] = [
+const TICK: [(&str, &str); 32] = [
     ("socket", "text"),
     ("class", "text"),
     ("probed_at", "timestamptz"),
@@ -148,6 +148,7 @@ const TICK: [(&str, &str); 31] = [
     ("live_rate", "real"),
     ("live_event_at", "timestamptz"),
     ("live_filter", "text"),
+    ("given_at", "bigint"),
     ("bucket", "real"),
     ("read_pause_ms", "bigint"),
     ("credit_bytes", "bigint"),
@@ -185,6 +186,7 @@ pub struct Tick {
     pub live_rate: Option<f32>,
     pub live_event_at: Option<SystemTime>,
     pub live_filter: Option<ReqFilter>,
+    pub given_at: Option<i64>,
     pub bucket: Option<f32>,
     pub read_pause_ms: Option<i64>,
     pub credit_bytes: Option<i64>,
@@ -224,6 +226,7 @@ impl Tick {
             live_rate: None,
             live_event_at: None,
             live_filter: None,
+            given_at: None,
             bucket: None,
             read_pause_ms: None,
             credit_bytes: None,
@@ -369,7 +372,7 @@ pub async fn upsert_counted(
         let a = asked.get(&RelayId(u32::try_from(t.relay).ok()?));
         a.filter(today(at))
     };
-    let params: [&(dyn ToSql + Sync); 36] = [
+    let params: [&(dyn ToSql + Sync); 37] = [
         &rows.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
         &column(&rows, |t| t.relay),
         &column(&rows, |t| t.socket.as_str()),
@@ -390,6 +393,7 @@ pub async fn upsert_counted(
         &column(&rows, |t| t.live_rate),
         &column(&rows, |t| t.live_event_at),
         &column(&rows, |t| t.live_filter.map(ReqFilter::as_str)),
+        &column(&rows, |t| t.given_at),
         &column(&rows, |t| t.bucket),
         &column(&rows, |t| t.read_pause_ms),
         &column(&rows, |t| t.credit_bytes),
@@ -520,19 +524,20 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
         live_rate: get(r, t(15), at)?,
         live_event_at: get(r, t(16), at)?,
         live_filter: get(r, t(17), at)?,
-        bucket: get(r, t(18), at)?,
-        read_pause_ms: get(r, t(19), at)?,
-        credit_bytes: get(r, t(20), at)?,
-        served_today: get(r, t(21), at)?,
-        cold_bytes: get(r, t(22), at)?,
-        pinned: get(r, t(23), at)?,
-        wanted: get(r, t(24), at)?,
-        invalid: json(r, t(25), at)?,
-        silence_closes: get(r, t(26), at)?,
-        seen_on_no_other: get(r, t(27), at)?,
-        no_live: get(r, t(28), at)?,
-        history: history(get(r, t(29), at)?),
-        open_found: json(r, t(30), at)?,
+        given_at: get(r, t(18), at)?,
+        bucket: get(r, t(19), at)?,
+        read_pause_ms: get(r, t(20), at)?,
+        credit_bytes: get(r, t(21), at)?,
+        served_today: get(r, t(22), at)?,
+        cold_bytes: get(r, t(23), at)?,
+        pinned: get(r, t(24), at)?,
+        wanted: get(r, t(25), at)?,
+        invalid: json(r, t(26), at)?,
+        silence_closes: get(r, t(27), at)?,
+        seen_on_no_other: get(r, t(28), at)?,
+        no_live: get(r, t(29), at)?,
+        history: history(get(r, t(30), at)?),
+        open_found: json(r, t(31), at)?,
     };
     Ok(Listed {
         url: get(r, 1, at)?,
@@ -722,6 +727,16 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<Listed>, Error> {
         .await
         .map_err(pg_error(at))?;
     rows.iter().map(|r| decode(r, at)).collect()
+}
+
+/// The `given_at` of `relay`.
+pub async fn given_at(c: &impl GenericClient, relay: RelayId) -> Result<Option<u64>, Error> {
+    let at = "read when a relay gave an event";
+    let sql = "SELECT given_at FROM relay_status WHERE relay = $1 AND given_at >= 0";
+    let relay = i32::try_from(relay.0).unwrap_or(i32::MAX);
+    let row = c.query_opt(sql, &[&relay]).await.map_err(pg_error(at))?;
+    let given: Option<i64> = row.map(|r| get(&r, 0, at)).transpose()?;
+    Ok(given.and_then(|at| u64::try_from(at).ok()))
 }
 
 /// The relays whose row has the socket state `connected`.

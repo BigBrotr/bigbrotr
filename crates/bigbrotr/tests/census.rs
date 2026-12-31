@@ -536,7 +536,11 @@ mod role_status {
             until("the fields of the row", async || {
                 let mut fields = row(&db).await.unwrap().fields;
                 // The hash of what the role runs: `applied` of `tests/status/applied.rs` proves its value.
-                let loaded = fields.as_object_mut().unwrap().remove("config_loaded");
+                let of_role = fields.as_object_mut().unwrap();
+                let loaded = of_role.remove("config_loaded");
+                // No relay here has an address.
+                let transfer = of_role.remove("transfer").unwrap();
+                assert_eq!(transfer["used"], 0, "{transfer}");
                 loaded.is_some_and(|hash| hash.is_string()) && fields == counted(&db).await
             })
             .await;
@@ -1575,7 +1579,7 @@ async fn no_turn_in_the_round() {
 // Source of truth: docs/spec/census.md#pace, rule 6 (⌈4,000 / 5⌉ = 800 ms) and rule 2 (every census connection counts
 // in the budget), docs/spec/config.md#resources (the key from 1 to 1,000), docs/spec/census.md#url-rules (no
 // userinfo), #sources, #validation and #life-cycle (the first round of an `unknown` relay: "as soon as possible"), and
-// docs/EXIT.md#v0.3 row 1 (the registry of the run built through validation); the rows and the replay counters read
+// docs/EXIT.md#run (the registry of a run, built through validation); the rows and the replay counters read
 // here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn role_paced_and_seeded() {
@@ -1778,7 +1782,7 @@ fn key_file(name: &str, byte: u8) -> std::path::PathBuf {
 // Property: a census with an identity key and a probe key, publishing and the write probe on, writes its probe event with
 // the probe key to a relay whose time of the day comes, to no relay that is not in the registry, and reads it back. Its
 // log holds the npub of both keys, and neither secret in any form: hex, nsec or the list of its bytes.
-// Source of truth: docs/EXIT.md#v0.5, row 7; docs/spec/census.md#write-probe and #keys; NIP-19 by `bigbrotr_core`, whose
+// Source of truth: docs/spec/census.md#write-probe and #keys; NIP-19 by `bigbrotr_core`, whose
 // own tests hold the vectors; the events that the replay relays received.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn secrets_not_logged() {

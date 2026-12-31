@@ -146,6 +146,35 @@ impl Store {
         Ok(row.and_then(|r| r.get::<_, Option<i64>>(0)))
     }
 
+    /// Each of `gaps` has a gap from its Unix millisecond on, or from its `pos` when that is earlier: the `pos` of each now.
+    pub(crate) async fn open_gaps(
+        &self,
+        gaps: &[(RelayId, i64)],
+    ) -> Result<HashMap<RelayId, i64>, Error> {
+        let mut keys = Vec::with_capacity(gaps.len());
+        for (relay, _) in gaps {
+            keys.push(relay_key(*relay)?);
+        }
+        let from: Vec<i64> = gaps.iter().map(|(_, from)| *from).collect();
+        let (keys, from) = (&keys, &from);
+        let rows = self
+            .postgres_run(Again::Always, |pg| async move {
+                pg.query(
+                    "INSERT INTO cursor (relay, pos) SELECT * FROM unnest($1::integer[], $2::bigint[]) \
+                     ON CONFLICT (relay) DO UPDATE SET pos = LEAST(cursor.pos, EXCLUDED.pos) RETURNING relay, pos",
+                    &[keys, from],
+                )
+                .await
+                .map_err(pg_error("keep the start of a first gap"))
+            })
+            .await?;
+        let relay = |r: &Row| u32::try_from(r.get::<_, i32>(0)).map(RelayId).ok();
+        Ok(rows
+            .iter()
+            .filter_map(|r| Some((relay(r)?, r.get(1))))
+            .collect())
+    }
+
     /// W, in Unix milliseconds: the receive time up to which every live row of every relay is in a confirmed epoch
     /// (docs/spec/collect.md, W). `None` before the first epoch of collect.
     pub async fn w_ms(&self) -> Result<Option<i64>, Error> {
@@ -336,7 +365,7 @@ impl Store {
     }
 
     /// Every relay of the registry, as `relays` gives it, with the key of the endpoint and parent path of its URL and
-    /// the `endpoint` row of that key: the result of step 1 of the path test (docs/spec/census.md#alias-test), which
+    /// the `endpoint` row of that key: what a made-up path said there (docs/spec/census.md#alias-test), which
     /// the census reads for its round and collect for the one walk per endpoint (docs/spec/collect.md#one-walk). The
     /// key comes from the stored URL by the URL rules of `core`. A relay with no host row (an import pseudo relay) or
     /// whose stored URL the rules refuse has no key; the others go on. A row that breaks the rule of the table
@@ -360,7 +389,7 @@ impl Store {
             .await
     }
 
-    /// Writes one result of step 1 of the path test into the `endpoint` row of its key: a new row, or every column of
+    /// Writes what a made-up path said into the `endpoint` row of its key: a new row, or every column of
     /// the row that has it, so a second result replaces the first with its `catch_all_at`
     /// (docs/spec/census.md#alias-test). A key whose host has no `host` row is refused by its foreign key, and nothing
     /// is written. The write runs again after an end of its connection: it gives the row the same values.
@@ -496,7 +525,7 @@ pub(crate) async fn endpoints(
     if bad > 0 {
         tracing::warn!(
             rows = bad,
-            "endpoint rows with catch_all true and no valid answers of the random path: read as none"
+            "endpoint rows with catch_all true and no valid answers of the made-up path: read as none"
         );
     }
     let relays = relays
@@ -543,7 +572,7 @@ fn endpoint_key(relay: &Registered) -> Option<EndpointKey> {
 
 /// One row of `endpoint` read back, in the columns of `Store::relay_endpoints`. `None` for a row with `catch_all` true
 /// and no `random_access`, no `random_event`, or a `random_doc_norm` not of 32 bytes: no `Step1` holds it. With
-/// `catch_all` not true the answers of the random path are not read, as the table keeps them NULL then.
+/// `catch_all` not true the answers of the made-up path are not read, as the table keeps them NULL then.
 fn endpoint_row(r: &tokio_postgres::Row) -> Result<Option<Endpoint>, tokio_postgres::Error> {
     let step1 = match r.try_get::<_, Option<bool>>(4)? {
         None => Step1::NoResult,

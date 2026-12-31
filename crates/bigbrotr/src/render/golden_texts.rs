@@ -1399,7 +1399,7 @@ fn relay_list_pipe_has_every_field() {
     let want = format!(
         "wss://relay.damus.io\tactive\tup\tnip77\t121\t18204118\t0.031\t—\topen\tstored, kept 24 h\t90 d measured, kind 7: 30 d, 365 d declared\t41207\n\
          {long}\tactive\tup\tnip77\t143\t16912005\t0.019\t—\tauth\trefused\tno limit seen, 2 kinds sooner\t1\n\
-         wss://relay.example.net\tactive\tdown\t—\t—\t—\t—\t—\tnot measured by this installation\tnot tested\tnot audited\t—\n"
+         wss://relay.example.net\tactive\tdown\t—\t—\t—\t—\t—\tnot measured here\tnot tested\tnot asked again yet\t—\n"
     );
     for width in [80, 200] {
         let pipe = Style {
@@ -1593,10 +1593,7 @@ fn scanned_event() -> (EventDoc, EventRelaysDoc) {
 fn a_scan_says_what_it_did_not_read() {
     let (doc, page) = scanned_event();
     let text = event(&doc, &page.items, &TTY);
-    assert!(
-        text.ends_with("\n\nprovenance not read: a scan gives the event only\n"),
-        "{text}"
-    );
+    assert!(text.ends_with("\n\nprovenance not in a scan\n"), "{text}");
     assert!(!text.contains("not recorded"), "{text}");
 }
 

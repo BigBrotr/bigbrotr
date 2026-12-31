@@ -23,6 +23,7 @@ use bigbrotr_net::addr::LIVE_PER_RELAY;
 use bigbrotr_net::dial::Resolve;
 use bigbrotr_net::validate::{self as steps, Failure, Validation as Step};
 use bigbrotr_store::Store;
+use bigbrotr_store::alias::Wrote;
 use bigbrotr_store::census::CensusLock;
 use bigbrotr_store::chain;
 use bigbrotr_store::discover::candidate;
@@ -31,7 +32,7 @@ use bigbrotr_store::registry::Validation;
 use futures_util::StreamExt;
 
 use crate::Error;
-use crate::alias::{Asks, Entry, First, PASS_MS, Tester, turn_of};
+use crate::alias::{Asks, PASS_MS, Tested, Tester, turn_of};
 use crate::checks::{Net, PARALLEL, TOR_PARALLEL, system_time};
 use crate::part::{Share, Use};
 
@@ -87,7 +88,7 @@ pub async fn attempt<R: Resolve + Sync>(net: &Net<R>, url: &RelayUrl, at_ms: i64
     match budget_beside(net, url, at, Share::Unit, (kept, 0)).await {
         Budget::Dial => {}
         Budget::Paused(until) => return Outcome::Later(until),
-        Budget::Late => return Outcome::Late,
+        Budget::Late(_) => return Outcome::Late,
     }
     // The attempt is one open of the census to its host: it holds the turn of the host to its end. On the heap: the
     // future of a dial is large, and each caller would hold it.
@@ -114,8 +115,9 @@ pub(crate) enum Budget {
     Dial,
     /// The pause of the host runs to this time: no dial.
     Paused(SystemTime),
-    /// No dial: the budget of the host is spent, or was not read or counted, or nothing counts it beside a check by hand.
-    Late,
+    /// No dial: the budget of the relay or of its host is spent, and has the room at this time. `None`: it was not read or
+    /// counted, or nothing counts the dial beside a check by hand.
+    Late(Option<SystemTime>),
 }
 
 /// The budget of one dial to `url` at `at`: its room (`room`), then its count, in the part of the census with `share`
@@ -145,11 +147,11 @@ pub(crate) async fn budget_beside<R>(
     net.parts
         .count(url.host(), share, bigbrotr_core::unix_ms(at));
     match net.coordination.count_url(url, at).await {
-        Ok(false) if !net.asks_uncounted() => Budget::Late,
+        Ok(false) if !net.asks_uncounted() => Budget::Late(None),
         Ok(_) => Budget::Dial,
         Err(e) => {
             tracing::warn!(error = %e, "a connection is not counted: the dial waits");
-            Budget::Late
+            Budget::Late(None)
         }
     }
 }
@@ -169,7 +171,7 @@ pub(crate) async fn room<R>(
     let (row, host) = match net.coordination.url_host(url, at).await {
         Err(e) => {
             tracing::warn!(error = %e, "the budget of a host is not read: the dial waits");
-            return Budget::Late;
+            return Budget::Late(None);
         }
         Ok(None) => return Budget::Dial,
         Ok(Some(found)) => found,
@@ -183,13 +185,14 @@ pub(crate) async fn room<R>(
         .conns_full
         .filter(|_| row.url == url.as_str() || kept.0 > 0);
     // A host of the user has no budget of its own: the part of the census bounds the attempts there (`part::Parts`).
-    let host_spent = HOST_CONNS.room_at(host.conns_full, at, kept.1).is_err();
-    if (host_spent && !net.table.is_own_host(url))
-        || RELAY_CONNS.room_at(of_relay, at, kept.0).is_err()
-    {
-        return Budget::Late;
+    let of_host = match net.table.is_own_host(url) {
+        true => None,
+        false => HOST_CONNS.room_at(host.conns_full, at, kept.1).err(),
+    };
+    match of_host.max(RELAY_CONNS.room_at(of_relay, at, kept.0).err()) {
+        Some(back) => Budget::Late(Some(back)),
+        None => Budget::Dial,
     }
-    Budget::Dial
 }
 
 /// Writes the pause that the table of the process holds for the host of `url` into the rows of that host in
@@ -279,8 +282,8 @@ pub fn seeds(urls: &[RelayUrl], at_ms: i64) -> Vec<Candidate> {
 /// the URLs of one host one after the other in the order of `alias::turn_of`, each in the turn of the host, at
 /// most `PARALLEL` hosts at once, and `TOR_HOSTS` on Tor beside them; no attempt starts `PASS_MS` after the pass. The
 /// pass reads past the candidates of a host whose part of the hour is spent (`Asks::full`). An attempt is a unit of that
-/// part (`Asks::unit`): steps 1 to 3, then the
-/// alias test where one applies (`Tester::entry`). Each outcome is written as soon as its attempt ends, with the time
+/// part (`Asks::unit`): the alias test where one applies (`Tester::candidate`), then steps 1 to 3 of a URL that is no
+/// alias. Each outcome is written as soon as its attempt ends, with the time
 /// of `clock` at the start of the attempt. A candidate that another writer took meanwhile (a `relay block`, a listed
 /// URL), or whose count another attempt changed meanwhile, gets no write (`CensusLock::validated`). Returns the tally
 /// of the pass, which its log line gives; `Err` at the first read or write that fails.
@@ -361,37 +364,31 @@ async fn host<A: Asks>(
             tally.late += u64::try_from(1 + left.len()).unwrap_or(u64::MAX);
             break;
         };
-        // On the heap, as below: the future of a test holds the dials of its steps.
-        let first = Box::pin(tester.first(store, lock, &c.url, at_ms)).await?;
-        let mut outcome = match first {
-            First::Full(_) => tester.asks.attempt(&c.url, at_ms).await,
-            First::Ended(_) => Outcome::Passed,
+        // On the heap: the future of a test holds the dials of its steps.
+        let tested = Box::pin(tester.candidate(store, lock, &c.url, at_ms)).await?;
+        // The host has no room for a test now: that of its next candidate would end here too.
+        let held = matches!(tested, Tested::Held(_));
+        let mut outcome = match &tested {
+            Tested::Held(until) => Outcome::Later(*until),
+            // It answered as its relay does.
+            Tested::Decided(decision) if decision.alias_of.is_some() => Outcome::Passed,
+            Tested::Decided(_) | Tested::NoTest => tester.asks.attempt(&c.url, at_ms).await,
         };
-        let mut held = false;
-        if outcome == Outcome::Passed {
-            let entry = match first {
-                First::Ended(entry) => entry,
-                First::Full(doc_norm) => {
-                    let entry = tester.entry(store, lock, &c.url, doc_norm, at_ms);
-                    Box::pin(entry).await?
-                }
-            };
-            match entry {
-                Entry::NoTest => {}
-                Entry::Entered => {
+        if !matches!(outcome, Outcome::Later(_) | Outcome::Late) {
+            tester.forget(&c.url);
+        }
+        if let (Outcome::Passed, Tested::Decided(decision)) = (outcome, &tested) {
+            let wrote = lock.tested(&c.url, system_time(at_ms), decision).await;
+            match wrote.map_err(Error::Store)? {
+                Wrote::Written => {
                     tally.passed += 1;
                     continue;
                 }
-                Entry::Taken => {
+                Wrote::Taken => {
                     tally.taken += 1;
                     continue;
                 }
-                Entry::Dropped => outcome = Outcome::Late,
-                // The host has no room for a test now: the attempt of its next candidate would end here too.
-                Entry::Held(until) => {
-                    outcome = Outcome::Later(until);
-                    held = true;
-                }
+                Wrote::Dropped => outcome = Outcome::Late,
             }
         }
         let Some(v) = written(c.attempts, c.last_reason.as_deref(), &outcome, at_ms) else {

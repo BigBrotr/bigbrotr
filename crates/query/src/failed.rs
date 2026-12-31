@@ -5,38 +5,114 @@ use std::time::SystemTime;
 
 use bigbrotr_core::doc::{DISCOVERY, FailedTable, FirstCount, Missing, MissingWord};
 use bigbrotr_core::unix_ms;
-use bigbrotr_store::pg::rows::role_status::Role;
+use bigbrotr_store::lookup::LookupError;
+use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus};
 
 use crate::denominator::month_name;
 use crate::first_count::COUNTING_S;
-use crate::status::{FAILED, field};
+use crate::status::{FAILED, field, runs};
 use crate::{Query, Rest};
 
 /// The name of the ranking among the failed tables.
 const RANK: &str = "rank";
 
-impl Query {
-    /// The tables that failed and those that wait behind them, as maintain last said it. They are beside the numbers of an
-    /// answer, which are in ClickHouse: with PostgreSQL gone, as while it restarts, or a maintain that did not say it yet,
-    /// `None`, and the answer has the word of `not_read` for them.
-    pub(crate) async fn failed(&self, rest: Rest) -> Option<Vec<FailedTable>> {
-        let roles = async { Ok(self.coordination.lock().await.role_statuses().await?) };
-        let roles = rest.half().within(roles).await.ok()?;
-        match roles.iter().find(|r| r.role == Role::Maintain) {
-            Some(maintain) => field(maintain, FAILED),
-            // no maintain ever ran, so no run of it failed
-            None => Some(Vec::new()),
+/// What is known of the runs that failed. It is beside the numbers of an answer, which are in ClickHouse.
+#[derive(Debug, Default, serde::Serialize)]
+pub(crate) struct Failures {
+    /// The tables that failed and those that wait behind them, as maintain last said it: only maintain makes them again.
+    tables: Vec<FailedTable>,
+    /// Why nobody can say now whether another one failed.
+    unknown: Option<MissingWord>,
+}
+
+impl Failures {
+    fn of(maintain: Option<&RoleStatus>, now_ms: i64) -> Failures {
+        // no maintain ever ran, so no run of it failed
+        let Some(maintain) = maintain else {
+            return Failures::default();
+        };
+        let mut tables: Option<Vec<FailedTable>> = field(maintain, FAILED);
+        let unknown = match &tables {
+            _ if !runs(maintain, now_ms) => Some(MissingWord::NotMeasured),
+            None => Some(MissingWord::NotYet),
+            Some(_) => None,
+        };
+        // the time that it said is that of a try which nobody makes now
+        if unknown.is_some() {
+            tables
+                .iter_mut()
+                .flatten()
+                .for_each(|failed| failed.next_ms = None);
+        }
+        Failures {
+            tables: tables.unwrap_or_default(),
+            unknown,
         }
     }
 
-    /// The run of the ranking that failed, or that waits for a table that did, by the rule of `failed`.
-    pub(crate) async fn failed_rank(&self, rest: Rest) -> Option<Option<Box<FailedTable>>> {
-        let failed = self.failed(rest).await?.into_iter();
-        Some(failed.filter(|of| of.table == RANK).map(Box::new).next())
+    /// The first of them that is one of the tables of an answer, one that failed itself before one that waits, else the
+    /// word of `failed` in its `missing`: with none it would say that every table is made. A failure that maintain said
+    /// before it stopped has the word for its next try. `asked`: the first and the last month of the answer, YYYYMM: a month
+    /// outside of them is not missing in it.
+    pub(crate) fn among(
+        &self,
+        is_read: impl Fn(&str) -> bool,
+        asked: Option<(u32, u32)>,
+    ) -> (Option<FailedTable>, Option<(String, MissingWord)>) {
+        let lacks = |failed: &&FailedTable| {
+            asked.is_none_or(|(from, to)| {
+                // the names of the months have the order of the time, and those before 2020 are one
+                let is_asked = |month: &String| match month.as_str() {
+                    "before 2020" => from < 202_001,
+                    "from 2040" => to > 203_912,
+                    month => (month_name(from).as_str()..=month_name(to).as_str()).contains(&month),
+                };
+                failed.months.is_empty() || failed.months.iter().any(is_asked)
+            })
+        };
+        let read = self.tables.iter().filter(|failed| is_read(&failed.table));
+        let failed = read
+            .filter(lacks)
+            .min_by_key(|failed| failed.waits_for.is_some());
+        let of = match failed {
+            Some(_) => "failed.next_ms",
+            None => "failed",
+        };
+        (
+            failed.cloned(),
+            self.unknown.map(|word| (of.to_owned(), word)),
+        )
+    }
+
+    /// The run of the ranking, by the rule of `among`.
+    pub(crate) fn rank(&self) -> (Option<Box<FailedTable>>, Option<(String, MissingWord)>) {
+        let (failed, unknown) = self.among(|table| table == RANK, None);
+        (failed.map(Box::new), unknown)
+    }
+}
+
+impl Query {
+    /// The state of the runs, and the one place that decides why it is not known: PostgreSQL, which holds it, does not
+    /// answer, as while it restarts, or maintain, which writes it, does not run or has not read it.
+    pub(crate) async fn failed(&self, rest: Rest) -> Failures {
+        let roles = rest.extra(async |_| {
+            let roles = self.coordination.lock().await.role_statuses().await;
+            roles.map_err(LookupError::Store)
+        });
+        match roles.await {
+            Ok(Ok(roles)) => {
+                let maintain = roles.iter().find(|r| r.role == Role::Maintain);
+                Failures::of(maintain, unix_ms(SystemTime::now()))
+            }
+            _ => Failures {
+                unknown: Some(MissingWord::NotRead),
+                ..Failures::default()
+            },
+        }
     }
 
     /// `first` of a count that waits for one of `tables`, with the failure of it; no table: for any one. `asked`: as in
-    /// `of`.
+    /// `Failures::among`.
     pub(crate) async fn or_failed(
         &self,
         first: FirstCount,
@@ -44,49 +120,21 @@ impl Query {
         asked: Option<(u32, u32)>,
         rest: Rest,
     ) -> FirstCount {
-        let Some(failed) = self.failed(rest).await else {
-            let missing = Missing(not_read::<()>(None).into_iter().collect());
-            return FirstCount { missing, ..first };
-        };
         // a run of the ranking and a pass of the discovery hold back no count
         let is_read = |table: &str| match tables {
             [] => ![RANK, DISCOVERY].contains(&table),
             tables => tables.contains(&table),
         };
-        match of(&failed, is_read, asked) {
-            Some(failed) => with(first, failed.clone(), unix_ms(SystemTime::now())),
+        let (failed, unknown) = self.failed(rest).await.among(is_read, asked);
+        let first = FirstCount {
+            missing: Missing(unknown.into_iter().collect()),
+            ..first
+        };
+        match failed {
+            Some(failed) => with(first, failed, unix_ms(SystemTime::now())),
             None => first,
         }
     }
-}
-
-/// The word in `missing` for the `failed` of an answer: with none it would say that every table is made.
-pub(crate) fn not_read<T>(failed: Option<&T>) -> Option<(String, MissingWord)> {
-    let word = || ("failed".to_owned(), MissingWord::NotRead);
-    failed.is_none().then(word)
-}
-
-/// The first of `failed` that is one of the tables of an answer: one that failed itself before one that waits. `asked`:
-/// the first and the last month of the answer, YYYYMM: a month outside of them is not missing in it.
-pub(crate) fn of(
-    failed: &[FailedTable],
-    is_read: impl Fn(&str) -> bool,
-    asked: Option<(u32, u32)>,
-) -> Option<&FailedTable> {
-    let lacks = |failed: &&FailedTable| {
-        asked.is_none_or(|(from, to)| {
-            // the names of the months have the order of the time, and those before 2020 are one
-            let is_asked = |month: &String| match month.as_str() {
-                "before 2020" => from < 202_001,
-                "from 2040" => to > 203_912,
-                month => (month_name(from).as_str()..=month_name(to).as_str()).contains(&month),
-            };
-            failed.months.is_empty() || failed.months.iter().any(is_asked)
-        })
-    };
-    let read = failed.iter().filter(|failed| is_read(&failed.table));
-    read.filter(lacks)
-        .min_by_key(|failed| failed.waits_for.is_some())
 }
 
 /// The seconds to the next try of `failed`, and those of a count that goes on when it is due or runs.
@@ -111,6 +159,8 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use bigbrotr_core::doc::{FailedWhy, Period};
+    use bigbrotr_store::pg::rows::role_status::State;
+    use serde_json::json;
 
     use super::*;
     use crate::first_count::wait;
@@ -149,7 +199,7 @@ mod tests {
         let due = of(NOW + 600_000);
         assert_eq!((due.at_ms, due.in_s), (None, COUNTING_S));
         assert!(
-            due.when().ends_with("the next try is due now, or runs"),
+            due.when().ends_with("the next try is due"),
             "{}",
             due.when()
         );
@@ -159,36 +209,98 @@ mod tests {
     // does not have. Source of truth: docs/spec/api.md#res-stats.
     #[test]
     fn an_answer_names_its_own_failure() {
-        let all = [
+        let tables = vec![
             failed("replication_month", Some("overlap"), &["2026-11"]),
             failed("overlap", None, &["before 2020", "2026-11"]),
             failed("zap_month", None, &[]),
         ];
+        let unknown = Some(MissingWord::NotMeasured);
+        let all = Failures { tables, unknown };
         let named = |tables: &[&str], asked| {
-            of(&all, |table| tables.contains(&table), asked).map(|failed| failed.table.as_str())
+            let (failed, word) = all.among(|table| tables.contains(&table), asked);
+            // the word is that of the field which is null
+            let of = if failed.is_some() {
+                "failed.next_ms"
+            } else {
+                "failed"
+            };
+            assert_eq!(word, unknown.map(|word| (of.to_owned(), word)));
+            failed.map(|failed| failed.table)
         };
+        let some = |table: &str| Some(table.to_owned());
         assert_eq!(
             named(&["replication_month", "overlap"], None),
-            Some("overlap")
+            some("overlap")
         );
         assert_eq!(
             named(&["replication_month"], None),
-            Some("replication_month")
+            some("replication_month")
         );
         assert_eq!(named(&["kind_day"], None), None);
         assert_eq!(
             named(&["overlap"], Some((202_611, 202_612))),
-            Some("overlap")
+            some("overlap")
         );
         assert_eq!(named(&["overlap"], Some((202_612, 202_612))), None);
         assert_eq!(named(&["overlap"], Some((202_001, 202_003))), None);
         assert_eq!(
             named(&["overlap"], Some((197_001, 202_003))),
-            Some("overlap")
+            some("overlap")
         );
         assert_eq!(
             named(&["zap_month"], Some((202_612, 202_612))),
-            Some("zap_month")
+            some("zap_month")
         );
+    }
+    // Property: a maintain that does not run is named, whether it was stopped or its last tick is too old for a process that
+    // only is slow, and one that runs and has said nothing is another cause; one that runs and says that none failed leaves
+    // nothing unknown. Source of truth: docs/spec/statistics.md#failed, and 10 min for a process that hangs
+    // (docs/spec/flow.md#alerts, `RoleDown`).
+    #[test]
+    fn a_role_that_does_not_run_is_named() {
+        let of = |state, age_ms: u64, fields: serde_json::Value| {
+            let at = SystemTime::UNIX_EPOCH
+                + std::time::Duration::from_millis(u64::try_from(NOW).unwrap() - age_ms);
+            let row = RoleStatus {
+                role: Role::Maintain,
+                at,
+                state,
+                since: at,
+                fields: fields.as_object().unwrap().clone(),
+            };
+            Failures::of(Some(&row), NOW).unknown
+        };
+        let (none, unsaid) = (json!({ "failed": [] }), json!({}));
+        assert_eq!(of(State::Running, 600_000, none.clone()), None);
+        assert_eq!(
+            of(State::Running, 600_000, unsaid.clone()),
+            Some(MissingWord::NotYet)
+        );
+        for fields in [none, unsaid] {
+            let stopped = of(State::Stopped, 0, fields.clone());
+            let gone = of(State::Running, 600_001, fields);
+            assert_eq!([stopped, gone], [Some(MissingWord::NotMeasured); 2]);
+        }
+        assert_eq!(Failures::of(None, NOW).unknown, None);
+
+        // a table that failed before maintain stopped has no time of a next try
+        let row = |state| RoleStatus {
+            role: Role::Maintain,
+            at: SystemTime::UNIX_EPOCH
+                + std::time::Duration::from_millis(u64::try_from(NOW).unwrap()),
+            state,
+            since: SystemTime::UNIX_EPOCH,
+            fields: json!({ "failed": [failed("overlap", None, &[])] })
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        let next = |state| {
+            let (failed, word) = Failures::of(Some(&row(state)), NOW).among(|_| true, None);
+            (failed.unwrap().next_ms, word)
+        };
+        assert_eq!(next(State::Running), (Some(NOW + 600_000), None));
+        let word = ("failed.next_ms".to_owned(), MissingWord::NotMeasured);
+        assert_eq!(next(State::Stopped), (None, Some(word)));
     }
 }

@@ -23,8 +23,8 @@ use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::Lane;
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, acknowledge, acknowledge_of, anonymous, arrive, bodies,
-    budget, database, direct, filter, ids_of, merge, next_of, query, rebuild, relay_month, rows,
-    run, too_broad,
+    budget, database, direct, done, filter, ids_of, merge, next_of, query, rebuild, relay_month,
+    rows, run, too_broad,
 };
 use serde_json::{Value, json};
 
@@ -1441,7 +1441,8 @@ async fn a_page_over_many_months() {
         ("far", OVER_MONTHS.to_owned(), E0),
         ("near", format!("{T0} + number"), E0 + STEP),
     ] {
-        bodies(&db, salt, OF_MONTHS, ["number % 3", &author, &at, "[]"]).await;
+        let kind = "1 + number % 2";
+        bodies(&db, salt, OF_MONTHS, [kind, &author, &at, "[]"]).await;
         let of = format!(
             "id IN (SELECT SHA256(concat('{salt}', toString(number))) FROM numbers({OF_MONTHS}))"
         );
@@ -1484,7 +1485,8 @@ async fn a_page_over_many_months() {
 }
 
 // Property: a page of the tail takes the same statements whatever its events are, so that it follows what arrives: the
-// rows, the bodies, and the versions of those that have any. It has up to 500 events of any number of
+// rows, the bodies, and for those that have versions the last closed day, beside the current versions of the page in one
+// read of the store, which is not counted here. It has up to 500 events of any number of
 // epochs, or as many as its bytes hold, and no event comes twice. Source of truth: `system.query_log`, as admin, and the
 // epochs written here.
 #[tokio::test]
@@ -1749,6 +1751,7 @@ async fn the_tail_gives_what_a_merge_keeps() {
         ),
     )
     .await;
+    done(&db, "current", INS, "ok").await;
     let epoch = format!("{E0} + cityHash64(id, 'epoch') % 5 * {STEP}");
     arrive(&db, &epoch, "1").await;
 

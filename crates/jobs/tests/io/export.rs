@@ -1917,7 +1917,7 @@ async fn a_prune_waits() {
         panic!("another cause than the room");
     };
     assert!(fix.starts_with("free space first"), "{fix}");
-    room(0).await;
+    room(1).await;
     assert_eq!(again(&db, &notes).await.unwrap().finished, [1]);
 
     let event = Action::Id(one.event.id);
@@ -2845,8 +2845,9 @@ async fn delta_limits_are_said() {
 }
 
 // Property: the views refuse, with a text, a folder with no manifest, one whose manifest is cut off, one of a later
-// format, and one that the list names in two ways; none of them reads as an empty folder or counts twice. Source of
-// truth: the files changed here.
+// format, one that the list names in two ways, one that goes on from a folder that is not in the list, and folders of two
+// installations; none of them reads as an empty folder, counts twice or leaves out rows in silence. The folder that goes
+// on from another one gives its own rows alone. Source of truth: the files changed here.
 #[test]
 fn a_broken_manifest_is_no_folder() {
     let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/io/golden/parquet");
@@ -2873,8 +2874,7 @@ fn a_broken_manifest_is_no_folder() {
             .unwrap();
         String::from_utf8_lossy(&out.stderr).into_owned()
     };
-    // `bb.session` has one row per session, so it counts such a folder once and reads no manifest for it.
-    for view in ["kind_day", "event", "sighting", "relay"] {
+    for view in ["kind_day", "event", "sighting", "relay", "session"] {
         let sql =
             format!("SET VARIABLE folders = ['../copy', '.']; SELECT count(*) FROM bb.{view}");
         let err = read(&sql);
@@ -2887,6 +2887,27 @@ fn a_broken_manifest_is_no_folder() {
             err.contains("copy/MANIFEST.json in two ways"),
             "{view}: {err}"
         );
+    }
+    let mut other: serde_json::Value = serde_json::from_str(&text).unwrap();
+    other["source"]["npub"] = "npub1other".into();
+    let mut later: serde_json::Value = serde_json::from_str(&text).unwrap();
+    later["cut"]["after"] = "2026-12-08".into();
+    later["cut"]["base_sha256"] = "5f".repeat(32).into();
+    for (manifest, says) in [
+        (&other, "folders of two installations"),
+        (&later, "copy/MANIFEST.json holds the rows after 2026-12-08"),
+    ] {
+        std::fs::write(copy.join("MANIFEST.json"), manifest.to_string()).unwrap();
+        for view in ["kind_day", "event", "sighting", "relay", "session"] {
+            let err = read(&format!("SELECT count(*) FROM bb.{view}"));
+            assert!(!err.contains("rror"), "{view}: {err}");
+            let sql = format!(
+                "SET VARIABLE folders = ['{}', '../copy']; SELECT count(*) FROM bb.{view}",
+                golden.display()
+            );
+            let err = read(&sql);
+            assert!(err.contains(says), "{says}: {view}: {err}");
+        }
     }
     let with_golden = format!(
         "SET VARIABLE folders = ['{}', '.']; SELECT count(*) FROM bb.event",

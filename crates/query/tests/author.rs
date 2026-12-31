@@ -26,8 +26,8 @@ use serde_json::json;
 
 use common::whole::Whole as _;
 use common::{
-    ANSWER, Reads, anonymous, budget, database, done, maintain_says, query, query_storing, rebuild,
-    rows, run, too_broad,
+    ANSWER, Reads, anonymous, budget, database, done, maintain_says, query, query_storing,
+    rebuild_day, rows, run, too_broad,
 };
 use fixture::{Rec, Ss, instant};
 
@@ -755,6 +755,7 @@ async fn holders_over_the_budget() {
         .await;
     }
     close(&db, D).await;
+    located(&db).await;
     let q = query(&db).await;
     for (key, field) in [(notes, "relays_per_event"), (requests, "deletions")] {
         let doc = q.author(&PubKey(key), budget(30_000)).await.unwrap();
@@ -1991,8 +1992,8 @@ async fn counts_with_marks() {
 }
 
 // Property: an author with more events than the budget reads has every part of the document but `months` and `marked`,
-// which are `null` with `over_budget`; the time is in `months_with_no_time`. Source of truth: the same document with a
-// budget for all of its rows, and the number of rows written here.
+// which are `null` with `over_budget`. Source of truth: the same document with a budget for all of its rows, and the number
+// of rows written here.
 #[tokio::test]
 async fn months_over_the_budget() {
     let db = database().await;
@@ -2037,6 +2038,46 @@ async fn months_over_the_budget() {
     assert_eq!(cut, whole);
 }
 
+// Property: where the levels of the kinds do not fit the budget, each kind stands with its number and no level, and
+// `missing` says why. Source of truth: the rows written here: 300 kinds of the author, each among 299 events of others,
+// more than one granule of `events` has.
+#[tokio::test]
+async fn levels_over_the_budget() {
+    let db = database().await;
+    event(&db, 1, A, 0, ago(8), "[]").await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+             SELECT 2000 + number % 300, if(number < 300, unhex('{}'), SHA256(toString(number))), {}, \
+                    SHA256(concat('e', toString(number))), 'full', {D} FROM numbers(90000)",
+            hex::encode(A),
+            ago(7)
+        ),
+    )
+    .await;
+    located(&db).await;
+    close(&db, D).await;
+    let q = query(&db).await;
+    let levels = |doc: AuthorDoc| -> Vec<(u16, u64, Option<Stored>)> {
+        let kinds = doc.kinds.unwrap().into_iter();
+        kinds.map(|k| (k.kind, k.events, k.level)).collect()
+    };
+    let mut whole = levels(author(&q, A).await);
+    let is_whole = |(_, events, level): &(u16, u64, Option<Stored>)| {
+        (*events, *level) == (1, Some(Stored::Full))
+    };
+    assert_eq!(whole.len(), 301);
+    assert!(whole.iter().all(is_whole), "{whole:?}");
+    let cut = q.author(&PubKey(A), budget(40_000)).await.unwrap();
+    let word = ("kinds.level", MissingWord::OverBudget);
+    assert!(missing(&cut).contains(&word), "{:?}", cut.missing);
+    for (_, _, level) in &mut whole {
+        *level = None;
+    }
+    assert_eq!(levels(cut), whole);
+}
+
 /// `n` notes of `key`, one a minute back from the end of the window; those from the number `tie` on are of one second. A
 /// third of them was seen on r1. A version of its relay list `days` before names r1 for writes.
 async fn notes(db: &TempDb, key: [u8; 32], (list, days): (u8, u64), n: u64, tie: u64) {
@@ -2069,14 +2110,14 @@ async fn located(db: &TempDb) {
     .await;
 }
 
-// Property: the outbox check takes at most the newest 10,000 events of the 90 days, the largest ids first in one second,
-// and the document says from when it counts exactly when it leaves out older ones. An author with 10,000 or none has the
+// Property: the outbox check takes at most the newest 1,000 events of the 90 days, the largest ids first in one second,
+// and the document says from when it counts exactly when it leaves out older ones. An author with 1,000 or none has the
 // check of all of them. More events cost no more rows, and hidden kinds change nothing, for a reader with no token
 // neither. Source of truth: the events and the sightings written here, in the order of a direct query, and
 // `system.query_log`, as admin.
 #[tokio::test]
 async fn outbox_of_the_newest_events() {
-    const BOUND: u64 = 10_000;
+    const BOUND: u64 = 1_000;
     let db = database().await;
     relays(&db, [1]).await;
     let (just, over, tied, none, many) = ([1; 32], [2; 32], [3; 32], [4; 32], [5; 32]);
@@ -2085,15 +2126,15 @@ async fn outbox_of_the_newest_events() {
     notes(&db, over, (0xe2, 80), BOUND, u64::MAX).await;
     notes(&db, tied, (0xe3, 80), BOUND + 50, BOUND - 50).await;
     notes(&db, none, (0xe4, 120), 0, 0).await;
-    notes(&db, many, (0xe5, 80), 4 * BOUND, u64::MAX).await;
-    // 25,000 events of three kinds in one second, none of the kinds with more than the bound
+    notes(&db, many, (0xe5, 80), 40 * BOUND, u64::MAX).await;
+    // 2,500 events of three kinds in one second, none of the kinds with more than the bound
     notes(&db, mixed, (0xe6, 80), 0, 0).await;
     let of_mixed = hex::encode(mixed);
     for sql in [
         format!(
             "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
              SELECT [1, 6, 7][number % 3 + 1], unhex('{of_mixed}'), {}, SHA256(concat('mixed', toString(number))), 'full', {D} \
-             FROM numbers(25000)",
+             FROM numbers(2500)",
             ago(1)
         ),
         format!(
@@ -2146,7 +2187,7 @@ async fn outbox_of_the_newest_events() {
             assert_eq!(outbox(&doc), [want], "{name}");
             assert_eq!(doc.checked_from, is_cut.then_some(from), "{name}");
             let mut sent = reads.all_so_far(&db).await;
-            sent.retain(|r| r.sql.contains("is_kept_list") || r.sql.contains("OFFSET 9999"));
+            sent.retain(|r| r.sql.contains("is_kept_list") || r.sql.contains("OFFSET 999"));
             // the log names no statement of a visitor
             if !sent.is_empty() {
                 costs.insert(name, (sent.len(), rows(&sent)));
@@ -2164,10 +2205,11 @@ async fn outbox_of_the_newest_events() {
         ("tied", 2),
     ];
     assert_eq!(sent.collect::<Vec<_>>(), want);
-    assert!(costs["many"].1 <= costs["over"].1 * 3 / 2, "{costs:?}");
+    // 40 times the events: the limit ends a read in the order of the key at the end of a block of 8,192 rows
+    assert!(costs["many"].1 <= costs["over"].1 + 8_192, "{costs:?}");
 }
 
-// Property: only events that the check counts take a place among its newest 10,000: none that arrived after the last
+// Property: only events that the check counts take a place among its newest 1,000: none that arrived after the last
 // closed day, and none that a prune removed and `by_author` still names. Source of truth: the events and the sightings
 // written here, without the ones that arrived later and the removed ones.
 #[tokio::test]
@@ -2176,11 +2218,11 @@ async fn outbox_bound_of_counted_events() {
     relays(&db, [1]).await;
     let (late, gone) = ([2; 32], [3; 32]);
     for (key, list, ins) in [(late, 0xe2, D + 1), (gone, 0xe3, D)] {
-        notes(&db, key, (list, 80), 5_000, u64::MAX).await;
+        notes(&db, key, (list, 80), 500, u64::MAX).await;
         let newer = format!(
             "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
              SELECT 7, unhex('{}'), {} - intDiv(number, 1000), SHA256(concat('newer{list}', toString(number))), 'full', {ins} \
-             FROM numbers(10100)",
+             FROM numbers(1100)",
             hex::encode(key),
             start(0) + DAY - 1
         );
@@ -2203,7 +2245,7 @@ async fn outbox_bound_of_counted_events() {
         );
         let (expected, seen): (u64, u64) =
             db.clickhouse().query(&counted).fetch_one().await.unwrap();
-        assert_eq!(expected, 5_001, "{name}");
+        assert_eq!(expected, 501, "{name}");
         let doc = author(&q, key).await;
         assert_eq!(outbox(&doc), [format!("r1 {seen}/{expected}")], "{name}");
         assert_eq!(doc.checked_from, None, "{name}");
@@ -2224,7 +2266,7 @@ async fn outbox_over_the_budget() {
     let q = query(&db).await;
     let whole = author(&q, A).await;
     assert_eq!(whole.relay_list.as_ref().unwrap().len(), 2);
-    let cut = q.author(&PubKey(A), budget(12_000)).await.unwrap();
+    let cut = q.author(&PubKey(A), budget(2_500)).await.unwrap();
     assert_eq!(outbox(&cut), ["r1 OverBudget", "r2 NotDeclaredForWrites"]);
     assert_eq!((cut.checked_from, cut.events), (None, whole.events));
     assert_eq!((cut.found_on, cut.follows), (whole.found_on, whole.follows));
@@ -2572,7 +2614,150 @@ async fn a_lowered_list() {
 
 /// `by_author` from the stored events, as maintain rebuilds it.
 async fn rebuild_by_author(db: &TempDb) {
-    rebuild(db, &[Locator::ByAuthor]).await;
+    rebuild_day(db, &[Locator::ByAuthor], D.into()).await;
+}
+
+// Property: the document opens the parts of the months that have an event of the author, and none of the others: 24 more
+// months of other keys, whose parts begin and end around every key, add no part to it and change nothing. A key with the
+// same first eight bytes, which `by_author` cannot tell from the author, changes nothing either. Source of truth: the
+// document and its parts before the other months came, from `system.query_log`.
+#[tokio::test]
+async fn only_the_months_of_the_author() {
+    let db = database().await;
+    relays(&db, [1]).await;
+    run(&db, "SYSTEM STOP MERGES events").await;
+    event(&db, 1, A, 0, ago(8), TAGS).await;
+    event(&db, 2, A, 3, ago(8), "[['p', repeat('11', 32)]]").await;
+    event(&db, 3, A, 10_002, ago(8), TAGS).await;
+    event(&db, 4, A, 1, ago(3), TAGS).await;
+    let request = format!("[['e', '{}']]", "04".repeat(32));
+    event(&db, 5, A, 5, ago(1), &request).await;
+    lists(&db, A, &[(ago(8), 3, &[1])], &[]).await;
+    seen(&db, 4, 1, D).await;
+    let mut twin = A;
+    twin[31] = 0;
+    event(&db, 6, twin, 0, ago(2), TAGS).await;
+    sessions(&db, vec![walk(1, 1, (0, start(0) + DAY), D)]).await;
+    close(&db, D).await;
+    let read = async || {
+        rebuild_by_author(&db).await;
+        let q = query(&db).await;
+        let reads = Reads::from_now(&db).await;
+        let mut doc = author(&q, A).await;
+        doc.as_of_ms = 0;
+        let sent = reads.all_so_far(&db).await;
+        let of_events = sent.iter().filter(|r| r.reads("events"));
+        (doc, of_events.map(|r| r.parts).sum::<u64>())
+    };
+    let (doc, parts) = read().await;
+    assert_eq!(doc.profile.as_ref().map(|p| p.versions.get()), Some(1));
+    assert_eq!(
+        doc.marked.as_ref().map(|m| m.deletion_requested),
+        Some(Some(1))
+    );
+    assert_eq!(doc.deletions.as_ref().map(|d| d.requests), Some(1));
+
+    let others = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+         SELECT [0, 1, 3, 5, 10002][number % 5 + 1], SHA256(toString(number)), \
+                {} - 2592000 * (1 + intDiv(number, 500)), SHA256(concat('other', toString(number))), 'full', {D} \
+         FROM numbers(12000)",
+        ago(30)
+    );
+    run(&db, &others).await;
+    let months = "SELECT uniqExact(partition) FROM system.parts \
+                  WHERE database = currentDatabase() AND table = 'events' AND active";
+    let months: u64 = db.clickhouse().query(months).fetch_one().await.unwrap();
+    assert!(months >= 24, "{months} months");
+    let (after, more) = read().await;
+    assert_eq!(after, doc);
+    // one statement that opens them adds a part for each
+    assert!(more < parts + 24, "{parts} parts, then {more}");
+}
+
+// Property: a relay of the author is declared or not only by a stored list: without one that is not known, and never "no".
+// A first list that came after the last closed day has its word. Source of truth: docs/spec/api.md#res-author and the
+// lists written here.
+#[tokio::test]
+async fn declared_is_not_known_without_a_list() {
+    let db = database().await;
+    relays(&db, [1, 2]).await;
+    event(&db, 1, A, 1, ago(3), TAGS).await;
+    let pk8 = hex::encode(&A[..8]);
+    let held = format!(
+        "INSERT INTO author_relay VALUES (unhex('{pk8}'), 1, {D}, 0, 2), (unhex('{pk8}'), 2, {D}, 0, 1)"
+    );
+    run(&db, &held).await;
+    close(&db, D).await;
+    let q = query(&db).await;
+    let field = "found_on.declared";
+    let declared = async || {
+        let doc = author(&q, A).await;
+        let found = doc.found_on.iter().flatten().map(|f| f.declared);
+        let word = missing(&doc).into_iter().find(|(of, _)| *of == field);
+        (found.collect::<Vec<_>>(), word.map(|(_, word)| word))
+    };
+    assert_eq!(declared().await, (vec![None, None], None));
+
+    let list = "[['r', 'wss://r1.example']]";
+    insert(&db, 2, A, 10_002, ago(2), list, "full", D + 1).await;
+    let not_yet = Some(MissingWord::NotYet);
+    assert_eq!(declared().await, (vec![None, None], not_yet));
+
+    lists(&db, A, &[(ago(2), 2, &[1])], &[]).await;
+    assert_eq!(declared().await, (vec![Some(true), Some(false)], None));
+}
+
+// Property: an event in a month that `by_author` does not have yet is on the page of its author, whichever way the table is
+// behind: it waits for its rebuild, or the epoch of the event has written `events` and is not acknowledged. Source of
+// truth: the events written here, which `by_author` never gets.
+#[tokio::test]
+async fn a_month_that_by_author_lacks() {
+    let db = database().await;
+    event(&db, 1, A, 1, ago(3), TAGS).await;
+    let old = ago(200);
+    for (n, kind, at) in [(2, 0, old), (3, 5, old - 40 * DAY)] {
+        let sql = format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, content, level, ins) VALUES \
+             ({kind}, unhex('{}'), {at}, unhex(repeat('{n:02x}', 32)), 'x', 'full', {D})",
+            hex::encode(A)
+        );
+        run(&db, &sql).await;
+    }
+    close(&db, D).await;
+    let q = query(&db).await;
+    testkit::is_whole(db.postgres(), Locator::ByAuthor, false).await;
+    let waits = author(&q, A).await;
+    testkit::is_whole(db.postgres(), Locator::ByAuthor, true).await;
+
+    let epoch = 86_400_000 * (u64::from(D) + 1);
+    let landed = format!(
+        "INSERT INTO by_arrival SELECT {epoch}, substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4) \
+         FROM events WHERE kind != 1"
+    );
+    run(&db, &landed).await;
+    common::acknowledge(&db, &[epoch - 1]).await;
+    let sql = format!("INSERT INTO open_epoch (epoch, writer) VALUES ({epoch}, 'live')");
+    db.postgres().batch_execute(&sql).await.unwrap();
+    let open = author(&q, A).await;
+
+    for (name, doc) in [("waits", &waits), ("open", &open)] {
+        let profile = doc.profile.as_ref();
+        let profile = profile.map(|p| (p.created_at, p.versions.get()));
+        assert_eq!(profile, Some((old, 1)), "{name}");
+        assert_eq!(
+            doc.deletions.as_ref().map(|d| d.requests),
+            Some(1),
+            "{name}"
+        );
+    }
+    assert_eq!(missing(&waits)[0], ("months", MissingWord::NotMeasured));
+    let months = open
+        .months
+        .iter()
+        .flatten()
+        .map(|m| (m.month.as_str(), m.events));
+    assert_eq!(months.collect::<Vec<_>>(), [("2026-12", 1)]);
 }
 
 // Property: a key with 100,000 versions of its profile, the newest 5,000 dated ahead, has the name of the newest version
@@ -2612,4 +2797,81 @@ async fn a_key_with_many_versions() {
     assert_eq!(profile.content.as_deref(), Some(r#"{"name":"94999"}"#));
     assert_eq!(profile.versions.get(), 100_000);
     assert_eq!(doc.relay_list.unwrap().len(), 1);
+}
+
+// Property: an author with an event of nearly every kind has its page, with the level of each kind and the outbox check of
+// its newest events. Anybody can sign such events in one month, and the text of a statement ends at 262,144 bytes. Source of
+// truth: the events written here.
+#[tokio::test]
+async fn an_author_of_every_kind() {
+    const KINDS: usize = 45_000;
+    let db = database().await;
+    relays(&db, [1]).await;
+    notes(&db, A, (0xe1, 80), 0, 0).await;
+    // none of a relay list, and none of a restricted kind
+    let events = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, content, level, ins) \
+         SELECT 2000 + number AS k, unhex('{}'), {} + number, SHA256(toString(number)), 'x', 'full', {D} \
+         FROM numbers({KINDS}) WHERE k NOT IN (10002, 30078)",
+        hex::encode(A),
+        ago(3)
+    );
+    run(&db, &events).await;
+    sessions(&db, vec![walk(1, 1, (0, start(0) + DAY), D)]).await;
+    located(&db).await;
+    close(&db, D).await;
+    let doc = author(&query(&db).await, A).await;
+    assert_eq!(outbox(&doc), ["r1 0/1000"]);
+    let kinds = doc.kinds.unwrap();
+    let of_full = kinds.iter().filter(|k| k.level == Some(Stored::Full));
+    assert_eq!((kinds.len(), of_full.count()), (KINDS - 1, KINDS - 1));
+}
+
+// Property: a visitor's page of an author says nothing of the hidden events of that person: the document is the same, and
+// every statement reads the same rows, with none and with 20,000 of them, of a person with few events and of one with more
+// than the outbox check takes. The months count each event once, also where no merge took its copies yet. Source of truth:
+// the events written here, by month; `system.query_log`.
+#[tokio::test]
+async fn hidden_events_cost_a_visitor_nothing() {
+    let (few, many) = (A, [0xbb; 32]);
+    let db = database().await;
+    relays(&db, [1]).await;
+    // a merge between two pages takes copies away, and with them rows of the reads
+    for table in ["by_author", "events"] {
+        run(&db, &format!("SYSTEM STOP MERGES {table}")).await;
+    }
+    event(&db, 1, few, 0, ago(40), TAGS).await;
+    event(&db, 2, few, 1, ago(3), TAGS).await;
+    event(&db, 3, few, 1, ago(3), TAGS).await;
+    notes(&db, many, (4, 80), 1_100, u64::MAX).await;
+    for _ in 0..2 {
+        located(&db).await;
+    }
+    close(&db, D).await;
+    let visitor = anonymous(&db).await;
+    // the first page of all loads the relay map
+    author(&visitor, few).await;
+    let mut pages = Vec::new();
+    for hidden in [0, 20_000] {
+        let mut of_hidden = Vec::new();
+        for key in [few, many] {
+            let sql = format!(
+                "INSERT INTO by_author SELECT unhex('{}'), {} - number, 4, substring(SHA256(toString(number)), 1, 8) \
+                 FROM numbers({hidden})",
+                hex::encode(&key[..8]),
+                ago(3)
+            );
+            run(&db, &sql).await;
+            let reads = Reads::from_now(&db).await;
+            let mut doc = author(&visitor, key).await;
+            doc.as_of_ms = 0;
+            let sent = reads.of_visitor(&db).await.into_iter();
+            of_hidden.push((doc, sent.map(|r| r.rows).collect::<Vec<_>>()));
+        }
+        pages.push(of_hidden);
+    }
+    let months = pages[0][0].0.months.iter().flatten().map(|m| m.events);
+    assert_eq!(months.collect::<Vec<_>>(), [1, 2]);
+    assert!(pages[0][1].0.checked_from.is_some());
+    assert_eq!(pages[0], pages[1]);
 }

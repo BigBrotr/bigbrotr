@@ -1,8 +1,8 @@
 //! The bodies of a refetch (docs/spec/collect.md#refetch): the ids that a job wrote into `refetch` because the store
 //! holds them at a lower level. At each plan step with credit the runner reads the rows and gives each id to one of its
-//! relays, at most one request a relay. The rows alone are kept; the attempts of an id are in RAM, so a restart asks it
-//! again from the first one. A row goes once an acknowledged epoch holds the body (`admit::Hub::take_stored`), after
-//! `ATTEMPTS` answers without it, or when none of its relays could be asked for `WAIT`.
+//! relays, at most one request a relay. The rows alone are kept; the answers for an id are in RAM, so a restart asks it
+//! again from the first relay. A row goes once an acknowledged epoch holds the body (`admit::Hub::take_stored`), when
+//! each of its relays answered without it (`Asks::owes`), or when none that still owes an answer could be asked for `WAIT`.
 //!
 //! No NIP-77 id is here: a session asks the bodies of its own piece (`scheduler::piece`).
 
@@ -14,7 +14,7 @@ use bigbrotr_store::pg::rows::refetch::{ATTEMPTS, Row};
 
 use super::scheduler::piece::REQUEST;
 
-/// An id loses its row when none of its relays could be asked for this long, of the time with credit
+/// An id loses its row when none of the relays that owe an answer for it could be asked for this long, of the time with credit
 /// (docs/spec/collect.md#refetch, start value): a relay that never comes back would hold the job for ever.
 const WAIT: Duration = Duration::from_secs(3_600);
 
@@ -36,19 +36,44 @@ pub(super) struct Refetch {
 struct Asks {
     /// The relays that can hold it, the one to ask first at the front.
     relays: Vec<RelayId>,
-    /// The answers without it.
-    attempts: u8,
+    /// The relay of each answer without it.
+    answers: Vec<RelayId>,
     /// The value of `credited` at the first step of those in a row that found no relay to ask.
     unasked: Option<Duration>,
     /// A request has it, or its body came and waits for its epoch.
     out: bool,
 }
 
+impl Asks {
+    /// Whether `relay` still has to answer for the id: `ATTEMPTS` answers shared by its relays, and at least one of each. So
+    /// one that cannot be asked now, as in a pause of its host, is not counted out by the answers of another one.
+    fn owes(&self, relay: RelayId) -> bool {
+        let each = usize::from(ATTEMPTS).div_ceil(self.relays.len().max(1));
+        self.given(relay) < each
+    }
+
+    fn given(&self, relay: RelayId) -> usize {
+        self.answers.iter().filter(|r| **r == relay).count()
+    }
+
+    /// The relays that owe an answer, the one that gave the fewest first, then in the order of the row.
+    fn order(&self) -> Vec<RelayId> {
+        let mut order: Vec<RelayId> = self
+            .relays
+            .iter()
+            .copied()
+            .filter(|r| self.owes(*r))
+            .collect();
+        order.sort_by_key(|r| self.given(*r));
+        order
+    }
+}
+
 /// What a step does (`Refetch::step`).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Step {
     pub(super) requests: BTreeMap<RelayId, Vec<EventId>>,
-    /// The ids with no relay to ask for `WAIT`: their rows go.
+    /// The ids that no relay which owes an answer could be asked for `WAIT`: their rows go.
     pub(super) lost: Vec<EventId>,
 }
 
@@ -85,8 +110,8 @@ impl Refetch {
         by_relay
     }
 
-    /// The requests of a step with credit, `REQUEST` ids each: an id goes to the first relay, from the next one of its
-    /// turn on, that `can` be asked, when `take` has a place for its request.
+    /// The requests of a step with credit, `REQUEST` ids each: an id goes to the first relay of its `order` that `can` be
+    /// asked, when `take` has a place for its request.
     pub(super) fn step(
         &mut self,
         can: impl Fn(RelayId) -> bool,
@@ -96,9 +121,7 @@ impl Refetch {
         // The relays that have no place in this step.
         let mut full = HashSet::new();
         for (id, a) in self.ids.iter_mut().filter(|(_, a)| !a.out) {
-            let turn = usize::from(a.attempts) % a.relays.len().max(1);
-            let order = a.relays[turn..].iter().chain(&a.relays[..turn]);
-            let mut askable = order.copied().filter(|r| can(*r)).peekable();
+            let mut askable = a.order().into_iter().filter(|r| can(*r)).peekable();
             if askable.peek().is_none() {
                 let since = *a.unasked.get_or_insert(self.credited);
                 if self.credited.saturating_sub(since) >= WAIT {
@@ -127,8 +150,8 @@ impl Refetch {
         step
     }
 
-    /// The request to `relay` ended: `missed` had an attempt, those of `unsent` none, and the bodies of the others came.
-    /// Returns the ids with no attempt left: their rows go.
+    /// The request to `relay` ended: it answered without `missed`, those of `unsent` had no answer, and the bodies of the
+    /// others came. Returns the ids that no relay owes an answer any more: their rows go.
     pub(super) fn came(
         &mut self,
         relay: RelayId,
@@ -147,8 +170,8 @@ impl Refetch {
                 continue;
             };
             a.out = false;
-            a.attempts += 1;
-            if a.attempts >= ATTEMPTS {
+            a.answers.push(relay);
+            if !a.relays.iter().any(|r| a.owes(*r)) {
                 ended.push(*id);
                 self.ids.remove(id);
             }
@@ -199,15 +222,15 @@ mod tests {
         step
     }
 
-    // Property: an id goes to its relays in their order, the next one after each answer without it, and its row goes after
-    // three; a refused request counts nothing; an id whose body came waits for its epoch and is asked no more, until its
-    // row is gone. One request a relay, of 500 ids: the others go to the next relay that has it. Source of truth:
+    // Property: an id goes to its relays in their order, the next one after each answer without it, and its row goes when
+    // each gave two; a refused request counts nothing; an id whose body came waits for its epoch and is asked no more, until
+    // its row is gone. One request a relay, of 500 ids: the others go to the next relay that has it. Source of truth:
     // docs/spec/collect.md#refetch.
     #[test]
     fn an_id_goes_from_relay_to_relay() {
         let mut r = Refetch::default();
         r.rows(rows(1, &[1, 2]));
-        for (relay, ended) in [(1, false), (2, false), (1, true)] {
+        for (relay, ended) in [(1, false), (2, false), (1, false), (2, true)] {
             let relay = RelayId(relay);
             let want: BTreeMap<_, _> = [(relay, vec![id(0)])].into();
             assert_eq!(step(&mut r, &[]).requests, want);
@@ -236,6 +259,33 @@ mod tests {
         r.stop_relay(RelayId(1));
         assert!(r.came(RelayId(2), &[], &[]).is_empty());
         assert_eq!(step(&mut r, &[1]).requests[&RelayId(2)].len(), REQUEST);
+    }
+
+    // Property: the answers of the relays that can be asked never end an id while another holder waits in a pause of its host;
+    // that one is asked when the pause is over, also as the fifth of five. Source of truth: the holders of the row, each
+    // asked by hand.
+    #[test]
+    fn a_holder_in_a_pause_is_asked_after_it() {
+        for holders in [2, 5] {
+            let mut r = Refetch::default();
+            let relays: Vec<i32> = (1..=holders).collect();
+            r.rows(rows(1, &relays));
+            let paused = u32::try_from(holders).unwrap();
+            let mut asked = Vec::new();
+            while let Some((relay, _)) = step(&mut r, &[paused]).requests.pop_first() {
+                asked.push(relay.0);
+                assert!(r.came(relay, &[id(0)], &[]).is_empty(), "after {asked:?}");
+            }
+            let others = if holders == 2 {
+                vec![1, 1]
+            } else {
+                vec![1, 2, 3, 4]
+            };
+            assert_eq!(asked, others);
+            let last = step(&mut r, &[]).requests;
+            assert_eq!(last.keys().map(|r| r.0).collect::<Vec<_>>(), [paused]);
+            assert!(r.came(RelayId(paused), &[], &[]).is_empty());
+        }
     }
 
     // Property: an id whose relays cannot be asked loses its row after an hour of steps with credit; a step that finds a

@@ -531,7 +531,7 @@ async fn text_renders_from_document() {
                     facts.join(" ")
                 });
                 assert!(audited.contains("keeps no limit seen"), "{text}");
-                assert!(never.contains("keeps not audited"), "{text}");
+                assert!(never.contains("keeps not asked again yet"), "{text}");
             }
         }
     }

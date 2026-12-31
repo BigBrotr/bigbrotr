@@ -1,25 +1,23 @@
 # shellcheck shell=sh
-# tests/acceptance/lib.sh: the shared helpers of the held-out scripts, sourced by them. One file, the same on every
-# branch of tests/acceptance. It has no product code: it follows the documented operator steps (docs/spec/deploy.md),
-# takes the builds from the CI artefacts (docs/spec/code.md#artefacts), reads the load test reports
-# (docs/spec/code.md#load-report) and reads the engines with its own SQL. A script sets ACC_NAME (its name in messages)
-# before it sources this file, and names its tools in a line "# Tools: ..." at its top.
-#   COMMIT    the commit under test (default: the head of origin/dev); its artefacts come from its newest green push run
-#   ACC_WORK  where the install folders and the downloaded artefacts go (default /work/scratch/acceptance)
-# Every install folder is its own Compose project (COMPOSE_PROJECT_NAME in the user's lines of .env), publishes no
-# port and has its own `edge` subnet, which its serve trusts (compose.override.yaml), so several installations and the
-# staging stacks run side by side on one host.
+# tests/acceptance/lib.sh: what the scripts of this folder share (docs/EXIT.md). It has no product code: it takes the
+# builds from the artefacts of CI (docs/spec/code.md#artefacts), follows the documented steps of an operator
+# (docs/spec/deploy.md) and reads the engines with its own SQL. The scripts run from the root of the repository.
+#   COMMIT    the commit under test (default: the head of origin/dev)
+#   ACC_WORK  where the downloads, the installations and the logs go
+#   ACC_BACKUP  where a script makes the folder of its backups ; no default: on another disk than ACC_WORK and the system
+# Each installation is a Compose project of its own, with no published port and its own `edge` subnet, so several run
+# side by side with staging.
+ACC_NAME=$(basename "$0" .sh)
 ACC_WORK=${ACC_WORK:-/work/scratch/acceptance}
 ACC_DIRS=""
-# The paths whose change makes another build or another test: a load report or a run of an older commit counts only when
-# none of them changed since (the record path of docs/EXIT.md#runs is a part of them).
-ACC_BUILD_PATHS="crates design/study/system design/brand/png/social-card.png migrations compose.yaml Cargo.toml Cargo.lock rust-toolchain.toml Dockerfile deploy .github/workflows tests/load gates config"
-ACC_RECORD_PATHS="crates/core crates/net crates/store crates/bigbrotr/src/collect migrations Cargo.toml Cargo.lock"
 ACC_SUBNETS=""
+# shellcheck disable=SC2034 # read by the scripts
+ORACLE=$(pwd)/tests/acceptance/oracle
 
 acc_fail() { echo "$ACC_NAME: $*" >&2; exit 1; }
+[ -z "$(git status --porcelain -- tests/acceptance 2>&1)" ] || acc_fail "tests/acceptance has changes that are not committed: it judges nothing"
 
-# need TOOL...: fail with one line that names the first tool that is not installed (docs/spec/code.md#acceptance).
+# need TOOL...: fail with one line that names the first tool that is not installed.
 need() {
   for t in "$@"; do
     case $t in
@@ -32,8 +30,7 @@ need() {
 # sha: the full commit under test.
 sha() { git rev-parse --verify --quiet "${COMMIT:-origin/dev}^{commit}" || acc_fail "commit ${COMMIT:-origin/dev} not found"; }
 
-# artefact NAME: download the CI artefact NAME of the commit under test, from its newest green push run of ci.yml,
-# into $ACC_WORK/artefacts/<sha>/NAME (once); print that folder. Use: dir=$(artefact candidate).
+# artefact NAME: the folder with the CI artefact NAME of the commit under test, from its newest green push run.
 artefact() {
   need gh git
   s=$(sha) || exit 1
@@ -49,9 +46,8 @@ artefact() {
   echo "$d"
 }
 
-# candidate [DIR]: use the build in DIR (default: the CI artefact `candidate` of the commit under test); check its
-# checksums; set CANDIDATE to DIR, IMAGE to the BigBrotr image that its compose.yaml pins and VERSION to the version of
-# its first line (docs/spec/cli.md#upgrade).
+# candidate [DIR]: use the build in DIR (default: the artefact `candidate`), after a check of its sums. Sets CANDIDATE,
+# IMAGE (the image that its compose.yaml pins) and VERSION (from its first line).
 candidate() {
   if [ -n "${1:-}" ]; then CANDIDATE=$1; else CANDIDATE=$(artefact candidate) || exit 1; fi
   { test -s "$CANDIDATE/compose.yaml" && test -s "$CANDIDATE/SHA256SUMS"; } || acc_fail "no compose.yaml and SHA256SUMS in $CANDIDATE"
@@ -62,8 +58,8 @@ candidate() {
   test -n "$VERSION" || acc_fail "the first line of $CANDIDATE/compose.yaml names no version"
 }
 
-# install NAME [init flags]: a new install folder $ACC_WORK/NAME from the build of `candidate`: its compose.yaml, then
-# `init --yes` as the operator's uid (docs/spec/deploy.md#compose). Sets DIR. The folder of an earlier run goes first.
+# install NAME [init flags]: a new installation in $ACC_WORK/NAME from the build of `candidate`, by `init --yes`
+# (docs/spec/deploy.md#compose). Sets DIR. The installation of an earlier run with this name goes first.
 install() {
   dir="$ACC_WORK/$1"; shift
   if [ -d "$dir" ]; then
@@ -89,13 +85,10 @@ install() {
     || { tail -n 20 "$dir/init.out" >&2; acc_fail "init --yes in $dir failed"; }
   echo "COMPOSE_PROJECT_NAME=acc-$(basename "$dir" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_\n-' '-')" >> "$dir/.env"
   ACC_DIRS="$ACC_DIRS $dir"
-  # shellcheck disable=SC2034 # DIR is read by the script that sources this file
   DIR=$dir
 }
 
-# edge_subnet: a /28 for the `edge` network of a new install that no Docker network of this host uses
-# (172.31.N.0/28, N from 1 to 254, and none that this script gave already; the default 172.31.255.0/28 stays for
-# the staging stack), so installs run side by side.
+# edge_subnet: a free 172.31.N.0/28 for the `edge` network of an installation (staging has the default, N = 255).
 edge_subnet() {
   used="$(docker network ls -q | xargs -r docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' 2> /dev/null) $ACC_SUBNETS"
   n=1
@@ -105,9 +98,38 @@ edge_subnet() {
   acc_fail "no free 172.31.N.0/28 subnet for the edge network"
 }
 
-# hold DIR SERVICE...: put the services in a Compose profile that is never turned on, in the operator's own
-# compose.override.yaml of that install (docs/spec/deploy.md#compose-override), keeping its other lines; so
-# `docker compose up -d` leaves them stopped.
+# staging [FOLDER]: DIR is the install folder of the running stack that the script reads (default: staging), and RUNS
+# the folder of its runs, where deploy/staging/install looks for RUN_START.
+staging() {
+  DIR=$(cd "${1:-/data/staging/current}" 2> /dev/null && pwd -P) || acc_fail "no stack in ${1:-/data/staging/current} (docs/spec/deploy.md#staging)"
+  { [ -s "$DIR/compose.yaml" ] && [ -s "$DIR/secrets/ch_admin" ]; } || acc_fail "$DIR holds no compose.yaml with secrets/ch_admin"
+  # shellcheck disable=SC2034 # read by the scripts
+  RUNS=$(dirname "$DIR")
+  export STAGING="$DIR"   # oracle.py reads this stack
+}
+
+# seconds LENGTH: the seconds of 65m, 12h or 7d.
+seconds() {
+  case $1 in
+    *[!0-9]*[!0-9]* | [!0-9]* | "") acc_fail "a length is a number with m, h or d, not '$1'" ;;
+    *m) echo $((${1%m} * 60)) ;;
+    *h) echo $((${1%h} * 3600)) ;;
+    *d) echo $((${1%d} * 86400)) ;;
+    *) acc_fail "a length is a number with m, h or d, not '$1'" ;;
+  esac
+}
+
+# ran LENGTH: RUN is the folder of the run of run.sh with this length, START its start in ms. It ran the commit under
+# test and it is over.
+ran() {
+  RUN=$RUNS/run-$1
+  [ -s "$RUN/RUN_START" ] || acc_fail "no $RUN/RUN_START: run.sh start $1 did not run"
+  START=$(cat "$RUN/RUN_START"); len=$(seconds "$1") || exit 1
+  [ "$(date +%s%3N)" -ge $((START + len * 1000)) ] || acc_fail "the run of $1 is not over"
+  [ "$(cat "$RUN/commit")" = "$(sha)" ] || acc_fail "the run is of the build $(cat "$RUN/commit"), not of $(sha): name it with COMMIT"
+}
+
+# hold DIR SERVICE...: `docker compose up -d` leaves these services stopped (docs/spec/deploy.md#compose-override).
 hold() {
   d=$1; shift
   for v in "$@"; do
@@ -115,24 +137,20 @@ hold() {
   done
 }
 
-# up DIR [SERVICE...]: config env (the documented step after a change of .env, secrets or bigbrotr.toml,
-# docs/spec/deploy.md#compose), config check, then docker compose up -d --wait (of the services named, else all).
+# up DIR [SERVICE...]: config env, config check, then docker compose up -d --wait.
 up() {
   d=$1; shift
   (cd "$d" && ./bigbrotr config env > /dev/null && ./bigbrotr config check > /dev/null && docker compose up -d --wait "$@" > /dev/null 2>&1) \
     || acc_fail "the stack in $d did not start (config env, config check, docker compose up -d --wait $*)"
 }
 
-# down_all: stop every stack this script started; the folders stay in $ACC_WORK to read after a failure.
+# down_all: stop every stack of this script; the folders stay to read after a failure.
 down_all() {
   for d in $ACC_DIRS; do (cd "$d" && docker compose down --remove-orphans > /dev/null 2>&1) || true; done
 }
 
-# run_migrate DIR [ARGS]: the service `migrate` of that installation with its own command, as `docker compose up -d`
-# runs it (it has every engine secret, docs/spec/deploy.md#secrets), at most 1,800 s; returns its exit code, its output
-# on stdout. ARGS replace the command. --no-deps: the engines must already run (start them with `up DIR clickhouse
-# postgres` or `docker compose up -d --wait clickhouse postgres` first); compose never recreates an engine here, so an
-# engine setting such as SYSTEM STOP MERGES stays.
+# run_migrate DIR [ARGS]: the service `migrate` with its own command, or with ARGS, at most 1,800 s. Its output is on
+# stdout. The engines must run; --no-deps keeps them as they are, also with their merges stopped.
 run_migrate() {
   d=$1; shift
   (cd "$d" && timeout 1800 docker compose run --rm --no-deps -T migrate "$@" < /dev/null 2>&1)
@@ -141,43 +159,52 @@ run_migrate() {
 # bb DIR ARGS: a command of the product in that installation, through its wrapper.
 bb() { d=$1; shift; (cd "$d" && ./bigbrotr "$@"); }
 
-# ch DIR QUERY: the script's own SQL on the ClickHouse of that installation, as admin; tab-separated rows.
+# ch DIR QUERY: SQL on ClickHouse as admin; tab-separated rows.
 ch() {
   (cd "$1" && CLICKHOUSE_PASSWORD=$(cat secrets/ch_admin) docker compose exec -T -e CLICKHOUSE_PASSWORD clickhouse \
     clickhouse-client --user admin --query "$2" < /dev/null)
 }
 
-# pg DIR QUERY: the script's own SQL on the PostgreSQL of that installation; space-separated rows.
+# pg DIR QUERY: SQL on PostgreSQL; space-separated rows.
 pg() {
   (cd "$1" && docker compose exec -T postgres psql -U bigbrotr -d bigbrotr -At -F ' ' -v ON_ERROR_STOP=1 -c "$2" < /dev/null)
 }
 
-# bb_counts DIR: one line "<view> <rows>" per scan view of the database bb (a parametric lookup view needs its
-# arguments, so it has no count of its own), in name order, counted by the script's own SQL.
-bb_counts() {
-  for v in $(ch "$1" "SELECT name FROM system.tables WHERE database = 'bb' AND engine = 'View'
-                       AND position(create_table_query, '{') = 0 ORDER BY name"); do
-    echo "$v $(ch "$1" "SELECT count() FROM bb.\`$v\`")"
+# cid DIR SERVICE: the container of a service.
+cid() { (cd "$1" && docker compose ps -q "$2" | head -n 1); }
+
+# counts DIR [WHERE]: "<view> <rows>" for each scan view of `bb`, by the script's own SQL. A lookup view needs its
+# arguments, so it has no count. Three views read tables that no backup holds and that census and maintain write again
+# (docs/spec/deploy.md#backup). WHERE applies to the views with a column insert_day.
+counts() {
+  for v in $(ch "$1" "SELECT t.name || if(t.name IN (SELECT table FROM system.columns WHERE database = 'bb' AND name = 'insert_day'), ':day', '')
+                      FROM system.tables AS t WHERE t.database = 'bb' AND t.engine = 'View' AND position(t.create_table_query, '{') = 0
+                        AND t.name NOT IN ('relay_check_latest', 'relay_health_day', 'derived_state') ORDER BY t.name"); do
+    w=""; case $v in *:day) w=${2:+"WHERE $2"} ;; esac
+    n=$(ch "$1" "SELECT count() FROM bb.\`${v%:day}\` $w") || acc_fail "bb.${v%:day} on $(basename "$1") cannot be counted"
+    echo "${v%:day} $n"
   done
 }
 
-# day_window: an export holds only closed insert days (docs/spec/data.md#export), so v0.4 rows 3 and 4 collect at the end
-# of a UTC day and export after its statistics job of 00:15 UTC. Outside their start window they stop at once.
+# day_window: an export holds closed insert days only (docs/spec/data.md#export), so a script that exports collects at
+# the end of a UTC day and exports after the job of 00:15 UTC. Outside this window it stops at once.
 day_window() {
   hm=$(date -u +%H%M)
   { [ "$hm" -ge 2220 ] && [ "$hm" -lt 2315 ]; } || acc_fail "starts only between 22:20 and 23:15 UTC (now $(date -u +%H:%M)): it exports the insert day of its collect after the job of 00:15 UTC"
 }
 
-# closed_day DIR DAY HOURS [TABLE]: wait until maintain of that installation has run its job for the insert day DAY (days
-# since 1970-01-01): the `derived` row of each table that the job of an insert day fills (docs/spec/statistics.md; not a
-# locator, relay_health_day or a table of months), or of TABLE alone, has state ok and `done_ins` at least DAY. The job
-# can still work on the tables of months then, and hold its locks. A table with no row yet is not waited for, but `current` is. It fails HOURS hours after the call.
-closed_day() {
+# day_closed DIR DAY HOURS [TABLE]: wait until maintain has done the insert day DAY (days since 1970-01-01) for TABLE,
+# or for each table of the day job, by their names in the code under test. A table with no row in `derived` is not
+# waited for, but `current` is.
+day_closed() {
   stop=$(($(date -u +%s) + $3 * 3600))
-  tables="'active_authors', 'author_day', 'author_kind', 'author_relay', 'coverage_month', 'coverage_span', 'current',
-    'deletion', 'facet_month', 'follows', 'kind_day', 'relay_day', 'relay_declared', 'relay_kind_month', 'relay_list',
-    'relay_list_stats', 'relay_span', 'replication', 'seen_day', 'write_relay_span'"
-  [ -z "${4:-}" ] || tables="'$4'"
+  if [ -n "${4:-}" ]; then
+    tables="'$4'"
+  else
+    s=$(sha) || exit 1
+    tables=$(git show "$s:crates/jobs/src/stats/day/step.rs" | sed -n "s/^ *table: \"\([a-z0-9_]*\)\",\$/'\1'/p" | sort -u | paste -sd, -)
+    case $tables in *"'current'"*) ;; *) acc_fail "crates/jobs/src/stats/day/step.rs of $s names no table 'current': day_closed must learn where the day job lists its tables" ;; esac
+  fi
   until [ "$(pg "$1" "SELECT count(*) FILTER (WHERE state != 'ok' OR done_ins < $2), count(*) FILTER (WHERE tbl = '${4:-current}')
                       FROM derived WHERE tbl IN ($tables)")" = "0 1" ]; do
     [ "$(date -u +%s)" -lt "$stop" ] \
@@ -186,11 +213,34 @@ closed_day() {
   done
 }
 
-# snapshot DIR: the state that "nothing written" compares (docs/EXIT.md#upgrades), one line per object. ClickHouse:
-# every table and view outside the system databases with its engine, metadata_modification_time, row count, the newest
-# modification_time of its active parts and its count of mutations. PostgreSQL: every relation of the user schemas with
-# its kind and the MD5 of its columns and types, then every table with its exact row count and
-# n_tup_ins + n_tup_upd + n_tup_del. Take the first one after `quiesce`.
+# room FOLDER GB: fail when the disk of FOLDER has less free space.
+room() {
+  [ "$(df -B1000000000 --output=avail "$1" | tail -n 1)" -ge "$2" ] || acc_fail "$1 has less than $2 GB free for the backup"
+}
+
+# backup_folder GB: BACKUP is an empty folder of this script inside ACC_BACKUP, on another file system than ACC_WORK
+# (docs/spec/deploy.md#backup), with this room.
+backup_folder() {
+  [ -n "${ACC_BACKUP:-}" ] || acc_fail "name ACC_BACKUP: a folder on another disk than $ACC_WORK and the system"
+  BACKUP=$(cd "$ACC_BACKUP" && pwd)/bigbrotr-acceptance-$ACC_NAME || acc_fail "no folder ACC_BACKUP=$ACC_BACKUP"
+  rm -rf "$BACKUP"; mkdir -p "$BACKUP" "$ACC_WORK"
+  [ "$(stat -c %d "$BACKUP")" != "$(stat -c %d "$ACC_WORK")" ] || acc_fail "$BACKUP is on the file system of $ACC_WORK: name another place with ACC_BACKUP"
+  [ "$(stat -c %d "$BACKUP")" != "$(stat -c %d /)" ] || acc_fail "$BACKUP is on the disk of the system: name another place with ACC_BACKUP"
+  room "$BACKUP" "$1"
+}
+
+# rebuild DIR TABLE: `rebuild TABLE`, asked again for an hour while a job of maintain holds the lock of the table.
+rebuild() {
+  end=$(($(date +%s) + 3600)); log="$ACC_WORK/$ACC_NAME-rebuild.log"
+  until bb "$1" rebuild "$2" --json < /dev/null > "$log" 2>&1; do
+    { grep -q rebuild-running "$log" && [ "$(date +%s)" -lt "$end" ]; } || { tail -n 20 "$log" >&2; acc_fail "rebuild $2 on $(basename "$1") failed"; }
+    sleep 30
+  done
+}
+
+# snapshot DIR: the state that "nothing written" compares, one line per object. ClickHouse: engine, time of the last
+# change, rows, newest part and count of mutations of each table and view. PostgreSQL: each relation with the MD5 of its
+# columns, then each table with its rows and its count of changed rows. Call `quiesce` before the first one.
 snapshot() {
   ch "$1" "SELECT 'ch', t.database, t.name, t.engine, t.metadata_modification_time, ifNull(p.r, 0), p.m, ifNull(u.n, 0)
            FROM system.tables AS t
@@ -215,43 +265,37 @@ snapshot() {
   printf '%s\n' "$out" | tr ' ' '\t'
 }
 
-# quiesce DIR: stop the background merges of that installation's ClickHouse (SYSTEM STOP MERGES: an engine setting of
-# a test stack, no data), then wait, at most 600 s each, until no merge or mutation part runs (system.merges) and no
-# other query runs (system.processes: a query whose HTTP client went away, such as one of an exited migrate, runs on).
-# A queued mutation does not run while merges are stopped, so it stays in system.mutations for the snapshot to count.
-# Call it before each snapshot; again after anything that may restart the engine (a restart starts the merges).
+# quiesce DIR: stop the merges of ClickHouse and wait, at most 600 s each, until no merge and no other query runs. A
+# query of a client that went away runs on. A restart of the engine starts the merges again.
 quiesce() {
   ch "$1" "SYSTEM STOP MERGES" > /dev/null || acc_fail "SYSTEM STOP MERGES failed"
-  i=0
-  while [ "$(ch "$1" "SELECT count() FROM system.merges")" != 0 ]; do
-    i=$((i + 1)); [ $i -le 120 ] || acc_fail "merges still run after 600 s"
-    sleep 5
-  done
-  i=0
-  while [ "$(ch "$1" "SELECT count() FROM system.processes WHERE query_id != queryID()")" != 0 ]; do
-    i=$((i + 1)); [ $i -le 120 ] || acc_fail "a ClickHouse query still runs after 600 s"
-    sleep 5
+  for q in "system.merges" "system.processes WHERE query_id != queryID()"; do
+    i=0
+    while [ "$(ch "$1" "SELECT count() FROM $q")" != 0 ]; do
+      i=$((i + 1)); [ $i -le 120 ] || acc_fail "${q%% *} is not empty after 600 s"
+      sleep 5
+    done
   done
 }
 
-# same_build DIR SERVICE: the image that SERVICE of that Compose project runs is the build of the commit under test:
-# its label org.opencontainers.image.revision equals the full commit (docs/spec/code.md#artefacts).
+# same_build DIR SERVICE...: each service runs the build of the commit under test, by the revision label of its image.
 same_build() {
+  d=$1; shift
   s=$(sha) || exit 1
-  c=$(cd "$1" && docker compose ps -q "$2" | head -n 1)
-  [ -n "$c" ] || acc_fail "$2 does not run in $1"
-  r=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$c" 2> /dev/null)
-  [ "$r" = "$s" ] || acc_fail "$2 in $1 runs the build of '${r:-no revision label}', not of the commit under test $s"
+  for v in "$@"; do
+    c=$(cid "$d" "$v")
+    [ -n "$c" ] || acc_fail "$v does not run in $d"
+    r=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$c" 2> /dev/null)
+    [ "$r" = "$s" ] || acc_fail "$v in $d runs the build of '${r:-no revision label}', not of the commit under test $s"
+  done
 }
 
-# fingerprint: the fingerprint of the file of tables on stdin (docs/spec/data.md#fingerprint), by the script's own reader
-# of that rule. The path is taken here, because a script can change its folder.
-ACC_FINGERPRINT=$(pwd)/tests/acceptance/oracle/fingerprint.py
-fingerprint() { python3 "$ACC_FINGERPRINT"; }
+# fingerprint: the fingerprint of the file of tables on stdin (docs/spec/data.md#fingerprint), by our own reader.
+fingerprint() { python3 "$ORACLE/fingerprint.py"; }
 
-# ledger_equal DIR: the migration ledger of each engine equals the migration files of the commit under test
-# (docs/spec/data.md#migrations): one row per file, version and name from the file name NNNN_name.sql, sha256 the
-# fingerprint of the file, and no other row. Fails with one line that names the first difference.
+# ledger_equal DIR [FINGERPRINT]: the ledger of each engine has one row for each migration file of the commit under test,
+# with its version, name and fingerprint, and no other row (docs/spec/data.md#migrations). With FINGERPRINT the last row
+# of the ClickHouse ledger is that of one more file, which has this fingerprint.
 ledger_equal() {
   s=$(sha) || exit 1
   for e in clickhouse postgres; do
@@ -263,6 +307,10 @@ ledger_equal() {
     [ -n "$want" ] || acc_fail "the commit $s has no file in migrations/$e/"
     if [ "$e" = clickhouse ]; then
       got=$(ch "$1" "SELECT version, name, sha256 FROM bigbrotr.schema_migrations ORDER BY version FORMAT TSV" | tr '\t' ' ')
+      if [ -n "${2:-}" ]; then
+        more=$(printf '%s\n' "$got" | tail -n 1); got=$(printf '%s\n' "$got" | sed '$d')
+        [ "${more##* }" = "$2" ] || acc_fail "the last row of the ClickHouse ledger is '${more:-none}', not that of the added migration $2"
+      fi
     else
       got=$(pg "$1" "SELECT version, name, sha256 FROM schema_migrations ORDER BY version")
     fi
@@ -273,44 +321,33 @@ ledger_equal() {
   done
 }
 
-# report KIND FLAGS [COMMAND]: print the path of the newest report.json of the load test (KIND loadtest) or of the crash drill
-# (KIND crash-drill) whose `flags` equal FLAGS and whose commit has the code of the commit under test (an ancestor, with
-# no change in ACC_BUILD_PATHS between them). The reports are under the git common directory, so they outlive
-# the checkout of a tools/longrun job (docs/spec/code.md#load-report). With no such report, the script runs the harness
-# now: COMMAND (default tests/load/run FLAGS for loadtest, tests/load/crash-drill FLAGS for crash-drill), for example
-# gates/density/run for a report whose FLAGS are empty.
-report() {
+# harness KIND COMMAND...: run a harness of this checkout, which must be the commit under test with no change, and
+# print the path of the one report.json that it wrote (docs/spec/code.md#load-report). KIND names the folder of the
+# reports, and the log $ACC_WORK/$ACC_NAME-KIND.log.
+harness() {
   need jq git
+  kind=$1; shift
   s=$(sha) || exit 1
-  base="$(git rev-parse --path-format=absolute --git-common-dir)/$1"
-  pick() {
-    for f in $(printf '%s\n' "$base"/*/report.json | sort -r); do
-      [ -f "$f" ] || continue
-      [ "$(jq -r '.flags // ""' "$f" 2> /dev/null)" = "$2" ] || continue
-      c=$(jq -r '.commit // ""' "$f")
-      git merge-base --is-ancestor "$c" "$s" 2> /dev/null || continue
-      # shellcheck disable=SC2086 # the paths are words
-      [ -z "$(git diff --name-only "$c" "$s" -- $ACC_BUILD_PATHS)" ] || continue
-      echo "$f"; return 0
-    done
-    return 1
-  }
-  if f=$(pick "$1" "$2"); then echo "$f"; return 0; fi
-  case $1 in
-    loadtest) h=${3:-tests/load/run} ;;
-    crash-drill) h=${3:-tests/load/crash-drill} ;;
-    *) acc_fail "report: unknown kind $1" ;;
+  [ "$(git rev-parse HEAD)" = "$s" ] || acc_fail "this checkout is not at the commit under test $s: the harness builds what is checked out"
+  [ -z "$(git status --porcelain)" ] || acc_fail "this checkout has changes: the harness would not measure $s"
+  [ -x "$1" ] || acc_fail "$1 does not exist: not built, so not passed"
+  base=$(git rev-parse --path-format=absolute --git-common-dir)
+  case $kind in
+    density) base=${BB_SCRATCH:-/work/scratch}/density ;;
+    crash-drill) base=$base/crash-drill ;;
+    *) base=$base/loadtest ;;
   esac
-  [ -x "$h" ] || acc_fail "$h does not exist yet and no report of '$1 $2' has the code of $s: not built, so not passed"
   mkdir -p "$ACC_WORK"
-  # shellcheck disable=SC2086 # FLAGS are words
-  "$h" $2 > "$ACC_WORK/$ACC_NAME.harness.log" 2>&1 || { tail -n 20 "$ACC_WORK/$ACC_NAME.harness.log" >&2; acc_fail "$h $2 failed"; }
-  f=$(pick "$1" "$2") || acc_fail "$h $2 wrote no report.json with these flags and commit $s"
+  log="$ACC_WORK/$ACC_NAME-$kind.log"; mark="$ACC_WORK/$ACC_NAME-$kind.start"; : > "$mark"
+  "$@" > "$log" 2>&1 || { tail -n 20 "$log" >&2; acc_fail "$* failed ($log)"; }
+  f=$(find "$base" -mindepth 2 -maxdepth 2 -name report.json -newer "$mark")
+  [ "$(printf '%s\n' "$f" | grep -c .)" = 1 ] || acc_fail "$* wrote no report of its own in $base (found: ${f:-none})"
+  [ "$(jq -r '.commit // ""' "$f")" = "$s" ] || acc_fail "$f does not name the commit $s"
   echo "$f"
 }
 
-# measure FILE ROW NAME [KEY VALUE ...]: the value of one measure of a report (docs/spec/code.md#load-report); the
-# pairs select by step, during, path, parts or view. Fails unless exactly one measure matches.
+# measure FILE ROW NAME [KEY VALUE ...]: the value of the one measure of a load report that matches; the pairs select
+# by step, during, path, parts or view.
 measure() {
   f=$1; r=$2; n=$3; shift 3
   sel=".row == \"$r\" and .name == \"$n\""
@@ -324,7 +361,7 @@ measure() {
   echo "$v"
 }
 
-# check VALUE OP LIMIT TEXT: fail with TEXT unless VALUE is a number and VALUE OP LIMIT holds (OP one of <= < >= > ==).
+# check VALUE OP LIMIT TEXT: fail with TEXT unless VALUE is a number and VALUE OP LIMIT holds (OP: <= < >= > ==).
 check() {
   awk -v a="$1" -v b="$3" -v op="$2" 'BEGIN { if (a !~ /^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$/) exit 1
     if (op == "<=") exit !(a + 0 <= b + 0); if (op == "<") exit !(a + 0 < b + 0); if (op == ">=") exit !(a + 0 >= b + 0)
@@ -332,18 +369,14 @@ check() {
     || acc_fail "$4: $1, want $2 $3"
 }
 
-# The rows of a run (docs/EXIT.md#runs). RUN is the run folder, DIR the staging install folder.
-# run_marks RUN DIR SERVICE...: in the start mode, after RUN_START: "<service> <container Id> <raw State.StartedAt>" of
-# each service, to RUN/restarts. The raw StartedAt keeps its fraction of a second, because two starts can fall in one
-# second. RestartCount is no mark: Docker sets it to 0 on `docker restart`, on a stop and start and on a daemon restart.
-# A service that started at or after RUN_START fails: an OOM kill and a restart by the policy between RUN_START and
-# this mark would leave no trace in the marks.
+# run_marks RUN DIR SERVICE...: after RUN_START: "<service> <container> <StartedAt>" of each service, to RUN/restarts.
+# The raw StartedAt, because two starts can fall in one second; not RestartCount, which `docker restart` sets to 0.
 run_marks() {
   r=$1; d=$2; shift 2
   t0=$(cat "$r/RUN_START") || acc_fail "no $r/RUN_START: write it before run_marks"
   : > "$r/restarts"
   for v in "$@"; do
-    c=$(cd "$d" && docker compose ps -q "$v" | head -n 1)
+    c=$(cid "$d" "$v")
     [ -n "$c" ] || acc_fail "$v does not run in $d at the start of the run"
     m=$(docker inspect -f '{{.Id}} {{.State.StartedAt}} {{.State.Status}}' "$c") || acc_fail "cannot inspect $v"
     read -r id st status <<EOF
@@ -355,93 +388,38 @@ EOF
   done
 }
 
-# run_commit RUN: RUN_COMMIT is an ancestor of the commit under test and the record path is the same in both.
-run_commit() {
-  s=$(sha) || exit 1
-  rc=$(cat "$1/RUN_COMMIT" 2> /dev/null) || rc=""
-  echo "$rc" | grep -qxE '[0-9a-f]{40}' || acc_fail "no RUN_COMMIT in $1"
-  git merge-base --is-ancestor "$rc" "$s" 2> /dev/null || acc_fail "RUN_COMMIT $rc is not an ancestor of the commit under test $s"
-  # shellcheck disable=SC2086 # the paths are words
-  ch_paths=$(git diff --name-only "$rc" "$s" -- $ACC_RECORD_PATHS | head -n 3 | tr '\n' ' ')
-  [ -z "$ch_paths" ] || acc_fail "the record path changed since RUN_COMMIT $rc ($ch_paths): the run starts again"
-}
-
-# run_build RUN: sets COMMIT to RUN_COMMIT, the commit whose artefacts RUN installed, when it counts for the commit under
-# test: an ancestor of it, with no change since in a build path or in the test migration.
-run_build() {
-  s=$(sha) || exit 1
-  rc=$(cat "$1/RUN_COMMIT" 2> /dev/null) || rc=""
-  echo "$rc" | grep -qxE '[0-9a-f]{40}' || acc_fail "no RUN_COMMIT in $1"
-  git merge-base --is-ancestor "$rc" "$s" 2> /dev/null || acc_fail "RUN_COMMIT $rc is not an ancestor of the commit under test $s"
-  # shellcheck disable=SC2086 # the paths are words
-  ch_paths=$(git diff --name-only "$rc" "$s" -- $ACC_BUILD_PATHS tests/upgrade | head -n 3 | tr '\n' ' ')
-  [ -z "$ch_paths" ] || acc_fail "the build changed since RUN_COMMIT $rc ($ch_paths): judge the run with COMMIT=$rc, or start it again"
-  COMMIT=$rc
-}
-
-# no_oom RUN DIR: oom_kill 0 for each service of RUN/restarts, by the marks of docs/EXIT.md#runs. First oom_kill 0 in
-# the cgroup memory.events of the container of RUN_START, read from the host (the image may have no `cat`; systemd
-# cgroup driver, cgroup v2); a file that cannot be read is not 0. Then the state: the service has the same container
-# Id and the same raw StartedAt as at RUN_START, and State.Status is running (State.Running stays true while the
-# restart policy waits). This order matters: until Docker sees a kill of the main process it can still answer running
-# with the old StartedAt, but then the cgroup of the killed start reads oom_kill 1 or is gone. A kill of the main
-# process gives a new StartedAt or a stopped container; a kill of a child adds 1 to the cgroup counter. The `oom`
-# events of `docker events` see no kill that these marks miss, and the daemon keeps only its last 256 events, so the
-# check does not read them.
+# no_oom RUN DIR: oom_kill 0 since RUN_START for each service of RUN/restarts. First the cgroup of that container, read
+# from the host, then that the same container still runs with the same start. This order matters: until Docker sees a
+# kill of the main process it can still say running, but then its cgroup says oom_kill 1 or is gone.
 no_oom() {
   r=$1; d=$2
-  test -s "$r/restarts" || acc_fail "no $r/restarts: the start mode did not run run_marks"
+  test -s "$r/restarts" || acc_fail "no $r/restarts: the start mode did not run"
   while read -r v c0 s0; do
     k=$(sed -n 's/^oom_kill \([0-9]*\)$/\1/p' "/sys/fs/cgroup/system.slice/docker-$c0.scope/memory.events" 2> /dev/null)
-    [ "${k:-x}" = 0 ] || acc_fail "oom_kill of $v is ${k:-unknown: its cgroup cannot be read, so the start of RUN_START ended}"
+    [ "${k:-x}" = 0 ] || acc_fail "oom_kill of $v is ${k:-unknown: its cgroup cannot be read, so the container of RUN_START ended}"
     c=$(cd "$d" && docker compose ps -a -q "$v" | head -n 1)
     m=$(docker inspect -f '{{.Id}} {{.State.StartedAt}} {{.State.Status}}' "$c" 2> /dev/null) || m=""
-    [ "$m" = "$c0 $s0 running" ] || acc_fail "$v is not the running container of RUN_START with its start ('$c0 $s0 running' at RUN_START, '$m' now): it restarted or stopped, so an OOM kill is not excluded"
+    [ "$m" = "$c0 $s0 running" ] || acc_fail "$v is not the container of RUN_START with its start ('$c0 $s0 running' then, '$m' now): it restarted or stopped, so an OOM kill is not excluded"
   done < "$r/restarts"
 }
 
-# no_insert_rejected RUN DIR: no INSERT with an exception in ClickHouse system.query_log since RUN_START, and the
-# alert_state row of InsertRejected not firing, with since and resolved_at before RUN_START or empty.
+# no_insert_rejected RUN DIR: since RUN_START no INSERT ended with an exception, and InsertRejected did not fire.
 no_insert_rejected() {
   r=$1; d=$2; t=$(cat "$r/RUN_START")
   ch "$d" "SYSTEM FLUSH LOGS" > /dev/null || acc_fail "SYSTEM FLUSH LOGS failed"
-  n=$(ch "$d" "SELECT count() FROM system.query_log WHERE query_kind = 'Insert'
-               AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')
-               AND event_time_microseconds >= fromUnixTimestamp64Milli(toInt64($t))") || acc_fail "system.query_log cannot be read"
+  m=$(ch "$d" "SELECT countIf(type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')), countIf(type = 'QueryFinish')
+               FROM system.query_log WHERE query_kind = 'Insert'
+                 AND event_time_microseconds >= fromUnixTimestamp64Milli(toInt64($t)) FORMAT TSV") || acc_fail "system.query_log cannot be read"
+  read -r n ok <<EOF
+$m
+EOF
   [ "$n" = 0 ] || acc_fail "$n inserts were rejected since RUN_START (system.query_log)"
-  ok=$(ch "$d" "SELECT count() FROM system.query_log WHERE query_kind = 'Insert' AND type = 'QueryFinish'
-                AND event_time_microseconds >= fromUnixTimestamp64Milli(toInt64($t))") || acc_fail "system.query_log cannot be read"
-  [ "${ok:-0}" -gt 0 ] || acc_fail "system.query_log holds no finished INSERT since RUN_START: query logging is off, so rejected inserts cannot be counted"
+  [ "${ok:-0}" -gt 0 ] || acc_fail "system.query_log holds no finished INSERT since RUN_START: rejected inserts cannot be counted"
   a=$(pg "$d" "SELECT count(*) FROM alert_state WHERE alert = 'InsertRejected' AND (state = 'firing'
                OR since >= to_timestamp($t / 1000.0) OR resolved_at >= to_timestamp($t / 1000.0))") || acc_fail "alert_state cannot be read"
   [ "$a" = 0 ] || acc_fail "InsertRejected fired since RUN_START (alert_state)"
 }
 
-# The tables of the record: every one but the working tables of the jobs (docs/spec/statistics.md#working-new) with their
-# _slice, _next and _part, which hold the rows of the last run. A condition on system.parts for the bytes per event.
-RECORD_TABLES="NOT match(table, '^(day_bodies|day_pairs|day_events|day_new|day_tags|day_faults|list_versions|month_bodies|month_events|author_month_work|holder_groups|absence_pairs|rank_seeds|rank_targets|rank_follows|rank_nodes|rank_scores)\$|_(slice|next|part)\$')"
-
-# conn_budget DIR FILTER_RELAY FILTER_HOST: the connection budget that refills (docs/spec/collect.md#limits), from the
-# rows of checks that made a connection. In any stretch of m minutes at most 12 + m/5 of them reached one relay and
-# 60 + m one host. One line for a relay and one for a host, the fullest of each: "who id over most at": `over` is the
-# largest count of a stretch less m/5 (or m), so the budget is 12 (or 60), and `slack` = 5 s for the time between
-# the budget and the `at` of the row. Then one line "unreached relay id most": the most dials that reached nothing,
-# to one relay in 60 minutes. They are said and not judged: one of live or census is given back, one of history is not,
-# and the rows of live and history are the same.
-# An `open` that failed reached nothing when it has no address that answered (`ip`; empty through Tor too) and no time
-# of TLS or of the upgrade: both writers fill these. The other checks have the reason only. The rule lets a relay or a
-# host have one or two more (collect.md#limits), so the callers pass 14 and 62.
-conn_budget() {
-  d=$1; fr=$2; fh=$3; slack=5
-  lost="((type = 'open' AND status != 'ok' AND ip IS NULL AND tls_ms IS NULL AND upgrade_ms IS NULL) OR (type != 'open' AND reason IN ('dns', 'no-name', 'port-closed', 'unreachable')))"
-  for w in "relay $fr" "host $fh"; do
-    k=${w%% *}; f=${w#* }; [ "$k" = relay ] && step=300 || step=60
-    ch "$d" "SELECT '$k', id, ceil(over - $slack / $step), toString(toDateTime(t, 'UTC')) FROM (
-        SELECT id, t, n - t / $step - min(n - t / $step) OVER (PARTITION BY id ORDER BY n ROWS UNBOUNDED PRECEDING) + 1 AS over FROM (
-          SELECT toString($k) AS id, toUnixTimestamp64Milli(at) / 1000 AS t, row_number() OVER (PARTITION BY $k ORDER BY at) AS n
-          FROM bigbrotr.checks WHERE ($f) AND NOT $lost)) ORDER BY over DESC, id LIMIT 1 FORMAT TSV" || return 1
-  done
-  ch "$d" "SELECT 'unreached', id, max(c), '' FROM (
-      SELECT toString(relay) AS id, count() OVER (PARTITION BY relay ORDER BY toUnixTimestamp(at) RANGE BETWEEN 3599 PRECEDING AND CURRENT ROW) AS c
-      FROM bigbrotr.checks WHERE ($fr) AND $lost) GROUP BY id ORDER BY max(c) DESC, id LIMIT 1 FORMAT TSV"
-}
+# The tables that hold the rows of the last run of a job and no record and no statistic (docs/spec/statistics.md#working-new).
+# shellcheck disable=SC2034 # read by the scripts
+WORKING_TABLES='^(prune_keys|day_bodies|day_pairs|day_events|day_new|day_tags|day_faults|list_versions|month_bodies|month_events|author_month_work|holder_groups|absence_pairs|rank_seeds|rank_targets|rank_follows|rank_nodes|rank_scores)$|_(slice|next|part)$'

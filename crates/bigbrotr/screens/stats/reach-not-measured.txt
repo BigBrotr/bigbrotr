@@ -1,4 +1,4 @@
 $ bigbrotr stats relay-reach --network clearnet
-—  not measured by this installation
+—  not measured here
 
 complete   to 2026-12-09

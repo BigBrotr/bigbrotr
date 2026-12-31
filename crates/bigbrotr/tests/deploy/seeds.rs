@@ -52,8 +52,8 @@ fn shipped(config: &Path) -> Result<Option<usize>, String> {
 }
 
 /// Property: a seed list has the header of the specification with every number, a window of at least 6 h, and one line per
-/// relay, `<canonical URL>  # <share> <relays per event>`, one URL per host, with shares that rise to 1 at most; it names
-/// no URL of the host of a relay that asked to leave, whether it asked by a URL or by the host. A list without the file of these relays is refused, and so is a
+/// relay, `<canonical URL>  # <share> <relays per event>`, one URL per host, with shares over 0 that rise to 1 at
+/// most and at least one relay per event; it names no URL of the host of a relay that asked to leave, whether it asked by a URL or by the host. A list without the file of these relays is refused, and so is a
 /// line of that file with no day, no issue, or no relay in its one form. The files of this checkout hold all of it; a
 /// checkout with none passes, and `release-check` refuses to release it. Source of truth: docs/spec/census.md#seeds
 /// ("Criteria", "Header", "Per line") and #seeds-exclude, and the two files in `seeds/`, written by hand.
@@ -129,6 +129,16 @@ fn seeds_file_parses() {
             "1.000 1.56",
             "1.001 1.56",
             "relay 3, ws://c.example:8080: the share",
+        ),
+        (
+            "0.178 1.00",
+            "0.000 1.00",
+            "relay 1, wss://a.example: the share is 0",
+        ),
+        (
+            "0.301 1.20",
+            "0.301 0.99",
+            "relay 2, wss://b.example/nostr: the share is 0 or an event has under one relay",
         ),
         // An address that does not last: a name that somebody else can have tomorrow, and a path that a bot made up.
         (

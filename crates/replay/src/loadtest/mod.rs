@@ -209,8 +209,8 @@ fn git(args: &[&str]) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-/// The flags of the run as the report keeps them, so a held-out script finds the report of its test
-/// (tests/acceptance/lib.sh, `report`): `--rows` with its value, given or not, for a run of the rows (`rows`), then
+/// The flags of the run as the report keeps them, so a reader knows which test a report is of:
+/// `--rows` with its value, given or not, for a run of the rows (`rows`), then
 /// every other argument after `loadtest` but the stack and the corpus, which name places, not the test. A run of
 /// `--scale` or `--read-load` has no rows: its flags are the arguments alone.
 fn flags(rows: Option<&str>) -> String {
@@ -2254,7 +2254,7 @@ mod tests {
 
     // Property: a run with row 3 reports its stack apart: the seven measures of row 3, row 0 `during` 3, the row
     // `idle` of each stack (`during` 3 with the collect of the stack of row 3, `during` 2 with the other), so the
-    // held-out script finds two containers; `setup.history` holds the store; `oom_kill` adds the kills of both stacks;
+    // script finds two containers; `setup.history` holds the store; `oom_kill` adds the kills of both stacks;
     // row 3 passes on measures within docs/EXIT.md#load-test, and with no clock it is `not run` with its reason.
     // Source of truth: the table of docs/spec/code.md#load-report and the values given here.
     #[test]

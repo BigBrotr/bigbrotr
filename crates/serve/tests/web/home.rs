@@ -6,7 +6,7 @@ use bigbrotr_serve::{http, web};
 use serde_json::Value;
 
 use crate::common::{OPS, app, asked, get, start};
-use crate::markup::{Tag, said, tags};
+use crate::markup::{Tag, said, tags, within};
 use crate::recorded::{AUTHOR, D, id, world_with};
 use crate::world::ch;
 
@@ -95,8 +95,9 @@ async fn a_number_of_the_day_before_is_named() {
     run(mark("\"events_month\"")).await;
     let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
     let home = async || words(&tags(asked(addr, "/", OPS).await.text()));
-    let to_come = "complete to 2026-12-09. Not counted up to that day yet: the keys.";
     let page = home().await;
+    assert!(page.contains("complete to 2026-12-09."), "{page}");
+    let to_come = "Not counted up to 9 December 2026 yet: the keys.";
     assert!(page.contains(to_come), "{page}");
     ch(&db, &of(D, "authors_month")).await;
     run(mark("\"events_month\", \"authors_month\"")).await;
@@ -198,7 +199,7 @@ async fn home_numbers_are_fields() {
         ],
     );
     let rows = |id: &str| -> Vec<String> {
-        let table = crate::markup::within(&page, id);
+        let table = within(&page, id);
         let rows = said(table);
         rows.split_whitespace().map(str::to_owned).collect()
     };
@@ -278,7 +279,7 @@ async fn a_block_fails_alone() {
         &words(&page),
         &[
             "Events seen, November 2026".to_owned(),
-            "Events by family: not read this time".to_owned(),
+            "The events of each family could not be read this time.".to_owned(),
             "Events seen by day".to_owned(),
         ],
     );
@@ -314,6 +315,29 @@ async fn the_hours_stay() {
     assert_eq!(has().await, (true, false));
     ch(&db, &shown("events_day", "2026-12-09", 40)).await;
     assert_eq!(has().await, (false, true));
+}
+
+// Property (`web::a_day_that_is_not_counted_is_said`): the chart of the days says under it that the last day of the numbers is
+// not counted yet, as long as it is not, and nothing after. Source of truth: the rows written here, whose table of the day `D`
+// is complete, and docs/spec/web.md#home.
+#[tokio::test]
+async fn a_day_that_is_not_counted_is_said() {
+    let db = world_with(&[]).await;
+    let days = async || {
+        let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+        let page = tags(asked(addr, "/", OPS).await.text());
+        words(within(&page, "days"))
+    };
+    let line = "The events of 9 December 2026 are not counted here yet.";
+    ch(&db, &shown("events_day", "2026-12-08", 40)).await;
+    let text = days().await;
+    assert!(text.contains(line), "{text}");
+    ch(&db, &shown("events_day", "2026-12-09", 40)).await;
+    let text = days().await;
+    assert!(
+        text.contains("40") && !text.contains("not counted"),
+        "{text}"
+    );
 }
 
 // Property (`web::home_change_lines`, `web::home_change_low_coverage`): the line under a headline number is its change on the
@@ -373,6 +397,10 @@ async fn home_change_lines() {
         text.contains(line) && !text.contains("on October (56.0"),
         "{text}"
     );
+    // what the mark means stands once, and is what the other pages say
+    let means = "Low coverage: under 80 % of the collected relays gave the month";
+    assert_eq!(text.matches(means).count(), 1, "{text}");
+    assert_eq!(text.matches("Low coverage: ").count(), 1, "{text}");
 }
 
 // Property (`web::home_what_changed`): the sentences are those of the list of the document, in its order, six at most, each
@@ -420,7 +448,7 @@ async fn home_what_changed() {
             "{href}: {doc}"
         );
     }
-    let list = crate::markup::within(&page, "changes");
+    let list = within(&page, "changes");
     let told: Vec<&[Tag]> = list.split(|tag| tag.name == "li").skip(1).collect();
     assert_eq!(told.len(), changes.len());
     for (told, change) in told.iter().zip(changes) {

@@ -231,7 +231,7 @@ async fn kinds_so_far(addr: SocketAddr) {
     let page = tags(get(addr, "/kinds").await.text());
     let text = words(&page);
     assert!(text.contains("The largest kinds so far"), "{text}");
-    assert!(text.contains("not yet"), "{text}");
+    assert!(text.contains("are not counted yet."), "{text}");
     // so few are counted
     assert!(!text.contains("so far, about"), "{text}");
     // the numbers are of a time, and of a view that a reader can ask
@@ -242,8 +242,7 @@ async fn kinds_so_far(addr: SocketAddr) {
     let seen = crate::questions::rows(&page, "list");
     let row = |row: &Vec<String>| {
         let kind: Vec<&str> = row[0].split_whitespace().take(2).collect();
-        assert_eq!(row[3], "full", "{row:?}");
-        (kind.join(" "), row[4].clone())
+        (kind.join(" "), row[3].clone())
     };
     let all: Vec<(String, String)> = seen.iter().map(row).collect();
     let (_, named) = home.split_once("The largest kinds so far").unwrap();
@@ -256,8 +255,8 @@ async fn kinds_so_far(addr: SocketAddr) {
     }
     // the catalogue of the questions has the first of them
     let stats = tags(get(addr, "/stats").await.text());
-    let answer = crate::questions::answer_of(&stats, "Which kinds are in use?");
-    let first = format!("{} has the most so far: {} event", seen[0][0], seen[0][4]);
+    let answer = crate::questions::answer_of(&stats, "Kinds: which are in use");
+    let first = format!("{} has the most so far: {} event", seen[0][0], seen[0][3]);
     assert!(answer.starts_with(&first), "{answer}: {first}");
     let notes = tags(get(addr, "/kinds?family=note").await.text());
     let notes = crate::questions::rows(&notes, "list");
@@ -292,7 +291,7 @@ async fn kinds_so_far_of_a_whole_network() {
     let rows = crate::questions::rows(&tags(page.text()), "list");
     assert_eq!(rows.len(), 35, "{rows:?}");
     assert!(
-        rows[0][0].starts_with("kind 1 ") && rows[0][4] == "2",
+        rows[0][0].starts_with("kind 1 ") && rows[0][3] == "2",
         "{rows:?}"
     );
     let notes = get(addr, "/kinds?family=note").await;
@@ -467,51 +466,68 @@ async fn from_the_first_minute() {
 }
 
 // Property (`web::a_first_count_in_doubt_is_said`): the days that ended have no number yet. Each document and each page says
-// that they are being counted when maintain says that no count failed, and that nobody knows it, with the word `not_read`,
-// while maintain has not read the state of its jobs, and while PostgreSQL is gone. Source of truth:
-// docs/spec/api.md#first-count.
+// that they are being counted when maintain says that no count failed; that nothing is counted when it does not run; and that
+// nobody knows it, with the cause, while maintain has not read the state of its jobs and while PostgreSQL is gone. Source of
+// truth: docs/spec/api.md#first-count, and what the test does to each of the two.
 #[tokio::test]
 async fn a_first_count_in_doubt_is_said() {
     let db = first_hour().await;
     collecting(&db).await;
     let addr = serve(&db).await;
-    let (counted, doubt) = (
-        "being counted now",
-        "are not counted yet, and it is not known now whether their count failed",
-    );
-    let says = async |of: &str, documents: &[&str], pages: &[&str]| {
-        let is_doubt = of == doubt;
+    const DOUBT: &str = "are not counted yet, and it is not known now whether their count failed";
+    let every = [
+        (None, "being counted now".to_owned()),
+        (
+            Some("not_measured"),
+            "aintain does not run, so nothing is counted now".to_owned(),
+        ),
+        (
+            Some("not_yet"),
+            format!("{DOUBT}: maintain has not read the state of its jobs yet"),
+        ),
+        (
+            Some("not_read"),
+            format!("{DOUBT}: PostgreSQL does not answer"),
+        ),
+    ];
+    let says = async |word: Option<&str>, documents: &[&str], pages: &[&str]| {
+        let (_, own) = every.iter().find(|(of, _)| *of == word).unwrap();
         for target in documents {
             let doc: Value = serde_json::from_str(asked(addr, target, OPS).await.text()).unwrap();
             let first = &doc["first_count"];
             assert!(first.is_object(), "{target}: {doc}");
             assert_eq!(first["at_ms"], Value::Null, "{target}: {first}");
             assert_eq!(first["failed"], Value::Null, "{target}: {first}");
-            let word = first["missing"].get("failed").and_then(Value::as_str);
-            assert_eq!(word, is_doubt.then_some("not_read"), "{target}: {first}");
+            let said = first["missing"].get("failed").and_then(Value::as_str);
+            assert_eq!(said, word, "{target}: {first}");
             if let Some(detail) = doc["detail"].as_str() {
-                assert!(detail.contains(of), "{target}: {detail}");
+                assert!(detail.contains(own), "{target}: {detail}");
             }
         }
         for target in pages {
             let page = tags(asked(addr, target, OPS).await.text());
             let text = words(within(&page, "main"));
-            assert_eq!(text.contains(doubt), is_doubt, "{target}: {text}");
-            assert_eq!(text.contains(counted), !is_doubt, "{target}: {text}");
+            for (_, of) in &every {
+                assert_eq!(text.contains(of), of == own, "{target}: {of}: {text}");
+            }
         }
     };
     let (documents, pages) = (
         ["/v1/stats/events", "/v1/stats", "/v1/coverage"],
         ["/stats/events", "/stats", "/"],
     );
-    says(doubt, &documents, &pages).await;
-    let none =
-        "UPDATE role_status SET fields = fields || '{\"failed\": []}' WHERE role = 'maintain'";
-    db.postgres().batch_execute(none).await.unwrap();
-    says(counted, &documents, &pages).await;
+    says(Some("not_yet"), &documents, &pages).await;
+    for (now, word) in [
+        ("fields = fields || '{\"failed\": []}'", None),
+        ("state = 'stopped'", Some("not_measured")),
+    ] {
+        let sql = format!("UPDATE role_status SET {now} WHERE role = 'maintain'");
+        db.postgres().batch_execute(&sql).await.unwrap();
+        says(word, &documents, &pages).await;
+    }
     // the others need PostgreSQL for more than this
     without_postgres(&db).await;
-    says(doubt, &documents[..1], &pages[..1]).await;
+    says(Some("not_read"), &documents[..1], &pages[..1]).await;
 }
 
 // Property (`web::a_shared_reason_is_said_once`): before the first count the catalogue says once when that is, and once that
@@ -535,8 +551,8 @@ async fn the_catalogue_says_a_shared_reason_once() {
     assert!(page.iter().all(|tag| tag.get("id") != Some("numbers")));
     let first = format!("{} {} UTC", &first[..10], &first[11..16]);
     for once in [
-        &*format!("the first full day is counted at {first}"),
-        "the number of a whole month is counted after the end of the month",
+        &*format!("The first full day is counted at {first}"),
+        "a month is counted after its end",
     ] {
         assert_eq!(text.matches(once).count(), 1, "{once}: {text}");
     }
@@ -546,9 +562,8 @@ async fn the_catalogue_says_a_shared_reason_once() {
         let own = rows.iter().filter_map(|row| row.get(1));
         own.filter(|own| *own == now).count()
     };
-    assert!(with("not yet") > 9, "{rows:?}");
-    // an answer of a day, or of one relay
-    assert!(with("not yet: after the next count") > 1, "{rows:?}");
+    // an answer of a month, of a day, or of one relay
+    assert!(with("not counted yet") > 11, "{rows:?}");
 }
 
 // Property (`web::home_by_shape`): each installation opens with the number of what it does: one that only checks relays with
@@ -606,10 +621,10 @@ async fn home_by_shape() {
         .iter()
         .find(|tag| tag.get("href") == Some("/relays?health=up&scope=known"));
     assert!(link.is_some(), "{text}");
-    let days: Vec<String> = crate::questions::rows(&page, "nums-relays-answered")
-        .into_iter()
-        .map(|row| row[1].clone())
-        .collect();
+    // the log has no coverage of what the census counts, and so no day has the mark of a low one
+    let days = crate::questions::rows(&page, "nums-relays-answered");
+    assert!(!format!("{days:?}").contains("low coverage"), "{days:?}");
+    let days: Vec<&str> = days.iter().map(|row| &*row[1]).collect();
     assert_eq!(days, ["4", "3", "2"], "{text}");
     for absent in ["Events stored", "Events seen", "0 events", "New events"] {
         assert!(!text.contains(absent), "{absent}: {text}");
@@ -636,7 +651,7 @@ async fn home_by_shape() {
         "{text}"
     );
     assert!(
-        text.contains("holds imported data and asks no relay"),
+        text.contains("asks no relay: it shows what was imported"),
         "{text}"
     );
     // collect is to run, and every event so far came by import
@@ -670,7 +685,7 @@ async fn author_of_today_has_a_name() {
         "2 write relays declared",
         "7 events seen",
         "Not here: the kinds of its events, the relays that had its events, the relays of each of its events, \
-         its followers and other counts, the followers that it gained and lost (not yet: after the next count). They",
+         its followers and other counts, the followers that it gained and lost (not counted yet). They",
     ] {
         assert!(text.contains(wanted), "{wanted}: {text}");
     }
@@ -1146,7 +1161,7 @@ async fn reads_no_relay() {
     };
     let home = read("/").await;
     for says in [
-        "holds imported data and asks no relay",
+        "asks no relay: it shows what was imported",
         "kind 1 (short text note) 3",
         "bb.event",
     ] {
@@ -1155,7 +1170,8 @@ async fn reads_no_relay() {
     // the file does not say which relay had it, so "no relay had it" is not known
     let event = read(&format!("/events/{}", recorded::id(1))).await;
     assert!(
-        event.contains("Which relays had it: not collected") && !event.contains("on no relay"),
+        event.contains("The relays that had it are not recorded.")
+            && !event.contains("on no relay"),
         "{event}"
     );
     let list = read("/events").await;
@@ -1179,10 +1195,7 @@ async fn reads_no_relay() {
 
     client.batch_execute(ROLES).await.unwrap();
     let census = read("/").await;
-    assert!(
-        census.contains("checks relays and collects no events"),
-        "{census}"
-    );
+    assert!(census.contains(" and collects no events."), "{census}");
     for page in [home, coverage, census, read("/coverage").await] {
         for promise in ["00:30", "come back", "opens its page"] {
             assert!(!page.contains(promise), "{promise}: {page}");

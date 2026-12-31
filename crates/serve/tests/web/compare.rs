@@ -149,8 +149,8 @@ async fn compare_overlap_words() {
     );
     assert_ne!(share("a_in_b"), share("b_in_a"));
     assert!(says.contains(&sentence), "{sentence}: {says}");
-    let outside = "wss://r1.example and wss://r8.example: not in the stored set, which has the 1,000 relays with the most \
-                   events of the month. The record has the pair: SQL recipe 13.";
+    let outside = "wss://r1.example and wss://r8.example: not among the 1,000 relays with the most \
+                   events of the month; the record has the pair: SQL recipe 13.";
     assert!(says.contains(outside), "{says}");
 }
 
@@ -334,4 +334,31 @@ async fn compared_health_of_a_refusal() {
     );
     let refuses = "refuses this installation since 20";
     assert!(health[1].starts_with(refuses), "{health:?}");
+}
+
+// Property: where the statistics of the relays cannot be read, a notice for each says so over the table, the facts of the
+// registry and of the checks stand, and nobody keeps the page. Source of truth: the same page before a table of this
+// test's own database went away.
+#[tokio::test]
+async fn statistics_that_are_not_read_take_themselves_alone() {
+    let db = watched().await;
+    let addr = serve(&db).await;
+    let urls = ["wss://r1.example", "wss://r2.example"];
+    let whole = facts(&compared(addr, &urls).await);
+    ch(&db, "DROP TABLE relay_lag").await;
+    let target = "/relays/compare?r=wss%3A%2F%2Fr1.example&r=wss%3A%2F%2Fr2.example";
+    let answer = asked(addr, target, OPS).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(answer.header("cache-control"), Some("no-store"));
+    let found = page(&answer);
+    let says = main(&found);
+    for url in urls {
+        let lost = format!("The statistics of {url} could not be read this time.");
+        assert!(says.contains(&lost), "{lost}: {says}");
+    }
+    let left = facts(&found);
+    assert_eq!(left[0], ["Fact", urls[0], urls[1]]);
+    for name in ["Health", "Open, median 24 h"] {
+        assert_eq!(fact(&left, name), fact(&whole, name), "{name}");
+    }
 }

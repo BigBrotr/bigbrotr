@@ -11,6 +11,10 @@ use std::io::{self, BufRead, Read, Seek, SeekFrom};
 
 /// The most bytes of a footer: one of a file of an export has about 2 KB, and one of 1,000 row groups about 3 MB.
 pub(super) const FOOTER_MAX: u64 = 4 << 20;
+/// The most columns that a footer names, with the lists and the groups that hold some (start value): a file of events of an
+/// export has 20. The engine holds the name of each with every name above it: a footer of 4 MB with 520,651 columns, 400
+/// inside each other, took 16 s and 416 MB of it, and one of 1,000 columns, 499 inside each other, 0.2 s and 4 MB (measured).
+const COLUMNS_MAX: u64 = 1_000;
 const MAGIC: &[u8] = b"PAR1";
 
 /// Codecs of a column chunk (`CompressionCodec` of the format).
@@ -23,9 +27,29 @@ const INDEX: u64 = 1;
 const DICTIONARY: u64 = 2;
 const DATA_V2: u64 = 3;
 
-/// The footer of a Parquet file as a file with no row: the mark, the footer, its length and the mark. `None`: the file
-/// is no Parquet file.
-pub(super) fn footer(file: &mut (impl Read + Seek)) -> io::Result<Option<Vec<u8>>> {
+/// The footer of a Parquet file, and its bytes as a file with no row for the engine: the mark, the footer, its length and
+/// the mark. `Err` says why the engine must not get it.
+pub(super) fn footer(file: &mut (impl Read + Seek)) -> Result<(Footer, Vec<u8>), String> {
+    let bytes = bytes_of_footer(file).map_err(|e| of_disk(&e))?;
+    let bytes = bytes.ok_or("it is no Parquet file")?;
+    let body = bytes.get(MAGIC.len()..bytes.len() - 8).unwrap_or_default();
+    let footer =
+        Footer::read(body).map_err(|_| "its footer is not as a writer of Parquet writes it")?;
+    if footer.columns > COLUMNS_MAX {
+        return Err(format!(
+            "it has {} columns, and an import reads a file of at most {COLUMNS_MAX}",
+            footer.columns
+        ));
+    }
+    Ok((footer, bytes))
+}
+
+fn of_disk(e: &io::Error) -> String {
+    format!("cannot be read: {e}")
+}
+
+/// `None`: the file is no Parquet file.
+fn bytes_of_footer(file: &mut (impl Read + Seek)) -> io::Result<Option<Vec<u8>>> {
     let length = file.seek(SeekFrom::End(0))?;
     let mut end = [0; 8];
     if length < 12 {
@@ -48,13 +72,8 @@ pub(super) fn footer(file: &mut (impl Read + Seek)) -> io::Result<Option<Vec<u8>
 /// Unpacks every page of zstd of the file and holds none; `Err` says why ClickHouse must not get the file. The pages may
 /// have `most` bytes together before compression.
 pub fn check(file: &mut (impl BufRead + Seek), most: u64) -> Result<(), String> {
-    let of_disk = |e: &io::Error| format!("cannot be read: {e}");
-    let bytes = footer(file).map_err(|e| of_disk(&e))?;
-    let bytes = bytes.ok_or("it is no Parquet file")?;
+    let (chunks, _) = footer(file)?;
     let length = file.seek(SeekFrom::End(0)).map_err(|e| of_disk(&e))?;
-    let body = bytes.get(MAGIC.len()..bytes.len() - 8).unwrap_or_default();
-    let chunks =
-        Footer::read(body).map_err(|_| "its footer is not as a writer of Parquet writes it")?;
     // The engine takes memory by the rows that a group names, before it reads a page and past the limit of its statement.
     if chunks.rows != chunks.of_groups {
         return Err("the rows of its row groups are not together those of the file".to_owned());
@@ -101,7 +120,9 @@ struct Chunk {
     indexed: bool,
 }
 
-struct Footer {
+pub(super) struct Footer {
+    /// The elements of the schema.
+    columns: u64,
     chunks: Vec<Chunk>,
     /// `created_by`: the name of the program that wrote the file.
     writer: Vec<u8>,
@@ -114,7 +135,7 @@ struct Footer {
 impl Footer {
     fn read(bytes: &[u8]) -> io::Result<Footer> {
         let (mut chunks, mut writer) = (Vec::new(), Vec::new());
-        let (mut of_file, mut of_groups) = (None, 0_u64);
+        let (mut of_file, mut of_groups, mut columns) = (None, 0_u64, 0);
         Thrift::new(bytes, u64::MAX).fields(|file, id, kind| match id {
             3 => {
                 of_file = Some(file.number(kind, I64)?);
@@ -146,10 +167,15 @@ impl Footer {
                 writer = file.text(kind)?;
                 Ok(())
             }
-            2 | 5 | 7 => file.skip_list(kind, STRUCT),
+            2 => file.list(kind, |column| {
+                columns += 1;
+                column.fields(|column, _, kind| column.skip(kind))
+            }),
+            5 | 7 => file.skip_list(kind, STRUCT),
             _ => file.skip(kind),
         })?;
         Ok(Footer {
+            columns,
             chunks,
             writer,
             rows: of_file.ok_or_else(malformed)?,

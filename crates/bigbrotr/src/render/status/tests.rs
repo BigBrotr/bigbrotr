@@ -1100,6 +1100,22 @@ fn filling_disk() -> DiskDoc {
     doc
 }
 
+// Property: on a disk under `disk_free_min` the answer says that ClickHouse refuses nothing, and until when, only while the
+// refusal is off, and the threshold does not say `refused` then. Source of truth: the numbers of `full_disk` by hand.
+#[test]
+fn a_refusal_that_is_off_is_told() {
+    let mut doc = full_disk();
+    doc.free_bytes = 20_000_000_000;
+    let sentence = "refuses no insert until 31 GB are free again";
+    for (off, now) in [(false, "refused"), (true, "off")] {
+        doc.refusal_off = off;
+        let text = disk(&doc, &PIPE);
+        assert_eq!(text.contains(sentence), off, "{text}");
+        let row = format!("below\t31000000000\tClickHouse refuses inserts\t{now}\n");
+        assert!(text.contains(&row), "{text}");
+    }
+}
+
 /// Hosts refuse this installation, beside a verdict of another alert.
 fn refused_relays() -> RelaysDoc {
     let mut doc = out_of_live();
@@ -1161,6 +1177,7 @@ fn a_part_tells_its_alerts() {
         "EngineDown",
         "InsertRejected",
         "PostgresRestarts",
+        "PruneStands",
         "RoleDown",
     ];
     check(Part::Collect, &of_collect, &|alerts| {
@@ -3036,8 +3053,7 @@ fn what_comes_after_the_notes() {
     doc.months_done = Some(12_000);
     let h = &mut doc.collect.as_mut().unwrap().history;
     (h.days_left, h.end) = (Some(6), Some("bandwidth".to_owned()));
-    let after =
-        "then the newest profiles and lists from before 2026-11-13, which 1 relay already gives";
+    let after = "then the profiles and lists from before 2026-11-13: 1 relay gives them already";
     let days = end(&doc);
     assert!(
         days.starts_with("end\tat least 6 days left\tbandwidth sets the end"),

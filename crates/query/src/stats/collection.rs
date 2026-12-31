@@ -70,19 +70,20 @@ pub(crate) async fn collections(
     // a statement of the engine comes first: a client that goes away in it uses its quota
     let (closed, periods) = Closed::of(r, &TABLES).await?;
     let mut all = Collections {
-        reach: match (reach(q, rest).await, relay) {
+        reach: match relay {
             // the place of one relay is a count of all: a document has every other field without it
-            (Err(ReadError::QueryTooBroad { .. }), Some(_)) => Err(MissingWord::OverBudget),
-            (reach, _) => reach?,
+            Some(_) => rest
+                .extra(async |rest| reach(q, rest).await)
+                .await?
+                .flatten(),
+            None => reach(q, rest).await?,
         },
         ..Collections::default()
     };
     if with_events {
-        all.events = Some(match events(r, &closed).await {
-            // it reads the days of the whole record: the list has every other field without it
-            Err(ReadError::QueryTooBroad { .. }) => Err(MissingWord::OverBudget),
-            events => events?,
-        });
+        // it reads the days of the whole record: the list has every other field without it
+        let events = rest.extra(async |rest| events(Reads { rest, ..r }, &closed).await);
+        all.events = Some(events.await?.flatten());
     }
     if !q.collect.runs {
         return Ok(all);

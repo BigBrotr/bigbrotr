@@ -9,13 +9,16 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, CitedAsk, Paging, insert_day};
 
 use super::own::Own;
-use super::{Asks, Block, Body, Counted, Question, said};
+use super::{Answered, Asks, Block, Body, Counted, Question, said};
 use crate::http::params::{self, Params};
+use crate::web::LOOKED_UP;
 use crate::web::blocks::{Answer, Choice, Choices, Source};
 use crate::web::events::{Content, content, marks};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::html::Html;
+use crate::web::page::Place;
 use crate::web::person::Person;
 use crate::web::rank;
 use crate::web::state;
@@ -29,7 +32,7 @@ const HOW: [&str; 4] = [
      a receipt names is a claim, and does not count.",
     "The table keeps the 1,000 most cited events of each day, for each kind of reference and for all of them.",
 ];
-/// The events of a page, which has the first line of each.
+/// The most events of a page, which has the first line of each.
 const MOST: u16 = 100;
 /// The bytes that the text of an event takes on the page: 100 of them, with every number, are its 100 KB
 /// (docs/spec/web.md#speed).
@@ -92,8 +95,10 @@ struct Row {
     authors: String,
     counts: Vec<String>,
     id: String,
-    /// None for an event that is not in the record.
+    /// None for an event that is not in the record, or that was not looked up.
     stored: Option<Stored>,
+    /// Whether the event was not looked up.
+    is_unread: bool,
 }
 
 struct Stored {
@@ -117,6 +122,11 @@ impl Asks for Cited {
     const NAME: &'static str = "cited";
     const PATH: &'static str = "/stats/cited";
     const NUMBERS: &'static str = "The events that others refer to";
+    const GO_ON: [Go; 3] = [
+        Go::Question("zaps"),
+        Go::Question("events"),
+        Go::Place(Place::Ranking),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Cited {
@@ -128,17 +138,9 @@ impl Asks for Cited {
         Cited { own, ask }
     }
 
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
-    }
-
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
-        let doc = stats::cited(q, &self.ask, self.own.paging(MOST), budget).await?;
+        let doc = stats::cited(q, &self.ask, self.own.opening(LOOKED_UP, MOST), budget).await?;
         // the first day of the record has none before it, and its link would lead to an error
         let before = Date::parse_day(&doc.citation.cut.as_of).map(|day| day.days() - 1);
         let before = before.and_then(|day| u16::try_from(day).ok());
@@ -248,7 +250,7 @@ fn short(content: Content) -> Content {
 fn ranked_by(context: &Context, run: &AuthorRankRun) -> Html {
     #[derive(Template)]
     #[template(
-        source = r#"Ranked: the authors that {% if let Some(href) = href %}<a href="{{ href }}">run {{ run }} of the ranking</a>{% else %}run {{ run }} of the ranking{% endif %}, of the insert day <span class="d nowrap">{{ as_of }}</span>, puts closer to its seeds than a key picked at random."#,
+        source = r#"Ranked: the authors that {% if let Some(href) = href %}<a href="{{ href }}">run {{ run }} of the ranking</a>{% else %}run {{ run }} of the ranking{% endif %}, counted to <span class="d nowrap">{{ as_of }}</span>, puts closer to its seeds than a key picked at random."#,
         ext = "html"
     )]
     struct RankedBy<'a> {
@@ -286,6 +288,7 @@ fn list<'a>(context: &Context, items: impl Iterator<Item = &'a CitedEvent> + Clo
                 .collect()
         },
         id: item.id.clone(),
+        is_unread: item.stored.is_none(),
         stored: item.event.as_ref().map(|event| Stored {
             author: Person::of(&event.pubkey, None),
             kind: context.kind_link(event.kind),
@@ -384,11 +387,11 @@ impl Cited {
     }
 
     /// The authors of the first event of the day.
-    fn answer(&self, doc: &CitedDoc) -> Option<Html> {
+    fn answer(&self, doc: &CitedDoc) -> Option<Answered> {
         let first = doc.items.as_ref()?.first()?;
         if self.own.page.after().is_some() {
             // the first one of a later page is no answer, and the page is there all the same
-            return Some(Html::default());
+            return Some(Html::default().into());
         }
         let who = match self.ask.reference {
             Reference::Zap => fmt::things(first.authors, "service"),
@@ -399,7 +402,7 @@ impl Cited {
             None => "the most cited event",
         };
         let answer = Answer {
-            value: fmt::number(first.authors),
+            value: fmt::number(first.authors).into(),
             words: fmt::said(&format!(
                 "{who} {} {which}, on {}",
                 self.verbs()[0],
@@ -411,7 +414,7 @@ impl Cited {
     }
 
     fn sources(&self, context: &Context, doc: &CitedDoc, as_of_ms: i64) -> Vec<Source> {
-        let limit = self.own.limit(MOST).to_string();
+        let limit = self.own.opening(LOOKED_UP, MOST).limit.to_string();
         let sql = format!(
             "SELECT id, authors, ranked, replies, quotes, reactions, reposts, zaps\nFROM bb.cited_day\nWHERE insert_day = '{}' AND reference = '{}'\nORDER BY authors DESC, id\nLIMIT {limit}",
             doc.citation.cut.as_of,

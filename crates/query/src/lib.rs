@@ -38,6 +38,7 @@ mod slice;
 mod so_far;
 pub mod stats;
 pub mod status;
+mod texts;
 mod untagged;
 mod wait;
 mod walk;

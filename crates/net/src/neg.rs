@@ -251,6 +251,9 @@ impl Client {
                 let (mut have, mut need) = (Vec::new(), Vec::new());
                 match self.neg.reconcile_with_ids(payload, &mut have, &mut need) {
                     Err(e) => Step::Error(NegError::Protocol(e)),
+                    Ok(_) if !is_whole(payload) => {
+                        Step::Error(NegError::Protocol(negentropy::Error::ParseEndsPrematurely))
+                    }
                     Ok(next) => {
                         if !self.keep(have, need) {
                             return Step::Error(NegError::TooManyIds);
@@ -322,6 +325,46 @@ impl Client {
             need,
             have,
             remote_ids: u64::try_from(remote).unwrap_or(u64::MAX),
+        }
+    }
+}
+
+/// Whether `payload` ends where one of its ranges ends. The `negentropy` crate reads a number that is cut off as 0, so
+/// `61 00 00 02` would say that the relay has no id that we do not name.
+fn is_whole(payload: &[u8]) -> bool {
+    // The first byte is the version of the protocol.
+    let mut rest = payload.get(1..).unwrap_or_default();
+    while !rest.is_empty() {
+        if range(&mut rest).is_none() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Takes one range off `rest`: the time of its upper bound, the length and the bytes of an id prefix, its mode, and
+/// nothing, a fingerprint of 16 bytes or a count of ids and the ids. `None`: it is cut off.
+fn range(rest: &mut &[u8]) -> Option<()> {
+    let _time = number(rest)?;
+    let prefix = number(rest)?;
+    rest.split_off(..usize::try_from(prefix).ok()?)?;
+    let body = match number(rest)? {
+        1 => 16,
+        2 => number(rest)?.checked_mul(32)?,
+        _ => 0,
+    };
+    rest.split_off(..usize::try_from(body).ok()?)?;
+    Some(())
+}
+
+/// A number of the protocol: groups of 7 bits, the highest first, the high bit set on every byte but the last.
+fn number(rest: &mut &[u8]) -> Option<u64> {
+    let mut n = 0;
+    loop {
+        let byte = *rest.split_off_first()?;
+        n = (n << 7) | u64::from(byte & 0x7f);
+        if byte & 0x80 == 0 {
+            return Some(n);
         }
     }
 }
