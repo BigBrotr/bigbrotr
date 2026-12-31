@@ -8,7 +8,7 @@ use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
 use super::common::role::{Collect as Role, wait_until};
-use super::conformance::{MONTH, blanked, pairs, parsed, settled, world};
+use super::conformance::{MONTH, again, blanked, is_late, is_none, pairs, parsed, settled, world};
 use super::{Folder, installed, ops, page, record, serving};
 
 /// The command and the API of one installation over the record of `conformance`.
@@ -19,11 +19,6 @@ struct Both {
     event: String,
     author: String,
     _role: Role,
-}
-
-/// A read whose time ended while the shared server stalls says nothing of its answer: it is asked again.
-fn is_late(said: &str) -> bool {
-    said.contains("the time of the request ended")
 }
 
 impl Both {
@@ -48,26 +43,16 @@ impl Both {
     /// What the command prints for `args`.
     fn shown(&self, args: &[&str]) -> String {
         let env: Vec<(&str, &str)> = self.env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        for _ in 0..30 {
-            let (exit, out, err) = self.folder.run(args, &env);
-            if !is_late(&err) {
-                assert_eq!(exit, Some(0), "{args:?}: {out}{err}");
-                return out;
-            }
-        }
-        panic!("{args:?} never ends in its time");
+        let ask = || self.folder.run(args, &env);
+        let (exit, out, err) = again(&args.join(" "), ask, |(_, _, err)| is_late(err));
+        assert_eq!(exit, Some(0), "{args:?}: {out}{err}");
+        out
     }
 
     /// The status, the head and the body of one GET.
     fn got(&self, path: &str) -> (u16, String, String) {
         let bearer = format!("Authorization: Bearer {}", ops());
-        for _ in 0..30 {
-            let answer = page(self.addr, path, &[&bearer]);
-            if !is_late(&answer.2) {
-                return answer;
-            }
-        }
-        panic!("{path} never ends in its time");
+        again(path, || page(self.addr, path, &[&bearer]), is_none)
     }
 
     /// The head and the body of the file of `path`.

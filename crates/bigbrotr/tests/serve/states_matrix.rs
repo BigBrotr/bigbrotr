@@ -700,8 +700,8 @@ async fn said(db: &TempDb, [event, author]: &[String; 2], at_ms: i64) -> BTreeMa
 }
 
 /// Whether an answer lacks a part that did not come in the time that it waits for it, and says so: by the word of
-/// `missing` in its place, or in the list of events by a sentence. That time goes from a hundredth of the time of its
-/// request to the half, so on a slow machine each answer can lack a part.
+/// `missing` in its place, or on a page by a sentence. That time goes from a hundredth of the time of its request to the
+/// half, so on a slow machine each answer can lack a part. The two pages of a relay leave out its reach with no word.
 fn lacks_a_part(answer: &str) -> bool {
     let answer = answer.to_lowercase();
     let words = [MissingWord::OverBudget, MissingWord::NotRead].map(|word| {
@@ -711,6 +711,7 @@ fn lacks_a_part(answer: &str) -> bool {
     let sentences = [
         "how many relays gave it is not known",
         "events can be dated later than",
+        "whether the last count of these numbers failed",
     ];
     let mut said = words.iter().flatten().map(String::as_str).chain(sentences);
     said.any(|said| answer.contains(said))
