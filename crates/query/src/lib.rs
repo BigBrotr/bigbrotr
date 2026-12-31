@@ -36,7 +36,6 @@ mod short;
 mod sightings;
 mod slice;
 mod so_far;
-pub mod stats;
 pub mod status;
 mod texts;
 mod untagged;
@@ -68,7 +67,7 @@ use tokio::sync::Mutex;
 use crate::error::date;
 
 pub use bigbrotr_store::lookup::{
-    CheckFilter, Collect, EventRelayFilter, FirstRelays, RelayFilter, Relays, Scope, SessionFilter,
+    CheckFilter, Collect, EventRelayFilter, FirstRelays, ReadingFilter, RelayFilter, Relays, Scope,
     Socket, Sort,
 };
 pub use bigbrotr_store::reading::{RowCount, in_a_slot};
@@ -484,18 +483,6 @@ impl Query {
         }
         let reads = walk::Reads::new(self, first_plan(fixed, f), budget, question);
         reads.count_to(&self.open_part(f), most).await.map(Some)
-    }
-
-    /// The number of the events of `f` where the statistics say it with what arrived since (docs/spec/api.md#counts), of any
-    /// size and with no read of the events. `None`: `f` is not whole days of kinds and no more, or the number would not be
-    /// the one of now.
-    pub async fn count_days(&self, f: &Filter, budget: Budget) -> Result<Option<u64>, ReadError> {
-        let (fixed, _, _) = self.admit(f, None)?;
-        if no_kind_left(f, &self.skipped(f), &self.left_out(&f.kinds)).is_some() {
-            return Ok(None);
-        }
-        let reads = walk::Reads::new(self, first_plan(fixed, f), budget, None);
-        Box::pin(reads.count_of_days(&self.open_part(f))).await
     }
 
     /// The events of `f` that a relay serves to `party`, after the cursor `after`, newest first: those stored `full` that no

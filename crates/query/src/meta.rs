@@ -11,6 +11,7 @@ use bigbrotr_core::doc::{
     RankSurface, RecordSpan, SearchAnalyzer, SearchSurface, Software, Sought, StatisticsState,
     Surfaces,
 };
+use bigbrotr_core::time::created_month;
 use bigbrotr_store::Engine;
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::lookup::{self, LookupError, Relays};
@@ -18,11 +19,11 @@ use bigbrotr_store::migrations;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use serde::Deserialize;
 
-use crate::denominator::month_name;
+use crate::doors::DAILY;
 use crate::error::date;
 use crate::filter::{DEFAULT_LIMIT, MAX_LIMIT, MAX_VALUES};
 use crate::status::RANK;
-use crate::{Budget, Query, ReadError, Rest, stats};
+use crate::{Budget, Query, ReadError, Rest};
 
 /// The largest body of a request (docs/spec/security.md#input-limits).
 pub const MAX_BODY: usize = 64 * 1024;
@@ -222,14 +223,15 @@ impl Query {
         let starts = self
             .read(starts, "periods of the configuration", rest)
             .await?;
-        // the seconds covered only grow, so an older row of a month needs no merge
-        let span = "SELECT ifNull((SELECT min(ins) FROM bigbrotr.seen_day WHERE events > 0), 0) AS first, \
-                    toUInt32(min(month)) AS oldest, toUInt32(max(month)) AS newest \
-                    FROM bigbrotr.coverage_month WHERE covered_s > 0";
-        let span: Vec<(u16, u32, u32)> = self.read(span, "span of the record", rest).await?;
+        // the number of an epoch is the millisecond of its seal, and its insert day that of the seal
+        let span = "SELECT ifNull((SELECT toUInt16(intDiv(epoch, 86400000)) FROM bigbrotr.by_arrival ORDER BY epoch LIMIT 1), 0) \
+                      AS first, \
+                    toUInt64(min(reached)) AS oldest, toUInt64(max(t_to)) AS newest \
+                    FROM bigbrotr.readings FINAL WHERE method != 'live' AND reached < t_to";
+        let span: Vec<(u16, u64, u64)> = self.read(span, "span of the record", rest).await?;
         let (first, oldest, newest) = span.first().copied().unwrap_or_default();
         // a table that waits for its first rebuild, as after an upgrade that brings it, says nothing of the others
-        let days = self.last_days(&stats::daily_tables(), rest).await?;
+        let days = self.last_days(&DAILY, rest).await?;
         let complete_to = days.into_iter().map(|(_, day)| day).min();
         let imports = "SELECT id, source, toUInt16(toDate(ended, 'UTC')) FROM bigbrotr.imports FINAL ORDER BY id";
         let imports: Vec<(u16, String, u16)> = self.read(imports, "import runs", rest).await?;
@@ -238,7 +240,7 @@ impl Query {
             record: RecordSpan {
                 first_insert_day: (first > 0).then(|| date(first.into())),
                 complete_to: complete_to.map(|day| date(day.into())),
-                covered_months: (newest > 0).then(|| [month_name(oldest), month_name(newest)]),
+                covered_months: (newest > 0).then(|| [created_month(oldest), created_month(newest - 1)]),
             },
             imports: imports
                 .into_iter()

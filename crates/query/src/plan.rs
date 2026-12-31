@@ -28,8 +28,6 @@ pub enum Plan {
     RelaySightings,
     /// `search`: the text index, with the other fields of the key of `events` beside it, then the key of `events`.
     Search,
-    /// A count of whole days of kinds: `kind_day` (docs/spec/api.md#counts).
-    KindDay,
     /// A count with no condition: what the writers have counted (docs/spec/api.md#counts).
     Stored,
 }
@@ -46,7 +44,6 @@ impl Plan {
             Plan::Arrival => "arrival",
             Plan::RelaySightings => "relay_sightings",
             Plan::Search => "search",
-            Plan::KindDay => "kind_day",
             Plan::Stored => "stored",
         }
     }
@@ -64,7 +61,6 @@ impl Plan {
             Plan::Arrival => "the events in the order of their arrival",
             Plan::RelaySightings => "what this relay gave",
             Plan::Search => "the events with these words",
-            Plan::KindDay => "the counts of each day",
             Plan::Stored => "the number of all events",
         }
     }

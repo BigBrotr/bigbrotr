@@ -24,7 +24,6 @@ use crate::doors::{Rest, USE_SQL, of_relay, refused, rows};
 use crate::error::date;
 use crate::filter::invalid;
 use crate::kept::Rests;
-use crate::stats::reaches;
 use crate::windows::{Range, covered, cut, second, seconds, union, without};
 use crate::{Budget, Query, ReadError};
 
@@ -214,13 +213,6 @@ impl Query {
             let asked = (by, f, limit, after);
             let read = self.kept(asked, Rests::OnClosedDays, budget, read);
             let (mut items, relays, next, complete_to) = read.await?;
-            if let CoverageItems::Relays(items) = &mut items {
-                // how far history is changes with each tick of collect, and is kept until the next one
-                let now = Box::pin(reaches(self, &relays, rest)).await?;
-                for (item, relay) in items.iter_mut().zip(&relays) {
-                    item.history = now.get(relay).copied().unwrap_or_default();
-                }
-            }
             // the wait to the first counted day is of now, so no kept answer has it
             let first_count = match complete_to {
                 Some(_) => None,

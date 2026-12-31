@@ -2,7 +2,7 @@
 //! second slot runs side by side.
 
 use bigbrotr_core::doc::{
-    Cost, CountBasis, CountCoverage, CountDoc, CountFormat, Cut, Denominator, GroupBy, Missing,
+    Cost, CountBasis, CountCoverage, CountDoc, CountFormat, Denominator, GroupBy, Missing,
     MissingWord, ProblemField, without_tags,
 };
 use bigbrotr_core::time::at_second;
@@ -26,8 +26,6 @@ pub struct Number {
 
 /// What the line to cite a number says, but how many relays it covers.
 struct Cited {
-    /// Of a number from a statistics table; any other rests on what stands beside it.
-    cut: Option<Cut>,
     words: String,
     at: String,
     command: String,
@@ -51,12 +49,11 @@ impl Number {
         };
         let now = beside.ground.map(|ground| q.cut_of(ground, doc.as_of_ms));
         let Cited {
-            cut,
             words,
             at,
             command,
         } = cited;
-        let Some(cut) = cut.or(now) else {
+        let Some(cut) = now else {
             lacks("cite", MissingWord::OverBudget);
             return doc;
         };
@@ -232,23 +229,20 @@ impl Query {
         doc.basis = counted.basis;
         doc.items = counted.items;
         doc.plan = counted.plan.as_str().to_owned();
-        let (at, cut) = match &counted.cut {
-            Some((day, cut)) => (format!("insert day {day}"), Some(cut.clone())),
+        let at = match doc.as_of_ms {
             // no epoch is acknowledged
-            None if doc.as_of_ms == 0 => ("the start of this record".to_owned(), None),
-            None => (at_second(doc.as_of_ms), None),
+            0 => "the start of this record".to_owned(),
+            at => at_second(at),
         };
         let words = match without_tags(&doc.untagged_kinds) {
             Some(why) => format!("{} (at least: {why})", f.words()),
             None => f.words(),
         };
         let cited = Cited {
-            cut,
             words,
             at,
             command: f.command(by),
         };
-        (doc.complete_to, doc.cut) = counted.cut.unzip();
         Ok(Number {
             doc,
             cited: Some(cited),

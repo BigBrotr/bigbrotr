@@ -1,14 +1,12 @@
 //! The exact count of the events of a filter (docs/spec/api.md#counts): the distinct keys of the table that holds every
 //! condition, in slices whose keys fit the memory of one query. The bodies are read where a table cannot say it: for
-//! `ids` and `coordinates`, and while a locator still has the rows of events that a prune removed. Whole days of kinds
-//! are in `kind_day` up to its last insert day, and what came since is in `by_arrival`.
+//! `ids` and `coordinates`, and while a locator still has the rows of events that a prune removed.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use bigbrotr_core::doc::{CountBasis, CountGroup, Cut, DayCount, GroupBy, KindCount};
+use bigbrotr_core::doc::{CountBasis, CountGroup, DayCount, GroupBy, KindCount};
 use bigbrotr_core::kinds::RESTRICTED;
-use bigbrotr_store::locator::Locator;
 
 use super::estimate::sum;
 use super::{FINAL, Id, Reads, SET, Source, Start, between, fix, now_s, one_of};
@@ -16,7 +14,6 @@ use crate::error::{date, first_of_month};
 use crate::filter::Filter;
 use crate::plan::{self, Path, Table};
 use crate::slice::{Slice, Slicer};
-use crate::stats::events::{Whole, whole_days};
 use crate::{Plan, ReadError, TooBroad};
 
 /// The most groups of a count.
@@ -27,15 +24,6 @@ const HELD: u64 = 4_000_000;
 /// The rows that a count reads in a second, before it has read any (measured: 4 M keys of `by_time` take 0.9 s with the 4
 /// threads of `reader`, at a load of 80 on 28 cores).
 const PACE: u64 = 4_000_000;
-/// The most rows that the exact count of whole days of kinds reads where `kind_day` has the number of its last insert day
-/// alone (start value).
-const EXACT: u64 = 1_000_000;
-/// The rows of the granules of `by_arrival` at the ends of a range of epochs, of all parts (start value: 64 granules).
-const ENDS: u64 = 65_536;
-/// How long after its seal an epoch can wait for its acknowledgement, in seconds (start value). An arrival that is older, above
-/// the last acknowledged epoch and in no open one of collect is of a writer that stopped: its body is stored, and no epoch
-/// says so.
-const ACKNOWLEDGED: u64 = 60;
 /// The fewest rows of a statement whose time says how fast the next ones read: a shorter one is mostly its way to the
 /// engine and back.
 const TIMED: u64 = HELD / 4;
@@ -48,8 +36,6 @@ pub(crate) struct Counted {
     pub(crate) items: Option<Vec<CountGroup>>,
     pub(crate) basis: CountBasis,
     pub(crate) plan: Plan,
-    /// The last insert day of the statistics table, and its cut.
-    pub(crate) cut: Option<(String, Cut)>,
 }
 
 impl Counted {
@@ -60,7 +46,6 @@ impl Counted {
             items: None,
             basis: CountBasis::Stored,
             plan: Plan::Stored,
-            cut: None,
         }
     }
 }
@@ -150,17 +135,6 @@ impl Reads<'_> {
             self.plan = plan;
             return self.of_bodies(f, None, groups).await;
         }
-        // the number of the last insert day, where it is not the one of now
-        let mut last = None;
-        if path.is_none() {
-            match self.of_days(f, by).await {
-                Ok(Some(days)) if days.cut.is_none() => return Ok(days),
-                Ok(days) => last = days,
-                // the read of the record says how many groups there are, or what would fit
-                Err(ReadError::QueryTooBroad { .. }) => {}
-                Err(e) => return Err(e),
-            }
-        }
         self.find_relay(f).await?;
         let paths = path.map_or_else(|| plan::paths(f), |path| vec![path]);
         let paths = paths.into_iter().map(|path| path.of_count(f)).collect();
@@ -188,9 +162,6 @@ impl Reads<'_> {
         let whole = slicer.whole(f.until);
         let rows = self.rows_of(&source, f, &whole).await?;
         let all = cost(&rows).filter(|rows| self.has_room(*rows));
-        if let Some(last) = last.take_if(|_| all.is_none_or(|all| all > EXACT)) {
-            return Ok(last);
-        }
         let Some(all) = all else {
             let paced = in_time(PACE, Duration::from_secs(1), self.budget.max_time);
             let since = self
@@ -215,9 +186,6 @@ impl Reads<'_> {
             if let Some((n, took)) = pace
                 && in_time(n, took, time) < rest
             {
-                if let Some(last) = last {
-                    return Ok(last);
-                }
                 let paced = in_time(n, took, self.budget.max_time) / 2;
                 self.spent = self.spent.saturating_sub(rest);
                 let since = self
@@ -282,7 +250,6 @@ impl Reads<'_> {
                 CountBasis::Locator
             },
             plan: self.plan,
-            cut: None,
         })
     }
 
@@ -385,116 +352,7 @@ impl Reads<'_> {
             items: groups.items(),
             basis: CountBasis::DistinctIds,
             plan: self.plan,
-            cut: None,
         })
-    }
-
-    /// The same from `kind_day`, for whole days of kinds and nothing else, with the events that arrived after its last
-    /// insert day. Where these cannot be added it is the number of that day, and has its cut. `None` when the table cannot
-    /// say it, as after a prune: it still counts the events that are gone.
-    async fn of_days(&self, f: &Filter, by: Option<GroupBy>) -> Result<Option<Counted>, ReadError> {
-        let Some(whole) = Whole::of(f) else {
-            return Ok(None);
-        };
-        if self.q.has_pruned(self.remaining(f)?).await? {
-            return Ok(None);
-        }
-        let mut groups = Groups::new(by);
-        let column = match by {
-            None => "toUInt64(0)",
-            Some(GroupBy::Kind) => "toUInt64(kind)",
-            Some(GroupBy::Day | GroupBy::Month) => "toUInt64(toUInt16(day))",
-        };
-        let budget = crate::Budget {
-            max_time: self.remaining(f)?,
-            ..self.budget
-        };
-        let of = (column, groups.keys());
-        let Some(days) = whole_days(self.q, &whole, of, by, budget).await? else {
-            return Ok(None);
-        };
-        let since = self.arrived_after(f, &whole, days.day, &groups).await?;
-        let is_of_now = since.is_some();
-        for (key, n) in days.rows.into_iter().chain(since.unwrap_or_default()) {
-            groups.add(key, n);
-        }
-        if groups.is_too_many() {
-            return Err(self.too_broad(TooBroad::Groups, vec![by_fewer(by)]));
-        }
-        Ok(Some(Counted {
-            count: groups.count(),
-            items: groups.items(),
-            basis: CountBasis::Statistics,
-            plan: Plan::KindDay,
-            cut: (!is_of_now).then_some((days.complete_to, days.cut)),
-        }))
-    }
-
-    /// The number of `count` where it comes from `kind_day` and is the one of now.
-    pub(crate) async fn count_of_days(&self, f: &Filter) -> Result<Option<u64>, ReadError> {
-        let counted = self.of_days(f, None).await?;
-        Ok(counted.filter(|c| c.cut.is_none()).map(|c| c.count))
-    }
-
-    /// The events of `whole` that arrived after the insert day `day`, by group. `None` where the arrivals of that time are
-    /// no proof of it: an event that came again, as a richer body, has a second arrival, and each one that an import brought
-    /// has an arrival too. Collect counts the new events of each day in the transaction of their epoch, and each has an
-    /// arrival: with as many arrivals and as many ids as these, each arrival is one new event. The arrivals of every kind are
-    /// compared, those of the kinds that this caller does not get too, and only the groups that it asks for are given.
-    async fn arrived_after(
-        &self,
-        f: &Filter,
-        whole: &Whole,
-        day: u16,
-        groups: &Groups,
-    ) -> Result<Option<Vec<(u64, u64)>>, ReadError> {
-        let look = self.q.look(Locator::ByArrival).await?;
-        let seen = self.q.acknowledged(day).await?;
-        let Some(new) = seen.new_after(day).filter(|new| *new <= HELD) else {
-            return Ok(None);
-        };
-        // the number of an epoch is the millisecond of its seal, and its insert day that of the seal
-        let from = (u64::from(day) + 1) * 86_400_000;
-        let to = seen.last.max(now_s().saturating_sub(ACKNOWLEDGED) * 1_000);
-        let open: Vec<String> = seen.open.iter().map(u64::to_string).collect();
-        let without = match open.is_empty() {
-            true => String::new(),
-            false => format!(" AND epoch NOT IN ({})", open.join(", ")),
-        };
-        let sql = format!(
-            "SELECT {} AS g, toBool({}) AS is_asked, uniqExact(created_at, kind, id8, pk4) AS n, \
-             sum(n) OVER () AS ids, sum(count()) OVER () AS arrivals \
-             FROM bigbrotr.by_arrival WHERE epoch BETWEEN {from} AND {to}{without} \
-             GROUP BY g, is_asked ORDER BY is_asked DESC, g LIMIT {}",
-            groups.sql(),
-            whole.of_event(),
-            groups.keys(),
-        );
-        let budget = crate::Budget {
-            max_time: self.remaining(f)?,
-            ..self.budget
-        };
-        let reads = Reads::new(self.q.whole(), Plan::KindDay, budget, None);
-        // more arrivals than new events: they prove nothing, and an import can bring any number of them
-        let most = new.saturating_add(ENDS);
-        if reads
-            .estimated(&sql, f)
-            .await?
-            .is_none_or(|rows| rows > most)
-        {
-            return Ok(None);
-        }
-        let rows: Vec<(u64, bool, u64, u64, u64)> = match reads.fetch(&sql, f).await {
-            Err(ReadError::QueryTooBroad { .. }) => return Ok(None),
-            rows => rows?,
-        };
-        let arrived = rows.first().map_or((0, 0), |(.., ids, n)| (*ids, *n));
-        let later = self.q.look(Locator::ByArrival).await?;
-        if arrived != (new, new) || look.proves_miss(&later).is_err() {
-            return Ok(None);
-        }
-        let asked = rows.into_iter().filter(|(_, is_asked, ..)| *is_asked);
-        Ok(Some(asked.map(|(key, _, n, ..)| (key, n)).collect()))
     }
 }
 

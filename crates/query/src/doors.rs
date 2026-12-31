@@ -14,15 +14,24 @@ use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::lookup::{
     self, Candidates, CheckFilter, Collections, Door, Limit, Limits, LookupError, ReadingFilter,
-    RelayFilter, Sort,
+    RelayFilter,
 };
 use bigbrotr_store::writer::{CertRow, CheckRow, DocRow, IpInfoRow};
 
 use crate::cost::costed;
 use crate::filter::{MAX_LIMIT, invalid};
 use crate::kept::Rests;
-use crate::stats::{Asked, collections};
 use crate::{Budget, Query, ReadError, TooBroad, from_lookup};
+
+/// The tables that the job of an insert day fills.
+pub(crate) const DAILY: [&str; 6] = [
+    "author_counts",
+    "author_kind",
+    "current",
+    "deletion",
+    "list_span",
+    "write_relay_span",
+];
 
 /// What a client changes in every lookup that does not fit its budget.
 pub(crate) const USE_SQL: &str = "use SQL for scans";
@@ -57,15 +66,36 @@ impl Query {
         let refused = |e| of_relay(e, url, budget, vec![USE_SQL.to_owned()]);
         let found = lookup::relay_id(self.door(rest), url, &self.collect).await;
         let all = match self.known(found.map_err(refused)).await? {
-            Some((id, is_collected)) => {
-                Box::pin(collections(self, Asked::One(id, is_collected), rest)).await?
-            }
+            Some(_) => self.not_counted(),
             None => Collections::default(),
         };
         lookup::relay_with(self.door(rest), url, &self.collect, Wall.now_ms(), &all)
             .await
             .map(|doc| self.give(doc))
             .map_err(refused)
+    }
+
+    /// What no job counts of a relay: each field says that it is not there yet.
+    fn not_counted(&self) -> Collections {
+        if !self.collect.runs {
+            return Collections::default();
+        }
+        let fields = [
+            "events_30d",
+            "days",
+            "seen_on_no_other",
+            "removals",
+            "arrived_first",
+            "history",
+        ];
+        Collections {
+            missing: fields.map(|f| (f, MissingWord::NotYet)).to_vec(),
+            events: Some(Err(MissingWord::NotYet)),
+            reach: Err(MissingWord::NotYet),
+            declared_by: Err(MissingWord::NotYet),
+            dm_without_auth: Err(MissingWord::NotYet),
+            ..Collections::default()
+        }
     }
 
     /// Whether `url`, no relay of the registry, waits for its first check. A read of PostgreSQL alone. No reader who sees
@@ -104,8 +134,7 @@ impl Query {
             let limit = rows(limit)?;
             let rest = Rest::of(budget);
             let filter = &self.started(filter);
-            let with_events = !self.collect.runs || filter.sort == Some(Sort::Events);
-            let all = collections(self, Asked::Every { with_events }, rest).await?;
+            let all = self.not_counted();
             let (door, now_ms) = (self.door(rest), Wall.now_ms());
             lookup::relays_with(door, &self.collect, filter, limit, after, now_ms, &all)
                 .await
@@ -278,10 +307,10 @@ impl Query {
             .map_err(|source| unread(what, source))
     }
 
-    /// The last insert day of the statistics, days since 1970-01-01; `None` before the first one.
+    /// The last insert day that the job of a day has ended, days since 1970-01-01; `None` before the first one.
     pub async fn counted_to(&self, budget: Budget) -> Result<Option<u16>, ReadError> {
         let rest = Rest::of(budget);
-        let day = rest.within(self.last_day(&["kind_day"], rest)).await;
+        let day = rest.within(self.last_day(&DAILY, rest)).await;
         let fix = vec![USE_SQL.to_owned()];
         let day = day.map_err(|e| refused(e, Sought::Relay, Some(budget), fix))?;
         Ok(day.ok())

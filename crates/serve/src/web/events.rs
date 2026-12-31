@@ -168,21 +168,6 @@ pub(super) async fn events(
         // on the heap, as every future of a whole read
         let count = Box::pin(count(q, &f, budget, few, &wait));
         let mut count = wait.of_more(count).await.unwrap_or(Ok(None));
-        // "More than 10,000" stands before the whole number is asked: that reads what arrived since the last closed day,
-        // which can take longer than the page waits
-        let is_whole = match &count {
-            Ok(Some(Count::To(n))) => *n <= COUNTED,
-            Ok(count) => count.is_some(),
-            Err(_) => true,
-        };
-        if let Some(after_end) = after_end.filter(|_| !is_whole) {
-            let days = Box::pin(q.count_days(&asked.filter, few));
-            match wait.of_more(days).await.map(or_over) {
-                Some(Ok(Some(n))) => count = Ok(Some(Count::OfDays(n.saturating_sub(after_end)))),
-                Some(Err(e)) => count = Err(e),
-                Some(Ok(None)) | None => {}
-            }
-        }
         (later, behind, count)
     };
     let (list, (later, behind, count)) = visit.both(rows, beside).await;

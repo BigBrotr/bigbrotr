@@ -24,7 +24,7 @@ use serde::Deserialize;
 use crate::author::FOLLOWS;
 use crate::cost::costed;
 use crate::cursor::{self, Fields, not_one};
-use crate::doors::{Rest, SQL, USE_SQL, refused, rows, unread};
+use crate::doors::{DAILY, Rest, SQL, USE_SQL, refused, rows, unread};
 use crate::error::date;
 use crate::names::Names;
 use crate::status::RANK;
@@ -492,10 +492,10 @@ impl Query {
             // a graph that was ranked is of days that were counted, also while their tables are built again
             let is_first = last.is_none() && over.is_none();
             let first = async {
-                if !is_first || self.last_day(&["kind_day"], rest).await?.is_ok() {
+                if !is_first || self.last_day(&DAILY, rest).await?.is_ok() {
                     return Ok(None);
                 }
-                Ok(Some(Box::new(self.first_count(&["kind_day"], rest).await?)))
+                Ok(Some(Box::new(self.first_count(&DAILY, rest).await?)))
             };
             let first = rest.within(first).await;
             let first = first.map_err(|e: LookupError| of_rank(e, rest.budget))?;
