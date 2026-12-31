@@ -591,8 +591,6 @@ pub enum Quota {
     Token,
     /// Of the address of an anonymous reader.
     Address,
-    /// Of all anonymous readers together.
-    Global,
     /// The requests of this kind at once, those of all callers together.
     Busy,
 }

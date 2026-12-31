@@ -1254,17 +1254,16 @@ async fn queues_apart() {
     }
 }
 
-// Property: all addresses together have one cap: requests from 64 networks of one IPv6 /48 get `429` with the quota
-// `global` once their rows together pass it, each of them still under its own quota, and a token is not touched. Source
-// of truth: docs/spec/api.md#budget (2 G rows for all, 200 M for one; here the 1,000th part of each).
+// Property: nobody's rows are paid by another one: ten addresses read until each has used its quota, and the eleventh gets
+// every answer that its own quota has. No answer to a visitor says what is left of anything. Source of truth: 50,000 rows an
+// answer and 200,000 for an address, both written here, so four answers for each of them.
 #[tokio::test]
-async fn global_cap() {
+async fn ten_greedy_addresses_shut_nobody_out() {
     let db = database().await;
     checked(&db, 50_000).await;
     let reader = db.reader().await;
     let limits = Limits {
         address_rows: 200_000,
-        anonymous_rows: 2_000_000,
         ..HOUR
     };
     let trust = Trust {
@@ -1281,32 +1280,26 @@ async fn global_cap() {
         Pages::default(),
     )
     .await;
-    let from = async |network: u16| {
-        let said = format!("x-forwarded-for: 2001:db8:7:{network:x}::1");
-        send_from(
-            "127.9.0.2".parse().unwrap(),
-            addr,
-            "GET",
-            "/v1/probe/relays",
-            &[&said],
-            "",
-        )
-        .await
-    };
-    let mut answered = 0;
-    for network in 0..64 {
-        let answer = from(network).await;
-        if answer.status == 200 {
+    // the first ten are networks of one /48, the last one is of another
+    let answers = async |site: u16, network: u16| {
+        let said = format!("x-forwarded-for: 2001:db8:{site}:{network}::1");
+        let mut answered = 0;
+        loop {
+            let edge = "127.9.0.2".parse().unwrap();
+            let answer = send_from(edge, addr, "GET", "/v1/probe/relays", &[&said], "").await;
+            if answer.status != 200 {
+                assert_eq!(answer.status, 429, "{}", answer.text());
+                assert_eq!(answer.json()["quota"], "address", "{}", answer.text());
+                return answered;
+            }
             assert_eq!(answer.header("ratelimit"), None, "a cache can hand it on");
             answered += 1;
-            continue;
         }
-        assert_eq!(answer.status, 429);
-        assert_eq!(answer.json()["quota"], "global", "{}", answer.text());
+    };
+    for network in 1..=10 {
+        assert_eq!(answers(7, network).await, 4, "network {network}");
     }
-    // 2 M rows of at least 50,000 each: 40 answers at most, and fewer by the few rows of the other reads.
-    assert!((30..=40).contains(&answered), "{answered}");
-    assert_eq!(asked(addr, "/v1/probe/relays", OPS).await.status, 200);
+    assert_eq!(answers(8, 1).await, 4);
 }
 
 /// A client that asks for `target` and reads nothing.

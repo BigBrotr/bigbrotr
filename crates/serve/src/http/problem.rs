@@ -100,14 +100,13 @@ impl Problem {
                 "this address has as many requests open as one may have at once"
             }
             Quota::Address => "this address has used its rows of this minute",
-            Quota::Global => "all readers without a token have used their rows of this minute",
             Quota::Busy => {
                 "as many estimates run as one installation makes at once, for all callers together"
             }
         };
         let fix: &[&str] = match quota {
             Quota::Token | Quota::Busy => &["wait for Retry-After"],
-            Quota::Address | Quota::Global => &["wait for Retry-After", "ask with a token"],
+            Quota::Address => &["wait for Retry-After", "ask with a token"],
         };
         let mut problem = Problem::new(ProblemType::RateLimited, "The quota is used", detail, fix)
             .again_in(retry_after_s);

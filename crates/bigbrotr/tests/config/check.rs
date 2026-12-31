@@ -4238,15 +4238,9 @@ async fn exposed_limits_are_those_of_serve() {
         (
             plan.address_rows_per_minute,
             plan.address_requests,
-            plan.rows_per_minute,
             plan.waiting
         ),
-        (
-            serve.address_rows,
-            serve.address_open,
-            serve.anonymous_rows,
-            serve.waiting
-        )
+        (serve.address_rows, serve.address_open, serve.waiting)
     );
 
     let marks = bigbrotr_serve::marks(&bigbrotr_serve::settings::Surface::ALL);

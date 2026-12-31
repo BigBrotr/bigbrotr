@@ -555,16 +555,10 @@ fn exposed_lines(x: &ExposedDoc, style: &Style) -> Vec<(&'static str, Vec<String
         ),
         (
             "all readers",
-            vec![
-                format!(
-                    "with no token, together: {} rows a minute (then 429),",
-                    rounded(limits.rows_per_minute)
-                ),
-                format!(
-                    "{} requests at once and {} waiting (then 503)",
-                    limits.requests, limits.waiting
-                ),
-            ],
+            vec![format!(
+                "with no token: {} requests at once and {} waiting (then 503)",
+                limits.requests, limits.waiting
+            )],
         ),
     ]);
     if x.events.is_some() {

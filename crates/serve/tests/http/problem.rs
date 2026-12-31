@@ -76,22 +76,8 @@ async fn quota_is_named() {
     let open = get(addr, "/v1/probe/relays").await;
     check(&open, "address", &rows(200_000_000), "at once");
 
-    let addr = serve(
-        &db,
-        Limits {
-            anonymous_rows: 1,
-            ..HOUR
-        },
-    )
-    .await;
+    let addr = serve(&db, few).await;
     get(addr, "/v1/probe/relays").await.ok();
-    check(
-        &get(addr, "/v1/probe/relays").await,
-        "global",
-        &rows(1),
-        "all readers",
-    );
-
     // The page of the login is no document, and has the same headers.
     for _ in 0..10 {
         assert_eq!(get(addr, "/login?token=bbt_0").await.status, 401);
@@ -104,7 +90,7 @@ async fn quota_is_named() {
     );
     assert!(last.text().contains("too often"), "{}", last.text());
 
-    // Beside a full quota of all the addresses the token reads on, to the end of its own.
+    // Beside the full quota of its address the token reads on, to the end of its own.
     let bearer = format!("authorization: Bearer {OPS}");
     let token = async || send(addr, "GET", "/v1/probe/relays", &[&bearer], "").await;
     assert_eq!(token().await.status, 200);

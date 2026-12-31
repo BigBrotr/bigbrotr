@@ -50,8 +50,6 @@ pub(crate) struct AnonymousPlan {
     pub(crate) address_rows_per_minute: u64,
     /// The requests at once of one address.
     pub(crate) address_requests: usize,
-    /// Of all addresses together.
-    pub(crate) rows_per_minute: u64,
     /// The requests at once of all addresses together.
     pub(crate) requests: usize,
     /// The requests that may wait for a place.
@@ -128,7 +126,6 @@ impl AnonymousPlan {
             request_memory_bytes: ANONYMOUS_MEMORY,
             address_rows_per_minute: limits.address_rows,
             address_requests: limits.address_open,
-            rows_per_minute: limits.anonymous_rows,
             requests: limits.anonymous_slots,
             waiting: limits.waiting,
         }

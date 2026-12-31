@@ -1,6 +1,6 @@
-//! The share of a reader (docs/spec/api.md#budget, docs/spec/api.md#access): the rows of a minute that a token, an
-//! address and all anonymous readers together may read, the requests of an address at once, and the queue of each class
-//! of readers. All numbers are start values.
+//! The share of a reader (docs/spec/api.md#budget, docs/spec/api.md#access): the rows of a minute that a token or an
+//! address may read, the requests of an address at once, and the queue of each class of readers. All numbers are start
+//! values. No two readers share a quota: whoever used it up would shut the others out.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -19,8 +19,8 @@ use super::client;
 use super::problem::Problem;
 use crate::access::Holder;
 
-/// The addresses that have a window of their own at one time; beyond them all others share one, so a flood of addresses
-/// takes a bounded memory.
+/// The windows of one serve at one time, so that a flood of addresses takes a bounded memory. Beyond them a new address
+/// has none, and only its site holds it (`Shares::turn`): who sends the flood has the quota of each of its addresses.
 const MAX_ADDRESSES: usize = 65_536;
 /// How often a full table looks for windows that ended: a look reads all of them.
 const SWEEP: Duration = Duration::from_secs(1);
@@ -36,8 +36,6 @@ pub struct Limits {
     pub address_rows: u64,
     /// The requests at once of one address.
     pub address_open: usize,
-    /// The rows of all anonymous readers together.
-    pub anonymous_rows: u64,
     /// The tries of one address at `/login`.
     pub logins: u64,
     /// The requests with a token that read at once, as many as the places of serve on the login `reader`
@@ -61,7 +59,6 @@ impl Limits {
         window: Duration::from_secs(60),
         address_rows: 200_000_000,
         address_open: 4,
-        anonymous_rows: 2_000_000_000,
         logins: 10,
         operator_slots: 16,
         anonymous_slots: 8,
@@ -78,10 +75,6 @@ enum Payer {
     /// By the name of the token.
     Token(String),
     Address(IpAddr),
-    /// The addresses beyond `MAX_ADDRESSES`.
-    OtherAddresses,
-    /// Every anonymous reader together.
-    Anonymous,
 }
 
 /// The window of one payer: `Limits::window` from its first request.
@@ -164,21 +157,17 @@ impl Windows {
         window
     }
 
-    /// The payer of an address: itself while it has a window or the table has a place.
-    fn address(&mut self, address: IpAddr, now: Instant, max: usize) -> Payer {
+    /// `address` as a payer, while it has a window or the table has a place for one.
+    fn address(&mut self, address: IpAddr, now: Instant) -> Option<Payer> {
         let payer = Payer::Address(address);
-        if self.of.len() < max || self.of.contains_key(&payer) {
-            return payer;
+        if self.of.len() < MAX_ADDRESSES || self.of.contains_key(&payer) {
+            return Some(payer);
         }
         if self.swept.is_none_or(|at| now.duration_since(at) >= SWEEP) {
             self.swept = Some(now);
             self.of.retain(|_, w| w.open > 0 || w.ends > now);
         }
-        if self.of.len() < max {
-            payer
-        } else {
-            Payer::OtherAddresses
-        }
+        (self.of.len() < MAX_ADDRESSES).then_some(payer)
     }
 }
 
@@ -433,30 +422,33 @@ impl Shares {
         address: IpAddr,
         rows: RowCount,
     ) -> Result<Pass, Problem> {
-        let payers = self.pay(holder, address, Instant::now())?;
-        let open = holder.is_none().then(|| Open {
+        let payer = self.pay(holder, address, Instant::now())?;
+        let of_address = payer.clone().filter(|_| holder.is_none());
+        let open = of_address.map(|payer| Open {
             shares: Arc::clone(self),
-            payers: payers.clone(),
+            payer,
         });
         Ok(Pass {
             shares: Arc::clone(self),
-            payers,
+            payer,
             rows,
             slot: None,
             open,
         })
     }
 
-    /// The payers of a request at `now`, each with a quota that is not used.
+    /// The payer of a request at `now`, whose quota is not used; `None`: nobody counts it.
     fn pay(
         &self,
         holder: Option<&Holder>,
         address: IpAddr,
         now: Instant,
-    ) -> Result<Vec<Payer>, Problem> {
+    ) -> Result<Option<Payer>, Problem> {
         let mut windows = self.windows();
         let Some(holder) = holder else {
-            let payer = windows.address(address, now, MAX_ADDRESSES);
+            let Some(payer) = windows.address(address, now) else {
+                return Ok(None);
+            };
             let limit = self.limits.address_rows;
             let window = windows.at(&payer, now);
             self.check(window, limit, Quota::Address, now)?;
@@ -471,17 +463,15 @@ impl Shares {
                     Some(standing),
                 ));
             }
-            let all = windows.at(&Payer::Anonymous, now);
-            self.check(all, self.limits.anonymous_rows, Quota::Global, now)?;
-            windows.at(&payer, now).open += 1;
-            return Ok(vec![payer, Payer::Anonymous]);
+            window.open += 1;
+            return Ok(Some(payer));
         };
         let Some(limit) = holder.rows_per_minute else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         let payer = Payer::Token(holder.name.clone());
         self.check(windows.at(&payer, now), limit, Quota::Token, now)?;
-        Ok(vec![payer])
+        Ok(Some(payer))
     }
 
     /// The quota of a token, for the headers of an answer to it; `None` for one that has none.
@@ -496,7 +486,9 @@ impl Shares {
     pub(super) fn log_in(&self, address: IpAddr) -> Result<(), Problem> {
         let now = Instant::now();
         let mut windows = self.windows();
-        let payer = windows.address(address, now, MAX_ADDRESSES);
+        let Some(payer) = windows.address(address, now) else {
+            return Ok(());
+        };
         let window = windows.at(&payer, now);
         if window.logins >= self.limits.logins {
             let standing = Standing {
@@ -546,24 +538,18 @@ impl Shares {
         }
     }
 
-    /// Adds `rows` to the windows of `payers`, whose request ended at `now`.
-    fn settle(&self, payers: &[Payer], rows: u64, now: Instant) {
+    /// Adds `rows` to the window of `payer`, whose request ended at `now`.
+    fn settle(&self, payer: &Payer, rows: u64, now: Instant) {
         let mut windows = self.windows();
-        for payer in payers {
-            let window = windows.at(payer, now);
-            window.rows = window.rows.saturating_add(rows);
-        }
+        let window = windows.at(payer, now);
+        window.rows = window.rows.saturating_add(rows);
     }
 
-    /// One request of the address among `payers` is no longer open at `now`.
-    fn close(&self, payers: &[Payer], now: Instant) {
+    /// One request of the address `payer` is no longer open at `now`.
+    fn close(&self, payer: &Payer, now: Instant) {
         let mut windows = self.windows();
-        for payer in payers {
-            if matches!(payer, Payer::Address(_) | Payer::OtherAddresses) {
-                let window = windows.at(payer, now);
-                window.open = window.open.saturating_sub(1);
-            }
-        }
+        let window = windows.at(payer, now);
+        window.open = window.open.saturating_sub(1);
     }
 }
 
@@ -571,22 +557,22 @@ impl Shares {
 /// that nobody reads in its memory.
 pub(crate) struct Open {
     shares: Arc<Shares>,
-    payers: Vec<Payer>,
+    payer: Payer,
 }
 
 impl Drop for Open {
     fn drop(&mut self) {
-        self.shares.close(&self.payers, Instant::now());
+        self.shares.close(&self.payer, Instant::now());
     }
 }
 
 /// The right of one request to read. Its end settles the rows, also when the client went away in the middle.
 pub(super) struct Pass {
     shares: Arc<Shares>,
-    payers: Vec<Payer>,
+    payer: Option<Payer>,
     rows: RowCount,
     slot: Option<Slot>,
-    /// `None` for a token.
+    /// `None` for a token, and for an address that has no window.
     open: Option<Open>,
 }
 
@@ -599,8 +585,9 @@ impl Pass {
 
 impl Drop for Pass {
     fn drop(&mut self) {
-        self.shares
-            .settle(&self.payers, self.rows.rows(), Instant::now());
+        if let Some(payer) = &self.payer {
+            self.shares.settle(payer, self.rows.rows(), Instant::now());
+        }
     }
 }
 
@@ -612,7 +599,6 @@ mod tests {
 
     const LIMITS: Limits = Limits {
         address_rows: 100,
-        anonymous_rows: 250,
         logins: 2,
         ..Limits::START
     };
@@ -621,14 +607,19 @@ mod tests {
         Ipv4Addr::from(n).into()
     }
 
-    fn quota(refused: &Result<Vec<Payer>, Problem>) -> Option<Quota> {
+    fn quota(refused: &Result<Option<Payer>, Problem>) -> Option<Quota> {
         refused.as_ref().err().and_then(|p| p.doc("").quota)
     }
 
-    /// The request of `paid` read `rows`, and its client has the answer at `now`.
-    fn end(shares: &Shares, paid: &[Payer], rows: u64, now: Instant) {
-        shares.settle(paid, rows, now);
-        shares.close(paid, now);
+    /// The payer of a request that has one.
+    fn pay(shares: &Shares, address: IpAddr, now: Instant) -> Payer {
+        shares.pay(None, address, now).unwrap().unwrap()
+    }
+
+    /// The request of `payer` read `rows`, and its client has the answer at `now`.
+    fn end(shares: &Shares, payer: &Payer, rows: u64, now: Instant) {
+        shares.settle(payer, rows, now);
+        shares.close(payer, now);
     }
 
     // Property: two reads of one request stand side by side only while half of the slots stay free after the second one:
@@ -871,8 +862,8 @@ mod tests {
     }
 
     // Property: rows count for one minute from the first request of their payer, and no longer; what is open stays open
-    // over the end of a minute; the rows of one address do not touch another before both together pass the share of all.
-    // Source of truth: docs/spec/api.md#access and #budget (rows a minute, 4 requests at once), with the limits above.
+    // over the end of a minute; the rows of one address touch no other one. Source of truth: docs/spec/api.md#access (rows
+    // a minute, 4 requests at once), with the limits above.
     #[test]
     fn a_quota_ends_with_its_minute() {
         let shares = Shares::new(LIMITS);
@@ -880,19 +871,14 @@ mod tests {
         let at = |s: u64| start + Duration::from_secs(s);
         let (a, b, c) = (address(1), address(2), address(3));
 
-        let paid = shares.pay(None, a, at(0)).unwrap();
-        end(&shares, &paid, 99, at(1));
-        let paid = shares.pay(None, a, at(2)).unwrap();
-        end(&shares, &paid, 1, at(3));
+        end(&shares, &pay(&shares, a, at(0)), 99, at(1));
+        end(&shares, &pay(&shares, a, at(2)), 1, at(3));
         assert_eq!(quota(&shares.pay(None, a, at(59))), Some(Quota::Address));
 
-        let paid = shares.pay(None, b, at(10)).unwrap();
-        end(&shares, &paid, 200, at(11));
-        assert_eq!(quota(&shares.pay(None, c, at(59))), Some(Quota::Global));
-        // The minute of the first address and of all ends; that of the second began 10 s later.
-        let held: Vec<_> = (0..4)
-            .map(|_| shares.pay(None, a, at(60)).unwrap())
-            .collect();
+        end(&shares, &pay(&shares, b, at(10)), 200, at(11));
+        assert!(shares.pay(None, c, at(59)).is_ok());
+        // The minute of the first address ends; that of the second began 10 s later.
+        let held: Vec<_> = (0..4).map(|_| pay(&shares, a, at(60))).collect();
         assert_eq!(quota(&shares.pay(None, b, at(69))), Some(Quota::Address));
         assert!(shares.pay(None, b, at(70)).is_ok());
 
@@ -902,32 +888,27 @@ mod tests {
         assert!(shares.pay(None, a, at(202)).is_ok());
     }
 
-    // Property: a flood of addresses takes a bounded table: past its size new ones share one quota, an address that has
-    // a window keeps it, and the places of ended windows are given again. Source of truth: `MAX_ADDRESSES`.
+    // Property: a flood of addresses takes a bounded table and shuts nobody out: past its size a new address is let in
+    // without a window, at the login too, an address that has a window keeps it, and the places of ended windows are given
+    // again. Source of truth: `MAX_ADDRESSES`, and the networks of one /48, which are as many.
     #[test]
-    fn a_flood_of_addresses_is_bounded() {
-        let shares = Shares::new(Limits {
-            anonymous_rows: u64::MAX,
-            ..LIMITS
-        });
+    fn a_flood_of_addresses_shuts_nobody_out() {
+        let shares = Shares::new(LIMITS);
         let start = Instant::now();
-        let many = u32::try_from(MAX_ADDRESSES).unwrap() + 1_000;
-        for n in 0..many {
-            if let Ok(paid) = shares.pay(None, address(n), start) {
-                end(&shares, &paid, 1, start);
-            }
+        for n in 0..=u16::MAX {
+            end(&shares, &pay(&shares, network(1, n), start), 100, start);
         }
-        assert!(shares.windows().of.len() <= MAX_ADDRESSES + 2);
-        let late = shares.pay(None, address(many + 1), start);
-        assert_eq!(
-            quota(&late),
-            Some(Quota::Address),
-            "the others used 100 rows"
-        );
-        assert!(shares.pay(None, address(7), start).is_ok());
+        for _ in 0..200 {
+            let late = shares.pay(None, address(1), start);
+            assert!(matches!(late, Ok(None)), "{:?}", quota(&late));
+            assert!(shares.log_in(address(1)).is_ok());
+        }
+        assert_eq!(shares.windows().of.len(), MAX_ADDRESSES);
+        let first = shares.pay(None, network(1, 0), start);
+        assert_eq!(quota(&first), Some(Quota::Address));
 
         let later = start + LIMITS.window + SWEEP;
-        assert!(shares.pay(None, address(many + 1), later).is_ok());
-        assert!(shares.windows().of.len() < 10);
+        assert_eq!(pay(&shares, address(1), later), Payer::Address(address(1)));
+        assert_eq!(shares.windows().of.len(), 1);
     }
 }

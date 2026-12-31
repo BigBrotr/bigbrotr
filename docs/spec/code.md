@@ -1340,7 +1340,7 @@ The rest:
 - `prune`, `keep` and `refetch` (they delete or replace data); import (`delete`).
 - Every parser of bytes from a relay or a reader (`parsers`).
 - The dial guard (`dial-guard`).
-- Access modes, tokens, the signed cookie, trusted proxies, the two reader users, the request budget and the global anonymous cap (`access`).
+- Access modes, tokens, the signed cookie, trusted proxies, the two reader users, the request budget and the quotas (`access`).
 - Output escaping in the templates (`escaping`).
 - Key loading and signing with the identity key and the probe key; the NIP-85 key derivation (`keys`).
 - A migration; the release and signing workflow (`release`).

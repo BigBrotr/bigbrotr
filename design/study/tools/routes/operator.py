@@ -164,7 +164,6 @@ def anon_block(public=False):
         ("one address", f"{q(200, 'M')} rows read a minute{SEP}{n(4)} requests at once",
          "an IPv4 address or an IPv6 /64. A page is one request; the rows of its reads count against the quota. Above "
          "it: <code>429 rate-limited</code>"),
-        ("all anonymous readers", f"{q(2, 'billion')} rows read a minute, together", "so that many addresses cannot take more than this share"),
         ("relay interface", "<code>off</code>", "this serve has no relay interface: no Nostr client can read this installation"),
         ("contact", f'<a href="{IDENTITY[1]}"><code>{IDENTITY[1]}</code></a>',
          f'set: About, each relay page and the <code>User-Agent</code> show it ({a("/about", "About")})'),
