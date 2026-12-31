@@ -1055,7 +1055,12 @@ async fn the_first_event_of_an_empty_relay() {
         .unwrap();
         let relays = relays(&db, &net).await;
         let relay = relays[0].0;
-        let mut role = Role::start_with(&db, &relays, DEC_1, discovered(1)).await;
+        // A window with no claim waits for a probe that is later than its session: both on one clock.
+        let wiring = Wiring {
+            plan_net: true,
+            ..discovered(1)
+        };
+        let mut role = Role::start_with(&db, &relays, DEC_1, wiring).await;
         let steps = Arc::clone(&role.steps);
         role.until("the probe", || async {
             matches!(probe_row(&db, relay).await, Some((Some(_), Some(_))))
