@@ -657,7 +657,7 @@ Rules for every test:
 
 - A test names its property and its independent source of truth. An expected value copied from the code's output repeats the code.
 - No sleep and no clock assertion in gate tests. Time is injected (a fake clock in `core`); waits are on events.
-- No engine mocks. Tests use the engines of `compose.yaml` (ClickHouse 26.8 and PostgreSQL 18 on 127.0.0.1, reached through `BB_TEST_CLICKHOUSE` and `BB_TEST_POSTGRES`), started once, each test with its own `t_<unix>_<random>` database; a test that ends removes those that killed tests left, once they are 30 minutes old. The rules that keep parallel tests apart: [Isolation on the shared engines](#isolation). A test starts an engine of its own only by [An engine of a test's own](#own-engine).
+- No engine mocks. Tests use the engines of `compose.yaml` (ClickHouse 26.8 and PostgreSQL 18 on 127.0.0.1, reached through `BB_TEST_CLICKHOUSE` and `BB_TEST_POSTGRES`), started once, each test that writes with its own `t_<unix>_<random>` database, the questions on the filled ones ([AGENTS.md](../../AGENTS.md), "Tests"; not built yet, #3098); a test that ends removes those that killed tests left, once they are 30 minutes old. The rules that keep parallel tests apart: [Isolation on the shared engines](#isolation). A test starts an engine of its own only by [An engine of a test's own](#own-engine).
 
 <a id="integration"></a>
 ### Integration with real engines
