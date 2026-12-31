@@ -29,6 +29,8 @@ use bigbrotr_core::{Access, EventId, Kind, Method, RelayId, Window};
 use serde::Deserialize;
 
 use crate::ops::prune::Select;
+use crate::pg::Again;
+use crate::pg::rows::relay_status;
 use crate::writer::unseen;
 use crate::{Error, Store, ch_error};
 
@@ -201,28 +203,29 @@ impl Store {
         Ok(rows.into_iter().map(|(r, n)| (RelayId(r), n)).collect())
     }
 
-    /// The id of the newest sighting of `relay` that this installation made (`src = 0`) with `created_at` at or below
-    /// `until`, of a kind outside the restricted set, the largest id on a tie: the "newest known id of that relay" of
-    /// the class probe, step 4 (docs/spec/collect.md#class). A kind with versions too: a relay can be known by such ids
-    /// alone. An imported sighting is no proof that the relay served the id here, one behind AUTH none that it serves
-    /// the id to every reader (`unseen`), and no probe samples a restricted kind
-    /// (docs/spec/collect.md#restricted, rule 1). `None`: the relay has no such sighting. The statement reads
-    /// `sightings` backwards on its key order from `until` and stops at the first match; the skip index `relay_set`
-    /// passes the granules without a row of `relay`, so a relay with no sighting costs the read of the index alone.
-    pub async fn newest_id(&self, relay: RelayId, until: u64) -> Result<Option<EventId>, Error> {
+    /// An id that `relay` gave here at the second of its `given_at` (docs/spec/collect.md#class, step 4), the largest of
+    /// several; `None`: it has no `given_at`, or the record holds no such id there now, as after a removal. An imported
+    /// sighting is no proof that the relay served the id here, one behind AUTH none that it serves it to every reader
+    /// (`unseen`), and no probe asks a restricted kind (docs/spec/collect.md#restricted, rule 1). It reads one second by the
+    /// head of the key, and does not grow with the record.
+    pub async fn given_id(&self, relay: RelayId) -> Result<Option<EventId>, Error> {
+        let at = self.postgres_run(Again::Always, |c| relay_status::given_at(c, relay));
+        let Some(at) = at.await? else {
+            return Ok(None);
+        };
         let row: Option<Id> = self
             .clickhouse()
             .query(
-                "SELECT id FROM sightings WHERE created_at <= ? AND relay = ? AND src = 0 AND kind NOT IN ? \
-                 AND NOT has(?, toInt8(method)) ORDER BY created_at DESC, id DESC LIMIT 1",
+                "SELECT id FROM sightings WHERE created_at = ? AND relay = ? AND src = 0 AND kind NOT IN ? \
+                 AND NOT has(?, toInt8(method)) ORDER BY id DESC LIMIT 1",
             )
-            .bind(until)
+            .bind(at)
             .bind(relay.0)
             .bind(RESTRICTED.map(|k| k.0))
             .bind(unseen(Access::Anon))
             .fetch_optional()
             .await
-            .map_err(ch_error("read the newest id of a relay"))?;
+            .map_err(ch_error("read an id that a relay gave"))?;
         Ok(row.map(|r| EventId(r.id)))
     }
 

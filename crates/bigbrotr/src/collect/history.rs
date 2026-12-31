@@ -141,9 +141,6 @@ const LOGIN_LASTS_S: u64 = 3_600;
 /// A relay that did not serve too many of the ids that it listed is asked again after this long, the first time
 /// (docs/spec/collect.md#nip77, "Unserved ids"; start value).
 const UNSERVED_WAIT: Duration = Duration::from_secs(3_600);
-/// The probes that read the ids of their step 4 at once. The read of a relay with no sighting goes through all of
-/// `sightings` below its `until` (`Store::newest_id`), and the first step probes every relay that has no class yet.
-const PROBE_READS: usize = 4;
 /// The local sets that are read at once: each read goes through every sighting of its window down to where its list ends.
 const SET_READS: usize = 4;
 /// A session asks the targets of a deletion request at least this long after its relay gave the request first (start
@@ -431,8 +428,6 @@ pub(super) struct Runner {
     /// The relays with a history session that ended `violation` or `inconsistent`, with its end in Unix seconds, until
     /// `judge` has read it back.
     failed: BTreeMap<RelayId, u64>,
-    /// Held by each read of the ids of step 4 of a probe.
-    probe_reads: Arc<Semaphore>,
     popular: Arc<probe::Popular>,
     probed_tx: mpsc::UnboundedSender<(RelayId, Option<Probed>)>,
     probed_rx: mpsc::UnboundedReceiver<(RelayId, Option<Probed>)>,
@@ -513,7 +508,6 @@ impl Runner {
             unprobed: BTreeSet::new(),
             unreached: Ladder::default(),
             failed: BTreeMap::new(),
-            probe_reads: Arc::new(Semaphore::new(PROBE_READS)),
             popular: Arc::default(),
             probed_tx,
             probed_rx,
@@ -1537,14 +1531,10 @@ impl Runner {
             Arc::clone(&self.parts.store),
             Arc::clone(&self.parts.actors),
         );
-        let (reads, tx) = (Arc::clone(&self.probe_reads), self.probed_tx.clone());
-        let popular = Arc::clone(&self.popular);
+        let (popular, tx) = (Arc::clone(&self.popular), self.probed_tx.clone());
         let seed = self.spread.hash_one(relay.0);
         tokio::spawn(async move {
-            let ids = {
-                let _read = reads.acquire().await;
-                probe::step_ids((&store, &popular), Some(relay), now, seed).await
-            };
+            let ids = probe::step_ids((&store, &popular), Some(relay), now, seed).await;
             let probed = match ids {
                 Ok(ids) => {
                     // The actor of now: a registry change can have stopped the one of the step.
