@@ -15,7 +15,7 @@ use bigbrotr_store::governor::{
 };
 use bigbrotr_store::metrics;
 use bigbrotr_store::pg::rows::governor as row;
-use bigbrotr_store::pg::rows::refetch;
+use bigbrotr_store::pg::rows::{refetch, role_status};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::transfer::{MonthCount, Received};
 use bigbrotr_store::writer::Lane;
@@ -1714,6 +1714,67 @@ async fn zero_since_of_row(db: &TempDb) -> Option<u64> {
     let r = row::read(db.postgres()).await.unwrap().unwrap();
     let ms = r.stages["store"].get("credit_zero_since_ms")?;
     Some(ms.as_u64().unwrap() / 1000)
+}
+
+// Property: what the census received in the month, which it counts in its own row, counts in the month once, over the ticks and
+// a restart of collect: the two together stop history at the cap. Bytes of the month before count nowhere. Source of truth:
+// the sums, by hand.
+#[tokio::test]
+async fn the_census_counts_in_the_month() {
+    let db = TempDb::new().await;
+    let pool = Pool::new(MB, MAX, MB);
+    let received = Received::default();
+    let cap = 1_000 * MB;
+    let governor = || {
+        transfer_governor(
+            &pool,
+            cap,
+            received.clone(),
+            metrics::StoreMetrics::default(),
+        )
+    };
+    let census = async |day: u64, used: u64| {
+        let count = MonthCount {
+            day,
+            used,
+            ..MonthCount::default()
+        };
+        let fields = serde_json::json!({ "transfer": count });
+        let row = role_status::RoleStatus {
+            role: role_status::Role::Census,
+            at: time(DEC_13_NOON),
+            state: role_status::State::Running,
+            since: time(DEC_13_NOON),
+            fields: fields.as_object().unwrap().clone(),
+        };
+        role_status::upsert(db.postgres(), &row).await.unwrap();
+    };
+    received.history(5 * MB);
+    let (mut g, _w) = governor();
+    let mut t = DEC_13_NOON;
+    let (december, november) = (20_800, 20_780);
+    for (row, used) in [
+        (None, 5),
+        (Some((november, 700)), 5),
+        (Some((december, 30)), 35),
+        (None, 35),
+        (Some((december, 31)), 36),
+    ] {
+        if let Some((day, mb)) = row {
+            census(day, mb * MB).await;
+        }
+        run(&mut g, &db, &[t]).await;
+        assert_eq!(month_of_row(&db).await.used, used * MB, "{row:?}");
+        t += 10;
+    }
+    let (mut g, _w) = governor();
+    raise_credit(&mut g, &pool, &db, t).await;
+    assert_eq!(month_of_row(&db).await.used, 36 * MB);
+
+    census(december, 995 * MB).await;
+    run(&mut g, &db, &[t + 300]).await;
+    assert_eq!(pool.credit().get(), 0);
+    assert_eq!(month_of_row(&db).await.used, cap);
 }
 
 // Property: the governor counts the bytes the sockets received into the month of its row; when history used the day's

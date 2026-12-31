@@ -29,6 +29,8 @@ use bigbrotr_core::{Access, EventId, Kind, Method, RelayId, Window, clock};
 use serde::Deserialize;
 
 use crate::ops::prune::Select;
+use crate::pg::Again;
+use crate::pg::rows::relay_status;
 use crate::writer::unseen;
 use crate::{Error, Store, ch_error};
 
@@ -135,6 +137,9 @@ struct KindRow {
 /// takes at most 21 bytes.
 const SECONDS: usize = 10_000;
 
+/// The relays of one statement of `first_gaps`, under the same limit; an id takes at most 11 bytes.
+const RELAYS: usize = 10_000;
+
 /// A closed history session of one relay, as the rules "3 in a row" and "Depth limit" read it
 /// (docs/spec/collect.md#spot-checks).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,28 +207,29 @@ impl Store {
         Ok(rows.into_iter().map(|(r, n)| (RelayId(r), n)).collect())
     }
 
-    /// The id of the newest sighting of `relay` that this installation made (`src = 0`) with `created_at` at or below
-    /// `until`, of a kind outside the restricted set, the largest id on a tie: the "newest known id of that relay" of
-    /// the class probe, step 4 (docs/spec/collect.md#class). A kind with versions too: a relay can be known by such ids
-    /// alone. An imported sighting is no proof that the relay served the id here, one behind AUTH none that it serves
-    /// the id to every reader (`unseen`), and no probe samples a restricted kind
-    /// (docs/spec/collect.md#restricted, rule 1). `None`: the relay has no such sighting. The statement reads
-    /// `sightings` backwards on its key order from `until` and stops at the first match; the skip index `relay_set`
-    /// passes the granules without a row of `relay`, so a relay with no sighting costs the read of the index alone.
-    pub async fn newest_id(&self, relay: RelayId, until: u64) -> Result<Option<EventId>, Error> {
+    /// An id that `relay` gave here at the second of its `given_at` (docs/spec/collect.md#class, step 4), the largest of
+    /// several; `None`: it has no `given_at`, or the record holds no such id there now, as after a removal. An imported
+    /// sighting is no proof that the relay served the id here, one behind AUTH none that it serves it to every reader
+    /// (`unseen`), and no probe asks a restricted kind (docs/spec/collect.md#restricted, rule 1). It reads one second by the
+    /// head of the key, and does not grow with the record.
+    pub async fn given_id(&self, relay: RelayId) -> Result<Option<EventId>, Error> {
+        let at = self.postgres_run(Again::Always, |c| relay_status::given_at(c, relay));
+        let Some(at) = at.await? else {
+            return Ok(None);
+        };
         let row: Option<Id> = self
             .clickhouse()
             .query(
-                "SELECT id FROM sightings WHERE created_at <= ? AND relay = ? AND src = 0 AND kind NOT IN ? \
-                 AND NOT has(?, toInt8(method)) ORDER BY created_at DESC, id DESC LIMIT 1",
+                "SELECT id FROM sightings WHERE created_at = ? AND relay = ? AND src = 0 AND kind NOT IN ? \
+                 AND NOT has(?, toInt8(method)) ORDER BY id DESC LIMIT 1",
             )
-            .bind(until)
+            .bind(at)
             .bind(relay.0)
             .bind(RESTRICTED.map(|k| k.0))
             .bind(unseen(Access::Anon))
             .fetch_optional()
             .await
-            .map_err(ch_error("read the newest id of a relay"))?;
+            .map_err(ch_error("read an id that a relay gave"))?;
         Ok(row.map(|r| EventId(r.id)))
     }
 
@@ -515,6 +521,34 @@ impl Store {
             }
         }
         Ok(removed)
+    }
+
+    /// The start of the gap of each of `relays` that no live session ever read, in Unix milliseconds: the top of the newest
+    /// window that a session of its history or a revisit covered, as from there on nobody asked it
+    /// (docs/spec/collect.md#first-live), or its `pos` when that is earlier. A window of the operator says nothing of the
+    /// time below it. Each is the `pos` of its relay from here on, so before the first live row: a kill between that row and
+    /// the answer of the recovery leaves the gap where the next start reads it.
+    pub async fn first_gaps(&self, relays: &[RelayId]) -> Result<HashMap<RelayId, i64>, Error> {
+        let ms = |top: u64| i64::try_from(top.saturating_mul(1_000)).unwrap_or(i64::MAX);
+        let mut tops: Vec<(RelayId, i64)> = Vec::new();
+        for part in relays.chunks(RELAYS) {
+            let part: Vec<u32> = part.iter().map(|r| r.0).collect();
+            let rows: Vec<(u32, u64)> = self
+                .clickhouse()
+                .query(&format!(
+                    "SELECT relay, maxIf(t_to, {HISTORY} AND NOT {SYNC} AND status != 'open' AND t_from < t_to) AS top \
+                     FROM sessions WHERE relay IN ? GROUP BY relay HAVING top > 0 AND countIf(method = 'live') = 0"
+                ))
+                .bind(part)
+                .fetch_all()
+                .await
+                .map_err(ch_error("read what history covered before live"))?;
+            tops.extend(rows.iter().map(|(r, top)| (RelayId(*r), ms(*top))));
+        }
+        if tops.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.open_gaps(&tops).await
     }
 
     /// Per relay, its newest closed revisit of the recent window that ended at or after `since`: no audit. One whose

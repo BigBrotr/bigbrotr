@@ -359,6 +359,59 @@ fn unread_check_covers_nothing_across_a_stop() {
     assert!(hub.state().unproved.is_empty());
 }
 
+// Property: the board has of each relay the second of an event that it gave a reader with no login an hour ago or more, of a
+// kind that a probe may ask and not dated after its receipt; and with `provenance = "off"` of none, as the record then says
+// of no relay what it gave. The first such event of an hour is the one, and the next hour has the next. Source of truth:
+// docs/spec/collect.md#probe-ids, by hand.
+#[tokio::test]
+async fn the_board_has_when_each_relay_gave_an_event() {
+    const NOW: i64 = 1_800_000_000_000;
+    let (now_s, hour) = (1_800_000_000, 3_600_000);
+    let key = &fixtures::keys()[0];
+    let event = |at: u64, kind| fixtures::signed(key, at, Kind(kind), Vec::new(), String::new());
+    for provenance in [true, false] {
+        let (items, _chain) = testkit::rows();
+        let admission = Admission {
+            provenance,
+            ..bare()
+        };
+        let mut s = Stage::new(items, admission);
+        let (a, b, c) = (RelayId(1), RelayId(2), RelayId(3));
+        for (e, relay, recv_ms) in [
+            (event(now_s + 1, 1), a, NOW),
+            (event(now_s - 9, 1_059), a, NOW),
+            (event(now_s - 8, 30_023), a, NOW + 1),
+            (event(now_s - 7, 1), a, NOW + 2),
+            (event(1_600_000_000, 1), b, NOW + hour),
+            (event(now_s + 1, 1), c, NOW),
+        ] {
+            let copy = copy(&e, relay, u64::from(relay.0), Method::Live, recv_ms);
+            assert!(s.take(copy).await.is_ok());
+        }
+        let mut kept = |now| {
+            s.given(now);
+            s.board.given_of().clone()
+        };
+        assert_eq!(kept(NOW + hour), HashMap::new());
+        let of = |all: &[(RelayId, u64)]| match provenance {
+            true => all.iter().copied().collect::<HashMap<_, _>>(),
+            false => HashMap::new(),
+        };
+        assert_eq!(kept(NOW + hour + 1), of(&[(a, now_s - 8)]));
+        assert_eq!(
+            kept(NOW + 2 * hour),
+            of(&[(a, now_s - 8), (b, 1_600_000_000)])
+        );
+        let later = copy(&event(now_s - 7, 1), a, 1, Method::Live, NOW + hour + 2);
+        assert!(s.take(later).await.is_ok());
+        s.given(NOW + 2 * hour + 2);
+        assert_eq!(
+            *s.board.given_of(),
+            of(&[(a, now_s - 7), (b, 1_600_000_000)])
+        );
+    }
+}
+
 /// A stage with a hub, as the runner has it, and the URL of each relay `n` below 10 on its board: relays 1 and 2 are
 /// two addresses of one host.
 fn hub_stage(map: &SharedMap) -> (Stage, testkit::Sent, Hub, mpsc::UnboundedReceiver<Toward>) {

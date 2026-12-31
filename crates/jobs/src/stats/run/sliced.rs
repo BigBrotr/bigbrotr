@@ -300,7 +300,8 @@ pub(crate) struct Went {
 
 /// Puts the rows of the part `whole` in the target of `statement`, each once. `bounds` gives the parameters that name a
 /// part. A part that finds too little memory goes in the parts that `cut` makes of it, in their order, which together hold
-/// its rows once; when there are none, the failure of the part is that of the fill.
+/// its rows once; when there are none, the failure of the part is that of the fill. So is that of the smallest piece, which
+/// is asked before the first cut.
 ///
 /// The proof of the lock before `<table>_slice` is made empty keeps a run that lost its lock from emptying the one that
 /// the run with the lock fills now; the one before the attach keeps its rows out of the tables of that run.
@@ -330,14 +331,38 @@ pub(crate) async fn in_parts<'a, P: Copy>(
                 } else {
                     Vec::new()
                 };
-                if smaller.is_empty() {
+                let Some(&first) = smaller.first() else {
                     return Err(error);
+                };
+                if cuts == 0 {
+                    smallest_fits(job, session, statement, first, &bounds, &cut).await?;
                 }
                 parts.extend(smaller.into_iter().rev().map(|part| (part, cuts + 1)));
             }
         }
     }
     Ok(went)
+}
+
+/// Fails when the smallest piece of `part` does not fit either: then what fills the memory is not what `cut` cuts, and no
+/// cut helps. No number of a refused statement says that: its memory is the limit in any case, and where a few long rows
+/// fill it, a half stops at the same row as the whole. The rows of the piece go nowhere: a part that follows has them.
+async fn smallest_fits<'a, P: Copy>(
+    job: Job<'_>,
+    session: &Session,
+    statement: Statement<'_>,
+    mut part: P,
+    bounds: &impl Fn(P) -> Vec<(&'static str, Value)>,
+    cut: &impl Fn(P) -> Cut<'a, P>,
+) -> Result<(), Error> {
+    while let Some(&first) = cut(part).await?.first() {
+        part = first;
+    }
+    let target = statement.target;
+    let kind = format!("{}.smallest", target.table());
+    into_slice(job, session, statement, &bounds(part), &kind).await?;
+    place::leave_slice(session, target);
+    Ok(())
 }
 
 /// Puts the rows of the one part that `bounds` names in the target of `statement`, by one statement, and gives how long the
@@ -348,7 +373,21 @@ pub(crate) async fn in_one(
     statement: Statement<'_>,
     bounds: Params<'_>,
 ) -> Result<Duration, Error> {
-    let kind = statement.target.table();
+    let target = statement.target;
+    let took = into_slice(job, session, statement, bounds, target.table()).await?;
+    session.prove().await?;
+    place::add_slice(job.store, session, target).await?;
+    Ok(took)
+}
+
+/// Makes `<table>_slice` empty and puts the rows of the one part that `bounds` names there.
+async fn into_slice(
+    job: Job<'_>,
+    session: &Session,
+    statement: Statement<'_>,
+    bounds: Params<'_>,
+    kind: &str,
+) -> Result<Duration, Error> {
     session.prove().await?;
     place::slice(job.store, session, statement.target).await?;
     let params = [statement.params, bounds].concat();
@@ -359,10 +398,7 @@ pub(crate) async fn in_one(
             query.with_setting(*name, *value)
         }))
     };
-    let took = send(job, session, opened, kind).await?;
-    session.prove().await?;
-    place::add_slice(job.store, session, statement.target).await?;
-    Ok(took)
+    send(job, session, opened, kind).await
 }
 
 /// The parts of `slice`, in order, which hold each counted row of it once: the range packed again with half of its rows

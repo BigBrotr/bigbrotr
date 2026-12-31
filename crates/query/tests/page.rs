@@ -848,10 +848,10 @@ async fn marks_not_known() {
 
     done(&db, "deletion", INS - 1, "ok").await;
     check(&q, [(None, None), (Some(true), None)], &not_yet).await;
-    assert_eq!(marks_to().await.as_deref(), Some("2026-11-27"));
+    assert_eq!(marks_to().await.as_deref(), Some("2026-11-29"));
 
     done(&db, "deletion", INS, "ok").await;
-    assert_eq!(marks_to().await.as_deref(), Some("2026-11-28"));
+    assert_eq!(marks_to().await.as_deref(), Some("2026-11-30"));
     let no = Some(false);
     check(&q, [(no, no), (Some(true), no)], &[]).await;
     let word = MissingWord::NotCollected;

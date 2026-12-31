@@ -97,6 +97,8 @@ pub(super) struct Board {
     spot_checks: Family<SpotLabel, Counter>,
     /// The class and the depth limit that the runner found and no tick has written yet.
     judged: Arc<Mutex<HashMap<RelayId, After>>>,
+    /// The second of an event that each relay gave (`relay_status.given_at`), as the stage kept it last.
+    given: Arc<Mutex<HashMap<RelayId, u64>>>,
     /// Whether history goes on with each relay, as the runner's last plan said it.
     history: Arc<Mutex<BTreeMap<RelayId, HistoryState>>>,
     /// Held by each write of the tick columns.
@@ -323,6 +325,15 @@ impl Board {
     /// The copies so far of each open session, by its id, of each relay.
     pub(super) fn found(&self, open: HashMap<RelayId, BTreeMap<u64, u64>>) {
         *self.found_of() = open;
+    }
+
+    pub(super) fn given_of(&self) -> MutexGuard<'_, HashMap<RelayId, u64>> {
+        self.given.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `relay` gave an event of the second `created_at` to a reader with no login.
+    pub(super) fn gave(&self, relay: RelayId, created_at: u64) {
+        self.given_of().insert(relay, created_at);
     }
 
     /// The ids in the open pieces of each relay.
@@ -676,6 +687,7 @@ impl Rows {
         let revisit = self.board.revisit_of().clone();
         let history = self.board.history_of().clone();
         let found = self.board.found_of().clone();
+        let given = self.board.given_of().clone();
         let mut invalid = self.board.invalid_on(at);
         let mut spots = self.board.spots_on(at);
         let judged = self.board.judgements().clone();
@@ -693,6 +705,7 @@ impl Rows {
                     revisit: revisit.get(relay).copied(),
                     history: history.get(relay).copied(),
                     found: found.get(relay).map(|open| serde_json::json!(open)),
+                    given: given.get(relay).copied(),
                     no_other: shares
                         .as_ref()
                         .filter(|_| running.contains(relay))
@@ -970,8 +983,9 @@ fn values_left(
 /// (`None`: no cold row, NULL), the reject counts and the spot checks of the day (`None`: none, NULL), the class and
 /// the depth limit after failed sessions (`None`: no change, the row keeps its values), the ids that
 /// wait for a body, why it has no live place (`None`: it has one, NULL), whether history goes on (`None`: no plan has
-/// said it, the row keeps its value), the copies so far of its open sessions (`None`: none is open, NULL) and the
-/// seen-on-no-other share (`None`: no running actor, or under the floor of the sample, NULL).
+/// said it, the row keeps its value), the copies so far of its open sessions (`None`: none is open, NULL), the second of an
+/// event that it gave (`None`: none since the start, the row keeps its value) and the seen-on-no-other share (`None`: no
+/// running actor, or under the floor of the sample, NULL).
 struct Ours {
     cold: u64,
     pinned: Option<i64>,
@@ -982,6 +996,7 @@ struct Ours {
     revisit: Option<relays::Reason>,
     history: Option<HistoryState>,
     found: Option<serde_json::Value>,
+    given: Option<u64>,
     no_other: Option<f64>,
 }
 
@@ -1051,6 +1066,8 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
     t.seen_on_no_other = ours.no_other.map(real);
     t.no_live = no_live(s, ours.revisit);
     t.open_found = ours.found;
+    // The row keeps it over a restart.
+    t.given_at = ours.given.map(int).or(t.given_at);
     t
 }
 
@@ -1301,6 +1318,31 @@ pub(super) mod tests {
         }
     }
 
+    // Property: the second of an event that a relay gave stays in its row after a start of collect, until the stage has another
+    // one. Source of truth: docs/spec/collect.md#probe-ids; the row read with SQL.
+    #[tokio::test]
+    async fn the_row_keeps_when_a_relay_gave_an_event() {
+        let db = TempDb::new().await;
+        let url = canonical("wss://gives.example.com").unwrap();
+        let relay = db.store().relay_id(&url, "operator").await.unwrap();
+        let key = i32::try_from(relay.0).unwrap();
+        for (gave, want) in [
+            (None, None),
+            (Some(7), Some(7)),
+            (None, Some(7)),
+            (Some(5), Some(5)),
+        ] {
+            let collecting = Collecting::start(&db).await;
+            if let Some(at) = gave {
+                collecting.0.board.gave(relay, at);
+            }
+            collecting.tick(&[key], SystemTime::now()).await;
+            let sql = "SELECT given_at FROM relay_status WHERE relay = $1";
+            let row = db.postgres().query_one(sql, &[&key]).await.unwrap();
+            assert_eq!(row.get::<_, Option<i64>>(0), want, "{gave:?}");
+        }
+    }
+
     // Property: the outcome of a snapshot goes into the row as its words: a failure by the name of its check reason, a
     // refusal by its answer, as `refusals_day` keys it; the columns of other writers keep the row's values. Source of
     // truth: docs/spec/data.md#postgresql (`outcome_reason`: the check reason of census.md#check-result or the
@@ -1346,6 +1388,7 @@ pub(super) mod tests {
                 revisit: None,
                 history: None,
                 found: None,
+                given: None,
                 no_other: None,
             };
             let t = tick(7, Some(&base), &s, ours);
@@ -1779,6 +1822,7 @@ pub(super) mod tests {
                 revisit: reason,
                 history: None,
                 found: None,
+                given: None,
                 no_other: None,
             };
             let status = Status {
@@ -1853,6 +1897,7 @@ pub(super) mod tests {
                 revisit: None,
                 history: None,
                 found: None,
+                given: None,
                 no_other: None,
             };
             let t = tick(7, Some(&base), &no_attempt, ours);

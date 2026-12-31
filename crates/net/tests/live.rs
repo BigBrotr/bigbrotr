@@ -1201,6 +1201,78 @@ mod live {
         assert_eq!(c.reqs[1].filters[0].until, Some(unix_s(BASE_MS) + 900));
     }
 
+    /// Property: no session covers a time in which the machine slept: the wall clock went on by 8 h and the clock of the
+    /// timers stood still. The live session ends at its last frame, whatever the actor meets first: the end of the socket, as
+    /// the relay gave up; an event on a socket that still lives; a stop of collect. The gap starts there, and the next
+    /// connection asks it. Source of truth: the script; the last frame is the answer to the live `REQ`, before the sleep.
+    #[tokio::test(start_paused = true)]
+    async fn a_sleep_of_the_host_is_a_gap() {
+        const SLEEP_MS: i64 = 8 * 3_600_000;
+        for first in ["the relay gave up", "an event", "a stop"] {
+            let net = replay(config(fixtures::synthetic(1), 1, Vec::new())).await;
+            let mut run = spawn(Some((&net, 0)), None);
+            let open = run.open().await;
+            run.clock.step(SLEEP_MS);
+            match first {
+                "an event" => {
+                    let at = unix_s(BASE_MS + SLEEP_MS);
+                    net.publish(0, fixtures::synthetic_at(1, at).remove(0));
+                }
+                "a stop" => run.actor.stop(Stop::Clean),
+                _ => net.kill(0).await,
+            }
+            let end = run.end().await;
+            assert_eq!(
+                (end.session, end.status),
+                (open.session, Status::Interrupted),
+                "{first}"
+            );
+            assert_eq!(end.cause.as_deref(), Some("machine_slept"), "{first}");
+            let covers_ms = end.ended_ms - open.started_ms;
+            assert!((0..1_000).contains(&covers_ms), "{first}: {covers_ms} ms");
+            assert_eq!(end.gap_from_ms, Some(Some(end.ended_ms)), "{first}");
+            if first == "a stop" {
+                continue;
+            }
+            if first == "the relay gave up" {
+                net.restart(0).await.unwrap();
+            }
+            let since = format!(r#""since":{},"#, unix_s(end.ended_ms) - 120);
+            let gap = loop {
+                match run.next().await {
+                    Report::SessionOpen(o) if o.method == Method::Req => break o,
+                    _ => {}
+                }
+            };
+            assert!(gap.filter.contains(&since), "{first}: {}", gap.filter);
+        }
+    }
+
+    /// Property: a wall clock that is set back, or forward by less than the 10 s that a session may go unread, ends no live
+    /// session; one that is set forward by more ends it at its last frame. Source of truth: docs/spec/collect.md#sleep.
+    #[tokio::test(start_paused = true)]
+    async fn a_step_of_the_clock_claims_nothing() {
+        for (step_ms, ends) in [(-3_600_000, false), (10_000, false), (11_000, true)] {
+            let net = replay(config(fixtures::synthetic(1), 1, Vec::new())).await;
+            let mut run = spawn(Some((&net, 0)), None);
+            let open = run.open().await;
+            run.clock.step(step_ms);
+            net.publish(0, fixtures::synthetic_at(1, unix_s(BASE_MS)).remove(0));
+            let ended = loop {
+                match run.next().await {
+                    Report::Copy { .. } => break false,
+                    Report::SessionEnd(e) if e.session == open.session => {
+                        assert_eq!(e.cause.as_deref(), Some("machine_slept"));
+                        assert!(e.ended_ms - open.started_ms < 1_000);
+                        break true;
+                    }
+                    _ => {}
+                }
+            };
+            assert_eq!(ended, ends, "{step_ms} ms");
+        }
+    }
+
     /// Property: the recovery `REQ` carries `limit` = the relay's page (docs/spec/collect.md#live, "The session of a
     /// recovery"). A relay that returns 100 events for a filter with no `limit` and takes a `limit` up to 1,000
     /// (NIP-11) sends the 300 events of the gap. Restricted: on a relay with a `max_limit` of

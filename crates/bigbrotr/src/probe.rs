@@ -78,7 +78,7 @@ const AGAIN: Duration = Duration::from_secs(7 * 86_400);
 /// And this long after one whose step 4 had no id to ask (start value): by then the ids of a first start are on many
 /// relays.
 const AGAIN_NO_IDS: Duration = Duration::from_secs(3_600);
-/// Step 4 asks the newest known id with `created_at` at most this far before now: step 3 asked nothing newer
+/// The ids of `Popular` have a `created_at` at most this far before now: step 3 asked nothing newer
 /// (docs/spec/collect.md#class).
 const BEFORE_S: u64 = 3_600;
 /// The ids of `Popular` (start value): five samples, so that a relay cannot know the ones that it is asked.
@@ -687,22 +687,24 @@ impl Popular {
     }
 }
 
-/// The ids that step 4 of a probe of `relay` at `now` asks (docs/spec/collect.md#class): the newest id that the relay
-/// gave here with `created_at` at or below `now` - 1 h; of a relay that gave none, or of one that the registry does
-/// not hold (`None`), those of `popular`. `seed` must be one that the relay cannot guess.
+/// The ids that step 4 of a probe of `relay` at `now` asks (docs/spec/collect.md#class): those of `popular`, and before them
+/// one that the relay gave here, when it gave any (a `relay` of `None` is not in the registry). Not that one alone: the
+/// relay can have deleted it since, and an id that it does not serve would then pass for "it holds nothing". `seed` must be
+/// one that the relay cannot guess.
 pub(crate) async fn step_ids(
     (store, popular): (&Store, &Popular),
     relay: Option<RelayId>,
     now: SystemTime,
     seed: u64,
 ) -> Result<Vec<EventId>, Error> {
-    let until = unix_s(now).saturating_sub(BEFORE_S);
+    let mut ids = popular.sample(store, now, seed).await?;
     if let Some(relay) = relay
-        && let Some(id) = store.newest_id(relay, until).await?
+        && let Some(id) = store.given_id(relay).await?
     {
-        return Ok(vec![id]);
+        ids.retain(|other| *other != id);
+        ids.insert(0, id);
     }
-    popular.sample(store, now, seed).await
+    Ok(ids)
 }
 
 /// The time from a probe with this broad-filters flag to the next one. With `provenance` off the record says of no relay
@@ -1999,10 +2001,10 @@ pub(crate) mod tests {
     }
 
     // Property: a relay that gave this installation only replaceable and addressable events, and that answers every broad
-    // filter with an empty EOSE and serves by id, is flagged `broad filters refused`: step 4 asks the newest event that it
-    // gave, whatever its kind, and not an id of another relay, which it does not hold. Not flagged, it would get live
+    // filter with an empty EOSE and serves by id, is flagged `broad filters refused`: step 4 asks an event that it
+    // gave, whatever its kind, before the ids of other relays, which it does not hold. Not flagged, it would get live
     // sessions and walks that claim what it never sent. Source of truth: the replay mode `EmptyAnswer`, the ids of its
-    // corpus and docs/spec/collect.md#class, step 4 ("the newest known id of that relay").
+    // corpus and docs/spec/collect.md#class, step 4 ("an id that the relay gave here").
     #[tokio::test]
     async fn broad_filters_refused_with_versions_only() {
         let db = TempDb::new().await;
@@ -2022,14 +2024,9 @@ pub(crate) mod tests {
         let copies: Vec<(&Event, RelayId)> = of_own.chain(of_other).collect();
         sightings_by_writer(&db, &copies).await;
         let store = db.store_as("collect").await;
-        let ids = step_ids(
-            (&store, &Popular::default()),
-            Some(relays[0]),
-            SystemTime::now(),
-            7,
-        )
-        .await
-        .unwrap();
+        let popular = Popular::default();
+        let asked = step_ids((&store, &popular), Some(relays[0]), SystemTime::now(), 7);
+        let ids = asked.await.unwrap();
         let newest = versions[3].id;
 
         let hostile = Some(Hostile::EmptyAnswer);
@@ -2039,7 +2036,7 @@ pub(crate) mod tests {
             (got.class, got.broad_filters_refused),
             (Some(Class::Live), Some(true))
         );
-        assert_eq!(ids, [newest]);
+        assert_eq!(ids[0], newest);
     }
 
     // Property: the relays that gave nothing here are asked 20 of the 100 most replicated ids of the last day, others for each

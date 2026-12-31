@@ -18,7 +18,7 @@ use crate::disk::{self, DiskFreeMin, Guards, PartitionSize, TableSize, Volume};
 use crate::metrics::{LaneLabel, StoreMetrics, TableLabel};
 use crate::pg::Again;
 pub use crate::pg::rows::governor::{Bulk, Guard as Disk, Live};
-use crate::pg::rows::{governor as row, refetch};
+use crate::pg::rows::{governor as row, refetch, role_status};
 use crate::transfer::{MonthCount, Received};
 use crate::writer::Lane;
 use crate::{Error, Store, calendar, ch_error};
@@ -656,15 +656,11 @@ pub(crate) fn fresh(row: &row::Governor, now: SystemTime) -> bool {
     age <= ROW_FRESH
 }
 
-/// The count of the month in the `stages` of a row; that of a new installation where it has none.
-fn counted(stages: &serde_json::Value, at: SystemTime) -> MonthCount {
-    serde_json::from_value(stages["transfer"].clone()).unwrap_or_else(|_| MonthCount::start(at))
-}
-
 /// The bytes of the month at `at`, as the last tick of collect counted them.
 pub async fn month(store: &Store, at: SystemTime) -> Result<MonthCount, Error> {
     let row = store.postgres_run(Again::Always, row::read).await?;
-    Ok(counted(&row.map(|r| r.stages).unwrap_or_default(), at).at(at))
+    let stages = row.map(|r| r.stages).unwrap_or_default();
+    Ok(MonthCount::kept(stages.get("transfer"), at).at(at))
 }
 
 // docs/spec/config.md#resources.
@@ -849,11 +845,18 @@ impl Governor {
                     // What the memory of the last collect held: a job has none.
                     kept_most = stages["store"]["wanted_max"].as_u64();
                 }
-                counted(&stages, at)
+                MonthCount::kept(stages.get("transfer"), at)
             }
         };
         let (live, history) = self.received.take();
-        let month = month.at(at).add(live, history);
+        let mut month = month.at(at).add(live, history);
+        // A read that fails leaves the bytes of the census to the next tick.
+        if let Ok(Some(census)) = store
+            .postgres_run(Again::Always, role_status::census_transfer)
+            .await
+        {
+            month = month.with_census(MonthCount::kept(Some(&census), at));
+        }
         self.month = Some(month);
         let used = month.waits(cap, at);
         // The cap gets smaller while collect finds relays.

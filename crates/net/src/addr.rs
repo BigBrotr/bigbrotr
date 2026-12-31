@@ -91,6 +91,12 @@ pub trait Clock: Send + Sync {
     fn unix_ms(&self) -> i64;
     /// Ends when `now` has moved by `wait`.
     fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>>;
+    /// How far the wall clock is ahead of `now`, which stands still while the machine sleeps: it grows by each sleep, and
+    /// by each step of the wall clock.
+    fn ahead_ms(&self) -> i64 {
+        let now = i64::try_from(self.now().as_millis()).unwrap_or(i64::MAX);
+        self.unix_ms().saturating_sub(now)
+    }
 }
 
 /// The clock of the binary: tokio's monotonic clock and the system wall clock.
@@ -113,6 +119,12 @@ impl Clock for TokioClock {
 
     fn unix_ms(&self) -> i64 {
         clock::now_ms()
+    }
+
+    /// By the clock of the host: a test that tells the time puts no machine to sleep.
+    fn ahead_ms(&self) -> i64 {
+        let now = i64::try_from(self.now().as_millis()).unwrap_or(i64::MAX);
+        clock::host_ms().saturating_sub(now)
     }
 
     fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
