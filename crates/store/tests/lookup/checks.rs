@@ -757,8 +757,11 @@ async fn checks_walk_by_address_and_port() {
     assert_eq!(page(&store, PLAIN, None, 100).await[0].items.len(), 5);
 }
 
-/// The alert facts of `relay`, as name, `since_ms` and `value`.
-async fn alerts(store: &Store, relay: &str, collect: &Collect) -> Vec<(String, i64, String)> {
+/// An alert fact as name, `since_ms` and `value`.
+type Fact = (String, Option<i64>, String);
+
+/// The alert facts of `relay`.
+async fn alerts(store: &Store, relay: &str, collect: &Collect) -> Vec<Fact> {
     let doc = lookup::relay(store, &url(relay), collect, NOW)
         .await
         .unwrap();
@@ -794,12 +797,8 @@ async fn certificate_expiring() {
         ),
     };
     let rules = [
-        (
-            "SeenOnNoOtherHigh",
-            NOW - 3 * HOUR,
-            "seen on no other 31.0%",
-        ),
-        ("ListedRelayDown", NOW - 55 * MIN, "failing"),
+        ("SeenOnNoOtherHigh", None, "seen on no other 31.0%"),
+        ("ListedRelayDown", Some(NOW - 55 * MIN), "failing"),
     ];
     // NOW is 2026-12-10 00:00 UTC
     for (n, ends, value) in [
@@ -818,13 +817,17 @@ async fn certificate_expiring() {
             vec![handshake(NOW - DAY + i64::from(n), 443, n, verify)],
         )
         .await;
-        let mut want: Vec<(String, i64, String)> = rules
+        let mut want: Vec<Fact> = rules
             .iter()
             .map(|(name, since, value)| ((*name).to_owned(), *since, (*value).to_owned()))
             .collect();
         want.extend(value.map(|day| {
             let since = ends - 14 * DAY;
-            ("CertificateExpiring".to_owned(), since, day.to_owned())
+            (
+                "CertificateExpiring".to_owned(),
+                Some(since),
+                day.to_owned(),
+            )
         }));
         assert_eq!(alerts(&store, PLAIN, &listed).await, want, "{ends}");
     }
@@ -895,8 +898,14 @@ async fn nip11_changed() {
     .await;
     let store = db.store_as(&db.reader().await).await;
     for (relay, (what, _, changed)) in (1u32..).zip(cases) {
-        let want: Vec<(String, i64, String)> = changed
-            .map(|age| ("Nip11Changed".to_owned(), NOW - age * HOUR, doc(relay, age)))
+        let want: Vec<Fact> = changed
+            .map(|age| {
+                (
+                    "Nip11Changed".to_owned(),
+                    Some(NOW - age * HOUR),
+                    doc(relay, age),
+                )
+            })
             .into_iter()
             .collect();
         let got = alerts(&store, &format!("wss://n{relay}.example"), &discovered()).await;

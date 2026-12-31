@@ -672,7 +672,8 @@ pub struct Announced {
 pub struct RelayAlert {
     /// The name of the alert.
     pub name: String,
-    pub since_ms: i64,
+    /// When it began, in Unix milliseconds; null for a share, of which nobody wrote down when it passed its limit.
+    pub since_ms: Option<i64>,
     /// What was measured, for people.
     pub value: String,
 }
@@ -1196,8 +1197,10 @@ pub struct SessionItem {
     pub id: u64,
     pub method: Method,
     pub access: Access,
-    pub t_from: u64,
-    pub t_to: u64,
+    /// The window of `created_at` that the session asked for, `t_to` outside it, in Unix seconds; both null for a live
+    /// session, which has none.
+    pub t_from: Option<u64>,
+    pub t_to: Option<u64>,
     pub started_ms: i64,
     /// Null while the session is open.
     pub ended_ms: Option<i64>,
