@@ -200,8 +200,10 @@ pub(crate) fn env(db: &TempDb, urls: &[String]) -> Vec<(&'static str, String)> {
 
 /// An earlier probe proved each relay of the registry and each that enters it, and no later one takes the proof back. A
 /// replay relay with no event cannot prove itself: its live session would start with its first event
-/// (docs/spec/collect.md#live-proof), which `live::an_empty_relay_is_no_fault` has.
-const PROVEN: &str = "CREATE OR REPLACE FUNCTION proven() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+/// (docs/spec/collect.md#live-proof), which `live::an_empty_relay_is_no_fault` has. A database with no tables stays as it is.
+const PROVEN: &str = "DO $do$ BEGIN \
+     IF to_regclass('relay') IS NULL THEN RETURN; END IF; \
+     CREATE OR REPLACE FUNCTION proven() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
        INSERT INTO relay_status (relay, at, socket, attempts, broad_filters_refused) \
          VALUES (NEW.id, now(), 'probe', 0, false) ON CONFLICT DO NOTHING; \
        RETURN NULL; END $$; \
@@ -212,7 +214,8 @@ const PROVEN: &str = "CREATE OR REPLACE FUNCTION proven() RETURNS trigger LANGUA
      CREATE OR REPLACE FUNCTION still_proven() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
        NEW.broad_filters_refused := coalesce(NEW.broad_filters_refused, OLD.broad_filters_refused); \
        RETURN NEW; END $$; \
-     CREATE OR REPLACE TRIGGER still_proven BEFORE UPDATE ON relay_status FOR EACH ROW EXECUTE FUNCTION still_proven()";
+     CREATE OR REPLACE TRIGGER still_proven BEFORE UPDATE ON relay_status FOR EACH ROW EXECUTE FUNCTION still_proven(); \
+     END $do$";
 
 /// The database as an installation has it: no relay is proven but by what it answers.
 pub(crate) fn nothing_proven(db: &TempDb) {

@@ -96,14 +96,23 @@ fn month_across_days() {
         day: DEC_1 + 30,
         used: 300 * GB,
         live_today: 2 * GB,
-        history_today: 0,
-        live_last_day: 0,
+        census: 100 * GB,
+        ..MonthCount::default()
     };
     let jan1 = dec31.at(at(DEC_1 + 31, 0));
     assert_eq!(
         (jan1.day, jan1.used, jan1.live_last_day, jan1.quota(cap)),
         (DEC_1 + 31, 0, 2 * GB, 310 * GB / 31 - 2 * GB)
     );
+    // The census says its December until it receives something in January.
+    let census = |day, used| MonthCount {
+        day,
+        used,
+        ..MonthCount::default()
+    };
+    let jan1 = jan1.with_census(census(DEC_1 + 30, 100 * GB));
+    assert_eq!(jan1.used, 0);
+    assert_eq!(jan1.with_census(census(DEC_1 + 31, GB)).used, GB);
 }
 
 // Property: the next day with a quota is tomorrow when tomorrow has one, by the same formula as tomorrow itself; else the
@@ -136,6 +145,7 @@ fn next_quota_cases() {
             live_today: live * GB,
             history_today: history * GB,
             live_last_day: last * GB,
+            census: 0,
         };
         let next = count.next_quota(cap);
         assert_eq!(next, want.map(|day| DEC_1 + day), "{day}: {count:?}");

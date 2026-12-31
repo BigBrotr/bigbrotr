@@ -67,6 +67,9 @@ pub struct MonthCount {
     pub history_today: u64,
     /// Live bytes of the day before `day`; 0 when nothing was counted that day.
     pub live_last_day: u64,
+    /// Of `used`: what the census said last that it received in the month (`with_census`).
+    #[serde(default)]
+    pub census: u64,
 }
 
 impl MonthCount {
@@ -75,6 +78,27 @@ impl MonthCount {
         MonthCount {
             day: day_of(at),
             ..MonthCount::default()
+        }
+    }
+
+    /// The count that a role left in the `transfer` of its row, or a new one.
+    pub fn kept(transfer: Option<&serde_json::Value>, at: SystemTime) -> MonthCount {
+        transfer
+            .and_then(|t| MonthCount::deserialize(t).ok())
+            .unwrap_or_else(|| MonthCount::start(at))
+    }
+
+    /// The count with that of the census in the same month: a process of its own, which counts what it receives in its
+    /// own row. One that says less than before, as after a restore, adds nothing until it says more.
+    pub fn with_census(self, census: MonthCount) -> MonthCount {
+        if Month::of_day(census.day) != Month::of_day(self.day) {
+            return self;
+        }
+        let bytes = census.used.max(self.census);
+        MonthCount {
+            used: self.used.saturating_add(bytes - self.census),
+            census: bytes,
+            ..self
         }
     }
 
@@ -88,13 +112,11 @@ impl MonthCount {
         if day <= self.day {
             return self;
         }
+        let is_same_month = Month::of_day(day) == Month::of_day(self.day);
         MonthCount {
             day,
-            used: if Month::of_day(day) == Month::of_day(self.day) {
-                self.used
-            } else {
-                0
-            },
+            used: if is_same_month { self.used } else { 0 },
+            census: if is_same_month { self.census } else { 0 },
             live_today: 0,
             history_today: 0,
             live_last_day: if day == self.day + 1 {

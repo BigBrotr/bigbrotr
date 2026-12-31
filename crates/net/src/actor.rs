@@ -1410,10 +1410,11 @@ struct Running {
     /// The last copy at `skip` that `admit` read for collect, until the caller takes it (`Ctx::skip`).
     skip: Option<Skipped>,
     /// A body fetch: the id of each body that `admit` rejected and that parses as an event, with the `pages` at its
-    /// last copy. A cut answer leaves such an id, so the fetch asks it again and gets the same body: the first copy of
-    /// it in a later request counts nothing (docs/spec/collect.md#verification, "The 1% rule"). A body that does not
-    /// parse gives no id: each repeat counts it again in `rejected`. `None` in every other session.
-    bad: Option<HashMap<EventId, u64>>,
+    /// last copy, and whether one counted as `invalid`. A cut answer leaves such an id, so the fetch asks it again and
+    /// gets the same body: the first copy of it in a later request counts nothing (docs/spec/collect.md#verification, "The
+    /// 1% rule"), but the first one that is invalid. A body that does not parse gives no id: each repeat counts it again in
+    /// `rejected`. `None` in every other session.
+    bad: Option<HashMap<EventId, (u64, bool)>>,
     /// The clock time at which the last request of this session went out: the probe times its steps from it.
     sent: Option<Duration>,
     /// The same time in Unix milliseconds: the `asked_at` of the ids of a spot check.
@@ -1553,21 +1554,23 @@ impl Running {
         if let Some(lost) = &mut self.lost {
             lost.add(event.as_ref().map(|e| e.created_at));
         }
-        if let (Some(event), Some(bad)) = (event, &mut self.bad)
-            && bad
-                .insert(event.id, self.cost.pages)
-                .is_some_and(|last| last < self.cost.pages)
-        {
-            // On neither side of the 1% rule.
-            self.received -= 1;
-            return Ok(Err(reject));
+        let invalid = matches!(reject, Reject::BadId | Reject::BadSig);
+        if let (Some(event), Some(bad)) = (event, &mut self.bad) {
+            let pages = self.cost.pages;
+            let (last, counted) = bad.get(&event.id).copied().unwrap_or((pages, false));
+            bad.insert(event.id, (pages, counted || invalid));
+            if last < pages && (counted || !invalid) {
+                // On neither side of the 1% rule.
+                self.received -= 1;
+                return Ok(Err(reject));
+            }
         }
         let key = match reject {
             Reject::TooLarge(kind) => format!("too_large:{}", kind.0),
             other => other.reason().to_owned(),
         };
         *self.rejected.entry(key).or_default() += 1;
-        if matches!(reject, Reject::BadId | Reject::BadSig) {
+        if invalid {
             self.invalid += 1;
             let limit = self
                 .received
