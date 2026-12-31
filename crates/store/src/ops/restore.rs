@@ -28,7 +28,6 @@ use super::backup::verify::{NO_DROP_LIMIT, copy_files};
 use super::backup::{Backups, LOCK_WAIT, Lock};
 use super::bulk::{self, Ids};
 use super::progress::{self, Bar};
-use super::prune::kept;
 use super::publication;
 use super::rebuild::{self, Left, Statistics};
 use super::reconcile::{self, ReconcileDoc};
@@ -36,8 +35,8 @@ use super::scrub::{self, ScrubDoc};
 use super::stop::Stop;
 use super::view_tables;
 use super::{
-    Begin, Facts, OFF_DAYS, OpsReport, PER_PARTITION, Plan, REBUILT, doctor, gigabytes,
-    gigabytes_up, sighted, thousands,
+    Begin, Facts, OpsReport, PER_PARTITION, Plan, REBUILT, doctor, gigabytes, gigabytes_up,
+    thousands,
 };
 use crate::canon;
 use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
@@ -648,10 +647,15 @@ async fn restore(
         None::<super::progress::Bar<std::io::Sink>>,
     )
     .await?;
-    let orphans_removed = match m.epoch.insert_day {
-        Some(cut) => orphans(store, cut).await?,
+    // An import that had not ended can have events of its first day with no sighting. They go too, so a folder is read from
+    // its start again.
+    let open = job::first_unended(lock.pg(), false).await?;
+    let cuts = m.epoch.insert_day.into_iter();
+    let orphans_removed = match cuts.chain(open.map(|(_, day)| day)).min() {
+        Some(cut) => orphans(store, cut, doctor::memory_of(store.clickhouse()).await?).await?,
         None => 0,
     };
+    job::start_over(lock.pg()).await?;
     doubt::merge_restored(store).await?;
     store.disk().sync(since).await?;
     Ok(RestoreDoc {
@@ -1211,28 +1215,13 @@ async fn unmark(pg: &tokio_postgres::Client) -> Result<(), Error> {
         .map_err(pg_error("remove the mark of the restore"))
 }
 
-/// docs/spec/data.md#write-chain, "After a restore": for each insert day at and after the cut whose provenance was
-/// `all` (`config_log`, `OFF_DAYS`), the events with no restored sighting at or after the cut are removed, but for those
-/// that a prune left with none (`sighted`, `prune::kept`). Returns the rows removed.
-async fn orphans(store: &Store, cut: i32) -> Result<u64, Error> {
+/// docs/spec/data.md#write-chain, "After a restore": the events from the insert day `cut` on that `doctor` would count as
+/// events with no sighting are removed, in parts that `memory` holds. Returns how many.
+async fn orphans(store: &Store, cut: i32, memory: u64) -> Result<u64, Error> {
     let ch = store.clickhouse();
     let at = || ch_error("remove the events without a restored sighting");
-    let days: Vec<u16> = ch
-        .query(&format!(
-            "SELECT DISTINCT ins FROM events WHERE ins >= ? AND ins NOT IN ({OFF_DAYS}) ORDER BY ins"
-        ))
-        .bind(cut)
-        .fetch_all()
-        .await
-        .map_err(at())?;
     let mut removed = 0;
-    for day in days {
-        let of_day = format!("ins = {day}");
-        let filter = format!(
-            "{of_day} AND {} AND {} AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE ins >= {cut})",
-            sighted(),
-            kept::unnamed(&of_day)
-        );
+    for filter in doctor::unsighted_from(ch, cut, memory).await? {
         let n: u64 = ch
             // The events, not their copies: an unmerged repeat row is one event (docs/spec/data.md#exact-counts).
             .query(&format!(
@@ -1303,9 +1292,43 @@ impl PlanDoc {
 
 #[cfg(test)]
 mod tests {
-    use super::{Room, TableEntry, Volume, WHOLE};
+    use super::{Room, TableEntry, Volume, WHOLE, orphans};
+    use crate::testkit::TempDb;
 
     const GB: u64 = 1_000_000_000;
+
+    // Property: what a restore removes at its end takes no more memory than it is given, however many events one insert day
+    // has in one month, as those of an import that had not ended. Of 600,000 in one second, which need 170 MB at once,
+    // those with no sighting go, and with them one of another month; those with one stay, whatever the day of that
+    // sighting is. Source of truth: the rows written here.
+    #[tokio::test]
+    async fn a_large_day_after_the_cut() {
+        const DAY: i32 = 20_100;
+        let db = TempDb::new().await;
+        let ch = db.clickhouse();
+        for sql in [
+            format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+                 SELECT 1, SHA256('author'), if(number = 7, 1730419200, 1733011200), SHA256(toString(number)), 'full', {DAY} \
+                 FROM numbers(600000)"
+            ),
+            format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT 1733011200, SHA256(toString(number)), 1, 'live', 0, now64(3), {DAY} - 1 + number % 3, 1 \
+                 FROM numbers(600000) WHERE number % 100000 != 7"
+            ),
+        ] {
+            ch.query(&sql).execute().await.unwrap();
+        }
+        let limit = "max_threads = 2, max_untracked_memory = 0, max_memory_usage = 100000000";
+        let store = db.store_limited(limit).await;
+        assert_eq!(orphans(&store, DAY, 100_000_000).await.unwrap(), 6);
+        let left =
+            "SELECT toUInt32(count()), countIf(id IN (SELECT id FROM sightings)) FROM events";
+        let left: (u32, u64) = ch.query(left).fetch_one().await.unwrap();
+        assert_eq!(left, (599_994, 599_994));
+        assert_eq!(orphans(&store, DAY, 100_000_000).await.unwrap(), 0);
+    }
 
     // Property (docs/spec/deploy.md#restore-room): a backup that leaves 1.1 times its largest month free has a plan, and with
     // one byte less it has none; what is missing is the free space at which history stops, 5/3 of 10 GB or of 1.2 times the

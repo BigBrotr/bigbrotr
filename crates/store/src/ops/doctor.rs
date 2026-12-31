@@ -21,7 +21,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use day::{CHECKS, Days, Limits};
-pub use day::{Day, closed_days, is_closed, last_closed, last_removal, off_days, put_checks};
+pub use day::{
+    Day, closed_days, is_closed, last_closed, last_removal, off_days, put_checks, unread_folder,
+};
+pub(super) use day::{memory_of, unsighted_from};
 pub use open::InvariantsPart;
 pub use parts::{Parts, broken_parts};
 pub use probe::{DiskSpeed, DiskState, HostProbe, MemoryRoom, ProcessorSpeed};
@@ -511,6 +514,8 @@ struct Record {
     stored_days: [Vec<Day>; 2],
     /// The epochs that a stopped collect cut after their bodies.
     cuts: Vec<Cut>,
+    /// The import of a folder that did not end, whose events are in no count of `events_without_sighting`, and its day.
+    unread: Option<(BodyWriter, Day)>,
     detached: u64,
     /// The error code with which the relay map did not load.
     map_failed: Option<String>,
@@ -574,6 +579,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
             not_checked,
             stored_days,
             cuts: found.cuts,
+            unread: found.unread,
             detached,
             map_failed,
             parts,
@@ -763,6 +769,21 @@ impl DoctorDoc {
             }
             for cut in &r.cuts {
                 findings.push(cut.finding());
+            }
+            if let Some((run @ BodyWriter::Import(n), day)) = r.unread {
+                findings.push(Finding {
+                    key: "invariants.events_without_sighting".to_owned(),
+                    severity: Severity::Warning,
+                    detail: format!(
+                        "{run} has not ended, and a folder brings its sightings after its last event: the events of the \
+                         insert days from {} on are checked for a sighting when it has ended",
+                        day::date(day)
+                    ),
+                    fix: vec![
+                        "where it stopped, the same import command goes on".to_owned(),
+                        format!("bigbrotr prune --import {n}"),
+                    ],
+                });
             }
             for (run, blocks, first) in &r.cut_blocks {
                 findings.push(Finding {
@@ -1220,6 +1241,8 @@ struct Found {
     counts: [u64; 2],
     cuts: Vec<Cut>,
     part: Option<InvariantsPart>,
+    /// `unread_folder`, whose events are in no count.
+    unread: Option<(BodyWriter, Day)>,
 }
 
 /// The six invariants, the two that read the record on the days `checked`; per check the stored days above 0, and what the
@@ -1248,6 +1271,7 @@ async fn invariants(
                 counts: found.counts,
                 cuts: found.cuts,
                 part: Some(found.part),
+                unread: found.unread,
             }
         }
         (read, _) => read?,
@@ -1341,11 +1365,13 @@ async fn every_key(
     // `--full` reads every day, one `created_at` partition at a time; else the open days as one range. Each check reads
     // them in parts of the keys that fit its memory limit (`day::parts`).
     let full = after.is_none();
+    let unread = unread_folder(store).await?;
     let days = Days {
         after,
         to: None,
         partition: None,
         keys: None,
+        unread: unread.map(|(_, day)| day),
     };
     let partitions: Vec<Option<u32>> = if full {
         record_partitions(ch).await?.into_iter().map(Some).collect()
@@ -1413,11 +1439,20 @@ async fn every_key(
     }
     let mut without_event = 0;
     let mut events_again = HashSet::new();
+    // An import can have started since the first read.
+    let unread = match unread {
+        None => unread_folder(store).await?,
+        found => found,
+    };
     for (part, sightings) in first_sightings {
         let still = still(ch, sightings, CHECKS[0], part, limits).await?;
         without_event += crate::count(still.iter().filter(|key| !again.contains(key)).count());
     }
     for (part, events) in first_events {
+        let part = Days {
+            unread: unread.map(|(_, day)| day),
+            ..part
+        };
         events_again.extend(still(ch, events, CHECKS[1], part, limits).await?);
     }
     let (events_cut, cuts) = cut(&events_again, &journal);
@@ -1425,6 +1460,7 @@ async fn every_key(
         counts: [without_event, events_cut],
         cuts,
         part: None,
+        unread,
     })
 }
 

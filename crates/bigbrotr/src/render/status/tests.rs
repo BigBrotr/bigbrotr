@@ -1177,6 +1177,7 @@ fn a_part_tells_its_alerts() {
         "EngineDown",
         "InsertRejected",
         "PostgresRestarts",
+        "PruneStands",
         "RoleDown",
     ];
     check(Part::Collect, &of_collect, &|alerts| {

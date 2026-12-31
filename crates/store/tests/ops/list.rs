@@ -15,6 +15,7 @@ use tokio::sync::oneshot;
 
 use super::backup::{
     DEC, NOV, clean, entry, files, ids_at, insert, manifest, plan, start, target, target_url,
+    today_alone,
 };
 use super::restore::{Folder, command, facts, onto, seeded, tables};
 use super::verify::done;
@@ -227,7 +228,7 @@ async fn a_proof_outlives_its_backup() {
     let known = (Trust::Damaged, all - 2, bad);
     assert_eq!(says().await, known);
 
-    let later = plan(t0 + 36 * 86_400);
+    let later = today_alone(t0 + 86_400);
     let doc = run(db.store(), &target, later).await.unwrap();
     assert_eq!(doc.expiry_after.backups, 1, "{doc:?}");
     let events = doc.tables.iter().find(|t| t.table == "events").unwrap();

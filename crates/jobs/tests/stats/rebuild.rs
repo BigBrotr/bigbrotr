@@ -2,7 +2,6 @@
 //! keeps what the record cannot give again, and runs for each of its triggers.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -18,11 +17,8 @@ use bigbrotr_store::governor::Turns;
 use bigbrotr_store::migrations::{
     self, FileState, Files, MigrateDoc, Options, STATISTICS, statements,
 };
-use bigbrotr_store::ops::backup::{self, ConfigFile, Run};
 use bigbrotr_store::ops::prune::statistics::{self, Kept};
 use bigbrotr_store::ops::prune::{self, Action, History, Month};
-use bigbrotr_store::ops::restore::{self, Restore};
-use bigbrotr_store::testkit::TempDb;
 
 use crate::author_cohort::whole_rows;
 use crate::authors::three_days;
@@ -903,41 +899,13 @@ async fn a_removed_month_through_a_backup_and_a_restore() {
     let target = s3::target(&s3::url(&format!("month-{}", a.db.name()))).await;
     // An hour ahead, so each part is older than the minute of the backup.
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let backup = Run {
-        at: i64::try_from(now.as_secs()).unwrap() + 3_600,
-        tag: None,
-        config: vec![ConfigFile {
-            name: "bigbrotr.toml",
-            bytes: b"[collect]\n".to_vec(),
-        }],
-        keep_days: None,
-        take_over: false,
-        lock_wait: Duration::from_secs(5),
-        daily: false,
-        s3_tries: 12,
-    };
-    let id = backup::run(a.db.store(), &target, backup).await.unwrap().id;
-    let b = TempDb::unmigrated().await;
-    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{}.restored", b.name()));
-    let restored = Restore {
-        id: &id,
-        from: None,
-        confirm: Some(&id),
-        config_out: &out,
-        lock_wait: Duration::from_secs(5),
-        s3_tries: 12,
-        sample: 100,
-    };
-    let doc = restore::run(b.store(), &target, &restored).await.unwrap();
+    let id = s3::backup(&a.db, &target, now.as_secs() + 3_600).await;
+    let (b, doc) = s3::restored(&target, &id).await;
     // `ok` is false: the ids of these events are numbers, not their hashes, and the sample check says so.
     assert!(
         doc.damaged.is_empty() && doc.scrub.bad_id == doc.scrub.checked,
         "{doc:?}"
     );
-    for folder in ["backups", "pieces"] {
-        target.remove(folder).await.unwrap();
-    }
-    target.delete("INSTALLATION.json").await.unwrap();
 
     let b = Rig::over(b).await;
     assert_eq!(kept_rows(&b, GONE).await, Vec::<String>::new());
