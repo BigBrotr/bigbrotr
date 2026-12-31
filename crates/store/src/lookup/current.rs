@@ -1,6 +1,6 @@
 //! The current version of a coordinate by the rule of docs/spec/data.md#current-state, read from the record. Every reader
-//! that asks for one gets it here: an address, a filter with `coordinates`, the profile and the lists of an author. The
-//! table `current` has the same answer up to the last closed day.
+//! that asks for one with the number of the versions gets it here: an address, the profile and the lists of an author.
+//! `latest` has the same version for those that do not count.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -23,7 +23,7 @@ const PAGE: usize = 8_192;
 /// The most arrivals of one statement: a key takes at most 99 bytes of its text.
 const ARRIVALS: usize = 1_000;
 /// A version whose `created_at` is more than this after its arrival does not compete.
-const FUTURE_MS: i128 = 86_400_000;
+pub(super) const FUTURE_MS: i128 = 86_400_000;
 /// A text over this many bytes goes into a statement as its first bytes and its hash: it can be longer than a statement.
 pub const WHOLE_TEXT: usize = 128;
 
@@ -54,7 +54,7 @@ enum By {
 type Found = (HashMap<Key, Versions>, u64);
 
 /// Kind, pubkey, and the hash of the `d`; zeros for a kind without addresses.
-type Key = (u16, [u8; 32], [u8; 32]);
+pub(super) type Key = (u16, [u8; 32], [u8; 32]);
 
 #[derive(clickhouse::Row, Deserialize)]
 struct Row {
@@ -84,7 +84,7 @@ impl Row {
     }
 }
 
-fn key(c: &Coordinate) -> Key {
+pub(super) fn key(c: &Coordinate) -> Key {
     let has_address = c.kind.class() == Some(KindClass::Addressable);
     let address = match has_address {
         true => *blake3::hash(c.d.as_bytes()).as_bytes(),
@@ -93,7 +93,7 @@ fn key(c: &Coordinate) -> Key {
     (c.kind.0, c.pubkey.0, address)
 }
 
-fn unhex(bytes: &[u8]) -> String {
+pub(super) fn unhex(bytes: &[u8]) -> String {
     format!("unhex('{}')", hex::encode(bytes))
 }
 
@@ -116,7 +116,7 @@ pub fn is_text(column: &str, text: &str, head: usize) -> String {
 }
 
 /// The values of `term` for `of`, each once.
-fn list(of: &[&Coordinate], term: impl Fn(&Coordinate) -> String) -> String {
+pub(super) fn list(of: &[&Coordinate], term: impl Fn(&Coordinate) -> String) -> String {
     let mut terms: Vec<String> = of.iter().map(|c| term(c)).collect();
     terms.sort();
     terms.dedup();
@@ -124,7 +124,7 @@ fn list(of: &[&Coordinate], term: impl Fn(&Coordinate) -> String) -> String {
 }
 
 /// The condition on `events` that its key reads.
-fn of_authors(of: &[&Coordinate]) -> String {
+pub(super) fn of_authors(of: &[&Coordinate]) -> String {
     let author = |c: &Coordinate| format!("({}, {})", c.kind.0, unhex(&c.pubkey.0));
     format!("(kind, pubkey) IN ({})", list(of, author))
 }

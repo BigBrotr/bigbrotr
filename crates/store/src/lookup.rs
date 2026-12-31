@@ -17,6 +17,7 @@ mod door;
 mod event;
 mod evidence;
 mod nip11;
+mod latest;
 mod others;
 mod page;
 mod pages;
