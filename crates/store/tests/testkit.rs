@@ -22,7 +22,7 @@ async fn ended<T: Send + 'static>(
     tokio::task::spawn_blocking(move || runtime.enable_all().build().unwrap().block_on(test)).await
 }
 
-// Property: the user collect that the migration creates can insert into events and cannot drop it.
+// Property: the user collect of a pair can insert into events and cannot drop it.
 // Source of truth: the grants of docs/spec/code.md#isolation (SELECT and INSERT, no DROP) and the ClickHouse access
 // error code 497, ACCESS_DENIED.
 #[tokio::test]

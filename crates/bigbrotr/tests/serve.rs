@@ -882,6 +882,9 @@ async fn secrets_not_logged() {
         stderr.contains("ClickHouse refused the login of reader_public"),
         "{stderr}"
     );
+    // ClickHouse gets the password of the file at its next start, from what `config env` writes.
+    let fix = "bigbrotr config env && docker compose up -d";
+    assert!(stderr.contains(fix), "{stderr}");
     assert!(!stderr.contains(&password), "{stderr}");
 }
 

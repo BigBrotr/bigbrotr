@@ -107,7 +107,7 @@ pub enum Error {
     /// The ledger holds a SHA-256 for `file` that differs from the file of this binary, or a version that this
     /// binary has no file for: another build made the database (docs/spec/data.md#earlier-database).
     Changed { engine: Engine, file: String },
-    /// ClickHouse started with the users and rights of another build (`migrations::access`).
+    /// ClickHouse started without the users and rights of this build (`migrations::access`).
     OtherRights,
     /// The ledger holds a version above the last migration that this binary knows.
     Newer {
@@ -289,8 +289,8 @@ impl fmt::Display for Error {
                 next_release()
             ),
             Error::OtherRights => f.write_str(
-                "clickhouse started with the users and rights of another build: \
-                 deploy/clickhouse/config.d/access.xml is not the one of this binary",
+                "clickhouse started without the users and rights of this build: \
+                 deploy/clickhouse/config.d/access.xml was missing or of another one",
             ),
             Error::CollectLocked => f.write_str("another collect holds this database"),
             Error::CollectFenced => f.write_str(

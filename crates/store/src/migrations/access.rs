@@ -3,6 +3,8 @@
 //! it on a server that runs. So a program finds the rights that the server started with, and refuses those of another
 //! build (`is_of_this_build`).
 
+use std::collections::BTreeMap;
+
 use super::fingerprint::{comment, quoted};
 use super::limits::Limits;
 use super::views::sha256;
@@ -16,8 +18,9 @@ pub const ACCESS: &str = include_str!("../../../../migrations/clickhouse/access.
 /// The SQL users of the file, each with its secret file `ch_<user>` (docs/spec/deploy.md#secrets).
 pub const USERS: [&str; 4] = ["collect", "census", "reader", "reader_public"];
 
-/// The macro of the server that holds the fingerprint of the file that it started with.
-const MACRO: &str = "bigbrotr_access";
+/// The variable of the container of ClickHouse that holds the fingerprint of the file that it starts with. The file holds
+/// none: ClickHouse reads it again while it runs, and the rights are those of its start.
+pub const VARIABLE: &str = "BIGBROTR_ACCESS";
 
 /// What makes a statement one of the CPU shares, which ClickHouse takes from a section of its own.
 const SHARES: [&str; 2] = ["CREATE RESOURCE ", "CREATE WORKLOAD "];
@@ -40,34 +43,41 @@ pub(crate) fn is_share(statement: &str) -> bool {
 pub fn xml(machine: Machine, hash: impl Fn(&str) -> String) -> String {
     let statements = statements(&Limits::of(machine), hash);
     let (mut shares, mut scripts) = (String::new(), String::new());
-    // The database of the engine URL, without which no program can log in.
-    let database = "CREATE DATABASE IF NOT EXISTS bigbrotr".to_owned();
-    for sql in [database].into_iter().chain(statements) {
+    for (n, sql) in statements.iter().enumerate() {
         let text = sql.replace('&', "&amp;").replace('<', "&lt;");
-        if is_share(&sql) {
+        if is_share(sql) {
             shares.push_str(&format!("    {text};\n"));
         } else {
-            // Each in an element of its own: ClickHouse runs the first query of one alone.
-            scripts.push_str(&format!("    <scripts><query>{text}</query></scripts>\n"));
+            // A name of its own: ClickHouse joins elements of one name from two files into one, and a statement is lost.
+            scripts.push_str(&format!(
+                "    <access{n}><query>{text}</query></access{n}>\n"
+            ));
         }
     }
     include_str!("access.xml")
-        .replace("{macro}", MACRO)
-        .replace("{sha256}", &sha256(ACCESS))
+        .replace("{variable}", VARIABLE)
         .replace("{workloads}", &shares)
         .replace("{scripts}", &scripts)
 }
 
-/// Whether the server started with the file of this build. `None`: with no such file, so it has no user of it either, and
-/// each of its logins is of the operator.
+/// The fingerprint of the file.
+pub fn fingerprint() -> String {
+    sha256(ACCESS)
+}
+
+/// Whether the server started with the file of this build. One of an installation that started without it has the users that
+/// an earlier build made in its data folder. `None`: no `config env` made the configuration of this server, as in
+/// development, and each of its users is of a person.
 pub(super) async fn is_of_this_build(ch: &Client) -> Result<Option<bool>, Error> {
-    let started: Option<String> = ch
-        .query("SELECT substitution FROM system.macros WHERE macro = ?")
-        .bind(MACRO)
-        .fetch_optional()
+    let marks: BTreeMap<String, String> = ch
+        .query("SELECT macro, substitution FROM system.macros WHERE macro IN ('bigbrotr', 'bigbrotr_access')")
+        .fetch_all::<(String, String)>()
         .await
-        .map_err(ch_error("read which rights ClickHouse started with"))?;
-    Ok(started.map(|started| started == sha256(ACCESS)))
+        .map_err(ch_error("read which rights ClickHouse started with"))?
+        .into_iter()
+        .collect();
+    let started = marks.get("bigbrotr_access");
+    Ok((!marks.is_empty()).then(|| started == Some(&fingerprint())))
 }
 
 /// `sql` on one line, without its comments.
@@ -92,6 +102,8 @@ fn plain(sql: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     const MACHINE: Machine = Machine {
@@ -100,26 +112,35 @@ mod tests {
     };
 
     // Property: the configuration has every statement of the file once, each in the section that ClickHouse reads it from,
-    // on one line, with no place left open and no comment; and the numbers are those of the machine. Source of truth: the
-    // count of the statements of the file, and lines written here by the rules of docs/spec/flow.md#reader-limits.
+    // the start statements each in an element of its own name, on one line, with no place left open and no comment; and the
+    // numbers are those of the machine. Source of truth: the count of the statements of the file, and lines written here by
+    // the rules of docs/spec/flow.md#reader-limits.
     #[test]
     fn the_configuration_has_every_statement() {
         let xml = xml(MACHINE, |user| format!("hash-of-{user}"));
-        let scripts = xml.matches("<scripts><query>").count();
+        let name = |l: &str| {
+            Some(
+                l.trim()
+                    .strip_prefix('<')?
+                    .split_once("><query>")?
+                    .0
+                    .to_owned(),
+            )
+        };
+        let names: Vec<String> = xml.lines().filter_map(name).collect();
         let shares = xml.lines().filter(|l| l.ends_with(';')).count();
         assert_eq!(shares, 6);
-        assert_eq!(scripts - 1 + shares, super::super::statements(ACCESS).len());
+        assert_eq!(names.len() + shares, super::super::statements(ACCESS).len());
+        assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), names.len());
         assert!(!xml.contains('{'), "{xml}");
         for line in [
-            "    <scripts><query>CREATE DATABASE IF NOT EXISTS bigbrotr</query></scripts>",
             "    CREATE WORKLOAD reads IN all SETTINGS priority = 1, max_concurrent_threads = 2;",
-            "    <scripts><query>CREATE USER census IDENTIFIED WITH sha256_hash BY 'hash-of-census' SETTINGS \
-             use_statistics = 0</query></scripts>",
-            "    <scripts><query>CREATE SETTINGS PROFILE bb_jobs SETTINGS max_memory_usage = 796186712, \
+            "<query>CREATE USER census IDENTIFIED WITH sha256_hash BY 'hash-of-census' SETTINGS use_statistics = 0</query>",
+            "<query>CREATE SETTINGS PROFILE bb_jobs SETTINGS max_memory_usage = 796186712, \
              max_bytes_before_external_group_by = 398093356, max_bytes_before_external_sort = 398093356, workload = \
-             'jobs'</query></scripts>",
+             'jobs'</query>",
         ] {
-            assert!(xml.lines().any(|l| l == line), "{line}\n{xml}");
+            assert!(xml.contains(line), "{line}\n{xml}");
         }
     }
 

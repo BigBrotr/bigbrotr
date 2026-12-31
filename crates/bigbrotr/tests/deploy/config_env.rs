@@ -322,6 +322,9 @@ fn config_env_golden() {
     let hashes = roles.each_ref();
     let hashes =
         hashes.map(|(service, text, given)| format!("{service}:{}", role_hash(text, given)));
+    // The rights that ClickHouse starts with, by the file and the hidden kinds of docs/spec/collect.md#restricted.
+    let rights = read("migrations/clickhouse/access.sql");
+    let rights = sha256(&rights.replace("{restricted_kinds}", "4, 78, 1059, 30078"));
     // What the hash of an engine follows is proved beside its code; here it stands in its two places.
     let compose = install.read("deploy/compose.yaml");
     let of_engine = |mark: &str| {
@@ -362,6 +365,7 @@ services:
   clickhouse:
     cpus: 1.50
     environment:
+      BIGBROTR_ACCESS: "{rights}"
       BIGBROTR_APPLIED: "{of_clickhouse}"
     volumes:
       - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: true}}}}

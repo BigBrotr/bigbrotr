@@ -1779,7 +1779,7 @@ async fn missing_piece_of_a_quiet_month() {
 }
 
 // Property (restricted): the SQL users of the roles cannot back up: `collect` and `census` get ACCESS_DENIED from
-// ClickHouse at the named collection, before any write at the target. Source of truth: the grants that migrate gives,
+// ClickHouse at the named collection, before any write at the target. Source of truth: the grants of access.sql,
 // read by the engine.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn role_users_cannot_back_up() {

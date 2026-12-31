@@ -1,5 +1,0 @@
-<clickhouse>
-  <!-- The relay map loads when the server starts and when it is made: a statement that loads a dictionary at its first use
-       is not held to its memory limit. -->
-  <dictionaries_lazy_load>false</dictionaries_lazy_load>
-</clickhouse>

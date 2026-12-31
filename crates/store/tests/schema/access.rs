@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::migrations::access::{USERS, xml};
+use bigbrotr_store::migrations::access::{USERS, fingerprint, xml};
 use bigbrotr_store::migrations::{self, Machine, Mode};
 use bigbrotr_store::testkit::{OwnClickHouse, TempDb};
 use bigbrotr_store::{Error, Store};
@@ -32,6 +32,17 @@ const OF_THE_OPERATOR: &str = "<clickhouse><users><guest>
   <grants><query>GRANT SELECT ON bb.*</query></grants>
 </guest></users></clickhouse>";
 
+/// Files beside it with start statements of their own, as a person writes them (docs/en/operations/startup-scripts of
+/// ClickHouse), and as builds before this one wrote them for the database: elements of one name in two files.
+const OTHER_STATEMENTS: &str = "<clickhouse><startup_scripts>
+  <scripts><query>CREATE DATABASE IF NOT EXISTS bigbrotr</query></scripts>
+  <scripts><query>CREATE DATABASE IF NOT EXISTS of_a_person</query></scripts>
+</startup_scripts></clickhouse>";
+
+/// The mark that `config env` leaves on every ClickHouse of an installation.
+const OF_AN_INSTALLATION: &str =
+    "<clickhouse><macros><bigbrotr>an installation</bigbrotr></macros></clickhouse>";
+
 /// What `config env` writes for these passwords.
 fn file(password: impl Fn(&str) -> String) -> String {
     xml(MACHINE, |user| hex::encode(Sha256::digest(password(user))))
@@ -46,6 +57,44 @@ struct Server {
 impl Server {
     fn configure(&self, text: &str) {
         std::fs::write(self.folder.join("access.xml"), text).unwrap();
+    }
+
+    fn restart(&self) {
+        self.own.docker(&["restart", self.own.name()]);
+        self.own.ready();
+    }
+
+    /// The URL of the record for `user` with `password`.
+    fn url(&self, user: &str, password: &str) -> String {
+        let login = format!("://{user}:{password}@");
+        self.own.url().replacen("://", &login, 1) + "/bigbrotr"
+    }
+
+    /// What a command of the operator, a role and `status` say of the rights: the refusal of each, `None` for none.
+    async fn refusals(&self, pair: &TempDb) -> [Option<Error>; 3] {
+        let start = async |user: &str, password: &str, mode: Mode| {
+            let url = self.url(user, password);
+            let store = Store::connect(&url, &pair.postgres_url()).await.unwrap();
+            migrations::migrate(&store, mode).await.err()
+        };
+        let c = Coordination::connect(&pair.postgres_url()).await.unwrap();
+        let reader = self.url("bigbrotr", "bigbrotr");
+        [
+            start("bigbrotr", "bigbrotr", Mode::Apply).await,
+            start("bigbrotr", "bigbrotr", Mode::Check).await,
+            migrations::refused(&c, Some(&reader)).await,
+        ]
+    }
+
+    /// Each of them refuses for the rights, with exit 2 and the two commands that bring those of this build.
+    async fn is_refused(&self, pair: &TempDb) {
+        for e in self.refusals(pair).await {
+            let e = e.unwrap();
+            assert!(matches!(e, Error::OtherRights), "{e}");
+            assert_eq!(e.exit_code(), 2);
+            let fix = "bigbrotr config env && docker compose up -d";
+            assert_eq!(e.problem().fix, [fix]);
+        }
     }
 
     fn start(&self) {
@@ -129,12 +178,14 @@ async fn a_start_ends_with_the_rights_of_the_file() {
     let server = Server { own, folder };
 
     // The others take the server that it leaves.
-    let first = Box::pin(an_installation_of_before(&server)).await;
+    let first = Box::pin(an_installation_of_before(&server, &pair)).await;
     let mut cases = Cases::default();
     let used = Box::pin(the_programs_run_with_it(&server, &pair));
     cases.wait("the_programs_run_with_it", used).await;
     let tests = Box::pin(a_test_pair_has_these_rights(&server));
     cases.wait("a_test_pair_has_these_rights", tests).await;
+    let next = Box::pin(the_next_file_waits_for_a_start(&server, &pair));
+    cases.wait("the_next_file_waits_for_a_start", next).await;
     let loss = Box::pin(a_power_loss_takes_no_right(&server, &first));
     cases.wait("a_power_loss_takes_no_right", loss).await;
     let new = Box::pin(a_new_password_takes_the_next_start(&server, &first));
@@ -149,13 +200,20 @@ async fn a_start_ends_with_the_rights_of_the_file() {
 }
 
 // An installation whose users SQL made in the data folder, one of the same name as each of the file with more rights and
-// another password, and one of a person, takes the file: none of the old ones is there. Sources of truth: the rights that
-// a table of docs/spec/security.md#secrets gives each user, the limits of docs/spec/flow.md#reader-limits by hand, and the
-// logins that the engine takes and refuses.
-async fn an_installation_of_before(server: &Server) -> Vec<String> {
+// another password, and one of a person. As long as the file is not there these users live, so no program goes on. With the
+// file none of the old ones is there. Beside it stands a file with start statements of its own, which stays for the other
+// cases: none of the two takes one from the other. Sources of truth: the rights that a table of docs/spec/security.md#secrets
+// gives each user, the limits of docs/spec/flow.md#reader-limits by hand, and the logins that the engine takes and refuses.
+async fn an_installation_of_before(server: &Server, pair: &TempDb) -> Vec<String> {
+    for (name, text) in [
+        ("applied.xml", OF_AN_INSTALLATION),
+        ("database.xml", OTHER_STATEMENTS),
+    ] {
+        std::fs::write(server.folder.join(name), text).unwrap();
+    }
+    server.restart();
     let ch = server.admin();
     let mut sqls = vec![
-        "CREATE DATABASE bigbrotr".to_owned(),
         "CREATE WORKLOAD all".to_owned(),
         "CREATE WORKLOAD reads IN all SETTINGS max_concurrent_threads = 99".to_owned(),
         "CREATE SETTINGS PROFILE bb_public SETTINGS max_rows_to_read = 1".to_owned(),
@@ -171,11 +229,12 @@ async fn an_installation_of_before(server: &Server) -> Vec<String> {
     }
     let before = server.state().await;
     assert!(before.iter().any(|l| l.contains("of_a_person")));
+    assert_eq!(server.login("collect", "collect-0").await, None);
+    server.is_refused(pair).await;
 
     std::fs::write(server.folder.join("own.xml"), OF_THE_OPERATOR).unwrap();
     server.configure(&file(password));
-    server.own.docker(&["restart", server.own.name()]);
-    server.own.ready();
+    server.restart();
     let state = server.state().await;
     let none = |what: &str| assert!(!state.iter().any(|l| l.contains(what)), "{what}: {state:?}");
     none("of_a_person");
@@ -190,6 +249,9 @@ async fn an_installation_of_before(server: &Server) -> Vec<String> {
         assert_eq!(server.login(user, &password(user)).await, None, "{user}");
     }
     let ch = server.admin();
+    let of_a_person = "SELECT count() FROM system.databases WHERE name = 'of_a_person'";
+    let of_a_person = ch.query(of_a_person).fetch_one::<u64>().await;
+    assert_eq!(of_a_person.unwrap(), 1);
     let small = want(
         (597_140_034, 1_194_280_069, 4),
         (298_570_017, 298_570_017, 2),
@@ -205,11 +267,7 @@ async fn an_installation_of_before(server: &Server) -> Vec<String> {
 // answer of the check that every role does at its start. The log of the server has the statements and no hash.
 async fn the_programs_run_with_it(server: &Server, pair: &TempDb) {
     let before = server.state().await;
-    let at = |user: &str, password: &str| {
-        let url = server.own.url();
-        url.replacen("://", &format!("://{user}:{password}@"), 1) + "/bigbrotr"
-    };
-    let admin = at("bigbrotr", "bigbrotr");
+    let admin = server.url("bigbrotr", "bigbrotr");
     let store = Store::connect(&admin, &pair.postgres_url()).await.unwrap();
     // The source user of the relay map, which an installation has from its `users.d`.
     let canon = "CREATE USER canon_loader IDENTIFIED WITH no_password";
@@ -218,7 +276,7 @@ async fn the_programs_run_with_it(server: &Server, pair: &TempDb) {
     server.admin().query(grant).execute().await.unwrap();
     migrations::migrate(&store, Mode::Apply).await.unwrap();
     for user in ["collect", "census", "reader"] {
-        let url = at(user, &password(user));
+        let url = server.url(user, &password(user));
         let role = Store::connect(&url, &pair.postgres_url()).await.unwrap();
         let waits = migrations::migrate(&role, Mode::Check).await;
         assert_eq!(waits.unwrap(), [], "{user}");
@@ -300,54 +358,49 @@ async fn a_new_password_takes_the_next_start(server: &Server, first: &[String]) 
         _ => password(user),
     };
     server.configure(&file(new));
-    server.own.docker(&["restart", server.own.name()]);
-    server.own.ready();
+    server.restart();
     let old = server.login("census", "census-1").await;
     assert!(old.is_some_and(|e| e.contains("AUTHENTICATION_FAILED")));
     for user in USERS {
         assert_eq!(server.login(user, &new(user)).await, None, "{user}");
     }
     server.configure(&file(password));
-    server.own.docker(&["restart", server.own.name()]);
-    server.own.ready();
+    server.restart();
     assert_eq!(server.state().await, first);
 }
 
-// A server that started with the rights of another build is used by no program: `migrate` and a role end with exit 2 and
-// the two commands that make the file again, and `status` says the same, but for a record that is refused for its tables.
-// Source of truth: a file whose fingerprint is another one, and the commands of docs/spec/deploy.md#secrets.
-async fn another_build_is_refused(server: &Server, pair: &TempDb) {
+// Between `config env` and the next start the server has its old rights, although it reads the new file at once: what it
+// says of them stays, and the programs that run with them go on. Source of truth: the file of a build whose rights are
+// other ones, read again by the statement of the engine for it.
+async fn the_next_file_waits_for_a_start(server: &Server, pair: &TempDb) {
     let ours = file(password);
-    let (_, sha) = ours.split_once("<bigbrotr_access>").unwrap();
-    let (sha, _) = sha.split_once('<').unwrap();
-    server.configure(&ours.replace(sha, &"0".repeat(64)));
-    server.own.docker(&["restart", server.own.name()]);
-    server.own.ready();
-    let url = server.own.url();
-    let at = |user: &str, password: &str| {
-        url.replacen("://", &format!("://{user}:{password}@"), 1) + "/bigbrotr"
-    };
-    let fix = ["bigbrotr config env && docker compose up -d"];
-    for (user, password, mode) in [
-        ("bigbrotr", "bigbrotr", Mode::Apply),
-        ("census", "census-1", Mode::Check),
-    ] {
-        let url = at(user, password);
-        let store = Store::connect(&url, &pair.postgres_url()).await.unwrap();
-        let e = migrations::migrate(&store, mode).await;
-        let e = e.unwrap_err();
-        assert!(matches!(e, Error::OtherRights), "{user}: {e}");
-        assert_eq!(e.exit_code(), 2, "{user}");
-        assert_eq!(e.problem().fix, fix, "{user}");
-    }
-    let c = Coordination::connect(&pair.postgres_url()).await.unwrap();
-    let why = migrations::refused(&c, Some(&at("reader", "reader-1"))).await;
-    assert!(matches!(why, Some(Error::OtherRights)), "{why:?}");
+    server.configure(&ours.replace(&fingerprint(), &"0".repeat(64)));
+    let reload = "SYSTEM RELOAD CONFIG";
+    server.admin().query(reload).execute().await.unwrap();
+    let refusals = server.refusals(pair).await;
+    server.configure(&ours);
+    assert!(refusals.iter().all(Option::is_none), "{refusals:?}");
+}
+
+// A server that started with the rights of another build is used by no program: `migrate`, a role and `status` say so, but
+// for a record that is refused for its tables. Source of truth: a server that says another fingerprint, and the commands of
+// docs/spec/deploy.md#secrets.
+async fn another_build_is_refused(server: &Server, pair: &TempDb) {
+    let of_the_start = "from_env=\"BIGBROTR_ACCESS\" optional=\"true\"/>";
+    let of_another = ">of another build</bigbrotr_access>";
+    let ours = file(password);
+    let other = ours.replace(&format!(" {of_the_start}"), of_another);
+    assert_ne!(ours, other);
+    server.configure(&other);
+    server.restart();
+    server.is_refused(pair).await;
     // A record that this build cannot use comes first: new rights do not mend it.
     let newer =
         "INSERT INTO bigbrotr.schema_migrations VALUES (9, 'newer', repeat('0', 64), now64(3))";
     server.admin().query(newer).execute().await.unwrap();
-    let why = migrations::refused(&c, Some(&at("reader", "reader-1"))).await;
+    let c = Coordination::connect(&pair.postgres_url()).await.unwrap();
+    let reader = server.url("reader", &password("reader"));
+    let why = migrations::refused(&c, Some(&reader)).await;
     assert!(matches!(why, Some(Error::Newer { .. })), "{why:?}");
 }
 
@@ -356,11 +409,17 @@ async fn another_build_is_refused(server: &Server, pair: &TempDb) {
 // before the end.
 async fn a_statement_that_fails_ends_the_start(server: &Server, first: &[String]) {
     // Behind the grants of every user and before the row policies of the anonymous one.
-    let at = "    <scripts><query>CREATE ROW POLICY ";
     let ours = file(password);
-    let slow = "    <scripts><query>SELECT sleep(3)</query></scripts>\n";
-    let fails = "    <scripts><query>GRANT SELECT ON bigbrotr.* TO nobody</query></scripts>\n";
-    server.configure(&ours.replacen(at, &format!("{slow}{fails}{at}"), 1));
+    let mut lines: Vec<&str> = ours.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.contains("<query>CREATE ROW POLICY "));
+    let fails = [
+        "<slow><query>SELECT sleep(3)</query></slow>",
+        "<fails><query>GRANT SELECT ON bigbrotr.* TO nobody</query></fails>",
+    ];
+    lines.splice(at.unwrap()..at.unwrap(), fails);
+    server.configure(&lines.join("\n"));
     let name = server.own.name();
     server.own.docker(&["stop", name]);
     server.own.docker(&["start", name]);
@@ -388,6 +447,9 @@ async fn a_statement_that_fails_ends_the_start(server: &Server, first: &[String]
         .own
         .docker(&["inspect", "-f", "{{.State.ExitCode}}", name]);
     assert_ne!(code, "0");
+    let log = format!("{name}:/var/log/clickhouse-server/clickhouse-server.err.log");
+    let said = server.own.docker(&["cp", &log, "-"]);
+    assert!(said.contains("nobody"), "the statement that failed: {said}");
     server.configure(&ours);
     server.start();
     assert_eq!(server.state().await, first);

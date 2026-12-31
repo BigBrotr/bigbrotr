@@ -5,8 +5,8 @@
     <users_xml><path>users.xml</path></users_xml>
     <memory/>
   </user_directories>
-  <!-- The rights of this file: a program with others does not use them. -->
-  <macros><{macro}>{sha256}</{macro}></macros>
+  <!-- The rights that this container started with: a program with others does not use them. -->
+  <macros><bigbrotr_access from_env="{variable}" optional="true"/></macros>
   <resources_and_workloads>
 {workloads}  </resources_and_workloads>
   <!-- Before ClickHouse answers anybody. One that fails ends the server. -->

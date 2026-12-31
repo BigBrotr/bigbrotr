@@ -1,0 +1,14 @@
+<clickhouse>
+  <!-- The server makes the database of BIGBROTR_CLICKHOUSE_URL before it listens. CLICKHOUSE_DB of the image cannot: it
+       logs in as default, which users.d removes. -->
+  <startup_scripts>
+    <throw_on_error>true</throw_on_error>
+    <!-- A name that no other file has: ClickHouse joins elements of one name from two files, and a statement is lost. -->
+    <database>
+      <query>CREATE DATABASE IF NOT EXISTS bigbrotr</query>
+    </database>
+  </startup_scripts>
+  <!-- The relay map loads when the server starts and when it is made: a statement that loads a dictionary at its first use
+       is not held to its memory limit. -->
+  <dictionaries_lazy_load>false</dictionaries_lazy_load>
+</clickhouse>

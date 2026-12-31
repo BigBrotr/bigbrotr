@@ -50,7 +50,7 @@ With no [backup target](setup.md#backup) there is no way back, and `upgrade` ask
   by itself.
 - `status` says `SchemaBehind`: `migrate` did not run, or it stopped in the middle. Type `docker compose up -d` again; no event
   is lost.
-- A command or a role ends with `clickhouse started with the users and rights of another build`: `config env` or the start after it
+- A command or a role ends with `clickhouse started without the users and rights of this build`: `config env` or the start after it
   did not run. Type `./bigbrotr config env && docker compose up -d`; nothing was changed.
 - `migrate` is refused with `other columns in tables of the statistics`: you removed old months with `prune` or `keep`, and
   their numbers do not fit this version. Nothing was changed. Go on with the old version, or give these numbers up with the

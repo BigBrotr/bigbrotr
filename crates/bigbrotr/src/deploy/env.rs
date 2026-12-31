@@ -919,8 +919,8 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
     let engine: Vec<Planned> = [
         ("applied", include_str!("clickhouse/applied.xml").to_owned()),
         (
-            "dictionaries",
-            include_str!("clickhouse/dictionaries.xml").to_owned(),
+            "database",
+            include_str!("clickhouse/database.xml").to_owned(),
         ),
         ("listen", include_str!("clickhouse/listen.xml").to_owned()),
         ("logs", include_str!("clickhouse/logs.xml").to_owned()),
@@ -1433,6 +1433,7 @@ impl Added {
         // check look for it. Not one below a mount that the cli has: Docker would make the place of the mount in it.
         let data = Path::new(&machine.data);
         let texts = engine.iter().map(|f| f.text.as_str());
+        clickhouse.line(access::VARIABLE, &access::fingerprint());
         let of_clickhouse = engine_hash(input, &clickhouse, "clickhouse", texts);
         clickhouse.line(APPLIED, &of_clickhouse);
         let of_postgres = engine_hash(input, &postgres, "postgres", std::iter::empty());
