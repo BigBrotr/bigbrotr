@@ -1218,10 +1218,10 @@ async fn unmark(pg: &tokio_postgres::Client) -> Result<(), Error> {
 /// docs/spec/data.md#write-chain, "After a restore": the events from the insert day `cut` on that `doctor` would count as
 /// events with no sighting are removed, a part of its check at a time. Returns how many.
 async fn orphans(store: &Store, cut: i32) -> Result<u64, Error> {
-    let ch = store.clickhouse();
+    let ch = bulk::limited(store.clickhouse());
     let at = || ch_error("remove the events without a restored sighting");
     let mut removed = 0;
-    for filter in doctor::unsighted_from(ch, cut).await? {
+    for filter in doctor::unsighted_from(&ch, cut).await? {
         let n: u64 = ch
             // The events, not their copies: an unmerged repeat row is one event (docs/spec/data.md#exact-counts).
             .query(&format!(

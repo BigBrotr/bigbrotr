@@ -932,20 +932,6 @@ async fn rows_written_during_the_backup() {
 
     t.case("an event without sighting");
     t.eq(doc.orphans_removed, 1);
-    // How large the parts of this check are goes by its limit (`doctor::open_days_read_in_parts`).
-    let counts: Vec<(String, String)> = b
-        .query_log(
-            "SELECT Settings['max_memory_usage'], assumeNotNull(toString(least(8000000000, intDiv(( \
-                 SELECT toUInt64(value) FROM system.server_settings WHERE name = 'max_server_memory_usage'), 2)))) \
-             FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-               AND startsWith(query, 'SELECT toUInt16(bitAnd(') AND has(tables, concat(current_database, '.events'))",
-            1,
-        )
-        .await;
-    t.ok(!counts.is_empty(), "the events are read in no parts");
-    for (limit, half) in counts {
-        t.eq(limit, half);
-    }
     let planted = [&orphan, &later, &kept, &pruned].map(|e| hex::encode(e.id.0));
     for table in ["events", "transitions"] {
         let left: Vec<String> = b
@@ -1069,6 +1055,69 @@ async fn rows_written_during_the_backup() {
         reconcile::sequences(b.store()).await.unwrap().is_empty(),
         "a second reconcile moved a sequence",
     );
+    clean(&target).await;
+}
+
+// Property: what a restore removes at its end takes no more memory than one job may, however many events one insert day has
+// in one second, as those of an import that had not ended. Of 600,000 those with no sighting go, and with them one of
+// another month; those with one stay, whatever the day of that sighting is. One read for the whole day needs 170 MB, and
+// a job has 100 MB here. Source of truth: the rows written here, and the memory that ClickHouse counts for each
+// statement and for each part that it writes again.
+#[tokio::test]
+async fn a_large_day_after_the_cut() {
+    const EVENTS: u64 = 600_000;
+    const LIMIT: u64 = 100_000_000;
+    let a = seeded().await;
+    let cut: i32 = a
+        .postgres()
+        .query_one("SELECT max(ins) FROM batch", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let before = rows_of(&a, "events").await;
+    for sql in [
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+             SELECT 1, SHA256('author'), if(number = 7, {NOV}, {DEC}), SHA256(toString(number)), 'lean', {cut} \
+             FROM numbers({EVENTS})"
+        ),
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT {DEC}, SHA256(toString(number)), 1, 'live', 0, now64(3), {cut} - 1 + number % 3, 1 \
+             FROM numbers({EVENTS}) WHERE number % 100000 != 7"
+        ),
+    ] {
+        a.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let target = target(&a).await;
+    let id = run(a.store(), &target, plan(start())).await.unwrap().id;
+    let b = TempDb::unmigrated().await;
+    let out = Folder::new(&format!("{}_out", b.name()));
+    let toml = out.0.join("bigbrotr.toml.restored");
+    let limit = format!("max_threads = 2, max_untracked_memory = 0, max_memory_usage = {LIMIT}");
+    let store = b.store_limited(&limit).await;
+    let doc = restore::run(&store, &target, &plan_of(&id, &toml))
+        .await
+        .unwrap();
+    assert_eq!(doc.orphans_removed, 6);
+    let left = b
+        .clickhouse()
+        .query("SELECT count() FROM events")
+        .fetch_one::<u64>()
+        .await;
+    assert_eq!(left.unwrap(), before + EVENTS - 6);
+    let memory = b
+        .query_log::<(String, u64)>(
+            "WITH ? AS db SELECT 'statement', memory_usage FROM system.query_log \
+             WHERE current_database = db AND type = 'QueryFinish' AND startsWith(query, 'DELETE FROM events') \
+             UNION ALL \
+             SELECT 'part', peak_memory_usage FROM system.part_log WHERE database = db AND event_type = 'MutatePart'",
+            2,
+        )
+        .await;
+    let of = |what: &str| memory.iter().filter(|(of, _)| of == what).count();
+    assert!(of("statement") > 1 && of("part") > 1, "{memory:?}");
+    assert!(memory.iter().all(|(_, bytes)| *bytes < LIMIT), "{memory:?}");
     clean(&target).await;
 }
 

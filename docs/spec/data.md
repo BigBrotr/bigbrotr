@@ -1877,7 +1877,7 @@ WHERE ins >= {cut}
   AND (created_at, id) NOT IN (SELECT created_at, id FROM bigbrotr.sightings);
 ```
 
-It asks this as `doctor` does, in the same parts ("The parts of a check"), so neither the time since the cut nor the events of one day take more memory than that check. The backup took `sessions` first ([#engines](#engines)), so no restored session covers those events and `collect` fetches them again, with their real arrival time. An import of a folder that had not ended reads its source from the start when a person runs it again, as beside a `prune --import` (test `prune::a_folder_comes_whole_after_a_restore`). Then `events_without_sighting` is 0 and `doctor` exits 0 after a restore ([deploy.md#restore](deploy.md#restore)).
+It asks this as `doctor` does, in parts of the keys ("The parts of a check") that fit the memory of a job ([flow.md#jobs-limits](flow.md#jobs-limits)), so neither the time since the cut nor the events of one second take more (test `restore::a_large_day_after_the_cut`). The backup took `sessions` first ([#engines](#engines)), so no restored session covers those events and `collect` fetches them again, with their real arrival time. An import of a folder that had not ended reads its source from the start when a person runs it again, as beside a `prune --import` (test `prune::a_folder_comes_whole_after_a_restore`). Then `events_without_sighting` is 0 and `doctor` exits 0 after a restore ([deploy.md#restore](deploy.md#restore)).
 
 <a id="unclean-stop"></a>
 ## After an unclean stop
