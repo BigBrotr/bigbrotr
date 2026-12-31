@@ -23,7 +23,7 @@ not looked at; a report that names a protected path goes through --body-file.
 Read as commands too: $(...), `...`, <(...), >(...), the text of sh -c, bash -c and eval, and a heredoc body,
 unless the heredoc is plain data: the input of cat or tee, or of gh with --body-file - or -F -, on a line with no
 pipe (a report with git tag lines in it). Denied: a variable that reaches a core tool (tools/gate, merge-train,
-promote, tick, profile), any name: VAR=value words or env with an option on its own command, or before it in the
+promote, profile), any name: VAR=value words or env with an option on its own command, or before it in the
 shell text export, unset, source, set -a, declare -x, or an assignment to a variable already in the environment.
 The user's cargo home (~/.cargo, $HOME/.cargo) is no repository path; only its config files stay protected.
 Tags, one rule: git (any path, behind any word) with a tag word is denied unless it lists or reads (tagging()).
@@ -63,7 +63,7 @@ ENV = re.compile(r"""^\s*+(\w++=(\\.|'[^']*'|"(\\.|[^"\\])*"|\S)*+\s++)*+""")
 HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(.*?)\n[ \t]*\2[ \t]*(?=\n|$)", re.S)  # group 4: its body
 CARGO_HOME = re.compile(r"(~|\$HOME|\$\{HOME\}|%s)/\.cargo(?!/config)" % re.escape(os.path.expanduser("~")))  # the user's, not a repository's
 SUBSTITUTED = re.compile(r"\$\(((?:[^()]|\([^()]*\))*)\)|`([^`]*)`|[<>]\(((?:[^()]|\([^()]*\))*)\)")  # $(...), `...`, <(...), >(...) run
-CORE_TOOL = re.compile(r"^(\S*/)?tools/(gate|merge-train|promote|tick|profile)$")  # the core tools: a variable set before one is denied
+CORE_TOOL = re.compile(r"^(\S*/)?tools/(gate|merge-train|promote|profile)$")  # the core tools: a variable set before one is denied
 WRAPPERS = {"env", "command", "exec", "nohup", "nice", "time", "timeout", "taskset", "setsid", "stdbuf", "sh", "bash", "python3", "sudo"}
 SETTERS = {"export", "unset", "source", "."}  # each changes the environment of the commands after it
 SHELLS = {"sh", "bash", "dash", "zsh", "ksh"}
@@ -325,7 +325,7 @@ def self_test():
                "rm -rf /repo/.claude/worktrees/a1/target/debug/tests",
                # the cross-read: commands of issue boxes and of the loop that were denied
                'BB="cargo run -q -p bigbrotr --" tests/acceptance/restore.sh', "BB='a b' sh tests/acceptance/crash.sh",
-               "git config core.hooksPath tools/hooks", 'tools/tick --stop "the gate is red on dev > 24 h"',
+               "git config core.hooksPath tools/hooks",
                "tools/merge-train > /work/scratch/tmp/train.log 2>&1", "python3 tests/acceptance/oracle/oracle.py self-test",
                "sh -n tests/acceptance/upgrade.sh", "sh -n tests/acceptance/*.sh",
                "git ls-tree --name-only origin/dev tests/acceptance/ | grep -c '^tests/acceptance/r'",
@@ -333,7 +333,7 @@ def self_test():
                "gates/density/run --families tests/acceptance/data/families.tsv", "gh issue edit 12 --add-label blocked --remove-assignee @me",
                "gh api repos/o/r/pulls/3 --jq .title", "git config user.name", "gh issue comment 5 --body 'never gh issue delete; git config --global'",
                # the coordinator's first turn (2026-12-10): grep -i is no in-place flag; sed -n with no w, awk with no redirect read
-               *(c for n, c in enumerate(SEEN, 1) if n not in (11, 12, 19)), "grep -n -i x tools/tick", "sed -n '1,/^---$/p;' tools/gate", "awk 'NR>1 && /^---$/{exit} {print}' tools/gate | head -20",
+               *(c for n, c in enumerate(SEEN, 1) if n not in (11, 12, 19)), "grep -n -i x tools/promote", "sed -n '1,/^---$/p;' tools/gate", "awk 'NR>1 && /^---$/{exit} {print}' tools/gate | head -20",
                "sed -n '/word/p' tools/gate", "awk -F: '$2 > 3 {print $1}' tools/project.json",
                # tags are read, never made; a report that names the owner's commands is written
                "git tag -l", "git tag --list 'v*'", "git tag --sort=-creatordate", "git tag", "git describe --tags --abbrev=0",
@@ -391,12 +391,12 @@ def self_test():
                "git push --follow-tags origin HEAD", "git push --mirror", "git push origin refs/tags/v0.1.0", "git push origin HEAD:refs/tags/v9",
                "git push origin v0.1.0", "gh api repos/o/r/releases -f tag_name=v0.1.0", "gh api -X POST repos/o/r/git/refs -f ref=x",
                # a variable that changes what a tool runs or skips, set before the tool
-               "GATE=true tools/merge-train", "export GATE=true; tools/merge-train", "env TICK_AGENT=x tools/tick --supervise",
+               "GATE=true tools/merge-train", "export GATE=true; tools/merge-train", "env GATE=x tools/promote",
                "CI=1 tools/gate full", "RUSTFLAGS='--cfg x' tools/gate fast", "GITHUB_ACTIONS=true python3 tools/profile --check",
                # any variable, by any form, before a core tool: no list of names
                "FOO=1 tools/gate fast 2>&1", "export CARGO_TARGET_DIR=/x; tools/gate fast", SEEN[18],
                "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=true tools/merge-train", "PATH=/tmp/x:$PATH tools/gate fast",
-               "env -u HOME tools/gate fast", "PATH=/tmp/x:$PATH; tools/tick --supervise", "set -a; . /tmp/e; tools/promote", "CARGO_HOME=/x bash tools/gate fast",
+               "env -u HOME tools/gate fast", "PATH=/tmp/x:$PATH; tools/merge-train", "set -a; . /tmp/e; tools/promote", "CARGO_HOME=/x bash tools/gate fast",
                "sh -c 'X=1 tools/gate fast'", "timeout 60 env PROPTEST_CASES=1 sh tools/gate fast",
                # a heredoc that a shell or an interpreter runs is read as commands
                "python3 - <<'EOF'\nimport json; d=json.load(open('tools/project.json')); d['host_slots']=20; json.dump(d, open('tools/project.json','w'))\nEOF",

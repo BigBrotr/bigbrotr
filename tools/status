@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""One screen for the coordinator and the owner: dev, the loop, the run, the open PRs, the wave. Read-only.
+"""One screen for the coordinator and the owner: dev, the open PRs, the wave. Read-only.
 
 usage: tools/status [--cadence] [--self-test]
 
 dev    the head of dev; the last finished hosted run on dev and its end time in UTC (an age would change the screen).
 main   its commit, how many commits dev is ahead, and the state of the newest hosted run on dev.
-loop   the stop file (.git/loop.stop; empty: "by hand"), or the supervisor of tools/tick and its coordinator session, or
-       "no supervisor"; a warning when the pre-push hook is off.
-run    the milestones of the handoff (.git/loop.run). "complete": the current milestone is not one of them.
+hook   a warning when the pre-push hook is off.
 profile the values of tools/project.json, its phase when it names one (build or harden: docs/LOOP.md, Phases) and the
        workers now (tools/profile).
 pace   no date: issues closed of all and closed per day, for the current milestone (since it opened) and for every
@@ -24,10 +22,9 @@ lanes  the conflict drops per lane over the last 10 merges (.git/loop.log, "drop
        a lane with more than 2 goes back to lane_cap 1 (the owner sets it in tools/project.json).
 yield  the last YIELD merged PRs that closed an issue: issues per PR, reads per issue, PRs of one issue.
 plan   lanes with no open issue, or "all" after the close pass, and the milestone to plan for them. Not shown
-       while a "Plan ..." PR is open, while the close pass runs, while fixes come first, or when the run does not name
-       that milestone.
+       while a "Plan ..." PR is open, while the close pass runs, or while fixes come first.
 Then the output of tools/next, with its lint and fixes lines and its action lines (start, study, replan, close, ci, sweep, soak).
-Each run touches .git/loop.beat, as each tool call does (tools/tick restarts a session with no beat for BEAT seconds). A failed gh call, or
+A failed gh call, or
 tools/merge-train --steps, runs again up to TRIES times, PAUSE seconds apart; then the failure.
 --cadence: the periodic checks, one row each, only the rows whose condition holds in this project: what runs, when,
        the last run. This is the one home of the cadence; docs/LOOP.md names this command.
@@ -48,10 +45,6 @@ def sh(*cmd, fail=None, tries=None, pause=PAUSE):
     if p.returncode != 0 and fail:
         sys.exit("tools/status: %s\n%s" % (fail, (p.stderr or p.stdout).strip()))
     return p.stdout.strip() if p.returncode == 0 else ""
-
-def beat(path):  # the time of this run in the mtime of path (.git/loop.beat): the coordinator is alive
-    with open(path, "a"):
-        os.utime(path)
 
 def pace(title, milestones, today):
     """The pace line: closed of all and per day, for the milestone `title` and for all milestones (GitHub API rows)."""
@@ -83,7 +76,7 @@ def conflicts(log):
             out[lane] = out.get(lane, 0) + 1
     return out
 
-def screen(head, runs, verified, prs, loop, hooks, run, wave, prof=None, milestones=(), today=None, now=None, log="", merged=()):
+def screen(head, runs, verified, prs, hooks, wave, prof=None, milestones=(), today=None, now=None, log="", merged=()):
     """The screen as a list of lines, from data that main() reads or the self-test gives. verified: (commit, ahead) or None;
     prof: the JSON of tools/profile; milestones: every milestone, open or closed, from the GitHub API; now: the time
     (None: no OWNER line); log: the text of .git/loop.log."""
@@ -92,9 +85,8 @@ def screen(head, runs, verified, prs, loop, hooks, run, wave, prof=None, milesto
     late = "" if not done or done["headSha"] == head else " (the head has no verdict yet)"
     last = "; the newest hosted run on dev: %s at %s" % (runs[0]["conclusion"] or runs[0]["status"], runs[0]["headSha"][:7]) if runs else ""
     lines = ["dev    %s  %s%s" % (head[:7] or "unknown", verdict, late),
-             "main   %s  dev is %d ahead%s" % (verified[0][:7], verified[1], last) if verified else "main   none: tools/promote creates it at the first green run",
-             "loop   " + loop]
-    lines += [] if hooks == "tools/hooks" or hooks == os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "tools", "hooks") else ["loop   WARNING: the pre-push hook is off: git config core.hooksPath tools/hooks"]
+             "main   %s  dev is %d ahead%s" % (verified[0][:7], verified[1], last) if verified else "main   none: tools/promote creates it at the first green run"]
+    lines += [] if hooks == "tools/hooks" or hooks == os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "tools", "hooks") else ["hook   WARNING: the pre-push hook is off: git config core.hooksPath tools/hooks"]
     if prof:
         phase = prof.get("phase") or {}
         said = "phase %s%s  " % (phase["name"], " through " + phase["through"] if phase["name"] == "build" else "") if phase else ""
@@ -103,8 +95,6 @@ def screen(head, runs, verified, prs, loop, hooks, run, wave, prof=None, milesto
     current = wave.split(":")[0]
     if milestones and today:
         lines.append(pace(current, milestones, today))
-    after = "no milestone is open" if current == "none" else "the current milestone is " + current
-    lines += ["run    %s%s" % (", ".join(run), "" if current in run else "  complete: " + after)] if run else []
     models = (prof or {}).get("models", {})
     for p in prs:
         closes = ", ".join("#%d" % n for n in p["closes"]) or "no issue"
@@ -128,7 +118,7 @@ def screen(head, runs, verified, prs, loop, hooks, run, wave, prof=None, milesto
     lines += [yields(merged)] if yields(merged) else []
     dry = re.search(r"^  dry +(.*?)  <- .*: (\S+)$", wave, re.M)
     closing = re.search(r"^  close |^  fixes   first", wave, re.M)
-    if dry and dry.group(2) != "none" and (not run or dry.group(2) in run) and not closing and not any(p["title"].startswith("Plan ") for p in prs):
+    if dry and dry.group(2) != "none" and not closing and not any(p["title"].startswith("Plan ") for p in prs):
         lines.append("plan   %s: %s" % (dry.group(2), dry.group(1)))
     return lines + wave.splitlines()
 
@@ -166,34 +156,32 @@ def self_test():
     milestones = [{"title": "v0.1", "open_issues": 6, "closed_issues": 4, "created_at": "2026-12-01T10:00:00Z"},
                   {"title": "v0.2", "open_issues": 20, "closed_issues": 1, "created_at": "2026-12-03T10:00:00Z"},
                   {"title": "v0.0", "open_issues": 0, "closed_issues": 3, "created_at": "2026-11-29T10:00:00Z"}]
-    got = screen("bbbbbbbb", runs, ("aaaaaaaa", 3), prs, "idle", "", ["v0.1", "v0.2"], wave, prof, milestones, datetime.date(2026, 12, 9))
+    got = screen("bbbbbbbb", runs, ("aaaaaaaa", 3), prs, "", wave, prof, milestones, datetime.date(2026, 12, 9))
     want = ["dev    bbbbbbb  hosted CI success at aaaaaaa, finished 12-05 15:27 UTC (the head has no verdict yet)",
-            "main   aaaaaaa  dev is 3 ahead; the newest hosted run on dev: in_progress at bbbbbbb", "loop   idle",
-            "loop   WARNING: the pre-push hook is off: git config core.hooksPath tools/hooks",
+            "main   aaaaaaa  dev is 3 ahead; the newest hosted run on dev: in_progress at bbbbbbb",
+            "hook   WARNING: the pre-push hook is off: git config core.hooksPath tools/hooks",
             "profile medium/mid/normal  workers 2 (3 while READY issues wait); signals: none",
-            "pace   v0.1: 4 of 10 closed, 0.5 per day in 8 d; all milestones: 8 of 34 closed, 0.8 per day in 10 d", "run    v0.1, v0.2",
+            "pace   v0.1: 4 of 10 closed, 0.5 per day in 8 d; all milestones: 8 of 34 closed, 0.8 per day in 10 d",
             "PR     #8    review gate none     closes no issue: sign mode=pr",
             "PR     #9    fix    gate failure  closes #5, #6: decode (gate failure, round 3) agent=implementer model=opus/xhigh",  # a bundle PR
             "plan   v0.2: io, net"] + wave.splitlines()
     assert got == want, "\n".join(got)
     plan = {"number": 10, "step": "review", "gate": "none", "closes": [], "title": "Plan the wave v0.2", "plan": True}
-    other = screen("bbbbbbbb", runs, None, prs + [plan], "idle", "tools/hooks", ["v0.0"], wave, prof)
-    assert other[1].startswith("main   none") and other[4] == "run    v0.0  complete: the current milestone is v0.1", "\n".join(other)
-    assert other[7].endswith("Plan the wave v0.2 mode=plan model=opus/xhigh") and not any(l.startswith("plan") for l in other), "\n".join(other)
+    other = screen("bbbbbbbb", runs, None, prs + [plan], "tools/hooks", wave, prof)
+    assert other[1].startswith("main   none"), "\n".join(other)
+    assert other[5].endswith("Plan the wave v0.2 mode=plan model=opus/xhigh") and not any(l.startswith("plan") for l in other), "\n".join(other)
     every = dict(prof, review="every", models={"deep": "opus/high", "escalation": "fable/high"})
     rounds = screen("bbbbbbbb", runs, None, [prs[0], dict(prs[1], escalate=""), dict(prs[1], number=11, round=4, escalate="escalation"), plan],
-                    "idle", "tools/hooks", ["v0.1"], wave, every)
-    assert rounds[6].endswith("(gate failure, round 3) agent=implementer") and rounds[7].endswith("(gate failure, round 4) agent=implementer model=fable/high"), "\n".join(rounds)
-    assert rounds[8].endswith("Plan the wave v0.2 mode=plan model=opus/high"), "the escalate role of the row names the model; none: no model"
-    phased = lambda phase: screen("bbbbbbbb", runs, None, [], "idle", "tools/hooks", ["v0.1"], wave, dict(prof, phase=phase))[3]
+                    "tools/hooks", wave, every)
+    assert rounds[4].endswith("(gate failure, round 3) agent=implementer") and rounds[5].endswith("(gate failure, round 4) agent=implementer model=fable/high"), "\n".join(rounds)
+    assert rounds[6].endswith("Plan the wave v0.2 mode=plan model=opus/high"), "the escalate role of the row names the model; none: no model"
+    phased = lambda phase: screen("bbbbbbbb", runs, None, [], "tools/hooks", wave, dict(prof, phase=phase))[2]
     assert phased({"name": "build", "through": "v0.10"}) == "profile medium/mid/normal  phase build through v0.10  workers 2 (3 while READY issues wait); signals: none"
     assert phased({"name": "harden", "through": "v0.10"}) == "profile medium/mid/normal  phase harden  workers 2 (3 while READY issues wait); signals: none", \
         "the phase of tools/project.json is on the screen: the coordinator reads no other file"
-    closing = screen("bbbbbbbb", runs, None, [], "idle", "tools/hooks", ["v0.1", "v0.2"], wave + "\n  close   v0.1 #2  <- tests")
+    closing = screen("bbbbbbbb", runs, None, [], "tools/hooks", wave + "\n  close   v0.1 #2  <- tests")
     assert not any(l.startswith("plan") for l in closing), "no plan line while the close pass runs"
-    closed = screen("bbbbbbbb", runs, None, [], "idle", "tools/hooks", ["v0.1"], "none: 0 ready, 0 held, 0 in flight, 0 blocked, 0 loose")
-    assert closed[3] == "run    v0.1  complete: no milestone is open", "\n".join(closed)
-    fixing = screen("bbbbbbbb", runs, None, [], "idle", "tools/hooks", ["v0.1", "v0.2"], wave + "\n  fixes   first  <- #3 red 30 h")
+    fixing = screen("bbbbbbbb", runs, None, [], "tools/hooks", wave + "\n  fixes   first  <- #3 red 30 h")
     assert not any(l.startswith("plan") for l in fixing), "no plan line while fixes come first"
     rows = cadence(runs, None, None, wave + "\n  sweep   code #2  <- 25 PRs", prof)
     assert [r.split()[0] for r in rows] == ["push", "turn", "push", "nightly", "sweep", "weekly", "close", "release"], rows
@@ -221,7 +209,7 @@ def self_test():
             {"number": 25, "step": "owner", "gate": "none", "closes": [8], "title": "ci job", "reason": "protected path", "since": "2026-12-09T09:00:00Z"}]
     log = ("merged: #1; dev = a\ndropped #2: conflict in the train; lanes app, core\n" + "merged: #%d; dev = a\n" * 9 % tuple(range(3, 12))
            + "dropped #12: conflict in the train; lanes app\ndropped #13: gate red in the train; lanes web\ndropped #14: conflict in the train; lanes app\n")
-    got = screen("bbbbbbbb", runs, None, crit, "idle", "tools/hooks", ["v0.1"], wave, dict(prof, models=models), now=now, log=log)
+    got = screen("bbbbbbbb", runs, None, crit, "tools/hooks", wave, dict(prof, models=models), now=now, log=log)
     pr = [l for l in got if l.startswith(("PR", "OWNER", "lanes"))]
     assert pr == ["PR     #20   review gate none     closes #7: chain mode=pr model=opus/high",
                   "PR     #21   fix    gate failure  closes #7: chain fix (must-fix, round 1) agent=implementer model=opus/high",
@@ -234,7 +222,7 @@ def self_test():
                   "PR     #25   owner  gate none     closes #8: ci job (protected path)",
                   "OWNER  PR #24 waits 5 h at step owner (protected path): gate slots", "lanes  conflict drops in the last 10 merges: app 3 (over 2: lane_cap 1), core 1"], "\n".join(pr)
     assert conflicts("") == {} and conflicts("dropped #2: conflict in the train\n") == {}, "no lanes on the line: nothing"
-    print("--- a failed gh call runs again; each run touches the beat")
+    print("--- a failed gh call runs again")
     with tempfile.TemporaryDirectory() as tmp:
         with open(os.path.join(tmp, "gh"), "w") as f:  # fails twice, then prints its arguments
             f.write('#!/bin/sh\necho x >> "%s/n"\n[ "$(wc -l < "%s/n")" -gt 2 ] || exit 1\necho "$@"\n' % (tmp, tmp))
@@ -246,9 +234,6 @@ def self_test():
             assert sh("gh", "api", "user", tries=1, pause=0) == "" and sh("gh", "api", "user", tries=1, pause=0) == "", "one try: the failure"
         finally:
             os.environ["PATH"] = path
-        mark = os.path.join(tmp, "loop.beat")
-        beat(mark); os.utime(mark, (0, 0)); beat(mark)
-        assert time.time() - os.path.getmtime(mark) < 60, "the beat is now"
     print("self-test ok")
 
 def main():
@@ -261,12 +246,6 @@ def main():
     os.chdir(sh("git", "rev-parse", "--show-toplevel") or ".")
     git_dir = sh("git", "rev-parse", "--git-common-dir")
     at = lambda name: os.path.join(git_dir, name)
-    beat(at("loop.beat"))
-    pid = open(at("loop.pid")).read().strip() if os.path.exists(at("loop.pid")) else ""
-    alive = pid.isdigit() and "tick" in sh("ps", "-p", pid, "-o", "command=")
-    loop = ("STOPPED: " + (open(at("loop.stop")).read().strip() or "by hand") if os.path.exists(at("loop.stop"))
-            else "supervised: tools/tick pid %s keeps one coordinator session" % pid if alive else "no supervisor: one interactive session")
-    run = open(at("loop.run")).read().split() if os.path.exists(at("loop.run")) else []
     wave = sh("tools/next", fail="tools/next failed:")
     prs = json.loads(sh("tools/merge-train", "--steps", fail="tools/merge-train --steps failed:", tries=TRIES))
     head = sh("gh", "api", "repos/{owner}/{repo}/commits/dev", "--jq", ".sha")
@@ -283,7 +262,7 @@ def main():
         return print("\n".join(cadence(runs, nightly[0] if nightly else None, longrun, wave, prof, os.path.exists(".github/workflows/ci.yml"), staging)))
     merged = json.loads(sh("gh", "pr", "list", "--state", "merged", "--limit", "40", "--json", "number,closingIssuesReferences,comments,mergedAt") or "[]")
     log = open(at("loop.log"), errors="replace").read() if os.path.exists(at("loop.log")) else ""
-    print("\n".join(screen(head, runs, verified, prs, loop, sh("git", "config", "core.hooksPath"), run, wave, prof, milestones, today,
+    print("\n".join(screen(head, runs, verified, prs, sh("git", "config", "core.hooksPath"), wave, prof, milestones, today,
                             datetime.datetime.now(datetime.timezone.utc), log, merged)))
 
 if __name__ == "__main__":

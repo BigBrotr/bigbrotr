@@ -24,8 +24,7 @@ Optional keys:
   gate_kb      the peak memory of one full gate in KB (--measure-host): the largest sum of the resident set sizes of
                the gate's process tree, sampled every 0.2 s. Without it the gate memory is assumed: the LIMIT of
                tools/gate.
-  models       role -> "model/effort", over the matrix. Roles: coordinator, coordinator_fallback (tools/tick starts the
-               session once more with it after two fast ends; default opus/high), deep (planner, reviewer plan mode),
+  models       role -> "model/effort", over the matrix. Roles: coordinator, deep (planner, reviewer plan mode),
                review (reviewer pr mode), workers (implementer), sweeper, light, critical (an issue with the label
                critical: its implementer, its fixes and its reviews), escalation (a fix from the round of the escalation
                row of DECISIONS.md on, the milestone dogfood). critical and sweeper default to workers, escalation to deep.
@@ -95,7 +94,7 @@ SAMPLE_S = 0.2        # the sampling interval of the gate's memory
 BUILD_MEAN_KB = 906633
 BUILD_SD_KB = 536101
 BUILD_SIGMAS = 3      # a choice
-ROLES = ("coordinator", "coordinator_fallback", "deep", "review", "workers", "sweeper", "light", "critical", "escalation")
+ROLES = ("coordinator", "deep", "review", "workers", "sweeper", "light", "critical", "escalation")
 MODEL = re.compile(r"(opus|sonnet|haiku|fable)/(low|medium|high|xhigh|max)")
 MATRIX = {  # parameter -> row -> one cell per value, in the order of VALUES
     "scale": {
@@ -118,10 +117,10 @@ MATRIX = {  # parameter -> row -> one cell per value, in the order of VALUES
         "Reviewer PR mode": ("opus/high", "opus/xhigh"),
         "A PR waits for the owner when it changes": ("tests/acceptance, the files Claude Code reads, tools/project.json; "
                                                      "the other owner's paths get the reviewer", "the core: tests/acceptance, the files Claude Code reads (.claude, .mcp.json), "
-                                                     "tools/project.json, tools/profile, gate, merge-train, promote, tick, tools/hooks, .cargo, rust-toolchain.toml"),
+                                                     "tools/project.json, tools/profile, gate, merge-train, promote, tools/hooks, .cargo, rust-toolchain.toml"),
         "Done adds, critical lanes": ("-", "oracle or differential check; nightly fuzz per parser; fault injection for durable writes"),
         "Close pass adds": ("-", "mutants on critical paths changed since the previous tag; a full audit before a release that freezes a format")}}
-FIXED = {"coordinator": "opus/high", "coordinator_fallback": "opus/high"}
+FIXED = {"coordinator": "opus/high"}
 ROLE = {"implementer": "workers", "reviewer": "review"}
 IN_FORCE = {"Deep roles: planner, reviewer plan and milestone modes, escalation": "deep", "Workers: implementer (also fixes), sweeper": "workers",
             "Light issue: no lane, only the locks docs or plan": "light", "Reviewer PR mode": "review"}  # matrix row -> its role
@@ -131,11 +130,11 @@ CLAUDE_FILES = [".claude/settings.json", ".claude/settings.local.json", ".claude
                 ".claude/rules", ".claude/commands", ".claude/skills", ".mcp.json"]  # what Claude Code reads in a repository (CLAUDE.md: any)
 PROTECTED = {"normal": ["tests/acceptance", *CLAUDE_FILES, "tools/project.json"],
              "high": ["tests/acceptance", *CLAUDE_FILES, "tools/project.json", "tools/profile", "tools/gate", "tools/merge-train",
-                      "tools/promote", "tools/tick", "tools/hooks", ".cargo", "rust-toolchain.toml", ".git/green-trees", ".git/loop.log", ".git/loop.session"]}  # the core;
+                      "tools/promote", "tools/hooks", ".cargo", "rust-toolchain.toml", ".git/green-trees", ".git/loop.log"]}  # the core;
 # .cargo and rust-toolchain.toml set what every check runs (runner, flags, the toolchain). The other process
 # files (tools/next, status, longrun, publish-issues, signs, .github/ISSUE_TEMPLATE) are under the lock process of ROADMAP.md, and
 # .github/workflows under the lock ci: the run changes them by a reviewed PR. The Edit deny rules of .claude/settings.json are the same
-# list. .git/green-trees (a tree listed there skips the full gate) and .git/loop.log (its lines set the workers) only tools write; .git/loop.session (the session that is resumed) only the hook of the beat.
+# list. .git/green-trees (a tree listed there skips the full gate) and .git/loop.log (its lines set the workers) only tools write.
 OWNER_PATHS = PROTECTED["high"]  # at stakes normal a PR on one of these that is not PROTECTED gets the reviewer
 NEEDED = ("AGENTS.md", "docs/LOOP.md", "ROADMAP.md")  # read at each start. No cap on their words: a reader judges a length
 OPEN_MILESTONES = 3   # with no release train in ROADMAP.md; else one per row: every planned stage is open
@@ -288,7 +287,7 @@ def profile(root, log=None, now=None):
     slots = gate_slots(root, own["host_slots"], workers=c, hold=held)
     w = workers(log, c, now, own.get("worker_start", 3), own.get("worker_full_after"), own.get("review", "risk"))
     model = lambda param, row: cell(param, row, own[param])
-    models = {"coordinator": FIXED["coordinator"], "coordinator_fallback": FIXED["coordinator_fallback"],
+    models = {"coordinator": FIXED["coordinator"],
               "deep": model("budget", "Deep roles: planner, reviewer plan and milestone modes, escalation"),
               "workers": model("budget", "Workers: implementer (also fixes), sweeper"),
               "light": model("budget", "Light issue: no lane, only the locks docs or plan"),
@@ -749,7 +748,7 @@ def self_test():
         if real:  # the plan files: a "Plan ..." PR changes only these; never a core file
             assert real == ["ROADMAP.md", "DECISIONS.md", "docs/ARCHITECTURE.md", "docs/EXIT.md", "docs/spec", "plan"], "the row is pinned: %s" % real
             assert not [p for p in real for c in PROTECTED["high"] if p == c or p.startswith(c + "/") or c.startswith(p + "/")], real
-        assert p["models"] == {"coordinator": "opus/high", "coordinator_fallback": "opus/high", "deep": "opus/xhigh", "workers": "opus/high", "light": "opus/medium", "review": "opus/xhigh",
+        assert p["models"] == {"coordinator": "opus/high", "deep": "opus/xhigh", "workers": "opus/high", "light": "opus/medium", "review": "opus/xhigh",
                                "critical": "opus/high", "sweeper": "opus/high", "escalation": "opus/xhigh"}, "no models key: the matrix"
         p = dict(p, models=dict(p["models"], workers="sonnet/high", sweeper="sonnet/high"))
         print("--- check before --apply: a missing AGENTS.md, two front matters and the settings fail")
@@ -809,7 +808,7 @@ def self_test():
         open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(own))
         git("init", "-q", cwd=root)
         p = profile(root, log="", now=now)
-        assert p["models"] == {"coordinator": "opus/high", "coordinator_fallback": "opus/high", "deep": "opus/high", "review": "opus/high", "workers": "opus/medium",
+        assert p["models"] == {"coordinator": "opus/high", "deep": "opus/high", "review": "opus/high", "workers": "opus/medium",
                                "light": "opus/medium", "critical": "opus/medium", "sweeper": "opus/medium", "escalation": "fable/high"}, p["models"]
         assert p["review"] == "every" and p["close"] == ["dogfood", "simplify", "tests", "ci"] and wanted(p) == {"implementer": "opus/medium", "reviewer": "opus/high"}
         assert p["lane_cap"] == {"default": 1} and "Reviewer PR mode: opus/high (matrix opus/xhigh)" in report(p), "the model in force, not the matrix"
@@ -837,7 +836,7 @@ def self_test():
                            *(("phase", bad) for bad in bad_phases),
                            ("gate_kb", 0), ("gate_kb", "6GB"), ("worker_ceiling", 0), ("worker_ceiling", True),
                            ("worker_start", 0), ("worker_start", 2.5), ("worker_full_after", -1), ("worker_full_after", "10"),
-                           ("lane_cap", 0), ("lane_cap", True), ("lane_cap", {}), ("lane_cap", {"a": 0}), ("lane_cap", "2"), ("models", {"coordinator_fallback": "x"})):
+                           ("lane_cap", 0), ("lane_cap", True), ("lane_cap", {}), ("lane_cap", {"a": 0}), ("lane_cap", "2"), ("models", {"coordinator": "x"})):
             open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, **{key: value})))
             try:
                 load(root)
