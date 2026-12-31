@@ -108,7 +108,7 @@ Decided in other files and only linked here: Compose shape and profiles, laptop 
 <a id="workspace"></a>
 ## The workspace
 
-One Cargo workspace, one binary, nine crates. Each crate is a compilation unit, a review area and the path of one to three work lanes. Each library crate exports its own group of clap subcommands; the binary joins them. Where one crate holds two lanes, one contract issue creates the shared entry point first ([Lanes](#lanes)), so no file is shared between two lanes.
+One Cargo workspace, one binary, ten crates. Each crate is a compilation unit, a review area and the path of one to three work lanes. Each library crate exports its own group of clap subcommands; the binary joins them. Where one crate holds two lanes, one contract issue creates the shared entry point first ([Lanes](#lanes)), so no file is shared between two lanes.
 
 | Crate | Responsibility | Public interface (sketch) | Lane | From | Lines: measured, else estimate |
 |---|---|---|---|---|---|
@@ -120,6 +120,7 @@ One Cargo workspace, one binary, nine crates. Each crate is a compilation unit, 
 | `census` | the life cycle loop and validation (v0.3); discovery, the alias test, checks, write probe, NIP-66 build and the delivery of own events (v0.5); it calls `net::validate` for steps 1 to 3 | `CensusCmd`; `cycle::run`; `monitor::Check`; `nip66::build`; `own::deliver` | census | v0.3 | 6,300 (old estimate 2,700) |
 | `jobs` | heavy and periodic work on derived data under the governor: jobs per insert day and their replay rules, rebuilds, the coverage and removal tables, import, export, `keep`, `refetch`, graph | `JobsCmd`; `stats` (SQL files); `io::{IoCmd, import, export, keep, refetch}`; `graph` (the ranking run, v0.10); `nip85` (the own events of a run, v0.10) | data, data-io | v0.4 | 8,900 (old estimate 3,800) |
 | `replay` | fake relays on real sockets, with hostile modes and a served log, for tests and the load test; never in the binary or the image | `bigbrotr-replay` CLI with `loadtest`; `Server::spawn(Config) -> Handle`; `Hostile`; `ServedLog`; `Stall`, a proxy that holds a large request to an engine; `outage::Outage`, a proxy before a PostgreSQL that goes away | measure | v0.1 | 8,232 (measured; old estimate 400, a server alone) |
+| `world` | the test world: the script of a story, the truth that follows from it, the proxy before the engines, the checks after every story; never in the binary or the image | `story`; `World`; `Known` | measure | v0.1 | tests |
 | `bigbrotr` | the binary and its library: CLI, `init`, reading of `bigbrotr.toml`, the text renderers of the documents, status (its builder moves to `query` at v0.6) and the alert rules, the `maintain` loop, keys; in `src/collect/` the `collect` role that joins net and store, the admission stage, the scheduler | `config::{Config, Derived}`; `init`; `render`; `status`; `alerts`; `maintain`; `key`; `collect::{run, admit, scheduler}`; `main.rs` | app and deploy; `src/collect/` in lane collect | v0.1 | 12,039 (measured; old estimate 4,200) |
 
 A crate that exists has its product lines measured at `ab924532` (2026-12-19: after the cleanup #1672, before #1670 and #1671), as the v0.1 Close report counted them (#528): a code line is a non-blank line that does not start with `//`; product lines are the lines of each `.rs` file under `crates/<crate>/src/`, and of `build.rs`, up to the file's first `#[cfg(test)]` that opens an inline `mod … {`; test lines are the rest of those files, every `tests.rs`, every file under a `src/**/tests/` folder and every file under `crates/<crate>/tests/`; the fuzz projects, `gates/`, migrations and SQL are not counted. A crate not built yet has its old estimate × 2.34, the factor of [What each release adds in code](#per-release); the web pages keep the estimate of [web.md](web.md), since no web line is measured yet. The rows sum to about 67,250 lines without `replay` (never in the binary) and without the web; the product at v0.10 is about 76,950 lines of Rust, the last column of [What each release adds in code](#per-release), which also holds what later stages add to `core`, `net`, `store` and `bigbrotr` (about 9,700, not split by crate); uncertainty × 1.5 (estimate). Job SQL under `crates/jobs/sql/` (the analytics tables of v0.8 included) and migrations are not counted.
@@ -146,7 +147,7 @@ The v0.1 + v0.2 row is measured at `ab924532` by the method of [The workspace](#
 ```text
 Cargo.toml, Cargo.lock                            lock deps
 rust-toolchain.toml, .cargo/                      the core (tools/profile): the owner's
-crates/{core,net,store,query,serve,census,jobs,replay,bigbrotr}/
+crates/{core,net,store,query,serve,census,jobs,replay,world,bigbrotr}/
 crates/{core,net}/fuzz/                           cargo-fuzz projects, outside the workspace
 crates/<crate>/schemas/                           committed JSON Schemas of the documents whose type the crate defines
 crates/jobs/sql/                                  job SQL, one file per table and step
@@ -224,6 +225,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("bigbrotr-jobs",   &["bigbrotr-core", "bigbrotr-store"]),
     ("bigbrotr-serve",  &["bigbrotr-core", "bigbrotr-net", "bigbrotr-query"]),
     ("bigbrotr-replay", &["bigbrotr-core"]),
+    ("bigbrotr-world",  &["bigbrotr-core", "bigbrotr-replay", "bigbrotr-store"]),
     ("bigbrotr",        &["bigbrotr-core", "bigbrotr-net", "bigbrotr-store", "bigbrotr-query",
                           "bigbrotr-census", "bigbrotr-serve", "bigbrotr-jobs"]),
 ];
@@ -641,6 +643,7 @@ Each level finds a class of errors that the level below cannot see: a unit test 
 | Differential | verification that differs from the reference library | `crates/core/tests/differential.rs` | none; `nostr` as reference | full gate | the merge |
 | Vectors | a verdict of the verification chain that differs from the list of the fixture | `crates/core/tests/vectors.rs`, reading `tests/acceptance/data/events.jsonl` | none | full gate | the merge |
 | Fuzz | panic, loop or memory growth on hostile bytes | `crates/{core,net}/fuzz` | none | every Sunday, 25 min per target | opens an issue |
+| Story | an answer that is not what happened to the relays | `crates/bigbrotr/tests/world.rs` ([the test world](#world)) | real ClickHouse 26.8 and PostgreSQL 18 | full gate, CI | the merge |
 | Integration | chain order, idempotency, invariants, migrations, user permissions, views, budgets, access modes, presence words, documents and their text | `crates/*/tests/*.rs` | real ClickHouse 26.8 and PostgreSQL 18 | full gate, CI | the merge |
 | Replay | actor behaviour with slow, huge, lying, refusing relays | `replay::Server::spawn` | real sockets on loopback | full gate, CI | the merge |
 | Real relay | a wrong idea of a relay that `net` and `replay` share | `crates/bigbrotr/tests/collect/real.rs` ([a relay that we did not write](#real-relay)) | strfry, and real ClickHouse 26.8 and PostgreSQL 18 | full gate, CI | the merge |
@@ -659,6 +662,39 @@ Rules for every test:
 - No sleep and no clock assertion in gate tests; waits are on events.
 - <a id="one-clock"></a>One clock. Every "now" of the product that goes into a row, an answer, a statement or a decision by date is `core::clock::now`, and a statement gets it as a value: the time of an engine is read only to hold it against that engine's own start, parts and errors, and by the views, which answer the SQL of a person (`expired`). Three places hold our time against one that an engine wrote, and are not exact when a test tells the time: the spills of the jobs, the memory errors of the text index, and the announcement of a `migrate`. So a test can tell every role of an installation the time: `BB_TEST_CLOCK` names a file with `at <Unix ms>` (the time stands) or `behind <ms>` (it runs, so far behind the host). Only a build with the Cargo feature `test-clock` of `core` reads it, and only the test builds of `bigbrotr` have that feature. A wait, a deadline and the time that a work took count on the monotonic clock, which nothing moves. Whether the machine slept is asked of the host in every build (`clock::host_ms`): no told jump is a sleep.
 - No engine mocks. Tests use the engines of `compose.yaml` (ClickHouse 26.8 and PostgreSQL 18 on 127.0.0.1, reached through `BB_TEST_CLICKHOUSE` and `BB_TEST_POSTGRES`), started once, each test that writes with its own `t_<unix>_<random>` database, the questions on the filled ones ([AGENTS.md](../../AGENTS.md), "Tests"; not built yet, #3098); a test that ends removes those that killed tests left, once they are 30 minutes old. The rules that keep parallel tests apart: [Isolation on the shared engines](#isolation). A test starts an engine of its own only by [An engine of a test's own](#own-engine).
+
+<a id="world"></a>
+### The test world
+
+A story says what happened to some relays and authors, then asks what a user would ask. The crate `world` plays it with the real roles and commands, the engines of `compose.yaml`, fake relays and a clock that the story tells, so a day takes seconds. The true answer is computed from the story with plain loops. The checks at its end are the same for every story, so no story writes them.
+
+The first test of `crates/bigbrotr/tests/world.rs` is the one to copy. The smallest story:
+
+```rust
+story(BIGBROTR, "day 1 11:55", async |w| {
+    let (a, ann) = (w.relay("a").await, w.author());
+    let hello = ann.note("day 1 11:59", "hello");
+    a.gets(&hello, "day 1 12:00").await;
+    w.until("day 2 01:00").await; // the statistics of day 1 are counted
+    let who = Known::RelaysOf(hello.id.clone());
+    w.asks(["event", &hello.id, "--relays"], who, "2026-03-01 12:00:00.000").await;
+})
+.await;
+```
+
+Day 1 is 1 March 2026 in UTC. `asks` takes the arguments of a command, what the script knows of the answer, and a value that a person worked out, against a mistake that the truth and the product share.
+
+| A story needs | It goes into `crates/world/src/` |
+|---|---|
+| something new that happens | a verb of `World`, `Relay` or `Author` in `world.rs`, and in `script.rs` what the truth must know of it |
+| a new question | a case of `Known` and its loops in `truth.rs`, which names no crate of ours and no SQL (`layers::the_truth_knows_nothing_of_the_product`) |
+| something that holds after every story | a check in `close.rs` |
+| an engine that is slow or goes away | the one way to the engines, `proxy.rs`, which knows every statement and its role |
+
+- The last `until` of a story is after the end of a day, for the checks count that day again. A check that has nothing to look at, or whose command is refused, is red.
+- A story that shows a fault of the product stays as it is, and the fault gets its issue.
+- A fault that needs events too rare to wait for is planted: `plant` changes ClickHouse as the fault leaves it, and says what the checks have to find.
+- `cargo nextest run -p bigbrotr --test world --no-capture` prints what each check took. `BB_WORLD_STATEMENTS=<file>` writes every statement with its role and its time.
 
 <a id="integration"></a>
 ### Integration with real engines
@@ -1288,7 +1324,7 @@ A lane is a set of paths. Lanes do not share files, and a lane takes at most its
 | Lane | Paths | Owns | From |
 |---|---|---|---|
 | gates | `gates/` | studies and their results; the project tools `gates/seeds/`, `gates/corpus/` | v0.1 |
-| measure | `crates/replay/`, `tests/load/` | replay server, load test report | v0.1 |
+| measure | `crates/replay/`, `crates/world/`, `tests/load/` | replay server, test world, load test report | v0.1 |
 | core | `crates/core/` | the event, `Admitted`, URL rules, permits, the documents | v0.1 |
 | net | `crates/net/` | dial guard, actor, codec, REQ walk, NIP-77 client and server set | v0.1 |
 | store | `crates/store/` | the writer and chain, dedupe, governor, lookups, `sql`, the relay map, the census writer, `StoreCmd`, the test kit | v0.1 |

@@ -32,6 +32,10 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ),
     ("bigbrotr-replay", &["bigbrotr-core"]),
     (
+        "bigbrotr-world",
+        &["bigbrotr-core", "bigbrotr-replay", "bigbrotr-store"],
+    ),
+    (
         "bigbrotr",
         &[
             "bigbrotr-core",
@@ -690,6 +694,7 @@ fn clock_findings(root: &Path) -> Vec<String> {
             "testkit",
             "/turns.rs",
             "crates/replay/",
+            "crates/world/",
         ];
         if !(path.contains("/src/") || path.contains("/sql/"))
             || path.starts_with("crates/core/src/clock/")
@@ -840,6 +845,20 @@ fn the_product_has_one_clock() {
         found.is_empty(),
         "another clock than core::clock: {found:#?}"
     );
+}
+
+/// What is true in a story follows from its script alone (docs/spec/code.md#world): neither file names a crate of ours or
+/// a statement, so a mistake of the product cannot be in the truth too.
+#[test]
+fn the_truth_knows_nothing_of_the_product() {
+    for file in ["script.rs", "truth.rs"] {
+        let path = workspace_root().join("crates/world/src").join(file);
+        let text = std::fs::read_to_string(path).unwrap();
+        let of_ours = text.replace("use crate::script::", "");
+        for word in ["bigbrotr", "crate::", "SELECT"] {
+            assert!(!of_ours.contains(word), "{file} names {word}");
+        }
+    }
 }
 
 /// The time that a test tells is behind the feature `test-clock`, and no crate turns that on but for its tests.

@@ -26,6 +26,7 @@ pub(crate) const TEXT: u8 = FIN | OP_TEXT;
 pub(crate) enum Incoming {
     Text(Vec<u8>),
     Ping(Vec<u8>),
+    Pong,
     Close,
 }
 
@@ -82,7 +83,7 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
                 // (RFC 6455 section 5.4).
                 (OP_PONG, partial) => {
                     self.partial = partial;
-                    continue;
+                    return Ok(Incoming::Pong);
                 }
                 (OP_CLOSE, _) => return Ok(Incoming::Close),
                 (OP_TEXT, None) => self.partial = Some(payload),
@@ -153,6 +154,10 @@ fn array<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
 
 pub(crate) fn text_frame(text: &[u8]) -> Vec<u8> {
     frame(TEXT, None, text)
+}
+
+pub(crate) fn ping_frame() -> Vec<u8> {
+    frame(FIN | OP_PING, None, &[])
 }
 
 pub(crate) fn pong_frame(payload: &[u8]) -> Vec<u8> {

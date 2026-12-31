@@ -67,7 +67,7 @@ With each part go its chapter of the specification (#2752: one article on how th
 | Lane | Paths | Owns the interface | Critical |
 |---|---|---|---|
 | gates | `gates/` | measuring harnesses; the project tools `gates/seeds/`, `gates/corpus/` | no |
-| measure | `crates/replay/`, `tests/load/` | replay server, load test report | no |
+| measure | `crates/replay/`, `crates/world/`, `tests/load/` | replay server, test world, load test report | no |
 | core | `crates/core/` | the event, `Admitted`, URL rules, permits, the documents | yes |
 | net | `crates/net/` | dial guard, actor, codec, REQ walk, NIP-77 client and server set | yes |
 | store | `crates/store/` | the writer and chain, dedupe, governor, lookups, `sql`, the relay map, the census writer, `StoreCmd`, the test kit | yes |
