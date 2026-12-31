@@ -22,9 +22,7 @@ mod auth {
     use bigbrotr_core::verify::admit;
     use bigbrotr_core::{Access, Class, Event, Kind, KindPolicy, Level, Method, SessionId, Window};
     use bigbrotr_net::actor::status::Socket;
-    use bigbrotr_net::actor::{
-        LiveSub, OwnFault, Report, Retry, SessionEnd, SessionOpen, Stop, Stored,
-    };
+    use bigbrotr_net::actor::{LiveSub, OwnFault, Report, Retry, SessionEnd, SessionOpen, Stop};
     use bigbrotr_net::auth::{CHALLENGE_MAX, Identity, OK_WAIT, event};
     use bigbrotr_replay::fixtures::{
         SYNTHETIC_BASE, keys, received, signed, synthetic, synthetic_at,

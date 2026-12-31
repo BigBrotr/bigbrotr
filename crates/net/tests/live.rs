@@ -763,13 +763,20 @@ mod live {
         drain(run, hour).await
     }
 
-    /// The live sessions that opened within an hour of the clock of the actor.
+    /// The live sessions that opened within an hour of the clock of the actor and claim some time: not the row of a wait
+    /// that ends, which covers nothing.
     async fn opened(run: &mut Run) -> Vec<SessionOpen> {
-        let live = |r| match r {
-            Report::SessionOpen(o) if o.method == Method::Live => Some(o),
-            _ => None,
-        };
-        hour_of(run).await.into_iter().filter_map(live).collect()
+        let mut opens = Vec::new();
+        for report in hour_of(run).await {
+            match report {
+                Report::SessionOpen(o) if o.method == Method::Live => opens.push(o),
+                Report::SessionEnd(e) if e.started_ms == e.ended_ms => {
+                    opens.retain(|o: &SessionOpen| o.session != e.session);
+                }
+                _ => {}
+            }
+        }
+        opens
     }
 
     /// Property: a live session claims no time before the relay is known to answer a question that names no id: a probe
@@ -862,7 +869,20 @@ mod live {
     async fn a_wait_is_a_gap() {
         for stops in [false, true] {
             let net = replay(config(Vec::new(), 1, Vec::new())).await;
-            let relay = Some(net.addr(0));
+            // It answers a recovery with nothing while `hides`.
+            let hides = Arc::new(AtomicBool::new(true));
+            let hidden = Arc::clone(&hides);
+            let play = Play {
+                up: Box::new(move |text| match text.split('"').nth(3) {
+                    Some(sub) if sub.starts_with("gap") && hidden.load(Ordering::SeqCst) => {
+                        Up::Answer(format!(r#"["EOSE","{sub}"]"#))
+                    }
+                    _ => Up::Pass(text.to_owned()),
+                }),
+                ..Play::pass()
+            };
+            let tap = Tap::play(net.addr(0), play).await;
+            let relay = Some(tap.addr);
             let mut run = spawn_stored(relay, Stored::default(), None, None);
             let from = run.clock.unix_ms();
             assert!(opened(&mut run).await.is_empty());
@@ -894,14 +914,13 @@ mod live {
             }
             let missed = fixtures::synthetic_at(1, unix_s(gap)).remove(0);
             net.publish(0, missed.clone());
-            net.set_hostile(0, Some(Hostile::EmptyAnswer)).unwrap();
             net.restart(0).await.unwrap();
             let (_, empty) = run.until_end().await;
             assert_eq!(
                 (empty.method, empty.gap_from_ms),
                 (Method::Req, Some(Some(gap)))
             );
-            net.set_hostile(0, None).unwrap();
+            hides.store(false, Ordering::SeqCst);
             run.actor.probe(Vec::new()).await.unwrap();
             let (before, end) = run.until_end().await;
             let copies = before.iter().filter_map(|r| match r {
@@ -914,10 +933,12 @@ mod live {
                 "{stops}"
             );
             assert_eq!((end.method, end.gap_from_ms), (Method::Req, Some(None)));
-            let reqs = net.counters(0).reqs;
-            let gaps = reqs.iter().filter(|r| r.sub.starts_with("gap"));
-            let gaps: Vec<_> = gaps.map(|r| r.filters[0].since).collect();
-            assert_eq!(gaps, [Some(unix_s(gap) - 120); 2], "{stops}");
+            let log = tap.log();
+            let gaps = log.iter().filter(|f| f.text.starts_with(r#"["REQ","gap"#));
+            let gaps: Vec<_> = gaps.map(|f| &f.text).collect();
+            let since = format!(r#""since":{}"#, unix_s(gap) - 120);
+            assert_eq!(gaps.len(), 2, "{stops}: {gaps:?}");
+            assert!(gaps.iter().all(|r| r.contains(&since)), "{gaps:?}");
             assert!(run.actor.status().live_since_ms.is_some(), "{stops}");
         }
     }
