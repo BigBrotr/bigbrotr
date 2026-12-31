@@ -18,6 +18,9 @@ use crate::locator::{Locator, Look};
 /// The most coordinates of one read: each takes up to 700 bytes of the text of a statement, which the engine takes up to
 /// 262,144 bytes long (`max_query_size`).
 pub const AT_ONCE: usize = 200;
+/// The rows of `events` for each address that cost less than the question whether `tags` has fewer (start value): a granule
+/// in four parts.
+const FEW: u64 = 1_024;
 /// The most versions that serve holds of one read.
 const PAGE: usize = 8_192;
 /// The most arrivals of one statement: a key takes at most 99 bytes of its text.
@@ -295,12 +298,13 @@ impl Reads<'_> {
         locator: Locator,
         stored: &str,
     ) -> Result<bool, LookupError> {
-        let times = self.estimate(&times(locator, of)).await?;
         if locator == Locator::ByAuthor {
-            return Ok(times < u64::MAX);
+            return Ok(self.estimate(&times(locator, of)).await? < u64::MAX);
         }
         let events = format!("SELECT created_at FROM bigbrotr.events WHERE {stored}");
-        Ok(times < self.estimate(&events).await?)
+        let events = self.estimate(&events).await?;
+        let few = FEW.saturating_mul(of.len().try_into().unwrap_or(u64::MAX));
+        Ok(events > few && self.estimate(&times(locator, of)).await? < events)
     }
 
     /// The rows that the engine takes for `sql`, `u64::MAX` where they are more than its user may read.

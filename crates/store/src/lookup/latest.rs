@@ -10,9 +10,7 @@ use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
 use serde::Deserialize;
 
-use super::current::{
-    AT_ONCE, FUTURE_MS, Key, Version, WHOLE_TEXT, is_text, key, list, of_authors, unhex,
-};
+use super::current::{FUTURE_MS, Key, Version, WHOLE_TEXT, is_text, key, list, of_authors, unhex};
 use super::evidence::DAY_MS;
 use super::{Door, LookupError, Reads};
 use crate::ch_error;
@@ -33,15 +31,19 @@ struct Best {
     is_open: bool,
 }
 
-/// The most of the coordinates `of` that one read takes: those without a `d` have a short text.
+/// How many of the first ones of `of` one read takes, at least one: as many as the text of a statement has room for, which
+/// the engine takes up to 262,144 bytes long (`max_query_size`).
 pub fn at_once(of: &[Coordinate]) -> usize {
-    match of
-        .iter()
-        .all(|c| c.kind.class() == Some(KindClass::Replaceable))
-    {
-        true => 1_000,
-        false => AT_ONCE,
-    }
+    let mut text = 0;
+    let fits = |c: &&Coordinate| {
+        // the key in `current` and in `events`; of an address also its hash and its rows in `tags` and `by_arrival`
+        text += match c.kind.class() {
+            Some(KindClass::Addressable) => 440 + 2 * is_text("value", &c.d, 0).len(),
+            _ => 200,
+        };
+        text <= 250_000
+    };
+    of.iter().take_while(fits).count().max(1)
 }
 
 /// The condition on the column `kind` that it has versions, as `Kind::has_versions`.

@@ -1826,7 +1826,10 @@ impl<'q> Reads<'q> {
             return Ok(current);
         }
         let day = self.last_day(f).await?;
-        for part in of.chunks(at_once(of)) {
+        let mut others = of;
+        while !others.is_empty() {
+            let part;
+            (part, others) = others.split_at(at_once(others));
             // the engine takes 0 for no limit
             let room = (self.budget.max_rows_to_read - self.kept.0).saturating_sub(self.spent);
             if room == 0 {

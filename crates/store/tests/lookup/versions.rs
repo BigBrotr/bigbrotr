@@ -773,3 +773,67 @@ async fn a_newer_version_that_is_being_stored_is_the_current_one() {
     let got = versions[0].current.map(|v| v.id);
     assert_eq!((versions[0].stored, got), (2, Some(id(&new.id))));
 }
+
+// Property: a list that is longer than the text of one statement is read in several, and each current version is found: 700
+// addresses with a `d` of 0 to 299 bytes, and one kind of 2,000 authors. A page of 500 with short ones is one statement.
+// Source of truth: the events written here, one for each address, and the limit of the engine, which refuses a longer text.
+#[tokio::test]
+async fn a_list_is_cut_by_the_length_of_its_text() {
+    let db = fixture::database().await;
+    let day = u64::from(fixture::INS) * 86_400;
+    let addresses = (0..700).map(|n| {
+        (
+            30_023,
+            hex_of(2, n % 7),
+            format!("{}{n}", "k".repeat(n as usize % 296)),
+        )
+    });
+    let authors = (0..2_000).map(|n| (0, hex_of(3, n), String::new()));
+    for (asked, reads) in [
+        (addresses.collect::<Vec<_>>(), 3..=4),
+        (authors.collect(), 2..=2),
+    ] {
+        let events: Vec<Ev> = (0..)
+            .zip(&asked)
+            .map(|(n, (kind, author, d))| {
+                let mut e = Ev::new(&hex_of(1, n), author, *kind, day + n);
+                e.tags = vec![vec!["d".to_owned(), d.clone()]];
+                e
+            })
+            .collect();
+        let rec = Rec {
+            events: events.clone(),
+            ..Rec::default()
+        };
+        rec.write(&db).await;
+        let of: Vec<Coordinate> = asked
+            .iter()
+            .map(|(kind, author, d)| Coordinate {
+                kind: Kind(*kind),
+                pubkey: key(author),
+                d: d.clone(),
+            })
+            .collect();
+        let store = db.store_as(&db.reader().await).await;
+        let (mut rest, mut got, mut n) = (of.as_slice(), Vec::new(), 0);
+        while !rest.is_empty() {
+            let part;
+            (part, rest) = rest.split_at(lookup::at_once(rest));
+            let door = lookup::Door::from(&store);
+            let (current, _) = door.current(fixture::INS - 1, part).await.unwrap();
+            got.extend(current.into_iter().map(|v| v.map(|v| hex::encode(v.id.0))));
+            n += 1;
+        }
+        let want: Vec<_> = events.into_iter().map(|e| Some(e.id)).collect();
+        assert_eq!(got, want);
+        assert!(reads.contains(&n), "{n}");
+    }
+    let short: Vec<Coordinate> = (0..500)
+        .map(|n| Coordinate {
+            kind: Kind(30_023),
+            pubkey: key(&hex_of(2, n)),
+            d: format!("article-{n}"),
+        })
+        .collect();
+    assert_eq!(lookup::at_once(&short), 500);
+}

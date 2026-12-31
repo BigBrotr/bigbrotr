@@ -950,20 +950,22 @@ async fn limits_run() {
     // The address reads ran under the budget, on the path of `coordinates` and on the path of `ids` with `coordinates`:
     // each statement has the time left of the budget as its time limit (over the 600 s that the profile of the reader sets
     // by itself), and a row limit, that of the budget or what the versions may take of it. Their number does not follow the
-    // number of coordinates: the current versions of 1,000 addresses are read 200 at a time, those from the future with
-    // them, so 5 reads for each of 12 requests (for each of the two filters page 1 and page 2 in `walk`, twice, and the
-    // count; and the page and the count of the ids), after one of the last closed day. A page has 2 reads
+    // number of coordinates: the current versions of 1,000 addresses are read in two statements, as many as the text of one
+    // has room for, and once more for the 10 whose newest one is from the future, so 3 reads for each of 12 requests (for
+    // each of the two filters page 1 and page 2 in `walk`, twice, and the count; and the page and the count of the ids),
+    // after one of the last closed day. A page has 2 reads
     // of its bodies and 2 of the marks of its 500 items, a count 2 of the bodies. These need no estimate: one granule of
     // 8,192 rows and three of 1,024 for each item are 5.6 M rows in one part and 90 M in 16, which the row limit of the
     // budget holds.
     let reader = db.reader().await;
     let of_address = "startsWith(log_comment, 'query address ')";
     let of_ids = "startsWith(log_comment, 'query id_index ')";
-    let of_versions = "query LIKE '%WITH since AS (%' AND query NOT LIKE '%query_log%'";
+    let of_versions = "(query LIKE '%maxIf(v, is_sure)%' OR query LIKE '%WITH since AS (%') \
+                       AND query NOT LIKE '%query_log%' AND query_kind = 'Select'";
     for (cond, n, is_all) in [
         (of_address, 8 * 5 + 2 * 3, true),
         (of_ids, 2, false),
-        (of_versions, 12 * 5, true),
+        (of_versions, 12 * 3, true),
     ] {
         let log: Vec<(String, String, String)> = db
             .query_log(
@@ -1187,8 +1189,8 @@ async fn budget_refuses_before_running() {
     // estimated every time, and `events` in key order first, for the hour and four halves. A count: the whole range, 1970 to
     // `until`, by each path, then by the best one, with its halves for the `since` that fits: 31 down to one second of
     // `by_time`, whose granule never does, and 23 to the last granule of `events`, of 226 rows, and the look for an event in
-    // it. The page of `ids` with `coordinates` read the `id_index` rows and the body of its id, and ended at the versions,
-    // which the engine refused as it did for the pages of the address (below); then the page inside the budget: the estimate of the range of `by_time`, its batch,
+    // it. An address read the last closed day, and ended at the versions, which the engine refused (below). The page of `ids`
+    // with `coordinates` read the `id_index` rows and the body of its id before that; then the page inside the budget: the estimate of the range of `by_time`, its batch,
     // then the bodies and their marks. A read by a few keys has no estimate
     let mut expected = vec!["query by_time estimate"; 1 + 13];
     expected.extend(["query by_time estimate"; 1 + 31]);
@@ -1203,10 +1205,12 @@ async fn budget_refuses_before_running() {
     expected.extend(paths);
     expected.extend([paths[0]; 1 + 23]);
     expected.push("query events_key read");
+    expected.extend(["query address read"; 4]);
     expected.extend([
         "query id_index estimate",
         "query id_index read",
         "query id_index estimate",
+        "query id_index read",
         "query id_index read",
         "query by_time estimate",
         "query by_time read",
