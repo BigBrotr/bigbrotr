@@ -39,14 +39,7 @@ CREATE USER collect IDENTIFIED WITH sha256_hash BY '{ch_collect}' SETTINGS use_s
 -- maintain or migrate fills.
 GRANT SELECT, INSERT ON bigbrotr.* TO collect;
 REVOKE
-    INSERT ON bigbrotr.relay_state_log,
-    INSERT ON bigbrotr.check_day, INSERT ON bigbrotr.kinds, INSERT ON bigbrotr.headline_log,
-    INSERT ON bigbrotr.deletion_log, INSERT ON bigbrotr.seen_day, INSERT ON bigbrotr.facet_month,
-    INSERT ON bigbrotr.facet_day, INSERT ON bigbrotr.cited_day, INSERT ON bigbrotr.author_volume_month,
-    INSERT ON bigbrotr.author_month_work, INSERT ON bigbrotr.author_cohort, INSERT ON bigbrotr.author_dist,
-    INSERT ON bigbrotr.holder_month, INSERT ON bigbrotr.holder_groups, INSERT ON bigbrotr.relay_list_stats,
-    INSERT ON bigbrotr.relay_first, INSERT ON bigbrotr.restricted_served, INSERT ON bigbrotr.relay_census_day,
-    INSERT ON bigbrotr.relay_reach
+    INSERT ON bigbrotr.relay_state_log, INSERT ON bigbrotr.check_day, INSERT ON bigbrotr.kinds
   FROM collect;
 
 -- What the governor and doctor read in the collect service (docs/spec/flow.md#governor, docs/spec/cli.md#doctor): the
@@ -167,14 +160,13 @@ CREATE USER reader_public IDENTIFIED WITH sha256_hash BY '{ch_reader_public}' SE
 -- reads every row. {restricted_kinds} is the list of the binary, the one of docs/spec/collect.md#restricted. A granted
 -- table with a kind beside an id or an author belongs here: the test schema::public::policy_on_each_table reads the columns.
 CREATE ROW POLICY restricted ON
-    bigbrotr.events, bigbrotr.presence_changes, bigbrotr.by_time, bigbrotr.by_arrival, bigbrotr.current, bigbrotr.list_span,
-    bigbrotr.selective_absence_author
+    bigbrotr.events, bigbrotr.presence_changes, bigbrotr.by_time, bigbrotr.by_arrival, bigbrotr.current, bigbrotr.list_span
   USING kind NOT IN ({restricted_kinds}) TO reader_public;
 
 -- The tables whose key starts with an id or a person: the hidden rows are a partition, so that the rows of a read do not
 -- tell that the id is there, or how many this person has (docs/spec/api.md#restricted-cost).
 CREATE ROW POLICY restricted ON
-    bigbrotr.id_index, bigbrotr.tags, bigbrotr.by_author, bigbrotr.author_relay, bigbrotr.author_kind
+    bigbrotr.id_index, bigbrotr.tags, bigbrotr.by_author, bigbrotr.author_kind
   USING restricted = 0 TO reader_public;
 
 -- What an answer to an anonymous request reads, by name: the tables and views of the statements of the core, and what
@@ -183,30 +175,17 @@ CREATE ROW POLICY restricted ON
 -- (`<table>_next`, `<table>_slice`, `<table>_part`) too, where no policy holds, because a policy goes by the name of its
 -- table. The test schema::public::the_grants_are_what_an_answer_reads compares the list with the statements.
 GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.presence_changes, SELECT ON bigbrotr.readings,
-    SELECT ON bigbrotr.read_pieces, SELECT ON bb.reading,
-    SELECT ON bigbrotr.relays, SELECT ON bigbrotr.config_log, SELECT ON bigbrotr.id_index,
-    SELECT ON bigbrotr.tags, SELECT ON bigbrotr.by_time, SELECT ON bigbrotr.by_author, SELECT ON bigbrotr.by_arrival,
-    SELECT ON bigbrotr.relay_canon, SELECT ON bigbrotr.prune_log, SELECT ON bigbrotr.imports,
-    SELECT ON bigbrotr.derived_state, SELECT ON bigbrotr.relay_state_log, SELECT ON bigbrotr.rounds,
-    SELECT ON bigbrotr.checks, SELECT ON bigbrotr.docs, SELECT ON bigbrotr.certs, SELECT ON bigbrotr.ip_info,
-    SELECT ON bigbrotr.relay_latest, SELECT ON bigbrotr.relay_health_day, SELECT ON bigbrotr.kind_day,
-    SELECT ON bigbrotr.relay_day, SELECT ON bigbrotr.relay_kind_month, SELECT ON bigbrotr.relay_span,
-    SELECT ON bigbrotr.relay_lag, SELECT ON bigbrotr.replication, SELECT ON bigbrotr.author_kind, SELECT ON bigbrotr.coverage_span,
-    SELECT ON bigbrotr.coverage_month, SELECT ON bigbrotr.active_authors, SELECT ON bigbrotr.current,
-    SELECT ON bigbrotr.deletion, SELECT ON bigbrotr.list_span, SELECT ON bigbrotr.write_relay_span,
-    SELECT ON bigbrotr.author_relay, SELECT ON bigbrotr.relay_declared, SELECT ON bigbrotr.overlap,
-    SELECT ON bigbrotr.seen_only_here, SELECT ON bigbrotr.replication_month, SELECT ON bigbrotr.delay_first,
-    SELECT ON bigbrotr.kinds, SELECT ON bigbrotr.headline_log, SELECT ON bigbrotr.deletion_log, SELECT ON bigbrotr.seen_day,
-    SELECT ON bigbrotr.cited_day, SELECT ON bigbrotr.author_volume_month, SELECT ON bigbrotr.author_cohort,
-    SELECT ON bigbrotr.author_dist, SELECT ON bigbrotr.relay_reach, SELECT ON bigbrotr.arrival_spread,
-    SELECT ON bigbrotr.deletion_compliance, SELECT ON bigbrotr.no_holder_left,
-    SELECT ON bigbrotr.selective_absence, SELECT ON bigbrotr.selective_absence_author,
+    SELECT ON bigbrotr.read_pieces, SELECT ON bb.reading, SELECT ON bigbrotr.relays, SELECT ON bigbrotr.config_log,
+    SELECT ON bigbrotr.id_index, SELECT ON bigbrotr.tags, SELECT ON bigbrotr.by_time, SELECT ON bigbrotr.by_author,
+    SELECT ON bigbrotr.by_arrival, SELECT ON bigbrotr.relay_canon, SELECT ON bigbrotr.prune_log,
+    SELECT ON bigbrotr.imports, SELECT ON bigbrotr.derived_state, SELECT ON bigbrotr.relay_state_log,
+    SELECT ON bigbrotr.rounds, SELECT ON bigbrotr.checks, SELECT ON bigbrotr.docs, SELECT ON bigbrotr.certs,
+    SELECT ON bigbrotr.ip_info, SELECT ON bigbrotr.relay_latest, SELECT ON bigbrotr.relay_health_day,
+    SELECT ON bigbrotr.author_kind, SELECT ON bigbrotr.current, SELECT ON bigbrotr.deletion,
+    SELECT ON bigbrotr.list_span, SELECT ON bigbrotr.write_relay_span, SELECT ON bigbrotr.kinds,
     SELECT ON bigbrotr.author_counts, SELECT ON bigbrotr.rank_runs, SELECT ON bigbrotr.rank,
     SELECT ON bigbrotr.relay_list, SELECT ON bigbrotr.one_time_kinds, SELECT ON bb.event,
-    SELECT ON bigbrotr.nip11_facts, SELECT ON bigbrotr.stored_facts, SELECT ON bigbrotr.off_days, SELECT ON bigbrotr.relay_names,
-    SELECT ON bigbrotr.relay_list_stats, SELECT ON bigbrotr.relay_removal_month,
-    SELECT ON bigbrotr.relay_first, SELECT ON bigbrotr.restricted_served, SELECT ON bigbrotr.check_day,
-    SELECT ON bigbrotr.zap_month, SELECT ON bigbrotr.zap_signer_month, SELECT ON bigbrotr.relay_census_day,
-    SELECT ON bigbrotr.holder_month, SELECT ON bigbrotr.hosts
+    SELECT ON bigbrotr.nip11_facts, SELECT ON bigbrotr.stored_facts, SELECT ON bigbrotr.off_days,
+    SELECT ON bigbrotr.relay_names, SELECT ON bigbrotr.check_day, SELECT ON bigbrotr.hosts
   TO reader_public;
 GRANT dictGet ON bigbrotr.canon TO reader_public;
