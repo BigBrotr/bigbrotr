@@ -65,7 +65,7 @@ async fn there(db: &TempDb) -> BTreeSet<(String, u32)> {
 }
 
 // Property: once each relay was read to its first second, the record has all that each of them holds, each event once, and
-// says of nothing that it went; so it is after kills at moments that the clock of the run draws. Source of truth: the corpus
+// says of nothing that it went; so it is after three kills in the middle of it. Source of truth: the corpus
 // of the relays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn all_that_a_relay_has_is_in_the_record() {
@@ -74,29 +74,26 @@ async fn all_that_a_relay_has_is_in_the_record() {
     let net = relays(&corpus).await;
     let env = env(&db, &urls(&net));
     let run = || Collect::spawn(&env, &[], Stdio::null());
-    for ms in [150, 600, 1_500] {
+    let done = async || count(&db, DONE).await;
+    for ms in [0, 100, 400] {
         let c = run();
-        let stored = async || count(&db, "SELECT count() FROM events").await;
+        let stored = async || count(&db, "SELECT count() FROM presence_changes").await;
         let before = stored().await;
-        wait_until("history gives events", &c, || async {
-            stored().await > before || count(&db, DONE).await == 5
+        wait_until("history gives copies", &c, || async {
+            stored().await > before || done().await == 5
         })
         .await;
         tokio::time::sleep(Duration::from_millis(ms)).await;
         c.kill();
+        let done = done().await;
+        assert!(done < 5, "the kill after {ms} ms came when all was read");
     }
     let c = run();
-    wait_until("each relay is read", &c, || async {
-        count(&db, DONE).await == 5
-    })
-    .await;
+    wait_until("each relay is read", &c, || async { done().await == 5 }).await;
     let (status, log) = c.term().await;
-    assert!(status.success(), "{log}");
+    assert!(status.success(), "{status}; log:\n{log}");
 
-    assert_eq!(
-        there(&db).await,
-        copies(&corpus, &relay_ids(&db, &net).await)
-    );
+    assert_eq!(there(&db).await, held(&db, &net, &corpus).await);
     for (what, sql) in [
         ("went", "SELECT count() FROM presence_changes WHERE seq > 0"),
         (
