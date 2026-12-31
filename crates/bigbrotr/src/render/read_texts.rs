@@ -732,6 +732,23 @@ pub(crate) fn references() -> Vec<Reference> {
     let replication: ReplicationDoc = with_kinds("stats.replication", asked, &[20_001], &[445]);
     let volume: AuthorVolumeDoc = with_kinds("stats.author_volume", asked, &[20_001], &[445]);
     let delay: StatsDelayDoc = with_kinds("stats.delay", "kinds 1,20001", &[20_001], &[]);
+    // live began on 20 November, and a note is dated in a month that has not begun
+    let in_part: StatsDelayDoc = changed("stats.delay", |doc| {
+        doc["range"]["until"] = "2027-01".into();
+        let items = doc["items"].as_array_mut().unwrap();
+        (items[0]["p50_s"], items[0]["p95_s"]) = (Value::Null, Value::Null);
+        items[0]["live_from"] = "2026-11-20".into();
+        let mut ahead = items[0].clone();
+        (ahead["month"], ahead["live_from"]) = ("2027-01".into(), Value::Null);
+        (ahead["events"], ahead["events_live"]) = (1.into(), 1.into());
+        ahead["buckets"] = json!([{ "from_s": null, "to_s": 0, "late": "no", "events": 1 }]);
+        items.push(ahead);
+        let cite = doc["cite"].as_str().unwrap();
+        let cite = cite.replace("--month 2026-11", "--since 2026-11 --until 2027-01");
+        doc["cite"] = cite
+            .replace("delay 2026-11", "delay 2026-11..2027-01")
+            .into();
+    });
     let vanish: DeletionsDoc = changed("stats.deletions", |doc| {
         doc["skipped_kinds"] = json!([62]);
         let items = doc["items"].as_array_mut().unwrap();
@@ -788,6 +805,12 @@ pub(crate) fn references() -> Vec<Reference> {
             "stats/delay-left-out",
             "bigbrotr stats delay --month 2026-11 --kinds 1,20001",
             &delay,
+            page,
+        ),
+        Reference::new(
+            "stats/delay-in-part",
+            "bigbrotr stats delay --since 2026-11 --until 2027-01 --kinds 1",
+            &in_part,
             page,
         ),
         Reference::new(
@@ -1675,10 +1698,17 @@ fn first_screen_fits() {
         }
         (item["missing_share"], item["missing"]) = (json!(1.0), json!({}));
         let item = &mut doc["items"][1];
-        (item["expected"], item["authors_standing_out"]) = (99_990_000_u64.into(), 0.into());
-        (item["refused_or_never"], item["audited"]) = (0.into(), 0.into());
-        (item["removed"], item["missing_share"]) = (Value::Null, Value::Null);
-        item["missing"] = json!({ "removed": "not_audited", "missing_share": "not_audited" });
+        (item["expected"], item["audited"]) = (99_990_000_u64.into(), 0.into());
+        item["missing"] = json!({});
+        for field in [
+            "removed",
+            "missing_share",
+            "refused_or_never",
+            "authors_standing_out",
+        ] {
+            item[field] = Value::Null;
+            item["missing"][field] = "not_audited".into();
+        }
         doc["authors"] = json!([]);
     });
     fits("stats selective-absence", &page(&doc, &TTY));

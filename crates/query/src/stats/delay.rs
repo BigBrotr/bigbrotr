@@ -14,6 +14,7 @@ use super::frame::{Frame, Origin, Reads, Start, Tables, bad};
 use super::groups::Sort;
 use crate::cost::answered;
 use crate::denominator::{month_name, month_of};
+use crate::error::date;
 use crate::{Budget, Query, ReadError};
 
 pub(super) const TABLES: Tables = Tables {
@@ -72,11 +73,14 @@ pub async fn delay(
         let next = found.last().filter(|_| has_next);
         let next = next.map(|e| frame.next([e.start.into(), e.group.into()]));
         let mut histograms = histograms(r, &found, frame.day).await?;
+        let live_days = live_days(r, &found, frame.day).await?;
 
         let items = found.iter().filter_map(|e| {
             let month = month_of(e.start);
             let histogram = histograms.remove(&(month, e.group)).unwrap_or_default();
-            Delay::of(month_name(month), e.group, e.events, &histogram)
+            let live_from = live_days.iter().find(|day| **day >= e.start);
+            let live_from = live_from.map(|day| date((*day).into()));
+            Delay::of(month_name(month), e.group, e.events, &histogram, live_from)
         });
         let items = items.collect();
         let mut missing = Missing::default();
@@ -97,6 +101,18 @@ pub async fn delay(
         })
     })
     .await
+}
+
+/// The insert days up to `cut` on which an event had its first live arrival, in their order, from the first month of the
+/// page `of` on. A day is of every kind: one that is rare says nothing of whether live ran.
+async fn live_days(r: Reads<'_>, of: &[PerGroup], cut: u16) -> Result<Vec<u16>, ReadError> {
+    let Some(first) = of.iter().map(|e| e.start).min() else {
+        return Ok(Vec::new());
+    };
+    let sql = format!(
+        "SELECT DISTINCT ins FROM bigbrotr.delay_first WHERE n > 0 AND ins BETWEEN {first} AND {cut} ORDER BY ins"
+    );
+    r.rows("the days with a live arrival", &sql, &[]).await
 }
 
 /// The events by bucket and class.

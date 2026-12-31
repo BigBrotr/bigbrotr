@@ -11,13 +11,13 @@ const LOG: &str = include_str!("../../../jobs/sql/headline.sql");
 /// The job of the log on the closed insert day `day`, for every headline.
 async fn log(db: &TempDb, day: u16) {
     let target = Target::of(db.store().clickhouse()).await.unwrap();
-    let names = Headline::ALL.map(Headline::as_str).join("', '");
-    let sql = LOG
-        .replace("{d:UInt16}", &day.to_string())
-        .replace("{kept_from:UInt16}", "0")
-        .replace("{now:Int64}", "toInt64(0)")
-        .replace("{names:Array(String)}", &format!("['{names}']"));
-    run(db, &target.statement(&sql)).await;
+    let written = db.clickhouse().query(&target.statement(LOG));
+    let written = written
+        .param("d", day)
+        .param("kept_from", 0)
+        .param("names", Headline::ALL.map(Headline::as_str).as_slice())
+        .param("sent_ms", 0);
+    written.execute().await.unwrap();
 }
 
 // Property: each number that the job writes down is in the list of the headlines, and no other: the answers have

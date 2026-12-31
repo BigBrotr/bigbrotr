@@ -539,7 +539,6 @@ pub(crate) async fn presence_as(
 ) -> Vec<(String, String, String)> {
     let target = Target {
         database: db.name().to_owned(),
-        reads_threads: 1,
     };
     ch.query(&target.statement(&format!(
             "SELECT relay, presence, ifNull(reason, '') FROM bb.presence_of(id = '{}', at = {at_ms}) ORDER BY relay",
@@ -1492,6 +1491,10 @@ async fn drops_pass_engine_limits() {
         format!("GRANT SELECT ON system.storage_policies TO {name}"),
         // The wait of step 3 reads whether a chain insert runs, as `doctor` does (docs/spec/data.md#writer-stopped).
         format!("GRANT SELECT(query_id) ON system.processes TO {name}"),
+        // Without them the user is one of another build (docs/spec/data.md#access-file).
+        format!(
+            "GRANT SELECT ON system.macros, SELECT(name, type) ON system.user_directories TO {name}"
+        ),
     ] {
         ch.query(&sql).execute().await.unwrap();
     }

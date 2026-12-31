@@ -32,7 +32,7 @@ use bigbrotr_store::ops::repair::{self, Blocks};
 use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::open_epoch::BodyWriter;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
-use bigbrotr_store::pg::rows::status_hour::{Hour, hour_of};
+use bigbrotr_store::pg::rows::status_hour::{Hour, Samples, hour_of};
 use bigbrotr_store::{Error, Store};
 use tokio::task::JoinHandle;
 
@@ -100,7 +100,7 @@ pub(crate) struct Maintain<'a> {
     pub(crate) undelivered: Vec<Change>,
     /// The UTC hour, in hours since 1970, whose row is written, and the samples that this process gave it
     /// (docs/spec/flow.md#hours).
-    pub(crate) hour: Option<(i32, [bool; 3])>,
+    pub(crate) hour: Option<(i32, Samples)>,
     /// The shared schema lock; `None` while a `migrate` is announced, or before the first tick took it.
     pub(crate) lock: Option<SchemaLock>,
     /// PostgreSQL did not give the lock at this tick, with no `migrate` that is announced.
@@ -631,7 +631,7 @@ impl Maintain<'_> {
     }
 
     /// The growth of the last 7 days at `now`, after the first tick of a UTC hour wrote its row, or a later one gave it a
-    /// sample that it did not have.
+    /// sample that it did not have or a higher delay.
     async fn growth(
         &mut self,
         now: SystemTime,
@@ -642,7 +642,7 @@ impl Maintain<'_> {
         let given = self.hour.filter(|(of, _)| *of == hour);
         let written = if let Some((_, given)) = given {
             let row = of_hour(now, rows, 0);
-            let both = [0, 1, 2].map(|k| given[k] || row.samples()[k]);
+            let both = given.with(&row);
             if both == given {
                 Ok(both)
             } else {
@@ -655,7 +655,10 @@ impl Maintain<'_> {
                     let row = of_hour(now, rows, disk::table_bytes(&parts));
                     let put = self.coordination.put_hour(&row).await;
                     // a row from before a restart: which samples it has is not known
-                    put.map(|is_new| row.samples().map(|has| has && is_new))
+                    put.map(|is_new| match is_new {
+                        true => Samples::default().with(&row),
+                        false => Samples::default(),
+                    })
                 }
                 Some(Err(e)) => Err(e),
             }

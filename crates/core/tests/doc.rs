@@ -4202,12 +4202,18 @@ fn v08_unknown_is_never_zero() {
     }
 
     // With none of the expected events audited `removed` is not known, never 0, and the share stays while some were
-    // refused; with nothing refused either, no share; with nothing expected both are known.
+    // refused; with nothing refused either, no number of the item is known; with nothing expected all are.
     let removed = ("removed", MissingWord::NotAudited);
-    let share = ("missing_share", MissingWord::NotAudited);
+    let whole = [
+        "removed",
+        "missing_share",
+        "refused_or_never",
+        "authors_standing_out",
+    ]
+    .map(|field| (field, MissingWord::NotAudited));
     for ((expected, refused, gone, audited), known, of_expected, words) in [
         ((800, 640, 0, 0), None, Some(0.8), vec![removed]),
-        ((800, 0, 0, 0), None, None, vec![removed, share]),
+        ((800, 0, 0, 0), None, None, whole.to_vec()),
         ((800, 0, 0, 10), Some(0), Some(0.0), vec![]),
         ((800, 100, 100, 200), Some(100), Some(0.25), vec![]),
         ((0, 0, 0, 0), Some(0), None, vec![]),
@@ -4219,7 +4225,8 @@ fn v08_unknown_is_never_zero() {
             (known, of_expected),
             "{expected} {refused} {audited}"
         );
-        assert_eq!(not_audited(expected, of, part), words);
+        let refused = (expected == 0 || part.is_some()).then_some(refused);
+        assert_eq!(not_audited(of, refused).collect::<Vec<_>>(), words);
     }
 
     // `still_served`: null with its word, and neither alone; a 0 that was measured stays a 0.
@@ -4479,14 +4486,23 @@ mod stats {
 
 /// Property: the item of `delay` has the total of its histogram, and the buckets that hold the nearest-rank median and
 /// 95th percentile; a bucket is `-1` before `created_at`, 0 the same second, i from 2^(i-1) to 2^i seconds, and any
-/// other value of the column is no item; with no live arrival there is no percentile. Source of truth: the numbers by
-/// hand, and the golden document, whose numbers were computed from its buckets with Python.
+/// other value of the column is no item; with no live arrival there is no percentile, and none in a month that live did not
+/// hear from its first day. Source of truth: the numbers by hand, and the golden document, whose numbers were computed from
+/// its buckets with Python.
 #[test]
 fn delay_numbers_from_the_histogram() {
-    let of = |histogram: &[(i8, Late, u64)]| {
+    let since = |histogram: &[(i8, Late, u64)], day: Option<&str>| {
         let histogram = histogram.iter().map(|(b, late, n)| ((*b, *late), *n));
-        Delay::of("2026-11".to_owned(), 1, 100, &histogram.collect())
+        let live_from = day.map(str::to_owned);
+        Delay::of(
+            "2026-11".to_owned(),
+            1,
+            100,
+            &histogram.collect(),
+            live_from,
+        )
     };
+    let of = |histogram: &[(i8, Late, u64)]| since(histogram, Some("2026-11-01"));
     let bounds = |b: Option<DelayBounds>| b.map(|b| (b.from_s(), b.to_s()));
     let numbers = |histogram: &[(i8, Late, u64)]| {
         let d = of(histogram).unwrap();
@@ -4504,6 +4520,12 @@ fn delay_numbers_from_the_histogram() {
     let early = (100, 3, Some((None, 0)), Some((None, 0)));
     assert_eq!(numbers(&[(-1, Late::No, 3), (2, Late::No, 0)]), early);
     assert_eq!(numbers(&[]), (100, 0, None, None));
+    for day in [Some("2026-11-02"), Some("2026-12-29"), None] {
+        let part = since(&twenty, day).unwrap();
+        assert_eq!((part.p50_s, part.p95_s), (None, None), "{day:?}");
+        assert_eq!((part.events_live, part.live_from.as_deref()), (20, day));
+        assert_eq!(part.buckets, of(&twenty).unwrap().buckets);
+    }
     assert_eq!(of(&[(2, Late::No, 0)]).unwrap().buckets, []);
     assert_eq!(bounds(DelayBounds::of(63)), Some((Some(1 << 62), 1 << 63)));
     for b in [-2, 64, i8::MIN, i8::MAX] {
@@ -4527,6 +4549,7 @@ fn delay_numbers_from_the_histogram() {
         item.kind,
         item.events,
         &histogram.collect(),
+        item.live_from.clone(),
     );
     assert_eq!(again.as_ref(), Some(item));
 }

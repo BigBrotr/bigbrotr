@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use bigbrotr_core::kinds::RESTRICTED;
-use bigbrotr_store::migrations::{CLICKHOUSE, STATISTICS, VIEWS, statements, view};
+use bigbrotr_store::migrations::access::ACCESS;
+use bigbrotr_store::migrations::{self, CLICKHOUSE, STATISTICS, VIEWS, statements, view};
 use bigbrotr_store::testkit::TempDb;
 use regex::Regex;
 
@@ -198,7 +199,7 @@ async fn public_memory_makes_no_read_wait() {
     let public = db.reader_public().await;
     db.clickhouse()
         .query(&format!(
-            "ALTER USER {public} SETTINGS PROFILE 'bb_public', max_execution_time = 0, max_rows_to_read = 0, \
+            "ALTER USER {public} MODIFY SETTINGS max_execution_time = 0, max_rows_to_read = 0, \
              max_memory_usage = 400000000, max_memory_usage_for_user = 400000000"
         ))
         .execute()
@@ -300,56 +301,6 @@ async fn operator_scans_stop_no_public_read() {
     assert_eq!(answer, Ok(vec!["500000".to_owned()]));
 }
 
-// Property: the schema file gives `reader_public` the profile, the workload, the login, the grants and the row policies of the
-// specification, word for word but for the password and the CPU share, which `migrate` writes. Source of truth: the
-// SQL block of docs/spec/api.md#sql-limits.
-#[test]
-fn public_reader_is_the_one_of_the_spec() {
-    // A statement is one line, with no comment and no space that the engine does not need.
-    let plain = |sql: &str| -> String {
-        let code: Vec<&str> = sql
-            .lines()
-            .map(|l| l.split_once("--").map_or(l, |(code, _)| code))
-            .flat_map(str::split_whitespace)
-            .collect();
-        code.join(" ")
-    };
-    let public = |sql: &str| -> Vec<String> {
-        statements(sql)
-            .into_iter()
-            .map(plain)
-            .filter(|s| {
-                ["bb_public", "reader_public", "reads_public"]
-                    .iter()
-                    .any(|n| s.contains(n))
-            })
-            .map(|s| {
-                s.replace("BY {password:String}", "BY '…'")
-                    .replace("{quarter_threads:UInt64}", "7")
-                    .replace("{restricted_kinds}", "4, 78, 1059, 30078")
-            })
-            // the list of the grants is in the file alone
-            .map(|s| match s.split_once(", ") {
-                Some((first, _)) if first == "GRANT SELECT ON bigbrotr.events" => {
-                    format!("{first}, … TO reader_public")
-                }
-                _ => s,
-            })
-            .collect()
-    };
-    let api = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/spec/api.md");
-    let api = std::fs::read_to_string(api).unwrap();
-    let block = api
-        .split_once("<a id=\"sql-limits\"></a>")
-        .and_then(|(_, rest)| rest.split_once("```sql\n"))
-        .and_then(|(_, rest)| rest.split_once("```"))
-        .map(|(block, _)| block)
-        .unwrap();
-    let file = public(&VIEWS);
-    assert_eq!(file.len(), 9, "{file:#?}");
-    assert_eq!(file, public(block));
-}
-
 /// What the core reads for the operator or for collect alone, each with its use: no grant of the anonymous reader.
 const OF_THE_OPERATOR: [(&str, &str); 2] = [
     (
@@ -420,7 +371,7 @@ fn a_statement_of_the_core_has_no_setting() {
 // no public read needs is red too. The core has the name of a table in a statement or as a constant that goes into one,
 // or it calls a function `Store::<name>` with the client of its request, as the relay document does for `rounds`.
 // Source of truth: the text of the core (`crates/query/src`, `store::lookup`, `store::coverage`) with its files of SQL
-// and those functions, the views of the schema file, and `OF_THE_OPERATOR`.
+// and those functions, the views of `views.sql`, and `OF_THE_OPERATOR`.
 #[test]
 fn the_grants_are_what_an_answer_reads() {
     let statements = [CLICKHOUSE[0].sql, STATISTICS.as_str(), VIEWS.as_str()]
@@ -467,6 +418,9 @@ fn the_grants_are_what_an_answer_reads() {
             .unwrap_or_else(|| panic!("no function Store::{name}"))
             .0;
     }
+    for question in bigbrotr_core::questions::QUESTIONS {
+        core += question.select;
+    }
     let texts = named(&core, &sent);
     assert!(texts.contains("bb.sightings_of"), "{texts:?}");
     let core = sent.replace_all(&core, "");
@@ -483,7 +437,8 @@ fn the_grants_are_what_an_answer_reads() {
         }
     }
 
-    let grant = statements
+    let rights = migrations::statements(ACCESS);
+    let grant = rights
         .iter()
         .find(|s| s.contains("GRANT SELECT") && s.ends_with("TO reader_public"));
     let on = Regex::new(r"SELECT ON (bigbrotr\.|bb\.)(\w+)").unwrap();

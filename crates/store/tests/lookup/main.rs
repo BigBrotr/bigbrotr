@@ -37,7 +37,6 @@ use fixture::{DAY, Ev, HOUR, INS, NOW_MS, Rec, S0, Sg, Ss, hex_of, instant};
 fn views(db: &TempDb, sql: &str) -> String {
     Target {
         database: db.name().to_owned(),
-        reads_threads: 1,
     }
     .statement(sql)
 }

@@ -48,8 +48,8 @@ pub struct StatusHour {
     /// The hours that `events` is the count of: fewer than those of the period when a row at one of its ends is missing, as
     /// on the day on which the installation began, and for the period of now those that ended. Null with `events`.
     pub events_hours: Option<u32>,
-    /// From the receipt of a live event to its row in ClickHouse, in milliseconds: the 95th percentile at one tick of
-    /// each hour, and the highest of them. Live events only, never history. Null also with no live event, and, together
+    /// From the receipt of a live event to its row in ClickHouse, in milliseconds: the 95th percentile of the slowest
+    /// minute of the period. Live events only, never history. Null also with no live event, and, together
     /// with `memory_bytes`, where nothing was measured.
     pub delay_p95_ms: Option<u64>,
     /// The lowest free space of the volume, in bytes.

@@ -180,6 +180,77 @@ async fn views_of_another_build_say_migrate() {
     }
 }
 
+// status::rights_of_another_build_say_the_two_commands. Property: beside a ClickHouse that started with the rights of
+// another build, as in an upgrade before its `up -d`, `status` says so with the two commands that mend it, `health` is not
+// ready, and `migrate` is refused with exit 2 and the same commands. The two steps of the upgrade itself go on: `config env`
+// writes the file that ClickHouse starts with next, and `migrate --dry-run` says that the rights wait. A login that this
+// ClickHouse refuses is said in the same way. A record of another build in PostgreSQL comes before both, and `config env`
+// writes nothing then. Source of truth: docs/spec/data.md#access-file, docs/spec/deploy.md#upgrade; a server of this test
+// with the mark of another build in its configuration, and the ledger row changed here.
+#[tokio::test]
+async fn rights_of_another_build_say_the_two_commands() {
+    let f = Folder::new(TempDb::postgres_only().await).await;
+    f.runs(&f.load("")).await;
+    let folder = f.dir.join("conf.d");
+    fs::create_dir(&folder).unwrap();
+    let mark = "<clickhouse><user_directories replace=\"replace\"><users_xml><path>users.xml</path></users_xml>\
+                <memory><name>of another build</name></memory></user_directories></clickhouse>";
+    fs::write(folder.join("access.xml"), mark).unwrap();
+    let own = OwnClickHouse::start_configured(&f.dir, &folder);
+    own.docker(&[
+        "exec",
+        own.name(),
+        "clickhouse-client",
+        "--query",
+        "CREATE DATABASE bigbrotr",
+    ]);
+    let ch = format!(
+        "{}/bigbrotr",
+        own.url().replacen("://", "://bigbrotr:bigbrotr@", 1)
+    );
+    let with_url = |ch: &str, args: &[&str]| {
+        let mut command = f.command(args);
+        command.env("BIGBROTR_CLICKHOUSE_URL", ch).output().unwrap()
+    };
+    let asked = |args: &[&str]| with_url(&ch, args);
+    let two_commands = "bigbrotr config env && docker compose up -d";
+    let fix = json!([two_commands]);
+    let verdict = json_of(&asked(&["status", "--json"]))["verdict"].clone();
+    assert_eq!(verdict["state"], "fail", "{verdict}");
+    assert_eq!(verdict["reason"], "SchemaBehind", "{verdict}");
+    assert_eq!(verdict["fix"], fix, "{verdict}");
+    assert_eq!(asked(&["health"]).status.code(), Some(1));
+    let refused = asked(&["migrate", "--json"]);
+    assert_eq!(refused.status.code(), Some(2));
+    let refused = json_of(&refused);
+    assert_eq!(
+        refused["type"], "/docs/problems#schema-mismatch",
+        "{refused}"
+    );
+    assert_eq!(refused["fix"], fix, "{refused}");
+    let plan = json_of(&asked(&["migrate", "--dry-run", "--json"]));
+    assert_eq!(plan["access"], "pending", "{plan}");
+    let env = asked(&["config", "env"]);
+    assert_eq!(env.status.code(), Some(0), "{}", stdout(&env));
+
+    let of_no_user = ch.replacen("bigbrotr:bigbrotr@", "bigbrotr:of-another-file@", 1);
+    let verdict = json_of(&with_url(&of_no_user, &["status", "--json"]))["verdict"].clone();
+    assert_eq!(verdict["reason"], "SchemaBehind", "{verdict}");
+    let fix = verdict["fix"][0].as_str().unwrap();
+    assert!(fix.ends_with(two_commands), "{verdict}");
+    let env = with_url(&of_no_user, &["config", "env"]);
+    assert_eq!(env.status.code(), Some(0), "{}", stdout(&env));
+
+    let other = "UPDATE schema_migrations SET sha256 = repeat('0', 64)";
+    f.db.postgres().batch_execute(other).await.unwrap();
+    for ch in [&ch, &of_no_user] {
+        let doc = json_of(&with_url(ch, &["status", "--json"]));
+        assert_eq!(doc["verdict"]["reason"], "SchemaRefused", "{doc}");
+        let env = with_url(ch, &["config", "env"]);
+        assert_eq!(env.status.code(), Some(2), "{}", stdout(&env));
+    }
+}
+
 // status::a_start_beside_a_dead_engine_is_no_restart. Property: a role that starts while ClickHouse does not answer, as
 // each does again and again after a power loss until the engine is up, counts no restart, and neither does the first
 // start of an installation; one that ends at its start beside an engine that answers counts it each time. The same for

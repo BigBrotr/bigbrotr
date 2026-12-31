@@ -34,6 +34,7 @@ services:
     volumes:
       - ${BIGBROTR_DATA:?run bigbrotr init}/clickhouse:/var/lib/clickhouse
       - ./deploy/clickhouse/config.d:/etc/clickhouse-server/config.d:ro
+      - {type: bind, source: ./deploy/clickhouse/config.d/access.xml, target: /etc/clickhouse-server/config.d/access.xml, read_only: true, bind: {create_host_path: false}}   # no start without its users and their rights
       - ./deploy/clickhouse/users.d:/etc/clickhouse-server/users.d:ro
     ports: ["127.0.0.1:${BIGBROTR_SQL_PORT:-8123}:8123"]   # SQL from this computer as reader (BI tools, mcp-clickhouse); every user reachable here needs its password
     healthcheck: {test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8123/ping"], interval: 5s, retries: 30}   # needs no user
@@ -56,7 +57,7 @@ services:
   migrate:                          # v0.1
     <<: *bb
     command: migrate
-    secrets: [ch_admin, ch_collect, ch_census, ch_reader, ch_reader_public, pg_bigbrotr, pg_reader]   # creates missing users, sets every password
+    secrets: [ch_admin, pg_bigbrotr, pg_reader]
     volumes: [*disk]
     environment: {<<: *bbenv, BIGBROTR_DISK_DIR: /disk}
     restart: "no"

@@ -14,6 +14,7 @@
       "kind": 1,
       "events": 9918932,
       "events_live": 5989067,
+      "live_from": "2026-11-01",
       "p50_s": {
         "from_s": 1,
         "to_s": 2

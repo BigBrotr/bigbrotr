@@ -181,7 +181,6 @@ pub(crate) struct Given<'a> {
 /// refuse is the word `refused`, whatever it says.
 pub(crate) fn role_hash(config: &Config, service: Service, given: &Given<'_>) -> String {
     let (backup, instance, secrets): (bool, bool, &[&str]) = match service {
-        Service::Migrate => (true, false, &[]),
         Service::Maintain => (true, true, &["notify_url", "heartbeat_url"]),
         _ => (false, false, &[]),
     };

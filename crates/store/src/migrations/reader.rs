@@ -1,17 +1,50 @@
 //! The PostgreSQL user of the commands that only read (docs/spec/deploy.md#reader-service): `migrate` makes it and
-//! sets its password from the secret file `pg_reader` at every start, as `users` does for ClickHouse. It reads every
-//! table and every session, and has no right to write.
+//! sets its password from the secret file `pg_reader` at every start. It reads every table and every session, and has
+//! no right to write.
 
-use std::path::Path;
+use std::fmt;
+use std::path::{Path, PathBuf};
 
 use postgres_protocol::password::scram_sha_256;
 
 use super::secret::{Refused, read_secret};
-use super::users::UserError;
 use crate::{Error, Store, pg_error, postgres_client};
 
 /// The user, and the end of the name of its secret file, `pg_reader`.
 pub const POSTGRES_READER: &str = "reader";
+
+#[derive(Debug)]
+pub enum UserError {
+    /// The secret file of the user cannot be used: a configuration error, exit 2.
+    Secret {
+        file: PathBuf,
+        reason: String,
+    },
+    Engine(Error),
+}
+
+impl UserError {
+    /// The exit code of docs/spec/cli.md#exit-codes.
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            UserError::Secret { .. } => 2,
+            UserError::Engine(e) => e.exit_code(),
+        }
+    }
+}
+
+impl fmt::Display for UserError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            UserError::Secret { file, reason } => {
+                write!(f, "secret file {}: {reason}", file.display())
+            }
+            UserError::Engine(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for UserError {}
 
 /// Makes the user `role` with the password in `<dir>/pg_reader`. A folder with no such file makes none: the development
 /// stack has no service that logs in with it, and Compose starts no service of an installation whose secret is missing.

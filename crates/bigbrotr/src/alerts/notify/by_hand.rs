@@ -15,7 +15,7 @@ use super::{
 };
 use crate::cli::{Failure, Global, Out, Style};
 use crate::config::{self, seeds::Seeds};
-use crate::date::{self};
+use crate::date;
 use crate::https::HttpsClient;
 use crate::key::shown;
 

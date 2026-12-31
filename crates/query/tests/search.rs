@@ -616,24 +616,8 @@ async fn common_word_in_little_memory() {
     let (db, q) = searching("['nothing']").await;
     run(&db, "SYSTEM STOP MERGES events").await;
     let visitor = common::anonymous(&db).await;
-    // The profile is one for the whole server, and a test of another tree can write it: its blocks are those of the file.
-    let file = include_str!("../../../migrations/clickhouse/views.sql");
-    let (_, profile) = file
-        .split_once("ALTER SETTINGS PROFILE bb_public SETTINGS")
-        .unwrap();
-    let lines = profile
-        .lines()
-        .map(|l| l.split("--").next().unwrap().trim());
-    let blocks: Vec<&str> = lines
-        .take_while(|l| !l.ends_with(';'))
-        .filter(|l| l.starts_with("max_block_size") || l.starts_with("max_bytes_before"))
-        .collect();
-    let blocks = blocks.join(" ");
-    assert!(blocks.contains("max_block_size"), "{blocks}");
     let user = db.reader_public().await;
-    let own = format!(
-        "ALTER USER {user} SETTINGS PROFILE 'bb_public', {blocks} max_execution_time = 3600"
-    );
+    let own = format!("ALTER USER {user} MODIFY SETTINGS max_execution_time = 3600");
     run(&db, &own).await;
     let n = 600_000;
     for (from, rows) in [(0, n), (n - 40, 40)] {

@@ -283,8 +283,8 @@ async fn only_the_days_go_on_past_the_history_guard() {
     assert_eq!(rows, [1, 3, 4]);
 }
 
-// Property: `{now}` of a block is the time of its send, not that of its caller before the wait for the go-ahead. Source of
-// truth: the clock of the engine in a row that the test writes while the block waits.
+// Property: `{sent_ms}` of a block is the time of its send, not that of its caller before the wait for the go-ahead. Source
+// of truth: the clock of the engine in a row that the test writes while the block waits.
 #[tokio::test]
 async fn a_block_has_the_time_of_its_send() {
     let db = TempDb::new().await;
@@ -300,7 +300,7 @@ async fn a_block_has_the_time_of_its_send() {
         ..job(&db)
     };
     let session = &Session::open(job).await.unwrap();
-    let block = "INSERT INTO blocks SELECT 'block', {now:Int64}";
+    let block = "INSERT INTO blocks SELECT 'block', {sent_ms:Int64}";
     let block = run::statement(job, session, block, &[], "block");
     let marker = "INSERT INTO blocks SELECT 'while it waits', toUnixTimestamp64Milli(now64(3))";
     let sent = held_then_started(&db, &pg, Bulk::Pause, marker, block).await;

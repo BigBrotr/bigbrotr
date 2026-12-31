@@ -11,7 +11,7 @@ use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_serve::tokens::{self, Scope};
-use bigbrotr_store::migrations::users::USERS;
+use bigbrotr_store::migrations::access::USERS;
 
 use super::Host;
 use super::answers::{Answers, Draft, Which, kind_list};

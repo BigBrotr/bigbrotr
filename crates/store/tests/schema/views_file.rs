@@ -1,7 +1,6 @@
 //! The file `views.sql`: what keeps no row runs again whole when it changed (docs/spec/data.md#views-file), and what makes
 //! another table of the record, a sentence about it or a list of the hidden kinds (docs/spec/data.md#fingerprint).
 
-use std::path::Path;
 use std::time::Duration;
 
 use bigbrotr_store::coordination::Coordination;
@@ -10,7 +9,7 @@ use bigbrotr_store::migrations::{
     VIEWS, statements,
 };
 use bigbrotr_store::ops::doctor;
-use bigbrotr_store::testkit::{Manual, OwnClickHouse, TempDb};
+use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::{Error, Store};
 
 /// `text` with `from`, which it has once, as `to`.
@@ -27,17 +26,10 @@ fn statement(part: &str) -> &'static str {
     one
 }
 
-/// `views.sql` as another build has it: a view with another answer, one view, one right and one row policy less.
+/// `views.sql` as another build has it: a view with another answer, and one view less.
 fn another() -> String {
     let gone = statement("CREATE OR REPLACE VIEW bb.relay_list (");
-    let right = statement("GRANT INSERT ON ip_info TO census");
-    let mut text = with(&VIEWS, gone, "SELECT 1");
-    text = with(&text, right, "SELECT 1");
-    for policy in statements(&VIEWS) {
-        if policy.contains("CREATE ROW POLICY") {
-            text = with(&text, policy, "SELECT 1");
-        }
-    }
+    let text = with(&VIEWS, gone, "SELECT 1");
     with(
         &text,
         "CREATE OR REPLACE VIEW one_time_kinds",
@@ -56,7 +48,7 @@ async fn run(store: &Store, views: &str) -> Result<MigrateDoc, Error> {
     migrations::run(store, &o).await
 }
 
-/// The views, the dictionary, the rights of the shared users and the row policies of the database: what a run makes.
+/// The views, the dictionary, the rights and the row policies of the database.
 async fn made(db: &TempDb) -> Vec<String> {
     let mut rows: Vec<String> = db
         .clickhouse()
@@ -106,79 +98,41 @@ async fn record(db: &TempDb) {
     }
 }
 
-// Property: a build with another `views.sql` keeps every row: `migrate` makes its views, takes away the view, the right
-// and the row policies that it does not name, and leaves the view and the row policy that a person made, so a user of
-// that person sees no row more. A role of either build finds that it waits for `migrate`, never that its record is
-// another one, and the build before goes back the same way. Source of truth: the tables of the system before and after,
-// what `another` changed, and the rows that the user of the person gets.
+// Property: a build with another `views.sql` keeps every row: `migrate` makes its views, takes away the view that it does
+// not name, and leaves the view that a person made and every right. A role of either build finds that it waits for
+// `migrate`, never that its record is another one, and the build before goes back the same way. Source of truth: the
+// tables of the system before and after, and what `another` changed.
 #[tokio::test]
 async fn another_file_keeps_every_row() {
     let db = TempDb::unmigrated().await;
     migrations::migrate(db.store(), Mode::Apply).await.unwrap();
     record(&db).await;
-    let guest = db.own("guest");
-    for sql in [
-        "CREATE VIEW mine AS SELECT count() AS n FROM events".to_owned(),
-        format!(
-            "CREATE USER {guest} IDENTIFIED WITH sha256_password BY '{}'",
-            db.clickhouse_password()
-        ),
-        format!("GRANT SELECT ON {}.events TO {guest}", db.name()),
-        format!("CREATE ROW POLICY mine ON events USING kind != 1 TO {guest}"),
-    ] {
-        ch(&db, &sql).await;
-    }
-    let sees = async || -> u64 {
-        let events = db.clickhouse_as(&guest);
-        let events = events.query("SELECT count() FROM events").fetch_one();
-        events.await.unwrap()
-    };
+    ch(&db, "CREATE VIEW mine AS SELECT count() AS n FROM events").await;
     let (first, held) = (made(&db).await, rows(&db).await);
     assert!(held.contains(&("events".to_owned(), 1)), "{held:?}");
-    assert_eq!(sees().await, 0);
 
     let doc = run(db.store(), &another()).await.unwrap();
     assert!(
         doc.views == FileState::Applied && doc.applied.is_empty(),
         "{doc:?}"
     );
-    assert_eq!((rows(&db).await, sees().await), (held.clone(), 0));
+    assert_eq!(rows(&db).await, held);
     let second = made(&db).await;
     let of = |all: &[String], but: &[String]| -> Vec<String> {
         let only = all.iter().filter(|row| !but.contains(row));
         only.map(|row| row.split(" CREATE").next().unwrap().to_owned())
             .collect()
     };
-    let gone = of(&first, &second);
-    assert!(gone.contains(&"bb_relay_list".to_owned()), "{gone:?}");
-    assert!(
-        gone.contains(&"census INSERT ip_info 0".to_owned()),
-        "{gone:?}"
-    );
-    assert!(
-        gone.iter().any(|row| row.starts_with("policy ")),
-        "{gone:?}"
-    );
-    assert!(
-        (gone.iter()).all(|row| {
-            row == "bb_relay_list" || row == "census INSERT ip_info 0" || row.starts_with("policy ")
-        }),
-        "{gone:?}"
-    );
+    assert_eq!(of(&first, &second), ["bb_relay_list"]);
     assert_eq!(of(&second, &first), ["of_another_build"]);
     assert!(second.iter().any(|row| row.starts_with("mine ")));
-    assert!(
-        !second
-            .iter()
-            .any(|row| row.starts_with("policy restricted"))
-    );
 
     let waits = migrations::migrate(db.store(), Mode::Check).await.unwrap();
     assert_eq!(waits, [Step::Views]);
     let back = migrations::migrate(db.store(), Mode::Apply).await.unwrap();
     assert_eq!(back, [Step::Views]);
     assert_eq!(made(&db).await, first);
-    assert_eq!((rows(&db).await, sees().await), (held, 0));
+    assert_eq!(rows(&db).await, held);
     assert_eq!(
         migrations::migrate(db.store(), Mode::Apply).await.unwrap(),
         []
@@ -199,58 +153,30 @@ async fn a_clock_set_back_ends_the_wait() {
     assert_eq!(waits, []);
 }
 
-// Property: the first run takes the rights that it does not name too: on an installation of a build with no ledger of the
-// views, and on a new database whose first run stopped; there also the view. Source of truth: what `more` adds.
+// Property: a view that a stopped first run made goes with the next run, which does not name it, also beside a name of the
+// ledger that is no view. Source of truth: the view that `more` adds.
 #[tokio::test]
-async fn a_first_run_takes_what_was_there() {
-    let more = format!(
-        "{}CREATE OR REPLACE VIEW of_another_build AS SELECT 7 AS n;\n\
-         GRANT SELECT ON bigbrotr.schema_migrations TO reader_public;\n",
-        *VIEWS
-    );
-    let left = async |db: &TempDb| {
-        let of_more = |row: &String| {
-            row.starts_with("of_another_build ") || row.contains(" SELECT schema_migrations ")
-        };
-        made(db).await.into_iter().filter(of_more).count()
+async fn a_view_of_a_stopped_run_goes() {
+    let more = "CREATE OR REPLACE VIEW of_another_build AS SELECT 7 AS n;\nSELECT throwIf(1)";
+    let db = TempDb::unmigrated().await;
+    let left = async || {
+        made(&db)
+            .await
+            .iter()
+            .any(|v| v.starts_with("of_another_build "))
     };
-    let db = TempDb::unmigrated().await;
-    run(db.store(), &more).await.unwrap();
-    assert_eq!(left(&db).await, 2);
-    ch(&db, "DROP TABLE schema_views SYNC").await;
+    run(db.store(), &format!("{}{more}", *VIEWS))
+        .await
+        .unwrap_err();
+    assert!(left().await);
+    let more = "INSERT INTO schema_views SELECT now64(6), '', arrayConcat(argMax(names, applied), \
+                ['restricted ON bigbrotr.events']) FROM schema_views";
+    ch(&db, more).await;
     migrations::migrate(db.store(), Mode::Apply).await.unwrap();
-    assert_eq!(left(&db).await, 1, "the view is in no row");
-
-    let db = TempDb::unmigrated().await;
-    let stops = format!("{more}SELECT throwIf(1)");
-    run(db.store(), &stops).await.unwrap_err();
-    assert_eq!(left(&db).await, 2);
-    migrations::migrate(db.store(), Mode::Apply).await.unwrap();
-    assert_eq!(left(&db).await, 0);
+    assert!(!left().await);
 }
 
-// Property: a stop behind the last statement leaves `reader` the password that the user step gave it, so `status`, which
-// logs in with it, says `bigbrotr migrate`. A server of the test's own: the users belong to the server. Source of truth:
-// the password set here.
-#[tokio::test]
-async fn a_stop_leaves_the_password_of_reader() {
-    let own = OwnClickHouse::start(Path::new(env!("CARGO_TARGET_TMPDIR")));
-    let db = TempDb::on_clickhouse(&own.url()).await;
-    let set = "ALTER USER reader IDENTIFIED WITH sha256_password BY 'secret'";
-    ch(&db, set).await;
-    let stops = format!("{}SELECT throwIf(1)", *VIEWS);
-    run(db.store(), &stops).await.unwrap_err();
-    let url = format!(
-        "http://reader:secret@{}/{}",
-        db.clickhouse_addr(),
-        db.name()
-    );
-    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
-    let why = migrations::refused(&c, Some(&url)).await.unwrap();
-    assert_eq!(why.problem().fix, ["bigbrotr migrate"], "{why}");
-}
-
-// Property: a run that stops in the middle, after it took the rights, leaves an installation that says what to do:
+// Property: a run that stops at its first statement or in the middle leaves an installation that says what to do:
 // `doctor`, and `status`, which asks as the user `reader`, name `bigbrotr migrate` and no error of ClickHouse; a role of
 // both builds waits; and the next `migrate` makes what a run with no stop made. Source of truth: the fix of each answer,
 // and the tables of the system before the stop.
@@ -259,13 +185,10 @@ async fn a_stop_in_the_middle_says_migrate() {
     let db = TempDb::unmigrated().await;
     migrations::migrate(db.store(), Mode::Apply).await.unwrap();
     record(&db).await;
+    let reader = db.reader().await;
     let (first, held) = (made(&db).await, rows(&db).await);
     let all = statements(&VIEWS);
-    // Before the first right, and in the middle of them.
-    for at in [
-        statement("CREATE USER IF NOT EXISTS collect"),
-        all[all.len() / 2],
-    ] {
+    for at in [all[0], all[all.len() / 2]] {
         let stops = with(&VIEWS, at, &format!("SELECT throwIf(1);\n{at}"));
         let e = run(db.store(), &stops).await.unwrap_err();
         assert!(e.to_string().contains("views.sql"), "{e}");
@@ -273,7 +196,7 @@ async fn a_stop_in_the_middle_says_migrate() {
         assert_eq!(waits, [Step::Views]);
 
         let (password, at) = (db.clickhouse_password(), db.clickhouse_addr());
-        let url = format!("http://reader:{password}@{at}/{}", db.name());
+        let url = format!("http://{reader}:{password}@{at}/{}", db.name());
         let c = Coordination::connect(&db.postgres_url()).await.unwrap();
         let why = migrations::refused(&c, Some(&url)).await.unwrap();
         assert_eq!(why.problem().fix, ["bigbrotr migrate"], "{why}");
@@ -372,8 +295,7 @@ async fn a_sentence_is_no_other_table() {
 
 // Property: the list of the hidden kinds of the binary is a part of each file that has it: a build with the same list is
 // the one that made the database, and one that hides one kind more is refused, with what to do, because the tables of the
-// record were made with the list before; `views.sql` runs again and its row policies hide the kind. Source of truth: the
-// list of docs/spec/collect.md#restricted, written here, and the row policies of the engine.
+// record were made with the list before. Source of truth: the list of docs/spec/collect.md#restricted, written here.
 #[tokio::test]
 async fn one_more_hidden_kind_is_another_schema() {
     let db = TempDb::unmigrated().await;
@@ -392,16 +314,4 @@ async fn one_more_hidden_kind_is_another_schema() {
     for part in ["migrations/clickhouse/0001_record.sql", "BIGBROTR_DATA"] {
         assert!(e.contains(part), "{e}");
     }
-
-    let hidden = async || -> String {
-        let sql = "SELECT assumeNotNull(select_filter) FROM system.row_policies \
-                   WHERE database = currentDatabase() AND table = 'events'";
-        db.clickhouse().query(sql).fetch_one().await.unwrap()
-    };
-    let doc = run(db.store(), &hides(&VIEWS, same)).await.unwrap();
-    assert_eq!(doc.views, FileState::Current);
-    assert_eq!(hidden().await, format!("kind NOT IN ({same})"));
-    let doc = run(db.store(), &hides(&VIEWS, more)).await.unwrap();
-    assert_eq!(doc.views, FileState::Applied);
-    assert_eq!(hidden().await, format!("kind NOT IN ({more})"));
 }

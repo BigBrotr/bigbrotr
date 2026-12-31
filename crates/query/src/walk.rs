@@ -28,14 +28,13 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use bigbrotr_core::clock;
 use bigbrotr_core::doc::{EventBody, EventItem, Marks, ProblemField, SeenOn, Sought, Stored};
 use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Partition;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{EventId, Kind};
+use bigbrotr_core::{EventId, Kind, clock};
 use bigbrotr_store::locator::{Locator, Look};
 use bigbrotr_store::lookup::{AT_ONCE, Limit, Version, at_once};
 use serde::Deserialize;

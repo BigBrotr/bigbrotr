@@ -64,16 +64,15 @@ fn absence(item: &Item) -> bool {
     let (expected, refused) = (n(item, "expected"), n(item, "refused_or_never"));
     let (removed, audited) = (n(item, "removed"), n(item, "audited"));
     let is_known = audited > 0 || expected == 0;
-    refused + removed <= expected
+    let is_said = is_known || refused > 0;
+    // a cell of an author has no such number of its own
+    let mut whole = ["refused_or_never", "authors_standing_out"].into_iter();
+    whole.all(|field| item.get(field).is_none_or(|n| n.is_null() != is_said))
+        && refused + removed <= expected
         && removed <= audited
         && audited <= expected
         && item["removed"].is_null() != is_known
-        && is_share(
-            &item["missing_share"],
-            refused + removed,
-            expected,
-            is_known || refused > 0,
-        )
+        && is_share(&item["missing_share"], refused + removed, expected, is_said)
 }
 
 /// Two items of one page are not of one thing. Relays with a hidden path look alike and stay apart.

@@ -108,6 +108,8 @@ pub enum Error {
     /// The ledger holds a SHA-256 for `file` that differs from the file of this binary, or a version that this
     /// binary has no file for: another build made the database (docs/spec/data.md#earlier-database).
     Changed { engine: Engine, file: String },
+    /// ClickHouse started without the users and rights of this build (`migrations::access`).
+    OtherRights,
     /// The ledger holds a version above the last migration that this binary knows.
     Newer {
         engine: Engine,
@@ -290,6 +292,10 @@ impl fmt::Display for Error {
                  use bigbrotr {} or newer, or restore the backup tagged before the upgrade",
                 next_release()
             ),
+            Error::OtherRights => f.write_str(
+                "clickhouse started without the users and rights of this build: \
+                 deploy/clickhouse/config.d/access.xml was missing or of another one",
+            ),
             Error::CollectLocked => f.write_str("another collect holds this database"),
             Error::CollectFenced => f.write_str(
                 "a prune or another collect changed this database while this collect had lost its lock session",
@@ -396,6 +402,7 @@ impl std::error::Error for Error {
             Error::Url { .. }
             | Error::Unreachable(_)
             | Error::Changed { .. }
+            | Error::OtherRights
             | Error::Newer { .. }
             | Error::CollectLocked
             | Error::CollectFenced
@@ -460,11 +467,7 @@ pub struct Store {
     /// The connection of the transactions of the store itself (`Store::relay_host`): a transaction on `pg` would
     /// take in every request that another task sends on it meanwhile. Opened at its first use.
     pg_tx: pg::Slot,
-    /// The password of the ClickHouse URL. The SQL users that a migration creates take it until `init` writes the
-    /// secret files (v0.3, docs/spec/code.md#isolation).
-    ch_password: String,
-    /// The ClickHouse URL without its password, which `ch_password` holds: `bigbrotr sql` names its address and opens
-    /// the client on its host.
+    /// The ClickHouse URL without its password: `bigbrotr sql` names its address and opens the client on its host.
     ch_url: ClickHouseUrl,
     /// The database of the record: that of the URL, else the one of the user, which the first lookup asks for.
     database: tokio::sync::OnceCell<String>,
@@ -659,7 +662,6 @@ impl Store {
             pg: shared,
             pg_config: pg.clone(),
             pg_tx: pg::Slot::new(pg::Connection::new(pg.clone(), None)),
-            ch_password: ch.password.clone(),
             ch_url: ClickHouseUrl {
                 password: String::new(),
                 ..ch.clone()

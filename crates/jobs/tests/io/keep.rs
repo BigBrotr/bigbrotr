@@ -482,7 +482,6 @@ impl Rig {
     async fn presence(&self, e: &Event) -> Vec<(String, String)> {
         let target = Target {
             database: self.db.name().to_owned(),
-            reads_threads: 1,
         };
         self.db
             .clickhouse_as(&self.db.reader().await)

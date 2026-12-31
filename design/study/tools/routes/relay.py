@@ -884,6 +884,7 @@ def stale():
                     f"The last census check of this relay ran {q(1, 'h')} {q(51, 'min')} ago, more than 3 × its check interval ({q(1, 'h')} {q(30, 'min')}). "
                     "A health word that old is not shown as current: it reads <code>unknown</code> until a new check runs. "
                     "The live socket of collect still delivers.",
+                    f"Alert Nip11Changed since {W.at('2026-12-09 08:51Z')}: 9f1c2e7ab04d5583e6c8a1f07b92d43e5a6f8c01d7b3e94f20a85c6de1f7b390",
                     ways=["bigbrotr status census", "docker compose ps census"])
     body = (header(S.RELAY, facts, JSON, [LIMITED], notes=note,
                    answer=damus_answer(f"open {q(88, 'ms')} (median, 24 h; last measured {d('08:38Z')})"))

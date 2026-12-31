@@ -1,4 +1,4 @@
-# A seed list of one relay, which the development stack and the tests of the deploy files read through BIGBROTR_SEEDS
+# A seed list of one relay, which the tests of the deploy files and loopback-check read through BIGBROTR_SEEDS
 # (docs/spec/census.md#seeds), so that no refresh of config/seeds.txt changes their numbers: the network at 3 M distinct
 # events a day, and one relay with 17.8% of it. relays_per_event is that of the test corpus.
 # date: 2026-12-14

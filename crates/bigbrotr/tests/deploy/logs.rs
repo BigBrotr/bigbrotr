@@ -8,18 +8,33 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bigbrotr_replay::cases::Cases;
 
+use super::Project;
 use super::config_env::Install;
-use super::{Project, dev_secrets};
+
+/// A copy of the files of the generated folder `name` of `deploy/clickhouse/` that every user may read. The server of
+/// these tests runs as another user than that of the release, for whom alone the files with the hash of a password are.
+fn for_every_user(install: &Install, name: &str) -> PathBuf {
+    let to = install.dir.join("clickhouse").join(name);
+    fs::create_dir_all(&to).unwrap();
+    for file in fs::read_dir(install.dir.join("deploy/clickhouse").join(name)).unwrap() {
+        let file = file.unwrap();
+        let copy = to.join(file.file_name());
+        fs::copy(file.path(), &copy).unwrap();
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    to
+}
 
 /// The ClickHouse of compose.yaml with `path` of the generated `config.d` ("" for the whole folder) in the place of its
 /// own settings, its memory limit of `.env`, and `ports`. The admin user of compose.yaml stays.
 fn clickhouse(install: &Install, path: &str, ports: &str) -> String {
-    let config = install.dir.join("deploy/clickhouse/config.d");
+    let config = for_every_user(install, "config.d");
     let mount = format!(
         "{}{path}:/etc/clickhouse-server/config.d{path}:ro",
         config.display()
@@ -158,7 +173,7 @@ fn the_ttl_keeps_the_last_14_days_under_reads(project: &Project) {
 }
 
 // Property: query_log grows with the queries, not with their text: a query of a user that SQL made, as the users of the
-// roles, has one row, at its end, with the first 2,000 bytes of its text, also when the text is 60 KB; and an insert
+// roles are, has one row, at its end, with the first 2,000 bytes of its text, also when the text is 60 KB; and an insert
 // that the engine refuses, for too many parts or for a row that breaks a constraint, has its row with the error code.
 // Source of truth: the queries that the test sends, each under an id of its own, and docs/spec/deploy.md#system-logs.
 fn query_log_has_one_short_row_per_query(project: &Project) {
@@ -236,14 +251,7 @@ fn release_clickhouse_keeps_two_logs_with_a_ttl() {
 
 /// `clickhouse` with the whole generated `config.d`, `ports`, and the generated users beside the admin of compose.yaml.
 pub(super) fn released(install: &Install, ports: &str) -> String {
-    // The generated file is for the user of the release container only; the server of this one runs as another user.
-    let users = install.dir.join("users.xml");
-    fs::copy(
-        install.dir.join("deploy/clickhouse/users.d/users.xml"),
-        &users,
-    )
-    .unwrap();
-    fs::set_permissions(&users, fs::Permissions::from_mode(0o644)).unwrap();
+    let users = for_every_user(install, "users.d").join("users.xml");
     let mount = format!(
         "{}:/etc/clickhouse-server/users.d/users.xml:ro",
         users.display()
@@ -414,10 +422,10 @@ fn release_clickhouse_bounds_the_logs_of_an_older_start() {
 }
 
 // Property: no user of a role reads a system log, so the logs that are off take nothing from collect, census or
-// reader, and each system table that a migration grants exists on the release ClickHouse. After `migrate` on the
+// reader, and each system table that a migration grants exists on the release ClickHouse. After `config env` and `migrate` of the
 // release stack, no SELECT grant of a user that SQL made reaches every database, the whole of `system`, a log table,
 // or a table of `system` that is not there. Source of truth: system.grants, system.users and system.tables of the
-// server after the migrations of this checkout; the grants of collect on `system` show that the read sees them.
+// server with the files of this checkout; the grants of collect on `system` show that the read sees them.
 #[test]
 fn release_roles_read_no_system_log() {
     // Each engine on a free port of 127.0.0.1, for the migrate of this host.
@@ -427,12 +435,10 @@ fn release_roles_read_no_system_log() {
         released(&install, "'127.0.0.1::8123'")
     ));
     project.up(&["clickhouse", "postgres"]);
-    // The secret files of the user step of migrate (docs/spec/deploy.md#secrets): a copy of those of compose.yaml.
     let migrate = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .arg("-c")
         .arg(install.dir.join("bigbrotr.toml"))
         .arg("migrate")
-        .env("BIGBROTR_SECRETS_DIR", dev_secrets())
         .env(
             "BIGBROTR_CLICKHOUSE_URL",
             format!(
@@ -455,14 +461,15 @@ fn release_roles_read_no_system_log() {
         String::from_utf8_lossy(&migrate.stderr)
     );
 
-    let made_by_sql =
-        "user_name IN (SELECT name FROM system.users WHERE storage = 'local_directory')";
+    // The storage of these users has the fingerprint of their rights as its name (docs/spec/data.md#access-file).
+    let made_by_sql = "user_name IN (SELECT name FROM system.users WHERE storage IN \
+         (SELECT name FROM system.user_directories WHERE type = 'memory'))";
     let on_system = project.query(&format!(
         "SELECT count() FROM system.grants WHERE {made_by_sql} AND user_name = 'collect' AND database = 'system'"
     ));
     assert_ne!(
         on_system, "0\n",
-        "collect has no grant on system: migrate made no user"
+        "collect has no grant on system: ClickHouse made no user"
     );
     let reach = project.query(&format!(
         "SELECT user_name, database, table FROM system.grants

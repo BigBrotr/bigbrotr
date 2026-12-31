@@ -725,12 +725,7 @@ fn tor_fixed_part() {
         value(&doc, "collect.networks").unwrap()["value"],
         serde_json::json!(["clearnet", "tor"])
     );
-    for service in [
-        Service::Migrate,
-        Service::Maintain,
-        Service::Collect,
-        Service::Census,
-    ] {
+    for service in [Service::Maintain, Service::Collect, Service::Census] {
         let start = for_role(&path, service, today(), Some(Ok(fixture(3_000_000)))).unwrap();
         assert!(start.config.tor(), "{service:?}");
     }

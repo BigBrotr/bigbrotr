@@ -20,6 +20,11 @@ pub fn now_ms() -> i64 {
     crate::unix_ms(now())
 }
 
+/// The time of the host in Unix ms, in a test build too: only for what the machine itself did, as a sleep.
+pub fn host_ms() -> i64 {
+    crate::unix_ms(SystemTime::now())
+}
+
 /// `then`, a time that the host gave to another program, as the start of a session in PostgreSQL, on this clock.
 pub fn of_host(then: SystemTime) -> SystemTime {
     #[cfg(feature = "test-clock")]

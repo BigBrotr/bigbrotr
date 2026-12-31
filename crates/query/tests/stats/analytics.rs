@@ -571,7 +571,7 @@ async fn a_month_not_recorded_is_listed() {
 }
 
 // Property: of expected events of which none was audited nobody knows whether one was removed: `removed` is null, and
-// so is the share when no refusal is known either; a known refusal is the least of what is missing, and its share
+// so are the share, the refusals and the authors that stand out when no refusal is known either; a known refusal is the least of what is missing, and its share
 // stands. Source of truth: docs/spec/api.md#res-stats, "Absence"; the counts written here.
 #[tokio::test]
 async fn an_absence_that_nobody_audited_is_not_known() {
@@ -588,24 +588,23 @@ async fn an_absence_that_nobody_audited_is_not_known() {
     .await;
     let doc = whole(&db, &query(&db).await, "selective-absence --month 2026-11").await;
     let of = |kind| item(&doc, "2026-11", C, kind);
-    let nothing = of(1);
-    assert_eq!(
-        (&nothing["removed"], &nothing["missing_share"]),
-        (&Value::Null, &Value::Null)
-    );
-    let words = |i: &Value| {
-        (
-            i["missing"]["removed"].clone(),
-            i["missing"]["missing_share"].clone(),
-        )
-    };
-    assert_eq!(words(nothing), (json!("not_audited"), json!("not_audited")));
-    let refused = of(5);
-    assert_eq!(
-        (&refused["removed"], &refused["missing_share"]),
-        (&Value::Null, &json!(0.2))
-    );
-    assert_eq!(words(refused), (json!("not_audited"), Value::Null));
+    let not = json!("not_audited");
+    let fields = [
+        "removed",
+        "missing_share",
+        "refused_or_never",
+        "authors_standing_out",
+    ];
+    let read = |i: &Value| fields.map(|field| (i[field].clone(), i["missing"][field].clone()));
+    assert_eq!(read(of(1)), fields.map(|_| (Value::Null, not.clone())));
+    let known = |n: Value| (n, Value::Null);
+    let refused = [
+        (Value::Null, not),
+        known(json!(0.2)),
+        known(json!(10)),
+        known(json!(0)),
+    ];
+    assert_eq!(read(of(5)), refused);
 }
 
 // Property: an empty list says why it is empty, the list of the authors too: `[]` when nothing exists, `not_collected`

@@ -23,7 +23,7 @@ use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Liv
 use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::pg::rows::relay_status::{self, NoLive, ReqFilter, Socket, Tick};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{OwnClickHouse, TempDb};
 use serde_json::{Value, json};
 
 #[path = "status/applied.rs"]

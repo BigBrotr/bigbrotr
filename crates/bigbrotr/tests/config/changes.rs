@@ -50,6 +50,7 @@ fn printed(changes: Changes) -> (String, Value) {
         statistics: FileState::Current,
         counted_again: Vec::new(),
         views: FileState::Current,
+        access: Some(FileState::Current),
         backup: BackupCheck {
             result: BackupResult::NotNeeded,
             tag: "pre-0.2.0".to_owned(),

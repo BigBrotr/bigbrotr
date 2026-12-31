@@ -121,6 +121,12 @@ impl Clock for TokioClock {
         clock::now_ms()
     }
 
+    /// By the clock of the host: a test that tells the time puts no machine to sleep.
+    fn ahead_ms(&self) -> i64 {
+        let now = i64::try_from(self.now().as_millis()).unwrap_or(i64::MAX);
+        clock::host_ms().saturating_sub(now)
+    }
+
     fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         Box::pin(tokio::time::sleep(wait))
     }

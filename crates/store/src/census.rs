@@ -10,10 +10,10 @@ pub mod publication;
 
 use std::time::SystemTime;
 
-use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{Health, Network, RelayState};
 use bigbrotr_core::relay_state::ChangeReason;
 use bigbrotr_core::url::{self, RelayUrl};
+use bigbrotr_core::{RelayId, clock};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IntoDeserializer};
 use tokio::sync::watch;
@@ -498,7 +498,11 @@ async fn registry(
         )
         .await
         .map_err(pg_error(at))?
-        .map(|r| get(&r, 0, at).map(|started| Holder { started }))
+        .map(|r| {
+            get(&r, 0, at).map(|started: Option<SystemTime>| Holder {
+                started: started.map(clock::of_host),
+            })
+        })
         .transpose()?;
     // It wrote nothing: the commit only frees the snapshot.
     tx.commit().await.map_err(pg_error(at))?;
