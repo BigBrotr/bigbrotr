@@ -25,7 +25,7 @@ fn today() -> i32 {
 }
 
 /// 40 rows of `table` in 2024-11 and 20 in 2025-01, of the insert days 60 to 65 where a row has one, all other columns
-/// random. A key can repeat, so a reader sees fewer rows.
+/// random. A key can repeat, so a reader sees fewer rows. All of them count.
 async fn rows(db: &TempDb, table: &Kept) {
     let columns: Vec<(String, String)> = db
         .clickhouse()
@@ -79,6 +79,14 @@ async fn rows(db: &TempDb, table: &Kept) {
         .execute()
         .await
         .unwrap();
+    if table.by == By::Named {
+        let all = format!(
+            "INSERT INTO counted (table, state, at, day, fills, rows) \
+             SELECT '{table}', 'stands', now64(3), toDate(1), groupUniqArray(fill), count() FROM {table}",
+            table = table.table,
+        );
+        db.clickhouse().query(&all).execute().await.unwrap();
+    }
 }
 
 /// How many rows of `from`, a table with the columns of `table`, are of `month`, and a hash of all their values.

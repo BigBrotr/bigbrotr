@@ -20,7 +20,8 @@ use crate::client::Client;
 use crate::counted;
 use crate::{Error, Store, ch_error};
 
-/// The text of the file, and after it the view of each count of `core::questions`. Each of its statements is safe to run again (docs/spec/data.md#global-objects).
+/// The text of the file, and after it the view of each count of `core::questions`. Each of its statements is safe to run
+/// again (docs/spec/data.md#global-objects).
 pub static VIEWS: LazyLock<String> = LazyLock::new(|| {
     let file = include_str!("../../../../migrations/clickhouse/views.sql");
     let of_counts = COUNTS.iter().map(|count| counted::view(count));
