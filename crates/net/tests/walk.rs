@@ -1523,6 +1523,60 @@ fn a_relay_that_breaks_off_costs_few_answers_more() {
     );
 }
 
+/// Property: a relay that cuts its answers at 1,000 events, so that each walk begins with a page of that size, and closes at
+/// one event: the walks read all but the second of that event, and name it. Source of truth: the events, by hand.
+#[test]
+fn a_relay_with_a_cut_that_breaks_off_is_read_to_the_end() {
+    const AT: u64 = 1_300;
+    let mut left = Window {
+        t_from: 0,
+        t_to: 6_000,
+    };
+    let events: Vec<Ev> = (0..left.t_to).map(|n| ev(n, n, 1)).collect();
+    let relay = FakeRelay::new(&events, 1_000);
+    let (mut broke, mut page, mut kept) = (None, PAGE_START, None);
+    let (mut ids, mut named, mut walks) = (HashSet::new(), Vec::new(), 0);
+    while !left.is_empty() {
+        walks += 1;
+        assert!(walks < 40, "no end above {}, a cut of {kept:?}", left.t_to);
+        let mut walk = Walk::new(left, None, kept.unwrap_or(page))
+            .knows(KNOWN)
+            .after(broke);
+        if kept.is_none() {
+            walk = walk.up_to(PAGE_MAX);
+        }
+        let end = loop {
+            match walk.next() {
+                Step::Request(f) => {
+                    let got = relay.answer(&f);
+                    let came = got.iter().position(|e| e.1 == AT);
+                    let got = &got[..came.unwrap_or(got.len())];
+                    ids.extend(got.iter().map(|e| e.0));
+                    walk.on_page(got, came.is_none());
+                    if came.is_some() {
+                        walk.on_break();
+                    }
+                }
+                Step::Check { .. } => walk.on_check(CheckResult::Passed),
+                Step::Done(end) => break end,
+            }
+        };
+        named.extend(end.saturated.iter().map(|g| g.second));
+        (left.t_to, broke) = (end.window.t_from, end.broke);
+        if kept.is_none() {
+            (page, kept) = (end.page, end.cut);
+        }
+    }
+    assert_eq!(kept, Some(1_000));
+    assert_eq!(named, [AT]);
+    let lost: Vec<u64> = events
+        .iter()
+        .filter(|e| !ids.contains(&e.id))
+        .map(|e| e.created_at)
+        .collect();
+    assert_eq!(lost, [AT]);
+}
+
 /// A page of only copies of a kind at `skip`, below the last kept event of the window, moves `until` below them, and
 /// the walk ends at the empty page `ok` with its whole window (rules 2 and 3). No skipped copy is a copy of the run,
 /// and one that the request before returned at the boundary second is `Seen`, so the session counts it once. Source of

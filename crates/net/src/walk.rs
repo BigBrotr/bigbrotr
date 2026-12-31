@@ -353,7 +353,7 @@ impl Walk {
             most: page,
             cut: None,
             full: 0,
-            answered: 0,
+            answered: page,
             short: None,
             seen: Seen::default(),
             still: false,
@@ -371,9 +371,11 @@ impl Walk {
         }
     }
 
-    /// The walk asks twice as much after each full page, up to `most`, until the relay cuts an answer (rule 4).
+    /// The walk asks twice as much after each full page, up to `most`, until the relay cuts an answer (rule 4). Without it the
+    /// page is a cut that the relay is known to answer, so a break in it is no refusal of its size.
     pub fn up_to(mut self, most: usize) -> Self {
         self.most = most.max(self.page);
+        self.answered = 0;
         self
     }
 
