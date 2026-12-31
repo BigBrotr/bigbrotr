@@ -1413,9 +1413,8 @@ async fn relays_that_live_does_not_read() {
 // key: an event of 30 h ago that live gets there has no other way to the anonymous reader for a day. Its twin, which
 // serves live to everyone, gets short windows in the same time, so the live events of this test are enough for them.
 // They are older than each window: the sets of the revisits stay empty. Source of truth: `AuthRead` of the replay relay,
-// which takes a `NEG-OPEN` without login and no `REQ`, so none of its sets is shown whole; `sessions FINAL`, read with SQL
-// of these tests;
-// docs/spec/collect.md#hourly-window, the windows by hand.
+// which takes a `NEG-OPEN` without login and no `REQ`, so the question after each set is refused for the login; `sessions
+// FINAL`, read with SQL of these tests; docs/spec/collect.md#hourly-window, the windows by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_behind_a_login_shortens_no_window() {
     let db = TempDb::new().await;
@@ -1460,7 +1459,7 @@ async fn live_behind_a_login_shortens_no_window() {
         async move {
             let short = ok_revisits(of, open).await;
             let short = short.iter().filter(|r| !is_whole(r)).count();
-            short >= 3 && revisits(of, login, "refused_size").await.len() >= 6
+            short >= 3 && revisits(of, login, "refused_auth").await.len() >= 6
         }
     })
     .await;
@@ -1473,7 +1472,7 @@ async fn live_behind_a_login_shortens_no_window() {
         .await
         .unwrap();
     assert!(behind > 0, "live read behind the login");
-    let rows = revisits(&db, login, "refused_size").await;
+    let rows = revisits(&db, login, "refused_auth").await;
     assert!(rows.iter().all(is_whole), "{rows:?}");
 }
 

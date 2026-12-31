@@ -60,6 +60,7 @@ async fn archive_of_november(
     })
     .await;
     steps_on(&mut role, 20).await;
+    role.tick_rows(&db).await;
     role.stop().await;
     let sql = "SELECT leaves_out_at IS NOT NULL FROM relay_status WHERE relay = $1";
     let id = i32::try_from(relay.0).unwrap();

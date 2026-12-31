@@ -323,11 +323,12 @@ async fn refused_size_window_goes_to_req() {
     let top = rows[0].3;
     assert!(top >= SETTLED, "{rows:?}");
     // Each later hour asks what is new and what an earlier one left, by NIP-77. It covers the empty part above the events, or
-    // is refused, or ended by the stop of the role.
+    // is refused, or ended by the stop of the role; pages cover what it was refused.
     rows.retain(|(m, s, f, t)| {
         let revisit = *t > top;
         assert!(
             !revisit
+                || m == "req" && s == "ok" && f < t
                 || m == "neg"
                     && match s.as_str() {
                         "ok" | "no_credit" => f < t && *f >= START_S - 660,
@@ -1157,7 +1158,8 @@ pub(super) async fn covered_by(
     let start_ms = i64::try_from(START_S * 1000).unwrap();
     let started_ms = i64::try_from(started * 1000).unwrap();
     let mut epoch = testkit::epoch(n);
-    for (id, &(t_from, t_to)) in (1 << 40..).zip(covered) {
+    // No two epochs share an id, as no two sessions of a record do.
+    for (id, &(t_from, t_to)) in (n << 40..).zip(covered) {
         epoch.push_session(SessionRow {
             id: SessionId(id),
             relay,
