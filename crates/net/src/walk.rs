@@ -153,7 +153,7 @@ pub struct Walk {
 }
 
 enum Mode {
-    /// The next page, but for its `from` and its `limit` (`Walk::question`).
+    /// The next page. Its `from` and its `limit` are set when its answer comes (`walk_page`), as both can change before.
     Walk(Asked),
     Split(Split),
     Check {
@@ -202,8 +202,9 @@ struct Acc {
 /// The events of one page that the record does not keep.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Rejects {
-    /// The time that the page asks.
-    window: Window,
+    /// The time that the page asks, both ends in.
+    since: u64,
+    until: u64,
     count: usize,
     /// The least `created_at` inside it that one of them states.
     least: Option<u64>,
@@ -211,12 +212,9 @@ pub struct Rejects {
 
 impl Rejects {
     pub fn of(since: u64, until: u64) -> Self {
-        let window = Window {
-            t_from: since,
-            t_to: until.saturating_add(1),
-        };
         Self {
-            window,
+            since,
+            until,
             ..Self::default()
         }
     }
@@ -224,7 +222,7 @@ impl Rejects {
     /// One more, with the `created_at` that it states; `None` for a message above the limit and for one that is no event.
     pub fn add(&mut self, stated: Option<u64>) {
         self.count += 1;
-        let inside = stated.filter(|at| self.window.contains(*at));
+        let inside = stated.filter(|at| (self.since..=self.until).contains(at));
         self.least = self.least.into_iter().chain(inside).min();
     }
 
@@ -495,19 +493,6 @@ impl Walk {
         self.stop(Status::NoCredit);
     }
 
-    /// The spot check of what is read from `t_from` on and not checked yet.
-    fn check(&mut self, t_from: u64, after: After) {
-        self.pages_since_check = 0;
-        self.events_since_check = 0;
-        self.mode = Mode::Check {
-            stretch: Window {
-                t_from,
-                t_to: self.checked,
-            },
-            after,
-        };
-    }
-
     /// Invalid ids or signatures above 1% of the copies (docs/spec/collect.md#verification): the session covers
     /// nothing.
     pub fn on_violation(&mut self) {
@@ -573,7 +558,10 @@ impl Walk {
             Mode::Walk(asked) if !is_forged(acc.out) => self.walk_page(asked, acc, &came),
             // The split of a second is our question and not the filter of the session: a relay that ignores `kinds` cannot
             // answer it.
-            Mode::Split(split) if is_forged(acc.out) && !is_forged(acc.out - acc.other_kinds) => {
+            Mode::Split(mut split)
+                if acc.other_kinds > 0 && !is_forged(acc.out - acc.other_kinds) =>
+            {
+                split.open = true;
                 self.end_split(split);
             }
             Mode::Split(split) if !is_forged(acc.out) => self.split_page(split, &acc, &came),
@@ -629,8 +617,8 @@ impl Walk {
                 self.given.extend(acc.at_oldest);
                 self.mode = Mode::Walk(asked);
             }
-            // More of a full page's second comes only by kind; one that was not full gave what it gives.
-            Proof::InDoubt if is_full => {
+            // More of the second comes only by kind.
+            Proof::InDoubt => {
                 let mut split = Split {
                     second: asked.until,
                     ask: Vec::new(),
@@ -641,10 +629,6 @@ impl Walk {
                 };
                 split.divide(self.kinds.as_deref(), &acc.kinds_at_oldest);
                 self.split_next(split);
-            }
-            Proof::InDoubt => {
-                self.name(asked.until, Vec::new());
-                self.goes_on(next);
             }
             Proof::Above(second) => {
                 self.given.clear();
@@ -710,9 +694,7 @@ impl Walk {
     }
 
     /// Nothing more is asked of the second of `split`.
-    fn end_split(&mut self, mut split: Split) {
-        split.filled.append(&mut split.ask);
-        split.filled.extend(split.queue.drain(..).flatten());
+    fn end_split(&mut self, split: Split) {
         if split.open || !split.filled.is_empty() {
             self.name(split.second, split.filled);
         }

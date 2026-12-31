@@ -117,6 +117,7 @@ pub(super) struct Registered {
     pub(super) class: Option<Class>,
     /// The count at which the relay cut an answer to a page of collect.
     pub(super) page: Option<u32>,
+    pub(super) leaves_out_ms: Option<i64>,
     pub(super) status_at_ms: Option<i64>,
     pub(super) refused_until_ms: Option<i64>,
     pub(super) refused_since_ms: Option<i64>,
@@ -208,7 +209,7 @@ fn select(log: Log) -> String {
         "SELECT r.id, r.url, r.network, r.state, {}, {reason}, a.url, h.id, h.name, \
            r.discovered_at, r.discovered_source, s.socket, s.class, s.at, s.refused_until, s.refused_since, \
            s.seen_on_no_other, s.auth_required, r.health, coalesce(s.attempts, 0), s.next_attempt, s.last_error, {silent}, s.no_live, s.page, r.alias_at, \
-           coalesce(s.open_found, '{{}}')::text \
+           coalesce(s.open_found, '{{}}')::text, s.leaves_out_at \
          FROM relay r \
          JOIN host h ON h.id = r.host \
          LEFT JOIN relay a ON a.id = r.alias_of AND r.state = 'alias' {} {of_log}",
@@ -370,6 +371,7 @@ fn registered(r: &PgRow, at: &str) -> Result<Registered, Error> {
         no_live: get(r, 23, at)?,
         open_found: serde_json::from_str(&get::<String>(r, 26, at)?).unwrap_or_default(),
         page: get::<Option<i32>>(r, 24, at)?.map(i32::unsigned_abs),
+        leaves_out_ms: ms(27)?,
     })
 }
 

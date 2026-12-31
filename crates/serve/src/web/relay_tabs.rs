@@ -511,6 +511,8 @@ struct Collection {
     unread: [Option<Html>; 2],
     /// How far back it is read, in words.
     history: Html,
+    /// `RelayDoc::leaves_out`.
+    leaves_out: Option<String>,
     is_asked: bool,
     /// Its spot checks, the deletion requests that it gave, and the events that it was expected to hold.
     answered: Vec<Answered>,
@@ -646,6 +648,7 @@ fn of_collection(
         bands,
         unread: unread.map(|unread| unread.map(|unread| unread.notice.clone())),
         history: fmt::said(&reach.to_string()),
+        leaves_out: doc.leaves_out(),
         is_asked: reach.t_from.is_some(),
         answered: answered.into(),
     });
@@ -1025,6 +1028,7 @@ mod tests {
             bands: None,
             unread: [None, None],
             history: Html::default(),
+            leaves_out: None,
             is_asked: false,
             answered: Vec::new(),
         })

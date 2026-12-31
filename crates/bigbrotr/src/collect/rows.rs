@@ -1044,6 +1044,7 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
     t.served_today = Some(int(s.served_today));
     t.silence_closes = Some(i32::try_from(s.silence_closes).unwrap_or(i32::MAX));
     t.page = s.page.map(|n| i32::try_from(n).unwrap_or(i32::MAX));
+    t.leaves_out_at = s.leaves_out_ms.and_then(time);
     t.cold_bytes = Some(int(ours.cold));
     t.pinned = ours.pinned;
     t.invalid = ours.invalid;
@@ -1209,6 +1210,7 @@ pub(super) mod tests {
             auth_required: None,
             no_live: None,
             page: None,
+            leaves_out_ms: None,
             limit_zero_ignored: false,
             day: 0,
             served_today: 0,

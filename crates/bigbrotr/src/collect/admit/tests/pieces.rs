@@ -1072,6 +1072,7 @@ async fn settled_by_the_first_session() {
     let samples = Report::Samples {
         session: SessionId(8),
         window,
+        saturated: Vec::new(),
         reply,
     };
     assert!(s.take(samples).await.is_ok());

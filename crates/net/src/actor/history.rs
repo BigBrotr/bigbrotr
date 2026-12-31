@@ -759,12 +759,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         drop(reserve);
         self.credit(&None);
-        if matches!(
-            outcome.status,
-            Status::Ok | Status::Inconsistent | Status::Saturated
-        ) {
-            self.ask_targets(session, &mut sub, &mut s).await;
-        }
         let ended = self.ctx.shared.clock.unix_ms();
         self.unsubscribe(&sub).await;
         // A walk that `stop` ended says nothing of the page that was out. A cut that is kept stays until a probe: a walk
@@ -802,9 +796,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// What the relay was seen to do with questions without ids. One that a probe or a live event proved is known to answer.
     fn seen(&self) -> Seen {
         let is_proven = self.ctx.proven.load(Ordering::Relaxed);
+        let status = self.ctx.status.borrow();
+        // Where it cuts its answers is the number of its largest ones.
+        let cut = status.page.and_then(|n| usize::try_from(n).ok());
         Seen {
-            largest: self.largest.or(is_proven.then_some(0)),
-            leaves_out: self.ctx.status.borrow().leaves_out_ms.is_some(),
+            largest: self.largest.max(cut).or(is_proven.then_some(0)),
+            leaves_out: status.leaves_out_ms.is_some(),
         }
     }
 
@@ -888,9 +885,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.event_bytes = mean.saturating_add(mean / 4).max(EVENT_BYTES_START);
     }
 
-    /// The spot check of a stretch: `ids` asked once by id on the walk's subscription, then its result goes to the
-    /// walk, and what came of each id to collect (`Report::Checked`). Each request reads its answer from what is left
-    /// of the reservation of the walk, or from a permit of its own (`can_check`).
+    /// The spot check of a stretch: `ids` and the targets that collect named with them (`Handle::targets`) asked once by
+    /// id on the walk's subscription, then its result goes to the walk, and what came of each id to collect
+    /// (`Report::Checked`, `Report::Targets`). A stretch with one of either not asked is not claimed. Each request reads
+    /// its answer from what is left of the reservation of the walk, or from a permit of its own (`can_check`).
     async fn check(
         &mut self,
         ids: &[EventId],
@@ -899,9 +897,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         reserve: &mut Option<Permit>,
         walk: &mut Walk,
     ) {
+        let targets = self.named(s.id);
         let mut outcomes = Outcomes::default();
         let mut answer = Answer::Eose;
-        for chunk in ids.chunks(self.ctx.ids_per_request()) {
+        for chunk in [ids, &targets].concat().chunks(self.ctx.ids_per_request()) {
             let served;
             (answer, served) = match self.can_check(chunk.len(), sub, s, reserve).await {
                 Ok(()) => self.by_ids(chunk.to_vec(), sub, s, reserve).await,
@@ -919,6 +918,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 _ => break,
             }
         }
+        let of = outcomes.0.extract_if(.., |c| targets.contains(&c.id));
+        let of = Outcomes(of.collect());
+        self.targeted(s.id, of).await;
         let served = outcomes.served();
         self.checked(s.id, outcomes).await;
         match answer {
@@ -1024,10 +1026,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         (answer, sent.then_some(served))
     }
 
-    /// Asks the targets that collect named for `session` (`Handle::targets`), once and by id, and gives it what came of
-    /// them. It counts in no rule of the session: only its copies, its cost and its rejects are of it. Nothing goes out
-    /// at credit 0.
-    async fn ask_targets(&mut self, session: SessionId, sub: &mut Sub, s: &mut Running) {
+    /// The targets that collect named for `session` since the last time.
+    fn named(&mut self, session: SessionId) -> Vec<EventId> {
         let mut ids = Vec::new();
         while let Ok(named) = self.targets.try_recv() {
             // Those of a session that ended before are dropped.
@@ -1035,6 +1035,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 ids = named.ids;
             }
         }
+        ids
+    }
+
+    /// Asks the targets that collect named for the NIP-77 `session`, once and by id, and gives it what came of them. It
+    /// counts in no rule of the session: only its copies, its cost and its rejects are of it. Nothing goes out at credit
+    /// 0.
+    async fn ask_targets(&mut self, session: SessionId, sub: &mut Sub, s: &mut Running) {
+        let ids = self.named(session);
         if ids.is_empty() {
             return;
         }
@@ -1061,8 +1069,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         drop(reserve);
         self.credit(&None);
         s.takes(r);
-        if !outcomes.0.is_empty() {
-            let ids = outcomes.0;
+        self.targeted(session, outcomes).await;
+    }
+
+    /// Gives collect what came of the targets of `session`, when a request went out.
+    async fn targeted(&self, session: SessionId, o: Outcomes) {
+        if !o.0.is_empty() {
+            let ids = o.0;
             self.ctx.report(Report::Targets { session, ids }).await;
         }
     }

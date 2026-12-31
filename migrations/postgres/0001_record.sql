@@ -127,6 +127,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   class          text CHECK (class IN ('nip77', 'paged', 'live')),  -- history class from the probe; NULL = not probed
   probed_at      timestamptz,
   page           integer,                -- the count at which the relay cut an answer (collect.md#req-walk, rule 4); NULL = no answer was cut since the last probe
+  leaves_out_at  timestamptz,            -- when an answer first showed that the relay leaves events out of its answers after it took their limit (collect.md#leaves-out); NULL = never seen; a probe keeps it
   depth_limit    bigint,                 -- created_at top of the deepest window the relay refuses (collect.md#spot-checks); NULL = none; a probe clears it
   auth_required  boolean,                -- the relay refused an anonymous read
   refused_until  timestamptz,            -- end of the host pause, written into every relay row of the host (collect.md#backoff)

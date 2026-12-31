@@ -36,7 +36,7 @@ pub(crate) struct Last {
     /// The top of its newest session that ended `refused_auth`, `refused_size` or `refused_age`: it covered nothing, and
     /// the relay is not asked again before the next revisit is due.
     pub(crate) refused: Option<u64>,
-    /// The newest window that its revisits asked and no session covered, and the class of the method that asks it.
+    /// The newest window that its revisits owe, and the class of the method that asks it.
     pub(crate) rest: Option<(Class, Window)>,
     /// The start of its last revisit, when it covered nothing and the relay did not refuse it: the relay is asked again no
     /// earlier than `HOUR_S` later, so its history goes on in between.
@@ -633,7 +633,7 @@ mod tests {
         let of = coverage.of(RelayId(1), []);
         let mut covered = of.covered(None, false);
         covered.push(hours(0, 10));
-        let (rest, _) = of.left(NOW + h * HOUR_S - RECENT_S, probed_at);
+        let (rest, _) = of.owed(NOW + h * HOUR_S - RECENT_S, probed_at, false);
         plan::Relay {
             class,
             covered,
@@ -656,9 +656,8 @@ mod tests {
         let neg = |r: &Revisited, cut| closed(r, SessionMethod::Neg, cut);
         let req = |r: &Revisited| closed(r, SessionMethod::Req, None);
         let of = |rows: &[Closed]| {
-            // Backwards: the order of the rows says nothing.
             let mut coverage = Coverage::default();
-            rows.iter().rev().for_each(|s| coverage.add(s));
+            rows.iter().for_each(|s| coverage.add(s));
             coverage
         };
         let at = |class, live, coverage: &Coverage, last: &Revisited, h: u64| {
@@ -689,7 +688,8 @@ mod tests {
         assert_eq!(paged(&[&early, &whole], 67), Some(rest));
         assert_eq!(paged(&[&early, &whole], 68), None, "history has it");
         let relay = of(&[req(&early), req(&whole)]).of(RelayId(1), []);
-        assert_eq!(relay.left(NOW + 20 * HOUR_S, None).1, [hours(9, 20)]);
+        let (_, old) = relay.owed(NOW + 20 * HOUR_S, None, false);
+        assert_eq!(old, [rest]);
         let done = ended(Status::Ok, rest, 9);
         assert_eq!(paged(&[&early, &done], 35), None);
 
@@ -753,7 +753,7 @@ mod tests {
         );
         // It has no live place: its hourly set leaves its window to pages.
         let mut coverage = of(&[neg(&hourly, Some(hours(20, 30)))]);
-        coverage.leave(RelayId(1), hours(0, 36));
+        coverage.leave(RelayId(1), hours(0, 36), 0);
         assert_eq!(
             at(Class::Nip77, false, &coverage, &hourly, 36),
             Some((Class::Paged, hours(0, 30)))

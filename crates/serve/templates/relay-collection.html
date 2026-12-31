@@ -31,6 +31,9 @@
 <section class="block" id="history" aria-labelledby="h-history">
   <div class="head"><h2 id="h-history">History</h2><span class="aside">by the date of the events</span></div>
   <p class="say">The past of this relay: {{ history }}.{% if bands.is_none() && is_asked && unread[1].is_none() %} The months are drawn after the next count.{% endif %}</p>
+  {%- if let Some(words) = leaves_out %}
+  <p class="say">This relay {{ fmt::said(words) }}.</p>
+  {%- endif %}
   {%- if let Some(unread) = unread[1] %}
   {{ unread }}
   {%- endif %}

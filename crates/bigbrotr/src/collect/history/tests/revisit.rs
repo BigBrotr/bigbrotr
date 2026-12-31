@@ -748,8 +748,7 @@ async fn daily(db: &TempDb, relay: RelayId) -> Vec<(u64, u64)> {
 // closes at page 120 of the walk, so the next session asks exactly the rest below the last check, that of page 100; a
 // clean stop of collect cuts this one at its page 120 too, and the role that starts again asks exactly the rest of it.
 // Every event has its sighting. The relay cuts its pages at 11 events. Source of truth: `sessions FINAL` and `sightings`,
-// read with SQL of these tests; docs/spec/collect.md#recent-walk ("What a revisit did not cover is asked next"); the
-// events published.
+// read with SQL of these tests; docs/spec/collect.md#owed; the events published.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_rest_is_asked_next() {
     let db = TempDb::new().await;
@@ -803,7 +802,8 @@ async fn the_rest_is_asked_next() {
         .collect();
     let early = (true, "interrupted");
     assert_eq!(status, [(false, "ok"), early, early, (true, "ok")]);
-    let mut from = rows[0].written.1 - HOUR_S;
+    // The hour below the top of the history is owed as the rest: an event can have come there since.
+    let from = rows[0].written.1 - HOUR_S;
     assert!(rows[1].asked.1 >= rows[0].written.1 + DAY_S);
     let mut reached = rows[1].asked.1;
     for r in &rows[1..] {
@@ -811,8 +811,6 @@ async fn the_rest_is_asked_next() {
         assert!(from <= r.written.0 && r.written.0 < reached, "{rows:?}");
         assert_eq!(r.written.1, reached, "{rows:?}");
         reached = r.written.0;
-        // The hour below the top of the history is no rest: that session covered it.
-        from = rows[0].written.1;
     }
     assert_eq!(reached, from);
     assert_eq!(sighted(&db, relay).await, hex_ids(&events));
@@ -866,20 +864,33 @@ async fn rest_after(then: Then, restarts: bool) {
         Arc::new(AtomicU64::new(0)),
     );
     let (says, asked) = (Arc::clone(&mode), Arc::clone(&pages));
+    // The last piece that was compared, and whether a question after it came.
+    let piece = Mutex::new((u64::MAX, 0, false));
     let port = front(net.addr(1), move |text| {
         let number = |key: &str| {
             let (_, after) = text.split_once(key)?;
             after.split([',', '}']).next()?.parse::<u64>().ok()
         };
+        let since = number(r#""since":"#).unwrap_or(0);
+        let until = number(r#""until":"#).unwrap_or(u64::MAX);
+        let mut piece = piece.lock().unwrap();
+        if text.starts_with(r#"["NEG-OPEN""#) {
+            *piece = (since, until, false);
+        }
         let limit = number(r#""limit":"#);
-        // No page: live, a request by ids, and the question that proves a set.
-        if !text.starts_with(r#"["REQ""#) || by_id(text) || limit.is_none_or(|l| l <= 20) {
+        // No page: live and a request by ids.
+        if !text.starts_with(r#"["REQ""#) || by_id(text) || limit.is_none_or(|l| l == 0) {
             return Up::Pass(text.to_owned());
+        }
+        // The relay answers the questions after its sets.
+        let is_first = !std::mem::replace(&mut piece.2, true);
+        if piece.0 == since && (until < piece.1 || is_first) {
+            return Up::Pass(lower_limit(text, 21));
         }
         let n = asked.fetch_add(1, Ordering::SeqCst) + 1;
         match says.load(Ordering::SeqCst) {
             CLOSES => Up::Close,
-            CLOSES_BELOW if number(r#""until":"#).is_some_and(|u| u < START_S + DAY_S) => Up::Close,
+            CLOSES_BELOW if until < START_S + DAY_S => Up::Close,
             CLOSES_AT_120 if n >= 120 => Up::Close,
             REFUSES => closed(text, "restricted: not now"),
             _ => Up::Pass(lower_limit(text, 21)),

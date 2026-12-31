@@ -142,10 +142,9 @@ struct Said {
     present: Vec<Window>,
     /// The refused tops, each with its status and the newest start.
     refused: BTreeMap<(u8, u64), i64>,
-    recovered: Vec<Window>,
     revisited: Option<u64>,
-    /// What the revisits asked and no session covered.
-    left: Vec<Window>,
+    /// What the revisits and the live recoveries owe.
+    owed: Vec<Window>,
     top: Option<u64>,
 }
 
@@ -157,8 +156,7 @@ impl From<History> for Said {
             top: h.top(),
             covered: h.covered(None, false),
             present: h.present(None, false),
-            left: h.left(u64::MAX, None).1.to_vec(),
-            recovered: h.recovered,
+            owed: h.owed(u64::MAX, None, false).1,
             revisited: h.revisited,
         }
     }
@@ -196,69 +194,73 @@ fn said(rows: &[Row], relay: u32) -> Said {
             .or_insert(r.started_ms);
         *newest = r.started_ms.max(*newest);
     }
-    let held = |w: &Window| {
-        covered
-            .iter()
-            .any(|c| c.t_from <= w.t_from && w.t_to <= c.t_to)
-    };
-    let mut recovered = recoveries(&rows)
-        .remove(&RelayId(relay))
-        .unwrap_or_default();
-    recovered.retain(|w| !held(w));
-    recovered.sort_by_key(|w| (w.t_from, w.t_to));
-    recovered.dedup();
     let first = asks
         .iter()
         .filter(|r| tells(r) && !r.filter.contains(r#""sync":true"#))
         .min_by_key(|r| (r.started_ms, r.id));
     Said {
         refused,
-        recovered,
         revisited: revisits
             .iter()
             .filter(|r| r.t_from < r.t_to || r.filter.contains(r#""unclaimed":["#))
             .map(|r| r.t_to)
             .max(),
-        left: left(&revisits, &covered),
+        owed: owed(&rows),
         top: first.map(|r| r.t_to),
         covered,
         present: union(present.iter().filter_map(covers).collect()),
     }
 }
 
-/// The seconds that `revisits` asked and `covered` lacks, but for those that the relay refused, for audits and for walks of
-/// joined kinds (docs/spec/collect.md#the-rest).
-fn left(revisits: &[&Row], covered: &[Window]) -> Vec<Window> {
-    let asked = revisits.iter().filter(|r| {
-        let notes = [r#""audit":true"#, r#""joined":"#, r#""cut":"#];
-        !r.status.starts_with("refused_") && !notes.iter().any(|n| r.filter.contains(n))
+/// The seconds that a revisit or a live recovery asked, and that neither it nor a session that began after it claimed
+/// (docs/spec/collect.md#owed): each second against each of `rows`, the closed ones of one relay. An audit, a walk of joined
+/// kinds and a session of the present state owe nothing. A place that no session claims waits for the next probe.
+fn owed(rows: &[Row]) -> Vec<Window> {
+    let is = |r: &Row, note: &str| r.filter.contains(note);
+    let mut asked: Vec<(Window, i64)> = Vec::new();
+    let (mut claimed, mut waits) = (Vec::new(), Vec::new());
+    for r in rows {
+        let every = history(r) && !is(r, r#""present":true"#);
+        let revisit = every
+            && is(r, r#""revisit":true"#)
+            && !is(r, r#""audit":true"#)
+            && !is(r, r#""joined":"#);
+        if let Some(t_from) = since(&r.filter).filter(|_| revisit || recovers(r)) {
+            let t_to = r.t_to;
+            asked.push((Window { t_from, t_to }, r.started_ms));
+        }
+        if every {
+            let (t_from, t_to) = (r.t_from, r.t_to);
+            claimed.push((Window { t_from, t_to }, r.started_ms));
+            let filter: serde_json::Value = serde_json::from_str(&r.filter).unwrap_or_default();
+            if let Some([t_from, t_to]) = filter["unclaimed"].as_array().map(Vec::as_slice) {
+                let at = |v: &serde_json::Value| v.as_u64().unwrap();
+                let (t_from, t_to) = (at(t_from), at(t_to));
+                waits.push(Window { t_from, t_to });
+            }
+        }
+    }
+    let ends = asked.iter().chain(&claimed).map(|(w, _)| w).chain(&waits);
+    let bounds: BTreeSet<u64> = ends.flat_map(|w| [w.t_from, w.t_to]).collect();
+    let bounds: Vec<u64> = bounds.into_iter().collect();
+    let last = |of: &[(Window, i64)], s| {
+        let of = of.iter().filter(|(w, _)| w.contains(s));
+        of.map(|(_, started)| *started).max()
+    };
+    let parts = bounds.windows(2).filter(|p| {
+        last(&asked, p[0]) > last(&claimed, p[0]) && !waits.iter().any(|w| w.contains(p[0]))
     });
-    let asked: Vec<Window> = asked
-        .filter_map(|r| {
-            let t_from = since(&r.filter)?;
-            (t_from < r.t_to).then_some(Window {
-                t_from,
-                t_to: r.t_to,
-            })
-        })
-        .collect();
-    let mut bounds: Vec<u64> = asked
-        .iter()
-        .chain(covered)
-        .flat_map(|w| [w.t_from, w.t_to])
-        .collect();
-    bounds.sort_unstable();
-    let holds = |windows: &[Window], s: u64| windows.iter().any(|w| w.t_from <= s && s < w.t_to);
-    let parts = bounds.windows(2).filter(|p| p[0] < p[1]);
-    let parts = parts.filter(|p| holds(&asked, p[0]) && !holds(covered, p[0]));
-    union(
-        parts
-            .map(|p| Window {
-                t_from: p[0],
-                t_to: p[1],
-            })
-            .collect(),
-    )
+    let parts = parts.map(|p| Window {
+        t_from: p[0],
+        t_to: p[1],
+    });
+    union(parts.collect())
+}
+
+/// A live recovery is the `req` row whose `t_to` is above the second of its `started` (docs/spec/collect.md#live, "The
+/// session of a recovery").
+fn recovers(r: &Row) -> bool {
+    r.method == "req" && i128::from(r.t_to) > i128::from(r.started_ms.div_euclid(1000))
 }
 
 fn served(rows: &[Row], at_ms: i64) -> BTreeMap<RelayId, u64> {
@@ -277,35 +279,6 @@ fn served(rows: &[Row], at_ms: i64) -> BTreeMap<RelayId, u64> {
 fn since(filter: &str) -> Option<u64> {
     let v: serde_json::Value = serde_json::from_str(filter).ok()?;
     v.as_object()?.get("since")?.as_u64()
-}
-
-/// Per relay, the asked windows `[since, t_to)` of the closed live recoveries, by `t_to`, `since`, id: a live recovery
-/// is the `req` row whose `t_to` is above the second of its `started` (docs/spec/collect.md#live, "The session of a
-/// recovery"); a row with no `since` below its `t_to` gives none (docs/spec/collect.md#recovery-windows).
-fn recoveries(rows: &[Row]) -> BTreeMap<RelayId, Vec<Window>> {
-    let mut out: BTreeMap<RelayId, Vec<(u64, u64, u64)>> = BTreeMap::new();
-    for r in latest(rows) {
-        let recovery =
-            r.method == "req" && i128::from(r.t_to) > i128::from(r.started_ms.div_euclid(1000));
-        if !recovery || r.status == "open" {
-            continue;
-        }
-        if let Some(t_from) = since(&r.filter).filter(|s| *s < r.t_to) {
-            out.entry(RelayId(r.relay))
-                .or_default()
-                .push((r.t_to, t_from, r.id));
-        }
-    }
-    out.into_iter()
-        .map(|(relay, mut v)| {
-            v.sort_unstable();
-            let windows = v
-                .into_iter()
-                .map(|(t_to, t_from, _)| Window { t_from, t_to })
-                .collect();
-            (relay, windows)
-        })
-        .collect()
 }
 
 /// The coverage that `store` reads at `AT`.
@@ -1067,7 +1040,7 @@ async fn optimize(db: &TempDb) {
         .unwrap();
 }
 
-// Property: per relay, the asked windows `[since, t_to)` of the closed live recoveries, each once, equal the
+// Property: per relay, what the closed live recoveries asked, `[since, t_to)`, and no later session claimed equals the
 // fold of the inserted rows: recoveries that ended `interrupted` and `refused_auth` are in; an open recovery, a history
 // `req` row with `t_from = t_to`, a `live` row and a `neg` row are out; a final row written twice gives one window;
 // the same id on two relays gives two; odd values (`t_to` at `u64::MAX`, a start at the first and at the last ms of
@@ -1084,16 +1057,11 @@ async fn reads_recoveries() {
     // The fold names each case, so the read cannot pass empty.
     let w = |t_from, t_to| Window { t_from, t_to };
     assert_eq!(
-        said(&rows, 1).recovered,
-        [
-            w(AT_S - 7_200, AT_S - 3_599),
-            w(AT_S - 900, AT_S - 299),
-            w(AT_S - 600, AT_S - 9),
-            w(AT_S - 100, AT_S - 9),
-        ]
+        said(&rows, 1).owed,
+        [w(AT_S - 7_200, AT_S - 3_599), w(AT_S - 900, AT_S - 9)]
     );
     assert_eq!(
-        said(&rows, 2).recovered,
+        said(&rows, 2).owed,
         [
             w(0, 1),
             w(5, u64::MAX),
@@ -1101,7 +1069,7 @@ async fn reads_recoveries() {
             w(AT_S - 400, AT_S - 29),
         ]
     );
-    assert_eq!(said(&rows, u32::MAX).recovered, [w(AT_S - 60, AT_S)]);
+    assert_eq!(said(&rows, u32::MAX).owed, [w(AT_S - 60, AT_S)]);
 
     optimize(&db).await;
     check(db.store(), &rows).await;
@@ -1118,8 +1086,11 @@ async fn recovery_final_replaces_open() {
     let last = rec(1, 1, AT_S - 600, AT_S - 10, "interrupted");
     let open = opened(&last);
     insert_unmerged(&db, std::slice::from_ref(&open)).await;
-    let recovered = async |relay| coverage(&collect).await.of(RelayId(relay), []).recovered;
-    assert_eq!(recovered(1).await, []);
+    let owed = |coverage: &Coverage, relay| {
+        let of = coverage.of(RelayId(relay), []);
+        of.owed(u64::MAX, None, false).1
+    };
+    assert_eq!(owed(&coverage(&collect).await, 1), []);
     insert(db.clickhouse(), &last).await;
     let parts: u64 = db
         .clickhouse()
@@ -1132,11 +1103,14 @@ async fn recovery_final_replaces_open() {
         t_from: AT_S - 600,
         t_to: AT_S - 9,
     };
-    assert_eq!(recovered(1).await, [one]);
+    assert_eq!(owed(&coverage(&collect).await, 1), [one]);
 
     // Closed while read.
     let finals: Vec<Row> = (0..20)
-        .map(|i| rec(100 + i, 3, AT_S - 1_000 - i, AT_S - 100 + i, "interrupted"))
+        .map(|i| {
+            let until = AT_S - 1_000 * i - 500;
+            rec(100 + i, 3, until - 100, until, "interrupted")
+        })
         .collect();
     let mut rows = vec![open, last];
     rows.extend(finals.iter().map(opened));
@@ -1152,7 +1126,7 @@ async fn recovery_final_replaces_open() {
         let mut seen = Vec::new();
         loop {
             let mut got = coverage(&collect).await;
-            let n = got.of(RelayId(3), []).recovered.len();
+            let n = owed(&got, 3).len();
             let mut prefix = rows.clone();
             prefix.extend_from_slice(&finals[..n]);
             agrees(&mut got, &prefix, AT);
@@ -1218,7 +1192,8 @@ async fn recovery_bad_filter() {
     insert_unmerged(&db, &rows).await;
     let collect = db.store_as("collect").await;
     check(&collect, &rows).await;
-    let got = coverage(&collect).await.of(RelayId(1), []).recovered;
+    let got = coverage(&collect).await.of(RelayId(1), []);
+    let got = got.owed(u64::MAX, None, false).1;
     assert_eq!(
         got,
         [
@@ -2169,7 +2144,8 @@ fn no_rest_is_forgotten() {
                 bytes: 0,
             });
         }
-        coverage.of(RelayId(1), []).left(u64::MAX, None).1.to_vec()
+        let of = coverage.of(RelayId(1), []);
+        of.owed(u64::MAX, None, false).1
     };
     let up = left((0..200).collect());
     for windows in [&up, &left((0..200).rev().collect())] {
@@ -2184,6 +2160,91 @@ fn no_rest_is_forgotten() {
         t_from: 1_000 + 198 * 100,
         t_to: 1_000 + 198 * 100 + 40,
     }));
+}
+
+// Property: over 2,000 runs of 1 to 9 sessions (revisits, audits, sessions of history and live recoveries that claim all, a
+// part or nothing of what they asked), what a relay is owed is exactly what each second says by itself, in the order of
+// their start; in another order, and with one that comes twice, no second is missing. Source of truth: `owed`.
+#[test]
+fn a_session_owes_what_no_later_one_claimed() {
+    let mut state = 7_u64;
+    let mut draw = |n: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) % n
+    };
+    for _ in 0..2_000 {
+        let rows: Vec<Row> = (1..=1 + draw(9))
+            .map(|id| {
+                let (kind, since) = (draw(4), 1_000 + draw(20));
+                let t_to = since + 1 + draw(10);
+                let note = match kind {
+                    0 | 1 => r#","revisit":true"#,
+                    2 => r#","revisit":true,"audit":true"#,
+                    _ => "",
+                };
+                // Of a recovery the top is above its start.
+                let started = if kind == 3 && draw(2) == 0 {
+                    t_to - 1
+                } else {
+                    2_000 + id
+                };
+                Row {
+                    filter: format!(r#"{{"since":{since},"until":{}{note}}}"#, t_to - 1),
+                    started_ms: i64::try_from(started * 1_000 + id).unwrap(),
+                    ..req(
+                        id,
+                        1,
+                        since + draw(t_to - since + 1),
+                        t_to,
+                        AT,
+                        "interrupted",
+                    )
+                }
+            })
+            .collect();
+        let of = |rows: &[&Row]| {
+            let mut coverage = Coverage::default();
+            for r in rows {
+                coverage.add(&Closed {
+                    id: SessionId(r.id),
+                    relay: RelayId(1),
+                    method: SessionMethod::Req,
+                    status: Status::Interrupted,
+                    revisit: r.filter.contains(r#""revisit":true"#),
+                    audit: r.filter.contains(r#""audit":true"#),
+                    present: false,
+                    sync: false,
+                    retry: false,
+                    since: since(&r.filter),
+                    window: Window {
+                        t_from: r.t_from,
+                        t_to: r.t_to,
+                    },
+                    unclaimed: None,
+                    cut: None,
+                    started_ms: r.started_ms,
+                    ended_ms: r.ended_ms,
+                    found: 0,
+                    missing: 0,
+                    bytes: 0,
+                });
+            }
+            let of = coverage.of(RelayId(1), []);
+            of.owed(u64::MAX, None, false).1
+        };
+        let mut sorted: Vec<&Row> = rows.iter().collect();
+        let twice = [&sorted[..], &sorted[..1]].concat();
+        let any = of(&twice);
+        sorted.sort_by_key(|r| r.started_ms);
+        let want = owed(&rows);
+        assert_eq!(of(&sorted), want, "{rows:?}");
+        for w in &want {
+            let holds = |l: &Window| l.t_from <= w.t_from && w.t_to <= l.t_to;
+            assert!(any.iter().any(holds), "{w:?} is not in {any:?}: {rows:?}");
+        }
+    }
 }
 
 // Property: a revisit, the row whose `filter` says `"revisit":true`, is told from a history session by that note alone.

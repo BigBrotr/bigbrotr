@@ -1,7 +1,7 @@
-//! What an `ok` session proves of the ids that its relay gave before (docs/spec/collect.md#audit): those that are gone,
-//! those that are back, and the horizons below which the relay holds nothing. An audit gives all three, a walk the
-//! known ids that its checks found not served, and every session the ids that it found again. The rows wait in the hub
-//! for the final row of the session, and none goes out beside another end than `ok` (`Stage::release`).
+//! What a session proves of the ids that its relay gave before (docs/spec/collect.md#audit): those that are gone, those
+//! that are back, and the horizons below which the relay holds nothing. An audit gives all three, a walk the known ids
+//! that its checks found not served, and every session the ids that it found again. The rows wait in the hub for the
+//! final row of the session (`Stage::release`), and go out when it stands (`Proved::stands`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -200,15 +200,25 @@ pub(super) struct Proved {
     pub(super) gone: Vec<(u64, EventId)>,
     pub(super) back: Vec<(u64, EventId)>,
     pub(super) horizons: Vec<Horizon>,
-    /// With an `ok` end every target of a deletion request that its relay gave first up to this time is asked: one of them
-    /// is back, and another end writes no row of it (docs/spec/collect.md#spot-checks).
+    /// With an end that stands every target of a deletion request that its relay gave first up to this time is asked: one of
+    /// them is back, and another end writes no row of it (docs/spec/collect.md#spot-checks).
     pub(super) asked_to_ms: Option<i64>,
     /// What `gone` takes in RAM, and then its rows.
     pub(super) charge: Charge,
 }
 
 impl Proved {
-    /// The rows beside the final row `row`, none but of an `ok` session, at `at_ms`: its start, or that of the first
+    /// Whether what a session proved goes with its end `status`. What a check of a walk proved stands, whatever stopped the
+    /// walk after it; a comparison of sets, `by_set`, says nothing before its end.
+    pub(super) fn stands(by_set: bool, status: Status) -> bool {
+        match status {
+            Status::Ok => true,
+            Status::Violation | Status::Inconsistent => false,
+            _ => !by_set,
+        }
+    }
+
+    /// The rows beside the final row `row`, with the ids that are gone from its window, at `at_ms`: its start, or that of the first
     /// session that it goes on for, as the relay said what it holds after that (docs/spec/data.md#transitions). One at a
     /// time, as an item takes seven times the room of its id. With them the room of those that the chain holds until the
     /// record has them.
@@ -231,11 +241,13 @@ impl Proved {
                 session,
             })
         };
-        let of = if row.status == Status::Ok {
-            self
-        } else {
-            Proved::default()
+        let mut of = self;
+        let window = Window {
+            t_from: row.t_from,
+            t_to: row.t_to,
         };
+        // The check of a stretch that the walk does not claim proves nothing.
+        of.gone.retain(|(at, _)| window.contains(*at));
         let mut room = of.charge;
         room.set(u64::try_from(of.gone.len()).map_or(u64::MAX, |n| n.saturating_mul(ROW)));
         let gone = of.gone.into_iter();

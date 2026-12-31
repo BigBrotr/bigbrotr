@@ -189,6 +189,7 @@ async fn a_large_set_goes_in_parts() {
     let samples = Report::Samples {
         session,
         window: ALL,
+        saturated: Vec::new(),
         reply,
     };
     history.send(samples).await.unwrap();

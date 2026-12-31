@@ -429,7 +429,7 @@ pub enum Report {
         reply: Option<oneshot::Sender<Judged>>,
     },
     /// What came of each target that collect gave `session` (`Handle::targets`), when their request went out: before the
-    /// end of the session.
+    /// next `Checkpoint` and before the end of the session.
     Targets {
         session: SessionId,
         ids: Vec<CheckedId>,
@@ -1007,10 +1007,10 @@ impl Handle {
         let _ = self.checks.send(Check { session, ids });
     }
 
-    /// The targets of deletion requests that `session` asks once by id after its checks
-    /// (docs/spec/collect.md#spot-checks), named before the answer to one of its checks. What came of them is
-    /// `Report::Targets`; it tests no claim, so the session ends as without them. A session that ends before its request
-    /// can go out asks none.
+    /// The targets of deletion requests that `session` asks once by id (docs/spec/collect.md#spot-checks), named before the
+    /// answer to one of its checks: a walk asks them with that check, a NIP-77 session after its last one. What came of
+    /// them is `Report::Targets`; one that is served contradicts no claim. A session that ends before its request can go
+    /// out asks none.
     pub fn targets(&self, session: SessionId, ids: Vec<EventId>) {
         let _ = self.targets.send(Check { session, ids });
     }

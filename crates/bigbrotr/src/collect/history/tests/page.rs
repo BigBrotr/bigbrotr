@@ -66,9 +66,9 @@ async fn archive_of_november(
 // page::left_out_events_end_no_window. Property: a relay that reads its `limit` of events first and then leaves some out
 // of the answer (messages for others, expired events) gives short pages of many sizes. Every event that it shows is in
 // the archive when 2023-11 counts as covered. Hostile: the tap leaves out half of 3,000 events, by their ids. A page that
-// follows each short answer down comes to 1, where the next event left out gives an empty page, which ends the walk:
-// `ok`, all of 2023-11 covered, and 544 of 1,490 events lost. Sources of truth: the corpus; `sessions FINAL` and
-// `sightings`; docs/spec/collect.md#req-walk, rules 3 and 4.
+// follows each short answer down comes to 1, where the next event left out gives an empty page: `ok`, all of 2023-11
+// covered, and 544 of 1,490 events lost. Sources of truth: the corpus; `sessions FINAL` and
+// `sightings`; docs/spec/collect.md#leaves-out and #req-walk, rule 4.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn left_out_events_end_no_window() {
     fn left_out(id: &str) -> bool {
@@ -91,7 +91,7 @@ async fn left_out_events_end_no_window() {
 // 2023-11, and it cuts each answer at 300: all 400 are in the archive, and the session names the second, as the relay can
 // hold other kinds there. With one page and nothing below it, no answer shows the cut: a walk that takes the second as
 // complete ends `ok`, all of 2023-11 covered, with 100 events lost. Hostile: the cut, below the page of 500. Sources of
-// truth: the corpus; `sessions FINAL` and `sightings`; docs/spec/collect.md#req-walk ("A last second in doubt").
+// truth: the corpus; `sessions FINAL` and `sightings`; docs/spec/collect.md#req-walk ("The saturated second").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn last_second_is_read_or_named() {
     let at = NOV_1 + 10 * 86_400;

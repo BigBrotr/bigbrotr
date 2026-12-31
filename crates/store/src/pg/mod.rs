@@ -250,7 +250,7 @@ impl Store {
             .postgres_run(Again::Always, |pg| async move {
                 pg.query(
                     "SELECT relay, class, probed_at, page, auth_required, broad_filters_refused, depth_limit, \
-                       history_filter, socket, attempts, next_attempt, last_error \
+                       history_filter, socket, attempts, next_attempt, last_error, leaves_out_at \
                      FROM relay_status WHERE relay = ANY($1) ORDER BY relay",
                     &[&keys],
                 )
@@ -279,6 +279,7 @@ impl Store {
                         .try_get::<_, Option<i32>>(3)
                         .map_err(get)?
                         .map(i32::unsigned_abs),
+                    leaves_out_at: r.try_get(12).map_err(get)?,
                     depth_limit: r.try_get(6).map_err(get)?,
                     backoff: waits.then_some(Backoff {
                         attempts: u32::try_from(attempts).unwrap_or(0),
@@ -681,6 +682,8 @@ pub struct Probed {
     pub probe: Probe,
     /// The count at which the relay cut an answer (`relay_status.page`).
     pub page: Option<u32>,
+    /// `relay_status.leaves_out_at`.
+    pub leaves_out_at: Option<SystemTime>,
     pub depth_limit: Option<i64>,
     /// `None`: no wait of the ladder runs.
     pub backoff: Option<Backoff>,

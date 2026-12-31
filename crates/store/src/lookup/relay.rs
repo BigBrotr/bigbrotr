@@ -123,6 +123,7 @@ pub(super) async fn relay(
         collected,
         class: r.class,
         page: r.page,
+        leaves_out_ms: r.leaves_out_ms,
         aliases: aliases(&reads, &r.url).await?,
         twin: twin(store, &r.url).await?,
         alias_of: r.alias_of.clone(),

@@ -7,7 +7,7 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{CheckStatus, MissingWord, RetentionEntry};
+use super::{CheckStatus, MissingWord, RelayDoc, RetentionEntry};
 use crate::relay_state::CheckReason;
 use crate::time::{age, created_day, created_month};
 
@@ -185,6 +185,18 @@ impl fmt::Display for HistoryReach {
         let (read, next) = self.words();
         f.write_str(&read)?;
         next.map_or(Ok(()), |next| write!(f, ", {next}"))
+    }
+}
+
+impl RelayDoc {
+    /// What `leaves_out_ms` means for a reader; `None` for a relay with none.
+    pub fn leaves_out(&self) -> Option<String> {
+        let since = u64::try_from(self.leaves_out_ms?.div_euclid(1_000)).unwrap_or(0);
+        Some(format!(
+            "leaves events out of its answers, seen since {}: where it leaves out 500 in a row, up to a day can be missing, \
+             and more in what was read before",
+            created_day(since)
+        ))
     }
 }
 

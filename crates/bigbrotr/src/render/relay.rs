@@ -448,9 +448,11 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
         let (read, next) = h.reach.words();
         let last = h.last_status.as_ref();
         let last = last.map(|status| vec![format!("last history session {}", word(status))]);
+        let leaves_out = doc.leaves_out().map(|words| vec![words]);
         let facts: Vec<Vec<String>> = [
             Some([Some(read), next].into_iter().flatten().collect()),
             last,
+            leaves_out,
         ]
         .into_iter()
         .flatten()

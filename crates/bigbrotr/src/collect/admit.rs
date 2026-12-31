@@ -1384,6 +1384,7 @@ impl Stage {
             Report::Samples {
                 session,
                 window,
+                saturated,
                 reply,
             } => {
                 // An actor opens each session before it reports on it; a dropped reply gives the actor no ids.
@@ -1391,12 +1392,12 @@ impl Stage {
                 if let Some(open) = self.sessions.get_mut(&session)
                     && let Some(claims) = open.claims.as_mut()
                 {
-                    let (sampled, have, named) = claims.samples(window);
+                    let (sampled, have, named) = claims.samples(window, &saturated);
                     let check = SpotCheck {
                         session,
                         relay: open.relay,
                         access: open.access,
-                        stretch: open.stretch(window, Vec::new(), named),
+                        stretch: open.stretch(window, saturated, named),
                         of_neg: Some(NegCheck {
                             sampled,
                             have,
@@ -2002,13 +2003,14 @@ impl Stage {
         let gone = of(SampleOutcome::NotServed, &targets.missed);
         let audited = open.claims.as_mut().and_then(|c| c.audited.as_mut());
         let is_gone = audited.is_some_and(|audited| audited.targets(&targets, came));
-        // The row of one that is back goes with an `ok` end alone: after another the next session asks them again.
+        // The row of one that is back goes with an end that proves it (`Proved::stands`): after another the next session asks
+        // them again.
         let (now, once_ok) = match back.is_empty() {
             true => (targets.to_ms, None),
             false => (None, targets.to_ms),
         };
         hub.proves(session, |p| {
-            p.asked_to_ms = once_ok;
+            p.asked_to_ms = once_ok.or(p.asked_to_ms);
             p.back.extend(back);
             p.gone.extend(gone);
             p.checked |= is_gone;
@@ -2700,9 +2702,10 @@ impl Stage {
         // Targets whose request did not go out.
         let _ = self.hub.as_ref().and_then(|h| h.take_targets(e.session));
         let proved = self.hub.as_ref().and_then(|h| h.take_proved(e.session));
-        let of_ok = proved.as_ref().filter(|_| e.status == Status::Ok);
-        let compared = of_ok.map_or(0, |p| p.compared);
-        let once_ok = of_ok.and_then(|p| p.asked_to_ms);
+        let stands = Proved::stands(e.method == Method::Neg, e.status);
+        let proved = proved.filter(|_| stands);
+        let compared = proved.as_ref().map_or(0, |p| p.compared);
+        let once_ok = proved.as_ref().and_then(|p| p.asked_to_ms);
         if let (Some(hub), Some(to_ms)) = (&self.hub, once_ok) {
             hub.targeted(e.session, e.relay, to_ms);
         }

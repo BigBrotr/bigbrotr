@@ -1164,7 +1164,7 @@ async fn closed_socket_keeps_the_window() {
 fn shown(net: &bigbrotr_replay::Handle, events: &[Event]) -> BTreeSet<EventId> {
     let reqs = net.counters(0).reqs.into_iter().flat_map(|r| r.filters);
     let ends: BTreeSet<u64> = reqs
-        .filter(|f| f.ids.is_none() && f.limit == Some(20))
+        .filter(|f| f.ids.is_none() && f.limit == Some(500))
         .filter_map(|f| f.until)
         .collect();
     let at_an_end = events.iter().filter(|e| ends.contains(&e.created_at));
@@ -1259,9 +1259,8 @@ fn named(role: &Role) -> usize {
 
 // neg::a_second_is_one_piece (docs/spec/collect.md#nip77, "Pieces"). Property: one second has no smaller piece, so a
 // session takes it past the pace of its relay, and up to the 4,000 ids that a session always has memory for: it asks each
-// body by id. A larger one is walked by pages, and those claim the time of both, as the answer to the question after the set
-// is full of the one second. Restricted: no memory for the lists of the sessions. Source of truth: the events of the one
-// second of each relay.
+// body by id. A larger one is walked by pages. Both claim the month and name the one second. Restricted: no memory for the
+// lists of the sessions. Source of truth: the events of the one second of each relay.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_second_is_one_piece() {
     let keys = fixtures::keys();
@@ -1304,7 +1303,8 @@ async fn a_second_is_one_piece() {
         .await;
         role.stop().await;
         let rows = november(&db, a).await;
-        assert!(rows.iter().any(|r| r.status == "refused_size"), "{rows:?}");
+        let refused = rows.iter().any(|r| r.status == "refused_size");
+        assert_eq!(refused, !by_id, "{rows:?}");
         let asked: BTreeSet<EventId> = asked_by_id(&own.nets[0], 0).into_iter().flatten().collect();
         assert_eq!(asked.len() == ids, by_id, "{} of {ids}", asked.len());
     }

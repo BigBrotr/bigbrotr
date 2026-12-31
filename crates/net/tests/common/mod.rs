@@ -110,13 +110,17 @@ impl FakeRelay {
     }
 }
 
+/// What a walk knows of a relay whose probe got an event of it: it answers questions without ids.
+pub(crate) const KNOWN: Seen = Seen {
+    largest: Some(0),
+    leaves_out: false,
+};
+
 /// A stop of the session at a step of the driver.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Stop {
     Silence,
     NoCredit,
-    /// The walk has no page left.
-    LastPage,
     /// `CLOSED` with this text.
     Closed(&'static str),
     /// The host is paused.
@@ -136,23 +140,24 @@ pub(crate) struct Run {
     pub(crate) checks: Vec<(Window, CheckResult)>,
 }
 
-/// Events that fail admission, with the times that they state.
-pub(crate) fn rejects(stated: &[Option<u64>]) -> Rejects {
-    let mut rejects = Rejects::default();
+/// Events of the answer to `asked` that fail admission, with the times that they state.
+pub(crate) fn rejects(asked: &Filter, stated: &[Option<u64>]) -> Rejects {
+    let mut rejects = Rejects::of(asked.since, asked.until);
     stated.iter().for_each(|at| rejects.add(*at));
     rejects
 }
 
-/// Runs `walk` against `relay` to its end. A spot check asks every known id of its stretch, of an asked kind, outside
+/// Runs `walk` against `relay`, one of `KNOWN`, to its end. A spot check asks every known id of its stretch, of an asked kind, outside
 /// its saturated seconds, that the walk did not return; it fails when the relay serves one by id. `stop` ends the
 /// session at that step. Panics past `MAX_REQUESTS`.
 pub(crate) fn drive(
-    mut walk: Walk,
+    walk: Walk,
     relay: &FakeRelay,
     kinds: Option<&[Kind]>,
     known: &[Ev],
     stop: Option<(usize, Stop)>,
 ) -> Run {
+    let mut walk = walk.knows(KNOWN);
     let mut ids = HashSet::new();
     // Every id that a page returned, of a kind at `skip` too.
     let mut returned = HashSet::new();
@@ -165,16 +170,14 @@ pub(crate) fn drive(
             match stop {
                 Stop::Silence => walk.on_silence(),
                 Stop::NoCredit => walk.on_no_credit(),
-                Stop::LastPage => walk.on_last_page(),
                 Stop::Closed(text) => walk.on_closed(Closed::parse(text)),
                 Stop::Refused => walk.on_refused(),
                 Stop::Violation => walk.on_violation(),
                 Stop::Rejected(n) => {
-                    assert!(
-                        matches!(walk.next(), Step::Request(_)),
-                        "no request at {at}"
-                    );
-                    walk.on_rejected(rejects(&vec![None; n]));
+                    let Step::Request(asked) = walk.next() else {
+                        panic!("no request at {at}")
+                    };
+                    walk.on_rejected(rejects(&asked, &vec![None; n]));
                     walk.on_page(&[], true);
                 }
             }

@@ -1205,6 +1205,7 @@ impl Runner {
                     .and_then(|p| p.backoff.as_ref())
                     .map_or_else(actor::Ladder::default, ladder_of),
                 page: probed.and_then(|p| p.page),
+                leaves_out_ms: probed.and_then(|p| p.leaves_out_at).map(unix_ms),
                 stated: stated.get(&relay).copied().unwrap_or_default(),
             };
             // Also of a relay with no live place: its revisits go on from there (`unread`).
@@ -1362,6 +1363,7 @@ impl Runner {
                 let samples = Report::Samples {
                     session: NO_SESSION,
                     window: second(0),
+                    saturated: Vec::new(),
                     reply,
                 };
                 if sink.send(samples).await.is_ok() {
@@ -2976,7 +2978,7 @@ impl Runner {
 /// the runner: a session holds permits for the answer until it has its ids, so the answer waits for no plan step and no
 /// end of a session (docs/spec/flow.md#idle-pools).
 struct Checker {
-    /// The last session of each relay that got targets, and these: no later check of it asks them again.
+    /// The last session of each relay that had a check, and the targets that it got.
     targets: HashMap<RelayId, (SessionId, HashSet<EventId>)>,
     store: Arc<Store>,
     hub: Hub,
@@ -3076,69 +3078,65 @@ impl Checker {
         }
     }
 
-    /// The targets that the session of `check` asks after its checks, once a session and at most a sample
-    /// (docs/spec/collect.md#spot-checks, "Deleted targets"): those that are due, then those of `asks.again`, at random. The
-    /// others are of no other sample either.
+    /// The targets that the session of `check` asks with it, at most a sample (docs/spec/collect.md#spot-checks, "Deleted
+    /// targets"): with the first check of the session those that are due, then those of `asks.again`, at random. No later
+    /// check and no other sample asks them again.
     async fn targets(&mut self, check: &SpotCheck, asks: &mut Asks) {
         let (session, relay) = (check.session, check.relay);
-        if self
-            .targets
-            .get(&relay)
-            .is_none_or(|(of, _)| *of != session)
-        {
-            let due = match self.due(check).await {
-                Ok(due) => due,
+        let asked = (self.targets.get(&relay)).filter(|(of, _)| *of == session);
+        let mut due = Due::default();
+        if asked.is_none() {
+            match self.due(check).await {
+                Ok(read) => due = read,
                 Err(e) => {
                     tracing::warn!(error = %e, session = session.0, "targets of deletion requests not read; a later session asks them");
-                    Due::default()
-                }
-            };
-            let Due {
-                mut ids,
-                mut to_ms,
-                lost,
-            } = due;
-            if ids.is_empty()
-                && let Some(to_ms) = to_ms.take()
-            {
-                self.hub.targeted(session, relay, to_ms);
-            }
-            let of_due: HashSet<EventId> = ids.iter().map(|k| k.id).collect();
-            let seed = self.spread.hash_one(("again", session.0));
-            let mut rest = Reservoir::of(samples::SAMPLE.saturating_sub(ids.len()), seed);
-            let again = asks.again.iter().filter(|k| !of_due.contains(&k.id));
-            again.for_each(|k| rest.offer(*k));
-            ids.extend(rest.ids());
-            let asked: HashSet<EventId> = ids.iter().map(|k| k.id).collect();
-            if !asked.is_empty() || !asks.served.is_empty() {
-                let missed = asks.known.iter().chain(&asks.again).map(|k| k.id);
-                let targets = spot::Targets {
-                    sampled: Sampled(vec![(SpotKind::DeletedTarget, ids)]),
-                    to_ms,
-                    served: std::mem::take(&mut asks.served),
-                    missed: match check.of_neg {
-                        Some(_) => HashSet::new(),
-                        None => missed.filter(|id| asked.contains(id)).collect(),
-                    },
-                    lost,
-                };
-                let named = targets.sampled.ids(SpotKind::DeletedTarget);
-                self.hub.targets(session, targets);
-                if !named.is_empty()
-                    && let Some(h) = read_actors(&self.actors).get(&relay)
-                {
-                    h.targets(session, named);
                 }
             }
-            if !asked.is_empty() {
-                self.targets.insert(relay, (session, asked));
-            }
+            self.targets.insert(relay, (session, HashSet::new()));
         }
-        if let Some((of, ids)) = self.targets.get(&relay)
-            && *of == session
+        let Due {
+            mut ids,
+            mut to_ms,
+            lost,
+        } = due;
+        if ids.is_empty()
+            && let Some(to_ms) = to_ms.take()
         {
-            asks.known.retain(|k| !ids.contains(&k.id));
-            asks.elsewhere.retain(|k| !ids.contains(&k.id));
+            self.hub.targeted(session, relay, to_ms);
+        }
+        let Some((_, asked)) = self.targets.get_mut(&relay) else {
+            return;
+        };
+        asked.extend(ids.iter().map(|k| k.id));
+        let seed = (self.spread).hash_one(("again", session.0, check.stretch.window.t_from));
+        let mut rest = Reservoir::of(samples::SAMPLE.saturating_sub(ids.len()), seed);
+        let again = asks.again.iter().filter(|k| !asked.contains(&k.id));
+        again.for_each(|k| rest.offer(*k));
+        ids.extend(rest.ids());
+        asked.extend(ids.iter().map(|k| k.id));
+        let missed = asks.known.iter().chain(&asks.again).map(|k| k.id);
+        let missed = missed.filter(|id| asked.contains(id)).collect();
+        asks.known.retain(|k| !asked.contains(&k.id));
+        asks.elsewhere.retain(|k| !asked.contains(&k.id));
+        if ids.is_empty() && asks.served.is_empty() {
+            return;
+        }
+        let targets = spot::Targets {
+            sampled: Sampled(vec![(SpotKind::DeletedTarget, ids)]),
+            to_ms,
+            served: std::mem::take(&mut asks.served),
+            missed: match check.of_neg {
+                Some(_) => HashSet::new(),
+                None => missed,
+            },
+            lost,
+        };
+        let named = targets.sampled.ids(SpotKind::DeletedTarget);
+        self.hub.targets(session, targets);
+        if !named.is_empty()
+            && let Some(h) = read_actors(&self.actors).get(&relay)
+        {
+            h.targets(session, named);
         }
     }
 
