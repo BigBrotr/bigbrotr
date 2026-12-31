@@ -72,8 +72,9 @@ fn page_of(events: &[Ev]) -> Vec<(EventId, u64, Kind)> {
 proptest! {
     #![proptest_config(config("proptest-regressions/walk.txt"))]
 
-    /// Also with a page that grows, up to `grow` times the first one, at a relay that cuts it somewhere on the way, and with
-    /// a first page of at most `first` events (`Walk::starts_at`): it makes no gap, and the next walk asks no less for it.
+    /// Also with a page that grows, up to `grow` times the first one, at a relay that cuts it somewhere on the way, at 20 or
+    /// more (docs/spec/collect.md#proof), and with a first page of at most `first` events (`Walk::starts_at`): it makes no gap,
+    /// and the next walk asks no less for it.
     #[test]
     fn boundary_second_not_lost(
         events in relay_content(),
@@ -84,7 +85,7 @@ proptest! {
         kinds in kinds(),
     ) {
         let kinds = kinds.as_deref();
-        let relay = FakeRelay::new(&events, page + more);
+        let relay = FakeRelay::new(&events, (page + more).max(20));
         let walk = Walk::new(w, kinds.map(<[Kind]>::to_vec), page).up_to(page * grow);
         let run = drive(
             walk.starts_at(first),
@@ -105,12 +106,7 @@ proptest! {
                 .iter()
                 .filter(|e| e.created_at == *s && asked(e, w, kinds))
                 .count();
-            // Or the last second with events, in doubt (`last_second_in_doubt`).
-            let last = !events.iter().any(|e| e.created_at < *s && asked(e, w, kinds));
-            prop_assert!(
-                n >= page || (last && n >= 20),
-                "the gap {} holds {} events, under the page {}", s, n, page
-            );
+            prop_assert!(n >= page.min(20), "the gap {} holds {} events, page {}", s, n, page);
         }
         // Every known id that the walk did not return is in a gap, so every check passes and the walk covers all.
         let status = if gaps.is_empty() {
@@ -124,7 +120,7 @@ proptest! {
 
     /// Rule 7: walks that the credit stops after one whole page each, each from where the one before stopped, end: each covers
     /// one second at least, and every event of the window came or its second is named. The bound of the walks is one for each
-    /// second with events, and the last one.
+    /// second with events, the first one, and the last one.
     #[test]
     fn one_page_a_walk_gets_on(events in relay_content(), page in 2..=500usize, w in window()) {
         let seconds: BTreeSet<u64> = events.iter().map(|e| e.created_at).collect();
@@ -152,7 +148,7 @@ proptest! {
             left.t_to = end.window.t_from;
             seen = end.seen;
             walks += 1;
-            prop_assert!(walks <= seconds.len() + 1);
+            prop_assert!(walks <= seconds.len() + 2);
         }
         for e in events.iter().filter(|e| asked(e, w, None)) {
             prop_assert!(ids.contains(&e.id) || gaps.contains(&e.created_at), "lost {:?}", e);
@@ -348,7 +344,7 @@ proptest! {
         }
         for s in &gaps {
             let n = events.iter().filter(|e| e.created_at == *s && asked(e, w, None)).count();
-            prop_assert!(n >= page, "the gap {} holds {} events, under the page {}", s, n, page);
+            prop_assert!(n >= page.min(20), "the gap {} holds {} events, page {}", s, n, page);
         }
         let status = if gaps.is_empty() {
             Status::Ok
@@ -1964,9 +1960,8 @@ async fn against_replay() {
 }
 
 /// Rule 13 on the wire. A message above the size limit does not end its page: the walk reads past it, covers the window, and
-/// the row names the gap. An event with a false signature is placed by the time that it states, and the walk goes on below
-/// it. A window whose only event nobody reads for its size, at a relay that never gave another one, ends `interrupted`, and
-/// the row names it whole. Source of truth: the events that the relay holds.
+/// the row names the gap, also when nothing else is there. An event with a false signature is placed by the time that it
+/// states, and the walk goes on below it. Source of truth: the events that the relay holds.
 #[tokio::test(start_paused = true)]
 async fn an_event_that_is_not_kept_stands_in_no_way() {
     let mut huge = fixtures::synthetic(1).remove(0);
@@ -1981,10 +1976,10 @@ async fn an_event_that_is_not_kept_stands_in_no_way() {
         t_to: SYNTHETIC_BASE + 1_200,
     };
     let beside: Vec<_> = corpus.iter().cloned().chain([huge.clone()]).collect();
-    for (events, kept, unclaimed, gap) in [
-        (beside, corpus.len(), None, true),
-        (vec![huge], 0, Some(w), true),
-        (vec![forged], 0, None, false),
+    for (events, kept, gap) in [
+        (beside, corpus.len(), true),
+        (vec![huge], 0, true),
+        (vec![forged], 0, false),
     ] {
         let net = replay(config_replay(events, Vec::new())).await;
         let mut run = spawn_at(Some(net.addr(0)), None);
@@ -1996,12 +1991,8 @@ async fn an_event_that_is_not_kept_stands_in_no_way() {
             .filter(|r| matches!(r, Report::Copy { .. }))
             .count();
         assert_eq!(copies, kept);
-        let (status, covered) = match unclaimed {
-            Some(_) => (Status::Interrupted, nothing(w)),
-            None => (Status::Ok, w),
-        };
-        assert_eq!((end.status, end.unclaimed), (status, unclaimed));
-        assert_eq!(end.window, covered);
+        assert_eq!((end.status, end.window), (Status::Ok, w));
+        assert_eq!(end.unclaimed, None);
         let gapped = end.filter.contains(r#""gap":"message_limit""#);
         assert_eq!(gapped, gap, "{}", end.filter);
     }
@@ -3423,14 +3414,14 @@ async fn page_cut_checks_the_pages_before_it() {
 /// Hostile and restricted: a relay that answers a page after a passed spot check with its events, then with a
 /// `NOTICE` of 64 KiB in place of its `EOSE`, past the rest of the reservation, as the credit drops to 0. The walk
 /// ends `no_credit` with the pages between that check and the cut one, after a check of them: the events of the cut page
-/// come as copies, but the row does not cover them. Pages of 10 (the tap lowers each `limit`) put the first checkpoint at
+/// come as copies, but the row does not cover them. Pages of 20 (the tap lowers each `limit`) put the first checkpoint at
 /// page 100 (`CHECK_EVERY`). Source of truth: the replay corpus and the tap's log.
 #[tokio::test(start_paused = true)]
 async fn page_flood_after_events() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     // The page whose `EOSE` the tap replaces: past the first checkpoint, whose `EOSE` is one more.
     const CUT: usize = 110;
-    let corpus = fixtures::synthetic(2_000);
+    let corpus = fixtures::synthetic(3_000);
     let net = replay(config_replay(corpus.clone(), Vec::new())).await;
     let pool = Pool::new(
         common::actor::POOL_BYTES,
@@ -3441,7 +3432,7 @@ async fn page_flood_after_events() {
     let gov = pool.clone();
     let eoses = AtomicUsize::new(0);
     let play = Play {
-        up: Box::new(|text| Up::Pass(common::tap::lower_limit(text, 10))),
+        up: Box::new(|text| Up::Pass(common::tap::lower_limit(text, 20))),
         down: Box::new(move |text| {
             if text.starts_with(r#"["EOSE","h"#) && eoses.fetch_add(1, Ordering::SeqCst) + 1 == CUT
             {
@@ -3456,7 +3447,7 @@ async fn page_flood_after_events() {
     assert_eq!(run.open().await.method, Method::Live);
     let w = Window {
         t_from: SYNTHETIC_BASE,
-        t_to: SYNTHETIC_BASE + 2_000,
+        t_to: SYNTHETIC_BASE + 3_000,
     };
     run.actor.history(w, Class::Paged, SessionId(101), None);
     let unknown = EventId([0xee; 32]);

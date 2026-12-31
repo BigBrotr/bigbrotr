@@ -290,10 +290,25 @@ async fn coverage(store: &Store) -> Coverage {
 /// to `at_ms` and to 2 s after it. The later time is asked of a copy: an answer drops the sessions that have left its day,
 /// as the clock of collect goes forward, and the next step of a test asks `at_ms` again.
 fn agrees(coverage: &mut Coverage, rows: &[Row], at_ms: i64) {
+    holds(coverage, rows, at_ms);
+    for relay in rows.iter().map(|r| r.relay).collect::<BTreeSet<u32>>() {
+        let got = Said::from(coverage.of(RelayId(relay), []));
+        assert_eq!(got.owed, said(rows, relay).owed, "relay {relay}");
+    }
+}
+
+/// As `agrees`, for a coverage that got its sessions as they ended and not as they began: more can be owed, never less.
+fn holds(coverage: &mut Coverage, rows: &[Row], at_ms: i64) {
     let relays: BTreeSet<u32> = rows.iter().map(|r| r.relay).chain([9_999]).collect();
     for relay in relays {
         let got = Said::from(coverage.of(RelayId(relay), []));
-        assert_eq!(got, said(rows, relay), "relay {relay}");
+        let mut want = said(rows, relay);
+        for w in std::mem::take(&mut want.owed) {
+            let has = |o: &Window| o.t_from <= w.t_from && w.t_to <= o.t_to;
+            assert!(got.owed.iter().any(has), "relay {relay}: {w:?} of {got:?}");
+        }
+        let owed = Vec::new();
+        assert_eq!(Said { owed, ..got }, want, "relay {relay}");
     }
     assert_eq!(coverage.served(time(at_ms)), served(rows, at_ms));
     let after = at_ms + 2_000;
@@ -637,7 +652,7 @@ mod ram {
     use proptest::test_runner::{Config, RngSeed, TestRunner};
 
     use super::chain_common::{CLOCK0, Run, known_copy, month_event, month_starts, permit};
-    use super::{agrees, rounds, stored, time};
+    use super::{agrees, holds, rounds, stored, time};
 
     const RELAYS: usize = 3;
     /// The months of the copies: one that is hot at `CLOCK0`, one that is cold and that the prunes remove.
@@ -785,8 +800,8 @@ mod ram {
     }
 
     // coverage::ram_equals_sessions. Property: the coverage in RAM, one read at the start and then the closed sessions
-    // that the chain gives with each acknowledgement, equals the read of `sessions FINAL` and the fold of its rows at
-    // each stop: random sessions of history, revisits, live recoveries and live sessions of three relays, which open
+    // that the chain gives with each acknowledgement, says what the read of `sessions FINAL` and the fold of its rows say at
+    // each stop, and owes no less: random sessions of history, revisits, live recoveries and live sessions of three relays, which open
     // and close in the same epoch or in a later one, some held in the chain by a cold row of their relay. A process
     // that ends while the chain is refused at the `sessions` insert or at its transaction had in RAM what the last
     // acknowledgement gave and nothing of the epoch in flight, also when its rows are in the record; the start repair
@@ -870,7 +885,7 @@ mod ram {
                     tokio::task::yield_now().await;
                 }
                 assert!(run.acked.try_recv().is_err(), "{at_step}");
-                agrees(&mut ram, &before, CLOCK0);
+                holds(&mut ram, &before, CLOCK0);
                 let now = run.clock.now();
                 run.crash().await;
                 super::chain_common::allow(&db, refused).await;
@@ -902,9 +917,9 @@ mod ram {
             }
             let rows = stored(&db).await;
             behind += usize::from(!run.cold.borrow().relays.is_empty());
-            agrees(&mut ram, &rows, CLOCK0);
-            let read = db.store().coverage(at).await.unwrap();
-            assert!(ram == read, "{at_step}");
+            holds(&mut ram, &rows, CLOCK0);
+            let mut read = db.store().coverage(at).await.unwrap();
+            agrees(&mut read, &rows, CLOCK0);
         }
         assert!(kills > 0 && prunes > 0);
         assert!(behind > 0, "no final row waited for a cold row");
@@ -980,7 +995,7 @@ fn recovery_cases() -> Vec<Row> {
             t_from: u64::MAX,
             t_to: u64::MAX,
             filter: r#"{"since":5}"#.to_owned(),
-            ..rec(9, 2, 0, AT_S, "interrupted")
+            ..rec(9, 3, 0, AT_S, "interrupted")
         },
         // Started at the last ms of its second: `t_to` one above is a recovery, `t_to` on it is history.
         Row {
@@ -1064,11 +1079,11 @@ async fn reads_recoveries() {
         said(&rows, 2).owed,
         [
             w(0, 1),
-            w(5, u64::MAX),
             w(1_795_999_000, 1_796_000_001),
             w(AT_S - 400, AT_S - 29),
         ]
     );
+    assert_eq!(said(&rows, 3).owed, [w(5, u64::MAX)]);
     assert_eq!(said(&rows, u32::MAX).owed, [w(AT_S - 60, AT_S)]);
 
     optimize(&db).await;

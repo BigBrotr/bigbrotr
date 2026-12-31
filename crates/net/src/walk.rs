@@ -642,15 +642,16 @@ impl Walk {
     }
 
     /// Two answers in a row with as many events, fewer than asked, and new ones in the second: the relay cuts there. Two counts
-    /// that differ show no cut, as the relay leaves events out, or got one since (rule 4).
+    /// that differ show no cut, as the relay leaves events out, or got one since (rule 4); at a relay that leaves events out two
+    /// equal ones are chance, and the next such pair would come below them.
     fn measures(&mut self, events: usize, has_new: bool) {
         let is_full = events >= self.page;
-        if has_new && events >= FEW && self.short == Some(events) {
+        if has_new && events >= FEW && self.short == Some(events) && !self.seen.leaves_out {
             self.most = self.most.min(events);
             self.page = self.page.min(self.most);
             self.cut = Some(self.most);
         }
-        self.short = Some(events).filter(|_| !is_full);
+        self.short = (!is_full).then_some(events);
     }
 
     /// The events of the window do not fit in one page (rule 12), which reached `oldest`: a range of several months
@@ -795,7 +796,6 @@ impl Split {
             // One kind alone; or none asked was in the answer, and the same question gets the same one.
             Some(ask) if ask.len() == 1 || present.is_empty() => {
                 self.filled.extend_from_slice(ask);
-                return;
             }
             Some(ask) => {
                 let others = ask.iter().filter(|k| !present.contains(k));
