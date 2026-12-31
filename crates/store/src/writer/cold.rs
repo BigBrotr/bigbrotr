@@ -20,13 +20,13 @@ use prometheus_client::metrics::gauge::Gauge;
 use tokio::sync::watch;
 
 use super::{
-    Bodies, CHANGE_BYTES, Change, ChangeRow, CursorMove, Epoch, Lane, Most, ReadingRows, Writer,
-    announced,
+    Bodies, CHANGE_BYTES, Change, ChangeRow, CursorMove, Epoch, Lane, Most, PresenceChange,
+    ReadingRows, Writer,
 };
 use crate::calendar::{Month, partition};
 use crate::chain::Quota;
 use crate::count;
-use crate::dedupe::{KnownId, Seen};
+use crate::dedupe::Seen;
 
 /// A cold month goes out at this many rows in its larger table.
 const COLD_ROWS: usize = 8_192;
@@ -144,7 +144,7 @@ struct Share {
 /// A copy that waits for the acknowledgement of its body in the other lane. It counts as a cold row of its relay.
 struct Waiting {
     row: ChangeRow,
-    /// The permit of its bytes; none for one that was announced.
+    /// The permit of its bytes; none for a change, which brought none.
     permit: Option<Permit>,
 }
 
@@ -273,17 +273,16 @@ impl Cold {
         self.add(month, relay, bytes, recv, Some(permit));
     }
 
-    /// An id that was announced and not served, routed as a copy.
-    pub fn announced(
+    /// That an event is on a relay, routed as a copy.
+    pub fn change(
         &mut self,
         open: &mut Epoch,
-        id: KnownId,
+        c: PresenceChange,
         relay: RelayId,
         access: Access,
-        recv_ms: i64,
         now_ms: i64,
     ) {
-        let row = announced(id, relay, access, recv_ms);
+        let row = ChangeRow::new(c, relay, access);
         if self.bodies.elsewhere(self.lane, &row.id) {
             self.wait(row, None);
             return;
@@ -294,7 +293,7 @@ impl Cold {
             return;
         }
         self.buffer(month, now_ms).rows.change(row);
-        self.add(month, relay, CHANGE_BYTES, recv_ms, None);
+        self.add(month, relay, CHANGE_BYTES, c.noticed_ms, None);
     }
 
     /// `row` waits for its body.

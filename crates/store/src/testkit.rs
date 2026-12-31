@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::Provenance;
-use bigbrotr_core::{Access, EventId, Kind, PubKey, RelayId};
+use bigbrotr_core::{Access, EventId, Kind, KindRuns, Method, PubKey, RelayId};
 use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -42,8 +42,8 @@ use crate::pg::Connection;
 use crate::url::ClickHouseUrl;
 use crate::writer::doubt::{self, DOUBT};
 use crate::writer::{
-    Ack, Acked, CensusEpoch, ColdBytes, Epoch, Lane, Lanes, Reading, ReadingRows, Refused,
-    StateLogRow, What, Writer, lower, lower_to,
+    Ack, Acked, CensusEpoch, ColdBytes, Epoch, Lane, Lanes, PresenceChange, Reading, ReadingRows,
+    Refused, StateLogRow, What, Writer, lower, lower_to,
 };
 use crate::{Engine, Error, Store, clickhouse_client};
 
@@ -1187,6 +1187,18 @@ pub fn known_id(n: u64, created_at: u64) -> KnownId {
     KnownId::of(EventId(id), created_at, Kind(1))
 }
 
+/// That a relay which never had `id` announced it at `noticed_ms`.
+pub fn announced(id: KnownId, noticed_ms: i64) -> PresenceChange {
+    PresenceChange {
+        created_at: id.created_at(),
+        id: id.id(),
+        kind: id.kind(),
+        seq: 0,
+        method: Method::Neg,
+        noticed_ms,
+    }
+}
+
 /// What a producer sends to the chains of both lanes, with no chain and no engine, in the order of its sends.
 pub struct Sent(Items);
 
@@ -1240,7 +1252,7 @@ pub fn heard(relay: RelayId, started_ms: i64, ended_ms: i64) -> ReadingRows {
         ended_ms,
         of: What::Live(None),
         access: Access::Anon,
-        kinds: vec![(0, u16::MAX)],
+        kinds: KindRuns::all(),
         received: 0,
         rejected: Vec::new(),
         bytes: 0,

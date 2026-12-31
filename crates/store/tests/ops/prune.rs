@@ -1885,21 +1885,19 @@ pub(crate) fn import_block(events: &[Event], relay: RelayId) -> Block {
     let mut block = Block::default();
     for e in events {
         block.push_body(&copy(e, relay, W_MS));
-        block.push_change(seen(e, relay));
+        block.push_change(seen(e), relay, Access::Anon);
     }
     block
 }
 
-/// The copy of `e` on `relay` as an import states it.
-fn seen(e: &Event, relay: RelayId) -> PresenceChange {
+/// That `e` is on a relay, as an import states it.
+fn seen(e: &Event) -> PresenceChange {
     PresenceChange {
         created_at: e.created_at,
         id: e.id,
         kind: e.kind,
-        relay,
         seq: 0,
         method: Method::Req,
-        access: Access::Anon,
         noticed_ms: W_MS,
     }
 }
@@ -2288,7 +2286,7 @@ async fn import_that_did_not_end() {
         let mut writer = import(&db, &importing, TWO).await;
         let mut copies = Block::default();
         for e in &own[..2] {
-            copies.push_change(seen(e, relays[0]));
+            copies.push_change(seen(e), relays[0], Access::Anon);
         }
         for block in [bodies_alone(&own, relays[0]), copies] {
             writer.block(block, |_| Checkpoint::new()).await.unwrap();

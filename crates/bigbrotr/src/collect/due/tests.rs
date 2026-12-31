@@ -1,7 +1,9 @@
+use std::collections::HashMap;
+
 use bigbrotr_core::Window;
 use proptest::prelude::*;
 
-use super::{DAY, HOUR, LATE, LONGEST_ANNOUNCED, Now, Times, Why, proof, rest, wait};
+use super::{DAY, HOUR, LATE, LONGEST, Now, Times, Why, proof, rest, wait};
 
 /// Noon of a day that is long after the oldest second wanted.
 const NOW: u64 = 1_000 * DAY + 12 * HOUR;
@@ -16,7 +18,6 @@ fn at(now: u64) -> Now {
         now,
         since: SINCE,
         again: true,
-        longest: u64::MAX,
     }
 }
 
@@ -55,7 +56,7 @@ fn a_relay_with_no_live_is_read_each_hour() {
     assert_eq!(times.next(at(now)), Some((Why::New, w(now - DAY, now))));
 }
 
-/// A day is read when it is 1, 2, 4, 8 days old, and so on, and what is due side by side is one window.
+/// A day is read when it is 1, 2, 4, 8 days old, and so on, then once a month.
 #[test]
 fn a_day_is_read_again_when_its_age_doubled() {
     let end = 1_000 * DAY;
@@ -74,23 +75,62 @@ fn a_day_is_read_again_when_its_age_doubled() {
             times.read(window, now);
         }
     }
-    assert_eq!(ages, [1, 2, 4, 8, 16, 32, 64, 128]);
+    assert_eq!(ages, [1, 2, 4, 8, 16, 32, 62, 92, 122, 152, 182]);
 }
 
+/// What is due side by side is one window, the far past too, and it rests a month.
 #[test]
-fn a_relay_that_announces_is_read_again_each_month() {
+fn the_far_past_is_read_again_each_month() {
     let mut times = Times::default();
     times.read(w(SINCE, NOW), NOW);
-    times.heard(NOW, NOW + 2 * LONGEST_ANNOUNCED);
-    let old = 901 * DAY;
-    let due = |now, longest| {
-        let next = times.next(Now { longest, ..at(now) });
-        next.is_some_and(|(why, w)| why == Why::Again && w.contains(old))
-    };
-    let month = NOW + LONGEST_ANNOUNCED;
-    assert!(!due(month - 1, LONGEST_ANNOUNCED));
-    assert!(due(month, LONGEST_ANNOUNCED));
-    assert!(!due(month, u64::MAX));
+    times.heard(NOW, NOW + 2 * LONGEST);
+    let old = w(SINCE, 970 * DAY);
+    // What is young is due before.
+    while let Some((_, window)) = times.next(at(NOW + LONGEST - 1)) {
+        assert!(window.t_from >= old.t_to, "{window:?}");
+        times.read(window, NOW + LONGEST - 1);
+    }
+    let next = times.next(at(NOW + LONGEST));
+    assert_eq!(next, Some((Why::Again, old)));
+}
+
+/// The past of 100 days needs about 8 days read each day: 5 young ones and 3 of the old. With less time than that no day
+/// waits for ever: one that is due is read within the time of two passes over all of them.
+#[test]
+fn with_too_little_time_no_day_waits_for_ever() {
+    const PAST: u64 = 100;
+    let start = 1_000;
+    for a_day in [8, 4, 2, 1] {
+        let mut times = Times::default();
+        times.read(w((start - PAST) * DAY, start * DAY), start * DAY);
+        let mut read_at: HashMap<u64, u64> = HashMap::new();
+        let last = |read_at: &HashMap<u64, u64>, day| {
+            read_at.get(&day).copied().unwrap_or(start.max(day + 1))
+        };
+        for today in start..start + 5 * PAST {
+            times.heard((today - 1) * DAY, today * DAY + LATE);
+            let now = Now {
+                now: today * DAY,
+                since: (today - PAST) * DAY,
+                again: true,
+            };
+            for _ in 0..a_day {
+                let Some((_, window)) = times.next(now) else {
+                    break;
+                };
+                let day = window.t_to / DAY - 1;
+                times.read(w(day * DAY, window.t_to), today * DAY);
+                read_at.insert(day, today);
+            }
+            let waits = (today - PAST..today).map(|day| (today - last(&read_at, day), day));
+            let (most, day) = waits.max().unwrap();
+            assert!(
+                most <= 30 + 2 * PAST / a_day,
+                "{a_day} a day: the day {} days ago waits for {most} days",
+                today - day
+            );
+        }
+    }
 }
 
 #[test]
@@ -103,7 +143,7 @@ fn reading_again_waits_for_a_gap_and_goes_before_the_past() {
     assert_eq!(times.next(at(NOW)), Some((Why::New, gap)));
     times.read(gap, NOW);
     let (why, window) = times.next(at(NOW)).unwrap();
-    assert_eq!((why, window.t_to), (Why::Again, 999 * DAY));
+    assert!(why == Why::Again && window.t_from >= NOW - 10 * DAY);
     let past = Some((Why::New, w(SINCE, NOW - 10 * DAY)));
     assert_eq!(
         times.next(Now {
@@ -172,7 +212,7 @@ proptest! {
             prop_assert_eq!(says, *hour, "hour {}", n);
         }
         // Whoever reads what is named, in turns of any length, comes to the end of what is new.
-        let now = Now { now: 139 * HOUR, since: 3 * HOUR, again: false, longest: u64::MAX };
+        let now = Now { now: 139 * HOUR, since: 3 * HOUR, again: false };
         for turn in 0.. {
             let Some((why, window)) = times.next(now) else { break };
             prop_assert!(why == Why::New && turn < 300);

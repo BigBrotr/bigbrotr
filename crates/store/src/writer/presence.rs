@@ -1,24 +1,24 @@
 //! The rows of `presence_changes` and of `readings`: what a relay has and since when, and what was asked of it. A copy
 //! vanished only where a reading looked, so such a row goes out with its reading, never alone.
 
-use bigbrotr_core::reading::{End, Reason};
-use bigbrotr_core::{Access, EventId, Kind, Method, RelayId, Window};
+use bigbrotr_core::reading::{self, End, Reason};
+use bigbrotr_core::{Access, EventId, Kind, KindRuns, Method, RelayId, Window};
 use serde::{Deserialize, Serialize};
 
 use super::{access_value, day};
 use crate::Error;
 
-/// A copy of an event appeared on a relay, vanished, or appeared again.
+/// A copy of an event appeared on a relay, vanished, or appeared again. Whose relay it is, and if a login was needed, says
+/// the reading that noticed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PresenceChange {
     pub created_at: u64,
     pub id: EventId,
     pub kind: Kind,
-    pub relay: RelayId,
     /// 0: it appeared; each change after it adds one, so an odd number says that it vanished.
     pub seq: u16,
+    /// `Neg`, of a copy that is there: the relay announced it and was not asked for it, or did not serve it.
     pub method: Method,
-    pub access: Access,
     pub noticed_ms: i64,
 }
 
@@ -30,8 +30,8 @@ pub struct Reading {
     pub ended_ms: i64,
     pub of: What,
     pub access: Access,
-    /// The kinds that were asked, as runs `[first, last]`.
-    pub kinds: Vec<(u16, u16)>,
+    /// The kinds that were asked.
+    pub kinds: KindRuns,
     /// The events of the answers.
     pub received: u64,
     /// Those that are not stored, by reason.
@@ -65,16 +65,13 @@ pub struct Judged {
 }
 
 impl Reading {
-    /// Whether it looked for `c`, so that what it did not find is gone.
     fn proves(&self, c: &PresenceChange) -> bool {
-        let What::Past { window, end, .. } = self.of else {
-            return false;
-        };
-        let asked = |&(first, last): &(u16, u16)| (first..=last).contains(&c.kind.0);
-        self.relay == c.relay
-            && self.access == c.access
-            && end.read(window).contains(c.created_at)
-            && self.kinds.iter().any(asked)
+        match self.of {
+            What::Live(_) => false,
+            What::Past { window, end, .. } => {
+                reading::proves(end.read(window), &self.kinds, c.created_at, c.kind)
+            }
+        }
     }
 }
 
@@ -89,17 +86,18 @@ impl ReadingRows {
     /// An error for a copy that vanished where the reading did not look: it would say that a relay dropped an event when
     /// nobody asked.
     pub fn new(r: &Reading, changes: &[PresenceChange]) -> Result<ReadingRows, Error> {
-        if let Some(c) = changes.iter().find(|c| c.seq % 2 == 1 && !r.proves(c)) {
-            return Err(Error::Unproved { relay: c.relay.0 });
+        if changes.iter().any(|c| c.seq % 2 == 1 && !r.proves(c)) {
+            return Err(Error::Unproved { relay: r.relay.0 });
         }
+        let row = |&c: &PresenceChange| ChangeRow::new(c, r.relay, r.access);
         Ok(ReadingRows {
             reading: ReadingRow::from(r),
-            changes: changes.iter().map(|&c| ChangeRow::from(c)).collect(),
+            changes: changes.iter().map(row).collect(),
         })
     }
 
     pub(crate) fn is_live(&self) -> bool {
-        self.reading.method == 1
+        self.reading.method == method_value(Method::Live)
     }
 
     pub(crate) fn changes(&self) -> u64 {
@@ -130,6 +128,10 @@ pub(super) struct ChangeRow {
     pub(super) kind: u16,
 }
 
+/// 9 of 10 events come by live within a minute of their `created_at`. A copy that vanished and came back sooner than that
+/// counts as vanished until the next reading, an hour later at most.
+const LATE_MS: i64 = 60_000;
+
 /// What makes two rows of one epoch the same: all of the key but `created_at`, which the id holds.
 pub(super) type ChangeKey = ([u8; 32], u32, u16, i8, i8);
 
@@ -137,22 +139,48 @@ impl ChangeRow {
     pub(super) fn key(&self) -> ChangeKey {
         (self.id, self.relay, self.seq, self.method, self.access)
     }
+
+    pub(super) fn access(&self) -> Access {
+        access_of(self.access)
+    }
+
+    /// Live brought it, `LATE_MS` or more after the event was made, and nobody compared it with the record yet.
+    pub(super) fn is_heard_late(&self) -> bool {
+        let made_ms = i64::try_from(self.created_at)
+            .unwrap_or(i64::MAX)
+            .saturating_mul(1_000);
+        self.method == method_value(Method::Live)
+            && self.seq == 0
+            && self.noticed_at.saturating_sub(made_ms) >= LATE_MS
+    }
 }
 
-impl From<PresenceChange> for ChangeRow {
-    fn from(c: PresenceChange) -> ChangeRow {
+fn access_of(value: i8) -> Access {
+    match value == access_value(Access::Auth) {
+        true => Access::Auth,
+        false => Access::Anon,
+    }
+}
+
+/// The value of `method` in the record.
+fn method_value(method: Method) -> i8 {
+    match method {
+        Method::Live => 1,
+        Method::Req => 2,
+        Method::Neg => 3,
+        Method::Import => 4,
+    }
+}
+
+impl ChangeRow {
+    pub(super) fn new(c: PresenceChange, relay: RelayId, access: Access) -> ChangeRow {
         ChangeRow {
             created_at: c.created_at,
             id: c.id.0,
-            relay: c.relay.0,
+            relay: relay.0,
             seq: c.seq,
-            method: match c.method {
-                Method::Live => 1,
-                Method::Req => 2,
-                Method::Neg => 3,
-                Method::Import => 4,
-            },
-            access: access_value(c.access),
+            method: method_value(c.method),
+            access: access_value(access),
             import_id: 0,
             noticed_at: c.noticed_ms,
             // The seal sets it.
@@ -168,7 +196,7 @@ pub(super) struct ReadingRow {
     started_at: i64,
     method: i8,
     access: i8,
-    kinds: Vec<(u16, u16)>,
+    kinds: KindRuns,
     t_from: u64,
     t_to: u64,
     reached: u64,
@@ -187,7 +215,7 @@ pub(super) struct ReadingRow {
 impl From<&Reading> for ReadingRow {
     fn from(r: &Reading) -> ReadingRow {
         let (method, asked, reached, why, judged) = match r.of {
-            What::Live(why) => (1, Window::EMPTY, 0, why, Judged::default()),
+            What::Live(why) => (Method::Live, Window::EMPTY, 0, why, Judged::default()),
             What::Past {
                 by_neg,
                 window,
@@ -200,13 +228,14 @@ impl From<&Reading> for ReadingRow {
                     End::Short { reason, .. } if reached > window.t_from => Some(reason),
                     _ => None,
                 };
-                (if by_neg { 3 } else { 2 }, window, reached, why, judged)
+                let method = if by_neg { Method::Neg } else { Method::Req };
+                (method, window, reached, why, judged)
             }
         };
         ReadingRow {
             relay: r.relay.0,
             started_at: r.started_ms,
-            method,
+            method: method_value(method),
             access: access_value(r.access),
             kinds: r.kinds.clone(),
             t_from: asked.t_from,
@@ -231,10 +260,12 @@ impl From<&Reading> for ReadingRow {
 }
 
 /// A time of a relay that the record holds as looked at, as a writer tells it after its epoch and as a start reads it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Looked {
     pub relay: RelayId,
     pub access: Access,
+    /// A time counts as looked at for the kinds that were asked alone.
+    pub kinds: KindRuns,
     pub at: LookedAt,
 }
 
@@ -250,12 +281,9 @@ impl ReadingRow {
     pub(super) fn looked(&self) -> Looked {
         Looked {
             relay: RelayId(self.relay),
-            access: if self.access == access_value(Access::Auth) {
-                Access::Auth
-            } else {
-                Access::Anon
-            },
-            at: if self.method == 1 {
+            access: access_of(self.access),
+            kinds: self.kinds.clone(),
+            at: if self.method == method_value(Method::Live) {
                 LookedAt::Heard {
                     from_ms: self.started_at,
                     until_ms: self.ended_at,

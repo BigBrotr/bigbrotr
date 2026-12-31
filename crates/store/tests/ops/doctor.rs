@@ -146,16 +146,16 @@ async fn finds_seeded_faults() {
     let import = db.store().import(run.try_into().unwrap(), &first);
     let mut import = import.await.unwrap();
     let mut block = Block::default();
-    block.push_change(PresenceChange {
+    let change = PresenceChange {
         created_at: events[0].created_at,
         id: events[0].id,
         kind: events[0].kind,
-        relay: RelayId(u32::try_from(placeholder.get::<_, i32>(0)).unwrap()),
         seq: 0,
         method: Method::Import,
-        access: Access::Anon,
         noticed_ms: W_MS - 1_000,
-    });
+    };
+    let of = RelayId(u32::try_from(placeholder.get::<_, i32>(0)).unwrap());
+    block.push_change(change, of, Access::Anon);
     import.block(block, |_| Checkpoint::new()).await.unwrap();
     import.finish().await.unwrap();
     let (report, clean) = doctor(&db).await;

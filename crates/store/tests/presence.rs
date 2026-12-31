@@ -4,12 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::reading::{End, Reason};
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
 use bigbrotr_core::{
-    Access, Event, EventId, Kind, KindPolicy, Level, Method, Received, RelayId, Window,
+    Access, Event, EventId, Kind, KindPolicy, KindRuns, Level, Method, Received, RelayId, Window,
 };
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
@@ -83,22 +84,20 @@ fn reading(relay: RelayId, window: Window, end: End, started_ms: i64) -> Reading
             judged: Judged::default(),
         },
         access: Access::Anon,
-        kinds: vec![(0, u16::MAX)],
+        kinds: KindRuns::all(),
         received: 0,
         rejected: vec![("bad_sig".to_owned(), 1)],
         bytes: 1_000,
     }
 }
 
-fn change(e: &Event, relay: RelayId, seq: u16, noticed_ms: i64) -> PresenceChange {
+fn change(e: &Event, seq: u16, noticed_ms: i64) -> PresenceChange {
     PresenceChange {
         created_at: e.created_at,
         id: e.id,
         kind: e.kind,
-        relay,
         seq,
         method: Method::Req,
-        access: Access::Anon,
         noticed_ms,
     }
 }
@@ -150,7 +149,7 @@ async fn a_kill_at_each_write_leaves_nothing_that_is_not_true() {
                 epoch.push(copy(e, relays[0], Method::Req, NOON), Seen::New);
             }
             let read = reading(relays[0], window, End::Complete, NOON + HOUR);
-            let gone = change(vanished, relays[0], 1, NOON + HOUR);
+            let gone = change(vanished, 1, NOON + HOUR);
             epoch.push_reading(ReadingRows::new(&read, &[gone]).unwrap());
             seal(epoch, NOON + 2 * HOUR)
         };
@@ -207,58 +206,144 @@ async fn a_kill_at_each_write_leaves_nothing_that_is_not_true() {
 }
 
 // Property: a copy that vanished where the reading did not look is refused: below where it got to, at the edge of its
-// window, on another relay, of a kind that it did not ask, by a login that it had not, and by one that heard live. What
-// appeared needs no proof. Source of truth: the cases by hand.
+// window, of a kind that it did not ask or that relays hide, and by one that heard live. What is there again needs no
+// proof. Source of truth: the cases by hand.
 #[test]
 fn only_a_reading_that_looked_says_that_a_copy_vanished() {
     let e = &synthetic(1)[0];
-    let (relay, at) = (RelayId(7), e.created_at);
-    let gone = change(e, relay, 1, NOON);
+    let at = e.created_at;
     let window = |t_from, t_to| Window { t_from, t_to };
+    let of = |window, end| reading(RelayId(7), window, end, NOON);
     let short = |reached| End::Short {
         reached,
         reason: Reason::TurnOver,
     };
-    let is_taken = |r: &Reading, c| ReadingRows::new(r, &[c]).is_ok();
-    let whole = reading(relay, window(at, at + 1), End::Complete, NOON);
-    assert!(is_taken(&whole, gone));
-    assert!(is_taken(
-        &reading(relay, window(0, at + 1), short(at), NOON),
-        gone
-    ));
-    assert!(!is_taken(
-        &reading(relay, window(0, at + 1), short(at + 1), NOON),
-        gone
-    ));
-    assert!(!is_taken(
-        &reading(relay, window(0, at), End::Complete, NOON),
-        gone
-    ));
-    assert!(!is_taken(
-        &reading(RelayId(8), window(at, at + 1), End::Complete, NOON),
-        gone
-    ));
-    let other_kind = (e.kind.0 + 1, u16::MAX);
-    assert!(!is_taken(
-        &Reading {
-            kinds: vec![other_kind],
-            ..whole.clone()
-        },
-        gone
-    ));
-    assert!(!is_taken(
-        &Reading {
-            access: Access::Auth,
-            ..whole.clone()
-        },
-        gone
-    ));
-    let live = Reading {
-        of: What::Live(None),
-        ..whole.clone()
+    let kind = |first: u16| Reading {
+        kinds: [Kind(first)].into_iter().collect(),
+        ..of(window(at, at + 1), End::Complete)
     };
-    assert!(!is_taken(&live, gone));
-    assert!(is_taken(&live, PresenceChange { seq: 2, ..gone }));
+    let gone = change(e, 1, NOON);
+    for (reading, is_taken, case) in [
+        (of(window(at, at + 1), End::Complete), true, "whole"),
+        (of(window(0, at + 1), short(at)), true, "as far as it got"),
+        (of(window(0, at + 1), short(at + 1)), false, "below that"),
+        (of(window(0, at), End::Complete), false, "at the edge"),
+        (kind(e.kind.0), true, "its kind"),
+        (kind(e.kind.0 + 1), false, "another kind"),
+        (live(), false, "live"),
+    ] {
+        assert_eq!(
+            ReadingRows::new(&reading, &[gone]).is_ok(),
+            is_taken,
+            "{case}"
+        );
+        let again = PresenceChange { seq: 2, ..gone };
+        assert!(ReadingRows::new(&reading, &[again]).is_ok(), "{case}");
+    }
+    let hidden = PresenceChange {
+        kind: RESTRICTED[0],
+        ..gone
+    };
+    assert!(ReadingRows::new(&of(window(at, at + 1), End::Complete), &[hidden]).is_err());
+}
+
+fn live() -> Reading {
+    Reading {
+        of: What::Live(None),
+        ..reading(RelayId(7), Window::EMPTY, End::Complete, NOON)
+    }
+}
+
+// Property: an event that comes from a relay needs a row when it vanished there before, when it was only announced and is
+// served now, and when a login was needed and is not now; else the record says it already. Source of truth: the cases by hand.
+#[test]
+fn what_comes_again_needs_a_row_only_when_it_is_news() {
+    use Access::{Anon, Auth};
+    use Method::{Live, Neg, Req};
+    let e = &synthetic(1)[0];
+    for (seq, had, is_only_announced, method, access, want) in [
+        (0, Anon, false, Live, Anon, None),
+        (0, Anon, false, Neg, Auth, None),
+        (2, Anon, true, Neg, Anon, None),
+        (2, Anon, true, Req, Anon, Some(2)),
+        (0, Auth, false, Req, Auth, None),
+        (0, Auth, false, Live, Anon, Some(0)),
+        (1, Anon, false, Neg, Anon, Some(2)),
+        (3, Auth, true, Live, Auth, Some(4)),
+        (u16::MAX, Anon, false, Live, Anon, None),
+    ] {
+        let copy = Copy {
+            created_at: e.created_at,
+            id: e.id,
+            kind: e.kind,
+            seq,
+            noticed_ms: NOON,
+            access: had,
+            is_only_announced,
+        };
+        assert_eq!(
+            copy.came(method, access),
+            want,
+            "{copy:?} {method:?} {access:?}"
+        );
+    }
+}
+
+// Property: an event that vanished from a relay and comes back by live is there again from that moment; one that was there
+// all the time gets no second row; another relay says nothing of this one. Source of truth: the script, by hand.
+#[tokio::test]
+async fn live_brings_back_what_had_vanished() {
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 2).await;
+    let events = synthetic(4);
+    let [back, there, new, elsewhere] = &events[..] else {
+        unreachable!()
+    };
+    let mut writers = db.writers().await;
+    let mut past = testkit::epoch(0);
+    for e in [back, there] {
+        past.push(copy(e, relay[0], Method::Req, NOON), Seen::New);
+    }
+    past.push(copy(elsewhere, relay[1], Method::Req, NOON), Seen::New);
+    let gone = |e, of| {
+        let r = reading(of, around(&events), End::Complete, NOON + HOUR);
+        ReadingRows::new(&r, &[change(e, 1, NOON + HOUR)]).unwrap()
+    };
+    let mut looked = testkit::epoch(0);
+    looked.push_reading(gone(back, relay[0]));
+    looked.push_reading(gone(elsewhere, relay[1]));
+    for (epoch, at_ms) in [(past, NOON), (looked, NOON + 2 * HOUR)] {
+        testkit::commit(&mut writers.bulk, &mut seal(epoch, at_ms))
+            .await
+            .unwrap();
+    }
+
+    let mut live = testkit::epoch(0);
+    for e in &events {
+        live.push(
+            copy(e, relay[0], Method::Live, NOON + 3 * HOUR),
+            Seen::Unsure,
+        );
+    }
+    testkit::commit(&mut writers.live, &mut seal(live, NOON + 3 * HOUR))
+        .await
+        .unwrap();
+
+    let copies = presence::copies(db.store(), relay[0], around(&events), None);
+    let copies: Vec<Copy> = copies.try_collect().await.unwrap();
+    let of = |e: &Event| {
+        let copy = copies.iter().find(|c| c.id == e.id).unwrap();
+        (copy.seq, copy.noticed_ms)
+    };
+    assert_eq!(of(back), (2, NOON + 3 * HOUR));
+    assert_eq!(of(there), (0, NOON));
+    assert_eq!(
+        (of(new), of(elsewhere)),
+        ((0, NOON + 3 * HOUR), (0, NOON + 3 * HOUR))
+    );
+    // Three came by the past, two of them vanished, and live brought one back and two that are new on this relay.
+    let rows = number(&db, "SELECT count() FROM presence_changes").await;
+    assert_eq!(rows, 3 + 2 + 3);
 }
 
 // Property: the answer for one event at one instant follows the last change up to then; with no change, the readings that
@@ -274,7 +359,7 @@ async fn an_event_is_where_its_last_change_says() {
     // Vanished, then there again.
     for (seq, hours) in [(1, 1), (2, 2), (3, 4)] {
         let r = reading(relays[0], window, End::Complete, NOON + hours * HOUR);
-        let c = change(e, relays[0], seq, NOON + hours * HOUR);
+        let c = change(e, seq, NOON + hours * HOUR);
         epoch.push_reading(ReadingRows::new(&r, &[c]).unwrap());
     }
     // Never there; refused; not that far.

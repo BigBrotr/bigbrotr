@@ -76,16 +76,14 @@ fn lower_hex(e: &Event) -> String {
     hex::encode(e.id.0)
 }
 
-/// What a source says of `e` on `relay`; it has read it with a method of its own.
-fn copy_of(e: &Event, relay: RelayId, access: Access, noticed_ms: i64) -> PresenceChange {
+/// What a source says of `e` on a relay; it has read it with a method of its own.
+fn copy_of(e: &Event, noticed_ms: i64) -> PresenceChange {
     PresenceChange {
         created_at: e.created_at,
         id: e.id,
         kind: e.kind,
-        relay,
         seq: 0,
         method: Method::Req,
-        access,
         noticed_ms,
     }
 }
@@ -95,7 +93,7 @@ fn block(events: &[Event], relay: RelayId) -> Block {
     let mut block = Block::default();
     for e in events {
         block.push_body(&known_copy(e, relay, 1));
-        block.push_change(copy_of(e, relay, Access::Anon, 1_000));
+        block.push_change(copy_of(e, 1_000), relay, Access::Anon);
     }
     block
 }
@@ -239,7 +237,7 @@ async fn rows_and_batches() {
         }
         blocks[0].push_body(&known_copy(&events[0], relay[0], 1));
         for (i, r, access, ms) in seen {
-            blocks[usize::from(i >= 3)].push_change(copy_of(&events[i], relay[r], access, ms));
+            blocks[usize::from(i >= 3)].push_change(copy_of(&events[i], ms), relay[r], access);
         }
         blocks
     };
@@ -571,7 +569,7 @@ async fn checkpoint_counts_what_was_written() {
     let mut poorer = Block::default();
     for e in &held[..4] {
         poorer.push_stated(&stripped(e, Level::Lean), Poorer::Lean, 6);
-        poorer.push_change(copy_of(e, relay, Access::Anon, 1_000));
+        poorer.push_change(copy_of(e, 1_000), relay, Access::Anon);
     }
     run.block(poorer, |_| progress(json!({}))).await.unwrap();
     run.block(block(&held[4..], relay), |_| progress(json!({})))

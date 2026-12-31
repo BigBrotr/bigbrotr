@@ -139,7 +139,7 @@ mod chain {
                     };
                     let relay = relays[r % relays.len()];
                     let access = if auth { Access::Auth } else { Access::Anon };
-                    epoch.push_announced(id, relay, access, 1_796_860_000_000);
+                    epoch.push_change(testkit::announced(id, 1_796_860_000_000), relay, access);
                     m.neg
                         .insert((id_hex(&pool[i]), relay.0, access.as_str().to_owned()));
                 }
@@ -1528,12 +1528,14 @@ mod chain {
         let mut map = Recent::default();
         map.enter(&known_copy(&first, relays[0], RECV0), 1);
         let before = run.cold.borrow().clone();
-        run.send(Item::Announced {
-            id: map.known_id(&first.id).unwrap(),
-            relay: relays[2],
-            access: Access::Anon,
-            recv_ms: RECV0 + i64::try_from(n.get()).unwrap(),
-        })
+        run.send(Item::Change(
+            testkit::announced(
+                map.known_id(&first.id).unwrap(),
+                RECV0 + i64::try_from(n.get()).unwrap(),
+            ),
+            relays[2],
+            Access::Anon,
+        ))
         .await;
         run.settle().await;
         let c = run.cold.borrow().clone();
@@ -1638,12 +1640,11 @@ mod chain {
             let id = |n: u64| {
                 // 31 days apart: each in a month of its own.
                 let at = 1_609_459_200 + n % months * 31 * 86_400;
-                Item::Announced {
-                    id: testkit::known_id(n, at),
+                Item::Change(
+                    testkit::announced(testkit::known_id(n, at), RECV0),
                     relay,
-                    access: Access::Anon,
-                    recv_ms: RECV0,
-                }
+                    Access::Anon,
+                )
             };
             let last = n + months * each;
             hold_batch(&db).await;
@@ -1704,12 +1705,11 @@ mod chain {
         };
         let part = async |run: &Run, of: std::ops::Range<u64>| {
             for n in of {
-                run.send(Item::Announced {
-                    id: testkit::known_id(n, T + n),
+                run.send(Item::Change(
+                    testkit::announced(testkit::known_id(n, T + n), RECV0),
                     relay,
-                    access: Access::Anon,
-                    recv_ms: RECV0,
-                })
+                    Access::Anon,
+                ))
                 .await;
             }
         };
@@ -1916,7 +1916,8 @@ mod chain {
         // The buffer left with the copy, and its bytes with it.
         assert_eq!(*bytes.borrow(), ColdBytes::default());
         let known = map.known_id(&x.id).unwrap();
-        cold.announced(&mut epoch, known, r[2], Access::Anon, RECV0 + 2, hot(0));
+        let c = testkit::announced(known, RECV0 + 2);
+        cold.change(&mut epoch, c, r[2], Access::Anon, hot(0));
         cold.fill(&mut epoch, CLOCK0, false);
         testkit::seal(&mut epoch, CLOCK0, RECV0 + 2);
         w.commit(&epoch).await.unwrap();

@@ -453,12 +453,11 @@ async fn run_commits_every_item() {
             .unwrap();
     }
     // The first event, announced by the relay after the one that served it.
-    tx.send(bigbrotr_store::chain::Item::Announced {
-        id: map.known_id(&events[0].id).unwrap(),
-        relay: relays[1],
-        access: Access::Anon,
-        recv_ms: 1_796_860_000_000,
-    })
+    tx.send(bigbrotr_store::chain::Item::Change(
+        testkit::announced(map.known_id(&events[0].id).unwrap(), 1_796_860_000_000),
+        relays[1],
+        Access::Anon,
+    ))
     .await
     .unwrap();
     let window = around(&events);
@@ -1511,14 +1510,13 @@ async fn a_copy_with_provenance_off_is_refused() {
 
     let mut map = bigbrotr_store::dedupe::Recent::default();
     map.enter(&copy(e, served[0], STARTED_MS), 1);
-    let gone = change(e, served[0], 1, 0);
+    let gone = change(e, 1, 0);
     let items = [
-        Item::Announced {
-            id: map.known_id(&e.id).unwrap(),
-            relay: served[1],
-            access: Access::Anon,
-            recv_ms: STARTED_MS,
-        },
+        Item::Change(
+            testkit::announced(map.known_id(&e.id).unwrap(), STARTED_MS),
+            served[1],
+            Access::Anon,
+        ),
         Item::Reading(
             Box::new(ReadingRows::new(&reading(served[0], window, 0), &[gone]).unwrap()),
             Change::Keep,

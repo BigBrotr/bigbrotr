@@ -525,7 +525,6 @@ impl LiveLists {
     }
 }
 
-// The kinds that the text index of the search holds (docs/spec/config.md#search-kinds).
 /// A set of kinds as sorted closed runs that never touch: `[[0,1],[30023,30023]]`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct KindRuns(Vec<[u16; 2]>);
@@ -538,6 +537,11 @@ impl KindRuns {
 
     pub fn all() -> Self {
         Self(vec![[0, u16::MAX]])
+    }
+
+    /// The kinds of a question; one that names none asks for all.
+    pub fn asked(kinds: Option<&[Kind]>) -> Self {
+        kinds.map_or_else(Self::all, |kinds| kinds.iter().copied().collect())
     }
 
     pub fn contains(&self, kind: Kind) -> bool {

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Event, Level, Method, RelayId, clock};
+use bigbrotr_core::{Access, Event, Level, Method, RelayId, clock};
 use serde_json::{Map, Value};
 use tokio_postgres::{Client, GenericClient};
 
@@ -67,11 +67,12 @@ impl Block {
 
     /// What the source says of an event on the relay with the registry id of the address that it names. How the source
     /// came to know it is no word of ours: here it is an import.
-    pub fn push_change(&mut self, c: PresenceChange) {
-        self.0.change(ChangeRow::from(PresenceChange {
+    pub fn push_change(&mut self, c: PresenceChange, relay: RelayId, access: Access) {
+        let change = PresenceChange {
             method: Method::Import,
             ..c
-        }));
+        };
+        self.0.change(ChangeRow::new(change, relay, access));
     }
 }
 

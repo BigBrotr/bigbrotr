@@ -12,7 +12,9 @@ use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::reading::End;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
-use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, Window};
+use bigbrotr_core::{
+    Access, Event, KindPolicy, KindRuns, Level, Method, Received, RelayId, Window,
+};
 use bigbrotr_store::chain::{Inputs, Item, Quota};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::{LOCATORS, doctor};
@@ -180,7 +182,7 @@ pub(crate) fn reading(relay: RelayId, window: Window, nth: i64) -> Reading {
             judged: Judged::default(),
         },
         access: Access::Anon,
-        kinds: vec![(0, u16::MAX)],
+        kinds: KindRuns::all(),
         received: 0,
         rejected: vec![("bad_sig".to_owned(), 1)],
         bytes: 0,
@@ -201,16 +203,14 @@ pub(crate) fn read_from(relay: RelayId, started_ms: i64, ended_ms: i64) -> Readi
     ReadingRows::new(&r, &[]).unwrap()
 }
 
-/// The change `seq` of `e` on `relay`, noticed at the end of the reading `nth`.
-pub(crate) fn change(e: &Event, relay: RelayId, seq: u16, nth: i64) -> PresenceChange {
+/// The change `seq` of `e`, noticed at the end of the reading `nth`.
+pub(crate) fn change(e: &Event, seq: u16, nth: i64) -> PresenceChange {
     PresenceChange {
         created_at: e.created_at,
         id: e.id,
         kind: e.kind,
-        relay,
         seq,
         method: Method::Req,
-        access: Access::Anon,
         noticed_ms: STARTED_MS + nth + LASTED_MS,
     }
 }

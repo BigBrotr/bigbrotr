@@ -1,7 +1,7 @@
 //! Which time of a relay is read next. One rule for a gap of live, for the past and for reading again: each second of
 //! `created_at` was heard by live as it came, was read at some moment, or neither. What is neither is read at once, the
-//! newest first; the rest again when its age doubled, as events come late and vanish, or sooner where that costs little.
-//! No I/O and no clock.
+//! newest first; the rest again when its age doubled, and 30 days later at most, as events come late and vanish: the most
+//! late first. No I/O and no clock.
 
 #[cfg(test)]
 mod tests;
@@ -30,7 +30,7 @@ struct Part {
 pub(crate) enum Why {
     /// Nobody heard or read it.
     New,
-    /// Its age doubled since it was read, or `Now::longest` passed.
+    /// Its age doubled since it was read, or `LONGEST` passed.
     Again,
 }
 
@@ -41,13 +41,11 @@ pub(crate) struct Now {
     pub(crate) since: u64,
     /// Reading again is on, and its share of the time of this relay allows it.
     pub(crate) again: bool,
-    /// The longest rest of a time that was read, in seconds.
-    pub(crate) longest: u64,
 }
 
-/// `Now::longest` of a relay that announces its ids: known events cost it one id each, so what vanished from the far past
-/// is noticed within a month. A relay that is read by pages gives every event again, so there only the age counts.
-pub(crate) const LONGEST_ANNOUNCED: u64 = 30 * DAY;
+/// The longest rest of a time that was read, on every relay (the owner): what vanished from the far past is noticed within a
+/// month, where the share of the time allows it.
+const LONGEST: u64 = 30 * DAY;
 
 impl Times {
     /// Live had the relay open from `opened` to `until`, Unix seconds of arrival.
@@ -162,46 +160,40 @@ impl Times {
         })
     }
 
-    /// The newest whole days, one after the other, that are due again.
+    /// The whole day that is the most late, with those below it that are due too. A window is read from its newest second down,
+    /// so the most late day is read first and none waits for ever, however little time there is. How late a day is counts in
+    /// its rests: a young day rests little, so it still comes early.
     fn again(&self, now: Now) -> Option<Window> {
-        let mut band: Option<Window> = None;
+        let mut most: Option<(u64, Window)> = None;
         let mut parts = self.0.iter().rev().peekable();
         let mut end = now.now - now.now % DAY;
         while now.again && end > now.since {
             let day = Window {
-                t_from: (end - 1) - (end - 1) % DAY,
+                t_from: (end - DAY).max(now.since),
                 t_to: end,
             };
             while parts.next_if(|p| p.from >= day.t_to).is_some() {}
-            let from = day.t_from.max(now.since);
-            let is_due = match self.age(
-                Window {
-                    t_from: from,
-                    ..day
-                },
-                parts.clone().copied(),
-            ) {
-                Some(age) => now.now - end >= DAY.max(2 * age).min(age.saturating_add(now.longest)),
-                None => false,
-            };
-            match &mut band {
-                Some(band) if is_due => band.t_from = from,
-                Some(_) => break,
-                None if is_due => {
-                    band = Some(Window {
-                        t_from: from,
-                        ..day
-                    })
-                }
-                None => {}
-            }
             // Below the last part nothing was read.
             if parts.peek().is_none() {
                 break;
             }
+            let late = self
+                .age(day, parts.clone().copied())
+                .and_then(|age| late(now.now - end, age));
+            match &mut most {
+                Some((_, window)) if window.t_from == end && late.is_some() => {
+                    window.t_from = day.t_from;
+                }
+                _ => {}
+            }
+            if let Some(late) = late
+                && most.is_none_or(|(most, _)| late > most)
+            {
+                most = Some((late, day));
+            }
             end = day.t_from;
         }
-        band
+        most.map(|(_, window)| window)
     }
 
     /// The age that the end of `day` had when the day was read, of the part that was read first; `None`: not all of it was.
@@ -220,6 +212,14 @@ impl Times {
         }
         None
     }
+}
+
+/// How late a day is whose end is `old` seconds ago, when it was `age` seconds ago as the day was read: the time since then in
+/// hundredths of its rest; `None`: it still rests.
+fn late(old: u64, age: u64) -> Option<u64> {
+    let rest = DAY.max(2 * age).min(age.saturating_add(LONGEST)) - age;
+    let since = old.checked_sub(age)?;
+    (since >= rest).then(|| since * 100 / rest)
 }
 
 /// How long a relay rests after a reading again of `spent` seconds, so that it gets `share` percent of its time.

@@ -23,9 +23,10 @@ use tokio::task::JoinSet;
 
 pub use self::queue::{Ended, Items, Rows, queues};
 use crate::Error;
-use crate::dedupe::{KnownId, Seen};
+use crate::dedupe::Seen;
 use crate::writer::{
-    Ack, Acked, Change, CheckRow, Cold, Epoch, Hot, Lanes, Most, ReadingRows, Writer,
+    Ack, Acked, Change, CheckRow, Cold, Epoch, Hot, Lanes, Most, PresenceChange, ReadingRows,
+    Writer,
 };
 
 /// The cold quota of a writer without a configuration.
@@ -45,13 +46,9 @@ pub enum Item {
     /// A body that is richer than the stored row of its id, which has this insert day, with the permit of its bytes: it
     /// goes as a copy (`Epoch::push_stored`).
     Raised(Admitted, u16, Permit),
-    /// The relay announced the id and did not serve it; its body is stored or in an open epoch (`Epoch::push_announced`).
-    Announced {
-        id: KnownId,
-        relay: RelayId,
-        access: Access,
-        recv_ms: i64,
-    },
+    /// An event whose body is stored or in an open epoch is on the relay: a reading of the past compared what came with what
+    /// the record had of the relay. What vanished goes with its reading alone.
+    Change(PresenceChange, RelayId, Access),
     /// A reading as far as it got, with what it found gone, and the change of its relay's live `pos` (`Change::Keep` for
     /// one of the past). They wait together for the cold rows of the relay received before the reading ended, and go into
     /// one epoch.
@@ -186,7 +183,7 @@ pub async fn run(
 /// its `Ack`: with no reader of it history would not see its own sessions, so every chain says where it goes. `Err(CollectLocked)` at once when another process holds the collect lock, and `Err(CollectFenced)`
 /// when a take of the lock again finds another fence token: collect exits 1 (docs/spec/collect.md#role,
 /// #collect-fence). So does `Err(NotSynced)`, when `migrate` turned the synced inserts off beside a collect with no
-/// call: its next start proves the disk again (docs/spec/flow.md#one-sync). So does `Err(ProvenanceOffRow)`: an `Item::Announced` or a change of an
+/// call: its next start proves the disk again (docs/spec/flow.md#one-sync). So does `Err(ProvenanceOffRow)`: an `Item::Change` or a change of an
 /// `Item::Reading` to a writer with provenance `off`, a bug of the producer, ends the run at once, as a kill would:
 /// the rows of the open epoch are not written, and an epoch in flight is cut off and recovered after the restart.
 pub async fn lane(
@@ -265,15 +262,13 @@ pub async fn lane(
                     }
                     // A producer that sends a row of a relay with provenance `off` has a bug: the chain ends before the row
                     // reaches an epoch, as a kill would.
-                    Some(Item::Announced { .. }) if provenance == Provenance::Off => {
+                    Some(Item::Change(..)) if provenance == Provenance::Off => {
                         return Err(Error::ProvenanceOffRow { rows: 1 });
                     }
                     Some(Item::Reading(r, _)) if provenance == Provenance::Off && r.changes() > 0 => {
                         return Err(Error::ProvenanceOffRow { rows: r.changes() });
                     }
-                    Some(Item::Announced { id, relay, access, recv_ms }) => {
-                        cold.announced(&mut open, id, relay, access, recv_ms, now);
-                    }
+                    Some(Item::Change(c, relay, access)) => cold.change(&mut open, c, relay, access, now),
                     Some(Item::Reading(r, pos)) => cold.reading(&mut open, *r, pos),
                     // A refused row is a fault of collect: the chain logs it and goes on.
                     Some(Item::Check(c)) => if let Err(e) = open.push_check(*c) {

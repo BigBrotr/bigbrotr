@@ -1741,7 +1741,8 @@ mod chain {
                         let Some(known) = map.known_id(&e.id) else {
                             continue;
                         };
-                        cold.announced(&mut epoch, known, relay, Access::Anon, recv, clock);
+                        let c = testkit::announced(known, recv);
+                        cold.change(&mut epoch, c, relay, Access::Anon, clock);
                         announced += 1;
                     } else {
                         let a = known_copy(&e, relay, recv);

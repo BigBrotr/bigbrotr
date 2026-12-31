@@ -1,8 +1,9 @@
-//! How a reading of a relay ended: whole, or before its end and why. One list of reasons for net, which meets them, the
-//! store, which writes them, and the pages, which show them.
+//! How a reading of a relay ended, whole or before its end and why, and what it proves. One list of reasons for net, which
+//! meets them, the store, which writes them, and the pages, which show them.
 
-use crate::Window;
+use crate::policy::{KindRuns, RESTRICTED};
 use crate::refusal::Closed;
+use crate::{Kind, Window};
 
 /// Why a reading is not complete.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -26,6 +27,8 @@ pub enum Reason {
     TurnOver,
     Stopped,
     Paused,
+    /// What it had read is no longer in the record: a restore from a backup came after it.
+    Lost,
 }
 
 impl Reason {
@@ -40,7 +43,8 @@ impl Reason {
             | Reason::TooMany
             | Reason::TurnOver
             | Reason::Stopped
-            | Reason::Paused => false,
+            | Reason::Paused
+            | Reason::Lost => false,
         }
     }
 
@@ -59,6 +63,7 @@ impl Reason {
             Reason::TurnOver => "turn-over",
             Reason::Stopped => "stopped",
             Reason::Paused => "paused",
+            Reason::Lost => "lost",
         };
         word.to_owned()
     }
@@ -85,4 +90,10 @@ impl End {
             },
         }
     }
+}
+
+/// Whether a relay that was read in `read` with a question of `kinds`, and did not give an event of `kind` at `created_at`,
+/// has it no more. Relays give the kinds of `RESTRICTED` only to those who take part, so nothing proves one of them gone.
+pub fn proves(read: Window, kinds: &KindRuns, created_at: u64, kind: Kind) -> bool {
+    read.contains(created_at) && kinds.contains(kind) && !RESTRICTED.contains(&kind)
 }

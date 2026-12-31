@@ -341,7 +341,7 @@ pub(crate) fn id8s_of(ids: &[[u8; 8]]) -> (String, Vec<String>) {
 
 /// `data` as the string parameters of a query, in hex, numbered from `first`, and the `WITH` that joins them again as
 /// `bytes`.
-pub(super) fn bytes_of(data: &[u8], first: usize) -> (String, Vec<String>) {
+pub(crate) fn bytes_of(data: &[u8], first: usize) -> (String, Vec<String>) {
     let hex = hex::encode(data);
     // Hex is ASCII, so every cut is at a character boundary.
     let fields: Vec<String> = (0..hex.len())

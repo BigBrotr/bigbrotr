@@ -29,7 +29,9 @@ use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::reading::End;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
-use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, Window};
+use bigbrotr_core::{
+    Access, Event, KindPolicy, KindRuns, Level, Method, Received, RelayId, Window,
+};
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::OpsReport;
@@ -116,7 +118,7 @@ pub fn read(relay: RelayId, window: Window, until_ms: i64) -> ReadingRows {
             judged: Judged::default(),
         },
         access: Access::Anon,
-        kinds: vec![(0, u16::MAX)],
+        kinds: KindRuns::all(),
         received: 0,
         rejected: Vec::new(),
         bytes: 0,

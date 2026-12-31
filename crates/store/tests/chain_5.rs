@@ -5,7 +5,7 @@
 mod chain_common;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
-use bigbrotr_core::{Access, Event, Level, RelayId, Window};
+use bigbrotr_core::{Access, Event, KindRuns, Level, RelayId, Window};
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::testkit::{self, Manual, TempDb};
@@ -353,12 +353,11 @@ mod chain {
             assert!(!both.run.is_finished());
         }
         for &relay in &relays[..40] {
-            both.send(Item::Announced {
-                id,
+            both.send(Item::Change(
+                testkit::announced(id, SEAL_MS + 1),
                 relay,
-                access: Access::Anon,
-                recv_ms: SEAL_MS + 1,
-            });
+                Access::Anon,
+            ));
         }
         let of_bulk = "SELECT count(*) FROM batch WHERE writer = 'bulk'";
         // The chain is in the runtime of this test: each statement gives it as many turns as it wants.
@@ -556,8 +555,13 @@ mod chain {
             let told: Vec<Looked> = std::iter::from_fn(|| both.acked.try_recv().ok())
                 .flat_map(|a| a.looked)
                 .collect();
-            let access = Access::Anon;
-            assert_eq!(told, [Looked { relay, access, at }], "{lane:?}");
+            let want = Looked {
+                relay,
+                access: Access::Anon,
+                kinds: KindRuns::all(),
+                at,
+            };
+            assert_eq!(told, [want], "{lane:?}");
         }
         both.kill().await;
     }
@@ -1099,7 +1103,7 @@ mod one_sync {
         let mut epoch = walk(0, events, relays, nth);
         let nth = nth + 5;
         let later = reading(relays[0], around(events), nth);
-        let gone = change(&events[0], relays[0], 1, nth);
+        let gone = change(&events[0], 1, nth);
         epoch.push_reading(ReadingRows::new(&later, &[gone]).unwrap());
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
         epoch

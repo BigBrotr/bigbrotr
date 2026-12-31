@@ -59,7 +59,7 @@ use crate::calendar::{day, partition};
 use crate::chain::Inputs;
 use crate::client::Client;
 use crate::dedupe::fallback::{self, Key, Stored};
-use crate::dedupe::{KnownId, Seen, known};
+use crate::dedupe::{Seen, known};
 use crate::disk_sync::{DiskSync, Ended, Since};
 use crate::governor::ChainTimes;
 use crate::locator::Locator;
@@ -235,16 +235,15 @@ impl Epoch {
             return None;
         }
         let e = a.event();
-        Some(ChangeRow::from(PresenceChange {
+        let change = PresenceChange {
             created_at: e.created_at,
             id: e.id,
             kind: e.kind,
-            relay: a.relay(),
             seq: 0,
             method: a.method(),
-            access: a.access(),
             noticed_ms: a.recv_ms(),
-        }))
+        };
+        Some(ChangeRow::new(change, a.relay(), a.access()))
     }
 
     /// The body row of `e`, stripped to `level`; `content_len` is the length of the content as received. Returns the
@@ -342,10 +341,32 @@ impl Epoch {
             .or_insert(row);
     }
 
-    /// `relay` announced `id` by NIP-77 and did not serve it. Only the dedupe map builds a `KnownId`, for an id whose
-    /// body is stored or in an open epoch, so the row never comes before its body.
-    pub fn push_announced(&mut self, id: KnownId, relay: RelayId, access: Access, recv_ms: i64) {
-        self.change(announced(id, relay, access, recv_ms));
+    /// The copies that live heard of an event of some age: the relay can have had it and dropped it since, or had it all the
+    /// time, and only the record knows.
+    fn older(&self) -> Vec<(u64, EventId, RelayId)> {
+        let rows = self.changes.values().filter(|c| c.is_heard_late());
+        rows.map(|c| (c.created_at, EventId(c.id), RelayId(c.relay)))
+            .collect()
+    }
+
+    /// Those copies as the change that they are after `last`, what the record says of them.
+    fn follow(&mut self, last: &HashMap<(EventId, RelayId), crate::presence::Copy>) {
+        let late = self.changes.extract_if(|_, c| {
+            c.is_heard_late() && last.contains_key(&(EventId(c.id), RelayId(c.relay)))
+        });
+        let late: Vec<ChangeRow> = late.map(|(_, c)| c).collect();
+        for c in late {
+            let copy = last.get(&(EventId(c.id), RelayId(c.relay)));
+            let seq = copy.and_then(|copy| copy.came(Method::Live, c.access()));
+            if let Some(seq) = seq {
+                self.change(ChangeRow { seq, ..c });
+            }
+        }
+    }
+
+    /// That an event whose body is stored, or in an open epoch, is on `relay`.
+    pub fn push_change(&mut self, c: PresenceChange, relay: RelayId, access: Access) {
+        self.change(ChangeRow::new(c, relay, access));
     }
 
     pub fn push_reading(&mut self, r: ReadingRows) {
@@ -581,19 +602,6 @@ impl Epoch {
     pub(crate) fn cursors(&self) -> &BTreeMap<RelayId, Move> {
         &self.cursors
     }
-}
-
-fn announced(id: KnownId, relay: RelayId, access: Access, recv_ms: i64) -> ChangeRow {
-    ChangeRow::from(PresenceChange {
-        created_at: id.created_at(),
-        id: id.id(),
-        kind: id.kind(),
-        relay,
-        seq: 0,
-        method: Method::Neg,
-        access,
-        noticed_ms: recv_ms,
-    })
 }
 
 /// A move of the cursor of a relay in the transaction of the epoch (docs/spec/flow.md#epoch, step 5): the start of its
@@ -1169,6 +1177,10 @@ impl Writer {
         let is_kept = is_live && self.disk.is_one_call();
         if is_kept {
             self.settle(self.most).await?;
+        }
+        let older = epoch.older();
+        if !older.is_empty() {
+            epoch.follow(&crate::presence::last(&self.ch, &older).await?);
         }
         let found = self.unsure_found(epoch, &self.metrics).await?;
         let whole = if is_kept { epoch.whole(&found)? } else { None };
