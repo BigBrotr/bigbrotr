@@ -4034,3 +4034,28 @@ async fn long_requests_fit_an_audit() {
     let found = store.unexplained(RelayId(1), &gone, AT + 180_000, 9).await;
     assert_eq!(found.unwrap(), 1);
 }
+
+// Property: the first live session of each relay starts at the top of what its history covered, however many relays start
+// at once. Hostile: 25,000 relays, whose ids alone are 275,000 bytes, above the 262,144 of one statement; the two that have
+// a history stand first and last. Source of truth: the rows by hand.
+#[tokio::test]
+async fn a_first_gap_is_found_among_any_number_of_relays() {
+    const TOP: u64 = 1_700_000_000;
+    let db = TempDb::new().await;
+    let known = chain_common::relays(&db, 2).await;
+    for (id, relay) in (1..).zip(&known) {
+        insert(
+            db.clickhouse(),
+            &req(id, relay.0, TOP - 60, TOP + id, AT, "ok"),
+        )
+        .await;
+    }
+    let mut relays: Vec<RelayId> = (0..24_998).map(|n| RelayId(4_000_000_000 + n)).collect();
+    relays.insert(0, known[0]);
+    relays.push(known[1]);
+    let store = db.store_as("collect").await;
+    let gaps = store.first_gaps(&relays).await.unwrap();
+    let ms = |second: u64| i64::try_from(second * 1_000).unwrap();
+    let want = [(known[0], ms(TOP + 1)), (known[1], ms(TOP + 2))];
+    assert_eq!(gaps, HashMap::from(want));
+}
