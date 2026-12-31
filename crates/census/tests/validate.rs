@@ -641,10 +641,11 @@ async fn failure_overlapped_by_relay_add() {
 }
 
 // Property: the attempts of the census count in the budget it shares with collect: a candidate on a host that has a
-// relay row counts its dial in the budget of that host, and a candidate on a host whose 60 connections are gone is not dialled
-// and keeps its row as it was. Source of truth: docs/spec/census.md#pace, rule 2 (every census connection counts in
-// the budget of docs/spec/collect.md#limits, 60 to a host, one back each minute); `Coordination::host`, the upgrades that the replay
-// relays counted, and the rows read here with SQL.
+// relay row counts its dial in the budget of that host, and a candidate on a host whose 60 connections are gone is not
+// dialled: its alias test waits, with no attempt counted, until its relay has 7 of its 12 back, 35 min for one each 5 min.
+// Source of truth: docs/spec/census.md#alias-room and #pace, rule 2 (every census connection counts in the budget of
+// docs/spec/collect.md#limits); `Coordination::host`, the upgrades that the replay relays counted, and the rows read here
+// with SQL.
 #[tokio::test]
 async fn budget_shared() {
     let db = TempDb::new().await;
@@ -704,7 +705,7 @@ async fn budget_shared() {
     );
     assert_eq!(
         candidate(&db, &full[1]).await,
-        Some((0, Some(T0), None, "waiting".into()))
+        Some((0, Some(T0 + 35 * MIN), None, "waiting".into()))
     );
 }
 
@@ -1112,25 +1113,21 @@ fn opens(checked: &Checked) -> Vec<(RelayId, CheckStatus, Option<CheckReason>, u
 }
 
 // Property: two census connections to one host from two passes that run at once, the check of a relay in a round and
-// the validation attempt of a candidate or the test of step 1 of the alias test, start at least the gap apart (1 s, that
-// of the CLI, for this dialer),
-// but the two of one comparison, whichever comes first: on one listener, and on two listeners of the host at two ports (a host that spreads its relays
-// over ports gets no more starts). With a gap inside each pass only, the second would start one pace turn (200 ms)
-// after the first. Each reaches its relay: the checks are `ok`, the candidate passes, the endpoint is catch-all. Source
-// of truth: docs/spec/census.md#pace, rule 2 ("in turns", "The CLI keeps 1 s", host names compared after the URL rules,
-// so with no port); the instants of the upgrades that the listeners of the host counted, on the
-// clock of the test.
+// the validation attempt of a candidate or a connection of an alias test, start at least the gap apart (1 s, that of the
+// CLI, for this dialer), whichever comes first: on one listener, and on two listeners of the host at two ports (a host
+// that spreads its relays over ports gets no more starts). With a gap inside each pass only, the second would start one
+// pace turn (200 ms) after the first. Each reaches its relay: the checks are `ok`, the candidate passes, the endpoint is
+// catch-all. Source of truth: docs/spec/census.md#pace, rule 2 ("in turns", "The CLI keeps 1 s", host names compared after
+// the URL rules, so with no port); the instants of the upgrades that the listeners of the host counted, on the clock of
+// the test.
 #[tokio::test]
 async fn one_host_gap_across_passes() {
-    for (host, checks, comparisons) in [
-        (Host::OnePort, 1, 1),
-        (Host::TwoPorts, 1, 0),
-        (Host::Step1, 2, 1),
-    ] {
+    for (host, checks) in [(Host::OnePort, 1), (Host::TwoPorts, 1), (Host::Step1, 2)] {
         let (starts, opens, second) = two_passes(host).await;
-        // The two connections of a comparison of the alias test share a turn.
-        let close = starts.windows(2).filter(|w| w[1] - w[0] < 1_000).count();
-        assert_eq!(close, comparisons, "{starts:?}");
+        assert!(
+            starts.windows(2).all(|w| w[1] - w[0] >= 1_000),
+            "{starts:?}"
+        );
         assert!(starts.len() > checks, "{starts:?}");
         assert_eq!((opens, second), (vec![CheckStatus::Ok; checks], 1));
     }
@@ -1643,8 +1640,8 @@ async fn an_attempt_leaves_a_live_socket_its_part() {
 }
 
 // Property: a host with more due candidates than connections stops no pass. `one.test` has no relay and 70
-// due candidates: the first passes, each other is refused with HTTP 404. The validation pass ends after 60 connections:
-// the 10 candidates left are late, with no connection and their rows as they were. The first of them is late by the
+// due candidates: the first passes, a made-up path is refused with HTTP 404, and so is each other candidate. The validation
+// pass ends after 60 connections: the 11 candidates left are late, with no connection and their rows as they were. The first of them is late by the
 // table of the process alone: the rows of the host count from its first relay on, so they hold 59. The round after the
 // pass ends too: `ok` for the relay of `two.test`, and no row and no connection for the new relay of `one.test`. A dial
 // that waits for a new connection, with the turn of its host, fails the test on its clock (`Strict`). Source of truth:
@@ -1687,8 +1684,8 @@ async fn a_full_host_stops_no_pass() {
         tally.unwrap(),
         validate::Tally {
             passed: 1,
-            failed: 59,
-            late: 10,
+            failed: 58,
+            late: 11,
             ..validate::Tally::default()
         }
     );
@@ -1709,7 +1706,7 @@ async fn a_full_host_stops_no_pass() {
     ));
     let as_it_was = Some((0, Some(T0), None, "waiting".to_owned()));
     let count = |row| rows.iter().filter(|r| **r == row).count();
-    assert_eq!((count(failed), count(as_it_was)), (59, 10));
+    assert_eq!((count(failed), count(as_it_was)), (58, 11));
 
     let mut checks = Checks::new(&dialer, STILL, None);
     let checked = Box::pin(checks.round(&store, &clock, T0, T0 + 5 * MIN)).await;

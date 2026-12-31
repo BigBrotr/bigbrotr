@@ -11,6 +11,7 @@ use std::time::SystemTime;
 use bigbrotr_core::policy::{BELOW_SINCE, PRESENT};
 use serde::Deserialize;
 
+use super::kept;
 use super::keys::{self, PARTITION, keys, months};
 use super::{Form, Lock, NO_DROP_LIMIT, Part, drop_partitions, parts, window};
 use crate::ops::bulk;
@@ -84,6 +85,22 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, form: &Form) -> R
         .execute()
         .await
         .map_err(ch_error("write the keys of the newest versions"))
+}
+
+/// Names in `prune_kept` what stays by the keys of the run `id` and has no sighting: a request that named nothing when
+/// step 2 took its sightings, and that names a version that came after the run stopped.
+pub(super) async fn name(store: &Store, lock: &Lock, id: u64) -> Result<(), Error> {
+    for p in months(store, id).await? {
+        let window = window(p);
+        // Of the sightings, those of the keys alone: step 2 can have stopped before it took the others of the month.
+        let unseen = format!(
+            "SELECT created_at, id FROM prune_keys WHERE run = {id} AND {window} \
+               AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE {window} AND {})",
+            keys(id, p)
+        );
+        kept::write(store, lock, p, &unseen).await?;
+    }
+    Ok(())
 }
 
 /// Those of the partitions `months` that hold an event of a kind that history asks above its bottom alone
@@ -160,11 +177,26 @@ pub(super) async fn leave(
     let (some, none): (Vec<&Part>, Vec<&Part>) = stored.partition(|p| of_keys.contains(&p.value));
     let gone: Vec<u32> = none.iter().map(|p| p.value).collect();
     let mut rows = drop_partitions(store, lock, table.as_str(), &gone).await?;
+    // A run that stopped can have replaced a partition and set no mark. Its `_next` has the rows still, and nothing more
+    // goes from that partition now.
+    let next = format!("{}_next", table.as_str());
+    for part in parts(store, &[&next]).await? {
+        mark(store, table, part.value).await?;
+    }
     for part in some {
         let stays = replace(store, lock, id, table, (part.value, part.rows)).await?;
         rows += part.rows.saturating_sub(stays);
     }
     Ok(rows)
+}
+
+/// As after a compaction: the next backup copies the partition whole, so what went leaves the target with the backups from
+/// before (docs/spec/deploy.md#backup). The repeated rows of what stays are still there.
+async fn mark(store: &Store, table: Table, p: u32) -> Result<(), Error> {
+    let Ok(part) = i32::try_from(p) else {
+        return Ok(());
+    };
+    repeats::reset(store.postgres(), table, part, 0, None, SystemTime::now()).await
 }
 
 /// `leave` for the partition `p` of `rows` rows; returns those that stay.
@@ -216,10 +248,8 @@ async fn replace(
     let change = ch.query(&format!("ALTER TABLE {table} {change} {NO_DROP_LIMIT}"));
     let at = format!("leave the newest versions in {table}");
     lock.remove(lock.removals.send(&at, change)).await?;
-    if let (true, Ok(part)) = (stays > 0, i32::try_from(p)) {
-        // As after a compaction: the next backup copies the partition whole, so what went leaves the target with the
-        // backups from before (docs/spec/deploy.md#backup). The repeated rows of what stays are still there.
-        repeats::reset(store.postgres(), of, part, 0, None, SystemTime::now()).await?;
+    if stays > 0 {
+        mark(store, of, p).await?;
     }
     run(format!("DROP TABLE {table}_next {NO_DROP_LIMIT}")).await?;
     Ok(stays)

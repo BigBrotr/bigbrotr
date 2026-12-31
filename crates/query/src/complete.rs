@@ -81,30 +81,22 @@ impl Query {
     /// What stands beside a number of the stored events of `f`, read in what is left of the time of a request.
     pub(crate) async fn beside(&self, f: &Filter, rest: Rest) -> Result<Beside, ReadError> {
         let f = &self.open_part(f);
-        let over = |e: LookupError| match e.limit() {
-            Some(_) => Ok(()),
-            None => {
-                let fix = vec![USE_SQL.to_owned()];
-                Err(refused(e, Sought::Relay, Some(rest.budget), fix))
-            }
+        let failed = |e| {
+            let fix = vec![USE_SQL.to_owned()];
+            refused(e, Sought::Relay, Some(rest.budget), fix)
         };
         let mut beside = Beside {
             ground: None,
             behind: Behind(Err(Some(MissingWord::OverBudget))),
         };
-        let state = match rest.within(self.ground(rest)).await {
-            Ok((ground, state)) => {
-                beside.ground = Some(ground);
-                state
-            }
-            Err(e) => {
-                over(e)?;
-                return Ok(beside);
-            }
+        let ground = rest.extra(async |rest| self.ground(rest).await).await;
+        let Ok((ground, state)) = ground.map_err(failed)? else {
+            return Ok(beside);
         };
-        match rest.within(self.covered(f, state, rest)).await {
-            Ok(coverage) => beside.behind = Behind(coverage),
-            Err(e) => over(e)?,
+        beside.ground = Some(ground);
+        let covered = rest.extra(async |rest| self.covered(f, state, rest).await);
+        if let Ok(coverage) = covered.await.map_err(failed)? {
+            beside.behind = Behind(coverage);
         }
         Ok(beside)
     }

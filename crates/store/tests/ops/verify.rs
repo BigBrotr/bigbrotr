@@ -35,7 +35,7 @@ use tokio::sync::oneshot;
 
 use super::backup::{
     DEC, NOV, OwnCollection, SECRET, all_manifests, clean, entry, files, insert, manifest, plan,
-    restored, start, target,
+    restored, start, target, today_alone,
 };
 use super::governor::{at_guard, with_go_ahead};
 use super::record;
@@ -468,7 +468,7 @@ async fn proofs_come_back_to_the_target() {
 
 // Property (docs/spec/deploy.md#backup-verify, step 2): after 40 days with no backup and no verify every partition is
 // late. One daily run on the next backup proves each of them again, not a thirtieth of them, so `BackupLate` ends with
-// it, and the backup of 40 days ago goes. The run after it proves the part of the day alone. Hostile: a run on the old
+// it. The run after it proves the part of the day alone. Hostile: a run on the old
 // backup itself, the newest of a target that gets no new one, proves no partition of it twice. Source of truth: the
 // days written here, the partitions of the manifest and the ids at the target.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -491,19 +491,17 @@ async fn a_pause_is_caught_up() {
     assert_eq!((step().await, step().await), (n, 1));
 
     insert(&db, DEC, 2, 9_000).await;
-    let new = run(db.store(), &target, plan(now)).await.unwrap();
+    run(db.store(), &target, plan(now)).await.unwrap();
     assert_eq!(shown(&db).await.0.late, u64::try_from(n).unwrap());
     assert_eq!(step().await, n);
     let (cycle, _) = shown(&db).await;
     assert_eq!((cycle.late, cycle.proven_ms()), (0, Some(started(now))));
     assert_eq!(step().await, 1);
-    let last = run(db.store(), &target, plan(now + 60)).await.unwrap();
-    let ids: Vec<String> = all_manifests(&target)
+    run(db.store(), &target, today_alone(now + 60))
         .await
-        .into_iter()
-        .map(|m| m.id)
-        .collect();
-    assert_eq!(ids, [new.id, last.id]);
+        .unwrap();
+    let all = all_manifests(&target).await;
+    assert!(all.iter().all(|m| m.id != old.id));
     clean(&target).await;
 }
 
@@ -1419,11 +1417,12 @@ async fn doctor_reports_the_cycle() {
 }
 
 // Property (docs/spec/deploy.md#backup, step 1): a piece of the second day is damaged at the target and fails its
-// proof, the others pass, and no verify runs on the third day. 40 days after the first one the backup of the third day
-// is gone, by its age; the first one, the last proven one of the damaged month, and the second one, the last proven one
-// of the others, stay, and the month restores from the first. The proof of the newest backup lets both go. `status`
-// shows the first one as the last proven one all the while. Source of truth: the days and the damage written here, the
-// rows counted by hand, ClickHouse's RESTORE, and the ids at the target.
+// proof, the others pass, and no verify runs on the third day. 40 days after the first one a run that keeps no day before
+// its own takes the backup of the third day; the first one, the last proven one of the damaged month, and the second one,
+// the last proven one of the others, stay, and the month restores from the first. The proof of the newest backup lets both
+// go, and it stays as the last proven one beside the next. `status` shows the first one as the last proven one all the
+// while. Source of truth: the days and the damage written here, the rows counted by hand, ClickHouse's RESTORE, and the
+// ids at the target.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn last_proven_backup_stays() {
     const DAY: i64 = 86_400;
@@ -1434,7 +1433,9 @@ async fn last_proven_backup_stays() {
     let t0 = started_before() - 50 * DAY;
     let day = async |n: i64| {
         insert(&db, DEC, 2, 9_000 + 10 * u64::try_from(n).unwrap()).await;
-        run(db.store(), &target, plan(t0 + n * DAY)).await.unwrap()
+        let at = t0 + n * DAY;
+        let run_of = if n < 40 { plan(at) } else { today_alone(at) };
+        run(db.store(), &target, run_of).await.unwrap()
     };
     let ids = async || -> Vec<String> {
         let all = all_manifests(&target).await;

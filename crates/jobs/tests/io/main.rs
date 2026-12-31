@@ -18,6 +18,8 @@ mod refetch;
 #[path = "../stats/rig.rs"]
 #[allow(dead_code)]
 mod rig;
+#[path = "../../../bigbrotr/tests/common/s3.rs"]
+mod s3;
 mod schema;
 mod views;
 
