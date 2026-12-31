@@ -1032,10 +1032,10 @@ async fn cut_session_covers_its_pieces() {
             ..Nip77::default()
         });
         let a = own.add(&db, &events, class, None).await;
-        // From the 7th question on nothing of the relay reaches the stage: a session or more has ended, and at 500 ids a
-        // request the month has more than half to go.
+        // Once 4 requests have their answer nothing of the relay reaches the stage: a session or more has ended, and at 500
+        // ids a request the month has more than half to go.
         let wiring = Wiring {
-            hold_from: vec![(a, Trigger::Bodies(7))],
+            hold_from: vec![(a, Trigger::Bodies(4))],
             ..a_piece_each(500, 0)
         };
         let mut role = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
@@ -1324,7 +1324,7 @@ async fn a_stopped_session_goes_on() {
         let nip77 = ReplayClass::Nip77(Nip77::default());
         let a = own.add(&db, &events, nip77, None).await;
         let wiring = Wiring {
-            hold_from: vec![(a, Trigger::Bodies(2))],
+            hold_from: vec![(a, Trigger::Bodies(1))],
             visit: Duration::from_secs(900),
             ..a_piece_each(u64::MAX, 0)
         };

@@ -325,7 +325,7 @@ enum Trigger {
     Copy(EventId),
     /// The spot check of a stretch of a walk that holds this second.
     Check(u64),
-    /// The question that comes with the answer to the `n`-th request for bodies.
+    /// The first question for the bodies of a piece once so many requests for bodies had their answer.
     Bodies(usize),
 }
 
@@ -508,8 +508,8 @@ impl Tapped {
                     (Trigger::Check(at), Report::Checkpoint { stretch, .. }) => {
                         stretch.contains(at)
                     }
-                    (Trigger::Bodies(n), Report::Bodies { asked: Some(_), .. }) => {
-                        self.answered_bodies.get(&relay) == Some(&n)
+                    (Trigger::Bodies(n), Report::Bodies { .. }) => {
+                        self.answered_bodies.get(&relay).copied().unwrap_or(0) == n
                     }
                     _ => false,
                 }
