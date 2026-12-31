@@ -66,7 +66,7 @@ async fn ledger_behind(db: &TempDb, engine: &str) -> u32 {
 }
 
 /// What reconcile would change on this pair: the tables of each engine, the relay copies in ClickHouse, and the
-/// cursors and the three sequences in PostgreSQL.
+/// cursors and the sequences in PostgreSQL.
 async fn state(db: &TempDb) -> (Vec<String>, u64, Vec<String>) {
     let ch = db.clickhouse();
     let tables: Vec<String> = ch
@@ -98,7 +98,7 @@ async fn state(db: &TempDb) -> (Vec<String>, u64, Vec<String>) {
         "SELECT relay || ' ' || coalesce(pos::text, '-') FROM cursor ORDER BY 1",
         "SELECT 'relay_id_seq ' || last_value || ' ' || is_called FROM relay_id_seq \
          UNION ALL SELECT 'host_id_seq ' || last_value || ' ' || is_called FROM host_id_seq \
-         UNION ALL SELECT 'session_id ' || last_value || ' ' || is_called FROM session_id",
+         UNION ALL SELECT 'import_id ' || last_value || ' ' || is_called FROM import_id",
     ] {
         rows.extend(
             pg.query(sql, &[])

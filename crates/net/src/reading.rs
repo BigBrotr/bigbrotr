@@ -21,7 +21,7 @@ pub const EVENTS: usize = 500;
 /// What a question asks beyond the events that a second is known to have, to see one below it.
 const MORE: usize = 20;
 /// The lowest limit of a relay that was seen is 30: fewer events than this are no cut answer.
-const FEW: usize = 20;
+pub(crate) const FEW: usize = 20;
 /// Events that are not of the question, or not valid, end the reading from this many on, when they are over 1 %.
 const WRONG: usize = 20;
 /// Seconds in a row that a relay does not answer, though it answers the proof, before it is in trouble.
@@ -58,7 +58,7 @@ pub struct Settled {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fate {
     New,
-    /// The answer before gave it too: the oldest second of an answer is asked again.
+    /// An answer before gave it too, or it is that of the proof.
     Again,
     /// Not of the question.
     Wrong,
@@ -233,10 +233,10 @@ impl Reading {
                 .kinds
                 .extend(kind.filter(|k| k.class() != Some(KindClass::Ephemeral)));
         }
-        if self.again.contains(&id) {
-            Fate::Again
-        } else {
-            Fate::New
+        // The proof shows that the relay answers; its event is one of the newest, which came before or comes in its turn.
+        match matches!(self.ask, Ask::Proof(_)) || self.again.contains(&id) {
+            true => Fate::Again,
+            false => Fate::New,
         }
     }
 

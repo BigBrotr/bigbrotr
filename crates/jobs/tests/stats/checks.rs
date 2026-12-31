@@ -7,8 +7,8 @@ use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
 
 /// The rows of `invariant_day`: the insert day, the events with no sighting, the sightings with no event.
 async fn stored(rig: &Rig) -> Vec<(i32, i64, i64)> {
-    let sql = "SELECT ins, max(value) FILTER (WHERE name = 'events_without_sighting'), \
-                      max(value) FILTER (WHERE name = 'sightings_without_event') \
+    let sql = "SELECT ins, max(value) FILTER (WHERE name = 'events_without_copy'), \
+                      max(value) FILTER (WHERE name = 'copies_without_event') \
                FROM invariant_day GROUP BY ins ORDER BY ins";
     let rows = rig.db.postgres().query(sql, &[]).await.unwrap();
     rows.iter()

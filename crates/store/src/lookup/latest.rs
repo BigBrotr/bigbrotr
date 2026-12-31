@@ -91,7 +91,7 @@ pub fn latest(day: u16, of: &Keys<'_>) -> String {
              SELECT created_at, id FROM (\
                SELECT created_at, id, NULL AS seen, (toInt64(ins) + 1) * {DAY_MS} AS stored FROM ahead \
                UNION ALL \
-               SELECT created_at, id, toUnixTimestamp64Milli(first_seen), NULL FROM bigbrotr.sightings \
+               SELECT created_at, id, toUnixTimestamp64Milli(noticed_at), NULL FROM bigbrotr.presence_changes \
                WHERE (created_at, id) IN (SELECT created_at, id FROM ahead)) \
              GROUP BY created_at, id \
              HAVING created_at > intDiv(coalesce(min(seen), min(stored)) + {FUTURE_MS}, 1000))) \

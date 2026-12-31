@@ -17,7 +17,7 @@ mod verify {
 
     use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_core::verify::{Admitted, Check, Reject, admit};
-    use bigbrotr_core::{Event, EventId, KindPolicy, Level, Method, Received, RelayId, SessionId};
+    use bigbrotr_core::{Event, EventId, KindPolicy, Level, Method, Received, RelayId};
     use bigbrotr_net::verify::Verify;
     use bigbrotr_replay::fixtures;
     use futures_util::FutureExt;
@@ -39,7 +39,6 @@ mod verify {
         let len = u64::try_from(raw.len()).unwrap();
         Received {
             relay: RelayId(7),
-            session: SessionId(1),
             method: Method::Req,
             access: bigbrotr_core::Access::Anon,
             raw,

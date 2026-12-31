@@ -15,6 +15,7 @@ pub mod path;
 pub mod permit;
 pub mod policy;
 pub mod rank;
+pub mod reading;
 pub mod refusal;
 pub mod relay_lines;
 pub mod relay_state;
@@ -58,9 +59,6 @@ pub struct Kind(pub u16);
 /// Never reused, also after a restore.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RelayId(pub u32);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SessionId(pub u64);
 
 /// One event as `parse` read it: the seven fields of NIP-01, nothing else.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -221,7 +219,6 @@ impl Window {
 #[derive(Debug)]
 pub struct Received {
     pub relay: RelayId,
-    pub session: SessionId,
     pub method: Method,
     /// `auth`: the relay had taken an `AUTH` of this installation on the socket.
     pub access: Access,

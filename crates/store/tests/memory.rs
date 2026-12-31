@@ -1,16 +1,17 @@
-//! The memory of the dedupe map and of the coverage read (docs/spec/collect.md#dedupe-map, #coverage-ram). The measure is the
+//! The memory of the dedupe map and of the reads that a start and a reading go through. The measure is the
 //! peak resident set of a process, so each measure runs in a process of its own: the test runs its own binary again
 //! with `MEASURE` set to the id count, and that run does the measure alone and writes the peak to stderr. No other
 //! test allocates beside it, and no memory that an earlier measure freed is used again unseen.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, UNIX_EPOCH};
 
-use bigbrotr_core::{Access, Event, EventId, Kind, PubKey, RelayId};
+use bigbrotr_core::{Event, EventId, Kind, PubKey, RelayId, Window};
 use bigbrotr_replay::cases::Cases;
-use bigbrotr_store::dedupe::{Recent, lost_ids, relay_ids};
+use bigbrotr_store::dedupe::Recent;
+use bigbrotr_store::presence;
 use bigbrotr_store::testkit::TempDb;
+use futures_util::TryStreamExt;
 
 /// The id count of a measure, set only in the process that measures.
 const MEASURE: &str = "BB_DEDUPE_MEMORY_IDS";
@@ -124,83 +125,57 @@ async fn map_stays_in_its_bytes() {
     }
 }
 
-// Property: the read of the coverage at the start of collect holds a day of sessions, never the record: a million closed
-// sessions of a year ago, all of one window, leave their coverage and no more in RAM at any time. Source of truth: the
-// kernel's peak resident set of a process that does this alone, which 65 B for each session would take to 65 MB.
+// Property: a start folds what was looked at in a fixed memory, however many readings the record has, and so does whoever
+// goes through what a relay has: the rows flow, relay by relay and by `created_at`, and no side holds them. Source of
+// truth: the kernel's peak resident set of a process that does this alone, which 72 B for each row would take to 144 MB,
+// and the number of rows written here.
 #[tokio::test]
-async fn coverage_read_holds_no_old_session() {
-    if let Some(sessions) = measuring() {
+async fn the_past_of_a_relay_flows() {
+    if let Some(rows) = measuring() {
         let db = TempDb::new().await;
-        let sql = format!(
-            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, bytes, tls, status) \
-             SELECT number + 1, 1, 'anon', 'req', '{{}}', {FROM}, {FROM} + 60, toDateTime64({FROM}, 3) + 100, \
-               toDateTime64({FROM}, 3) + 200, 1000, 'none', 'ok' FROM numbers({sessions})"
+        let at = format!("toDateTime64({FROM}, 3)");
+        let readings = format!(
+            "INSERT INTO readings (relay, started_at, method, access, kinds, t_from, t_to, reached, ended_at, outcome) \
+             SELECT number % 10, {at} + number, 'req', 'anon', [(0, 65535)], number, number + 60, number, \
+                    {at} + number + 1, 'complete' FROM numbers({rows})"
         );
-        db.clickhouse().query(&sql).execute().await.unwrap();
-        let at = UNIX_EPOCH + Duration::from_secs(FROM + 365 * 86_400);
-        let (coverage, peak) = peak(db.store().coverage(at)).await;
-        let of = coverage.unwrap().of(RelayId(1), []);
-        assert_eq!(of.covered(None).len(), 1);
-        eprintln!("peak={peak}");
-        return;
-    }
-    let mut t = Cases::default();
-    for (sessions, peak) in measure("coverage_read_holds_no_old_session", &[1_000_000]) {
-        t.case(format!("{sessions} sessions"));
-        t.ok(
-            peak <= 2 * FIXED,
-            format!("peak {peak} B, at most {} B", 2 * FIXED),
+        let copies = format!(
+            "INSERT INTO presence_changes \
+             (created_at, id, relay, seq, method, access, noticed_at, insert_day, kind) \
+             SELECT {FROM} + number % 1000, SHA256(toString(number)), 1, number % 2, 'neg', 'anon', {at}, 20796, 1 \
+             FROM numbers({rows})"
         );
-    }
-}
-
-// Property: what a relay lost costs no RAM: with many `gone` rows in the month of one relay, the read of its local set
-// of 1,000 ids and the read of the lost ids of a second stay in the fixed bound, and give the ids that the relay holds
-// and the ones that it lost in that second. Source of truth: the kernel's peak resident set of a process that does this
-// alone, which the 231 B of a row in a map take to 116 MB; the rows written here.
-#[tokio::test]
-async fn removals_of_a_relay_cost_no_memory() {
-    const MONTH: u64 = 30 * 86_400;
-    if let Some(gone) = measuring() {
-        let db = TempDb::new().await;
-        let lost = "sipHash128(number) || sipHash128(number + 1e9)";
-        for sql in [
-            format!(
-                "INSERT INTO transitions (created_at, id, relay, at, state, session) \
-                 SELECT {FROM} + number % {MONTH}, {lost}, 1, toDateTime64({FROM}, 3) + {MONTH}, 'gone', 9 \
-                 FROM numbers({gone})"
-            ),
-            // The ids of the first second that the relay lost, and 1,000 that it holds.
-            format!(
-                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-                 SELECT {FROM}, {lost}, 1, 'neg', 0, toDateTime64({FROM}, 3) + 60, 20796, 1 \
-                 FROM numbers({gone}) WHERE number % {MONTH} = 0"
-            ),
-            format!(
-                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-                 SELECT {FROM} + number * 2000, sipHash128(number + 7e9) || sipHash128(number), 1, 'neg', 0, \
-                        toDateTime64({FROM}, 3) + 60, 20796, 1 FROM numbers(1000)"
-            ),
-        ] {
+        for sql in [readings, copies] {
             db.clickhouse().query(&sql).execute().await.unwrap();
         }
-        let (relay, range) = ((RelayId(1), Access::Anon), (FROM, FROM + MONTH));
+        let window = Window {
+            t_from: FROM,
+            t_to: FROM + 1_000,
+        };
         // The first read of a client opens its connection.
-        let before = relay_ids(db.store(), (FROM - 9, FROM), relay, None, 500_000);
-        assert!(before.await.unwrap().ids.is_empty());
-        let ((held, lost), peak) = peak(async {
-            let held = relay_ids(db.store(), range, relay, None, 500_000).await;
-            let lost = lost_ids(db.store(), relay, range, || [FROM].into()).await;
-            (held.unwrap().ids.len(), lost.unwrap().len())
+        let count: u64 = db
+            .clickhouse()
+            .query("SELECT count() FROM readings")
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(count, rows);
+        let (seen, peak) = peak(async {
+            let looked = presence::looked(db.store())
+                .try_fold(0, async |n, _| Ok(n + 1))
+                .await;
+            let copies = presence::copies(db.store(), RelayId(1), window, None);
+            let copies = copies.try_fold(0, async |n, _| Ok(n + 1)).await;
+            (looked.unwrap(), copies.unwrap())
         })
         .await;
-        assert_eq!((held, lost), (1_000, 1));
+        assert_eq!(seen, (rows, rows));
         eprintln!("peak={peak}");
         return;
     }
     let mut t = Cases::default();
-    for (gone, peak) in measure("removals_of_a_relay_cost_no_memory", &[500_000]) {
-        t.case(format!("{gone} ids gone"));
+    for (rows, peak) in measure("the_past_of_a_relay_flows", &[1_000_000]) {
+        t.case(format!("{rows} readings and as many copies"));
         t.ok(
             peak <= 2 * FIXED,
             format!("peak {peak} B, at most {} B", 2 * FIXED),

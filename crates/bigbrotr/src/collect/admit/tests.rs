@@ -893,7 +893,7 @@ async fn skipped_forged_id_not_held() {
 
 // Property: a final row goes to the chain only after a W at or past its end, so no acknowledged epoch holds a
 // session that ends after its W; after the last actor ends, W is the end of the last session.
-// Source of truth: the invariant `sessions_beyond_data` of docs/spec/cli.md#doctor (no closed session ends after
+// Source of truth: the invariant `readings_beyond_data` of docs/spec/cli.md#doctor (no closed session ends after
 // W) and the clean stop of docs/spec/collect.md#live ("each session closes at the last confirmed instant W").
 #[tokio::test]
 async fn final_rows_wait_for_w() {

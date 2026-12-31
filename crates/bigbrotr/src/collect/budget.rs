@@ -67,13 +67,9 @@ impl Budget {
             tokio::select! {
                 _ = &mut stop => break,
                 Some(new) = self.changes.recv() => self.write(new).await,
-                _ = tick.tick() => {
-                    self.read().await;
-                    self.write_paces().await;
-                }
+                _ = tick.tick() => self.read().await,
             }
         }
-        self.write_paces().await;
         while let Ok(new) = self.changes.try_recv() {
             self.write(new).await;
         }
@@ -109,17 +105,6 @@ impl Budget {
         }
     }
 
-    /// Writes the paces that the table found since the last call. A write that fails leaves them to the next change of
-    /// each: a restart then starts from an older one.
-    async fn write_paces(&self) {
-        let paces = self.table.paces();
-        if !paces.is_empty()
-            && let Err(e) = self.coordination.write_paces(&paces).await
-        {
-            tracing::warn!(error = %e, "the pace of a host is not written; its next change writes it");
-        }
-    }
-
     /// Reads the budgets and tells the table, also of the relays that have no actor: one can start before the next read.
     /// While they cannot be read the table goes on from the last read; the others open nothing then, as each reads the
     /// same rows before it dials.
@@ -150,9 +135,6 @@ impl Budget {
             if let Ok(url) = canonical(&l.url) {
                 let (relay, host) = (full(l.row.conns_full), full(l.host_conns_full));
                 self.table.told(&url, relay, host);
-                if let Some(pace) = l.host_pace {
-                    self.table.told_pace(&url, pace);
-                }
             }
         }
     }

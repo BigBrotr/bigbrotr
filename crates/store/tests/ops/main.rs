@@ -26,16 +26,15 @@ mod writer;
 use std::sync::OnceLock;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
-use bigbrotr_core::session::Status;
+use bigbrotr_core::reading::End;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
-use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, Window};
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::OpsReport;
-use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{Change, CursorMove, SessionMethod, SessionRow};
+use bigbrotr_store::writer::{Change, CursorMove, Judged, Reading, ReadingRows, What};
 use serde_json::Value;
 
 /// 2026-12-09 23:59:59.900 UTC: the seal of the epoch of `record`.
@@ -54,6 +53,9 @@ pub const SHARE_6GB: u64 = clickhouse_part(6);
 pub const SHARE_8GB: u64 = clickhouse_part(8);
 /// 21.44 GB.
 pub const SHARE_32GB: u64 = clickhouse_part(32);
+
+/// The columns of a copy that this installation saw appear without a login, for one planted with SQL: the others are 0.
+pub const COPY: &str = "(created_at, id, relay, method, noticed_at, insert_day, kind)";
 
 fn policy() -> &'static KindPolicy {
     static POLICY: OnceLock<KindPolicy> = OnceLock::new();
@@ -77,9 +79,8 @@ pub fn received(
     let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay,
-        session: SessionId(1),
-        method: Method::Req,
-        access: bigbrotr_core::Access::Anon,
+        method: Method::Live,
+        access: Access::Anon,
         raw: raw.into(),
         recv_ms,
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
@@ -97,39 +98,46 @@ pub async fn relays(db: &TempDb, n: usize) -> Vec<RelayId> {
     out
 }
 
-pub fn session(id: SessionId, relay: RelayId, method: SessionMethod) -> SessionRow {
-    SessionRow {
-        id,
+/// Live, which heard `relay` for the minute before `until_ms`.
+pub fn live(relay: RelayId, until_ms: i64) -> ReadingRows {
+    testkit::heard(relay, until_ms - 60_000, until_ms)
+}
+
+/// A reading of `relay` that began a minute before `until_ms` and read all of `window` by then.
+pub fn read(relay: RelayId, window: Window, until_ms: i64) -> ReadingRows {
+    let reading = Reading {
         relay,
+        started_ms: until_ms - 60_000,
+        ended_ms: until_ms,
+        of: What::Past {
+            by_neg: false,
+            window,
+            end: End::Complete,
+            judged: Judged::default(),
+        },
         access: Access::Anon,
-        method,
-        filter: "{}".to_owned(),
-        t_from: 0,
-        t_to: 0,
-        started_ms: W_MS - 60_000,
-        ended_ms: W_MS,
-        found: 0,
-        missing: 0,
-        remote_ids: 0,
-        bytes: 0,
-        messages: 0,
-        pages: 1,
+        kinds: vec![(0, u16::MAX)],
+        received: 0,
         rejected: Vec::new(),
-        unserved: Vec::new(),
-        tls: true,
-        status: Status::Ok,
-        compared: 0,
-        missing_known: 0,
+        bytes: 0,
+    };
+    ReadingRows::new(&reading, &[]).unwrap()
+}
+
+/// The smallest time that holds `events`.
+pub fn around(events: &[Event]) -> Window {
+    let times = || events.iter().map(|e| e.created_at);
+    Window {
+        t_from: times().min().unwrap(),
+        t_to: times().max().unwrap() + 1,
     }
 }
 
 /// A record with no fault, as collect writes it and then stops cleanly: one epoch in which two relays serve every event
-/// of `events`, each relay's final `req` session over the window closes at W, and its gap starts at W; then the
-/// clean-stop mark (`clean_stop`). Session ids come from the sequence. Returns
-/// the relays and the id source.
-pub async fn record(db: &TempDb, events: &[Event]) -> (Vec<RelayId>, SessionIds) {
+/// of `events` and are heard live until W, with the gap of each at W; then the clean-stop mark (`clean_stop`). Returns
+/// the relays.
+pub async fn record(db: &TempDb, events: &[Event]) -> Vec<RelayId> {
     let relays = relays(db, 2).await;
-    let mut ids = db.writer().await.session_ids();
     let mut epoch = testkit::epoch(1);
     for (i, e) in events.iter().enumerate() {
         for &r in &relays {
@@ -137,15 +145,8 @@ pub async fn record(db: &TempDb, events: &[Event]) -> (Vec<RelayId>, SessionIds)
             epoch.push(copy(e, r, recv), Seen::New);
         }
     }
-    let t_from = events.iter().map(|e| e.created_at).min().unwrap();
-    let t_to = events.iter().map(|e| e.created_at).max().unwrap() + 1;
     for &r in &relays {
-        let id = ids.next().await.unwrap();
-        epoch.push_session(SessionRow {
-            t_from,
-            t_to,
-            ..session(id, r, SessionMethod::Req)
-        });
+        epoch.push_reading(live(r, W_MS));
         epoch.push_cursor(CursorMove {
             relay: r,
             pos: Change::Set(W_MS),
@@ -155,7 +156,7 @@ pub async fn record(db: &TempDb, events: &[Event]) -> (Vec<RelayId>, SessionIds)
     testkit::seal(&mut epoch, SEAL_MS, W_MS);
     db.writer().await.commit(&epoch).await.unwrap();
     clean_stop(db).await;
-    (relays, ids)
+    relays
 }
 
 /// Sets the clean-stop mark, as the chain of collect does when it ends normally after its last acknowledged epoch
@@ -197,7 +198,8 @@ pub async fn another_store(db: &TempDb) -> Store {
 }
 
 /// Writes 3 rows of `generateRandom` with a fixed seed into `table`. `gone` of `list_span` is the mark of a deleted row,
-/// which the engine takes as 0 or 1 alone.
+/// which the engine takes as 0 or 1 alone. A row of `readings` is one of live that is whole: with any other the constraints
+/// of the table bind the random numbers to each other.
 pub async fn random_rows(db: &TempDb, table: &str) {
     let structure: String = db
         .clickhouse()
@@ -209,9 +211,13 @@ pub async fn random_rows(db: &TempDb, table: &str) {
         .fetch_one()
         .await
         .unwrap();
+    let row = match table {
+        "readings" => "* REPLACE ('live' AS method, 'complete' AS outcome, '' AS reason)",
+        _ => "*",
+    };
     db.clickhouse()
         .query(&format!(
-            "INSERT INTO `{table}` SELECT * FROM generateRandom('{}', 618, 8, 2) LIMIT 3",
+            "INSERT INTO `{table}` SELECT {row} FROM generateRandom('{}', 618, 8, 2) LIMIT 3",
             structure.replace('\'', "\\'")
         ))
         .execute()

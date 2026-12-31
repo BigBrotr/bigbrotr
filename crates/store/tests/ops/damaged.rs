@@ -4,9 +4,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use bigbrotr_core::{Event, RelayId, Window};
+use bigbrotr_core::{Event, RelayId};
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::Error;
 use bigbrotr_store::dedupe::Seen;
@@ -18,31 +18,40 @@ use bigbrotr_store::ops::prune::{self, Action};
 use bigbrotr_store::ops::restore::{self, RestoreDoc};
 use bigbrotr_store::ops::{Hooks, OpsReport, doctor};
 use bigbrotr_store::pg::rows::seen;
+use bigbrotr_store::presence;
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{BlockAck, Checkpoint};
+use bigbrotr_store::writer::{BlockAck, Checkpoint, Looked, LookedAt};
+use futures_util::TryStreamExt;
 
 use super::backup::{DEC, NOV, clean, entry, manifest, plan, start, target};
-use super::prune::{audited, canon_loader, confirmed, import, import_block, presence_as};
+use super::prune::{canon_loader, changed, confirmed, import, import_block, presence_as};
 use super::rebuild::commit;
-use super::restore::{
-    KEPT, OF_ROWS, SPANS_KEPT, SPANS_OF_ROWS, changed, onto, read_times, rebuilt, seeded, spans,
-};
+use super::restore::{mutated, onto, rebuilt, seeded};
+use super::{SEAL_MS, W_MS, around, read};
 
 /// The insert day of the second batch of `two_backups`: the one after that of `seeded`.
 const NEXT_DAY: i32 = 20_798;
 
-/// A record of 20 signed events in each of 2024-11 and 2024-12, each from two relays, with a removal of the second event
-/// of 2024-11: `seeded` without the rows of the tables that no damage here concerns.
+/// A record of 20 signed events in each of 2024-11 and 2024-12, each from two relays, of which each was read over all of
+/// that time; the second event of 2024-11 vanished from the first one. `seeded` without the rows of the tables that no
+/// damage here concerns.
 async fn two_months() -> TempDb {
     let a = TempDb::new().await;
     let mut events = synthetic_at(20, NOV + 1_000);
     events.extend(synthetic_at(20, DEC + 1_000));
-    let (relays, _) = super::record(&a, &events).await;
-    audited(&a, relays[0], &[(&events[1], 1)]).await;
+    let relays = super::record(&a, &events).await;
+    let mut epoch = testkit::epoch(0);
+    for &relay in &relays {
+        epoch.push_reading(read(relay, around(&events), W_MS));
+    }
+    testkit::seal(&mut epoch, SEAL_MS, W_MS);
+    let mut writer = a.writers().await.bulk;
+    testkit::commit(&mut writer, &mut epoch).await.unwrap();
+    changed(&a, relays[0], &[(&events[1], 1)]).await;
     let all = "INSERT INTO config_log (at, config_hash, provenance, levels) \
                VALUES (now64(3) - 86400 * 400, '', 'all', '{}')";
     a.clickhouse().query(all).execute().await.unwrap();
-    changed(&a).await;
+    mutated(&a).await;
     a
 }
 
@@ -129,12 +138,12 @@ fn said(doc: &RestoreDoc) -> Vec<(&str, &str, &str, Option<&str>)> {
 }
 
 // Property (docs/spec/deploy.md#restore, "A damaged backup"): a month that is damaged costs that month and no other. A
-// changed byte in `sightings`, a changed byte in `events`, a base that is gone and a file that is cut each name the
+// changed byte in `presence_changes`, a changed byte in `events`, a base that is gone and a file that is cut each name the
 // month in the document, which exits 3, and in `backup_proof`, so the next backup copies it whole; the newest older
 // piece that passes stands in its place, else the month is empty; every other month of every table is equal to the
 // source. The answer for the month is "unknown, not asked" for each relay, never "absent" and never an event without
 // its body, while the month beside it answers as before; no invariant of `doctor` is broken, and every body that came
-// back stays, also one that lost its sightings. No relay is read at a time at which A did not read it. The plan names a
+// back stays, also one that lost its copies. No relay is read at a time at which A did not read it. The plan names a
 // lack and not a changed byte. Source of truth: the rows of A, the bytes changed here, the events written here,
 // `bb.presence_of`. Red: remove `files::damage` and the `CHECK TABLE`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -143,19 +152,19 @@ async fn one_bad_partition() {
     let target = target(&a).await;
     let (first, second, more) = two_backups(&target, &a).await;
     let m = manifest(&target, &second).await;
-    let (events, sightings) = (
+    let (events, copies) = (
         entry(&m, "events", "202411").clone(),
-        entry(&m, "sightings", "202411").clone(),
+        entry(&m, "presence_changes", "202411").clone(),
     );
-    assert_eq!((events.chain.len(), sightings.chain.len()), (1, 1));
+    assert_eq!((events.chain.len(), copies.chain.len()), (1, 1));
     let source = content(&a, &m).await;
     let old = synthetic_at(20, NOV + 1_000);
     let quiet = synthetic_at(20, DEC + 1_000);
 
     // What is damaged, whether a listing shows it, the backup in its place, and the events and the events with a
-    // sighting that the month has after it.
-    for (what, table, seen, instead, bodies, sighted) in [
-        ("byte of the base", "sightings", false, None, 30, 0),
+    // copy that the month has after it.
+    for (what, table, seen, instead, bodies, with_copy) in [
+        ("byte of the base", "presence_changes", false, None, 30, 0),
         (
             "byte of the increment",
             "events",
@@ -174,11 +183,7 @@ async fn one_bad_partition() {
             20,
         ),
     ] {
-        let e = if table == "events" {
-            &events
-        } else {
-            &sightings
-        };
+        let e = if table == "events" { &events } else { &copies };
         let kept: Vec<(String, Vec<u8>)> = match what {
             "the base" => {
                 let mut kept = Vec::new();
@@ -226,31 +231,31 @@ async fn one_bad_partition() {
 
         let mut got = content(&b, &m).await;
         let mut want = source.clone();
-        for changed in ["events", "sightings", "transitions", "prune_kept"] {
+        for changed in ["events", "presence_changes", "prune_kept"] {
             let key = (changed.to_owned(), "202411".to_owned());
             assert_eq!(got.remove(&key).is_some(), want.remove(&key).is_some());
         }
-        // The coverage of the month is out (below).
+        // The month is out of what was read (below).
         for of in [&mut got, &mut want] {
-            of.remove(&("sessions".to_owned(), "all".to_owned()))
-                .unwrap();
+            of.retain(|(table, _), _| table != "readings");
         }
         assert_eq!(got, want, "{what}");
         assert_eq!(
             (
                 rows(&b, "events", "202411").await,
-                rows(&b, "sightings", "202411").await
+                rows(&b, "presence_changes", "202411").await
             ),
-            (bodies, sighted),
+            (bodies, with_copy),
             "{what}"
         );
         // A count with no condition is this number: the events of the lost month are not in it.
         let stored = seen::stored(b.postgres()).await.unwrap();
         assert_eq!(stored, Some(20 + bodies), "{what}");
-        // The removal of an event whose body is back is there, and of no other.
-        let removed = rows(&b, "transitions", "202411").await;
-        assert_eq!(removed, u64::from(bodies > 0), "{what}");
-        let unsighted: u64 = b
+        // That a copy vanished is there with the copies of its month, and only then.
+        let vanished = "SELECT count() FROM presence_changes FINAL WHERE state = 'vanished'";
+        let vanished: u64 = b.clickhouse().query(vanished).fetch_one().await.unwrap();
+        assert_eq!(vanished, u64::from(with_copy > 0), "{what}");
+        let bare: u64 = b
             .clickhouse()
             .query(
                 "SELECT count() FROM prune_kept FINAL \
@@ -259,46 +264,25 @@ async fn one_bad_partition() {
             .fetch_one()
             .await
             .unwrap();
-        assert_eq!(unsighted, bodies - sighted, "{what}");
+        assert_eq!(bare, bodies - with_copy, "{what}");
 
-        // No written window of a relay holds a second of the month, and history has the month to ask of each.
-        let coverage = b.store().coverage(SystemTime::now()).await.unwrap();
-        let sql = "SELECT DISTINCT relay FROM sessions ORDER BY relay";
-        let relays: Vec<u32> = b.clickhouse().query(sql).fetch_all().await.unwrap();
-        assert_eq!(relays.len(), 2);
-        for relay in relays {
-            let of = coverage.of(RelayId(relay), []);
-            let covered = of.covered(None);
-            assert!(
-                covered.iter().all(|w| w.t_to <= NOV || w.t_from >= DEC),
-                "{relay}"
-            );
-            assert!(
-                covered.iter().any(|w| w.t_from == DEC),
-                "{what}: {relay} {covered:?}"
-            );
-            let lost = Window {
-                t_from: NOV,
-                t_to: DEC,
+        // No reading holds a second of the month. What is above it stays, and so does what live heard.
+        let looked = async |db: &TempDb| {
+            let looked: Vec<Looked> = presence::looked(db.store()).try_collect().await.unwrap();
+            looked
+                .into_iter()
+                .partition::<Vec<Looked>, _>(|l| matches!(l.at, LookedAt::Read { .. }))
+        };
+        let (mut read, heard) = looked(&a).await;
+        for l in &mut read {
+            let LookedAt::Read { window, .. } = &mut l.at else {
+                unreachable!()
             };
-            assert_eq!(of.recovered, [lost], "{what}: {relay}");
+            assert!(window.t_from < DEC);
+            window.t_from = DEC;
         }
-        // The rows that ask the month again are no read of a relay.
-        assert_eq!(
-            read_times(&b, KEPT).await,
-            read_times(&a, OF_ROWS).await,
-            "{what}"
-        );
-        // The windows that a count takes are those of the rows after the loss.
-        let windows = spans(&b, SPANS_KEPT).await;
-        assert!(!windows.is_empty());
-        assert_eq!(windows, spans(&b, SPANS_OF_ROWS).await, "{what}");
-        assert!(
-            windows
-                .iter()
-                .all(|&(_, _, t_from, t_to, _)| t_to <= NOV || t_from >= DEC),
-            "{what}: {windows:?}"
-        );
+        assert_eq!((read.len(), heard.len()), (2, 2));
+        assert_eq!(looked(&b).await, (read, heard), "{what}");
 
         let proof: (String, bool) = {
             let sql = "SELECT detail, chain_bad FROM backup_proof WHERE tbl = $1 AND partition = '202411'";
@@ -632,7 +616,7 @@ async fn bad_registry_stops() {
 
 // Property (docs/spec/deploy.md#damaged-backup): what a prune took out between two backups stays out of the record when
 // the older piece stands in for a month of the newer one that is damaged: the body does not come back with an older piece
-// of `events`, no sighting or transition of it comes back with an older piece of its table, and no invariant of `doctor`
+// of `events`, no copy of it comes back with an older piece of its table, and no invariant of `doctor`
 // is broken. Source of truth: the event that `prune --id` removed here, and the rows of B.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pruned_event_stays_out() {
@@ -640,9 +624,6 @@ async fn a_pruned_event_stays_out() {
     let target = target(&a).await;
     let old = synthetic_at(20, NOV + 1_000);
     let gone = &old[1];
-    // The month keeps a transition after the prune, so both backups have a piece of it.
-    let relays = super::relays(&a, 2).await;
-    audited(&a, relays[0], &[(&old[2], 1)]).await;
     let at = start();
     run(a.store(), &target, plan(at)).await.unwrap();
     rebuilt(&a, Locator::IdIndex).await;
@@ -650,8 +631,6 @@ async fn a_pruned_event_stays_out() {
     let more = synthetic_at(10, NOV + 500_000);
     commit(&a, 2, &more, NEXT_DAY).await;
     super::clean_stop(&a).await;
-    // Another count of rows: the backups of this test are an hour ahead of the parts, so the count alone shows a change.
-    audited(&a, relays[0], &[(&more[0], 2)]).await;
     let second = run(a.store(), &target, plan(at + 60)).await.unwrap().id;
     let m = manifest(&target, &second).await;
     let every_day = || doctor::Args {
@@ -661,7 +640,7 @@ async fn a_pruned_event_stays_out() {
     let source = doctor::run_with(a.store(), every_day()).await.unwrap();
     assert!(source.ok, "{source:?}");
 
-    for table in ["events", "sightings", "transitions"] {
+    for table in ["events", "presence_changes"] {
         let path = data_file(&target, &entry(&m, table, "202411").piece).await;
         let bytes = target.get(&path).await.unwrap().unwrap();
         let mut bad = bytes.clone();
@@ -671,7 +650,7 @@ async fn a_pruned_event_stays_out() {
         let doc = onto(&b, &target, &second).await.unwrap();
         assert_eq!(doc.damaged.len(), 1, "{doc:?}");
         assert!(doc.damaged[0].instead.is_some(), "{doc:?}");
-        for of in ["events", "sightings", "transitions"] {
+        for of in ["events", "presence_changes"] {
             let sql = format!("SELECT count() FROM {of} WHERE id = unhex(?)");
             let id = hex::encode(gone.id.0);
             let n: u64 = b

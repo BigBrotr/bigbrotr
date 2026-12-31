@@ -8,11 +8,12 @@ use bigbrotr_core::Kind;
 use bigbrotr_core::policy::{EPHEMERAL, KindList, Kinds, LiveLists};
 use tokio::sync::watch;
 
+use super::Part;
 use super::status::ReqFilter;
 
 /// The kinds that a history session asks, and the note of its row.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HistoryAsks {
+pub(super) struct HistoryAsks {
     pub(super) kinds: Arc<Kinds>,
     /// The list that `kinds` comes from: the row names it.
     pub(super) listed: Option<KindList>,
@@ -20,7 +21,7 @@ pub struct HistoryAsks {
 
 impl HistoryAsks {
     /// The `kinds` of the requests; `None` asks for all kinds.
-    pub fn kinds(&self) -> Option<Arc<[Kind]>> {
+    pub(super) fn kinds(&self) -> Option<Arc<[Kind]>> {
         self.kinds.asked()
     }
 }
@@ -50,18 +51,19 @@ impl HistoryFilter {
         self.now.send_replace(filter);
     }
 
-    pub(super) fn own(&self) -> Arc<Kinds> {
-        Arc::clone(&self.own)
-    }
-
-    /// What the next session asks.
-    pub(super) fn now(&self) -> HistoryAsks {
+    fn now(&self) -> HistoryAsks {
         self.of(*self.now.borrow())
     }
 
-    /// What the next session asks below the bottom of history (docs/spec/collect.md#present-state): it names its few kinds,
-    /// so its row needs no list.
-    pub(super) fn present(&self) -> HistoryAsks {
+    pub(super) fn part(&self, part: Part) -> HistoryAsks {
+        match part {
+            Part::All => self.now(),
+            Part::Present => self.present(),
+        }
+    }
+
+    /// The kinds of the present state of people alone, which are read below the oldest second that the installation wants.
+    fn present(&self) -> HistoryAsks {
         HistoryAsks {
             kinds: Arc::new(self.now().kinds.below_since()),
             listed: None,

@@ -48,17 +48,16 @@ use super::compact::ROOM;
 use super::governor::with_go_ahead;
 use super::prune::{canon_loader, confirmed};
 use super::rebuild::{actual, commit, expected, ok, states};
-use super::{W_MS, clean_stop, copy, random_rows, record};
+use super::{COPY, W_MS, clean_stop, copy, random_rows, record};
 
 /// The record tables that `record` does not fill, given 3 rows each by `generateRandom` with a fixed seed: no check
 /// of the record reads them, and a restore must bring them back like the others.
-const RANDOM: [&str; 11] = [
+const RANDOM: [&str; 10] = [
     "checks",
     "rounds",
     "relay_state_log",
     "relay_canon",
     "hosts",
-    "retention",
     "headline_log",
     "deletion_log",
     "kind_lists",
@@ -85,7 +84,7 @@ impl Drop for Folder {
 }
 
 /// A, with a record of 20 signed events in each of 2024-11 and 2024-12, a `config_log` row with provenance `all`, a
-/// `prune_log` row `done`, an import with id 3, two `samples` rows, a run of the ranking and 3 random rows in each table
+/// `prune_log` row `done`, an import with id 3, a run of the ranking and 3 random rows in each table
 /// of `RANDOM`: every record table holds rows.
 pub(crate) async fn seeded() -> TempDb {
     let a = TempDb::new().await;
@@ -94,23 +93,12 @@ pub(crate) async fn seeded() -> TempDb {
     record(&a, &events).await;
     let ch = a.clickhouse();
     for sql in [
-        "INSERT INTO config_log (at, config_hash, provenance, levels) VALUES (now64(3) - 86400 * 400, '', 'all', '{}')"
-            .to_owned(),
+        "INSERT INTO config_log (at, config_hash, provenance, levels) VALUES (now64(3) - 86400 * 400, '', 'all', '{}')",
         "INSERT INTO prune_log (id, at, what, arg, tables, state, step, rows, updated) \
-         VALUES (1, now64(3), 'months', '[]', [], 'done', 3, 0, now64(3))"
-            .to_owned(),
-        "INSERT INTO imports (id, source, format) VALUES (3, 'jsonl:early', 'jsonl')".to_owned(),
-        format!(
-            "INSERT INTO samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) \
-             VALUES (1, 1, unhex('{}'), {}, 1, 'known', 'served', now64(3), 20797), \
-                    (1, 2, unhex('{}'), {}, 1, 'known', 'served', now64(3), 20797)",
-            hex::encode(events[0].id.0),
-            events[0].created_at,
-            hex::encode(events[30].id.0),
-            events[30].created_at
-        ),
+         VALUES (1, now64(3), 'months', '[]', [], 'done', 3, 0, now64(3))",
+        "INSERT INTO imports (id, source, format) VALUES (3, 'jsonl:early', 'jsonl')",
     ] {
-        ch.query(&sql).execute().await.unwrap();
+        ch.query(sql).execute().await.unwrap();
     }
     for table in RANDOM {
         random_rows(&a, table).await;
@@ -120,9 +108,9 @@ pub(crate) async fn seeded() -> TempDb {
 }
 
 /// Gives the parts of `db` the number of a tenth change, more than any table of a restore here has blocks: the deletes of
-/// `prune` and the change of `sessions` by an earlier restore write such parts.
-pub(crate) async fn changed(db: &TempDb) {
-    for table in ["events", "sightings", "transitions", "sessions"] {
+/// `prune` and the change of `readings` by an earlier restore write such parts.
+pub(crate) async fn mutated(db: &TempDb) {
+    for table in ["events", "presence_changes", "readings"] {
         for _ in 0..9 {
             let none = format!("DELETE FROM {table} WHERE 0");
             db.clickhouse().query(&none).execute().await.unwrap();
@@ -217,33 +205,6 @@ async fn as_postgres_user(b: &TempDb, user: &str, password: &str) -> Store {
 pub(crate) async fn on_a_new_host(target: &Target, id: &str) -> RestoreDoc {
     let b = TempDb::unmigrated().await;
     onto(&b, target, id).await.unwrap()
-}
-
-/// The times at which collect read an address, one row a time, by the rows of the record and by `collect_span`
-/// (docs/spec/data.md#collect-span).
-pub(crate) const OF_ROWS: &str = "SELECT relay, started AS a, greatest(started, ended) AS b FROM sessions UNION ALL \
-     SELECT relay, at, at FROM checks WHERE type IN ('open', 'read') AND method = 128 AND relay != 0";
-pub(crate) const KEPT: &str = "SELECT relay, first_at AS a, last_at AS b FROM collect_span";
-
-/// The first and the last of the times `from`, `OF_ROWS` or `KEPT`, for each address.
-pub(crate) async fn read_times(db: &TempDb, from: &str) -> Vec<(u32, i64, i64)> {
-    let sql = format!(
-        "SELECT relay, toUnixTimestamp64Milli(min(a)), toUnixTimestamp64Milli(max(b)) FROM ({from}) \
-         GROUP BY relay ORDER BY relay"
-    );
-    db.clickhouse().query(&sql).fetch_all().await.unwrap()
-}
-
-/// The windows that the history sessions covered, by their insert day, by the rows of the record and by
-/// `session_span` (docs/spec/data.md#session-span).
-pub(crate) const SPANS_OF_ROWS: &str = "SELECT DISTINCT ins AS day, relay, t_from, t_to, found > 0 AS has_found FROM sessions \
-     WHERE method IN ('req', 'neg') AND status != 'open' AND (t_from < t_to OR found > 0)";
-pub(crate) const SPANS_KEPT: &str = "SELECT DISTINCT day, relay, s.1 AS t_from, s.2 AS t_to, s.4 AS has_found FROM session_span ARRAY JOIN spans AS s";
-
-/// The rows of `from`, `SPANS_OF_ROWS` or `SPANS_KEPT`.
-pub(crate) async fn spans(db: &TempDb, from: &str) -> Vec<(u16, u32, u64, u64, u8)> {
-    let sql = format!("SELECT * FROM ({from}) ORDER BY ALL");
-    db.clickhouse().query(&sql).fetch_all().await.unwrap()
 }
 
 /// The restore of the backup `id` at `target` into the pair of `b`, as `on_a_new_host` runs it.
@@ -427,7 +388,9 @@ async fn backup_of_other_schema_files_is_refused() {
 async fn backup_verify_restores_counts() {
     let a = seeded().await;
     let set = apply_engine_setting(a.store(), DiskFreeMin::Bytes(1)).await;
-    assert!(set.unwrap().contains(&"sessions".to_owned()));
+    assert!(set.unwrap().contains(&"readings".to_owned()));
+    let check = "INSERT INTO checks (type, relay, at, method, status) VALUES ('read', 5, now64(3), 1, 'ok')";
+    a.clickhouse().query(check).execute().await.unwrap();
     let target = target(&a).await;
     let parts = bigbrotr_store::ops::compact::snapshot(a.store()).await;
     assert!(parts.unwrap() > 0);
@@ -439,9 +402,8 @@ async fn backup_verify_restores_counts() {
     let named: Vec<&str> = m.tables.iter().map(|e| e.table.as_str()).collect();
     for table in [
         "events",
-        "sightings",
-        "sessions",
-        "samples",
+        "presence_changes",
+        "readings",
         "relays",
         "hosts",
         "checks",
@@ -452,7 +414,6 @@ async fn backup_verify_restores_counts() {
         "prune_kept",
         "prune_log",
         "prune_stats",
-        "retention",
         "imports",
         "headline_log",
         "deletion_log",
@@ -475,19 +436,18 @@ async fn backup_verify_restores_counts() {
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&b, &m).await, want(&m));
     // The restore merged the tables of which a start writes each row in doubt again (docs/spec/flow.md#doubt).
-    for table in ["sessions", "transitions", "docs", "certs", "ip_info"] {
+    for table in ["readings", "presence_changes", "docs", "certs", "ip_info"] {
         assert_eq!(b.in_doubt(table).await, [""; 0], "{table}");
     }
-    // No piece holds a table of the views: it is computed from the rows that came back.
-    let there = read_times(&a, OF_ROWS).await;
-    assert!(!there.is_empty() && !named.contains(&"collect_span"));
-    assert_eq!(read_times(&a, KEPT).await, there);
-    assert_eq!(read_times(&b, KEPT).await, there);
-    let there = spans(&a, SPANS_OF_ROWS).await;
-    assert!(!there.is_empty() && !named.contains(&"session_span"));
-    assert_eq!(spans(&a, SPANS_KEPT).await, there);
-    assert_eq!(spans(&b, SPANS_KEPT).await, there);
-    assert!(!named.contains(&"check_day"));
+    // No piece holds the table that a view writes: it is computed from the rows that came back.
+    let checked = async |db: &TempDb| -> Vec<String> {
+        let sql = "SELECT toString((day, relay, groupUniqArrayArray(runs))) FROM check_day WHERE relay = 5 \
+                   GROUP BY day, relay";
+        db.clickhouse().query(sql).fetch_all().await.unwrap()
+    };
+    let there = checked(&a).await;
+    assert!(there.len() == 1 && !named.contains(&"check_day"));
+    assert_eq!(checked(&b).await, there);
     let pg = pg_rows(&b).await;
     for f in &m.postgres {
         let n = pg
@@ -571,13 +531,13 @@ async fn backup_verify_restores_counts() {
 }
 
 // Property: after a restore an alias counts with its canonical relay at the first read, before any change of the map. Source of
-// truth: the two addresses, their sessions and the row of the map that the test writes into A.
+// truth: the two addresses, their readings and the row of the map that the test writes into A.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_alias_counts_with_its_relay() {
     let a = seeded().await;
     for sql in [
-        "INSERT INTO sessions (id, relay, started, ended, status) SELECT number, number, now64(3), now64(3), 'ok' \
-         FROM numbers(4000000001, 2)",
+        "INSERT INTO readings (relay, started_at, method, access, ended_at) \
+         SELECT number, now64(3), 'live', 'anon', now64(3) FROM numbers(4000000001, 2)",
         "INSERT INTO relay_canon (relay, canonical, version) VALUES (4000000002, 4000000001, 4294967295)",
     ] {
         a.clickhouse().query(sql).execute().await.unwrap();
@@ -591,7 +551,7 @@ async fn an_alias_counts_with_its_relay() {
     let relays: Vec<(u32, u64)> = b
         .clickhouse()
         .query(
-            "SELECT dictGetOrDefault(canon, 'canonical', toUInt64(relay), relay) AS r, count() FROM sessions \
+            "SELECT dictGetOrDefault(canon, 'canonical', toUInt64(relay), relay) AS r, count() FROM readings \
              WHERE relay > 4000000000 GROUP BY r ORDER BY r",
         )
         .fetch_all()
@@ -800,22 +760,22 @@ async fn a_disk_with_no_room() {
     clean(&target).await;
 }
 
-// Property (docs/spec/data.md#write-chain "After a restore"): an event in the backup with no sighting, as one written
-// after `sightings` was copied and before `events`: restore removes it with its transition and counts it
+// Property (docs/spec/data.md#write-chain "After a restore"): an event in the backup with no copy, as one written
+// after `presence_changes` was copied and before `events`: restore removes it and counts it
 // in `orphans_removed`. It looks for them in parts that fit half the memory of ClickHouse, at most 8 GB, as `doctor` does, so
-// a large day does not stop a restore at its end. The events that have no sighting by design
-// stay with their transitions, and `doctor` counts 0 `events_without_sighting` and exits 0: one on a later insert day
+// a large day does not stop a restore at its end. The events that have no copy by design
+// stay, and `doctor` counts 0 `events_without_copy` and exits 0: one on a later insert day
 // whose provenance was `off`, and on the day of the first one an event that `prune_kept` names and one of a month whose
-// sightings `prune --provenance` removed. Source of truth: the four events planted here in the pause of the backup, the
+// copies `prune --provenance` removed. Source of truth: the four events planted here in the pause of the backup, the
 // `off` row planted with them, the rows of the two prunes, and the cut (`epoch.insert_day` of the manifest).
 //
-// Property: the PostgreSQL files are older than the ClickHouse pieces: a relay, a session and an import written into
+// Property: the PostgreSQL files are older than the ClickHouse pieces: a relay and an import written into
 // ClickHouse after the PostgreSQL copy are in the backup with ids that its sequences never gave. After the restore the
-// next relay id, the next block of session ids and the next import id are above every id in ClickHouse, the next row of
+// next relay id and the next import id are above every id in ClickHouse, the next row of
 // each table whose ids come from a sequence (an alias test that waits, a host, a relay, a job) takes an id above those
 // loaded, and `doctor`
-// counts no cursor beyond acknowledged and no sequence behind the data. A sighting of a later import with no `imports`
-// row (the import was cut) makes `doctor` count the sequence, and `reconcile` moves it above that `src` once. Source of
+// counts no cursor beyond acknowledged and no sequence behind the data. A copy of a later import with no `imports`
+// row (the import was cut) makes `doctor` count the sequence, and `reconcile` moves it above that number once. Source of
 // truth: the ids planted here in the pause of the backup, the catalog of B for the tables with a sequence, and the ids
 // that B then gives. Restricted: the PostgreSQL user that restores owns the database and is no superuser.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -831,16 +791,6 @@ async fn rows_written_during_the_backup() {
     let [orphan, later, kept, pruned] = [DEC + 50_000, DEC + 60_000, DEC + 70_000, NOV + 50_000]
         .map(|at| synthetic_at(1, at).remove(0));
     let off_from_ms = (i64::from(cut) + 1) * 86_400_000;
-    // The backup lists the partitions when it starts: those of `transitions` are there by these rows.
-    a.clickhouse()
-        .query(
-            "INSERT INTO transitions (created_at, id, relay, at, state, session) \
-             SELECT created_at, id, 1, now64(3), 'gone', 1 FROM events \
-             ORDER BY created_at, id LIMIT 1 BY _partition_id",
-        )
-        .execute()
-        .await
-        .unwrap();
     for sql in [
         format!(
             "INSERT INTO prune_kept SELECT {cut}, {}, unhex('{}')",
@@ -883,16 +833,6 @@ async fn rows_written_during_the_backup() {
                 .execute()
                 .await
                 .unwrap();
-            a.clickhouse()
-                .query(
-                    "INSERT INTO transitions (created_at, id, relay, at, state, session) \
-                     SELECT ?, unhex(?), 1, now64(3), 'gone', 1",
-                )
-                .bind(e.created_at)
-                .bind(hex::encode(e.id.0))
-                .execute()
-                .await
-                .unwrap();
         }
         a.clickhouse()
             .query("INSERT INTO config_log (at, config_hash, provenance, levels) VALUES (fromUnixTimestamp64Milli(?), '', 'off', '{}')")
@@ -903,7 +843,6 @@ async fn rows_written_during_the_backup() {
         for sql in [
             "INSERT INTO relays (id, url, network, host, norm_version, secret_path) \
              VALUES (5000, 'wss://late.example.com', 'clearnet', 0, 1, 0)",
-            "INSERT INTO sessions (id, relay) VALUES (900000, 5000)",
             // The backup lists the partitions when it starts: the partition of `imports` is there by the import 3.
             "INSERT INTO imports (id, source, format) VALUES (41, 'jsonl:late', 'jsonl')",
         ] {
@@ -914,7 +853,7 @@ async fn rows_written_during_the_backup() {
         a.store(),
         &target,
         plan(start()),
-        Hooks::awaiting(Point::Listed("sessions"), plant),
+        Hooks::awaiting(Point::Listed("readings"), plant),
     )
     .await
     .unwrap();
@@ -942,22 +881,18 @@ async fn rows_written_during_the_backup() {
     let doc = doc.unwrap();
     let mut t = Cases::default();
 
-    t.case("an event without sighting");
+    t.case("an event without copy");
     t.eq(doc.orphans_removed, 1);
     let planted = [&orphan, &later, &kept, &pruned].map(|e| hex::encode(e.id.0));
-    for table in ["events", "transitions"] {
-        let left: Vec<String> = b
-            .clickhouse()
-            .query(&format!(
-                "SELECT lower(hex(id)) FROM {table} WHERE has(?, lower(hex(id))) ORDER BY indexOf(?, lower(hex(id)))"
-            ))
-            .bind(&planted[..])
-            .bind(&planted[..])
-            .fetch_all()
-            .await
-            .unwrap();
-        t.eq(&left[..], &planted[1..]);
-    }
+    let left: Vec<String> = b
+        .clickhouse()
+        .query("SELECT lower(hex(id)) FROM events WHERE has(?, lower(hex(id))) ORDER BY indexOf(?, lower(hex(id)))")
+        .bind(&planted[..])
+        .bind(&planted[..])
+        .fetch_all()
+        .await
+        .unwrap();
+    t.eq(&left[..], &planted[1..]);
 
     // The three events that stay are no fault, and the restore left no other, so `doctor` exits 0 on this record
     // (docs/spec/deploy.md#restore, step 9).
@@ -972,22 +907,16 @@ async fn rows_written_during_the_backup() {
     let after = doctor().await;
     let report = OpsReport::Doctor(Box::new(after.clone()));
     t.ok(report.exit_code() == 0, format!("{:?}", after.findings));
-    t.eq(after.invariants.unwrap().events_without_sighting, 0);
+    t.eq(after.invariants.unwrap().events_without_copy, 0);
     b.known_by_the_rule().await;
 
-    t.case("a relay, a session and an import above the sequences");
+    t.case("a relay and an import above the sequences");
     let relay: i64 = pg
         .query_one("SELECT nextval(pg_get_serial_sequence('relay', 'id'))", &[])
         .await
         .unwrap()
         .get(0);
-    let block: i64 = pg
-        .query_one("SELECT nextval('session_id')", &[])
-        .await
-        .unwrap()
-        .get(0);
     assert!(relay > 5000, "next relay id {relay}");
-    assert!(block * 1_000 > 900_000, "next session block {block}");
 
     // The writers that start after the restore: the next row of each table whose ids come from a sequence.
     let next = [
@@ -1047,10 +976,10 @@ async fn rows_written_during_the_backup() {
     };
     assert_eq!(behind().await, (0, 0));
 
-    // After the check that `doctor` exits 0: this sighting has no event.
-    t.case("a sighting of an import that was cut");
+    // After the check that `doctor` exits 0: this copy has no event.
+    t.case("a copy of an import that was cut");
     b.clickhouse()
-        .query("INSERT INTO sightings (id, relay, method, src) VALUES (repeat('a', 32), 5000, 'import', 60)")
+        .query("INSERT INTO presence_changes (id, relay, method, import_id) VALUES (repeat('a', 32), 5000, 'import', 60)")
         .execute()
         .await
         .unwrap();
@@ -1071,8 +1000,8 @@ async fn rows_written_during_the_backup() {
 }
 
 // Property: what a restore removes at its end takes no more memory than one job may, however many events one insert day has
-// in one second, as those of an import that had not ended. Of 600,000 those with no sighting go, and with them one of
-// another month; those with one stay, whatever the day of that sighting is. One read for the whole day needs 170 MB, and
+// in one second, as those of an import that had not ended. Of 600,000 those with no copy go, and with them one of
+// another month; those with one stay, whatever the day of that copy is. One read for the whole day needs 170 MB, and
 // a job has 100 MB here. Source of truth: the rows written here, and the memory that ClickHouse counts for each
 // statement and for each part that it writes again.
 #[tokio::test]
@@ -1094,8 +1023,8 @@ async fn a_large_day_after_the_cut() {
              FROM numbers({EVENTS})"
         ),
         format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-             SELECT {DEC}, SHA256(toString(number)), 1, 'live', 0, now64(3), {cut} - 1 + number % 3, 1 \
+            "INSERT INTO presence_changes {COPY} \
+             SELECT {DEC}, SHA256(toString(number)), 1, 'live', now64(3), {cut} - 1 + number % 3, 1 \
              FROM numbers({EVENTS}) WHERE number % 100000 != 7"
         ),
     ] {
@@ -1631,7 +1560,7 @@ async fn from_another_target_leaves_a_running_backup() {
         .clickhouse()
         .query(
             "SELECT DISTINCT table, partition_id FROM system.parts WHERE database = currentDatabase() AND active \
-             AND table IN ('events', 'sightings') ORDER BY table, partition_id",
+             AND table IN ('events', 'presence_changes') ORDER BY table, partition_id",
         )
         .fetch_all()
         .await
@@ -1820,7 +1749,7 @@ async fn dry_run_writes_nothing() {
     clean(&target).await;
 }
 
-// Property: a restore that a person stops once `sightings` came back leaves a part of the backup, and no command takes it
+// Property: a restore that a person stops once `presence_changes` came back leaves a part of the backup, and no command takes it
 // for a record: the same restore and its `--dry-run` exit 2 with `a restore of <id> stopped here` and the steps to
 // start again; `doctor` exits 3 with that problem, and `backup run` and `whole`, the check of `migrate`, exit 2, and
 // nothing is written at the target. While the job lock `backup` is held, as by a restore that runs, the dry run says
@@ -1838,7 +1767,7 @@ async fn stopped_restore_is_named() {
     let out = Folder::new(&format!("{}_out", b.name()));
     let toml = out.0.join("bigbrotr.toml.restored");
     let r = plan_of(&backup.id, &toml);
-    let stop = async { while rows_of(&b, "sightings").await == 0 {} };
+    let stop = async { while rows_of(&b, "presence_changes").await == 0 {} };
     let e = restore::run_until(b.store(), &target, &r, &mut |_| {}, stop)
         .await
         .unwrap_err();
@@ -1943,7 +1872,7 @@ async fn old_and_new() -> (TempDb, Event, Event) {
 
 // Property: at midnight the live lane acknowledges an epoch of the new day while the lane of history has one sealed on
 // the old day, whose number it has not taken: its body can land while the backup runs, and no journal row names it. The
-// cut of the backup is the day of the lane that is behind, so the restore removes that body, as no sighting of it came.
+// cut of the backup is the day of the lane that is behind, so the restore removes that body, as no copy of it came.
 // After a clean stop no such epoch exists, and the cut is the newest day. Source of truth: the body planted here with
 // its insert day, the `batch` rows by hand, docs/spec/data.md#write-chain ("After a restore").
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2029,7 +1958,7 @@ async fn answer(db: &TempDb, input: &Input) -> &'static str {
 }
 
 // Property: after a restore, an event that arrived 30 days before the cut of the backup answers "index incomplete", by
-// its id and by its address (its sightings are read through `id_index`), and so does an id that no event has.
+// its id and by its address (its copies are read through `id_index`), and so does an id that no event has.
 // After a whole rebuild of each locator the old event is found both ways and the unknown id is "not found". The backup
 // holds the state `ok` of `id_index`, which says nothing of the empty tables of the new host. Source of truth: docs/spec/deploy.md#restore (step 8),
 // docs/spec/api.md#res-event (an id not in `id_index` while it is incomplete), and the two events written here.
@@ -2190,10 +2119,10 @@ async fn arrival_walk_waits_for_its_rebuild() {
 }
 
 // Property: a backup taken while both lanes of collect have an epoch in flight, each with its bodies written and its
-// sightings not, holds two open numbers and two journal rows. The restore removes those bodies, as it brings no
-// sighting of them, and the walk by arrival ends below both numbers. maintain releases both, as no collect runs, and
-// keeps the journal rows. The next start of collect finds no body of either row, so it writes no sighting and no
-// `by_arrival` row, and leaves no open number and no journal row: no body without a sighting and no sighting without
+// copies not, holds two open numbers and two journal rows. The restore removes those bodies, as it brings no
+// copy of them, and the walk by arrival ends below both numbers. maintain releases both, as no collect runs, and
+// keeps the journal rows. The next start of collect finds no body of either row, so it writes no copy and no
+// `by_arrival` row, and leaves no open number and no journal row: no body without a copy and no copy without
 // its body, in either lane. An epoch of three journal rows comes back whole, and an epoch that waited for a sync of the
 // first host does not. An open block of an import comes back with the keys of its bodies, so maintain ends it too. Source of truth: the events of the epochs, `batch`, `open_epoch` and the two journals by SQL,
 // docs/spec/flow.md#epoch-number (rules 3 and 4) and docs/spec/data.md#write-chain ("After a restore").
@@ -2201,8 +2130,8 @@ async fn arrival_walk_waits_for_its_rebuild() {
 async fn open_numbers_of_both_lanes() {
     let a = TempDb::new().await;
     let events = synthetic_at(30, DEC + 1_000);
-    let (relays, _) = record(&a, &events[..10]).await;
-    a.revoke_insert("sightings").await;
+    let relays = record(&a, &events[..10]).await;
+    a.revoke_insert("presence_changes").await;
     let mut writers = a.writers().await;
     for (lane, writer, events) in [
         (Lane::Live, &mut writers.live, &events[10..20]),
@@ -2247,11 +2176,11 @@ async fn open_numbers_of_both_lanes() {
                 id: Sha256::digest(created_at.to_le_bytes()).into(),
                 relay: relays[0].0,
                 method: 1,
-                first_seen: W_MS,
+                access: 1,
+                noticed_at: W_MS,
                 level: 30,
             })
             .collect(),
-        samples: Vec::new(),
     };
     let written = epoch_journal::write(&mut super::doctor::pg_session(&a).await, &long).await;
     let written = written.unwrap().unwrap();
@@ -2306,7 +2235,7 @@ async fn open_numbers_of_both_lanes() {
     assert_eq!(count("SELECT count(*) FROM open_body").await, 1);
     assert_eq!(count(journals).await, 3);
     assert_eq!(count("SELECT count(*) FROM live_journal").await, 0);
-    assert_eq!(bodies(&b).await, 10, "the bodies with a restored sighting");
+    assert_eq!(bodies(&b).await, 10, "the bodies with a restored copy");
     assert_eq!(end().await, 1, "the epoch of `record` alone");
 
     let freed = b.store().free_stopped_writers(SystemTime::now()).await;
@@ -2332,13 +2261,16 @@ async fn open_numbers_of_both_lanes() {
     assert_eq!(i64::try_from(passed).unwrap(), W_MS + 60_000);
 
     let done = b.writer().await.complete_journal().await.unwrap();
-    let done: Vec<_> = done.iter().map(|d| (d.sightings, d.not_found)).collect();
+    let done: Vec<_> = done.iter().map(|d| (d.copies, d.not_found)).collect();
     let long = u64::try_from(long.entries.len()).unwrap();
     assert_eq!(done, [(0, 10), (0, 10), (0, long)]);
     assert_eq!(count("SELECT count(*) FROM open_epoch").await, 0);
     assert_eq!(count(journals).await, 0);
     assert_eq!(bodies(&b).await, 10);
-    for (left, right) in [("events", "sightings"), ("sightings", "events")] {
+    for (left, right) in [
+        ("events", "presence_changes"),
+        ("presence_changes", "events"),
+    ] {
         let alone =
             format!("SELECT count() FROM {left} LEFT ANTI JOIN {right} USING (created_at, id)");
         let alone: u64 = b.clickhouse().query(&alone).fetch_one().await.unwrap();
@@ -2475,7 +2407,7 @@ async fn empty_backup_waits_for_the_rebuild() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_first_prune_after_a_restore() {
     let a = seeded().await;
-    changed(&a).await;
+    mutated(&a).await;
     let target = target(&a).await;
     let id = run(a.store(), &target, plan(start())).await.unwrap().id;
     let b = TempDb::unmigrated().await;
@@ -2489,9 +2421,9 @@ async fn the_first_prune_after_a_restore() {
     };
     let of_a = synthetic_at(20, NOV + 1_000);
     let (first, second) = (&of_a[0], &of_a[1]);
-    assert!(rows("events", first).await > 0 && rows("sightings", first).await > 0);
+    assert!(rows("events", first).await > 0 && rows("presence_changes", first).await > 0);
     confirmed(b.store(), Action::Id(first.id)).await;
-    for table in ["events", "sightings"] {
+    for table in ["events", "presence_changes"] {
         assert_eq!(rows(table, first).await, 0, "{table}");
     }
 
@@ -2957,9 +2889,9 @@ async fn alias_tests_of_a_round_during_the_backup() {
     };
     let a = TempDb::new().await;
     let target = target(&a).await;
-    // `sessions` is the first table of the copy, and `alias_tests` comes after it: each is there by a row.
+    // `readings` is the first table of the copy, and `alias_tests` comes after it: each is there by a row.
     a.clickhouse()
-        .query("INSERT INTO sessions (id, relay) VALUES (1, 1)")
+        .query("INSERT INTO readings (relay, started_at) VALUES (1, now64(3))")
         .execute()
         .await
         .unwrap();
@@ -2981,7 +2913,7 @@ async fn alias_tests_of_a_round_during_the_backup() {
         round().await;
         assert_eq!(state(&a).await.1, 0);
     };
-    let hooks = Hooks::awaiting(Point::Listed("sessions"), during);
+    let hooks = Hooks::awaiting(Point::Listed("readings"), during);
     let backup = run_with(a.store(), &target, plan(start()), hooks)
         .await
         .unwrap();

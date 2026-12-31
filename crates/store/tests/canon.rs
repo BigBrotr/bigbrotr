@@ -10,7 +10,7 @@ use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::verify::{Admitted, admit};
-use bigbrotr_core::{Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_core::{Event, KindPolicy, Level, Method, Received, RelayId};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::canon::{self, Change, Daily, Decision, Refusal, RegistryRow};
 use bigbrotr_store::coordination::Coordination;
@@ -27,7 +27,6 @@ fn copy(e: &Event, relay: RelayId) -> Admitted {
     let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay,
-        session: SessionId(1_000),
         method: Method::Req,
         access: bigbrotr_core::Access::Anon,
         raw: raw.into(),

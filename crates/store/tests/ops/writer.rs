@@ -109,13 +109,13 @@ async fn lowered_row_wins() {
         .unwrap();
     // `d` and `t`: a tag of more than one letter is in no row.
     assert_eq!(tags, [(hex::encode(&new.id.0[..4]), 2)]);
-    let sightings: u64 = db
+    let copies: u64 = db
         .clickhouse()
-        .query("SELECT uniqExact(id) FROM sightings")
+        .query("SELECT uniqExact(id) FROM presence_changes")
         .fetch_one()
         .await
         .unwrap();
-    assert_eq!(sightings, 3, "the copies are seen all the same");
+    assert_eq!(copies, 3, "the copies are seen all the same");
 
     repeat(&db, 3, &events[..2], Seen::New, -3).await;
     repeat(&db, 4, &events[..2], Seen::New, 5).await;

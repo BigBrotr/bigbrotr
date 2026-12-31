@@ -1,15 +1,14 @@
 //! The dedupe map (docs/spec/collect.md#dedupe-map): the ids that came last and whose body is stored or in an epoch, in
-//! RAM, so that a copy of one of them is only a sighting. It answers "known", never "new": an id that it lacks may only
+//! RAM, so that a copy of one of them brings no body. It answers "known", never "new": an id that it lacks may only
 //! have left it, and the record decides then (`known`).
 //!
 //! The steps of one copy, in the admission stage of collect: `admit` takes the fingerprint of `lookup` as its
 //! closure; a `Known` copy goes to `enter`; an `Unsure` one goes to the known read, or to the chain when it is live, then
 //! to `stored` when its body is and to `enter` when it is not. A copy of a kind at level `skip` goes to `skip`: no body
-//! of it is stored, so it is never known, but a NIP-77 session does not fetch it again while the map holds its id.
+//! of it is stored, so it is never known, but a reading by NIP-77 does not fetch it again while the map holds its id.
 
 pub mod fallback;
 pub mod known;
-mod relay;
 mod table;
 
 use bigbrotr_core::verify::Admitted;
@@ -17,14 +16,12 @@ use bigbrotr_core::{Event, EventId, Kind};
 
 use table::Table;
 
-pub use relay::{FirstHeld, NewestIds, first_held, lost_ids, relay_ids, relay_set, stored_ids};
-
 /// The answer of the dedupe map for the id of an admitted copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seen {
     /// No body of this id is stored or in an open epoch: the copy brings its body.
     New,
-    /// The body is stored or in an open epoch: the copy is only a sighting. `sig8` is the fingerprint of the
+    /// The body is stored or in an open epoch: the copy brings no new body. `sig8` is the fingerprint of the
     /// signature that passed the full check; `None` for an id that a read of the record gave, whose first copy gets the
     /// full check and sets it.
     Known { sig8: Option<[u8; 8]> },
@@ -34,8 +31,8 @@ pub enum Seen {
     Unsure,
 }
 
-/// An id whose body is stored or in an open epoch, with the two columns its sighting row needs. Only the map and the
-/// reads of the record build one, so a `neg` sighting cannot cite an id without a verified body
+/// An id whose body is stored or in an open epoch, with the two columns its copy row needs. Only the map and the
+/// reads of the record build one, so a `neg` copy cannot cite an id without a verified body
 /// (docs/spec/code.md#interfaces).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KnownId {
@@ -210,7 +207,7 @@ impl Recent {
         Seen::New
     }
 
-    /// A copy of a kind at level `skip`: its id enters as `skipped`, so a NIP-77 session does not fetch it again. The
+    /// A copy of a kind at level `skip`: its id enters as `skipped`, so a reading by NIP-77 does not fetch it again. The
     /// signature is not checked (a skipped kind is counted before any check), but the id must be the SHA-256 of the
     /// content, kind included: else a relay could name the id of a kept event under a skipped kind and hide it from
     /// NIP-77. False, and nothing enters, when it is not. An id that the map knows stays known.
@@ -226,7 +223,7 @@ impl Recent {
         true
     }
 
-    /// The NIP-77 need split: a need id that is skipped is present, so it gets no `neg` sighting (it is no `KnownId`)
+    /// The NIP-77 need split: a need id that is skipped is present, so it gets no `neg` copy (it is no `KnownId`)
     /// and waits for no body.
     pub fn skipped(&self, id: &EventId) -> bool {
         self.get(id).is_some_and(|e| e.skipped)
@@ -268,7 +265,7 @@ impl Recent {
         self.young.ids.len() + self.old.ids.len()
     }
 
-    /// The id as the cited id of a `neg` sighting, when its body is stored or in an epoch.
+    /// The id as the cited id of a `neg` copy, when its body is stored or in an epoch.
     pub fn known_id(&self, id: &EventId) -> Option<KnownId> {
         self.get(id).filter(|e| !e.skipped).map(|e| KnownId {
             id: *id,

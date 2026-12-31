@@ -11,8 +11,8 @@ use tokio::time::{Instant, timeout_at};
 
 use super::day::{Day, Limits, ROWS, over, read_before, unread_folder};
 use super::{Cut, Key};
+use crate::ops::must_have_copy;
 use crate::ops::prune::kept;
-use crate::ops::sighted;
 use crate::pg::rows::epoch_journal::{self, Journal};
 use crate::pg::rows::open_epoch::BodyWriter;
 use crate::writer::live_journals;
@@ -34,7 +34,7 @@ pub struct InvariantsPart {
     pub epochs: u64,
     /// Those of them that were checked.
     pub epochs_checked: u64,
-    /// The events of these epochs whose body and sightings were looked up.
+    /// The events of these epochs whose body and copies were looked up.
     pub events_checked: u64,
 }
 
@@ -42,7 +42,7 @@ pub struct InvariantsPart {
 #[derive(Default)]
 pub(super) struct Sample {
     pub(super) part: InvariantsPart,
-    /// `sightings_without_event` and `events_without_sighting` of the events checked.
+    /// `copies_without_event` and `events_without_copy` of the events checked.
     pub(super) counts: [u64; 2],
     pub(super) cuts: Vec<Cut>,
     /// `unread_folder`, whose events are in no count.
@@ -61,28 +61,28 @@ struct Body {
 
 /// What the record has under the keys of some bodies.
 struct Stored {
-    /// Per body, whether it must have a sighting: it is of an open day, with provenance `all`, and no prune took its
-    /// sightings.
+    /// Per body, whether it must have a copy: it is of an open day, with provenance `all`, and no prune took its
+    /// copies.
     bodies: HashMap<Key, bool>,
-    /// Per event with a sighting, whether its first one is of an open day.
-    sightings: HashMap<Key, bool>,
+    /// Per event with a copy, whether its first one is of an open day.
+    copies: HashMap<Key, bool>,
 }
 
 impl Stored {
-    fn unsighted(&self) -> usize {
-        let bare = |(key, must): &(&Key, &bool)| **must && !self.sightings.contains_key(*key);
+    fn without_copy(&self) -> usize {
+        let bare = |(key, must): &(&Key, &bool)| **must && !self.copies.contains_key(*key);
         self.bodies.iter().filter(bare).count()
     }
 
-    fn bodiless(&self) -> usize {
+    fn without_body(&self) -> usize {
         let bare = |(key, open): &(&Key, &bool)| **open && !self.bodies.contains_key(*key);
-        self.sightings.iter().filter(bare).count()
+        self.copies.iter().filter(bare).count()
     }
 }
 
 /// Reads the sample of the insert days after `after`. An acknowledged epoch has every row of
-/// its bodies and sightings, so the sample waits for no epoch in flight. It starts at `by_arrival`, whose rows are
-/// on the disk before the epoch is acknowledged, so a body that was lost since is found by its sighting. A sighting whose
+/// its bodies and copies, so the sample waits for no epoch in flight. It starts at `by_arrival`, whose rows are
+/// on the disk before the epoch is acknowledged, so a body that was lost since is found by its copy. A copy whose
 /// body was never written has no row there: the check of the closed day and `--full` find it.
 pub(super) async fn sample(
     store: &Store,
@@ -114,36 +114,36 @@ pub(super) async fn sample(
         };
         sample.part.epochs_checked += 1;
         sample.part.events_checked += crate::count(n);
-        sample.counts[0] += crate::count(stored.bodiless());
-        sample.counts[1] += crate::count(stored.unsighted());
+        sample.counts[0] += crate::count(stored.without_body());
+        sample.counts[1] += crate::count(stored.without_copy());
     }
-    // Per epoch of the journal, bodies of its first row and the sightings of all of them, one row in memory at a time:
-    // an epoch holds a sighting once.
+    // Per epoch of the journal, bodies of its first row and the copies of all of them, one row in memory at a time:
+    // an epoch holds a copy once.
     let mut cut: Vec<(u64, Vec<Body>, u64)> = Vec::new();
     if stopped_in_an_epoch(store).await? {
         let mut see = |row: Journal| {
-            let sightings = crate::count(super::sightings(&row, |_| true));
+            let copies = crate::count(super::copies(&row, |_| true));
             match cut.last_mut() {
-                Some((epoch, _, all)) if *epoch == row.epoch => *all += sightings,
+                Some((epoch, _, all)) if *epoch == row.epoch => *all += copies,
                 _ => {
                     let bodies = middle(row.entries.iter().map(journaled).collect());
-                    cut.push((row.epoch, bodies, sightings));
+                    cut.push((row.epoch, bodies, copies));
                 }
             }
         };
         epoch_journal::each(store.postgres(), &mut see).await?;
         live_journals(store.postgres(), &mut see).await?;
     }
-    for (epoch, bodies, sightings) in cut {
+    for (epoch, bodies, copies) in cut {
         let stored = match timeout_at(end, stored(store, &bodies, days, limits)).await {
             Err(_) => break,
             Ok(Err(e)) if over(&e) => continue,
             Ok(read) => read?,
         };
-        if stored.unsighted() > 0 {
+        if stored.without_copy() > 0 {
             sample.cuts.push(Cut {
                 epoch,
-                sightings,
+                copies,
                 whole: false,
             });
         }
@@ -204,14 +204,14 @@ fn journaled(entry: &epoch_journal::Entry) -> Body {
     }
 }
 
-/// `BODIES` neighbours by `created_at` from the middle of `bodies`: their sightings are in few granules.
+/// `BODIES` neighbours by `created_at` from the middle of `bodies`: their copies are in few granules.
 fn middle(bodies: BTreeSet<Body>) -> Vec<Body> {
     let from = bodies.len().saturating_sub(BODIES) / 2;
     bodies.into_iter().skip(from).take(BODIES).collect()
 }
 
-/// Reads the bodies and the sightings under the keys of `bodies`, each on the key of its table. The bodies come first:
-/// a sighting is never written before its body. `after` and `unread`: as in `Days`.
+/// Reads the bodies and the copies under the keys of `bodies`, each on the key of its table. The bodies come first:
+/// a copy is never written before its body. `after` and `unread`: as in `Days`.
 async fn stored(
     store: &Store,
     bodies: &[Body],
@@ -221,7 +221,7 @@ async fn stored(
     if bodies.is_empty() {
         return Ok(Stored {
             bodies: HashMap::new(),
-            sightings: HashMap::new(),
+            copies: HashMap::new(),
         });
     }
     let any = |one: &dyn Fn(&Body) -> String| {
@@ -241,7 +241,7 @@ async fn stored(
         .query(&limits.on(&format!(
             "SELECT created_at, id, ins > {after}{} AND {} AND {} FROM events WHERE {}",
             read_before(unread),
-            sighted(),
+            must_have_copy(),
             kept::unnamed(&format!("created_at IN ({times})")),
             any(&|b| format!(
                 "(kind = {} AND startsWith(pubkey, unhex('{}')) AND {})",
@@ -255,16 +255,16 @@ async fn stored(
         .map_err(ch_error("read the bodies of a sample"))?;
     let seen: Vec<(Key, u8)> = ch
         .query(&limits.on(&format!(
-            "SELECT created_at, id, min(ins) > {after} FROM sightings WHERE {} GROUP BY created_at, id",
+            "SELECT created_at, id, min(insert_day) > {after} FROM presence_changes WHERE {} GROUP BY created_at, id",
             any(&|b| format!("({})", key(b))),
         )))
         .fetch_all()
         .await
-        .map_err(ch_error("read the sightings of a sample"))?;
+        .map_err(ch_error("read the copies of a sample"))?;
     let map = |rows: Vec<(Key, u8)>| rows.into_iter().map(|(key, is)| (key, is == 1)).collect();
     Ok(Stored {
         bodies: map(stored),
-        sightings: map(seen),
+        copies: map(seen),
     })
 }
 

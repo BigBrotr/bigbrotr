@@ -1,11 +1,11 @@
-//! `prune_kept`: the events that a prune left with no sighting, though their insert day and their month say that they have
-//! one (docs/spec/data.md#prune-kept). `events_without_sighting` of `doctor` leaves out these bodies and no
+//! `prune_kept`: the events that a prune left with no copy, though their insert day and their month say that they have
+//! one (docs/spec/data.md#prune-kept). `events_without_copy` of `doctor` leaves out these bodies and no
 //! other, `doctor` gives the number of those that still have none, and `restore` removes none of them.
 
 use super::import::IN_ORDER;
 use super::{Lock, keys, window};
 use crate::client::Client;
-use crate::ops::{bulk, sighted};
+use crate::ops::{bulk, must_have_copy};
 use crate::pg::rows::part_snapshot;
 use crate::{Error, Store, ch_error};
 
@@ -17,7 +17,7 @@ pub(in crate::ops) fn unnamed(rows: &str) -> String {
     )
 }
 
-/// The number of events that the prunes kept and that have no sighting now: another source can have brought one since.
+/// The number of events that the prunes kept and that have no copy now: another source can have brought one since.
 /// One partition at a time, so that the read holds the keys of one. `ch` has the limits of the reads of `doctor`.
 pub(in crate::ops) async fn count(ch: &Client) -> Result<u64, Error> {
     let at = "count the events that a prune kept";
@@ -27,7 +27,7 @@ pub(in crate::ops) async fn count(ch: &Client) -> Result<u64, Error> {
         n += ch
             .query(&format!(
                 "SELECT count() FROM prune_kept FINAL WHERE {window} AND (created_at, id) NOT IN ( \
-                   SELECT created_at, id FROM sightings WHERE {window} \
+                   SELECT created_at, id FROM presence_changes WHERE {window} \
                    AND (created_at, id) IN (SELECT created_at, id FROM prune_kept WHERE {window}))"
             ))
             .fetch_one::<u64>()
@@ -45,7 +45,7 @@ async fn partitions(ch: &Client, at: &'static str) -> Result<Vec<u32>, Error> {
         .map_err(ch_error(at))
 }
 
-/// Names the events of the partition `p` whose key the query `keys` finds. An event of a day or a month with no sighting
+/// Names the events of the partition `p` whose key the query `keys` finds. An event of a day or a month with no copy
 /// by design needs no row, and one that has a row gets no second one.
 pub(super) async fn write(store: &Store, lock: &Lock, p: u32, keys: &str) -> Result<(), Error> {
     let window = window(p);
@@ -53,8 +53,8 @@ pub(super) async fn write(store: &Store, lock: &Lock, p: u32, keys: &str) -> Res
     bulk::limited(store.clickhouse())
         .query(&format!(
             "INSERT INTO prune_kept (ins, created_at, id) SELECT DISTINCT ins, created_at, id FROM events \
-             WHERE {window} AND {sighted} AND {unnamed} AND (created_at, id) IN ({keys}) {IN_ORDER}",
-            sighted = sighted(),
+             WHERE {window} AND {must} AND {unnamed} AND (created_at, id) IN ({keys}) {IN_ORDER}",
+            must = must_have_copy(),
             unnamed = unnamed(&window),
         ))
         .execute()

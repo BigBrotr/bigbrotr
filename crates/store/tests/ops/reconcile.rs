@@ -1,5 +1,5 @@
 //! `reconcile` (docs/spec/cli.md#short-commands, docs/spec/collect.md#start-stop-crash). The expected positions are
-//! written by hand from the session rules of docs/spec/data.md#sessions; the invariants before and after a run are
+//! written by hand; the invariants before and after a run are
 //! those of `doctor` (docs/spec/cli.md#doctor), which must find the three that reconcile repairs at 0 after it.
 
 use std::collections::BTreeMap;
@@ -9,74 +9,24 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use bigbrotr_core::session::Status;
+use bigbrotr_core::RelayId;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Access, RelayId};
 use bigbrotr_store::ops::doctor::Invariants;
 use bigbrotr_store::ops::prune::{Args, History, Month};
 use bigbrotr_store::ops::{OpsCmd, OpsReport, reconcile};
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{SessionMethod, SessionRow};
 use bigbrotr_store::{Store, StoreCmd};
 
-use super::end_session;
-
-/// 2026-12-09 23:59:59.900 UTC: the seal of the epoch of `commit`.
-const SEAL_MS: i64 = 1_796_860_799_900;
-/// The W of that epoch: 5 min before the seal.
-const W_MS: i64 = SEAL_MS - 300_000;
+use super::{SEAL_MS, W_MS, end_session, live, relays};
 
 const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
 const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
 
-/// `n` relays in the registry of `db`.
-async fn relays(db: &TempDb, n: usize) -> Vec<RelayId> {
-    let mut out = Vec::new();
-    for i in 0..n {
-        let url = canonical(&format!("wss://relay{i}.example.com")).unwrap();
-        out.push(db.store().relay_id(&url, "operator").await.unwrap());
-    }
-    out
-}
-
-/// A session row of `relay` over the written window `[t_from, t_to)`, closed at W unless `open`.
-fn session(
-    id: u64,
-    relay: RelayId,
-    method: SessionMethod,
-    status: Status,
-    window: (u64, u64),
-) -> SessionRow {
-    SessionRow {
-        id: bigbrotr_core::SessionId(id),
-        relay,
-        access: Access::Anon,
-        method,
-        filter: "{}".to_owned(),
-        t_from: window.0,
-        t_to: window.1,
-        started_ms: W_MS - 60_000,
-        ended_ms: if status == Status::Open { 0 } else { W_MS },
-        found: 0,
-        missing: 0,
-        remote_ids: 0,
-        bytes: 0,
-        messages: 0,
-        pages: 1,
-        rejected: Vec::new(),
-        unserved: Vec::new(),
-        tls: true,
-        status,
-        compared: 0,
-        missing_known: 0,
-    }
-}
-
-/// One acknowledged epoch with these session rows, as collect writes it.
-async fn commit(db: &TempDb, sessions: Vec<SessionRow>) {
+/// One acknowledged epoch in which live heard each of `relays` until W, as collect writes it.
+async fn heard(db: &TempDb, relays: &[RelayId]) {
     let mut epoch = testkit::epoch(1);
-    for s in sessions {
-        epoch.push_session(s);
+    for &relay in relays {
+        epoch.push_reading(live(relay, W_MS));
     }
     testkit::seal(&mut epoch, SEAL_MS, W_MS);
     db.writer().await.commit(&epoch).await.unwrap();
@@ -136,7 +86,7 @@ async fn cursors_move_back_to_w() {
     assert_eq!((first.checked, first.moved_back), (1, 1));
     assert_eq!(pos(r[0]).await, None);
 
-    commit(&db, Vec::new()).await;
+    heard(&db, &[]).await;
     set_pos(&db, r[1], W_MS + 1).await;
     set_pos(&db, r[2], W_MS).await;
     set_pos(&db, r[3], W_MS - 1).await;
@@ -221,26 +171,14 @@ async fn next(db: &TempDb, sequence: &str) -> i64 {
 /// Property: a relay copy deleted from ClickHouse is copied back from the registry, equal in every column; a copy that
 /// PostgreSQL lost comes back into the registry with its id, URL, host id and identity columns, and an import pseudo
 /// relay (host 0) with no host; a copy whose URL has another id in PostgreSQL is
-/// reported and changes nothing; each sequence set at or below the highest id moves just above it, so the next relay,
-/// host and session ids are new; no row count of any table falls; doctor then finds no relay missing and no sequence behind;
+/// reported and changes nothing; each sequence set at or below the highest id moves just above it, so the next relay
+/// and host ids are new, and the next numbers of an import and of a ranking; no row count of any table falls; doctor then finds no relay missing and no sequence behind;
 /// a second run copies and moves nothing. Source of truth: the planted rows, and `bigbrotr doctor`.
 #[tokio::test]
 async fn relays_and_sequences() {
     let db = TempDb::new().await;
     let r = relays(&db, 3).await;
-    let mut ids = db.writer().await.session_ids();
-    let mut sessions = Vec::new();
-    for &relay in &r {
-        let id = ids.next().await.unwrap().0;
-        sessions.push(session(
-            id,
-            relay,
-            SessionMethod::Req,
-            Status::Ok,
-            (100, 200),
-        ));
-    }
-    commit(&db, sessions).await;
+    heard(&db, &r).await;
 
     let ch = db.clickhouse();
     let copy_of = async |id: u32| -> String {
@@ -279,15 +217,15 @@ async fn relays_and_sequences() {
     .execute()
     .await
     .unwrap();
-    ch.query(
-        "INSERT INTO sessions (id, relay, method, status, ended) VALUES (7654321, ?, 'live', 'ok', now64(3))",
-    )
-    .bind(r[0].0)
-    .execute()
-    .await
-    .unwrap();
+    // An import that a restore cut has copies and no `imports` row.
+    for sql in [
+        "INSERT INTO presence_changes (created_at, id, relay, method, import_id) VALUES (1, 'x', 503, 'import', 7)",
+        "INSERT INTO rank_runs (run) VALUES (9)",
+    ] {
+        ch.query(sql).execute().await.unwrap();
+    }
     // The next relay id is the highest id held (503, below): one more is no longer enough.
-    for (sequence, next) in [("relay_id_seq", 503), ("host_id_seq", 1), ("session_id", 1)] {
+    for (sequence, next) in [("relay_id_seq", 503), ("host_id_seq", 1)] {
         db.postgres()
             .execute(&format!("SELECT setval('{sequence}', {next}, false)"), &[])
             .await
@@ -295,8 +233,8 @@ async fn relays_and_sequences() {
     }
     assert_eq!(
         repaired(&doctor(&db).await),
-        [0, 1, 2],
-        "r1 has no copy; the relay and session sequences are behind"
+        [0, 1, 3],
+        "r1 has no copy; the sequences of the relays, the imports and the rankings are behind"
     );
     let before = counts(&db).await;
 
@@ -350,8 +288,7 @@ async fn relays_and_sequences() {
         .get(0);
     assert_eq!(conflicts, 0);
 
-    // Each just above the highest id that either engine holds: relay 503 (both), host 401 (the copy of 501), session
-    // 7,654,321, whose value 7,654 gives the ids 7,654,000 to 7,654,999.
+    // Each just above the highest id that either engine holds: relay 503 (both), host 401 (the copy of 501).
     let moves: Vec<(&str, i64, i64)> = doc
         .sequences
         .iter()
@@ -359,20 +296,24 @@ async fn relays_and_sequences() {
         .collect();
     assert_eq!(
         moves,
-        [("relay", 503, 504), ("host", 1, 402), ("session", 1, 7_655)]
+        [
+            ("relay", 503, 504),
+            ("host", 1, 402),
+            ("import", 1, 8),
+            ("rank", 1, 10)
+        ]
     );
     // The next ids, for real.
     assert_eq!(next(&db, "relay_id_seq").await, 504);
     assert_eq!(next(&db, "host_id_seq").await, 402);
-    assert_eq!(next(&db, "session_id").await, 7_655);
+    assert_eq!(next(&db, "import_id").await, 8);
+    assert_eq!(next(&db, "rank_run").await, 10);
     let new = db
         .store()
         .relay_id(&canonical("wss://new.example.com").unwrap(), "operator")
         .await
         .unwrap();
     assert!(new.0 > 503, "{new:?}");
-    let session = db.writer().await.session_ids().next().await.unwrap();
-    assert!(session.0 > 7_654_321, "{session:?}");
     assert_eq!(repaired(&doctor(&db).await), [0, 0, 0]);
 
     let after = counts(&db).await;
@@ -469,7 +410,7 @@ async fn coordination(db: &TempDb) -> Vec<String> {
         "SELECT relay || ' ' || coalesce(pos::text, '-') FROM cursor ORDER BY 1",
         "SELECT id || ' ' || url || ' ' || coalesce(host::text, '-') FROM relay ORDER BY 1",
         "SELECT 'relay ' || CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM relay_id_seq",
-        "SELECT 'session ' || CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM session_id",
+        "SELECT 'import ' || CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM import_id",
     ] {
         for row in db.postgres().query(sql, &[]).await.unwrap() {
             out.push(row.get(0));
@@ -485,16 +426,6 @@ async fn coordination(db: &TempDb) -> Vec<String> {
 async fn engine_down_exits_1() {
     let db = TempDb::new().await;
     let r = relays(&db, 2).await;
-    db.clickhouse()
-        .query(
-            "INSERT INTO sessions (id, relay, method, status, t_from, t_to, ended) \
-             VALUES (2000, ?, 'req', 'ok', 1500, 2500, now64(3)), (3000, ?, 'req', 'ok', 1500, 2500, now64(3))",
-        )
-        .bind(r[0].0)
-        .bind(r[1].0)
-        .execute()
-        .await
-        .unwrap();
     set_pos(&db, r[0], 900).await;
     db.postgres()
         .batch_execute("SELECT setval('relay_id_seq', 1, false)")
@@ -544,7 +475,7 @@ async fn ended_session_opens_again() {
         dry_run: true,
         confirm: None,
         since: Some(History::LiveOnly),
-        sightings: None,
+        copies: None,
         stores: None,
     };
     for cmd in [

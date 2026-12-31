@@ -53,9 +53,9 @@ pub const LOCK_WAIT: Duration = Duration::from_secs(60);
 const DRAIN_WAIT: Duration = Duration::from_secs(3_600);
 const DRAIN_POLL: Duration = Duration::from_secs(1);
 
-/// The record tables in the reverse order of the write chain: a restored backup has no sighting without its event and
-/// no session beyond the data. The other record tables follow in name order.
-pub(crate) const ORDER: [&str; 5] = ["sessions", "samples", "sightings", "transitions", "events"];
+/// The record tables in the reverse order of the write chain: a restored backup has no copy without its event and
+/// no reading beyond the data. The other record tables follow in name order.
+pub(crate) const ORDER: [&str; 3] = ["readings", "presence_changes", "events"];
 
 /// The folder of the copies that `config env` makes of the files of the installation, from the install folder
 /// (docs/spec/deploy.md#install-files), and its place in the container of maintain, which has no install folder.

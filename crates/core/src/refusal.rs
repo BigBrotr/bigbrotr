@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use crate::relay_state::CheckReason;
 use crate::retry;
-use crate::session::Status;
 
 /// "The relay refused us". Every other close is a failure or a violation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -82,6 +81,11 @@ impl Refusal {
         found.map(|&(_, word)| Refusal::Notice(word))
     }
 
+    /// The relay reads on, only slower: it says nothing of the reader.
+    pub fn is_too_fast(self) -> bool {
+        matches!(self, Refusal::ClosedRateLimited | Refusal::Notice(_))
+    }
+
     /// A flat no: a run of 7 days of nothing else puts the relay under the 403 rule (docs/spec/census.md#refusals).
     pub fn is_no(self) -> bool {
         match self {
@@ -110,7 +114,7 @@ impl Refusal {
         }
     }
 
-    /// The part of the relay's own value (`Pause::next`) that a pause obeys: up to 24 h; a `NOTICE` and `blocked:`
+    /// The part of the relay's own value (`Retry-After`, or the milliseconds of `rate-limited:`) that a pause obeys: up to 24 h; a `NOTICE` and `blocked:`
     /// carry none.
     pub fn obeyed_s(self, own_value_s: Option<u32>) -> u32 {
         match self {
@@ -166,23 +170,9 @@ impl Closed {
             .map_or(Closed::Other, |&(_, closed)| closed)
     }
 
-    /// The status of a session that the relay ended with this `CLOSED` (docs/spec/collect.md#sessions):
-    /// `rate-limited:` is a refusal, `auth-required:` and `restricted:` are `refused_auth`, every other text ends it
-    /// `interrupted`.
-    pub fn status(self) -> Status {
-        match self {
-            Closed::RateLimited => Status::Refused,
-            Closed::AuthRequired | Closed::Restricted => Status::RefusedAuth,
-            Closed::PaymentRequired
-            | Closed::Pow
-            | Closed::Blocked
-            | Closed::Invalid
-            | Closed::Unsupported
-            | Closed::Duplicate
-            | Closed::Mute
-            | Closed::Error
-            | Closed::Other => Status::Interrupted,
-        }
+    /// The relay reads only to who is logged in (NIP-42), or not to this key.
+    pub fn wants_login(self) -> bool {
+        matches!(self, Closed::AuthRequired | Closed::Restricted)
     }
 
     /// An answer that does not change by waiting (docs/spec/collect.md#backoff, rule 8): the relay refuses this reader,
@@ -240,26 +230,22 @@ pub struct Pause {
 }
 
 impl Pause {
-    /// The pause after `refusal`. `own_value_s`: the relay's own wait (`Retry-After`, or the `rate-limited`
-    /// milliseconds parameter of NIP-01, in seconds); a `NOTICE` carries none, so it is not read for one.
-    /// `prev_wait_s`: the wait of the refusal before in the same run, 0 for the first (a success resets it).
-    /// `spread`: a random value in ±`SPREAD_PERMILLE`, so hosts refused together do not come back together; a
-    /// value outside is clamped. The spread never ends the pause before the relay's own value: it is obeyed.
-    pub fn next(
-        refusal: Refusal,
-        own_value_s: Option<u32>,
-        prev_wait_s: u32,
-        now_ms: i64,
-        spread: i32,
-    ) -> Pause {
+    /// The pause after a no to us. `own_s`: what `Refusal::obeyed_s` leaves of the relay's own wait. `prev_wait_s`: the
+    /// wait of the refusal before in the same run, 0 for the first.
+    pub fn next(own_s: u32, prev_wait_s: u32, now_ms: i64, spread: i32) -> Pause {
         let ladder = match prev_wait_s {
             0 => FIRST_WAIT_S,
             prev => prev.saturating_mul(2).clamp(FIRST_WAIT_S, LADDER_MAX_S),
         };
-        let own = refusal.obeyed_s(own_value_s);
-        let wait_s = ladder.max(own);
+        Pause::of(ladder, own_s, now_ms, spread)
+    }
+
+    /// A pause of `wait_s`, or of `own_s` where that is longer. `spread`: a random value in ±`SPREAD_PERMILLE`, so hosts
+    /// refused together do not come back together; it never ends the pause before `own_s`.
+    pub fn of(wait_s: u32, own_s: u32, now_ms: i64, spread: i32) -> Pause {
+        let wait_s = wait_s.max(own_s);
         let wait = retry::spread(Duration::from_secs(u64::from(wait_s)), spread)
-            .max(Duration::from_secs(u64::from(own)));
+            .max(Duration::from_secs(u64::from(own_s)));
         Pause {
             until_ms: now_ms.saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX)),
             wait_s,

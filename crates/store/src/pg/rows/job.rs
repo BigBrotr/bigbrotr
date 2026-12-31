@@ -323,13 +323,13 @@ pub async fn running_imports(c: &impl GenericClient) -> Result<Vec<NonZeroU16>, 
     Ok(runs)
 }
 
-/// The import of a folder, which brings every event before the first sighting; a block of a file of events holds both
+/// The import of a folder, which brings every event before the first copy; a block of a file of events holds both
 /// (docs/spec/data.md#import).
 const OF_A_FOLDER: &str = "name LIKE 'import:%' \
      AND NOT starts_with(coalesce(checkpoint -> 'source' ->> 'name', ''), 'jsonl:')";
 
 /// The imports of a folder that did not end, in the order of their ids, each running now or stopped: such a run can count
-/// on an event with no sighting of its own yet.
+/// on an event with no copy of its own yet.
 pub async fn open_folders(c: &impl GenericClient) -> Result<Vec<NonZeroU16>, Error> {
     let at = "read the imports of a folder that did not end";
     let mut runs = Vec::new();
@@ -350,7 +350,7 @@ pub async fn open_folders(c: &impl GenericClient) -> Result<Vec<NonZeroU16>, Err
 }
 
 /// The import that started first of those that did not end, and the insert day of its start: from it on such a run can
-/// have written events with no sighting. `folders`: of the imports of a folder alone, whose events have none while the
+/// have written events with no copy. `folders`: of the imports of a folder alone, whose events have none while the
 /// run stands; a block of a file lacks them only where it was cut. `None` with no such run.
 pub async fn first_unended(
     c: &impl GenericClient,

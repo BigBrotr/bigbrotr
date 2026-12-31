@@ -1,28 +1,27 @@
 //! Hot and cold months (docs/spec/flow.md#epoch). Each month that an epoch touches adds a part per table, so the rows
 //! of a month before the previous one wait here, one buffer per month. At 8,192 rows or 300 s a buffer is due; an epoch
 //! takes at most `Lane::cold_parts` that are due, the one that waited longest first, and up to `Lane::early_parts` in
-//! all. While a relay has cold rows, its cursor holds `pinned`, the receive time of its oldest unwritten one; the final
-//! row of a session, with its change of the live `pos`, waits for the cold rows of its relay received before it ended
+//! all. While a relay has cold rows, its cursor holds `pinned`, the receive time of its oldest unwritten one; a
+//! reading, with its change of the live `pos`, waits for the cold rows of its relay received before it ended
 //! (docs/spec/flow.md#cold-wait). A held row that changes the `pos` goes out only after every row of its relay held
 //! before it that changes it
 //! (docs/spec/flow.md#move-order).
 //!
-//! A sighting whose body is in the other lane and not acknowledged waits here too, by the same rules, whatever its
+//! A copy whose body is in the other lane and not acknowledged waits here too, by the same rules, whatever its
 //! month (docs/spec/flow.md#lanes).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::Permit;
-use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Access, RelayId, SessionId};
+use bigbrotr_core::{Access, RelayId};
 use prometheus_client::metrics::gauge::Gauge;
 use tokio::sync::watch;
 
 use super::{
-    Bodies, Change, CursorMove, Epoch, Lane, Most, Retention, SIGHTING_BYTES, SampleRow,
-    SessionRow, SightingRow, Transition, Writer,
+    Bodies, CHANGE_BYTES, Change, ChangeRow, CursorMove, Epoch, Lane, Most, ReadingRows, Writer,
+    announced,
 };
 use crate::calendar::{Month, partition};
 use crate::chain::Quota;
@@ -98,7 +97,7 @@ pub struct Cold {
     most: (u64, usize, usize),
     /// The rows that came with no permit and found no place in the total: of the buffers, and of `waiting`.
     loose: usize,
-    /// The sightings whose body the other lane has not acknowledged.
+    /// The copies whose body the other lane has not acknowledged.
     waiting: Vec<Waiting>,
     bodies: Bodies,
     /// The bytes of each relay over all buffers.
@@ -106,12 +105,8 @@ pub struct Cold {
     total: u64,
     quota: Quota,
     hold: bool,
-    /// Per relay, the final rows that wait for its cold rows, and those after one of them that change the `pos` as it
-    /// does, in the order they came.
+    /// Per relay, the readings that wait for its cold rows, and those after one of them that change the `pos` as it does, in the order they came.
     held: HashMap<RelayId, VecDeque<Held>>,
-    /// What came for each session whose final row has not come yet: it goes out with that row
-    /// (docs/spec/flow.md#cold-wait).
-    beside: HashMap<SessionId, Beside>,
     /// The `pinned` time of each relay as the epochs sealed so far leave it: the value of the cursor rows once the
     /// epoch in flight is acknowledged.
     pinned: HashMap<RelayId, i64>,
@@ -146,63 +141,35 @@ struct Share {
     oldest_ms: i64,
 }
 
-/// A sighting that waits for the acknowledgement of its body in the other lane. It counts as a cold row of its relay.
+/// A copy that waits for the acknowledgement of its body in the other lane. It counts as a cold row of its relay.
 struct Waiting {
-    row: SightingRow,
-    /// The permit of its copy; none for a `neg` sighting.
+    row: ChangeRow,
+    /// The permit of its bytes; none for one that was announced.
     permit: Option<Permit>,
 }
 
-/// The rows of a session that are written only with its final row.
-#[derive(Default)]
-struct Beside {
-    samples: Vec<SampleRow>,
-    /// Written only when the final row is `ok`, as `retention`.
-    transitions: Vec<Transition>,
-    retention: Vec<Retention>,
-}
-
-/// A final row that waits, the change of its relay's live `pos` that rides with it, and the rows beside it.
+/// A reading that waits, with the change of the live `pos` of its relay.
 struct Held {
-    row: SessionRow,
+    rows: ReadingRows,
     pos: Change,
-    beside: Beside,
 }
 
 impl Held {
-    /// It changes the `pos` of its relay: each later row of the relay that does so waits behind it.
+    /// It changes the `pos` of its relay: each later one of the relay that does so waits behind it.
     fn moves(&self) -> bool {
         self.pos != Change::Keep
     }
-}
 
-/// A final row, the change of its relay's live `pos` and the rows beside it into one epoch: the change commits in the
-/// transaction that acknowledges the row (docs/spec/collect.md#live), and the samples are written with it
-/// (docs/spec/data.md#samples). A sample of another relay than its session's is a fault of collect: it is logged and
-/// not written. The transitions and the retention rows of a session that did not end `ok` are dropped: what the session
-/// found missing is no proof (docs/spec/data.md#transitions).
-fn push_final(open: &mut Epoch, s: SessionRow, pos: Change, beside: Beside) {
-    if pos != Change::Keep {
-        open.push_cursor(CursorMove {
-            relay: s.relay,
-            pos,
-            pinned: Change::Keep,
-        });
-    }
-    let ok = s.status == Status::Ok;
-    open.push_session(s);
-    for sample in beside.samples {
-        if let Err(e) = open.push_sample(sample) {
-            tracing::error!(error = %e, "a sample of collect refused");
+    /// The change of the `pos` commits in the transaction that acknowledges the reading.
+    fn go(self, open: &mut Epoch) {
+        if self.moves() {
+            open.push_cursor(CursorMove {
+                relay: self.rows.relay(),
+                pos: self.pos,
+                pinned: Change::Keep,
+            });
         }
-    }
-    if ok {
-        for t in beside.transitions {
-            open.push_transition(t);
-        }
-        for r in beside.retention {
-            open.push_retention(r);
-        }
+        open.push_reading(self.rows);
     }
 }
 
@@ -246,7 +213,6 @@ impl Cold {
             quota: w.inputs.cold_quota.clone(),
             hold: false,
             held: HashMap::new(),
-            beside: HashMap::new(),
             pinned: w.pinned.iter().copied().collect(),
             published: w.cold.clone(),
             gauge: w.metrics().cold_bytes.clone(),
@@ -257,7 +223,7 @@ impl Cold {
 
     /// The epoch that fills takes no more rows and must be sealed: `open`, with the full buffers that go out with it, is as
     /// large as one may be (`Most`), or as many rows wait here as may with nothing that holds back their sender. The
-    /// sightings that wait for the other lane are of no epoch yet: with them a chain that stands still would stop the
+    /// copies that wait for the other lane are of no epoch yet: with them a chain that stands still would stop the
     /// other one.
     pub(crate) fn is_full(&self, open: &Epoch) -> bool {
         let (bytes, rows, cold) = self.most;
@@ -289,7 +255,7 @@ impl Cold {
         now_ms: i64,
     ) {
         if matches!(seen, Seen::Known { .. })
-            && let Some(row) = open.sighting_of(&a)
+            && let Some(row) = open.appeared(&a)
             && self.bodies.elsewhere(self.lane, &row.id)
         {
             self.wait(row, Some(permit));
@@ -307,7 +273,7 @@ impl Cold {
         self.add(month, relay, bytes, recv, Some(permit));
     }
 
-    /// A `neg` sighting, routed as a copy.
+    /// An id that was announced and not served, routed as a copy.
     pub fn announced(
         &mut self,
         open: &mut Epoch,
@@ -317,30 +283,30 @@ impl Cold {
         recv_ms: i64,
         now_ms: i64,
     ) {
-        let row = open.announced(id, relay, access, recv_ms);
+        let row = announced(id, relay, access, recv_ms);
         if self.bodies.elsewhere(self.lane, &row.id) {
             self.wait(row, None);
             return;
         }
         let month = partition(row.created_at);
         if self.goes_open(open, month, now_ms) {
-            open.sighting(row);
+            open.change(row);
             return;
         }
-        self.buffer(month, now_ms).rows.sighting(row);
-        self.add(month, relay, SIGHTING_BYTES, recv_ms, None);
+        self.buffer(month, now_ms).rows.change(row);
+        self.add(month, relay, CHANGE_BYTES, recv_ms, None);
     }
 
     /// `row` waits for its body.
-    fn wait(&mut self, row: SightingRow, permit: Option<Permit>) {
+    fn wait(&mut self, row: ChangeRow, permit: Option<Permit>) {
         let relay = RelayId(row.relay);
         self.loose += usize::from(permit.is_none());
         let permit = permit.map(|mut p| {
-            p.shrink_to(SIGHTING_BYTES);
+            p.shrink_to(CHANGE_BYTES);
             p
         });
         let of_relay = self.relays.entry(relay).or_default();
-        *of_relay += SIGHTING_BYTES;
+        *of_relay += CHANGE_BYTES;
         let of_relay = *of_relay;
         self.published.send_modify(|c| {
             c.relays.insert(relay, of_relay);
@@ -348,7 +314,7 @@ impl Cold {
         self.waiting.push(Waiting { row, permit });
     }
 
-    /// Moves into `open` the waiting sightings whose body the other lane has acknowledged, as many as it has room for and
+    /// Moves into `open` the waiting copies whose body the other lane has acknowledged, as many as it has room for and
     /// those of one buffer in any case; the others go with the next epoch. No second wait for a cold month: they are few.
     fn release(&mut self, open: &mut Epoch) {
         let (bodies, lane) = (self.bodies.clone(), self.lane);
@@ -359,69 +325,39 @@ impl Cold {
             .extract_if(.., |w| !bodies.elsewhere(lane, &w.row.id))
             .take(room.max(cold));
         for w in ready {
-            less(&mut self.relays, RelayId(w.row.relay), SIGHTING_BYTES);
-            open.sighting(w.row);
+            less(&mut self.relays, RelayId(w.row.relay), CHANGE_BYTES);
+            open.change(w.row);
             match w.permit {
-                Some(permit) => open.keep(permit, SIGHTING_BYTES),
+                Some(permit) => open.keep(permit, CHANGE_BYTES),
                 None => self.loose -= 1,
             }
         }
     }
 
     /// The other lane has a body that a row left here waits for, and no other row can go out: the buffers are empty,
-    /// and every sighting waits.
+    /// and every copy waits.
     pub(crate) fn only_waits(&self) -> bool {
         let waits = |w: &Waiting| self.bodies.elsewhere(self.lane, &w.row.id);
         self.buffers.is_empty() && !self.waiting.is_empty() && self.waiting.iter().all(waits)
     }
 
-    /// A session row, and the change of its relay's live `pos` that goes into the same epoch. A final row waits while
-    /// its relay has a cold row received at or before its `ended`: a final row is coverage evidence, so it never goes
-    /// out before the rows it covers. One that changes the `pos` also waits, whatever its `ended`, while an earlier held
-    /// row of its relay changes it: a clear of the `pos` that passed a later set would lose the start of a gap
-    /// (docs/spec/flow.md#move-order). A held row that does not change it holds no other.
-    pub fn session(&mut self, open: &mut Epoch, s: SessionRow, pos: Change) {
-        let beside = match s.status {
-            Status::Open => Beside::default(),
-            _ => self.beside.remove(&s.id).unwrap_or_default(),
-        };
-        let wait = s.status != Status::Open
-            && ((pos != Change::Keep && self.moves(s.relay))
-                || self.oldest(s.relay).is_some_and(|p| p <= s.ended_ms));
-        if wait {
-            self.held.entry(s.relay).or_default().push_back(Held {
-                row: s,
-                pos,
-                beside,
-            });
+    /// A reading, and the change of its relay's live `pos` that goes into the same epoch. It waits while its relay has a
+    /// cold row received at or before its end: it says what was looked at, so it never goes out before the rows of that
+    /// time. One that changes the `pos` also waits, whatever its end, while an earlier held one of its relay changes it: a
+    /// clear of the `pos` that passed a later set would lose the start of a gap.
+    pub fn reading(&mut self, open: &mut Epoch, rows: ReadingRows, pos: Change) {
+        let (relay, ended_ms) = (rows.relay(), rows.ended_ms());
+        let next = Held { rows, pos };
+        let waits = (next.moves() && self.moves(relay))
+            || self.oldest(relay).is_some_and(|p| p <= ended_ms);
+        if waits {
+            self.held.entry(relay).or_default().push_back(next);
         } else {
-            push_final(open, s, pos, beside);
+            next.go(open);
         }
     }
 
-    /// A sample of a session, before its final row: it waits for that row and goes out with it. The samples of a
-    /// session that never gets a final row (a crash, a stop) are never written (docs/spec/data.md#samples).
-    pub fn sample(&mut self, s: SampleRow) {
-        self.beside.entry(s.session).or_default().samples.push(s);
-    }
-
-    /// A `gone` or a `back` of a session, before its final row: it goes out with that row, and only when the row is
-    /// `ok` (docs/spec/data.md#transitions).
-    pub fn transition(&mut self, t: Transition) {
-        self.beside
-            .entry(t.session)
-            .or_default()
-            .transitions
-            .push(t);
-    }
-
-    /// A horizon of a session, under the rule of `transition`.
-    pub fn retention(&mut self, r: Retention) {
-        let beside = self.beside.entry(r.session).or_default();
-        beside.retention.push(r);
-    }
-
-    /// Fills `open`, the epoch about to be sealed at `now_ms`: the waiting sightings whose body is stored now; every
+    /// Fills `open`, the epoch about to be sealed at `now_ms`: the waiting copies whose body is stored now; every
     /// buffer of a month that is hot now; every full one; with them at most
     /// `Lane::cold_parts` cold buffers, the longest waiting first, among those at 8,192 rows or
     /// 300 s old, or all of them while the total holds or when `drain` (a stop writes every cold row); more of the others
@@ -482,18 +418,19 @@ impl Cold {
             let mut moves = false;
             for next in std::mem::take(queue) {
                 let wait = (moves && next.moves())
-                    || pinned.get(relay).is_some_and(|&p| p <= next.row.ended_ms);
+                    || pinned
+                        .get(relay)
+                        .is_some_and(|&p| p <= next.rows.ended_ms());
                 if wait {
                     moves |= next.moves();
                     queue.push_back(next);
                 } else {
-                    push_final(open, next.row, next.pos, next.beside);
+                    next.go(open);
                 }
             }
             !queue.is_empty()
         });
-        // A crash loses the cold rows of history with the final rows that wait for them, so their windows are asked
-        // again: only the live rows need the time from which a cursor holds.
+        // A crash loses the cold rows of history with the readings that wait for them, so their windows are asked again: only the live rows need the time from which a cursor holds.
         if self.lane == Lane::Live {
             for (&relay, &p) in &pinned {
                 if self.pinned.get(&relay) != Some(&p) {
@@ -528,13 +465,13 @@ impl Cold {
             .is_some_and(|q| q.iter().any(Held::moves))
     }
 
-    /// No cold row, no waiting sighting and no held row.
+    /// No cold row, no waiting copy and no held reading.
     pub fn is_empty(&self) -> bool {
         self.buffers.is_empty() && self.waiting.is_empty() && self.held.is_empty()
     }
 
     /// Whether a row of `month` goes into `open` at `now_ms`: the month is hot, or its buffer is full. The buffer goes
-    /// into the same epoch, so the row never goes out before an older row of its month, such as the body of a sighting.
+    /// into the same epoch, so the row never goes out before an older row of its month, such as its body.
     /// The hot set at the seal cannot decide this: the clock can turn a month hot and cold again inside one epoch.
     fn goes_open(&mut self, open: &mut Epoch, month: u32, now_ms: i64) -> bool {
         if self.full.contains(&month) {
@@ -562,8 +499,8 @@ impl Cold {
 
     /// Counts `bytes` of `relay` received at `recv_ms` in the buffer of `month`; a copy of a `skip` kind holds none.
     /// The bytes move from `permit` to the total quota while the total does not hold and they fit in it; else the row
-    /// keeps its permit until it is written, and the total holds (docs/spec/flow.md#cold-quota, item 3). A `neg`
-    /// sighting has no permit (`None`): one that does not fit waits outside the total too, and the chain takes no more rows
+    /// keeps its permit until it is written, and the total holds (docs/spec/flow.md#cold-quota, item 3). One that was
+    /// announced has no permit (`None`): one that does not fit waits outside the total too, and the chain takes no more rows
     /// once many do (`is_full`).
     fn add(
         &mut self,
@@ -660,7 +597,7 @@ impl Cold {
             .values()
             .filter_map(|b| b.relays.get(&relay).map(|s| s.oldest_ms));
         let waiting = self.waiting.iter().filter(|w| w.row.relay == relay.0);
-        cold.chain(waiting.map(|w| w.row.first_seen)).min()
+        cold.chain(waiting.map(|w| w.row.noticed_at)).min()
     }
 
     /// The receive time of the oldest cold row of each relay that has one.
@@ -668,7 +605,7 @@ impl Cold {
         let shares = self.buffers.values().flat_map(|b| &b.relays);
         let cold = shares.map(|(&relay, s)| (relay, s.oldest_ms));
         let waiting = self.waiting.iter();
-        let waiting = waiting.map(|w| (RelayId(w.row.relay), w.row.first_seen));
+        let waiting = waiting.map(|w| (RelayId(w.row.relay), w.row.noticed_at));
         let mut out: HashMap<RelayId, i64> = HashMap::new();
         for (relay, at) in cold.chain(waiting) {
             out.entry(relay)

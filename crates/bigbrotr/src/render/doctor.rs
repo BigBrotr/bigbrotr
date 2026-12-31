@@ -22,7 +22,7 @@ const AT: usize = 14;
 const EFFECT: usize = 22;
 /// The two invariants of the write chain: a prune between its steps raises them, so while one is `running` they are
 /// shown with their note and no mark (docs/spec/data.md#prune-restart).
-const WRITE_CHAIN: [&str; 2] = ["sightings_without_event", "events_without_sighting"];
+const WRITE_CHAIN: [&str; 2] = ["copies_without_event", "events_without_copy"];
 
 /// `-q`: the answer and the findings.
 pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {

@@ -44,7 +44,7 @@ fn healthy() -> Value {
                   { "count": 8_301_557_004_u64, "count_at_most": null, "relays": 1688, "first_seen_ms": 1_810_113_101_000_i64,
                     "last_seen_ms": 1_810_598_289_000_i64, "span_s": 485_188, "as_of": "2027-05-17", "so_far_ms": null,
                     "missing": {} } },
-        "invariants": { "sightings_without_event": 0, "events_without_sighting": 0, "sessions_beyond_data": 0,
+        "invariants": { "copies_without_event": 0, "events_without_copy": 0, "readings_beyond_data": 0,
                         "cursors_beyond_acknowledged": 0, "relays_missing_in_clickhouse": 0,
                         "identity_sequences_behind_data": 0 },
         "invariants_checked_to": "2027-05-17", "detached_parts": 0,
@@ -89,7 +89,7 @@ fn problem() -> Value {
         }),
     );
     doc["invariants"]["cursors_beyond_acknowledged"] = 41.into();
-    doc["invariants"]["events_without_sighting"] = 6.into();
+    doc["invariants"]["events_without_copy"] = 6.into();
     doc
 }
 
@@ -828,9 +828,9 @@ data\tsightings\t8301557004 sightings up to 2027-05-17
 data\trelays_with_sightings\t1688
 data\tfirst_seen\t2027-05-12 09:11:41 UTC\t2027-05-17 23:58:09 UTC\t485188
 invariants\tchecked_to\t2027-05-17
-invariants\tsightings_without_event\t0\tprune in progress
-invariants\tevents_without_sighting\t6\tprune in progress
-ok\tinvariants\tsessions_beyond_data\t0
+invariants\tcopies_without_event\t0\tprune in progress
+invariants\tevents_without_copy\t6\tprune in progress
+ok\tinvariants\treadings_beyond_data\t0
 error:\tinvariants\tcursors_beyond_acknowledged\t41
 ok\tinvariants\trelays_missing_in_clickhouse\t0
 ok\tinvariants\tidentity_sequences_behind_data\t0
@@ -869,7 +869,7 @@ backup\tlast_proven\t1809587400000
     judged.as_object_mut().unwrap().remove("prune");
     let judged = doctor(&read(judged), &PIPE);
     assert!(
-        judged.contains("error:\tinvariants\tevents_without_sighting\t6\n"),
+        judged.contains("error:\tinvariants\tevents_without_copy\t6\n"),
         "{judged}"
     );
 }

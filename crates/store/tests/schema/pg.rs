@@ -16,7 +16,7 @@ use bigbrotr_store::pg::rows::backup_proof::{self, Proof};
 use bigbrotr_store::pg::rows::candidate::{self, Attempt, Candidate, Status};
 use bigbrotr_store::pg::rows::derived::{self, Derived};
 use bigbrotr_store::pg::rows::endpoint::{self, Endpoint, Random, Scheme, Step1};
-use bigbrotr_store::pg::rows::epoch_journal::{self, Journal, Sample};
+use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Journal};
 use bigbrotr_store::pg::rows::invariant_day::{self, Check, Invariant};
 use bigbrotr_store::pg::rows::migration_announce::{self, Announce};
 use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
@@ -24,7 +24,7 @@ use bigbrotr_store::pg::rows::relay_state::{self, Change, Judged, Judgement};
 use bigbrotr_store::pg::rows::repeats::{self, Repeats, Table};
 use bigbrotr_store::testkit::TempDb;
 
-use crate::rows::{DAY_START, entry, host, sample, t};
+use crate::rows::{DAY_START, entry, host, t};
 
 /// The engines of `compose.yaml`, as `tools/gate` sets them in `BB_TEST_POSTGRES`.
 const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
@@ -405,12 +405,14 @@ async fn repeats_in_epoch_transaction() {
     repeats::add(&tx, Table::Events, 202_612, 5).await.unwrap();
     tx.commit().await.unwrap();
     repeats::add(&own, Table::Events, 202_612, 3).await.unwrap();
-    repeats::add(&own, Table::Sightings, 0, 2).await.unwrap();
+    repeats::add(&own, Table::PresenceChanges, 0, 2)
+        .await
+        .unwrap();
     assert_eq!(
         repeat_rows(pg).await,
         [
             (s("events"), 202_612, 8, None),
-            (s("sightings"), 0, 2, None)
+            (s("presence_changes"), 0, 2, None)
         ]
     );
 
@@ -439,15 +441,15 @@ async fn repeats_in_epoch_transaction() {
     repeats::mark_pruned(pg, Table::Events, 202_612, t(DAY_START))
         .await
         .unwrap();
-    repeats::mark_pruned(pg, Table::Transitions, 1, t(DAY_START))
+    repeats::mark_pruned(pg, Table::PresenceChanges, 1, t(DAY_START))
         .await
         .unwrap();
     assert_eq!(
         repeat_rows(pg).await,
         [
             (s("events"), 202_612, 15, Some(t(DAY_START))),
-            (s("sightings"), 0, 2, None),
-            (s("transitions"), 1, 0, Some(t(DAY_START)))
+            (s("presence_changes"), 0, 2, None),
+            (s("presence_changes"), 1, 0, Some(t(DAY_START)))
         ]
     );
     // A compaction read the row, then the writer added 3 rows and a prune marked the partition again: both stay.
@@ -482,28 +484,26 @@ async fn repeats_in_epoch_transaction() {
         [
             (Table::Events, 202_601, 0, Some(at)),
             (Table::Events, 202_612, 0, Some(at)),
-            (Table::Sightings, 0, 2, None),
-            (Table::Transitions, 1, 0, None)
+            (Table::PresenceChanges, 0, 2, None),
+            (Table::PresenceChanges, 1, 0, None)
         ]
     );
 }
 
 // Property: two writers of one `epoch_journal` row at once: the second waits on the first, takes the row as its own
-// only when it holds the same entries and samples, and leaves the row of the first as it is when only the samples
-// differ; its `delete` of that content then leaves the row too. Source of truth: docs/spec/data.md#postgresql (the
-// samples columns) and the rows read here with SQL.
+// only when it holds the same entries, and leaves the row of the first as it is when they differ; its `delete` of that
+// content then leaves the row too. Source of truth: the rows read here with SQL.
 #[tokio::test]
 async fn epoch_journal_second_writer() {
     let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     let (mut mine, mut other) = (second(&db).await, second(&db).await);
-    let journal = |samples: &[Sample]| Journal {
+    let journal = |entries: &[Entry]| Journal {
         epoch: 9,
         ins: 20_796,
-        entries: vec![entry(3, 0)],
-        samples: samples.to_vec(),
+        entries: entries.to_vec(),
     };
-    let found = [sample(1, 7), sample(2, 7)];
+    let found = [entry(1, 7), entry(2, 7)];
     for (theirs, own) in [(&found[..1], false), (&found[..], true)] {
         // What the second writer would hold, from a row under another number.
         let mut elsewhere = journal(theirs);
@@ -1110,7 +1110,7 @@ async fn checkpoint_rows() {
     // invariant_day
     let check = Check {
         ins: 20_796,
-        name: Invariant::SightingsWithoutEvent,
+        name: Invariant::CopiesWithoutEvent,
         value: 4,
         checked_at: t(DAY_START),
         ms: 1_200,
@@ -1128,7 +1128,7 @@ async fn checkpoint_rows() {
     invariant_day::put(
         pg,
         &Check {
-            name: Invariant::EventsWithoutSighting,
+            name: Invariant::EventsWithoutCopy,
             ..check.clone()
         },
     )
@@ -1137,8 +1137,8 @@ async fn checkpoint_rows() {
     assert_eq!(
         dump(pg, "invariant_day").await,
         [
-            "(20796,events_without_sighting,4,\"2026-12-09 00:00:00+00\",1200)",
-            "(20796,sightings_without_event,0,\"2026-12-09 00:00:00+00\",1200)"
+            "(20796,copies_without_event,0,\"2026-12-09 00:00:00+00\",1200)",
+            "(20796,events_without_copy,4,\"2026-12-09 00:00:00+00\",1200)"
         ]
     );
 
@@ -1267,7 +1267,7 @@ async fn checkpoint_rows() {
     backup_proof::put(pg, &bad).await.unwrap();
     assert_eq!(of_record().await, (true, false));
     assert_eq!(named("events", "202610").await, (true, false));
-    assert_eq!(named("sightings", "202610").await, (false, false));
+    assert_eq!(named("presence_changes", "202610").await, (false, false));
     backup_proof::put(pg, &bad).await.unwrap();
     let elsewhere = Proof {
         record_bad: false,
@@ -1467,7 +1467,7 @@ async fn alert_rows_of_one_tick() {
     );
 }
 
-// Property: an import run gets an id that fits `sightings.src`: two sessions at once get two ids, a transaction that
+// Property: an import run gets an id that fits `presence_changes.import_id`: two sessions at once get two ids, a transaction that
 // rolls back gives its id to nobody, the 65,535th id is the last, and the next `nextval` fails, now and at the next
 // try, and never starts again at 1. Source of truth: docs/spec/data.md#small-record ("an installation has at most
 // 65,535 import runs", "never reused") and u16::MAX.

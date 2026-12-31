@@ -590,19 +590,6 @@ CREATE TABLE IF NOT EXISTS arrival_spread (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
--- What a relay did when a spot check asked it for an id by id
-CREATE TABLE IF NOT EXISTS id_checks (
-  relay UInt32 COMMENT 'The canonical relay.',
-  month UInt32 COMMENT 'Month of asked_at, YYYYMM.',
-  claim Enum8('known' = 1, 'announced' = 2, 'elsewhere' = 3, 'deleted_target' = 4) COMMENT 'Why the id was asked.',
-  ins   UInt16 COMMENT 'Insert day.',
-  served        UInt64 COMMENT 'Ids that the relay gave.',
-  not_served    UInt64 COMMENT 'Ids that it did not give.',
-  not_checkable UInt64 COMMENT 'Ids with no answer that says either.'
-) ENGINE = ReplacingMergeTree ORDER BY (relay, month, claim, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, default_compression_codec = 'ZSTD(3)',
-         storage_policy = 'derived';
-
 -- The targets of a deletion request that a relay held when the request reached it, by what it did after
 CREATE TABLE IF NOT EXISTS deletion_compliance (
   month UInt32 COMMENT 'Month of created_at of the target, YYYYMM.',

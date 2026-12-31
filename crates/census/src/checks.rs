@@ -452,9 +452,9 @@ impl<R> Net<R> {
     /// room holds no turn. A turn that comes once another open took the room is given back.
     pub(crate) async fn turn(&self, url: &RelayUrl) -> Turn {
         loop {
-            self.table.request_room(url).await;
+            self.table.request_room(url, 1).await;
             let turn = self.host_turn(url).await;
-            if self.table.request_room(url).now_or_never().is_some() {
+            if self.table.request_room(url, 1).now_or_never().is_some() {
                 return turn;
             }
         }
@@ -465,9 +465,9 @@ impl<R> Net<R> {
     pub(crate) async fn pair_turn(&self, urls: [&RelayUrl; 2]) -> Turn {
         let [url, other] = urls;
         loop {
-            self.table.requests_room(url, 2).await;
+            self.table.request_room(url, 2).await;
             let mut turn = self.host_turn(url).await;
-            if self.table.requests_room(url, 2).now_or_never().is_some() {
+            if self.table.request_room(url, 2).now_or_never().is_some() {
                 turn.urls.push(other.clone());
                 return turn;
             }
@@ -1964,11 +1964,11 @@ async fn read(socket: &mut Socket, table: &Table, url: &RelayUrl, sent: impl FnO
     ask(socket, slot, Filter::newest(1), &mut reader, sent).await
 }
 
-/// The `REQ` of `filter` with the request `slot`, then its answer until `READ_TIMEOUT` after the send, through `reader`.
-/// `went_out` runs once the `REQ` went out.
+/// The `REQ` of `filter`, then its answer until `READ_TIMEOUT` after the send, through `reader`.
+/// `went_out` runs once the `REQ` went out. The place at the server is held to the end.
 pub(crate) async fn ask(
     socket: &mut Socket,
-    slot: RequestSlot,
+    _slot: RequestSlot,
     filter: Filter,
     reader: &mut Reader,
     went_out: impl FnOnce(),
@@ -1978,7 +1978,6 @@ pub(crate) async fn ask(
         filter,
     };
     let sent = tokio::time::timeout(SEND_WAIT, socket.ws.send(Message::text(req.encode()))).await;
-    drop(slot);
     if !matches!(sent, Ok(Ok(()))) {
         return reader.read(ReadEnd::Broken);
     }

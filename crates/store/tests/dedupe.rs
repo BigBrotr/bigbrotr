@@ -12,16 +12,14 @@ use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, Check, Reject, admit};
 use bigbrotr_core::{
-    Access, Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId,
-    Window, parse,
+    Access, Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, Window,
+    parse,
 };
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::fallback::{BATCH, Found, Key, resolve};
 use bigbrotr_store::dedupe::known::{known_ids, stored};
-use bigbrotr_store::dedupe::{
-    FirstHeld, NewestIds, Recent, Seen, first_held, lost_ids, relay_ids, stored_ids,
-};
+use bigbrotr_store::dedupe::{Recent, Seen};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::Epoch;
 use proptest::prelude::*;
@@ -38,16 +36,12 @@ fn policy() -> &'static KindPolicy {
     POLICY.get_or_init(|| KindPolicy::all(Level::Full))
 }
 
-/// Relay 1, as a session with no key reads it.
-const FIRST: (RelayId, Access) = (RelayId(1), Access::Anon);
-
 /// The copy of `e` that `relay` served, through `admit` with the fingerprint of the map as its closure.
 fn admit_by(map: &Recent, e: &Event, relay: RelayId, recv_ms: i64) -> Result<Admitted, Reject> {
     let raw = e.to_json();
     let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay,
-        session: SessionId(1_000),
         method: Method::Req,
         access: Access::Anon,
         raw: raw.into(),
@@ -107,10 +101,10 @@ async fn body_rows(db: &TempDb, id: &EventId) -> u64 {
     ch_count(db, "SELECT count() FROM events WHERE id = unhex(?)", id).await
 }
 
-/// The relays with a sighting of `id`.
-async fn sighting_relays(db: &TempDb, id: &EventId) -> Vec<u32> {
+/// The relays with a copy of `id`.
+async fn copy_relays(db: &TempDb, id: &EventId) -> Vec<u32> {
     db.clickhouse()
-        .query("SELECT DISTINCT relay FROM sightings WHERE id = unhex(?) ORDER BY relay")
+        .query("SELECT DISTINCT relay FROM presence_changes WHERE id = unhex(?) ORDER BY relay")
         .bind(hex::encode(id.0))
         .fetch_all()
         .await
@@ -149,7 +143,7 @@ async fn known_reads(db: &TempDb, n: usize) -> usize {
     let reads: Vec<String> = db
         .query_log(
             "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-             AND query_kind = 'Select' AND query LIKE 'SELECT created_at, id, any(kind) AS kind FROM sightings%'",
+             AND query_kind = 'Select' AND query LIKE 'SELECT created_at, id, any(kind) AS kind FROM presence_changes%'",
             n,
         )
         .await;
@@ -158,8 +152,8 @@ async fn known_reads(db: &TempDb, n: usize) -> usize {
 
 // Property: a first copy with a false signature leaves nothing in the map, so the real event that arrives after it
 // is new and its body is written; once the real one is in, a copy with a false signature still fails and a copy with
-// the real signature passes by its fingerprint as a sighting only. Source of truth: the signature of the signed
-// event, and the body rows and sightings that ClickHouse holds.
+// the real signature passes by its fingerprint as a copy only. Source of truth: the signature of the signed
+// event, and the body rows and copies that ClickHouse holds.
 #[tokio::test]
 async fn false_first_copy_cannot_hide_the_real_one() {
     let db = TempDb::new().await;
@@ -208,7 +202,7 @@ async fn false_first_copy_cannot_hide_the_real_one() {
         .unwrap();
     assert_eq!(sig, hex::encode_upper(e.sig));
     assert_eq!(
-        sighting_relays(&db, &e.id).await,
+        copy_relays(&db, &e.id).await,
         vec![relays[1].0, relays[2].0]
     );
 }
@@ -482,7 +476,7 @@ async fn key_read_refused_is_an_error() {
     assert_eq!(err.exit_code(), 1);
 }
 
-/// Writes the body of `e` at `level` with `ins` and no sighting, as collect does with provenance `off`.
+/// Writes the body of `e` at `level` with `ins` and no copy, as collect does with provenance `off`.
 async fn store_body_only(db: &TempDb, e: &Event, level: &str, ins: u16) {
     db.clickhouse()
         .query(
@@ -504,16 +498,16 @@ async fn store_body_only(db: &TempDb, e: &Event, level: &str, ins: u16) {
         .unwrap();
 }
 
-/// The ways in which a stored body has no sighting.
-const UNSIGHTED: [&str; 4] = [
+/// The ways in which a stored body has no copy.
+const NO_COPY: [&str; 4] = [
     "provenance off then all",
     "prune --provenance of its month",
-    "import cut before its sightings",
+    "import cut before its copies",
     "prune --import that kept it",
 ];
 
-/// Writes what `case` leaves in the record beside a body of `e` with no sighting.
-async fn unsighted(db: &TempDb, case: &str, e: &Event) {
+/// Writes what `case` leaves in the record beside a body of `e` with no copy.
+async fn leave_no_copy(db: &TempDb, case: &str, e: &Event) {
     let month = "multiIf(c < 1577836800, 0, c >= 2208988800, 1, toYYYYMM(toDateTime(c, 'UTC')))";
     let sql = match case {
         "provenance off then all" => {
@@ -522,7 +516,7 @@ async fn unsighted(db: &TempDb, case: &str, e: &Event) {
                 .to_owned()
         }
         "prune --provenance of its month" => format!(
-            "INSERT INTO prune_log SELECT 1, now64(3), 'provenance', toJSONString([{month}]), ['sightings'], 'done', 3, \
+            "INSERT INTO prune_log SELECT 1, now64(3), 'provenance', toJSONString([{month}]), ['presence_changes'], 'done', 3, \
              1, now64(3) FROM (SELECT toUInt64({}) AS c)",
             e.created_at
         ),
@@ -541,21 +535,21 @@ async fn unsighted(db: &TempDb, case: &str, e: &Event) {
 }
 
 // dedupe::stored_id_is_never_new. Property: a copy of an event whose body is stored writes no second body, also when the
-// record holds no sighting of it: after a time with provenance `off`, after `prune --provenance` of its month, with an
-// import that was cut before its sightings, and after a `prune --import` that kept it. In a record with none of these
-// an id with no sighting is new with no read of `events`, and an event with a sighting is known by it. Source of truth:
-// docs/spec/collect.md#dedupe-map ("Loose months"); the body rows with merges stopped, the sightings and the query log
+// record holds no copy of it: after a time with provenance `off`, after `prune --provenance` of its month, with an
+// import that was cut before its copies, and after a `prune --import` that kept it. In a record with none of these
+// an id with no copy is new with no read of `events`, and an event with a copy is known by it. Source of truth:
+// docs/spec/collect.md#dedupe-map ("Loose months"); the body rows with merges stopped, the copies and the query log
 // of ClickHouse.
 #[tokio::test]
 async fn stored_id_is_never_new() {
     let events = synthetic(2);
     let (old, new) = (&events[0], &events[1]);
-    for case in UNSIGHTED {
+    for case in NO_COPY {
         let db = TempDb::new().await;
         stop_merges(&db).await;
         let relays = relays(&db, 1).await;
         store_body_only(&db, old, "full", 20_000).await;
-        unsighted(&db, case, old).await;
+        leave_no_copy(&db, case, old).await;
         let collect = db.store_as("collect").await;
         let mut w = db.writer().await;
         let mut map = Recent::default();
@@ -569,7 +563,7 @@ async fn stored_id_is_never_new() {
         for e in [old, new] {
             assert_eq!(body_rows(&db, &e.id).await, 1, "{case}: {e:?}");
             assert_eq!(
-                sighting_relays(&db, &e.id).await,
+                copy_relays(&db, &e.id).await,
                 [relays[0].0],
                 "{case}: {e:?}"
             );
@@ -593,16 +587,16 @@ async fn stored_id_is_never_new() {
     assert_eq!(key_reads(&db, 1).await, 1);
 }
 
-// Property: a live copy, which the chain alone judges, of an event whose body is stored with no sighting is no new event:
+// Property: a live copy, which the chain alone judges, of an event whose body is stored with no copy is no new event:
 // it writes no second body, and a richer one keeps the insert day of the stored row. So in each loose month, and in an
-// epoch with provenance `off`, which has no sighting to ask. Source of truth: docs/spec/collect.md#dedupe-map ("Loose
+// epoch with provenance `off`, which has no copy to ask. Source of truth: docs/spec/collect.md#dedupe-map ("Loose
 // months"), and the body rows with merges stopped.
 #[tokio::test]
-async fn a_live_copy_of_a_body_with_no_sighting_is_no_new_event() {
+async fn a_live_copy_of_a_body_with_no_copy_is_no_new_event() {
     const OFF: &str = "provenance off";
     let events = synthetic(3);
     let today = u16::try_from(SEAL_MS / 86_400_000).unwrap();
-    for case in UNSIGHTED.into_iter().chain([OFF]) {
+    for case in NO_COPY.into_iter().chain([OFF]) {
         let db = TempDb::new().await;
         stop_merges(&db).await;
         let relay = relays(&db, 1).await[0];
@@ -612,7 +606,7 @@ async fn a_live_copy_of_a_body_with_no_sighting_is_no_new_event() {
         if case == OFF {
             testkit::provenance_off(&mut epoch);
         } else {
-            unsighted(&db, case, &events[0]).await;
+            leave_no_copy(&db, case, &events[0]).await;
         }
         for e in &events {
             let a = admit_by(&Recent::default(), e, relay, NOW_MS).unwrap();
@@ -641,25 +635,25 @@ async fn a_live_copy_of_a_body_with_no_sighting_is_no_new_event() {
     }
 }
 
-// Property: the known read names exactly the ids whose sighting is at the second of the key, each once, whatever the
+// Property: the known read names exactly the ids whose copy is at the second of the key, each once, whatever the
 // relay, the method and the number of its rows; another id of a second that has some is not known. The read of a need
-// list names the ids with a sighting, with their second and kind; one with a row in `id_index` alone, as after a prune
+// list names the ids with a copy, with their second and kind; one with a row in `id_index` alone, as after a prune
 // of its month, is not known, but with provenance `off`, where that locator says it. Nothing asked reads nothing. Source
-// of truth: SQL on `sightings` and `id_index`.
+// of truth: SQL on `presence_changes` and `id_index`.
 #[tokio::test]
 async fn known_read_equals_the_record() {
     const FROM: u64 = 1_796_688_000;
     let db = TempDb::new().await;
     let ch = db.clickhouse();
-    for table in ["sightings", "id_index"] {
+    for table in ["presence_changes", "id_index"] {
         let stop = format!("SYSTEM STOP MERGES {table}");
         ch.query(&stop).execute().await.unwrap();
     }
     // 400 ids over 100 s; the first 100 in two parts, from another relay by another method.
     for (relay, method, n) in [(1, "req", 400), (2, "live", 100)] {
         ch.query(&format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-             SELECT {FROM} + number % 100, SHA256(toString(number)), {relay}, '{method}', 0, now64(3), 20796, \
+            "INSERT INTO presence_changes (created_at, id, relay, method, access, noticed_at, insert_day, kind) \
+             SELECT {FROM} + number % 100, SHA256(toString(number)), {relay}, '{method}', 'anon', now64(3), 20796, \
              number % 7 FROM numbers({n})"
         ))
         .execute()
@@ -674,7 +668,7 @@ async fn known_read_equals_the_record() {
         .unwrap();
     }
     let rows: Vec<(String, u64, u16)> = ch
-        .query("SELECT hex(id), any(created_at), any(kind) FROM sightings GROUP BY id")
+        .query("SELECT hex(id), any(created_at), any(kind) FROM presence_changes GROUP BY id")
         .fetch_all()
         .await
         .unwrap();
@@ -732,7 +726,7 @@ async fn known_read_equals_the_record() {
 }
 
 // Property: an event of a crowded second costs the other keys of a read nothing: the read of both together takes the
-// granules of each alone. Source of truth: the granules that ClickHouse says it read, over a second with 200,000 sightings
+// granules of each alone. Source of truth: the granules that ClickHouse says it read, over a second with 200,000 copies
 // (98 granules) and an hour with one a second.
 #[tokio::test]
 async fn a_crowded_second_costs_the_others_nothing() {
@@ -742,8 +736,8 @@ async fn a_crowded_second_costs_the_others_nothing() {
     for (rows, at) in [(200_000, "0"), (3_600, "number")] {
         let from = if at == "0" { CROWDED } else { NOW };
         let sql = format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-             SELECT {from} + {at}, SHA256(toString({from} + number)), 1, 'live', 0, now64(3), 20796, 1 \
+            "INSERT INTO presence_changes (created_at, id, relay, method, access, noticed_at, insert_day, kind) \
+             SELECT {from} + {at}, SHA256(toString({from} + number)), 1, 'live', 'anon', now64(3), 20796, 1 \
              FROM numbers({rows})"
         );
         db.clickhouse().query(&sql).execute().await.unwrap();
@@ -751,7 +745,7 @@ async fn a_crowded_second_costs_the_others_nothing() {
     let keys = async |of: &str| -> Vec<Key> {
         pairs(
             &db,
-            &format!("SELECT created_at, hex(id) FROM sightings WHERE {of}"),
+            &format!("SELECT created_at, hex(id) FROM presence_changes WHERE {of}"),
         )
         .await
         .into_iter()
@@ -778,7 +772,7 @@ async fn a_crowded_second_costs_the_others_nothing() {
         .query_log(
             "SELECT ProfileEvents['SelectedMarks'] FROM system.query_log WHERE current_database = ? \
              AND type = 'QueryFinish' AND query_kind = 'Select' \
-             AND startsWith(query, 'SELECT created_at, id, any(kind) AS kind FROM sightings') \
+             AND startsWith(query, 'SELECT created_at, id, any(kind) AS kind FROM presence_changes') \
              ORDER BY event_time_microseconds",
             3,
         )
@@ -787,13 +781,13 @@ async fn a_crowded_second_costs_the_others_nothing() {
     assert_eq!(marks[2], marks[0] + marks[1], "{marks:?}");
 }
 
-/// The rows that each read of `sightings` for a need list took, in order: whether it was by the seconds of the piece, and
+/// The rows that each read of `presence_changes` for a need list took, in order: whether it was by the seconds of the piece, and
 /// how many. `n` reads must have run.
 async fn list_reads(db: &TempDb, n: usize) -> Vec<(bool, u64)> {
     db.query_log(
         "SELECT query LIKE '%created_at >= %', read_rows FROM system.query_log WHERE current_database = ? \
          AND type = 'QueryFinish' AND query_kind = 'Select' \
-         AND startsWith(query, 'SELECT created_at, id, any(kind) AS kind FROM sightings') \
+         AND startsWith(query, 'SELECT created_at, id, any(kind) AS kind FROM presence_changes') \
          ORDER BY event_time_microseconds",
         n,
     )
@@ -812,8 +806,8 @@ async fn a_need_list_reads_the_shorter_way() {
     let db = TempDb::new().await;
     for (table, row) in [
         (
-            "sightings (created_at, id, relay, method, src, first_seen, ins, kind)",
-            "at, SHA256(toString(number)), 1, 'live', 0, now64(3), 20796, 1",
+            "presence_changes (created_at, id, relay, method, access, noticed_at, insert_day, kind)",
+            "at, SHA256(toString(number)), 1, 'live', 'anon', now64(3), 20796, 1",
         ),
         // The last id of the month has no row.
         (
@@ -866,7 +860,7 @@ async fn a_need_list_reads_the_shorter_way() {
     assert!(reads.iter().all(|(_, rows)| *rows < 20_000), "{reads:?}");
 }
 
-// Property: a need list has one answer whatever its piece, so whichever way it is read: each id with a sighting, of any
+// Property: a need list has one answer whatever its piece, so whichever way it is read: each id with a copy, of any
 // relay, also one whose event is of a second outside of the piece, which is then not asked again in each session; none of
 // a pruned event, whose row in the locator stays, nor one that shares its first 8 bytes with a stored one. An id in the
 // piece that the locator lacks is known too. Random windows over a random record of two months, with a list of more ids
@@ -889,8 +883,8 @@ async fn a_need_list_has_one_answer_for_every_piece() {
                 "INSERT INTO id_index SELECT substring(id, 1, 8), at, kind, 'abcd' FROM ({events}) WHERE number % 3 = {part}"
             ),
             format!(
-                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-                 SELECT at, id, relay, 'req', 0, now64(3), 20796, kind FROM ({events}) \
+                "INSERT INTO presence_changes (created_at, id, relay, method, access, noticed_at, insert_day, kind) \
+                 SELECT at, id, relay, 'req', 'anon', now64(3), 20796, kind FROM ({events}) \
                  ARRAY JOIN range(1, 2 + number % 3) AS relay WHERE number % 7 != 0 AND (number + relay) % 3 = {part}"
             ),
         ] {
@@ -996,8 +990,8 @@ async fn a_need_list_reads_no_range_of_many_months() {
         "toUInt64(toUnixTimestamp(addMonths(toDateTime(1754006400, 'UTC'), number % 16)) + number)";
     for (table, row) in [
         (
-            "sightings (created_at, id, relay, method, src, first_seen, ins, kind)",
-            "SHA256(toString(number)), 1, 'req', 0, now64(3), 20796, 1",
+            "presence_changes (created_at, id, relay, method, access, noticed_at, insert_day, kind)",
+            "SHA256(toString(number)), 1, 'req', 'anon', now64(3), 20796, 1",
         ),
         (
             "id_index (created_at, id8, kind, pk4)",
@@ -1036,507 +1030,11 @@ async fn pairs(db: &TempDb, sql: &str) -> Vec<(u64, EventId)> {
     rows.into_iter().map(|(c, id)| (c, event_id(&id))).collect()
 }
 
-// Property: the local set of a relay is the (created_at, id) of every sighting of this installation (`src = 0`) of that
-// relay in the range, sorted, with no imported one; with provenance `off` it is every body of the range. With a list of
-// kinds it holds these alone. Source of truth: SQL on `sightings` and `events`.
-#[tokio::test]
-async fn local_set_equals_the_record() {
-    let db = TempDb::new().await;
-    let relays = relays(&db, 3).await;
-    let events = synthetic(60);
-    let mut w = db.writer().await;
-    let mut epoch = testkit::epoch(1);
-    let mut map = Recent::default();
-    let by = db.store();
-    for (i, e) in events.iter().enumerate().skip(1) {
-        // Relay 0 serves every event, relay 1 every second one; relay 2 none.
-        for (k, &r) in relays[..2].iter().enumerate() {
-            if k == 0 || i % 2 == 0 {
-                let a = admit_by(&map, e, r, NOW_MS).unwrap();
-                stage(&mut map, by, a, &mut epoch).await;
-            }
-        }
-    }
-    w.commit(&sealed(epoch)).await.unwrap();
-    // Event 0 only from an import (src 5) by relay 0: its body is stored, it is no answer of relay 0 to us.
-    let imported = &events[0];
-    store_body_only(&db, imported, "full", 20_000).await;
-    db.clickhouse()
-        .query(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-             VALUES (?, unhex(?), ?, 'import', 5, 0, 20000, ?)",
-        )
-        .bind(imported.created_at)
-        .bind(hex::encode(imported.id.0))
-        .bind(relays[0].0)
-        .bind(imported.kind.0)
-        .execute()
-        .await
-        .unwrap();
-
-    let from = events.iter().map(|e| e.created_at).min().unwrap();
-    let to = events.iter().map(|e| e.created_at).max().unwrap() + 1;
-    let kinds = [events[1].kind];
-    let collect = db.store_as("collect").await;
-    for only in [None, Some(&kinds[..])] {
-        let of_kinds = only.map_or_else(String::new, |k| format!("AND kind = {}", k[0].0));
-        let read = async |table: &str| {
-            let sql = format!(
-                "SELECT DISTINCT created_at, hex(id) FROM {table} {of_kinds} \
-                 AND created_at >= {from} AND created_at < {to} ORDER BY created_at, id"
-            );
-            pairs(&db, &sql).await
-        };
-        for r in &relays {
-            let ids = read(&format!("sightings WHERE relay = {} AND src = 0", r.0)).await;
-            let got = relay_ids(&collect, (from, to), (*r, Access::Anon), only, usize::MAX).await;
-            assert_eq!(got.unwrap(), NewestIds { from, ids }, "{r:?} {only:?}");
-        }
-        let ids = read("events WHERE true").await;
-        assert!(only.is_some() || ids.len() == events.len());
-        let got = stored_ids(&collect, (from, to), only, usize::MAX).await;
-        assert_eq!(got.unwrap(), NewestIds { from, ids }, "{only:?}");
-    }
-}
-
-// Property: a set with a bound is the newest part of the range: at most so many ids, of whole seconds, and `from` says
-// down to where it is whole. A second with more ids than the bound is given whole, alone with what lies above it; a set
-// that fits goes down to the start of the range. Source of truth: the lists made here by hand.
-#[tokio::test]
-async fn local_set_is_the_newest_part() {
-    const FROM: u64 = 1_796_688_000;
-    let db = TempDb::new().await;
-    // The ids of each second from `FROM` on.
-    let counts = [3_u64, 0, 2, 4, 1, 0];
-    let mut all: Vec<(u64, EventId)> = Vec::new();
-    for (second, n) in (FROM..).zip(counts) {
-        for i in 0..n {
-            let byte = u8::try_from((second - FROM) * 16 + i).unwrap();
-            let id = EventId([byte; 32]);
-            all.push((second, id));
-            db.clickhouse()
-                .query(&format!(
-                    "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-                     VALUES ({second}, unhex('{}'), 1, 'req', 0, now64(3), 20796, 1)",
-                    hex::encode(id.0)
-                ))
-                .execute()
-                .await
-                .unwrap();
-            let e = Event {
-                id,
-                created_at: second,
-                ..synthetic(1).remove(0)
-            };
-            store_body_only(&db, &e, "full", 20_000).await;
-        }
-    }
-    all.sort_unstable();
-    let range = (FROM, FROM + 6);
-    // The bound, and the first second of the part.
-    for (most, from) in [
-        (1, 4),
-        (2, 4),
-        (4, 4),
-        (5, 3),
-        (6, 3),
-        (7, 1),
-        (9, 1),
-        (10, 0),
-        (99, 0),
-    ] {
-        let from = FROM + from;
-        let ids = all.iter().filter(|(at, _)| *at >= from).copied().collect();
-        let want = NewestIds { from, ids };
-        let of_relay = relay_ids(db.store(), range, FIRST, None, most).await;
-        assert_eq!(of_relay.unwrap(), want, "at most {most}");
-        let of_all = stored_ids(db.store(), range, None, most).await;
-        assert_eq!(of_all.unwrap(), want, "at most {most}");
-    }
-    // Below the newest second its next one has 4 ids, more than the bound.
-    let below = relay_ids(db.store(), (FROM, FROM + 4), FIRST, None, 3).await;
-    let ids = all.iter().filter(|(at, _)| *at == FROM + 3).copied();
-    let want = NewestIds {
-        from: FROM + 3,
-        ids: ids.collect(),
-    };
-    assert_eq!(below.unwrap(), want);
-}
-
-// Property: the local set of a relay has no id that the relay lost and has not given again, and every other one. Lost:
-// a `gone` row with no later `back`, or a `created_at` in the range `[t_from, t_min)` of a horizon. Not lost: an id
-// below the start of the audited window, one at `t_min`, one that came back, one that the relay gave after the removal
-// or in the same millisecond, by a method that had not given it before, a kind of the restricted set below a horizon,
-// one of a kind that the audit of the horizon did not ask, one that only authenticated sessions got below an anonymous
-// horizon, and an id that another relay lost. A `back` in the millisecond of a removal is not after it; one of a session
-// that began before the audit and ended after its start is, and so is a sighting that came while the audit ran. An id that
-// only an import gave is not in it. So also for a part of the range, and with a bound. Each reader has a set of its
-// own: an id that came back behind the login alone is back for no session with no key. `lost_ids` gives the others
-// that the relay gave, of the seconds that it is asked, and asks for no second of a relay that lost nothing. Source of
-// truth: the lists below, made by hand from docs/spec/data.md#presence.
-#[tokio::test]
-async fn local_set_excludes_removed() {
-    const FROM: u64 = 1_796_688_000;
-    // The first sightings, an audit, a second one, a third one.
-    const T: [i64; 4] = [
-        1_796_700_000_000,
-        1_796_701_000_000,
-        1_796_702_000_000,
-        1_796_703_000_000,
-    ];
-    let db = TempDb::new().await;
-    let ch = db.clickhouse();
-    ch.query("SYSTEM STOP MERGES sightings")
-        .execute()
-        .await
-        .unwrap();
-    // The event `n`: `created_at` is `FROM + n`, each byte of its id is `n`.
-    let key = |n: u8| (FROM + u64::from(n), EventId([n; 32]));
-    let sighting = async |n: u8, relay: u32, method: &str, src: u16, seen: i64| {
-        let kind = match n {
-            3 => 1059,
-            20 => 7,
-            _ => 1,
-        };
-        ch.query(&format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-             SELECT {FROM} + {n}, unhex(repeat('{n:02x}', 32)), {relay}, '{method}', {src}, \
-             fromUnixTimestamp64Milli({seen}), 20796, {kind}"
-        ))
-        .execute()
-        .await
-        .unwrap();
-    };
-    let within = async |n: u8, relay: u32, (at, ended): (i64, i64), state: &str| {
-        ch.query(&format!(
-            "INSERT INTO transitions (created_at, id, relay, at, ended, state, session) \
-             SELECT {FROM} + {n}, unhex(repeat('{n:02x}', 32)), {relay}, fromUnixTimestamp64Milli({at}), \
-                    fromUnixTimestamp64Milli({ended}), '{state}', 1"
-        ))
-        .execute()
-        .await
-        .unwrap();
-    };
-    let transition = async |n: u8, relay: u32, at: i64, state: &str| {
-        within(n, relay, (at, at), state).await;
-    };
-    // Below `t_from` 0 and 1; in the range 2 to 9; from `t_min` on 10 to 15. Relay 1 gives 4 only after the audit.
-    for n in 0..16 {
-        let first = if n == 4 { T[1] + 1 } else { T[0] };
-        sighting(n, 1, "req", 0, first).await;
-        sighting(n, 2, "req", 0, T[0]).await;
-    }
-    sighting(16, 1, "import", 5, T[0]).await;
-    // Two audits found the same horizon.
-    for at in [T[0] + 1, T[1]] {
-        ch.query(&format!(
-            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) \
-             SELECT 1, fromUnixTimestamp64Milli({at}), 1, 'anon', {FROM} + 2, {FROM} + 10, 8"
-        ))
-        .execute()
-        .await
-        .unwrap();
-    }
-    transition(5, 1, T[2], "back").await;
-    // Announced for the first time after the audit; and the same method again, in a part that is not merged.
-    sighting(6, 1, "neg", 0, T[1] + 1).await;
-    sighting(7, 1, "req", 0, T[1] + 1).await;
-    // In the millisecond of a removal: a `back`, a first sighting below the horizon, one of an id with a `gone` row.
-    transition(8, 1, T[1], "back").await;
-    sighting(9, 1, "live", 0, T[1]).await;
-    sighting(17, 1, "req", 0, T[0]).await;
-    transition(17, 1, T[1], "gone").await;
-    sighting(17, 1, "live", 0, T[1]).await;
-    transition(12, 1, T[1], "gone").await;
-    transition(13, 1, T[1], "gone").await;
-    transition(13, 1, T[2], "back").await;
-    transition(14, 1, T[1], "gone").await;
-    transition(14, 1, T[2], "back").await;
-    transition(14, 1, T[3], "gone").await;
-    transition(15, 2, T[1], "gone").await;
-    // Two sessions at once: one that began first found 18 again; and 19 came by another method while its audit ran.
-    sighting(18, 1, "req", 0, T[0]).await;
-    transition(18, 1, T[2], "gone").await;
-    within(18, 1, (T[1], T[3]), "back").await;
-    sighting(19, 1, "req", 0, T[0]).await;
-    within(19, 1, (T[1], T[3]), "gone").await;
-    sighting(19, 1, "live", 0, T[2]).await;
-
-    // Relay 3 has an anonymous horizon above 20 to 23 whose audit asked no kind 7, and an authenticated one above 24.
-    for (n, method) in [
-        (20, "req"),
-        (21, "req"),
-        (22, "live_auth"),
-        (23, "live_auth"),
-        (23, "neg"),
-        (24, "req_auth"),
-    ] {
-        sighting(n, 3, method, 0, T[0]).await;
-    }
-    for (access, skipped, from) in [("anon", "[(7, 7)]", 20), ("auth", "[(20000, 29999)]", 24)] {
-        let to = if from == 20 { 24 } else { 25 };
-        ch.query(&format!(
-            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
-             SELECT 3, fromUnixTimestamp64Milli({}), 2, '{access}', {FROM} + {from}, {FROM} + {to}, 1, {skipped}",
-            T[1]
-        ))
-        .execute()
-        .await
-        .unwrap();
-    }
-
-    // Lost, and given again behind the login alone: it is back for that reader only.
-    sighting(25, 3, "req", 0, T[0]).await;
-    transition(25, 3, T[1], "gone").await;
-    sighting(25, 3, "live_auth", 0, T[2]).await;
-
-    let keys = |ns: &[u8]| ns.iter().map(|&n| key(n)).collect::<Vec<_>>();
-    let lists = [
-        (
-            FIRST,
-            keys(&[0, 1, 3, 4, 5, 6, 9, 10, 11, 13, 15, 17, 18, 19]),
-        ),
-        (
-            (RelayId(2), Access::Anon),
-            keys(&(0..15).collect::<Vec<u8>>()),
-        ),
-        ((RelayId(3), Access::Auth), keys(&[20, 22, 25])),
-        // A session with no key has not to find what the relay gave behind AUTH alone.
-        ((RelayId(3), Access::Anon), keys(&[20])),
-    ];
-    let collect = db.store_as("collect").await;
-    for (from, to) in [(FROM, FROM + 100), (FROM + 3, FROM + 9)] {
-        for (of, held) in &lists {
-            let inside = |k: &&(u64, EventId)| (from..to).contains(&k.0);
-            let ids = held.iter().filter(inside).copied().collect();
-            let got = relay_ids(&collect, (from, to), *of, None, usize::MAX).await;
-            assert_eq!(got.unwrap(), NewestIds { from, ids }, "{of:?}");
-        }
-    }
-    // The bound counts rows: those of 17, 15 and 14, which is lost, then the first of 13.
-    let got = relay_ids(&collect, (FROM, FROM + 18), FIRST, None, 4).await;
-    let want = NewestIds {
-        from: FROM + 14,
-        ids: keys(&[15, 17]),
-    };
-    assert_eq!(got.unwrap(), want);
-
-    let whole = (FROM, FROM + 100);
-    let (anon, auth) = (Access::Anon, Access::Auth);
-    for (relay, seconds, lost) in [
-        ((1, anon), 0..100, &[2, 7, 8, 12, 14][..]),
-        ((1, anon), 7..13, &[7, 8, 12]),
-        ((1, anon), 9..12, &[]),
-        ((2, anon), 0..100, &[15]),
-        ((3, auth), 0..100, &[21, 23, 24]),
-        ((3, anon), 0..100, &[21, 23, 25]),
-    ] {
-        let seconds = || seconds.map(|n| FROM + n).collect();
-        let got = lost_ids(&collect, (RelayId(relay.0), relay.1), whole, seconds).await;
-        assert_eq!(got.unwrap(), keys(lost), "{relay:?}");
-    }
-    let part = (FROM + 10, FROM + 14);
-    let got = lost_ids(&collect, (RelayId(2), anon), part, || {
-        panic!("it lost nothing here")
-    })
-    .await;
-    assert_eq!(got.unwrap(), []);
-}
-
-// Property: for each kind asked, `first_held` gives the oldest second of an id that the relay has, by the record and by
-// what the caller knows to be gone, and the ids below it that the record says removed: by a `gone` row or by a horizon
-// of that kind. A kind with nothing left has no second, one that the relay never gave has nothing. The read starts again
-// when half of the kinds are found, and names no id of that second twice. 1,000 ids of a kind at most, the oldest first.
-// An id that the relay gave behind AUTH alone is one of them for an authenticated session alone. Source of truth: the
-// rows below, by hand.
-#[tokio::test]
-async fn first_held_of_each_kind() {
-    const FROM: u64 = 1_796_688_000;
-    let db = TempDb::new().await;
-    // The id, its second and its kind; whether the record says it gone.
-    for (n, second, kind, gone) in [
-        (10, 0, 1, true),
-        (11, 1, 1, false),
-        (12, 2, 1, false),
-        (13, 3, 7, false),
-        (14, 5, 3, true),
-        (15, 5, 7, false),
-        (16, 8, 1, false),
-        (17, 9, 3, false),
-        (18, 0, 9, false),
-    ] {
-        let id = format!("{FROM} + {second}, unhex(repeat('{n:02x}', 32)), 1");
-        let mut rows = vec![format!(
-            "sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-             SELECT {id}, 'req', 0, toDateTime64('2026-12-08 00:00:00', 3, 'UTC'), 20795, {kind}"
-        )];
-        if gone {
-            rows.push(format!(
-                "transitions (created_at, id, relay, at, state, session) \
-                 SELECT {id}, toDateTime64('2026-12-09 00:00:00', 3, 'UTC'), 'gone', 1"
-            ));
-        }
-        for row in rows {
-            let sql = format!("INSERT INTO {row}");
-            db.clickhouse().query(&sql).execute().await.unwrap();
-        }
-    }
-    for sql in [
-        format!(
-            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
-             SELECT 1, toDateTime64('2026-12-09 00:00:00', 3, 'UTC'), 1, 'anon', {FROM}, {FROM} + 5, 1, \
-                    [(0, 6), (8, 65535)]"
-        ),
-        format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-             SELECT {FROM} + number, sipHash128(number) || sipHash128(number + 1), 2, 'req', 0, \
-                    toDateTime64('2026-12-08 00:00:00', 3, 'UTC'), 20795, 1 FROM numbers(1200)"
-        ),
-        "INSERT INTO transitions (created_at, id, relay, at, state, session) \
-         SELECT created_at, id, relay, toDateTime64('2026-12-09 00:00:00', 3, 'UTC'), 'gone', 1 FROM sightings \
-         WHERE relay = 2"
-            .to_owned(),
-        format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-             SELECT {FROM} + 4, unhex(repeat('13', 32)), 1, 'req_auth', 0, \
-                    toDateTime64('2026-12-08 00:00:00', 3, 'UTC'), 20795, 3"
-        ),
-    ] {
-        db.clickhouse().query(&sql).execute().await.unwrap();
-    }
-    let key = |n: u8, second: u64| (FROM + second, EventId([n; 32]));
-    let collect = db.store_as("collect").await;
-    let range = (FROM, FROM + 10_000);
-    let kinds = [1, 3, 6, 7].map(Kind);
-    let now_gone = [key(11, 1), key(17, 9)];
-    let got = first_held(&collect, (RelayId(1), Access::Anon), range, &kinds, |id| {
-        now_gone.contains(id)
-    });
-    let first = |at: Option<u64>, lost: &[(u64, EventId)]| FirstHeld {
-        at: at.map(|second| FROM + second),
-        lost: lost.to_vec(),
-    };
-    let want = [
-        (Kind(1), first(Some(2), &[key(10, 0)])),
-        (Kind(3), first(None, &[key(14, 5)])),
-        (Kind(6), first(None, &[])),
-        (Kind(7), first(Some(5), &[key(13, 3)])),
-    ];
-    assert_eq!(got.await.unwrap(), want.into());
-    let of = (RelayId(1), Access::Auth);
-    let got = first_held(&collect, of, range, &[Kind(3)], |id| now_gone.contains(id));
-    let behind_auth = [(Kind(3), first(Some(4), &[]))];
-    assert_eq!(got.await.unwrap(), behind_auth.into());
-
-    let got = first_held(
-        &collect,
-        (RelayId(2), Access::Anon),
-        range,
-        &kinds[..1],
-        |_| false,
-    );
-    let lost = got.await.unwrap().remove(&Kind(1)).unwrap().lost;
-    let seconds: Vec<u64> = lost.iter().map(|(at, _)| at - FROM).collect();
-    assert_eq!(seconds, (0..1_000).collect::<Vec<u64>>());
-}
-
-// Property (#2513): the read of the ids of one relay gets from ClickHouse the rows of that relay with `src = 0` and no
-// other, and gives each id once, in `created_at` then id order, also an id with rows of more than one method and one in
-// two parts not merged. An id that the relay gave only behind AUTH is one of them for an authenticated session alone. A
-// relay with imports and such ids alone gives an anonymous one an empty set, as a range with no row does. The reads run
-// as the user `collect`. Source of truth: `result_rows` of each read in `system.query_log` against the rows counted by
-// SQL; the ids by SQL.
-#[tokio::test]
-async fn relay_ids_reads_the_rows_of_one_relay() {
-    const FROM: u64 = 1_796_688_000;
-    let db = TempDb::new().await;
-    let ch = db.clickhouse();
-    ch.query("SYSTEM STOP MERGES sightings")
-        .execute()
-        .await
-        .unwrap();
-    // Each insert is one part: the method, `src`, the relay, and the ids. Relay 2 has most rows of the window.
-    let parts = [
-        ("live", 0, 1, "numbers(300)"),
-        ("live", 0, 1, "numbers(100)"),
-        ("req", 0, 1, "numbers(200, 200)"),
-        ("neg", 0, 1, "numbers(250, 100)"),
-        ("live", 0, 2, "numbers(20000)"),
-        ("import", 5, 1, "numbers(390, 100)"),
-        ("import", 5, 3, "numbers(100)"),
-        // Ids that the relays gave only behind AUTH, and one that relay 1 gave without it too.
-        ("req_auth", 0, 1, "numbers(5000, 100)"),
-        ("live_auth", 0, 1, "numbers(1)"),
-        ("neg_auth", 0, 3, "numbers(100)"),
-    ];
-    for (method, src, relay, ids) in parts {
-        ch.query(&format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-             SELECT {FROM} + number % 6, SHA256(toString(number)), {relay}, '{method}', {src}, now64(3), 20796, 1 \
-             FROM {ids}"
-        ))
-        .execute()
-        .await
-        .unwrap();
-    }
-    let anonymous = [(1, true), (2, true), (3, false)].map(|(r, some)| (r, Access::Anon, some));
-    let behind = [(1, true), (3, true)].map(|(r, some)| (r, Access::Auth, some));
-    let (from, to) = (FROM + 1, FROM + 5);
-    let collect = db.store_as("collect").await;
-    let mut want_rows = Vec::new();
-    for (r, access, some) in anonymous.into_iter().chain(behind) {
-        let of = (RelayId(r), access);
-        let set = relay_ids(&collect, (from, to), of, None, usize::MAX).await;
-        let seen = match access {
-            Access::Anon => " AND NOT endsWith(toString(method), '_auth')",
-            Access::Auth => "",
-        };
-        let ids = pairs(
-            &db,
-            &format!(
-                "SELECT DISTINCT created_at, hex(id) FROM sightings WHERE created_at >= {from} AND created_at < {to} \
-                 AND relay = {r} AND src = 0{seen} ORDER BY created_at, id"
-            ),
-        )
-        .await;
-        assert_eq!(!ids.is_empty(), some, "{of:?}");
-        assert_eq!(set.unwrap(), NewestIds { from, ids }, "{of:?}");
-        let rows: u64 = ch
-            .query(&format!(
-                "SELECT count() FROM (SELECT 1 FROM sightings WHERE created_at >= {from} AND created_at < {to} \
-                 AND relay = {r} AND src = 0{seen})"
-            ))
-            .fetch_one()
-            .await
-            .unwrap();
-        want_rows.push(rows);
-    }
-    // 700 rows of relay 1 with `src` 0, 4 of each 6 in the range: more than its 400 ids there.
-    assert!(want_rows[0] > 400 && want_rows[1] > 10 * want_rows[0] && want_rows[2] == 0);
-    assert!(want_rows[3] > want_rows[0] && want_rows[4] > 0);
-    let empty = relay_ids(&collect, (FROM + 6, FROM + 60), FIRST, None, usize::MAX).await;
-    assert_eq!(empty.unwrap().ids, []);
-    want_rows.push(0);
-
-    let read: Vec<u64> = db
-        .query_log(
-            &format!(
-                "SELECT result_rows FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-                 AND query_kind = 'Select' AND endsWith(user, '_collect') AND has(tables, '{}.sightings') \
-                 AND startsWith(query, 'SELECT created_at, id FROM') ORDER BY event_time_microseconds",
-                db.name()
-            ),
-            6,
-        )
-        .await;
-    assert_eq!(read, want_rows);
-}
-
-// Property: a copy of an id in the map writes one `sightings` row and no `events` row, with no known read, and
-// the map gives the `KnownId` of the stored body. Source of truth: the body rows, the sightings and the query log of
+// Property: a copy of an id in the map writes one copy and no `events` row, with no known read, and
+// the map gives the `KnownId` of the stored body. Source of truth: the body rows, the copies and the query log of
 // ClickHouse.
 #[tokio::test]
-async fn known_id_writes_sighting_only() {
+async fn known_id_writes_a_copy_only() {
     let db = TempDb::new().await;
     stop_merges(&db).await;
     let relays = relays(&db, 2).await;
@@ -1549,7 +1047,7 @@ async fn known_id_writes_sighting_only() {
     let a = admit_by(&map, &e, relays[0], NOW_MS).unwrap();
     assert_eq!(stage(&mut map, by, a, &mut epoch).await, Seen::New);
     w.commit(&sealed(epoch)).await.unwrap();
-    // The id was not in the map: one known read found no sighting.
+    // The id was not in the map: one known read found no copy.
     assert_eq!(known_reads(&db, 1).await, 1);
     let bodies: u64 = db
         .clickhouse()
@@ -1575,7 +1073,7 @@ async fn known_id_writes_sighting_only() {
     assert_eq!((bodies, after), (1, 1));
     assert_eq!(known_reads(&db, 1).await, 1);
     assert_eq!(
-        sighting_relays(&db, &e.id).await,
+        copy_relays(&db, &e.id).await,
         vec![relays[0].0, relays[1].0]
     );
     let known = map.known_id(&e.id).unwrap();
@@ -1593,7 +1091,6 @@ fn skip_copy(map: &mut Recent, e: &Event, relay: RelayId, recv_ms: i64) -> bool 
     let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay,
-        session: SessionId(1_001),
         method: Method::Live,
         access: Access::Anon,
         raw: raw.clone().into(),
@@ -1608,7 +1105,7 @@ fn skip_copy(map: &mut Recent, e: &Event, relay: RelayId, recv_ms: i64) -> bool 
     map.skip(&parse(&raw).unwrap().event)
 }
 
-/// What the NIP-77 need split sees of `id`: (present, so not fetched; citable by a `neg` sighting).
+/// What the NIP-77 need split sees of `id`: (present, so not fetched; citable as announced).
 fn need(map: &Recent, id: &EventId) -> (bool, bool) {
     let known = map.known_id(id).is_some();
     (known || map.skipped(id), known)

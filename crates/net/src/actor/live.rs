@@ -14,19 +14,20 @@ use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::policy::KindList;
-use bigbrotr_core::refusal::{Closed, Pause};
+use bigbrotr_core::reading::{End, Reason};
+use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::retry;
 use bigbrotr_core::{Access, Method};
 use bytes::Bytes;
-use futures_util::{FutureExt, StreamExt};
+use futures_util::StreamExt;
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::status::{Counted, Rate, ReqFilter, Socket as SocketState};
 use super::{
-    Control, Cost, Ctx, Deliveries, FirstAnswer, Ladder, OwnFault, Report, Running, SlotWait, Stop,
-    spread, stop_signal, write,
+    Control, Cost, Ctx, Deliveries, FirstAnswer, Ladder, OwnFault, Report, Running, Stop, spread,
+    stop_signal, write,
 };
 use crate::addr::{Kind, RequestSlot};
 use crate::auth::Nip42;
@@ -45,18 +46,6 @@ pub(super) const EOSE_WAIT: Duration = Duration::from_secs(30);
 /// A `NOTICE` names no subscription, so the `EOSE` of the `REQ` before it can still come for this long (start value);
 /// with none, the relay did not take the list of the live `REQ`.
 const NOTICE_WAIT: Duration = Duration::from_secs(5);
-/// The recovery `REQ` starts this long before the end of the live coverage: the usual clock error of relays and
-/// authors (start value).
-const RECOVERY_MARGIN_S: u64 = 120;
-/// The recovery `REQ` asks this far past its time: a relay takes an event dated ahead of its clock, strfry by default up
-/// to 900 s, and the live `REQ`, which asks no stored event, never gives one that came during the gap.
-const RECOVERY_AHEAD_S: u64 = 900;
-/// The live sessions that messages above the message limit may end in `LIVE_DROPS_SPAN`: past them the running live
-/// session holds the gap and reads on, so a relay cannot make session rows faster than this
-/// (docs/spec/config.md#event-size). The count and the span of the no-thrash rule (docs/spec/collect.md#live, rule 3),
-/// start values.
-const LIVE_DROPS: usize = 2;
-const LIVE_DROPS_SPAN: Duration = Duration::from_secs(3_600);
 /// The fixed refusals of a filter that the relay had taken, in `LATE_REFUSALS_SPAN`, after which the next connection
 /// asks it again; the next one counts as a filter that the relay does not take, or a relay that takes a `REQ` only to
 /// close it would get a new connection for each (docs/spec/collect.md#live-filter, start values).
@@ -67,13 +56,14 @@ const LATE_REFUSALS_SPAN: Duration = Duration::from_secs(86_400);
 const THRASH_PASSES: usize = 3;
 const THRASH_SPAN: Duration = Duration::from_secs(3_600);
 const THRASH_CLOSE: Duration = Duration::from_secs(3_600);
-/// A live session open this long ends `ok`, and a new subscription on the same socket follows with its recovery.
+/// A reading open this long ends, and a new subscription follows on the same socket: its filter has the kinds of now.
 const RENEW: Duration = Duration::from_secs(24 * 3_600);
 
-/// The subscription ids of the actor: digits, letters and `-` only (`ClientMsg`). The first live subscription and the
-/// first recovery of a socket have the ids `LIVE` and `GAP`, the next ones `sub_id` (docs/spec/collect.md#live).
+/// A live reading says so often how far it got: a kill loses no more of what it claims.
+const SO_FAR: Duration = Duration::from_secs(3_600);
+
+/// The first live subscription of a socket; the next ones have a number (`sub_id`).
 const LIVE: &str = "live";
-const GAP: &str = "gap";
 
 /// The live part of the actor.
 pub(super) struct Actor<R> {
@@ -90,12 +80,6 @@ pub(super) struct Actor<R> {
     passes: VecDeque<Duration>,
     /// The end of the no-thrash hour: the live subscription stays closed until then, across sockets.
     quiet_until: Option<Duration>,
-    /// The start of the live coverage gap that no recovery `REQ` got an `EOSE` for.
-    gap_from_ms: Option<i64>,
-    /// The number of the last live subscription: a live `REQ` after a `CLOSE`, a `CLOSED` or a new socket is a new
-    /// one. Only the subscription that waited for its answer at a recovery request reads the time from that request
-    /// on when its session starts (`Conn::gap_waits`, `Live::reads_gap`).
-    live_sub: u64,
     /// The failures of the current run, and the clock time of its first (docs/spec/collect.md#backoff). `failing_for`:
     /// how long a run that an earlier process began had lasted at the start of this one.
     failures: u32,
@@ -107,12 +91,9 @@ pub(super) struct Actor<R> {
     not_before_ms: Option<i64>,
     /// Violations in a row.
     violations: u32,
-    /// The clock times of the live sessions that messages above the limit ended, in the last `LIVE_DROPS_SPAN`.
-    live_drops: VecDeque<Duration>,
     /// The clock times of the fixed refusals of a filter that the relay had taken (`LATE_REFUSALS`).
     late_refusals: VecDeque<Duration>,
-    /// The messages that came while no live session ran and that no other session counts (`count`): the next live
-    /// session counts them, also one of a later socket.
+    /// The messages of a socket that ended before its reading began: the next one counts them.
     held: Cost,
     /// The `EVENT` messages of the live socket in the span of the live rate that runs.
     rate: Rate,
@@ -129,8 +110,6 @@ enum Next {
     Permit(Option<Permit>),
     /// The bytes of the message pool that its frame waits for.
     Pooled(Option<Permit>),
-    /// The answer to the slot that a request waits for.
-    Slot(Result<RequestSlot, Pause>),
     /// A timer or a wish of collect: the next turn of the loop sees what it is.
     Turn,
     /// `stop`, or the handle dropped.
@@ -155,8 +134,7 @@ enum After {
     Own(OwnFault),
 }
 
-/// Why a live session ended `interrupted`: the `cause` of its one log line, so that an operator sees why a relay
-/// keeps losing its live session without reading the `filter` column of `sessions`.
+/// Why a live reading ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cause {
     /// The relay closed the socket: a close frame, or the end of the stream after it.
@@ -180,6 +158,11 @@ enum Cause {
     PauseLimit,
     /// The actor sent `CLOSE`: `Handle::live`, or the no-thrash hour.
     LiveClosed,
+    /// It goes on as another one: a new subscription after `RENEW`, or the relay took a login.
+    Renewal,
+    Login,
+    /// The program ends as it should (`Stop::Clean`).
+    End,
 }
 
 impl Cause {
@@ -198,8 +181,27 @@ impl Cause {
             | Cause::Stop
             | Cause::MachineSlept
             | Cause::PauseLimit
-            | Cause::LiveClosed => None,
+            | Cause::LiveClosed
+            | Cause::Renewal
+            | Cause::Login
+            | Cause::End => None,
         }
+    }
+}
+
+impl Cause {
+    /// The reason of the row; `None`: the program ended it as it should.
+    fn why(self) -> Option<Reason> {
+        Some(match self {
+            Cause::CloseFrame | Cause::ReadError | Cause::MissedPongs | Cause::SendFailed => {
+                Reason::ConnectionLost
+            }
+            Cause::MessageLimit | Cause::Violation => Reason::BadEvents,
+            Cause::Closed(word) => Reason::Said(word),
+            Cause::MachineSlept | Cause::PauseLimit | Cause::LiveClosed => Reason::Paused,
+            Cause::BroadFiltersRefused | Cause::Stop => Reason::Stopped,
+            Cause::Renewal | Cause::Login | Cause::End => return None,
+        })
     }
 }
 
@@ -218,6 +220,9 @@ impl std::fmt::Display for Cause {
             Cause::Stop => "stop",
             Cause::PauseLimit => "pause_limit",
             Cause::LiveClosed => "live_closed",
+            Cause::Renewal => "renewal",
+            Cause::Login => "login",
+            Cause::End => "end",
         };
         f.write_str(name)
     }
@@ -245,20 +250,11 @@ struct Live {
     taken: bool,
     /// The clock time of the first `NOTICE` after the last `REQ` that refused nothing.
     noticed: Option<Duration>,
-    session: Option<Running>,
-    /// The `req` session of the events that came before `EOSE`.
-    early: Option<Running>,
-    /// The next live session before its row: after the pause limit ended one (the 60 s restart), or after a renewal
-    /// until the new `EOSE`. The copies read in that time are `live` copies that carry its id, and no session covers
-    /// them (docs/spec/collect.md#live, rule 2); the session opens with this id, or ends before its start
-    /// (`Actor::end_waiting`).
-    next: Option<Running>,
+    /// A reading runs: what comes from its start on is heard. It starts with the `EOSE`, or with the first event after
+    /// `EOSE_WAIT`, and again after the pause limit ended one. What comes while none runs is stored and claims nothing.
+    is_heard: bool,
     /// A live `REQ` went out and no `CLOSE` or `CLOSED` ended it.
     subscribed: bool,
-    /// `Conn::gap_waits` of a recovery that got its `EOSE` first: the gap start is the request time of that recovery,
-    /// and the session of this subscription ends that gap when it starts. A later subscription has another number
-    /// and ends nothing.
-    reads_gap: Option<u64>,
     /// A refused `NOTICE` answered the `REQ` that waits: a further `NOTICE` refuses it no more, so a flood of them
     /// gives one pause and one report.
     refused: bool,
@@ -279,15 +275,13 @@ impl Live {
     /// An event of `sub` at the clock time `now` comes before the first answer: no `EOSE` came, and `EOSE_WAIT` has
     /// not passed.
     fn waits_at(&self, now: Duration) -> bool {
-        self.session.is_none()
-            && self.unanswered > 0
-            && now.saturating_sub(self.asked_at) < EOSE_WAIT
+        !self.is_heard && self.unanswered > 0 && now.saturating_sub(self.asked_at) < EOSE_WAIT
     }
 
     /// The last `REQ` waits for its first answer: no `EOSE`, no `CLOSED`, no event. A `NOTICE` that reads as a refusal
     /// does not end the wait: it names no request, and one about the kinds of a list can have the same words.
     fn waits(&self) -> bool {
-        self.subscribed && self.unanswered > 0 && self.session.is_none() && !self.taken
+        self.subscribed && self.unanswered > 0 && !self.is_heard && !self.taken
     }
 
     /// The last `REQ` lists kinds and waits: the relay did not take the list yet.
@@ -314,33 +308,15 @@ struct Keepalive {
 struct Conn {
     socket: Socket,
     live: Live,
-    /// The recovery `REQ` and its session.
-    gap: Option<Running>,
-    /// The subscription id of the last recovery `REQ` of the socket, and the count of them: each has its own id, so
-    /// a frame of an earlier one, which a relay can send after the next `REQ`, answers nothing.
-    gap_sub: String,
-    gap_reqs: u32,
-    /// As `Live::refused`, for the recovery `REQ`.
-    gap_refused: bool,
-    /// While the recovery runs: the earliest time, at or after its request, that no live session read; `None` while
-    /// a session has read from the request on. It is the gap start that the recovery's `EOSE` leaves. The request
-    /// time when no session ran then; else the first end of a session after it. A session that the 60 s restart
-    /// opens later did not read the time before its start, so it moves nothing.
-    gap_unread: Option<i64>,
-    /// While the recovery runs: the number of the live subscription (`Actor::live_sub`) that waited for the answer
-    /// to its `REQ` when the recovery `REQ` went out. It was open at the relay from before the request, so its
-    /// session reads the time from the request on (`start_live`).
-    gap_waits: Option<u64>,
+    /// What the socket brought since the last reading ended; the reading that runs has its start.
+    s: Running,
+    /// The clock time at which the reading that runs says how far it got (`SO_FAR`).
+    so_far_at: Option<Duration>,
     ping: Keepalive,
     /// The clock time of the next live subscription, while a pause of the host keeps it from going out.
     resubscribe_at: Option<Duration>,
-    /// The live `REQ` and the recovery `REQ` that wait for their slot under the host ceiling, the live one first
-    /// (docs/spec/collect.md#req-walk, rule 6). The socket is read while they wait, so a frame of their subscription
-    /// that comes before they go out answers nothing.
+    /// A live `REQ` goes out at the next turn of the loop, after the pause of the host.
     want_live: bool,
-    want_gap: bool,
-    /// The wait for the slot of the next of them; dropped with the socket, so a stop while it waits counts nothing.
-    slot: Option<SlotWait>,
     /// Unix milliseconds of the last frame: proof that the relay was there.
     last_frame_ms: i64,
     /// How far the wall clock was ahead of the clock that stands still in a sleep, at the last look (`Actor::slept`).
@@ -348,8 +324,6 @@ struct Conn {
     /// A send failed or ran out of time: what the socket holds of it is unknown, so nothing more is written on it
     /// and it only drops.
     broken: bool,
-    /// The subscription of the message above the limit whose `Head` mark came and whose `Tail` did not.
-    dropping: Option<String>,
     /// The spans in which the socket was not read.
     pauses: Pauses,
     /// A text message read and not yet parsed, with its arrival time: it waits for its live permit. One that waits when
@@ -383,30 +357,15 @@ struct AuthWait {
     at: Duration,
     /// The time since then in which the socket was not read: a brake of ours, as `Live::unread`.
     unread: Duration,
-    /// The prefix of the `CLOSED` that refused the live `REQ`, when the relay refused it: it goes out once more after
-    /// `OK true`. A refused recovery needs no mark: its gap is still there (`Actor::gap_from_ms`).
-    live: Option<Closed>,
-}
-
-impl Conn {
-    /// A request of the socket waits for its answer and got no frame and no refused `NOTICE` yet: the live `REQ`
-    /// before its first event or `EOSE`, or the recovery `REQ` before its first event.
-    fn waits(&self) -> bool {
-        let live = self.live.unanswered > 0
-            && self.live.early.is_none()
-            && self.live.session.is_none()
-            && !self.live.refused;
-        live || (!self.gap_refused && self.gap.as_ref().is_some_and(|g| g.cost.messages == 0))
-    }
+    /// The word that refused the live `REQ`, which goes out once more after `OK true`.
+    refused: Closed,
 }
 
 impl<R: Resolve + Send + Sync + 'static> Actor<R> {
-    /// The live part of the actor of `ctx`, with the start of the relay's gap (`spawn`).
     pub(super) fn new(
         ctx: Ctx<R>,
         stopped: watch::Receiver<Option<Stop>>,
         control: watch::Receiver<Control>,
-        gap_from_ms: Option<i64>,
         ladder: Ladder,
     ) -> Self {
         // The status of an actor starts at `probe` (`Status::new`).
@@ -425,15 +384,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             control,
             passes: VecDeque::new(),
             quiet_until: None,
-            gap_from_ms,
-            live_sub: 0,
             failures: ladder.failures,
             first_failure: (ladder.failures > 0).then_some(now),
             failing_for: retry::failing_for(ladder.failures),
             unsigned: false,
             not_before_ms: ladder.next_attempt_ms,
             violations: 0,
-            live_drops: VecDeque::new(),
             late_refusals: VecDeque::new(),
             held: Cost::default(),
             rate: Rate::new(Duration::ZERO),
@@ -610,23 +566,16 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 listed: None,
                 taken: false,
                 noticed: None,
-                session: None,
-                early: None,
-                next: None,
+                is_heard: false,
                 subscribed: false,
-                reads_gap: None,
                 refused: false,
                 sub: LIVE.to_owned(),
                 subs: 1,
                 closed: false,
                 old_sub: None,
             },
-            gap: None,
-            gap_sub: GAP.to_owned(),
-            gap_reqs: 0,
-            gap_refused: false,
-            gap_unread: None,
-            gap_waits: None,
+            s: self.ctx.running(Access::Anon, Method::Live),
+            so_far_at: None,
             ping: Keepalive {
                 next: now + PING_EVERY,
                 waiting: false,
@@ -635,12 +584,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             },
             resubscribe_at: None,
             want_live: false,
-            want_gap: false,
-            slot: None,
             last_frame_ms: self.ctx.shared.clock.unix_ms(),
             ahead_ms: self.ctx.shared.clock.ahead_ms(),
             broken: false,
-            dropping: None,
             pauses: Pauses::new(now),
             pending: None,
             wants_pool: None,
@@ -652,6 +598,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             auth_wait: None,
             unsigned: false,
         };
+        c.s.cost = std::mem::take(&mut self.held);
         self.rate = Rate::new(now);
         let after = self.read_on(&mut c).await;
         // The bytes after the last frame: pings, marks, a frame not read to its end.
@@ -663,6 +610,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.count_pause(span);
         }
         self.ctx.note(|s| s.live_rate = 0.0);
+        self.held = c.s.cost;
         after
     }
 
@@ -681,22 +629,14 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             if let Some(after) = self.auth_late(c).await {
                 return after;
             }
-            // The recovery asks the kinds of the live `REQ`, so it waits until the relay took a list that is new to it.
-            let gap = c.want_gap && (!c.live.list_waits() || self.taken == Some(c.live.asks));
-            if c.slot.is_none() && (c.want_live || gap) {
-                c.slot = Some(self.ctx.slot());
-            }
-            // A slot that is there at once is taken before any frame: a request with room goes out when it is wanted,
-            // and the socket is read while one waits.
-            if let Some(slot) = c.slot.as_mut().and_then(FutureExt::now_or_never) {
-                c.slot = None;
-                if self.asked(c, slot).await.is_err() {
+            if c.want_live {
+                if self.ask(c).await.is_err() {
                     return self.lost(c).await;
                 }
                 continue;
             }
             let now = self.ctx.shared.clock.now();
-            // Only the frames wait while reading is stopped: a slot, a permit, a timer and a wish of collect still
+            // Only the frames wait while reading is stopped: a permit, a timer and a wish of collect still
             // wake the actor.
             let reading = c.pauses.stopped_ms().is_none();
             let wake = self.wake(c, now);
@@ -708,7 +648,6 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 f = c.socket.ws.next(), if reading => Next::Frame(f),
                 p = self.ctx.permit(PoolKind::Live, waiting.unwrap_or(0)), if waiting.is_some() => Next::Permit(p),
                 p = self.ctx.permit(PoolKind::Message, wants.unwrap_or(0)), if wants.is_some() => Next::Pooled(p),
-                slot = slot(&mut c.slot) => Next::Slot(slot),
                 () = self.ctx.shared.clock.sleep(wake.saturating_sub(now)) => Next::Turn,
                 // The handle dropped.
                 changed = self.control.changed() => changed.map_or(Next::Stop, |()| Next::Turn),
@@ -725,13 +664,6 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             let frame = match next {
                 Next::Turn => continue,
                 Next::Stop => return self.goodbye(c).await,
-                Next::Slot(slot) => {
-                    c.slot = None;
-                    if self.asked(c, slot).await.is_err() {
-                        return self.lost(c).await;
-                    }
-                    continue;
-                }
                 Next::Frame(frame) => frame,
                 Next::Permit(permit) => {
                     let Some((text, at)) = c.pending.take() else {
@@ -867,6 +799,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         if silence_at(c, self.ctx.silent()).is_some_and(|at| now >= at) {
             self.answered(c, FirstAnswer::Silence, now).await;
         }
+        if c.so_far_at.is_some_and(|at| now >= at) {
+            c.so_far_at = Some(now + SO_FAR);
+            let so_far = self.ctx.so_far(&c.s, End::Complete, self.read_until(c));
+            self.emit(c, Report::SoFar(so_far)).await;
+        }
         if let Some(done) = self.delivered.ended(now_ms) {
             self.emit(c, Report::Delivered(done)).await;
         }
@@ -902,7 +839,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             || c.bucket_brakes
     }
 
-    /// The next clock time at which `tick` has something to do; a frame, a slot, a permit or a wish of collect wakes
+    /// The next clock time at which `tick` has something to do; a frame, a permit or a wish of collect wakes
     /// the actor earlier.
     fn wake(&mut self, c: &Conn, now: Duration) -> Duration {
         let bucket_end = self.delivered.ends_ms().map(|end| {
@@ -917,6 +854,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             c.resubscribe_at,
             self.quiet_until.filter(|_| !c.live.subscribed),
             c.renew_at,
+            c.so_far_at,
             self.restart_at(c),
             c.pauses.over_at(now),
             self.bucket.wait(now),
@@ -966,35 +904,6 @@ fn pooled(c: &mut Conn, permit: Permit) {
     c.socket.ws.get_mut().grant();
 }
 
-/// The live `REQ` that waits for its slot is wanted no more; the wait goes with it when no recovery waits on it.
-fn unwant_live(c: &mut Conn) {
-    if std::mem::take(&mut c.want_live) && !c.want_gap {
-        c.slot = None;
-    }
-}
-
-/// The session of `sub` that runs now; none is opened.
-fn running<'c>(c: &'c mut Conn, sub: &str) -> Option<&'c mut Running> {
-    match sub {
-        _ if c.live.owns(sub) => c
-            .live
-            .session
-            .as_mut()
-            .or(c.live.early.as_mut())
-            .or(c.live.next.as_mut()),
-        _ if sub == c.gap_sub => c.gap.as_mut(),
-        _ => None,
-    }
-}
-
-/// The slot that `wait` waits for; with no wait, it never comes.
-async fn slot(wait: &mut Option<SlotWait>) -> Result<RequestSlot, Pause> {
-    match wait {
-        Some(wait) => wait.await,
-        None => std::future::pending().await,
-    }
-}
-
 /// `write` on the live socket: a send that fails marks the socket broken.
 async fn send(c: &mut Conn, msg: Message) -> Result<(), ()> {
     let sent = write(&mut c.socket, msg).await;
@@ -1002,7 +911,7 @@ async fn send(c: &mut Conn, msg: Message) -> Result<(), ()> {
     sent
 }
 
-/// The live `REQ` or the recovery `REQ` of `sub`, with its slot: `request` on the live socket.
+/// The live `REQ` of `sub`, with its slot.
 async fn req<R>(
     ctx: &Ctx<R>,
     c: &mut Conn,
@@ -1020,25 +929,19 @@ async fn req<R>(
     sent
 }
 
-/// The subscription id `base` of the live or recovery `REQ` that `before` others of its kind preceded on the socket.
-fn sub_id(base: &str, before: u32) -> String {
-    if before == 0 {
-        base.to_owned()
-    } else {
-        format!("{base}-{before}")
+/// The id of the live subscription that `before` others preceded on the socket.
+fn sub_id(before: u32) -> String {
+    match before {
+        0 => LIVE.to_owned(),
+        _ => format!("{LIVE}-{before}"),
     }
 }
 
 /// `CLOSE` of the live subscription: the next live `REQ` gets a new id.
 async fn close_live_sub(c: &mut Conn) -> Result<(), ()> {
     c.live.closed = true;
-    let sub = c.live.sub.clone();
-    req_close(c, &sub).await
-}
-
-async fn req_close(c: &mut Conn, sub: &str) -> Result<(), ()> {
     let text = ClientMsg::Close {
-        sub: sub.to_owned(),
+        sub: c.live.sub.clone(),
     }
     .encode();
     send(c, Message::text(text)).await

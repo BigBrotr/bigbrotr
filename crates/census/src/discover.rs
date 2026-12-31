@@ -1252,7 +1252,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
         }
     }
 
-    /// Sends the `REQ` of the subscription, in a request slot of the host; false when it did not go out.
+    /// Sends the `REQ` of the subscription, which stays open and so holds no place at the server; false when it did not go out.
     async fn ask(&self, r: &CensusRelay, limit: u32, socket: &mut Socket) -> bool {
         let Ok(slot) = self.net.table.request(&r.url).await else {
             return false;

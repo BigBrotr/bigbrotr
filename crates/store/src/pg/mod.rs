@@ -1,5 +1,5 @@
 //! The coordination rows in PostgreSQL (docs/spec/data.md#postgresql): the collect lock, the registry row of a
-//! relay, the session ids, the cursors and the transaction of an epoch. `rows` holds the row functions of lane
+//! relay, the cursors and the transaction of an epoch. `rows` holds the row functions of lane
 //! store-schema.
 
 pub(crate) mod lock;
@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_core::{Class, EventId, RelayId, SessionId, clock};
+use bigbrotr_core::{Class, EventId, RelayId, clock};
 use tokio::sync::Mutex;
 use tokio_postgres::{Client, GenericClient, Row};
 
@@ -29,8 +29,6 @@ use rows::{
     relay_status, repeats, richer, seen, text_enum,
 };
 
-/// The session ids of one `nextval('session_id')` (docs/spec/collect.md#sessions).
-const SESSION_BLOCK: u64 = 1_000;
 /// The longest wait for the last backend of the writer of collect to release the collect lock as it ends. That backend
 /// ends at the latest at the `statement_timeout` of its statement, the limit of its epoch transaction
 /// (`commit_epoch`): 5 s unless commits are slow. A take that waits longer fails, and the chain sends the epoch again.
@@ -144,35 +142,6 @@ impl Store {
             })
             .await?;
         Ok(row.and_then(|r| r.get::<_, Option<i64>>(0)))
-    }
-
-    /// Each of `gaps` has a gap from its Unix millisecond on, or from its `pos` when that is earlier: the `pos` of each now.
-    pub(crate) async fn open_gaps(
-        &self,
-        gaps: &[(RelayId, i64)],
-    ) -> Result<HashMap<RelayId, i64>, Error> {
-        let mut keys = Vec::with_capacity(gaps.len());
-        for (relay, _) in gaps {
-            keys.push(relay_key(*relay)?);
-        }
-        let from: Vec<i64> = gaps.iter().map(|(_, from)| *from).collect();
-        let (keys, from) = (&keys, &from);
-        let rows = self
-            .postgres_run(Again::Always, |pg| async move {
-                pg.query(
-                    "INSERT INTO cursor (relay, pos) SELECT * FROM unnest($1::integer[], $2::bigint[]) \
-                     ON CONFLICT (relay) DO UPDATE SET pos = LEAST(cursor.pos, EXCLUDED.pos) RETURNING relay, pos",
-                    &[keys, from],
-                )
-                .await
-                .map_err(pg_error("keep the start of a first gap"))
-            })
-            .await?;
-        let relay = |r: &Row| u32::try_from(r.get::<_, i32>(0)).map(RelayId).ok();
-        Ok(rows
-            .iter()
-            .filter_map(|r| Some((relay(r)?, r.get(1))))
-            .collect())
     }
 
     /// W, in Unix milliseconds: the receive time up to which every live row of every relay is in a confirmed epoch
@@ -699,49 +668,6 @@ pub(crate) async fn w_ms(
     )
     .await
     .map(|r| r.get(0))
-}
-
-/// The session ids of one writer: blocks of 1,000 from the sequence `session_id`, taken on the connection of the
-/// writer (`Writer::session_ids`), so those of collect are taken only under the collect lock. The value `n` of the
-/// sequence gives the ids `1000 n` to `1000 n + 999`, so ids are never reused while the sequence only grows.
-pub struct SessionIds {
-    pg: Arc<Mutex<Connection>>,
-    next: u64,
-    end: u64,
-}
-
-impl SessionIds {
-    pub(crate) fn new(pg: Arc<Mutex<Connection>>) -> SessionIds {
-        SessionIds {
-            pg,
-            next: 0,
-            end: 0,
-        }
-    }
-
-    pub async fn next(&mut self) -> Result<SessionId, Error> {
-        if self.next == self.end {
-            let mut pg = self.pg.lock().await;
-            let taken = pg
-                .client()
-                .await?
-                .query_one("SELECT nextval('session_id')", &[])
-                .await;
-            let n: i64 = match taken {
-                Ok(row) => row.get(0),
-                Err(e) => {
-                    // The backend can be gone before the client sees the end: the next block opens a new connection.
-                    pg.reset();
-                    return Err(pg_error("take a block of session ids")(e));
-                }
-            };
-            self.next = u64::try_from(n).unwrap_or(0).saturating_mul(SESSION_BLOCK);
-            self.end = self.next.saturating_add(SESSION_BLOCK);
-        }
-        let id = SessionId(self.next);
-        self.next += 1;
-        Ok(id)
-    }
 }
 
 /// The collect lock, held by the connection that `Store::collect_writers` gives to the live lane.

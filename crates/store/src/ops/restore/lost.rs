@@ -14,8 +14,8 @@ use super::super::backup::piece::Pieces;
 use super::super::backup::proof;
 use super::super::backup::target::Target;
 use super::super::backup::verify::NO_DROP_LIMIT;
+use super::super::must_have_copy;
 use super::super::prune::kept;
-use super::super::sighted;
 use super::command;
 use crate::calendar::{BEFORE_2020, FROM_2040, partition_bounds, partition_words};
 use crate::client::Client;
@@ -27,7 +27,7 @@ pub(crate) const WHOLE: &str = "all";
 
 /// The tables whose partition is a month of `created_at` and that name an event: a row of them without its body would
 /// say of an event that it is here.
-const OF_AN_EVENT: [&str; 3] = ["transitions", "sightings", "prune_kept"];
+const OF_AN_EVENT: [&str; 2] = ["presence_changes", "prune_kept"];
 
 /// One part of the record that the backup does not give back as it was written.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -158,12 +158,12 @@ pub(super) async fn missing_whole(
 /// before `reconcile` reads it:
 ///
 /// 1. a month whose tables come from two backups holds what a prune between the two left: an event of an older piece with
-///    no sighting in the newer ones is a removed one, and goes again;
-/// 2. no row names an event whose body is gone, and no journal of a cut epoch brings such a sighting back at the next
+///    no copy in the newer ones is a removed one, and goes again;
+/// 2. no row names an event whose body is gone, and no journal of a cut epoch brings such a copy back at the next
 ///    start of collect;
-/// 3. an event that lost its sightings stays, named in `prune_kept`: a relay may have deleted it since;
-/// 4. the month proves nothing: no history session covers a second of it, so an answer says "unknown", never "not seen",
-///    and collect asks each relay for it again (`ask_again`);
+/// 3. an event that lost its copies stays, named in `prune_kept`: a relay may have deleted it since;
+/// 4. the month proves nothing: no reading holds a second of it, so an answer says "unknown", never "absent", and collect
+///    reads it again from each relay (`forget`);
 /// 5. the proof of each damaged piece failed, so the next backup copies that partition whole.
 pub(super) async fn settle(
     store: &Store,
@@ -177,13 +177,16 @@ pub(super) async fn settle(
             .filter(|d| tables.contains(&d.table.as_str()));
         of.filter_map(|d| d.partition.parse().ok()).collect()
     };
-    let (bodies, unsighted) = (months(&["events"]), months(&["sightings", "prune_kept"]));
-    for &month in bodies.difference(&unsighted) {
-        without_sighting(store, month).await?;
+    let (bodies, copies) = (
+        months(&["events"]),
+        months(&["presence_changes", "prune_kept"]),
+    );
+    for &month in bodies.difference(&copies) {
+        remove_without_copy(store, month).await?;
     }
     for month in months(&["events"]).union(&months(&OF_AN_EVENT)) {
         for table in OF_AN_EVENT {
-            without_body(store, table, *month).await?;
+            remove_without_body(store, table, *month).await?;
         }
     }
     if !bodies.is_empty() {
@@ -191,11 +194,11 @@ pub(super) async fn settle(
             .await
             .map_err(pg_error("empty the journal of the cut epochs"))?;
     }
-    for month in unsighted {
-        name_unsighted(store, month).await?;
+    for month in copies {
+        name_without_copy(store, month).await?;
     }
-    for month in months(&["events", "sightings"]) {
-        ask_again(store, month).await?;
+    for month in months(&["events", "presence_changes"]) {
+        forget(store, month).await?;
     }
     for d in damaged {
         let piece = m
@@ -236,7 +239,7 @@ fn days(month: u32) -> Vec<String> {
 
 /// Deletes the rows of `table` in the partition `month` whose event has no body, a day at a time; the whole partition when
 /// the month has no event.
-async fn without_body(store: &Store, table: &str, month: u32) -> Result<(), Error> {
+async fn remove_without_body(store: &Store, table: &str, month: u32) -> Result<(), Error> {
     let ch = store.clickhouse();
     let event: Option<u8> = ch
         .query("SELECT 1 FROM events WHERE _partition_id = ? LIMIT 1")
@@ -256,10 +259,10 @@ async fn without_body(store: &Store, table: &str, month: u32) -> Result<(), Erro
     Ok(())
 }
 
-/// Deletes the events of the partition `month` that have no sighting and no other reason for it, a day at a time.
-async fn without_sighting(store: &Store, month: u32) -> Result<(), Error> {
+/// Deletes the events of the partition `month` that have no copy and no other reason for it, a day at a time.
+async fn remove_without_copy(store: &Store, month: u32) -> Result<(), Error> {
     for day in days(month) {
-        delete(store.clickhouse(), "events", month, &unsighted(&day)).await?;
+        delete(store.clickhouse(), "events", month, &without_copy(&day)).await?;
     }
     Ok(())
 }
@@ -279,12 +282,12 @@ async fn delete(ch: &Client, table: &str, month: u32, gone: &str) -> Result<(), 
     Ok(())
 }
 
-/// The events of `day`, a filter on `created_at`, that have no sighting and no other reason for it
+/// The events of `day`, a filter on `created_at`, that have no copy and no other reason for it
 /// (docs/spec/data.md#prune-kept), as a filter of `events`.
-fn unsighted(day: &str) -> String {
+fn without_copy(day: &str) -> String {
     format!(
-        "{day} AND {} AND {} AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE {day})",
-        sighted(),
+        "{day} AND {} AND {} AND (created_at, id) NOT IN (SELECT created_at, id FROM presence_changes WHERE {day})",
+        must_have_copy(),
         kept::unnamed(day)
     )
 }
@@ -299,75 +302,73 @@ pub(crate) async fn empty(ch: &Client, table: &str, partition: &str) -> Result<(
     .map_err(ch_error(format!("empty {table}/{partition}")))
 }
 
-/// Names in `prune_kept` the events of the partition `month` that have no sighting now.
-async fn name_unsighted(store: &Store, month: u32) -> Result<(), Error> {
+/// Names in `prune_kept` the events of the partition `month` that have no copy now.
+async fn name_without_copy(store: &Store, month: u32) -> Result<(), Error> {
     for day in days(month) {
         let sql = format!(
             "INSERT INTO prune_kept (ins, created_at, id) SELECT DISTINCT ins, created_at, id FROM events WHERE {}",
-            unsighted(&day)
+            without_copy(&day)
         );
         let named = store.clickhouse().query(&sql).execute().await;
-        named.map_err(ch_error("name the events that lost their sightings"))?;
+        named.map_err(ch_error("name the events that lost their copies"))?;
     }
     Ok(())
 }
 
-/// Takes the seconds of `month` out of each written window of a history session, and writes one session for each relay
-/// that was collected in it or since: a live recovery that asked the month and got nothing, with the note `lost` in its
-/// filter (docs/spec/data.md#sessions). History asks each second that no written window holds, below the top of its
-/// range by itself, and above it only what a recovery asked (docs/spec/collect.md#recovery-windows), so both are needed. A window
-/// that goes over both ends of the month keeps its part below it: no writer makes one, and less is asked again, never
-/// claimed. The ids are above every id that is there, and `reconcile` moves the sequence above them.
-async fn ask_again(store: &Store, month: u32) -> Result<(), Error> {
-    let ch = store.clickhouse();
-    let at = || ch_error("take the damaged month out of the coverage");
+/// Takes `month` out of what the readings looked at: a time that no reading holds is due by itself. A reading of the past
+/// keeps the part above the month, or the one below it when it has none above; one of live is parted around it. So less is
+/// claimed than was read, never more. A second run finds nothing to do, or the same rows.
+async fn forget(store: &Store, month: u32) -> Result<(), Error> {
+    for sql in forgetting(month) {
+        let done = store.clickhouse().query(&sql).execute().await;
+        done.map_err(ch_error("take the damaged month out of the readings"))?;
+    }
+    Ok(())
+}
+
+/// The statements of `forget`: after a stop behind any of them, all of them again end in the same rows.
+fn forgetting(month: u32) -> [String; 4] {
+    // The last second that a `DateTime64(3)` holds; the last partition has no end.
+    const LAST: u64 = 10_413_791_999;
     let (from, to) = partition_bounds(month);
-    ch.query(&format!(
-        "ALTER TABLE sessions UPDATE t_from = if(t_from >= {from} AND t_to > {to}, {to}, t_from), \
-           t_to = multiIf(t_from < {from}, {from}, t_to > {to}, t_to, t_from) \
-         WHERE method IN ('req', 'neg') AND t_from < t_to AND t_from < {to} AND t_to > {from} \
-         SETTINGS mutations_sync = 2"
-    ))
-    .execute()
-    .await
-    .map_err(at())?;
-    // Up to the end of the record: live asks what came after it. So the row ends where the record ends too.
-    ch.query(&format!(
-        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
-         WITH (SELECT tuple(max(id), max(ended)) FROM sessions) AS last, \
-           assumeNotNull(last.2) AS ends, least({to}, toUInt64(toUnixTimestamp(ends)) + 1) AS top \
-         SELECT assumeNotNull(last.1) + row_number() OVER (ORDER BY relay), relay, 'anon', 'req', \
-           concat('{{\"since\":{from},\"until\":', toString(top - 1), ',\"lost\":true}}'), top, top, \
-           fromUnixTimestamp64Milli(toInt64(top - 1) * 1000), ends, 'interrupted' \
-         FROM (SELECT DISTINCT relay FROM sessions WHERE status != 'open' AND toUnixTimestamp(ended) >= {from}) \
-         WHERE top > {from}"
-    ))
-    .execute()
-    .await
-    .map_err(at())
+    let instant = |s: u64| format!("fromUnixTimestamp64Milli({}, 'UTC')", s.min(LAST) * 1_000);
+    let (from_at, to_at) = (instant(from), instant(to));
+    let live = format!("method = 'live' AND started_at < {to_at} AND ended_at > {from_at}");
+    // The rows of one reading, not merged yet, must agree on `t_to`, so it follows from the time that was asked alone.
+    let is_below = format!("(t_from < {from} AND t_to <= {to})");
+    [
+        format!(
+            "ALTER TABLE readings UPDATE \
+               reached = multiIf({is_below}, least(reached, {from}), t_to > {to}, {to}, t_to), \
+               t_to = if({is_below}, {from}, t_to), \
+               reason = if(NOT {is_below} AND outcome = 'complete', 'lost', toString(reason)), \
+               outcome = if(NOT {is_below} AND outcome = 'complete', 'interrupted', toString(outcome)) \
+             WHERE method != 'live' AND t_from < {to} AND t_to > {from} AND (t_to <= {to} OR reached < {to}) \
+             SETTINGS mutations_sync = 2"
+        ),
+        // A row of an earlier moment, not merged yet, would stand again once the last row of its reading goes.
+        format!(
+            "ALTER TABLE readings DELETE WHERE method = 'live' AND ended_at <= {from_at} \
+               AND (relay, started_at) IN (SELECT relay, started_at FROM readings WHERE {live}) \
+             SETTINGS mutations_sync = 2"
+        ),
+        // The part below the month starts a millisecond late: with the key of the whole reading, which ended later, a
+        // merge before the DELETE would keep the whole one alone. What was counted stays with the first part.
+        format!(
+            "INSERT INTO readings SELECT * EXCEPT (part) REPLACE ( \
+               part.1 AS started_at, part.2 AS ended_at, \
+               if(part.3 = 'below', 'interrupted', toString(outcome)) AS outcome, \
+               if(part.3 = 'below', 'lost', toString(reason)) AS reason, \
+               if(part.3 = 'rest', 0, received) AS received, if(part.3 = 'rest', 0, bytes) AS bytes, \
+               if(part.3 = 'rest', mapFilter((k, v) -> 0, rejected), rejected) AS rejected) \
+             FROM (SELECT *, arrayJoin(arrayFilter(p -> p.1 < p.2, [ \
+                     (started_at + toIntervalMillisecond(1), {from_at}, 'below'), \
+                     ({to_at}, ended_at, if(started_at + toIntervalMillisecond(1) < {from_at}, 'rest', 'above'))])) AS part \
+                   FROM readings FINAL WHERE {live})"
+        ),
+        format!("ALTER TABLE readings DELETE WHERE {live} SETTINGS mutations_sync = 2"),
+    ]
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{days, words};
-
-    // Property: each second of a month is in one of its parts. Source of truth: the days of March 2026 and its first and
-    // last second, by `date -u +%s`.
-    #[test]
-    fn a_month_in_days_and_words() {
-        let parts = days(202603);
-        assert_eq!(parts.len(), 31);
-        assert_eq!(
-            parts[0],
-            "created_at >= 1772323200 AND created_at < 1772409600"
-        );
-        assert_eq!(
-            parts[30],
-            "created_at >= 1774915200 AND created_at < 1775001600"
-        );
-        assert_eq!(days(0), ["created_at >= 0 AND created_at < 1577836800"]);
-        assert_eq!(days(1).len(), 1);
-        assert_eq!(words("202603"), "March 2026");
-        assert_eq!(words("x"), "x");
-    }
-}
+mod tests;

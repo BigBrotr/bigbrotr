@@ -34,7 +34,7 @@ use tokio_tungstenite::tungstenite::http::{HeaderMap, HeaderValue};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite};
 
-use crate::addr::{Kind, SocketSlot, Table};
+use crate::addr::{Kind, RequestSlot, SocketSlot, Table};
 use crate::limit::{self, Limit};
 use crate::records::{self, Records};
 use crate::socks;
@@ -432,12 +432,24 @@ pub struct Socket {
     pub peer: Option<SocketAddr>,
     /// The socket's place on `peer` in the per-address table: it returns when the socket drops, or at `leave`.
     slot: Option<SocketSlot>,
+    /// The place of the question that waits for its answer on this socket.
+    asked: Option<RequestSlot>,
 }
 
 impl Socket {
+    /// A question goes out with `slot`.
+    pub(crate) fn asks(&mut self, slot: RequestSlot) {
+        self.asked = Some(slot);
+    }
+
+    /// The answer is over: its server can get another question.
+    pub(crate) fn answered(&mut self) {
+        self.asked = None;
+    }
+
     /// The relay closed the socket: its place returns before its owner drops it, for the dial of the next one.
     pub(crate) fn leave(&mut self) {
-        self.slot = None;
+        (self.slot, self.asked) = (None, None);
     }
 }
 
@@ -782,6 +794,7 @@ pub async fn dial(
             ws,
             peer,
             slot: Some(slot),
+            asked: None,
         },
         family: peer.map(Family::of),
         phases,

@@ -11,7 +11,7 @@ use std::cell::Cell;
 
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::verify::{Admitted, Check, Reject, admit};
-use bigbrotr_core::{EventId, KindPolicy, Level, Method, Received, RelayId, SessionId, parse};
+use bigbrotr_core::{EventId, KindPolicy, Level, Method, Received, RelayId, parse};
 use libfuzzer_sys::fuzz_target;
 use sha2::{Digest, Sha256};
 
@@ -91,7 +91,6 @@ fn run(data: &[u8], fingerprint: impl Fn(&EventId) -> Option<[u8; 8]>) -> Result
         .expect("a pool of the message size");
     let received = Received {
         relay: RelayId(1),
-        session: SessionId(1),
         method: Method::Live,
         access: bigbrotr_core::Access::Anon,
         raw: data.to_vec().into(),

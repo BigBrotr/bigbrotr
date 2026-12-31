@@ -879,8 +879,8 @@ mod tests {
     // Source of truth: the example of docs/spec/cli.md#doctor.
     #[test]
     fn invariants_of_doctor() {
-        let doc = r#"{ "format": "bigbrotr.doctor/1", "invariants": { "sightings_without_event": 0,
-            "events_without_sighting": 2, "sessions_beyond_data": 0, "cursors_beyond_acknowledged": 1 } }"#;
+        let doc = r#"{ "format": "bigbrotr.doctor/1", "invariants": { "copies_without_event": 0,
+            "events_without_copy": 2, "readings_beyond_data": 0, "cursors_beyond_acknowledged": 1 } }"#;
         assert_eq!(invariants(doc), Some(3));
         assert_eq!(invariants(r#"{ "format": "bigbrotr.doctor/1" }"#), None);
         assert_eq!(invariants(""), None);

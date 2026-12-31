@@ -16,9 +16,9 @@ use crate::ops::rebuild;
 use crate::pg::rows::open_epoch::{self, OpenBlock};
 use crate::{Error, Store, ch_error};
 
-/// The tables that a start of collect trusts and that collect alone writes: the sessions give the windows that history
-/// does not ask again, the transitions the removals that are known.
-pub(crate) const OF_COLLECT: [&str; 2] = ["sessions", "transitions"];
+/// The tables that a start of collect trusts: the readings give the times that are not asked again, the changes what is
+/// known of each copy.
+pub(crate) const OF_COLLECT: [&str; 2] = ["readings", "presence_changes"];
 /// Those of the census: a row that is there is not written again.
 pub(crate) const OF_CENSUS: [&str; 3] = ["docs", "certs", "ip_info"];
 

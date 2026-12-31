@@ -25,8 +25,7 @@ pub use self::queue::{Ended, Items, Rows, queues};
 use crate::Error;
 use crate::dedupe::{KnownId, Seen};
 use crate::writer::{
-    Ack, Acked, Change, CheckRow, Cold, Epoch, Hot, Lanes, Most, Retention, SampleRow, SessionRow,
-    Stream, Transition, Writer,
+    Ack, Acked, Change, CheckRow, Cold, Epoch, Hot, Lanes, Most, ReadingRows, Writer,
 };
 
 /// The cold quota of a writer without a configuration.
@@ -39,36 +38,27 @@ const RETRY_MAX: Duration = Duration::from_secs(5);
 #[derive(Debug)]
 pub enum Item {
     /// A copy and the permit of its bytes, whose pool is that of its stream: the live part of an actor, recoveries too,
-    /// takes from `Live`, every history session from `History`. The chain keeps the permit, shrunk to the bytes of the
+    /// takes from `Live`, every reading of the past from `History`. The chain keeps the permit, shrunk to the bytes of the
     /// rows, until the epoch that writes them is acknowledged; a cold row moves those bytes to the total quota instead,
     /// unless the total holds (docs/spec/flow.md#permits, item 2; docs/spec/flow.md#cold-quota).
     Copy(Admitted, Seen, Permit),
     /// A body that is richer than the stored row of its id, which has this insert day, with the permit of its bytes: it
     /// goes as a copy (`Epoch::push_stored`).
     Raised(Admitted, u16, Permit),
-    /// A `neg` sighting: the relay announced the id, whose body is stored or in an open epoch (`Epoch::push_announced`).
+    /// The relay announced the id and did not serve it; its body is stored or in an open epoch (`Epoch::push_announced`).
     Announced {
         id: KnownId,
         relay: RelayId,
         access: Access,
         recv_ms: i64,
     },
-    /// An open row, or a final row, with the stream of its session, which a `req` row does not say (a walk or the
-    /// recovery of a live gap), and the change of its relay's live `pos` that rides with it (`Change::Keep` for every
-    /// other row): the final row and that change wait together for the cold rows of the relay received before
-    /// the row ended, and go into one epoch (docs/spec/flow.md#cold-wait).
-    Session(SessionRow, Stream, Change),
+    /// A reading as far as it got, with what it found gone, and the change of its relay's live `pos` (`Change::Keep` for
+    /// one of the past). They wait together for the cold rows of the relay received before the reading ended, and go into
+    /// one epoch.
+    Reading(Box<ReadingRows>, Change),
     /// A `checks` row of one of collect's own connections (`Epoch::push_check`): into the open epoch.
     /// Boxed: a row is about ten times the size of the other items.
     Check(Box<CheckRow>),
-    /// A sample of a session, sent before the final row of that session: it goes out with that row, never before it
-    /// (docs/spec/data.md#samples). The samples of a session with no final row are never written.
-    Sample(SampleRow),
-    /// A `gone` or a `back` of a session, sent before the final row of that session: it goes out with that row when the
-    /// row is `ok`, and never when it is not or does not come (docs/spec/data.md#transitions).
-    Transition(Transition),
-    /// The horizon that an audit session found, under the rule of `Transition`.
-    Retention(Retention),
     /// W: the receive time in milliseconds up to which the producer has sent every live row of every relay. The
     /// rows it covers came before it on the channel, so they are in the open epoch, an earlier one or a cold buffer,
     /// whose relay has `pinned` (docs/spec/collect.md#start-stop-crash). Each lane has a W of its own rows; that of the
@@ -196,11 +186,9 @@ pub async fn run(
 /// its `Ack`: with no reader of it history would not see its own sessions, so every chain says where it goes. `Err(CollectLocked)` at once when another process holds the collect lock, and `Err(CollectFenced)`
 /// when a take of the lock again finds another fence token: collect exits 1 (docs/spec/collect.md#role,
 /// #collect-fence). So does `Err(NotSynced)`, when `migrate` turned the synced inserts off beside a collect with no
-/// call: its next start proves the disk again (docs/spec/flow.md#one-sync). So does `Err(ProvenanceOffRow)`: an `Item::Announced`, `Item::Sample`, `Item::Transition` or
-/// `Item::Retention` to a writer with provenance `off`, a bug of the producer, ends the run at once, as a kill would:
-/// the rows of the open epoch are not written, and an epoch in flight is cut off and recovered after the restart. A
-/// transition or a horizon of another relay than its session's ends the run at the commit of its epoch, with
-/// `Err(NoOkFinalRow)`.
+/// call: its next start proves the disk again (docs/spec/flow.md#one-sync). So does `Err(ProvenanceOffRow)`: an `Item::Announced` or a change of an
+/// `Item::Reading` to a writer with provenance `off`, a bug of the producer, ends the run at once, as a kill would:
+/// the rows of the open epoch are not written, and an epoch in flight is cut off and recovered after the restart.
 pub async fn lane(
     mut items: impl futures_util::Stream<Item = Item> + Unpin,
     writer: Writer,
@@ -275,32 +263,22 @@ pub async fn lane(
                     Some(Item::Raised(a, ins, permit)) => {
                         cold.raised(&mut open, a, ins, permit, now);
                     }
-                    // No `neg` sighting, no sample and no gone record with provenance `off`
-                    // (docs/spec/collect.md#nip77): a producer that sends one has a bug, and the chain ends before the
-                    // row reaches an epoch, as a kill would.
+                    // A producer that sends a row of a relay with provenance `off` has a bug: the chain ends before the row
+                    // reaches an epoch, as a kill would.
                     Some(Item::Announced { .. }) if provenance == Provenance::Off => {
-                        return Err(Error::ProvenanceOffRow { table: "sightings", rows: 1 });
+                        return Err(Error::ProvenanceOffRow { rows: 1 });
                     }
-                    Some(Item::Sample(_)) if provenance == Provenance::Off => {
-                        return Err(Error::ProvenanceOffRow { table: "samples", rows: 1 });
-                    }
-                    Some(Item::Transition(_)) if provenance == Provenance::Off => {
-                        return Err(Error::ProvenanceOffRow { table: "transitions", rows: 1 });
-                    }
-                    Some(Item::Retention(_)) if provenance == Provenance::Off => {
-                        return Err(Error::ProvenanceOffRow { table: "retention", rows: 1 });
+                    Some(Item::Reading(r, _)) if provenance == Provenance::Off && r.changes() > 0 => {
+                        return Err(Error::ProvenanceOffRow { rows: r.changes() });
                     }
                     Some(Item::Announced { id, relay, access, recv_ms }) => {
                         cold.announced(&mut open, id, relay, access, recv_ms, now);
                     }
-                    Some(Item::Session(s, _, pos)) => cold.session(&mut open, s, pos),
+                    Some(Item::Reading(r, pos)) => cold.reading(&mut open, *r, pos),
                     // A refused row is a fault of collect: the chain logs it and goes on.
                     Some(Item::Check(c)) => if let Err(e) = open.push_check(*c) {
                         tracing::error!(error = %e, "a checks row of collect refused");
                     },
-                    Some(Item::Sample(s)) => cold.sample(s),
-                    Some(Item::Transition(t)) => cold.transition(t),
-                    Some(Item::Retention(r)) => cold.retention(r),
                     Some(Item::Watermark(ms)) => w_ms = w_ms.max(ms),
                     None => closed = true,
                 }
@@ -329,7 +307,7 @@ pub async fn lane(
     }
 }
 
-/// The ack of `epoch`, or `CollectLocked`, `CollectFenced`, `NotSynced`, `ProvenanceOffRow` or `NoOkFinalRow`: the
+/// The ack of `epoch`, or `CollectLocked`, `CollectFenced`, `NotSynced`, or `ProvenanceOffRow`: the
 /// errors that a retry cannot clear.
 /// Its number is taken once, from its seal time: each retry of the commit sends the epoch under the same number.
 async fn commit_until_acked(w: &mut Writer, epoch: &mut Epoch) -> Result<Ack, Error> {
@@ -348,8 +326,7 @@ pub(crate) async fn again(e: Error, epoch: u64, wait: &mut Duration) -> Result<(
         Error::CollectLocked
         | Error::CollectFenced
         | Error::NotSynced { .. }
-        | Error::ProvenanceOffRow { .. }
-        | Error::NoOkFinalRow { .. } => Err(e),
+        | Error::ProvenanceOffRow { .. } => Err(e),
         e => {
             tracing::warn!(epoch, error = %e, wait_ms = wait.as_millis(), "epoch not acknowledged; sent again after the wait");
             tokio::time::sleep(*wait).await;

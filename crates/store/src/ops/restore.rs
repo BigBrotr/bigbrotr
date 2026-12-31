@@ -3,7 +3,7 @@
 //! with exit 2 and nothing changed. The order: the confirmation, the empty check, the schema check,
 //! `bigbrotr.toml.restored`, the migrations up to the backup's schema, the ClickHouse tables with no month, the PostgreSQL
 //! files, each month from its piece and chain, what a damaged month costs (`lost`), `reconcile`, the sample check, and the
-//! removal of the events without a restored sighting and the marks of their insert days. Each partition
+//! removal of the events without a restored copy and the marks of their insert days. Each partition
 //! is proven as it comes back, by the way of `backup verify` (`Bring`). No backup holds a locator: each is `rebuilding`
 //! from the first row on, until its whole rebuild ends. A restore does not continue: the table `restore_mark` names one
 //! that stopped.
@@ -35,7 +35,6 @@ use super::rebuild::{self, Left, Statistics};
 use super::reconcile::{self, ReconcileDoc};
 use super::scrub::{self, ScrubDoc};
 use super::stop::Stop;
-use super::view_tables;
 use super::{
     Begin, Facts, OpsReport, PER_PARTITION, Plan, REBUILT, doctor, gigabytes, gigabytes_up,
     thousands,
@@ -248,7 +247,7 @@ fn bytes(tables: &[TableEntry]) -> u64 {
 }
 
 /// What a restore of `tables` needs on the disk of ClickHouse: their bytes, and 1.1 times the largest month. It ends with a
-/// `DELETE` of the events that the backup has with no sighting (`orphans`), and ClickHouse starts one only with that much
+/// `DELETE` of the events that the backup has with no copy (`orphans`), and ClickHouse starts one only with that much
 /// free for a part: with less it waits, with no error (measured on 26.8.73: a part of 143 MB, 146 MB free).
 fn needs(tables: &[TableEntry]) -> u64 {
     let months = tables.iter().filter(|e| e.partition != WHOLE);
@@ -313,7 +312,7 @@ pub struct RestoreDoc {
     pub reconcile: ReconcileDoc,
     pub scrub: ScrubDoc,
     // docs/spec/data.md#write-chain.
-    /// The rows of `events` removed for want of a restored sighting.
+    /// The rows of `events` removed for want of a restored copy.
     pub orphans_removed: u64,
     /// The statistics tables of the backup, whose rebuild from the restored record waits for maintain.
     pub statistics_queued: Vec<String>,
@@ -641,7 +640,7 @@ async fn restore(
     record.months().await?;
     let (tables, damaged) = (record.done, record.damaged);
     settle(store, lock.pg(), m, &damaged).await?;
-    view_tables::fill(store.clickhouse(), clock::now()).await?;
+    super::check_day::fill(store.clickhouse(), clock::now()).await?;
     let reconcile = reconcile::run(store).await?;
     let scrub = scrub::check(
         store,
@@ -649,7 +648,7 @@ async fn restore(
         None::<super::progress::Bar<std::io::Sink>>,
     )
     .await?;
-    // An import that had not ended can have events of its first day with no sighting. They go too, so a folder is read from
+    // An import that had not ended can have events of its first day with no copy. They go too, so a folder is read from
     // its start again.
     let open = job::first_unended(lock.pg(), false).await?;
     let cuts = m.epoch.insert_day.into_iter();
@@ -1225,12 +1224,12 @@ async fn unmark(pg: &tokio_postgres::Client) -> Result<(), Error> {
 }
 
 /// docs/spec/data.md#write-chain, "After a restore": the events from the insert day `cut` on that `doctor` would count as
-/// events with no sighting are removed, a part of its check at a time. Returns how many.
+/// events with no copy are removed, a part of its check at a time. Returns how many.
 async fn orphans(store: &Store, cut: i32) -> Result<u64, Error> {
     let ch = bulk::limited(store.clickhouse());
-    let at = || ch_error("remove the events without a restored sighting");
+    let at = || ch_error("remove the events without a restored copy");
     let mut removed = 0;
-    for filter in doctor::unsighted_from(&ch, cut).await? {
+    for filter in doctor::without_copy_from(&ch, cut).await? {
         let n: u64 = ch
             // The events, not their copies: an unmerged repeat row is one event (docs/spec/data.md#exact-counts).
             .query(&format!(
@@ -1240,16 +1239,10 @@ async fn orphans(store: &Store, cut: i32) -> Result<u64, Error> {
             .await
             .map_err(at())?;
         if n > 0 {
-            // `transitions` is copied after `sightings`, so an event of which the backup has no sighting can have a
-            // transition. It goes first, as in a prune: it points to the event.
-            for delete in [
-                format!(
-                    "DELETE FROM transitions WHERE (created_at, id) IN (SELECT created_at, id FROM events WHERE {filter})"
-                ),
-                format!("DELETE FROM events WHERE {filter}"),
-            ] {
-                ch.query(&delete).execute().await.map_err(at())?;
-            }
+            ch.query(&format!("DELETE FROM events WHERE {filter}"))
+                .execute()
+                .await
+                .map_err(at())?;
             removed += n;
         }
     }

@@ -384,7 +384,7 @@ const PARTS: [i32; 3] = [202_411, 202_412, 202_501];
 // the end of the last closed day, each for the reason beside it: not one that another author asked for, one newer than
 // the request, one that expires a second later or whose `expiration` is no positive number of up to 19 digits, one of a
 // vanish that names a relay, a request, an event of this installation, nor one that came a day later. A lowered row has
-// the columns of its level and its first insert day; every other row of `events`, every sighting and every other table
+// the columns of its level and its first insert day; every other row of `events`, every copy and every other table
 // of the record is as before, column by column, and the marks of `bb.event` are the same. Source of truth: the reasons
 // written in `cases`, docs/spec/data.md#marked-level and #levels, and the rows read before.
 #[tokio::test]
@@ -396,7 +396,7 @@ async fn marked_form() {
     let marks_of =
         async || -> Vec<String> { db.clickhouse().query(&marks_sql).fetch_all().await.unwrap() };
     let (before, kept, shown) = (stored(&db).await, kept_tables(&db).await, marks_of().await);
-    let sightings = sightings_rows(&db).await;
+    let copies = copies_rows(&db).await;
     let ids = marked_ids(&cases);
 
     for (to, level) in [(Poorer::Lean, "lean"), (Poorer::Meta, "meta")] {
@@ -422,7 +422,7 @@ async fn marked_form() {
         assert_eq!(changed, ids);
         assert_eq!(kept_tables(&db).await, kept, "{level}");
         assert_eq!(marks_of().await, shown, "{level}");
-        assert_eq!(sightings_rows(&db).await, sightings);
+        assert_eq!(copies_rows(&db).await, copies);
     }
 }
 
@@ -880,7 +880,7 @@ async fn rewrites_keep_statistics() {
         Action::Provenance {
             month: month("2024-12"),
             since,
-            sightings: Some(false),
+            copies: Some(false),
         },
         Action::Marked(Poorer::Lean),
         Action::Marked(Poorer::Meta),

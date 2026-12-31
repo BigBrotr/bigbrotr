@@ -9,7 +9,7 @@ use bigbrotr_core::RelayId;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::{Change, Completed, Epoch, Found, Move, SightingRow, Writer, Written};
+use super::{Change, ChangeKey, ChangeRow, Completed, Epoch, Found, Move, Writer, Written};
 use crate::dedupe::fallback::Stored;
 use crate::disk_sync::{Ended, Rows};
 use crate::pg::rows::epoch_journal::Journal;
@@ -241,7 +241,7 @@ impl Writer {
             kept: Some(kept),
             found,
             asked: true,
-            failed: ["events", "sightings", "transitions"].into(),
+            failed: ["events", "presence_changes"].into(),
             ..Written::new(number, self.disk.since())
         };
         Ok((epoch, w))
@@ -258,7 +258,7 @@ impl Writer {
                 epoch: held.epoch,
                 bytes: held.bytes,
             };
-            let sightings = if held.is_acked {
+            let copies = if held.is_acked {
                 let ended = self.send_again(kept).await?;
                 self.unsynced.push(Unsynced::new(kept, ended));
                 0
@@ -275,11 +275,11 @@ impl Writer {
                 let (epoch, w) = self.read(kept, number).await?;
                 self.written = Some(w);
                 self.commit(&epoch).await?;
-                count(epoch.sightings.len())
+                count(epoch.changes.len())
             };
             done.push(Completed {
                 epoch: held.epoch,
-                sightings,
+                copies,
                 not_found: 0,
             });
         }
@@ -298,14 +298,12 @@ fn freed(kept: impl Iterator<Item = Kept>) -> Vec<u64> {
     kept.take_while(fits).map(|kept| kept.epoch).collect()
 }
 
-/// `Epoch::sightings` without its keys, which the rows hold.
-pub(super) mod sightings {
+/// `Epoch::changes` without its keys, which the rows hold.
+pub(super) mod changes {
     use super::*;
 
-    type Key = ([u8; 32], u32, i8);
-
     pub(crate) fn serialize<S: Serializer>(
-        rows: &HashMap<Key, SightingRow>,
+        rows: &HashMap<ChangeKey, ChangeRow>,
         s: S,
     ) -> Result<S::Ok, S::Error> {
         s.collect_seq(rows.values())
@@ -313,12 +311,9 @@ pub(super) mod sightings {
 
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         d: D,
-    ) -> Result<HashMap<Key, SightingRow>, D::Error> {
-        let rows = Vec::<SightingRow>::deserialize(d)?;
-        Ok(rows
-            .into_iter()
-            .map(|r| ((r.id, r.relay, r.method), r))
-            .collect())
+    ) -> Result<HashMap<ChangeKey, ChangeRow>, D::Error> {
+        let rows = Vec::<ChangeRow>::deserialize(d)?;
+        Ok(rows.into_iter().map(|r| (r.key(), r)).collect())
     }
 }
 

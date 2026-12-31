@@ -81,7 +81,7 @@ pub struct Ended;
 
 impl Rows {
     /// Sends `item` to the chain of its lane (`lane_of`), at once; a W to both. A body is known to both lanes from here
-    /// on: a sighting of it that the producer sends later to the other lane waits for it.
+    /// on: a copy of it that the producer sends later to the other lane waits for it.
     pub fn send(&self, item: Item) -> Result<(), Ended> {
         if let Item::Watermark(w_ms) = item {
             return Lane::ALL
@@ -120,19 +120,15 @@ impl Rows {
     }
 }
 
-/// The lane of the stream that the session of `item` belongs to (docs/spec/flow.md#lanes). A copy has it in the pool of
-/// its permit. What no session of the live part sends is of history, and so are the `checks` rows of collect, which can
-/// wait.
+/// What live heard goes in its lane: a copy has it in the pool of its permit. All else is of the past, or can wait, as the
+/// `checks` rows of collect.
 fn lane_of(item: &Item) -> Lane {
     match item {
         Item::Copy(.., permit) | Item::Raised(.., permit) => Lane::of_pool(permit.kind()),
-        Item::Session(_, stream, _) => stream.lane(),
-        Item::Announced { .. }
-        | Item::Check(_)
-        | Item::Sample(_)
-        | Item::Transition(_)
-        | Item::Retention(_)
-        | Item::Watermark(_) => Lane::Bulk,
+        Item::Reading(r, _) if r.is_live() => Lane::Live,
+        Item::Reading(..) | Item::Announced { .. } | Item::Check(_) | Item::Watermark(_) => {
+            Lane::Bulk
+        }
     }
 }
 

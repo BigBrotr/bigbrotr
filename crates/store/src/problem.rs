@@ -54,7 +54,7 @@ impl Error {
             | Error::ChainHeld { .. }
             | Error::NotDeleted { .. }
             | Error::SchemaHeld { .. }
-            | Error::NoOkFinalRow { .. }
+            | Error::Unproved { .. }
             | Error::ProvenanceOffRow { .. }
             | Error::LocatorRows { .. }
             | Error::SecretNamed { .. }
@@ -195,14 +195,14 @@ impl Error {
                 "an epoch cites a relay that the registry does not hold",
                 "bigbrotr doctor",
             ),
-            Error::NoOkFinalRow { .. } => (
+            Error::Unproved { .. } => (
                 ProblemType::Internal,
-                "an epoch holds a transition or a retention row without the ok final row of its session",
+                "a reading says that an event vanished where it did not look",
                 "docker compose logs collect --tail 50",
             ),
             Error::ProvenanceOffRow { .. } => (
                 ProblemType::Internal,
-                "an epoch with provenance off holds sightings or samples",
+                "an epoch with provenance off holds rows of single relays",
                 "docker compose logs collect --tail 50",
             ),
             Error::LocatorRows { .. } => (
@@ -868,22 +868,16 @@ mod errors {
                 &["bigbrotr doctor"],
             ),
             (
-                Error::NoOkFinalRow {
-                    table: "transitions",
-                    session: 5,
-                },
+                Error::Unproved { relay: 5 },
                 ("internal", 500, 1),
-                "an epoch holds a transition or a retention row without the ok final row of its session",
+                "a reading says that an event vanished where it did not look",
                 own,
                 &["docker compose logs collect --tail 50"],
             ),
             (
-                Error::ProvenanceOffRow {
-                    table: "sightings",
-                    rows: 3,
-                },
+                Error::ProvenanceOffRow { rows: 3 },
                 ("internal", 500, 1),
-                "an epoch with provenance off holds sightings or samples",
+                "an epoch with provenance off holds rows of single relays",
                 own,
                 &["docker compose logs collect --tail 50"],
             ),

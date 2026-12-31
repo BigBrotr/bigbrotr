@@ -29,9 +29,7 @@ pub enum Of {
     /// `prune --before` and `keep`.
     Events,
     /// Those, and `prune --provenance`.
-    Sightings,
-    /// The `asked_at` months of `samples`, which `prune --before` and `keep` remove.
-    Samples,
+    Copies,
 }
 
 /// The job that counts a table.
@@ -83,43 +81,37 @@ const TOGETHER: [&str; 3] = ["zap_invoice", "zap_month", "zap_signer_month"];
 
 /// Every statistics table that keeps the rows of a removed month. The steps of `crates/jobs` say the same, and a test
 /// there compares the two.
-pub const TABLES: [Kept; 28] = [
+pub const TABLES: [Kept; 27] = [
     kept("kind_day", OF_DAY, Of::Events, By::RowOfDay),
-    kept("relay_day", OF_DAY, Of::Sightings, By::RowOfDay),
-    kept("relay_kind_month", OF_MONTH, Of::Sightings, By::RowOfDay),
-    kept("replication", OF_MONTH, Of::Sightings, By::RowOfDay),
-    kept("id_checks", "month", Of::Samples, By::RowOfDay),
+    kept("relay_day", OF_DAY, Of::Copies, By::RowOfDay),
+    kept("relay_kind_month", OF_MONTH, Of::Copies, By::RowOfDay),
+    kept("replication", OF_MONTH, Of::Copies, By::RowOfDay),
     kept("author_day", OF_DAY, Of::Events, By::Day),
     // The month of a list, which holds also in the months after it.
     kept("write_relay_span", OF_LIST, Of::Events, By::RowOfDay),
-    kept("arrival_spread", OF_MONTH, Of::Sightings, By::RowOfDay),
+    kept("arrival_spread", OF_MONTH, Of::Copies, By::RowOfDay),
     kept(
         "relay_removal_month",
         "multiIf(w_month < 202001, 0, w_month >= 204001, 1, w_month)",
-        Of::Sightings,
+        Of::Copies,
         By::RowOfDay,
     ),
-    kept("delay_first", OF_MONTH, Of::Sightings, By::RowOfDay),
-    kept("relay_lag", OF_MONTH, Of::Sightings, By::RowOfDay),
-    kept("relay_first", OF_DATE, Of::Sightings, By::RowOfDay),
-    kept("restricted_served", OF_DATE, Of::Sightings, By::RowOfDay),
-    kept("seen_day", OF_DATE, Of::Sightings, By::RowOfDay),
+    kept("delay_first", OF_MONTH, Of::Copies, By::RowOfDay),
+    kept("relay_lag", OF_MONTH, Of::Copies, By::RowOfDay),
+    kept("relay_first", OF_DATE, Of::Copies, By::RowOfDay),
+    kept("restricted_served", OF_DATE, Of::Copies, By::RowOfDay),
+    kept("seen_day", OF_DATE, Of::Copies, By::RowOfDay),
     kept("facet_month", OF_DATE, Of::Events, By::RowOfDay),
     kept("facet_day", OF_DAY, Of::Events, By::RowOfDay),
-    kept("overlap", "month", Of::Sightings, By::Month),
-    kept("seen_only_here", "month", Of::Sightings, By::Month),
-    kept("replication_month", "month", Of::Sightings, By::Month),
-    kept("holder_month", OF_DATE, Of::Sightings, By::Month),
+    kept("overlap", "month", Of::Copies, By::Month),
+    kept("seen_only_here", "month", Of::Copies, By::Month),
+    kept("replication_month", "month", Of::Copies, By::Month),
+    kept("holder_month", OF_DATE, Of::Copies, By::Month),
     kept("author_volume_month", OF_DATE, Of::Events, By::Month),
-    kept("deletion_compliance", "month", Of::Sightings, By::Month),
-    kept("no_holder_left", "month", Of::Sightings, By::Month),
-    kept("selective_absence", "month", Of::Sightings, By::Month),
-    kept(
-        "selective_absence_author",
-        "month",
-        Of::Sightings,
-        By::Month,
-    ),
+    kept("deletion_compliance", "month", Of::Copies, By::Month),
+    kept("no_holder_left", "month", Of::Copies, By::Month),
+    kept("selective_absence", "month", Of::Copies, By::Month),
+    kept("selective_absence_author", "month", Of::Copies, By::Month),
     kept("zap_invoice", OF_RECEIPT, Of::Events, By::Day),
     kept("zap_month", OF_MONTH, Of::Events, By::RowOfDay),
     kept("zap_signer_month", OF_MONTH, Of::Events, By::RowOfDay),
@@ -152,14 +144,13 @@ async fn standing(store: &Store) -> Result<Vec<(&'static Kept, Option<Derived>)>
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Months<'a> {
     pub(super) events: &'a [u32],
-    pub(super) sightings: &'a [u32],
-    pub(super) samples: &'a [u32],
+    pub(super) copies: &'a [u32],
 }
 
 impl Months<'_> {
     /// Of what a month goes.
     pub(super) fn removed(&self) -> Vec<Of> {
-        let all = [Of::Events, Of::Sightings, Of::Samples];
+        let all = [Of::Events, Of::Copies];
         all.into_iter()
             .filter(|&of| !self.of(of).is_empty())
             .collect()
@@ -168,8 +159,7 @@ impl Months<'_> {
     fn of(&self, of: Of) -> &[u32] {
         match of {
             Of::Events => self.events,
-            Of::Sightings => self.sightings,
-            Of::Samples => self.samples,
+            Of::Copies => self.copies,
         }
     }
 }

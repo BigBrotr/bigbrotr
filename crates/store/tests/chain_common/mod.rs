@@ -1,5 +1,5 @@
 //! The helpers that the test binaries `chain_1` to `chain_5` share: the writer and the chain on the engines of
-//! compose.yaml (docs/spec/flow.md#epoch, docs/spec/data.md#write-chain). The tests are split into five binaries so
+//! compose.yaml. The tests are split into five binaries so
 //! that the CI shares of `tools/gate` balance them (#1586).
 
 // Each test binary uses a part of this module.
@@ -8,19 +8,18 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use bigbrotr_core::doc::TransitionState;
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
-use bigbrotr_core::session::Status;
+use bigbrotr_core::reading::End;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
-use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, Window};
 use bigbrotr_store::chain::{Inputs, Item, Quota};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::{LOCATORS, doctor};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{
-    Ack, Acked, Change, Cold, ColdBytes, CursorMove, Epoch, Hot, Most, Retention, SessionMethod,
-    SessionRow, Transition, Writer,
+    Ack, Acked, Change, Cold, ColdBytes, CursorMove, Epoch, Hot, Judged, Most, PresenceChange,
+    Reading, ReadingRows, What, Writer,
 };
 use sha2::{Digest, Sha256};
 
@@ -35,10 +34,10 @@ pub(crate) const STEPS: [&str; 8] = [
     "relays",
     "by_arrival",
     "events",
-    "sightings",
+    "presence_changes",
     "id_index",
     "tags",
-    "sessions",
+    "readings",
     "batch",
 ];
 
@@ -53,7 +52,6 @@ pub(crate) fn copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
     let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay,
-        session: SessionId(1_000),
         method: Method::Req,
         access: bigbrotr_core::Access::Anon,
         raw: raw.into(),
@@ -100,7 +98,6 @@ pub(crate) fn known_copy_at(e: &Event, relay: RelayId, recv_ms: i64, level: Leve
     let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay,
-        session: SessionId(1_000),
         method: Method::Req,
         access: bigbrotr_core::Access::Anon,
         raw: raw.into(),
@@ -112,22 +109,18 @@ pub(crate) fn known_copy_at(e: &Event, relay: RelayId, recv_ms: i64, level: Leve
     admit(&r, &policy, 1 << 20, |_| digest[..8].try_into().ok()).unwrap()
 }
 
-/// One epoch of a REQ walk: every event served by every relay, each relay's final `ok` session over the window,
-/// and its cursor at the oldest `created_at` of the window.
-pub(crate) fn walk(number: u64, events: &[Event], relays: &[RelayId], first_session: u64) -> Epoch {
-    walk_of(testkit::epoch(number), events, relays, first_session, copy)
+/// One epoch of the pages of a time: every event served by every relay, the complete reading of each relay over the
+/// events, and its cursor at the oldest `created_at`. `nth`: the reading of the first relay starts that many milliseconds
+/// after `STARTED_MS`, that of each other one a millisecond after the one before.
+pub(crate) fn walk(number: u64, events: &[Event], relays: &[RelayId], nth: i64) -> Epoch {
+    walk_of(testkit::epoch(number), events, relays, nth, copy)
 }
 
 /// `walk` in an epoch with provenance `off`: the first copy of each event brings its body, the others are counted.
-pub(crate) fn walk_off(
-    number: u64,
-    events: &[Event],
-    relays: &[RelayId],
-    first_session: u64,
-) -> Epoch {
+pub(crate) fn walk_off(number: u64, events: &[Event], relays: &[RelayId], nth: i64) -> Epoch {
     let mut epoch = testkit::epoch(number);
     testkit::provenance_off(&mut epoch);
-    walk_of(epoch, events, relays, first_session, copy)
+    walk_of(epoch, events, relays, nth, copy)
 }
 
 /// `walk` into `epoch`, with the copies made by `admitted`.
@@ -135,7 +128,7 @@ pub(crate) fn walk_of(
     mut epoch: Epoch,
     events: &[Event],
     relays: &[RelayId],
-    first_session: u64,
+    nth: i64,
     admitted: fn(&Event, RelayId, i64) -> Admitted,
 ) -> Epoch {
     for (i, e) in events.iter().enumerate() {
@@ -144,19 +137,12 @@ pub(crate) fn walk_of(
             epoch.push(admitted(e, r, recv), Seen::New);
         }
     }
-    let t_from = events.iter().map(|e| e.created_at).min().unwrap_or(0);
-    let t_to = events.iter().map(|e| e.created_at).max().unwrap_or(0) + 1;
-    for (k, &r) in relays.iter().enumerate() {
-        epoch.push_session(session(
-            first_session + u64::try_from(k).unwrap(),
-            r,
-            t_from,
-            t_to,
-            Status::Ok,
-        ));
+    let window = around(events);
+    for (&r, nth) in relays.iter().zip(nth..) {
+        epoch.push_reading(read(r, window, nth));
         epoch.push_cursor(CursorMove {
             relay: r,
-            pos: Change::Set(i64::try_from(t_from).unwrap()),
+            pos: Change::Set(i64::try_from(window.t_from).unwrap()),
             pinned: Change::Keep,
         });
     }
@@ -164,134 +150,69 @@ pub(crate) fn walk_of(
     epoch
 }
 
-pub(crate) fn session(
-    id: u64,
-    relay: RelayId,
-    t_from: u64,
-    t_to: u64,
-    status: Status,
-) -> SessionRow {
-    SessionRow {
-        id: SessionId(id),
-        relay,
-        access: Access::Anon,
-        method: SessionMethod::Req,
-        filter: "{}".to_owned(),
-        t_from,
-        t_to,
-        started_ms: 1_796_860_000_000,
-        ended_ms: if status == Status::Open { 0 } else { ENDED_MS },
-        found: 0,
-        missing: 0,
-        remote_ids: 0,
-        bytes: 0,
-        messages: 0,
-        pages: 1,
-        rejected: vec![("bad_sig".to_owned(), 1)],
-        unserved: Vec::new(),
-        tls: true,
-        status,
-        compared: 0,
-        missing_known: 0,
+/// The smallest time that holds `events`; an empty one for none.
+pub(crate) fn around(events: &[Event]) -> Window {
+    let times = || events.iter().map(|e| e.created_at);
+    Window {
+        t_from: times().min().unwrap_or(0),
+        t_to: times().max().map_or(0, |t| t + 1),
     }
 }
 
-/// The end of the sessions of `session`.
-pub(crate) const ENDED_MS: i64 = 1_796_860_700_000;
+/// The start of the first reading of a test, and the time from the start to the end of each one.
+pub(crate) const STARTED_MS: i64 = 1_796_860_000_000;
+pub(crate) const LASTED_MS: i64 = 60_000;
 
-/// The start and the end of a session of `retention`.
-pub(crate) const MINUTE: (i64, i64) = (ENDED_MS - 60_000, ENDED_MS);
+/// The complete reading of `window` on `relay` that started `nth` milliseconds after `STARTED_MS`.
+pub(crate) fn read(relay: RelayId, window: Window, nth: i64) -> ReadingRows {
+    ReadingRows::new(&reading(relay, window, nth), &[]).unwrap()
+}
 
-/// The transition of `e` on `relay` that `session` found, `at_ms` its start: it ran for a minute.
-pub(crate) fn transition(
-    e: &Event,
-    relay: RelayId,
-    session: u64,
-    at_ms: i64,
-    state: TransitionState,
-) -> Transition {
-    Transition {
+pub(crate) fn reading(relay: RelayId, window: Window, nth: i64) -> Reading {
+    Reading {
+        relay,
+        started_ms: STARTED_MS + nth,
+        ended_ms: STARTED_MS + nth + LASTED_MS,
+        of: What::Past {
+            by_neg: false,
+            window,
+            end: End::Complete,
+            judged: Judged::default(),
+        },
+        access: Access::Anon,
+        kinds: vec![(0, u16::MAX)],
+        received: 0,
+        rejected: vec![("bad_sig".to_owned(), 1)],
+        bytes: 0,
+    }
+}
+
+/// A complete reading of `relay` over ten seconds of `created_at`, from `started_ms` to `ended_ms`.
+pub(crate) fn read_from(relay: RelayId, started_ms: i64, ended_ms: i64) -> ReadingRows {
+    let window = Window {
+        t_from: 1_700_000_000,
+        t_to: 1_700_000_010,
+    };
+    let r = Reading {
+        started_ms,
+        ended_ms,
+        ..reading(relay, window, 0)
+    };
+    ReadingRows::new(&r, &[]).unwrap()
+}
+
+/// The change `seq` of `e` on `relay`, noticed at the end of the reading `nth`.
+pub(crate) fn change(e: &Event, relay: RelayId, seq: u16, nth: i64) -> PresenceChange {
+    PresenceChange {
         created_at: e.created_at,
         id: e.id,
+        kind: e.kind,
         relay,
-        at_ms,
-        ended_ms: at_ms + 60_000,
-        state,
-        session: SessionId(session),
-    }
-}
-
-/// The horizon `[t_from, t_min)` that `session` found on `relay`, with `n` ids of the local set in it.
-pub(crate) fn retention(
-    relay: RelayId,
-    session: u64,
-    (t_from, t_min): (u64, u64),
-    n: u64,
-) -> Retention {
-    Retention {
-        relay,
-        at_ms: MINUTE.0,
-        ended_ms: MINUTE.1,
-        session: SessionId(session),
+        seq,
+        method: Method::Req,
         access: Access::Anon,
-        t_from,
-        t_min,
-        n,
-        skipped: vec![(20_000, 29_999)],
+        noticed_ms: STARTED_MS + nth + LASTED_MS,
     }
-}
-
-/// A row of `transitions`: `created_at`, the id as lower hex, the relay, `at` and `ended` in milliseconds, the state and
-/// the session.
-pub(crate) type TransitionOf = (u64, String, u32, i64, i64, String, u64);
-
-/// `transition` as the row that it leaves.
-pub(crate) fn transition_row(t: &Transition) -> TransitionOf {
-    let state = match t.state {
-        TransitionState::Gone => "gone",
-        TransitionState::Back => "back",
-    };
-    (
-        t.created_at,
-        hex::encode(t.id.0),
-        t.relay.0,
-        t.at_ms,
-        t.ended_ms,
-        state.to_owned(),
-        t.session.0,
-    )
-}
-
-/// The rows of `transitions` after the merge, in the order of the key.
-pub(crate) async fn transitions(db: &TempDb) -> Vec<TransitionOf> {
-    db.clickhouse()
-        .query(
-            "SELECT created_at, lower(hex(id)), relay, toUnixTimestamp64Milli(at), toUnixTimestamp64Milli(ended), \
-                    toString(state), session \
-             FROM transitions FINAL ORDER BY created_at, id, relay, at",
-        )
-        .fetch_all()
-        .await
-        .unwrap()
-}
-
-/// The rows of `retention`, equal ones as one: the relay, `at` and `ended` in milliseconds, the session, the access,
-/// `t_from`, `t_min` and `n`.
-pub(crate) async fn retentions(db: &TempDb) -> Vec<(u32, (i64, i64), u64, String, u64, u64, u64)> {
-    db.clickhouse()
-        .query(
-            "SELECT relay, toUnixTimestamp64Milli(at), toUnixTimestamp64Milli(ended), session, toString(access), \
-                    t_from, t_min, n FROM retention FINAL \
-             ORDER BY ALL",
-        )
-        .fetch_all()
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|(relay, at, ended, session, access, t_from, t_min, n)| {
-            (relay, (at, ended), session, access, t_from, t_min, n)
-        })
-        .collect()
 }
 
 pub(crate) async fn refuse(db: &TempDb, step: &str) {
@@ -338,11 +259,11 @@ pub(crate) async fn pg_count(db: &TempDb, sql: &str) -> i64 {
     db.postgres().query_one(sql, &[]).await.unwrap().get(0)
 }
 
-/// `sightings_without_event`: a sighting whose id has no body (docs/spec/data.md#write-chain).
-pub(crate) async fn sightings_without_event(db: &TempDb) -> u64 {
+/// `copies_without_event`: a copy whose id has no body.
+pub(crate) async fn copies_without_event(db: &TempDb) -> u64 {
     ch_count(
         db,
-        "SELECT count() FROM sightings LEFT ANTI JOIN events USING id",
+        "SELECT count() FROM presence_changes LEFT ANTI JOIN events USING id",
     )
     .await
 }
@@ -356,10 +277,10 @@ pub(crate) async fn dump(db: &TempDb) -> Vec<(String, Vec<u8>)> {
         ("relays", "* EXCEPT (discovered_at)"),
         ("by_arrival", "*"),
         ("events", "*"),
-        ("sightings", "*"),
+        ("presence_changes", "*"),
         ("id_index", "*"),
         ("tags", "*"),
-        ("sessions", "*"),
+        ("readings", "*"),
     ] {
         let text = db
             .clickhouse()
@@ -432,7 +353,6 @@ pub(crate) fn copy_at(e: &Event, relay: RelayId, level: Level) -> Admitted {
     let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay,
-        session: SessionId(1_000),
         method: Method::Req,
         access: bigbrotr_core::Access::Anon,
         raw: raw.into(),
@@ -706,7 +626,7 @@ pub(crate) async fn token(db: &TempDb) -> String {
 }
 
 /// The user of the dictionary `canon` (docs/spec/security.md#secrets), which an installation has from its files, for the
-/// answers that read sightings.
+/// answers that read copies.
 pub(crate) async fn canon_loader(db: &TempDb) {
     let user = "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'";
     let grant = format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name());

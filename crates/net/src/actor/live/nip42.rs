@@ -8,20 +8,17 @@ use std::time::Duration;
 
 use bigbrotr_core::Access;
 use bigbrotr_core::refusal::Closed;
-use bigbrotr_core::session::Status;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Actor, After, AuthWait, Cause, Conn, req_close, send};
+use super::{Actor, After, AuthWait, Cause, Conn, send};
 use crate::auth;
 use crate::dial::Resolve;
 
 impl<R: Resolve + Send + Sync + 'static> Actor<R> {
-    /// After a refusal for AUTH, of the live `REQ` with its prefix `live`, or of the recovery (`None`): the one `AUTH`
-    /// of the socket goes out now, with `Shared::auth` and a challenge of the relay on the socket, and its `OK` is
-    /// waited for (`auth_due`); a refusal while it waits joins it. Whether the refused request goes out once more
-    /// after `OK true`. No key, a clock that stops it (`Conn::unsigned`), no challenge, or the `AUTH` of the socket
-    /// already got its answer: no. A send that fails marks the socket broken.
-    pub(super) async fn answer_auth(&mut self, c: &mut Conn, live: Option<Closed>) -> bool {
+    /// The relay refused the live `REQ` with `refused`, which asks for a login: the one `AUTH` of the socket goes out now.
+    /// Whether the `REQ` goes out once more after `OK true`; no key, a clock that stops it (`Conn::unsigned`), no challenge
+    /// or an `AUTH` that has its answer already: no.
+    pub(super) async fn answer_auth(&mut self, c: &mut Conn, refused: Closed) -> bool {
         if c.auth_wait.is_none() {
             let Some(identity) = self.ctx.shared.auth.as_ref() else {
                 return false;
@@ -39,61 +36,36 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 return false;
             }
         }
-        let wait = c.auth_wait.get_or_insert(AuthWait {
+        c.auth_wait.get_or_insert(AuthWait {
             at: self.ctx.shared.clock.now(),
             unread: Duration::ZERO,
-            live: None,
+            refused,
         });
-        wait.live = wait.live.or(live);
         true
     }
 
-    /// `OK true` to the `AUTH` of the socket, at `at`, in time or after `auth_late`: from here on the relay can send
-    /// what it sends to the key only, so every session that reads anonymously on the socket ends, and each that opens
-    /// on it has `access = auth` (docs/spec/collect.md#auth: copies seen only behind AUTH never mix with anonymous
-    /// ones). A live session goes on at the same instant under the next id, with no gap, and one that waits for its
-    /// start (`Live::next`) ends, and another waits: the copies that came so far carry its id. The live `REQ` that the
-    /// relay refused goes out once more when its slot comes (`asked`), and so does the recovery of the gap that is
-    /// left, whether it was refused or ran anonymously. A wish of collect that came meanwhile (`Handle::live`) still
-    /// holds them. `Some` when a send fails, which ends the socket.
-    pub(super) async fn auth_ok(&mut self, c: &mut Conn, at: i64) -> Option<After> {
+    /// `OK true`: from here on the relay can send what it keeps for a login, which never mixes with what anyone may read. A
+    /// reading that runs goes on as another one at the same instant.
+    pub(super) async fn auth_ok(&mut self, c: &mut Conn, at: i64) {
         c.access = Access::Auth;
-        let live_refused = c.auth_wait.take().is_some_and(|w| w.live.is_some());
-        if let Some(early) = c.live.early.take() {
-            self.end(c, early, Status::Interrupted, at).await;
+        let was_heard = c.live.is_heard;
+        self.ends(c, at, Cause::Login).await;
+        c.s.access = Access::Auth;
+        if was_heard {
+            self.starts(c, at).await;
         }
-        if let Some(live) = c.live.session.take() {
-            self.end(c, live, Status::Ok, at).await;
-            self.open_live(c, "resume", at).await;
-        }
-        if c.live.next.is_some() {
-            self.end_waiting(c, Status::Ok, at, Cause::Stop).await;
-            self.stage_next_live(c, at).await;
-        }
-        if let Some(gap) = c.gap.take() {
-            self.end(c, gap, Status::Interrupted, at).await;
-            let sub = c.gap_sub.clone();
-            if req_close(c, &sub).await.is_err() {
-                return Some(self.lost(c).await);
-            }
-        }
-        if live_refused {
-            c.want_live = true;
-        }
-        c.want_gap = self.gap_from_ms.is_some();
-        None
+        c.want_live |= c.auth_wait.take().is_some();
     }
 
-    /// The relay did not accept the `AUTH` of the socket, at `at`: the refused requests stay refused. A refused live
-    /// `REQ` that lists kinds gets the next filter, any other ends the socket (`closed_socket`); a refused recovery
-    /// alone leaves its gap for the next connection, and the socket reads on anonymously.
-    pub(super) async fn auth_failed(&mut self, c: &mut Conn, at: i64) -> Option<After> {
-        let closed = c.auth_wait.take()?.live?;
+    /// The relay did not accept the login, so the live `REQ` stays refused: one that lists kinds gets the next filter, any
+    /// other ends the socket (`closed_socket`).
+    pub(super) async fn auth_failed(&mut self, c: &mut Conn) -> Option<After> {
+        let closed = c.auth_wait.take()?.refused;
         if self.list_refused(c) {
             return None;
         }
         self.settle(c);
-        Some(self.closed_socket(c, closed, at).await)
+        Some(self.closed_socket(c, closed).await)
     }
 
     /// The `OK` of the `AUTH` did not come in time (`auth_due`): the refused requests wait no longer, as at `OK false`.
@@ -103,8 +75,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         if auth_due(c).is_none_or(|due| now < due) {
             return None;
         }
-        let at = self.ctx.shared.clock.unix_ms();
-        self.auth_failed(c, at).await
+        self.auth_failed(c).await
     }
 }
 

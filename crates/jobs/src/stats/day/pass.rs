@@ -326,9 +326,9 @@ pub(super) async fn faults(
         let found: Vec<(u8, u16, u64)> = run::rows(job, sql::load(FILE)?, &params, FILE).await?;
         faults.extend(found.into_iter().map(|(has_body, day, n)| {
             let invariant = if has_body == 1 {
-                Invariant::EventsWithoutSighting
+                Invariant::EventsWithoutCopy
             } else {
-                Invariant::SightingsWithoutEvent
+                Invariant::CopiesWithoutEvent
             };
             (day.into(), invariant, n)
         }));

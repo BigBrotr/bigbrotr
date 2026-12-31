@@ -1,7 +1,7 @@
-//! The writer of one import run (docs/spec/data.md#import): the one door by which the bodies and the sightings of
-//! another source enter the record, beside a running collect. Each block is an epoch of the writer `import:<run>`: its
-//! number, its `by_arrival` rows, its bodies, then its sightings and the rows of the other locators, and one PostgreSQL
-//! transaction. Every sighting has `src` = the run, so a run is counted apart and removed again.
+//! The writer of one import run: the one door by which the events of another source, and what it says of their relays,
+//! enter the record beside a running collect. Each block is an epoch of the writer `import:<run>`: its number, its
+//! `by_arrival` rows, its bodies, then its `presence_changes` and the rows of the other locators, and one PostgreSQL
+//! transaction. Every change has `import_id` = the run, so a run is counted apart and removed again.
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU16;
@@ -11,15 +11,15 @@ use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Access, Event, EventId, Kind, Level, Method, RelayId, clock};
+use bigbrotr_core::{Event, Level, Method, RelayId, clock};
 use serde_json::{Map, Value};
 use tokio_postgres::{Client, GenericClient};
 
 use super::doubt::Blocks;
 use super::{
-    COMMIT_CEILING, Epoch, EventRow, Found, ImportIds, SightingRow, by_arrival_rows,
+    COMMIT_CEILING, ChangeRow, Epoch, EventRow, Found, ImportIds, PresenceChange, by_arrival_rows,
     by_author_rows, by_time_rows, content_len, copied_ids, id_index_rows, insert_client,
-    level_value, registry_rows, row_bytes, send, sighting_method, tag_rows,
+    level_value, registry_rows, row_bytes, send, tag_rows,
 };
 use crate::calendar::partition;
 use crate::chain::{Clock, RETRY_FIRST, Wall, again};
@@ -43,26 +43,13 @@ const POLL: Duration = Duration::from_millis(200);
 const DISK_WAITS: Duration = Duration::from_secs(1);
 
 /// The rows of one block of an import, at most 1,000,000 (docs/spec/flow.md#epoch, "Disk stall"). The caller gives a
-/// sighting only with the body of its id, or after it: no sighting comes before its body
-/// (docs/spec/data.md#write-chain).
+/// change only with the body of its id, or after it.
 pub struct Block(Epoch);
 
 impl Default for Block {
     fn default() -> Block {
         Block(Epoch::new(0, Provenance::All))
     }
-}
-
-/// A sighting that a source states: `relay` is the registry id of the address that the source names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ImportSighting {
-    pub id: EventId,
-    pub created_at: u64,
-    pub kind: Kind,
-    pub relay: RelayId,
-    pub method: Method,
-    pub access: Access,
-    pub first_seen_ms: i64,
 }
 
 impl Block {
@@ -78,17 +65,13 @@ impl Block {
         self.0.body(e, level.level(), content_len, None, false);
     }
 
-    pub fn push_sighting(&mut self, s: ImportSighting) {
-        self.0.sighting(SightingRow {
-            created_at: s.created_at,
-            id: s.id.0,
-            relay: s.relay.0,
-            method: sighting_method(s.method, s.access),
-            src: 0,
-            first_seen: s.first_seen_ms,
-            ins: 0,
-            kind: s.kind.0,
-        });
+    /// What the source says of an event on the relay with the registry id of the address that it names. How the source
+    /// came to know it is no word of ours: here it is an import.
+    pub fn push_change(&mut self, c: PresenceChange) {
+        self.0.change(ChangeRow::from(PresenceChange {
+            method: Method::Import,
+            ..c
+        }));
     }
 }
 
@@ -106,7 +89,8 @@ pub struct BlockAck {
     pub richer: u64,
     /// The bodies that the record held at their level or a richer one: not written again.
     pub known: u64,
-    pub sightings: u64,
+    /// The rows that say on which relay an event was.
+    pub copies: u64,
 }
 
 /// The progress of a run, as its caller names it. A block sets its keys and leaves the others.
@@ -467,8 +451,8 @@ impl ImportWriter {
         let number = self.answer("take an epoch number", number).await?;
         epoch.number = number;
         epoch.seal(sealed, sealed);
-        for s in epoch.sightings.values_mut() {
-            s.src = self.run.get();
+        for c in epoch.changes.values_mut() {
+            c.import_id = self.run.get();
         }
         let epoch = &epoch;
         let mut wait = RETRY_FIRST;
@@ -497,7 +481,7 @@ impl ImportWriter {
             new_meta: epoch.new_at(Level::Meta),
             richer,
             known: count(keys.len()) - new - richer,
-            sightings: count(epoch.sightings.len()),
+            copies: count(epoch.changes.len()),
         };
         // An object of JSON values always serializes.
         let checkpoint = serde_json::to_string(&checkpoint(&ack)).unwrap_or_default();
@@ -515,7 +499,7 @@ impl ImportWriter {
     }
 
     /// The rows of `epoch` in the order of the chain. The bodies, and what was written since `since`, go onto the disk before
-    /// a sighting speaks for them, as in an epoch of history: else a cut leaves an id that is known and has no body.
+    /// a row says where they are, as in an epoch of history: else a cut leaves an id that is known and has no body.
     async fn send(
         &self,
         lock: &JobLock,
@@ -530,11 +514,11 @@ impl ImportWriter {
         let bodies: Vec<&EventRow> = epoch.bodies.iter().map(|b| &b.row).collect();
         self.insert_refs(lock, "events", &bodies).await?;
         self.wait_for_disk(since, waited, waits).await?;
-        let sightings: Vec<&SightingRow> = epoch.sightings.values().collect();
+        let changes: Vec<&ChangeRow> = epoch.changes.values().collect();
         let (id_index, tags) = (id_index_rows(epoch, found), tag_rows(epoch, found));
         let (by_time, by_author) = (by_time_rows(epoch, found), by_author_rows(epoch, found));
         tokio::try_join!(
-            self.insert_refs(lock, "sightings", &sightings),
+            self.insert_refs(lock, "presence_changes", &changes),
             self.insert(lock, "id_index", &id_index),
             self.insert(lock, "tags", &tags),
             self.insert(lock, "by_time", &by_time),
@@ -562,7 +546,7 @@ impl ImportWriter {
         }
     }
 
-    /// The copies of the relays that the sightings cite, and of their hosts, before the first row that cites them.
+    /// The copies of the relays that the rows cite, and of their hosts, before the first row that cites them.
     async fn copy_registry(&mut self, lock: &JobLock, epoch: &Epoch) -> Result<(), Error> {
         let mut relays = epoch.relays();
         if relays.is_subset(&self.relays) {

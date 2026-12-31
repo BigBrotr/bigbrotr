@@ -234,9 +234,7 @@ pub enum Reply {
     },
 }
 
-/// One NIP-01 filter of the live subscription and its recovery, and the asked window of a history session: no tag.
-/// `kinds`: the kinds asked, `None` for every kind (docs/spec/collect.md#live-filter). `since` and `until` are
-/// both included.
+/// One NIP-01 filter with no tag. `kinds: None` asks every kind; `since` and `until` are both included.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filter {
     pub kinds: Option<Arc<[Kind]>>,
@@ -260,9 +258,8 @@ impl Filter {
         }
     }
 
-    /// The members of the JSON object, with no braces: `REQ` sends them, and a session row writes them with its
-    /// notes (docs/spec/collect.md#sessions).
-    pub fn members(&self) -> String {
+    /// The members of the JSON object, with no braces.
+    fn members(&self) -> String {
         let mut f = String::new();
         if let Some(kinds) = &self.kinds {
             let kinds: Vec<String> = kinds.iter().map(|k| k.0.to_string()).collect();
@@ -291,13 +288,7 @@ pub enum ClientMsg {
         sub: String,
         filter: Filter,
     },
-    /// One page of a REQ walk (docs/spec/collect.md#req-walk): the same subscription id replaces the page before.
-    ReqPage {
-        sub: String,
-        filter: crate::walk::Filter,
-    },
-    /// A `REQ` by ids, with `limit` their number (docs/spec/collect.md#class, "Limits from measurement"): the body
-    /// fetch (docs/spec/collect.md#nip77) and the spot check (docs/spec/collect.md#spot-checks).
+    /// A `REQ` by ids, with `limit` their number: relays that cut an answer at a limit of their own obey this one.
     ReqIds {
         sub: String,
         ids: Vec<EventId>,
@@ -349,15 +340,6 @@ impl ClientMsg {
         match self {
             ClientMsg::Req { sub, filter } => {
                 format!(r#"["REQ","{sub}",{{{}}}]"#, filter.members())
-            }
-            ClientMsg::ReqPage { sub, filter } => {
-                let mut f = format!(r#"{{"since":{},"until":{}"#, filter.since, filter.until);
-                if let Some(kinds) = &filter.kinds {
-                    let kinds: Vec<String> = kinds.iter().map(|k| k.0.to_string()).collect();
-                    let _ = write!(f, r#","kinds":[{}]"#, kinds.join(","));
-                }
-                let _ = write!(f, r#","limit":{}}}"#, filter.limit);
-                format!(r#"["REQ","{sub}",{f}]"#)
             }
             ClientMsg::ReqIds { sub, ids } => {
                 let limit = ids.len();

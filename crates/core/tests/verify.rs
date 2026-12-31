@@ -14,9 +14,7 @@ use std::path::{Path, PathBuf};
 
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::verify::{Check, Reject, admit, signature, stored};
-use bigbrotr_core::{
-    EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId, parse,
-};
+use bigbrotr_core::{EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, parse};
 use common::{MAX_EVENT_SIZE, Signer, generate, nostr_admits, received};
 
 fn verdict(raw: &str, policy: &KindPolicy, max: u32) -> Result<u32, Reject> {
@@ -129,7 +127,6 @@ fn admitted_keeps_its_receipt() {
     let len = u64::try_from(spaced.len()).unwrap();
     let r = Received {
         relay: RelayId(4_000_000_001),
-        session: SessionId(u64::MAX - 3),
         method: Method::Neg,
         access: bigbrotr_core::Access::Auth,
         raw: spaced.clone().into(),

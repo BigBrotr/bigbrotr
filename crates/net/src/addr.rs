@@ -1,22 +1,12 @@
-//! The per-address table and the per-host budget (docs/spec/collect.md#limits): one `Table` per process, shared by
-//! every actor and by `dial`. It bounds the opens and the sockets on one resolved address, and the new connections,
-//! the requests and the refusal pause of one host; it spaces the opens of the process by the gap of its pace. A limit
-//! that is reached makes only that address or host wait; the pace makes each open wait for its turn, in the order of the
-//! relays (`Table::order`). The history
-//! sockets of collect also share a pool (`Table::history_pool`), which bounds what the process holds open, and leave
-//! live its part of the new connections (`LIVE_PER_RELAY`, `LIVE_PER_HOST`). Each role dials on the table of its own
-//! process, which holds it to its part of the other sockets of an address and of the requests of a host
-//! (`Part`): the parts of collect and of the census add up to the totals of the installation.
+//! What the relays get of us, in one `Table` a process, shared by every actor and by `dial`: the opens and the sockets of an
+//! address, the new connections of a relay and of a host, the questions of a server (`questions`), and the pause of a host
+//! that refused us. What is spent makes only that address, relay or host wait. The pace of the process spaces its opens,
+//! in the order of the relays (`Table::order`), and the history sockets share a pool that leaves live its part. The
+//! budgets of new connections are shared with the other roles and the CLI in PostgreSQL: the role tells the table what it read
+//! there (`Table::told`) and writes what the table lets through (`Table::new_connections`).
 //!
-//! On a host of the user (`Table::own_hosts`) no limit of the host and of its address holds, and what goes there counts
-//! for no other host at that address: the budget of the relay, the pace of the process and the pause after a
-//! refusal stay.
-//!
-//! The opens, the requests and the pace count on sliding windows of the monotonic clock: a limit of `n` in a span
-//! holds for every span, not only for aligned ones. The new connections of a relay and of a host have budgets that
-//! refill (`core::pace::Conns`) and that the roles and the CLI share in PostgreSQL: the role tells the table what it
-//! read there (`Table::told`), and writes there each new connection that the table lets through and each that comes back
-//! (`Table::new_connections`). With neither, the table is the budget of its process alone.
+//! On a host of the user (`Table::own_hosts`) no limit of a host or of an address holds; the budget of the relay, the pace
+//! of the process and what the host says of our speed stay.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, VecDeque};
@@ -30,18 +20,21 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use bigbrotr_core::clock;
-use bigbrotr_core::pace::{Conns, HOST_CONNS, OwnHosts, Pace, RELAY_CONNS};
+use bigbrotr_core::pace::{Conns, HOST_CONNS, OwnHosts, RELAY_CONNS};
 use bigbrotr_core::path::{Opens, Path};
-use bigbrotr_core::refusal::{Pause, Refusal};
+use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::url::{Network, RelayUrl, reached};
 use tokio::sync::{Notify, mpsc};
 
 use crate::dial::{DialError, Outcomes, Tcp};
-use crate::metrics::{AnswerLabel, NetMetrics};
+use crate::metrics::NetMetrics;
 use crate::way::Way;
 
 mod cdn;
+mod questions;
 pub use cdn::{CdnError, CdnRanges};
+use questions::{Gap, Server};
+pub use questions::{QUESTIONS_AT_ONCE, RequestSlot};
 
 /// Connection opens per address, in any second, live and other together.
 pub const OPENS_PER_SECOND: usize = 4;
@@ -54,10 +47,6 @@ pub const NEW_CONNECTIONS_PER_SECOND: u32 = 20;
 pub const LIVE_SOCKETS: usize = 32;
 /// History, audit and body fetch sockets of collect per address.
 pub const OTHER_SOCKETS: usize = 12;
-/// Requests of collect per host in any minute, before the first answer of the host.
-pub const REQUESTS_PER_MINUTE: u32 = 18;
-/// The most that the pace of a host grows to.
-pub const REQUESTS_PER_MINUTE_MAX: u32 = 60;
 /// New connections of the budget of a relay, all roles and the CLI together: one comes back each 5 min.
 pub const CONNECTIONS_PER_RELAY: usize = RELAY_CONNS.size;
 /// New connections of the budget of a host, over all its relays, all roles and the CLI together: one comes back each
@@ -80,6 +69,7 @@ pub const CENSUS_PER_HOST: usize = 1;
 pub const VISIT: Duration = Duration::from_secs(900);
 
 const SECOND: Duration = Duration::from_secs(1);
+/// How often the table forgets what says nothing any more.
 const MINUTE: Duration = Duration::from_secs(60);
 
 /// The time of the table. The binary uses `TokioClock`; a test moves its own clock.
@@ -141,40 +131,30 @@ pub enum Kind {
     Other,
 }
 
-/// The part of one role in the limits that collect and the census share (docs/spec/collect.md#limits, the census
-/// column; docs/spec/census.md#pace, rules 2 to 4): the `Kind::Other` sockets of an address, the requests of a host in
-/// any minute, and what a refusal does to them. A table holds the part of collect until `Table::part` sets another.
+/// The part of one role in the limits that collect and the census share. A table holds the part of collect until
+/// `Table::part` sets another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Part {
     /// The cap of `Kind::Other` sockets on an address outside the CDN ranges.
     pub other_sockets: usize,
-    /// The requests of a host in any minute: the first pace of a part that `learns`.
-    pub requests_per_minute: u32,
-    /// The most that the pace grows to.
-    pub requests_per_minute_max: u32,
-    /// The pace of each host follows its answers (`Pace`; collect). Else it stays, and a refusal gives the host only its
-    /// pause (the census).
-    pub learns: bool,
+    /// The questions that wait for an answer at one server.
+    pub questions: usize,
 }
 
 impl Part {
-    /// The part of the census: 4 check sockets on an address, and 2 requests to a host in any minute, whatever it answers.
+    /// The part of the census: 4 check sockets on an address.
     pub const CENSUS: Part = Part {
         other_sockets: 4,
-        requests_per_minute: 2,
-        requests_per_minute_max: 2,
-        learns: false,
+        questions: QUESTIONS_AT_ONCE,
     };
 }
 
 impl Default for Part {
-    /// The part of collect: `OTHER_SOCKETS`, and a pace that starts at `REQUESTS_PER_MINUTE`.
+    /// The part of collect.
     fn default() -> Self {
         Self {
             other_sockets: OTHER_SOCKETS,
-            requests_per_minute: REQUESTS_PER_MINUTE,
-            requests_per_minute_max: REQUESTS_PER_MINUTE_MAX,
-            learns: true,
+            questions: QUESTIONS_AT_ONCE,
         }
     }
 }
@@ -225,12 +205,10 @@ impl SocketSlot {
     /// The socket of this place is open: it counts in the open sockets of `relay`'s host until it drops.
     pub(crate) fn opened(&mut self, relay: &RelayUrl) {
         let host = relay.host().to_owned();
-        *self
-            .table
-            .state()
-            .host_sockets
-            .entry(host.clone())
-            .or_default() += 1;
+        let mut state = self.table.state();
+        let open = state.host_sockets.entry(host.clone()).or_default();
+        open.sockets += 1;
+        open.address = self.counted.map(|(ip, _)| ip);
         self.host = Some(host);
     }
 }
@@ -239,9 +217,9 @@ impl Drop for SocketSlot {
     fn drop(&mut self) {
         if let Some(host) = self.host.take() {
             let mut state = self.table.state();
-            if let Some(held) = state.host_sockets.get_mut(&host) {
-                *held = held.saturating_sub(1);
-                if *held == 0 {
+            if let Some(open) = state.host_sockets.get_mut(&host) {
+                open.sockets = open.sockets.saturating_sub(1);
+                if open.sockets == 0 {
                     state.host_sockets.remove(&host);
                 }
             }
@@ -288,6 +266,14 @@ impl Drop for Counted {
         drop(state);
         self.table.room.notify_waiters();
     }
+}
+
+/// The open sockets of a host, live and other together.
+#[derive(Default)]
+struct Open {
+    sockets: usize,
+    /// The address of the last one; `None`: that of a CDN, or behind a proxy.
+    address: Option<IpAddr>,
 }
 
 /// The history sockets of the process: at most `max` hold a place, open or in their dial, and the ones with no work
@@ -384,14 +370,6 @@ impl Drop for Counting {
             of_relay.counting = of_relay.counting.saturating_sub(1);
         }
     }
-}
-
-/// Room for one request to a host under its ceiling: the actor sends a request only with one. The request is
-/// counted when the slot is given.
-#[must_use = "a request goes out only with its slot"]
-#[derive(Debug)]
-pub struct RequestSlot {
-    _given: (),
 }
 
 /// The waits of the history part of each relay that has one (`State::holding`, `State::undialled`).
@@ -514,14 +492,8 @@ pub struct NewConnection {
 
 #[derive(Default)]
 struct Host {
-    requests: Window,
     connections: Bucket,
-    /// `None`: that of the part of the table (`Part::requests_per_minute`).
-    pace: Option<Pace>,
-    /// The complete answers since the pace changed.
-    complete: u32,
-    /// The pace changed since the role took it (`Table::paces`).
-    unwritten: bool,
+    gap: Gap,
     /// The last pause; its `wait_s` is the wait of the run of refusals.
     pause: Option<Pause>,
     /// A request to the host succeeded since that pause began (`Table::on_success`).
@@ -533,42 +505,6 @@ struct Host {
 }
 
 impl Host {
-    fn pace(&self, part: Part) -> Pace {
-        self.pace.unwrap_or(Pace {
-            per_minute: part.requests_per_minute,
-            refused: None,
-        })
-    }
-
-    fn set_pace(&mut self, pace: Pace) {
-        (self.pace, self.complete, self.unwritten) = (Some(pace), 0, true);
-    }
-
-    /// A complete answer: the pace grows (`Pace::grown`) after as many as it has requests a minute, while they fill it. One
-    /// that the requests do not reach is not tried, so it says nothing.
-    fn answered(&mut self, now: Duration, unix_ms: i64, part: Part, own: bool) {
-        self.answered = true;
-        if !part.learns {
-            return;
-        }
-        self.complete = self.complete.saturating_add(1);
-        let pace = self.pace(part);
-        let full = usize::try_from(pace.per_minute).unwrap_or(usize::MAX);
-        if self.complete >= pace.per_minute
-            && self.requests.room(now, MINUTE, full).is_err()
-            && let Some(pace) = pace.grown(unix_ms, part.requests_per_minute_max, own)
-        {
-            self.set_pace(pace);
-        }
-    }
-
-    /// A refusal: the pace halves, under a part that learns.
-    fn halve(&mut self, unix_ms: i64, part: Part) {
-        if part.learns {
-            self.set_pace(self.pace(part).halved(unix_ms));
-        }
-    }
-
     /// The wait that a refusal at `unix_ms`, with no pause running, doubles; 0: it starts a new run. A run ends when a
     /// request succeeded since its last pause began and the wait of that pause has passed after it with no refusal
     /// (docs/spec/collect.md#backoff).
@@ -586,12 +522,10 @@ impl Host {
     /// Nothing of the host decides a later connection or request, so an entry made anew says the same.
     fn is_idle(&self, now: Duration, unix_ms: i64, is_reported: bool) -> bool {
         self.connections.is_idle(unix_ms, is_reported)
-            && self.requests.is_empty(now, MINUTE)
+            && self.gap.is_none(now)
             && self.paused_for(unix_ms).is_none()
             && self.run_wait_s(unix_ms) == 0
             && !self.counted
-            && self.pace.is_none()
-            && self.complete == 0
             && self.live_waiting == 0
     }
 
@@ -617,8 +551,9 @@ struct State {
     part: Part,
     own: OwnHosts,
     sockets: HashMap<(IpAddr, Kind), usize>,
-    /// The open sockets of each host, live and other together (`Table::host_sockets`).
-    host_sockets: HashMap<String, usize>,
+    host_sockets: HashMap<String, Open>,
+    /// The questions that wait for their answer at each server.
+    questions: HashMap<Server, usize>,
     relays: HashMap<String, Bucket>,
     hosts: HashMap<String, Host>,
     /// The pause ends of the hosts that count in `bb_net_hosts_paused`, the first on top; an end that a longer
@@ -898,14 +833,6 @@ impl Drop for Turn<'_> {
     fn drop(&mut self) {
         self.leave(&mut self.table.inner.state());
     }
-}
-
-/// Why `take_request` gave no request.
-enum NoRequest {
-    /// The refusal pause of the host runs.
-    Paused(Pause),
-    /// The ceiling of the host is full for this long.
-    Full(Duration),
 }
 
 struct Inner {
@@ -1252,8 +1179,7 @@ impl Table {
             .state()
             .host_sockets
             .get(relay.host())
-            .copied()
-            .unwrap_or(0)
+            .map_or(0, |open| open.sockets)
     }
 
     /// The provider of the CDN range that holds `ip`, for the `cdn` field of an `open` row
@@ -1552,239 +1478,12 @@ impl Table {
     // The calls on a host take the `RelayUrl`, never a host text: a name in another spelling would be a second host
     // with a budget of its own, and `admit` would not see its pause.
 
-    /// One request to `relay` now, or the wait, for the tests of the ceiling.
-    #[cfg(feature = "testkit")]
-    pub fn try_request(&self, relay: &RelayUrl) -> Result<RequestSlot, Duration> {
-        self.take_request(relay).map_err(|no| match no {
-            NoRequest::Paused(pause) => {
-                let left = pause.until_ms.saturating_sub(self.inner.clock.unix_ms());
-                Duration::from_millis(u64::try_from(left).unwrap_or(0))
-            }
-            NoRequest::Full(wait) => wait,
-        })
-    }
-
-    /// Waits for room under the ceiling of the host of `relay`. Waiting for room is not silence
-    /// (docs/spec/collect.md#req-walk, rule 6): the silence clock of the caller starts when the request goes out.
-    /// `Err`: the pause of the host, when it runs at the call or begins during the wait: the request cannot go out
-    /// (docs/spec/collect.md#backoff, rule 3).
-    pub async fn request(&self, relay: &RelayUrl) -> Result<RequestSlot, Pause> {
-        self.request_as(relay, false).await
-    }
-
-    /// `request` for a history request of an actor: while it waits for the ceiling, its relay counts in `holding`.
-    pub(crate) async fn history_request(&self, relay: &RelayUrl) -> Result<RequestSlot, Pause> {
-        self.request_as(relay, true).await
-    }
-
-    /// `request`; `history`: the wait for the ceiling counts the relay in `holding`.
-    async fn request_as(&self, relay: &RelayUrl, history: bool) -> Result<RequestSlot, Pause> {
-        let mut held = None;
-        self.wait(|| {
-            let answer = match self.take_request(relay) {
-                Ok(slot) => Ok(Ok(slot)),
-                Err(NoRequest::Paused(pause)) => Ok(Err(pause)),
-                Err(NoRequest::Full(wait)) => Err(Some(wait)),
-            };
-            let waits = history && answer.is_err();
-            self.hold_while(waits, &mut held, relay, |s| &mut s.holding);
-            answer
-        })
-        .await
-    }
-
-    /// Waits until the ceiling of the host of `relay` has room for one request, and takes none; or until the pause
-    /// of the host runs, which the next step of the caller meets. A dial that sends one request on its socket waits
-    /// here before its open and takes its slot (`request`) after it, so the socket does not wait open and idle for
-    /// the slot, which a relay or a proxy can close. Another request of the host can take the room in between: then
-    /// `request` waits.
-    pub async fn request_room(&self, relay: &RelayUrl) {
-        self.requests_room_as(relay, 1, false).await;
-    }
-
-    /// As `request_room`, for `n` requests that go out together (`request_pair`).
-    pub async fn requests_room(&self, relay: &RelayUrl, n: usize) {
-        self.requests_room_as(relay, n, false).await;
-    }
-
-    /// `request_room` for a history request that waits for more than its host before it goes out: while it waits for
-    /// the ceiling, its relay counts in `holding`.
-    pub(crate) async fn history_request_room(&self, relay: &RelayUrl) {
-        self.requests_room_as(relay, 1, true).await;
-    }
-
-    async fn requests_room_as(&self, relay: &RelayUrl, n: usize, history: bool) {
-        let mut held = None;
-        self.wait(|| {
-            let answer = match self.room_for_requests(relay, n, false) {
-                Ok(()) | Err(NoRequest::Paused(_)) => Ok(()),
-                Err(NoRequest::Full(wait)) => Err(Some(wait)),
-            };
-            let waits = history && answer.is_err();
-            self.hold_while(waits, &mut held, relay, |s| &mut s.holding);
-            answer
-        })
-        .await;
-    }
-
-    /// As `request`, for two requests to the host of `relay` that go out at the same moment, as the two of a
-    /// comparison of the alias test do (docs/spec/census.md#alias-test): both slots at once, or a wait for both.
-    pub async fn request_pair(&self, relay: &RelayUrl) -> Result<[RequestSlot; 2], Pause> {
-        self.wait(|| match self.room_for_requests(relay, 2, true) {
-            Ok(()) => Ok(Ok([RequestSlot { _given: () }, RequestSlot { _given: () }])),
-            Err(NoRequest::Paused(pause)) => Ok(Err(pause)),
-            Err(NoRequest::Full(wait)) => Err(Some(wait)),
-        })
-        .await
-    }
-
-    fn take_request(&self, relay: &RelayUrl) -> Result<RequestSlot, NoRequest> {
-        self.room_for_requests(relay, 1, true)
-            .map(|()| RequestSlot { _given: () })
-    }
-
-    /// Room for `n` requests to `relay` under the ceiling of its host now, or why not; `take`: they count. A ceiling
-    /// below `n` has room when nothing went out in the last minute. A host of the user has a ceiling only after a refusal,
-    /// until its pace has grown back to the most or 24 h have passed.
-    fn room_for_requests(&self, relay: &RelayUrl, n: usize, take: bool) -> Result<(), NoRequest> {
-        let now = self.inner.clock.now();
-        let unix_ms = self.inner.clock.unix_ms();
-        let mut state = self.inner.state();
-        let part = state.part;
-        let own = state.own.hold(relay);
-        let host = state.host(relay, unix_ms, &self.inner.metrics);
-        if let (Some(_), Some(pause)) = (host.paused_for(unix_ms), host.pause) {
-            return Err(NoRequest::Paused(pause));
-        }
-        let pace = host.pace(part);
-        if own && !pace.is_held(unix_ms) {
-            if take {
-                self.inner
-                    .metrics
-                    .requests
-                    .inc_by(u64::try_from(n).unwrap_or(u64::MAX));
-            }
-            return Ok(());
-        }
-        let cap = usize::try_from(pace.per_minute).unwrap_or(usize::MAX);
-        host.requests
-            .room(
-                now,
-                MINUTE,
-                cap.saturating_sub(n.saturating_sub(1)).max(cap.min(1)),
-            )
-            .map_err(NoRequest::Full)?;
-        if take {
-            for _ in 0..n {
-                host.requests.take(now);
-                self.inner.metrics.requests.inc();
-            }
-        }
-        Ok(())
-    }
-
-    /// The requests that the host of `relay` gets in any minute now.
-    pub fn pace_of(&self, relay: &RelayUrl) -> u32 {
-        let state = self.inner.state();
-        let host = state.hosts.get(relay.host());
-        host.map_or(state.part.requests_per_minute, |h| {
-            h.pace(state.part).per_minute
-        })
-    }
-
-    /// Whether a higher key gives the host of `relay` more pace: it has all of the configured one, so it showed no limit
-    /// below, and that is under `largest`, the most that the key takes.
-    pub fn held_by_key(&self, relay: &RelayUrl, largest: u32) -> bool {
-        let most = self.inner.state().part.requests_per_minute_max;
-        most < largest && self.pace_of(relay) >= most
-    }
-
-    /// The paces that changed since the last call, by the name of the host, for the role to keep.
-    pub fn paces(&self) -> Vec<(String, Pace)> {
-        let mut state = self.inner.state();
-        let hosts = state.hosts.iter_mut().filter(|(_, h)| h.unwritten);
-        hosts
-            .filter_map(|(name, h)| {
-                h.unwritten = false;
-                Some((name.clone(), h.pace?))
-            })
-            .collect()
-    }
-
-    /// The pace that an earlier process found of the host of `relay`, at most that of the part, whose key can be lower
-    /// since; one that this process found stays.
-    pub fn told_pace(&self, relay: &RelayUrl, pace: Pace) {
-        let unix_ms = self.inner.clock.unix_ms();
-        let mut state = self.inner.state();
-        let most = state.part.requests_per_minute_max;
-        let host = state.host(relay, unix_ms, &self.inner.metrics);
-        host.pace.get_or_insert(Pace {
-            per_minute: pace.per_minute.min(most),
-            ..pace
-        });
-    }
-
-    /// `relay` refused a request or a connection: the pace of its host halves, under a part that learns.
-    pub fn on_refused(&self, relay: &RelayUrl) {
-        let unix_ms = self.inner.clock.unix_ms();
-        let mut state = self.inner.state();
-        let part = state.part;
-        state
-            .host(relay, unix_ms, &self.inner.metrics)
-            .halve(unix_ms, part);
-    }
-
-    /// `relay` answered `refusal` now, with its own wait `own_s` (docs/spec/collect.md#backoff): the pause of its
-    /// host starts, or doubles in a run of refusals (`Pause::next`, `spread` as there), and the request rate of the
-    /// host halves under a part that halves (`on_refused`). A refusal that comes while the pause of its host runs
-    /// answers a request sent before the pause: it lengthens the pause to its own value at most, and neither doubles
-    /// the pause nor halves the rate again, so the sessions of a host refused in one instant make one refusal. Every
-    /// refusal counts in `bb_net_refused_total`. Returns the pause in force.
-    pub fn refused(
-        &self,
-        relay: &RelayUrl,
-        refusal: Refusal,
-        own_s: Option<u32>,
-        spread: i32,
-    ) -> Pause {
-        let unix_ms = self.inner.clock.unix_ms();
-        let metrics = &self.inner.metrics;
-        metrics
-            .refused
-            .get_or_create(&AnswerLabel::of(refusal))
-            .inc();
-        let mut state = self.inner.state();
-        let part = state.part;
-        let host = state.host(relay, unix_ms, metrics);
-        let pause = match (host.paused_for(unix_ms), host.pause) {
-            (Some(_), Some(running)) => {
-                let own_ms = i64::from(refusal.obeyed_s(own_s)) * 1000;
-                Pause {
-                    until_ms: running.until_ms.max(unix_ms.saturating_add(own_ms)),
-                    wait_s: running.wait_s,
-                }
-            }
-            _ => {
-                let prev = host.run_wait_s(unix_ms);
-                host.halve(unix_ms, part);
-                Pause::next(refusal, own_s, prev, unix_ms, spread)
-            }
-        };
-        if state.set_pause(relay, pause, unix_ms, metrics) {
-            self.inner.room.notify_waiters();
-        }
-        pause
-    }
-
     /// A successful request to `relay` (docs/spec/collect.md#backoff): the run of refusals of its host ends once the
     /// host has also been quiet for the wait of its last pause (`Host::run_wait_s`). A pause that runs stays.
     pub fn on_success(&self, relay: &RelayUrl) {
-        let (now, unix_ms) = (self.inner.clock.now(), self.inner.clock.unix_ms());
+        let unix_ms = self.inner.clock.unix_ms();
         let mut state = self.inner.state();
-        let (part, own) = (state.part, state.own.hold(relay));
-        state
-            .host(relay, unix_ms, &self.inner.metrics)
-            .answered(now, unix_ms, part, own);
+        state.host(relay, unix_ms, &self.inner.metrics).answered = true;
     }
 
     /// Sets the refusal pause of the host of `relay`: nothing new goes to that host before `pause.until_ms`,
@@ -1997,7 +1696,8 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use bigbrotr_core::path::Tried;
-    use bigbrotr_core::refusal::RateWord;
+    use bigbrotr_core::refusal::{RateWord, Refusal};
+    use futures_util::FutureExt;
 
     use super::*;
 
@@ -2274,7 +1974,7 @@ mod tests {
         assert_eq!((ends(), metrics.hosts_paused.get()), (0, 0));
         // At the end the next refusal starts a doubled pause with one end; the same pause set again, by hand, adds
         // none; a pause that is over, set again, counts no host and holds no end.
-        let doubled = table.refused(&r, Refusal::Notice(RateWord::Rate), None, 0);
+        let doubled = table.refused(&r, Refusal::Http(429), None, 0);
         table.pause(&other, doubled);
         assert_eq!((ends(), metrics.hosts_paused.get()), (1, 1));
         clock.advance(Duration::from_secs(240));
@@ -2283,7 +1983,7 @@ mod tests {
     }
 
     /// The entries of each map that a name of a stranger can fill.
-    fn entries(table: &Table) -> [usize; 6] {
+    fn entries(table: &Table) -> [usize; 7] {
         let s = table.inner.state();
         [
             s.hosts.len(),
@@ -2292,6 +1992,7 @@ mod tests {
             s.sockets.len(),
             s.over_v6.len(),
             s.ends.len(),
+            s.questions.len(),
         ]
     }
 
@@ -2315,14 +2016,14 @@ mod tests {
             assert!(table.paused(&url).is_none());
             let slots = table.try_admit(&url, &addrs, Kind::Other).unwrap();
             table.try_open(addrs[0].ip()).unwrap();
-            _ = table.try_request(&url).unwrap();
+            drop(table.request(&url).now_or_never().unwrap().unwrap());
             table.on_success(&url);
             drop(slots);
         }
         clock.advance(Duration::from_hours(2));
         let (url, addrs) = made_up(NAMES);
         drop(table.try_admit(&url, &addrs, Kind::Other).unwrap());
-        assert_eq!(entries(&table), [1, 1, 0, 0, 0, 0]);
+        assert_eq!(entries(&table), [1, 1, 0, 0, 0, 0, 0]);
     }
 
     /// One more dial, `wait` later: what nobody needs leaves.
@@ -2332,10 +2033,10 @@ mod tests {
         drop(table.try_admit(&url, &addrs, Kind::Other).unwrap());
     }
 
-    /// Property: what decides a later connection or request stays when the others leave: an open socket, the connections of a
-    /// budget that are not back, one that the role has not written yet, the requests of the last minute, a run of refusals, the
-    /// way over IPv6, the pace that collect found, and the count of a dial under way. Once they are over they leave too, all but the run, the way and
-    /// the pace. Source of truth: docs/spec/collect.md#limits and #backoff, each case by hand.
+    /// Property: what decides a later connection or question stays when the others leave: an open socket, the connections of a
+    /// budget that are not back, one that the role has not written yet, the gap of a host that told us to slow down, a run of
+    /// refusals, the way over IPv6, and the count of a dial under way. Once they are over they leave too, all but the runs and
+    /// the way. Source of truth: each case by hand.
     #[test]
     fn what_decides_stays() {
         let clock = Arc::new(Hand::default());
@@ -2362,9 +2063,7 @@ mod tests {
         table.raced(&name(4), way);
         table.path(Some((1, Path::BrokenV4)));
         clock.advance(Duration::from_secs(31));
-        for _ in 0..2 {
-            _ = table.try_request(&name(5)).unwrap();
-        }
+        table.refused(&name(5), Refusal::ClosedRateLimited, None, 0);
 
         later(&table, &clock, Duration::from_secs(30));
         assert_eq!(table.host_sockets(&name(1)), 1);
@@ -2375,7 +2074,7 @@ mod tests {
             120
         );
         assert!(table.has_way(&name(4)));
-        assert!(table.try_request(&name(5)).is_err());
+        assert!(table.gap_of(&name(5)).is_some());
 
         // It has a count of 1 from before, which leaves while its next dial waits for its turn.
         drop(dial(6).unwrap());
@@ -2387,16 +2086,9 @@ mod tests {
         assert!(counting.reached());
         drop((counting, socket));
         later(&table, &clock, Duration::from_hours(25));
-        // The last dial, and the run of refusals of a host that never answered.
-        assert_eq!(entries(&table), [2, 1, 0, 0, 1, 0]);
-
+        // The last dial, and the runs of refusals of the two hosts that never answered.
+        assert_eq!(entries(&table), [3, 1, 0, 0, 1, 0, 0]);
         table.part(Part::default());
-        let found = table.pace_of(&name(7)) / 2;
-        table.refused(&name(7), Refusal::Http(429), None, 0);
-        // The run is over, so the pace alone holds the host.
-        table.end_refusals(&name(7));
-        later(&table, &clock, Duration::from_hours(25));
-        assert_eq!(table.pace_of(&name(7)), found);
 
         // The role has not written a connection yet, and what it reads does not have it.
         let mut reported = table.new_connections();

@@ -18,7 +18,7 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::verify::{Check, admit};
-use bigbrotr_core::{KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_core::{KindPolicy, Level, Method, Received, RelayId};
 use common::{MAX_EVENT_SIZE, Signer};
 use prometheus_client::registry::Registry;
 use proptest::prelude::*;
@@ -511,7 +511,6 @@ const KNOWN_ROW: u64 = 48;
 fn copy(raw: &str, method: Method, permit: Permit) -> Received {
     Received {
         relay: RelayId(3),
-        session: SessionId(5),
         method,
         access: bigbrotr_core::Access::Anon,
         raw: raw.as_bytes().to_vec().into(),

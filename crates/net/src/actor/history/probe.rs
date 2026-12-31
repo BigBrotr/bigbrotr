@@ -1,27 +1,20 @@
-//! The class probe on the history socket (docs/spec/collect.md#class): steps 1 to 4, each one request under the host
-//! ceiling, then `crate::probe::classify`. A `CLOSED` of step 1 or 3 that no wait changes asks the step again with the
-//! next filter, and with `Shared::auth` once more after an `AUTH`. Like every history request, each step goes out only
-//! with the permit for the worst case of its answer (docs/spec/flow.md#permits, item 3). A refusal of any step goes the
-//! refusal path of every request (`Ctx::refused`: the host pause, `Report::Refused`) and ends the probe with no result,
-//! so a refusal is never read as a class; so does anything that keeps a step from going out or from being read: a pause
-//! of the host, no history credit, a dial that fails, `stop`. A step that went out and got silence, a closed socket, a
-//! message above the limit or a wrong answer did not pass; so did a step whose send failed, which did not go out. The
-//! result gives each step that went out, with its answer and its time. The answers are a measurement: no copy goes to
-//! collect and no session row is written.
+//! The probe of a relay on the history socket, for `relay check` and for a relay that refuses live: four questions, each by
+//! the next filter when the relay does not take the first, and with a login when it asks for one. A refusal, a pause or a
+//! stop gives no result, so none of them reads as a property of the relay. The answers are a measurement: no copy goes to
+//! collect, and no reading is told.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use bigbrotr_core::permit::Permit;
+use bigbrotr_core::reading::Reason;
 use bigbrotr_core::refusal::Closed;
-use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::{Admitted, Reject};
-use bigbrotr_core::{Access, EventId, Kind, KindPolicy, Level, Method, SessionId, Window};
+use bigbrotr_core::{Access, EventId, Kind, KindPolicy, Level, Method, Window};
 use tokio::sync::oneshot;
 
-use super::sync::{Piece, Reconciled};
-use super::{Answer, Authenticated, History};
+use super::lists::Listed;
+use super::{Answer, History, Login};
 use crate::actor::live::EOSE_WAIT;
 use crate::actor::status::{NoLive, ReqFilter};
 use crate::actor::{Running, created_at, unix_s};
@@ -30,7 +23,7 @@ use crate::live::Stored;
 use crate::msg::{ClientMsg, Filter};
 use crate::neg::Local;
 use crate::probe::{self, Answers, End, Form, Probed, Reconciliation, Step};
-use crate::walk::{EVENT_BYTES_START, Fate};
+use crate::reading::Fate;
 
 /// Step 2 reconciles the last hour, and step 3 asks below `now` − 1 h.
 const HOUR: u64 = 3_600;
@@ -87,7 +80,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.ctx.note(|s| {
             s.broad_filters_refused = Some(broad);
             s.auth_required = Some(probe.auth_required);
-            s.page = None;
         });
         self.ctx
             .refuses(refused.or(broad.then_some(NoLive::BroadFiltersRefused)));
@@ -167,8 +159,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             return Ok(None);
         }
         let mut stored = None;
-        match self.authenticate().await {
-            Authenticated::Yes => {
+        match self.login().await {
+            Login::Yes => {
                 let mut tries = self.ctx.history.tries();
                 stored = Some(self.live(&mut tries, Access::Auth, steps).await?);
                 // A new socket reads anonymously, so step 3 goes out on this one or not at all.
@@ -177,8 +169,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
             }
             // What the relay lets the key read is not known.
-            Authenticated::Unsigned | Authenticated::Unread => return Err(NoResult),
-            Authenticated::No => {}
+            Login::Untold => return Err(NoResult),
+            Login::No => {}
         }
         // After `OK false` the socket reads as before: the steps that are left go out on it, with no second connection.
         if self.nip42.may_be_in() {
@@ -307,11 +299,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }))
     }
 
-    /// One `REQ` step on a new subscription, read to its end; `seen` gets each `EVENT` of it: the copy that passed
-    /// admission, or why none did. The step reserves the worst case of `events` events before it goes out and holds it
-    /// to its end (docs/spec/flow.md#permits, item 3). Its subscription is closed after it when the relay left it open.
-    /// `spot`: a spot check, whose copies of every kind pass the full verification (`EVERY_KIND`). `within`:
-    /// `Running::within`. `None`: the request did not go out, as its send failed.
+    /// One question on a new subscription, read to its end; `seen` gets each event of it. `spot`: copies of every kind pass
+    /// the full verification (`EVERY_KIND`). `within`: `Running::within`. `None`: the question did not go out.
     async fn step(
         &mut self,
         msg: impl FnOnce(String) -> ClientMsg,
@@ -321,93 +310,65 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         mut seen: impl FnMut(Result<&Admitted, Reject>),
     ) -> Result<Option<(End, u64)>, NoResult> {
         self.may_go()?;
-        // At credit 0, also one that comes while the step waits for room, the permit does not come.
-        let permit = self
-            .reserve(events.saturating_mul(EVENT_BYTES_START))
-            .await
-            .map_err(|_| NoResult)?;
-        let mut reserve = Some(permit);
-        // The wait for room can outlast a pause, or `stop`.
-        self.ready(&mut reserve).await?;
         let mut sub = self.sub();
-        let mut s = self.measure(Method::Req);
+        let mut s = self.ctx.running(Access::Anon, Method::Req);
         s.within = within;
         if spot {
             s.policy = Arc::clone(&EVERY_KIND);
         }
         let answer = self
-            .ask(msg, &mut sub, &mut s, &mut reserve, |copy| {
+            .ask(msg, events, &mut sub, &mut s, |copy| {
                 seen(copy);
-                // Nothing goes to collect, and nothing is counted as out of the filter.
-                Fate::Seen
+                Fate::Again
             })
             .await;
         let ms = self.took(&s);
-        drop(reserve);
-        // After `stop` the socket closes with no `CLOSE`.
         if self.stopping() {
             return Err(NoResult);
         }
         self.unsubscribe(&sub).await;
+        // Another socket of the server can have been refused meanwhile: then this answer, or its silence, measures nothing.
+        if self.paused() {
+            return Err(NoResult);
+        }
         let end = match answer {
-            // At credit 0 an answer past the reservation is not read (`Budget`), and a step with no reservation whose
-            // slot came at credit 0 does not go out (`NoPermit`): no history credit keeps the step from going out or
-            // from being read, as a refusal or a pause does.
-            Answer::Refused { .. } | Answer::Paused | Answer::Budget | Answer::NoPermit => {
-                return Err(NoResult);
-            }
-            // A pause that began while the step waited: another socket of the host was refused, so this answer, or
-            // its silence, is no measurement of the relay (as `Status::Refused` of step 2).
-            _ if self.paused() => return Err(NoResult),
-            Answer::Unsent => return Ok(None),
-            Answer::Eose => End::Eose,
-            Answer::Closed(text) => {
-                let closed = Closed::parse(&text);
-                End::Closed {
-                    access: closed.status() == Status::RefusedAuth,
-                    blocked: closed == Closed::Blocked,
-                }
-            }
-            Answer::Lost => End::Lost,
-            Answer::Violation => End::Violation,
+            Answer::Whole => End::Eose,
+            Answer::Broken(Reason::Said(word)) | Answer::Halt(Reason::Said(word)) => End::Closed {
+                access: word.wants_login(),
+                blocked: word == Closed::Blocked,
+            },
+            Answer::Halt(Reason::BadEvents) => End::Violation,
+            Answer::Broken(_) => End::Lost,
+            Answer::Halt(_) => return Err(NoResult),
         };
         Ok(ms.map(|ms| (end, ms)))
     }
 
-    /// Step 2: the reconciliation of the last hour against an empty local set, by the first filter of `tries`. `None`
-    /// when the `NEG-OPEN` did not go out.
+    /// Step 2: the last hour by the list of the relay, against nothing, by the first filter of `tries`. `None`: it did not go
+    /// out.
     async fn nip77(&mut self, now: u64, tries: &[ReqFilter]) -> Result<Option<Step>, NoResult> {
-        self.ready(&mut None).await?;
-        let piece = Piece {
-            w: Window {
-                t_from: now.saturating_sub(HOUR),
-                t_to: now,
-            },
-            count: None,
+        self.may_go()?;
+        let hour = Window {
+            t_from: now.saturating_sub(HOUR),
+            t_to: now,
         };
-        let mut s = self.measure(Method::Neg);
+        let mut s = self.ctx.running(Access::Anon, Method::Neg);
         let asks = form(tries, Access::Anon);
-        s.kinds = self.ctx.history.of(asks.filter).kinds;
-        let reconciled = self.reconcile(&piece, &Local::default(), &mut s).await;
+        let kinds = self.ctx.history.of(asks.filter).kinds();
+        let listed = self.compare(hour, kinds, &Local::default(), &mut s).await;
         let ms = self.took(&s);
-        let done = match reconciled {
-            Reconciled::Done {
+        let done = match listed.map_err(|_| NoResult)? {
+            Listed::Is {
                 need,
-                largest,
                 rounds,
+                largest,
                 ..
             } => Some(Reconciliation {
                 rounds,
                 ids: u64::try_from(need.len()).unwrap_or(u64::MAX),
                 largest,
             }),
-            // `refused`: the relay refused, or the host pause began; `no_credit`: no credit, so it did not go out.
-            Reconciled::End(Status::Refused | Status::NoCredit) => return Err(NoResult),
-            _ if self.stopping() => return Err(NoResult),
-            Reconciled::Blocked(_)
-            | Reconciled::Above
-            | Reconciled::Silent
-            | Reconciled::End(_) => None,
+            Listed::Not(_) => None,
         };
         Ok(ms.map(|ms| Step::Nip77 { asks, done, ms }))
     }
@@ -425,22 +386,5 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             return Err(NoResult);
         }
         Ok(())
-    }
-
-    /// A step may go out, and the history socket is open, dialled when there is none with the step's `reserve`
-    /// given back while it dials (`History::open`). A refused dial has gone the refusal path. A step stops at credit
-    /// 0 (`may_go`), so a `reserve` that does not come back at credit 0 after the dial gives no result either.
-    async fn ready(&mut self, reserve: &mut Option<Permit>) -> Result<(), NoResult> {
-        self.may_go()?;
-        let socket = self.open(None, reserve).await;
-        self.socket = Some(socket.map_err(|_| NoResult)?);
-        Ok(())
-    }
-
-    /// The counts of a step: `ask` and `reconcile` count into a session, which the probe never reports.
-    fn measure(&self, method: Method) -> Running {
-        let at = self.ctx.shared.clock.unix_ms();
-        self.ctx
-            .running(SessionId(0), Access::Anon, method, Filter::default(), at)
     }
 }

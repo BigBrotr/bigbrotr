@@ -25,13 +25,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "walk_closed"
-path = "fuzz_targets/walk_closed.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "relay_msg"
 path = "fuzz_targets/relay_msg.rs"
 test = false

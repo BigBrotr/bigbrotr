@@ -11,9 +11,9 @@ use crate::{Error, Store, ch_error};
 /// The rows that one action names. No author and no id: who asked to go is not named again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Took {
-    /// The events of whole months of `created_at`, with their sightings.
+    /// The events of whole months of `created_at`, with their copies.
     Months(Vec<Partition>),
-    /// The sightings of whole months; the events stay.
+    /// The copies of whole months; the events stay.
     Provenance(Vec<Partition>),
     /// The events of a kind; `before`: only those of the months before this one.
     Kind {

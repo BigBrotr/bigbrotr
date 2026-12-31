@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::rebuild::{self, Left};
 use super::restore::lost;
-use super::{REBUILT, open_postgres, view_tables};
+use super::{REBUILT, check_day, open_postgres};
 use crate::client::Client;
 use crate::disk::OF_A_STEP;
 use crate::locator::Locator;
@@ -298,7 +298,7 @@ async fn take_out(
             REBUILT
                 .iter()
                 .map(|l| l.as_str())
-                .chain(view_tables::TABLES)
+                .chain([check_day::TABLE])
                 .collect::<Vec<_>>(),
         )
         .bind(OF_A_STEP.as_slice())
@@ -385,7 +385,7 @@ pub struct Checked {
 /// The check of each tick. It keeps `on_disk`, what the last `synced` gave, `None` while none ended.
 ///
 /// When ClickHouse or the host started since the last check (`Seen::has_started_since`), and when no check has run yet:
-/// - `view_tables` is filled again, as a stop can come between a row and what its view writes.
+/// - `check_day` is filled again, as a stop can come between a row and what its view writes.
 ///
 /// At each tick, as ClickHouse reads old parts behind its start:
 /// - the broken parts that held nothing acknowledged are removed (`Broken::is_loss`);
@@ -415,13 +415,9 @@ pub async fn run(
     let is_start = stored
         .as_ref()
         .is_none_or(|c| now_seen.has_started_since(&c.seen));
-    let of_a_view = |part: &String| {
-        view_tables::TABLES
-            .iter()
-            .any(|t| part.starts_with(&format!("{t}/")))
-    };
+    let of_a_view = |part: &String| part.starts_with(&format!("{}/", check_day::TABLE));
     if is_start || took.iter().any(of_a_view) {
-        view_tables::fill(ch, now).await?;
+        check_day::fill(ch, now).await?;
     }
     let at_boot = stored.as_ref().and_then(|c| c.before_the_cut(&now_seen));
     let at_boot = at_boot.cloned();
@@ -442,7 +438,7 @@ pub async fn run(
     }
     let broken: Vec<&Broken> = lost
         .iter()
-        .filter(|p| !p.record && !view_tables::TABLES.contains(&p.table.as_str()))
+        .filter(|p| !p.record && p.table != check_day::TABLE)
         .collect();
     let named = |p: &Broken| format!("{}/{}", p.table, p.name);
     let parts: Vec<String> = broken.iter().map(|p| named(p)).collect();

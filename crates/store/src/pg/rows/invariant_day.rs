@@ -10,8 +10,8 @@ use crate::{Error, pg_error};
 
 text_enum! {
     Invariant {
-        SightingsWithoutEvent = "sightings_without_event",
-        EventsWithoutSighting = "events_without_sighting",
+        CopiesWithoutEvent = "copies_without_event",
+        EventsWithoutCopy = "events_without_copy",
     }
 }
 

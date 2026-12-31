@@ -30,6 +30,7 @@ pub mod migrations;
 pub mod ops;
 pub mod periods;
 pub mod pg;
+pub mod presence;
 mod problem;
 pub mod rank;
 mod reach;
@@ -203,15 +204,12 @@ pub enum Error {
     /// `migrate` refused before it wrote anything: no backup before a migration, or a `--confirm` that names no heavy
     /// migration (docs/spec/cli.md#migrate). `fix` is the way on.
     MigrateRefused { reason: String, fix: String },
-    /// An epoch holds a row of `table` (`transitions` or `retention`) and no `ok` final row of its session `session` on
-    /// its relay: a bug of the code that pushed it. No row of the epoch is written and nothing is acknowledged
-    /// (docs/spec/data.md#transitions).
-    NoOkFinalRow { table: &'static str, session: u64 },
-    /// An epoch of a writer with provenance `off` holds rows of `table` (one of the tables with a row per relay:
-    /// `sightings`, `samples`, `transitions`, `retention`), or the chain of such a writer got one: a bug of the code
-    /// that pushed them. No row of the epoch is written and nothing is acknowledged (docs/spec/collect.md#levels,
-    /// #nip77).
-    ProvenanceOffRow { table: &'static str, rows: u64 },
+    /// A reading says that a copy on `relay` vanished where it did not look: a bug of the code that made it. No row of its
+    /// epoch is written.
+    Unproved { relay: u32 },
+    /// An epoch of a writer with provenance `off` holds rows of single relays, or the chain of such a writer got one: a
+    /// bug of the code that pushed them. No row of the epoch is written.
+    ProvenanceOffRow { rows: u64 },
     /// ClickHouse took the rows of `table` for the stored bodies of a cut epoch or block, and `lacks` of them have none
     /// there: the epoch stays in its journal and the block keeps its number (docs/spec/data.md#unclean-stop).
     LocatorRows { table: &'static str, lacks: u64 },
@@ -319,8 +317,8 @@ impl fmt::Display for Error {
                 }
                 write!(
                     f,
-                    " is still in flight after {waited_s} s: its events can be written and its sightings not yet, so \
-                     the events without sighting cannot be counted now"
+                    " is still in flight after {waited_s} s: its events can be written and its copies not yet, so \
+                     the events without copy cannot be counted now"
                 )
             }
             Error::Behind { details } => write!(f, "{}; nothing was changed", details.join("; ")),
@@ -357,14 +355,14 @@ impl fmt::Display for Error {
                 holders.join("; ")
             ),
             Error::MigrateRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
-            Error::NoOkFinalRow { table, session } => write!(
+            Error::Unproved { relay } => write!(
                 f,
-                "an epoch holds a {table} row of session {session} without its ok final row: a bug; nothing of it was \
+                "a reading of relay {relay} says that an event vanished where it did not look: a bug; nothing of it was \
                  written"
             ),
-            Error::ProvenanceOffRow { table, rows } => write!(
+            Error::ProvenanceOffRow { rows } => write!(
                 f,
-                "an epoch holds {rows} {table} rows with provenance off: a bug; nothing of it was written"
+                "an epoch holds {rows} rows of single relays with provenance off: a bug; nothing of it was written"
             ),
             Error::LocatorRows { table, lacks } => write!(
                 f,
@@ -428,7 +426,7 @@ impl std::error::Error for Error {
             | Error::NotDeleted { .. }
             | Error::SchemaHeld { .. }
             | Error::MigrateRefused { .. }
-            | Error::NoOkFinalRow { .. }
+            | Error::Unproved { .. }
             | Error::ProvenanceOffRow { .. }
             | Error::LocatorRows { .. }
             | Error::SecretNamed { .. }

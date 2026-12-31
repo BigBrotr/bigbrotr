@@ -1,13 +1,13 @@
 //! `prune --import <N>` (docs/spec/data.md#prune, "One import run"): it undoes one import. Step 1 writes the keys of the
-//! events that only the run brought into `prune_keys`; step 2 deletes each sighting with `src = N`, and the transitions
-//! of those events; step 3 deletes the events. The end deletes what step 2 names again, then the `imports` row, and
+//! events that only the run brought into `prune_keys`; step 2 deletes each copy with `import_id = N`; step 3 deletes
+//! the events. The end deletes what step 2 names again, then the `imports` row, and
 //! queues the rebuild of each statistics table: an import is not an observation.
 //!
 //! Which events go: the table of docs/spec/data.md#prune-import-events. Every step after the first names the keys that
-//! have no sighting left and are not `local` now. So an event that collect or another import saw again, after an action
-//! that stopped in the middle, stays. `prune_kept` names each one that stays with no sighting (`kept`): step 1 those that
+//! have no copy left and are not `local` now. So an event that collect or another import saw again, after an action
+//! that stopped in the middle, stays. `prune_kept` names each one that stays with no copy (`kept`): step 1 those that
 //! are `local` then, the end those that became it since. An import of a folder that did not end counts on events with no
-//! sighting of its own yet, so each other one reads its source again from the start (`cut_off`).
+//! copy of its own yet, so each other one reads its source again from the start (`cut_off`).
 
 use std::num::NonZeroU16;
 
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::kept;
 use super::keys::{self, PARTITION, Rows};
-use super::{Form, Lock, POINTERS, Plan, SAMPLES, Stop, freed, room, window};
+use super::{COPIES, Form, Lock, Plan, Stop, freed, room, window};
 use crate::calendar::{date, day};
 use crate::ops::{OFF_DAYS, PER_PARTITION, bulk, rebuild};
 use crate::pg::lock::{JobLock, Key};
@@ -31,17 +31,17 @@ use crate::{Error, Store, ch_error};
 /// The import run of `--import`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ImportDoc {
-    /// Its number, the `src` of its sightings.
+    /// Its number, the `import_id` of its copies.
     pub import_id: u16,
     /// Where its rows came from: `jsonl:<name>` or `export:<name>`; `null` when the installation knows no such run, or
-    /// only its sightings, after a restore.
+    /// only its copies, after a restore.
     pub source: Option<String>,
     /// The day on which it started, `YYYY-MM-DD` UTC; `null` with no `source`.
     pub day: Option<String>,
-    /// Its sightings, each key once: all of them go.
-    pub sightings: u64,
-    /// The events with no sighting but its own that stay: since they came, provenance was off or `prune --provenance`
-    /// took their sightings, so collect can have received them too with no trace.
+    /// The rows of `presence_changes` that it brought, each key once: all of them go.
+    pub copies: u64,
+    /// The events with no copy but its own that stay: since they came, provenance was off or `prune --provenance`
+    /// took their copies, so collect can have received them too with no trace.
     pub events_kept: u64,
     /// The other imports of a folder that did not end. The prune can take events that they count on, so each of them reads
     /// its source again from the start when it goes on.
@@ -52,8 +52,8 @@ pub struct ImportDoc {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(in crate::ops) struct Undo {
     pub(super) import: NonZeroU16,
-    /// The insert day on which a run that did not end started: it can have events with no sighting, as an export folder
-    /// brings every event before the first sighting. `None` for a run that is done: each of its events has one.
+    /// The insert day on which a run that did not end started: it can have events with no copy, as an export folder
+    /// brings every event before the first copy. `None` for a run that is done: each of its events has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     since: Option<u16>,
     /// The kinds that an import stored at `meta` and that have such an event still (`name_left`); `None` until the end.
@@ -70,7 +70,7 @@ impl Undo {
     pub(super) async fn of(store: &Store, import: NonZeroU16) -> Result<Undo, Error> {
         let row = job::import(store.postgres(), import).await?;
         let open = row.filter(|row| row.state != State::Done);
-        // `Store::import` alone writes the row, with the time of its start; day 0 takes every event with no sighting.
+        // `Store::import` alone writes the row, with the time of its start; day 0 takes every event with no copy.
         let since = open.map(|row| row.started.map_or(0, |at| day(unix_ms(at))));
         Ok(Undo {
             import,
@@ -95,22 +95,22 @@ pub(super) async fn hold(store: &Store, run: NonZeroU16) -> Result<Option<JobLoc
     JobLock::try_take(store, Key::import(run)).await
 }
 
-/// What the run `run` wrote in the partition `p`, one row per event that it saw: `n` of its sightings; `only`: no other
-/// source has a sighting of the event; `local`: of these, one that collect can have received too (`local`).
+/// What the run `run` wrote in the partition `p`, one row per event that it saw: `n` of its copies; `only`: no other
+/// source has a copy of the event; `local`: of these, one that collect can have received too (`local`).
 fn by_event(run: NonZeroU16, p: u32) -> String {
     let window = window(p);
     format!(
-        "SELECT created_at, id, min(src) = {run} AND max(src) = {run} AS only, \
+        "SELECT created_at, id, min(import_id) = {run} AND max(import_id) = {run} AS only, \
            only AND (created_at, id) IN (SELECT created_at, id FROM events WHERE {window} AND {local}) AS local, \
-           uniqExactIf((relay, method), src = {run}) AS n \
-         FROM sightings WHERE {window} GROUP BY created_at, id",
+           uniqExactIf((relay, seq, method, access), import_id = {run}) AS n \
+         FROM presence_changes WHERE {window} GROUP BY created_at, id",
         local = local(p),
     )
 }
 
 /// The bodies of the partition `p` that collect can have received with no trace: they were here on a day with
-/// provenance `off`, on which collect writes no sighting of a new event and nothing for a copy of a known one, or
-/// before a prune took the sightings of the month. No row says who else brought them. With no such day the limit is day
+/// provenance `off`, on which collect writes no copy of a new event and nothing for a copy of a known one, or
+/// before a prune took the copies of the month. No row says who else brought them. With no such day the limit is day
 /// 0, on which no body came.
 fn local(p: u32) -> String {
     format!(
@@ -120,14 +120,15 @@ fn local(p: u32) -> String {
     )
 }
 
-/// The events of the partition `p` with no sighting that came on the insert day `since` or later, and whether each is
-/// `local`. Inside the pause those that are not are of the run that is undone: collect ends an epoch with a sighting of
+/// The events of the partition `p` with no copy that came on the insert day `since` or later, and whether each is
+/// `local`. Inside the pause those that are not are of the run that is undone: collect ends an epoch with a copy of
 /// each body, and another import that did not end writes its own again (`cut_off`).
 fn unseen(since: u16, p: u32) -> String {
     let rows = format!("{} AND ins >= {since}", window(p));
+    let copies = format!("{} AND insert_day >= {since}", window(p));
     format!(
         "SELECT created_at, id, max({local}) AS local FROM events WHERE {rows} \
-           AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE {rows}) GROUP BY created_at, id",
+           AND (created_at, id) NOT IN (SELECT created_at, id FROM presence_changes WHERE {copies}) GROUP BY created_at, id",
         local = local(p),
     )
 }
@@ -149,15 +150,15 @@ fn keys_sql(undo: &Undo, p: u32, local: bool) -> String {
     }
 }
 
-/// The key of `sightings` is the order of its rows, so a partition of any size is grouped as it is read
+/// The key of `presence_changes` is the order of its rows, so a partition of any size is grouped as it is read
 /// (docs/spec/statistics.md#rebuild).
 pub(super) const IN_ORDER: &str = "SETTINGS optimize_aggregation_in_order = 1";
 
-/// The partitions with a sighting of the run `run`.
-async fn sighted(store: &Store, run: NonZeroU16) -> Result<Vec<u32>, Error> {
+/// The partitions with a copy of the run `run`.
+async fn copied(store: &Store, run: NonZeroU16) -> Result<Vec<u32>, Error> {
     bulk::limited(store.clickhouse())
         .query(
-            "SELECT DISTINCT toUInt32(_partition_id) AS p FROM sightings WHERE src = ? ORDER BY p",
+            "SELECT DISTINCT toUInt32(_partition_id) AS p FROM presence_changes WHERE import_id = ? ORDER BY p",
         )
         .bind(run.get())
         .fetch_all()
@@ -165,9 +166,9 @@ async fn sighted(store: &Store, run: NonZeroU16) -> Result<Vec<u32>, Error> {
         .map_err(ch_error("read the partitions of the import"))
 }
 
-/// The partitions with a sighting of the run of `undo`, or an event that it can have brought with none.
+/// The partitions with a copy of the run of `undo`, or an event that it can have brought with none.
 async fn partitions(store: &Store, undo: &Undo) -> Result<Vec<u32>, Error> {
-    let mut all = sighted(store, undo.import).await?;
+    let mut all = copied(store, undo.import).await?;
     if let Some(since) = undo.since {
         let brought: Vec<u32> = bulk::limited(store.clickhouse())
             .query(&format!(
@@ -223,7 +224,7 @@ async fn others(store: &Store, run: NonZeroU16) -> Result<Vec<u16>, Error> {
     Ok(others)
 }
 
-/// What goes with the run `run`: its sightings, the events that only it brought, their transitions and their samples,
+/// What goes with the run `run`: its copies and the events that only it brought,
 /// per partition, and an estimate of the space that the compaction of those partitions frees. Refused while a process
 /// writes the run.
 pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> {
@@ -234,8 +235,7 @@ pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> 
     let named = named(store, run).await?;
     let undo = Undo::of(store, run).await?;
     let ch = bulk::limited(store.clickhouse());
-    let (mut events, mut sightings) = (Vec::new(), Vec::new());
-    let mut pointers = [POINTERS[1], SAMPLES].map(|(table, key)| (table.as_str(), key, Vec::new()));
+    let (mut events, mut copies) = (Vec::new(), Vec::new());
     let at = "count the rows of the import";
     let mut kept = 0;
     for p in partitions(store, &undo).await? {
@@ -259,35 +259,18 @@ pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> 
             n += goes;
             stay += stays;
         }
-        sightings.push((p, seen));
+        copies.push((p, seen));
         events.push((p, n));
         kept += stay;
-        for (table, key, found) in pointers.iter_mut().filter(|_| n > 0) {
-            let of_month: Vec<(u32, u64)> = ch
-                .query(&format!(
-                    "SELECT toUInt32(_partition_id) AS part, uniqExact({key}) FROM {table} \
-                     WHERE {} AND (created_at, id) IN ({}) GROUP BY part {IN_ORDER}",
-                    window(p),
-                    keys_sql(&undo, p, false)
-                ))
-                .fetch_all()
-                .await
-                .map_err(ch_error(at))?;
-            found.extend(of_month);
-        }
     }
     let of = |rows: &[(u32, u64)]| rows.iter().map(|(_, n)| n).sum::<u64>();
-    let mut rows = of(&events) + of(&sightings);
-    let mut bytes = freed(store, "events", &[], &events).await?
-        + freed(store, "sightings", &[], &sightings).await?;
-    for (table, _, found) in &pointers {
-        rows += of(found);
-        bytes += freed(store, table, &[], found).await?;
-    }
+    let rows = of(&events) + of(&copies);
+    let bytes = freed(store, "events", &[], &events).await?
+        + freed(store, COPIES.0.as_str(), &[], &copies).await?;
     let months: Vec<u32> = events
         .iter()
-        .zip(&sightings)
-        .filter(|((_, events), (_, sightings))| events + sightings > 0)
+        .zip(&copies)
+        .filter(|((_, events), (_, copies))| events + copies > 0)
         .map(|((p, _), _)| *p)
         .collect();
     let (source, day) = named
@@ -303,7 +286,7 @@ pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> 
             import_id: run.get(),
             source,
             day,
-            sightings: of(&sightings),
+            copies: of(&copies),
             events_kept: kept,
             start_over,
         }),
@@ -326,7 +309,7 @@ pub(super) async fn cut_off(
 }
 
 /// Step 1: the keys of the events that go, into `prune_keys` with `run` = `id`, and those of the events that stay with no
-/// sighting, into `prune_kept`; one partition at a time.
+/// copy, into `prune_kept`; one partition at a time.
 pub(super) async fn write(store: &Store, lock: &Lock, id: u64, undo: &Undo) -> Result<(), Error> {
     for p in partitions(store, undo).await? {
         lock.prove().await?;
@@ -343,12 +326,12 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, undo: &Undo) -> R
     Ok(())
 }
 
-/// The keys of `id` of the partition `p` with no sighting left, as a filter of what goes with them. `local` is asked
+/// The keys of `id` of the partition `p` with no copy left, as a filter of what goes with them. `local` is asked
 /// again: collect can have run with provenance `off` since step 1, when the action stopped in the middle.
 fn gone(id: u64, p: u32) -> String {
     let (window, keys) = (window(p), keys::keys(id, p));
     format!(
-        "{keys} AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE {window} AND {keys}) \
+        "{keys} AND (created_at, id) NOT IN (SELECT created_at, id FROM presence_changes WHERE {window} AND {keys}) \
          AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {window} AND {keys} AND {local})",
         local = local(p),
     )
@@ -359,37 +342,17 @@ fn event_rows(id: u64, months: &[u32]) -> Rows {
     Rows::new(Table::Events, "id", months, |p| gone(id, p))
 }
 
-/// The rows that go and point to an event: the sightings of the run first, as the others are those of the keys that
-/// have none left.
-async fn pointer_rows(
-    store: &Store,
-    id: u64,
-    run: NonZeroU16,
-    months: &[u32],
-) -> Result<[Rows; 3], Error> {
-    let [(sightings, sighting), (transitions, transition)] = POINTERS;
-    let sighted = sighted(store, run).await?;
-    let of_month = |p: u32| format!("{} AND {}", window(p), gone(id, p));
-    Ok([
-        Rows::new(sightings, sighting, &sighted, |_| format!("src = {run}")),
-        Rows::new(transitions, transition, months, |p| gone(id, p)),
-        keys::samples(store, months.iter().map(|&p| of_month(p)).collect()).await?,
-    ])
+/// The copies of the run. An event that goes has no other: only the run brought it.
+async fn pointer_rows(store: &Store, run: NonZeroU16) -> Result<Rows, Error> {
+    let copied = copied(store, run).await?;
+    Ok(Rows::new(COPIES.0, COPIES.1, &copied, |_| {
+        format!("import_id = {run}")
+    }))
 }
 
 /// Step 2, and again at the end. Returns the rows removed, each key once.
-pub(super) async fn pointers(
-    store: &Store,
-    lock: &Lock,
-    id: u64,
-    run: NonZeroU16,
-) -> Result<u64, Stop> {
-    let months = keys::months(store, id).await?;
-    let mut removed = 0;
-    for rows in pointer_rows(store, id, run, &months).await? {
-        removed += rows.delete(store, lock).await?;
-    }
-    Ok(removed)
+pub(super) async fn pointers(store: &Store, lock: &Lock, run: NonZeroU16) -> Result<u64, Stop> {
+    pointer_rows(store, run).await?.delete(store, lock).await
 }
 
 /// Step 3: the events of the keys, one partition at a time, inside the pause. Each delete takes the events that it removes
@@ -425,14 +388,14 @@ pub(super) async fn events(store: &Store, lock: &Lock, id: u64) -> Result<u64, S
     Ok(removed)
 }
 
-/// The end: each event of the keys that is still here with no sighting became `local` since step 1, and `prune_kept` names
+/// The end: each event of the keys that is still here with no copy became `local` since step 1, and `prune_kept` names
 /// it too.
 pub(super) async fn left(store: &Store, lock: &Lock, id: u64) -> Result<(), Error> {
     for p in keys::months(store, id).await? {
         let (window, keys) = (window(p), keys::keys(id, p));
         let left = format!(
             "SELECT created_at, id FROM events WHERE {window} AND {keys} AND (created_at, id) NOT IN \
-             (SELECT created_at, id FROM sightings WHERE {window} AND {keys})"
+             (SELECT created_at, id FROM presence_changes WHERE {window} AND {keys})"
         );
         kept::write(store, lock, p, &left).await?;
     }
@@ -453,7 +416,7 @@ pub(super) async fn next(
         return Ok(first.first().map(|&p| ("events", p)));
     }
     let months = keys::months(store, id).await?;
-    let pointers = pointer_rows(store, id, undo.import, &months).await?;
+    let pointers = pointer_rows(store, undo.import).await?;
     keys::first_left(store, step, pointers, event_rows(id, &months)).await
 }
 

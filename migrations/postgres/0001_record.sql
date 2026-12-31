@@ -12,10 +12,7 @@ CREATE TABLE host (                      -- one row per host name; relay.host re
   id      integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   name    text NOT NULL UNIQUE,          -- lower case, IDN in punycode
   network text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki')),
-  conns_full timestamptz,              -- when all 60 new connections of the budget of the host are back, one each minute (collect.md#limits); NULL = none taken yet
-  pace       smallint,                 -- the requests a minute of collect that the host takes, from its answers (collect.md#limits); NULL = the start value
-  pace_refused       smallint,         -- the pace that the host refused last
-  pace_refused_until timestamptz       -- until then the pace stays below pace_refused
+  conns_full timestamptz               -- when all 60 new connections of the budget of the host are back, one each minute; NULL = none taken yet
 );
 
 CREATE TABLE relay (
@@ -81,8 +78,7 @@ CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:ev
 );
 CREATE UNIQUE INDEX job_queued ON job (name) WHERE state = 'queued';  -- one queued row per name
 
-CREATE SEQUENCE session_id;              -- taken in blocks of 1,000 per process
-CREATE SEQUENCE import_id MAXVALUE 65535; -- imports.id and the src of its sightings; never reused
+CREATE SEQUENCE import_id MAXVALUE 65535; -- imports.id and the import_id of its copies; never reused
 CREATE SEQUENCE rank_run;                -- rank_runs.run, one per ranking computation; never reused (v0.10)
 
 CREATE TABLE refetch (                   -- the stored ids that a refetch asks again for a richer body
@@ -236,7 +232,7 @@ CREATE TABLE derived (                   -- one row per derived table: the check
 
 CREATE TABLE invariant_day (             -- the invariant checks of one closed insert day (data.md#write-chain)
   ins        integer,
-  name       text,                       -- 'sightings_without_event', 'events_without_sighting'
+  name       text,                       -- 'copies_without_event', 'events_without_copy'
   value      bigint NOT NULL,            -- rows that break it; 0: it holds
   checked_at timestamptz NOT NULL,
   ms         integer NOT NULL,           -- time of the pass that counted it, per day of the pass
@@ -244,7 +240,7 @@ CREATE TABLE invariant_day (             -- the invariant checks of one closed i
 );
 
 CREATE TABLE repeats (                   -- harm counters per record partition (data.md#compaction)
-  tbl   text,                            -- 'events' | 'sightings' | 'transitions' | 'samples'
+  tbl   text,                            -- 'events' | 'presence_changes'
   part  integer,                         -- the partition value: YYYYMM, 0 or 1
   rows  bigint NOT NULL DEFAULT 0,       -- rows known to repeat a stored key; added in the epoch transaction
   pruned_at timestamptz,                 -- last prune action whose space returns with a rewrite of the partition; NULL when none
@@ -360,15 +356,13 @@ CREATE TABLE installation (              -- one row, written by migrate: the id 
 
 INSERT INTO installation (one) VALUES (true) ON CONFLICT DO NOTHING;
 
-CREATE TABLE epoch_journal (             -- v0.2: the epochs of collect whose bodies are written and that are not acknowledged (flow.md#epoch), in rows of at most 5,000 entries and 5,000 samples; one transaction writes all rows of an epoch and one deletes them; collect only: an import (v0.4) writes none
+CREATE TABLE epoch_journal (             -- v0.2: the epochs of collect whose bodies are written and that are not acknowledged (flow.md#epoch), in rows of at most 5,000 entries; one transaction writes all rows of an epoch and one deletes them; collect only: an import (v0.4) writes none
   epoch    bigint NOT NULL,              -- the number of the epoch; a retry writes the rows again; a writer numbers its next epoch above every batch and journal row
   part     integer NOT NULL DEFAULT 0,   -- the place of the row among those of its epoch, from 0
   parts    integer NOT NULL DEFAULT 1,   -- how many rows the epoch has: a reader takes no part of it for the whole
-  ins      integer NOT NULL,             -- insert day of the epoch's sightings
+  ins      integer NOT NULL,             -- insert day of the epoch
   n        integer NOT NULL,             -- entries in rows
-  rows     bytea NOT NULL,                -- n entries of 88 B, one for each sighting of a body of the epoch: kind 2, pubkey 32, created_at 8, id 32 (the events key), relay 4, method 1, first_seen 8 (ms), level 1 (the stored number at which the body arrives, 0 when the store held it before the epoch: api.md#arrival); little-endian; relay, method and first_seen 0 for a body with no sighting (provenance off)
-  m        integer NOT NULL DEFAULT 0,   -- v0.3: samples rows in samples
-  samples  bytea NOT NULL DEFAULT '',    -- v0.3: m `samples` rows of the epoch's final session rows, 64 B each in the column order of data.md#samples: relay 4, session 8, id 32, created_at 8, kind 2, claim 1, outcome 1 (the stored numbers), asked_at 8 (ms); little-endian; their ins is the row's ins
+  rows     bytea NOT NULL,                -- n entries of 89 B, one for each relay where a body of the epoch appeared: kind 2, pubkey 32, created_at 8, id 32 (the events key), relay 4, method 1, access 1, noticed_at 8 (ms), level 1 (the stored number at which the body arrives, 0 when the store held it before the epoch: api.md#arrival); little-endian; relay, method, access and noticed_at 0 for a body with no relay (provenance off)
   PRIMARY KEY (epoch, part)
 );
 
@@ -399,7 +393,7 @@ INSERT INTO collect_stop (id) VALUES (1) ON CONFLICT DO NOTHING;
 CREATE TABLE seen (                      -- v0.3: one row for each lane, made by its first epoch transaction and added to by each one (migrate writes none): what collect has written since its first start; an import is not in it
   lane          text PRIMARY KEY CHECK (lane IN ('live', 'bulk')),
   events        bigint NOT NULL,         -- new bodies: an id that the record held before the epoch is not one
-  relays        integer[] NOT NULL,      -- the relays that gave a sighting, each once
+  relays        integer[] NOT NULL,      -- the relays that gave a copy, each once
   since         timestamptz NOT NULL,    -- the seal of the first epoch
   ins           integer NOT NULL,        -- the insert day of the newest epoch, a day number as ins of the record
   events_ins    bigint NOT NULL,         -- the new bodies of the day ins

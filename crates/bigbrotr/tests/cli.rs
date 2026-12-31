@@ -2040,7 +2040,7 @@ async fn doctor_and_scrub_in_a_pipe() {
         }
     }
     assert!(
-        text.contains("\nok\tinvariants\tsightings_without_event\t0\n"),
+        text.contains("\nok\tinvariants\tcopies_without_event\t0\n"),
         "{text}"
     );
     assert!(!text.contains('✓'), "{text}");

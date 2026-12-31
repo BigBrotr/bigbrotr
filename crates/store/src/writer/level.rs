@@ -5,9 +5,11 @@
 
 use super::doubt::DOUBT;
 use crate::calendar::Month;
+#[cfg(feature = "testkit")]
+use crate::ch_error;
 use crate::ops::PER_PARTITION;
 use crate::ops::prune::{Poorer, window};
-use crate::{Error, Store, ch_error};
+use crate::{Error, Store};
 
 /// Writes the `meta` row of the stored event `id` with `lowered = 1` and its `ins`, as a mark leaves it
 /// (docs/spec/data.md#marked-level): the rows that a test needs beside the code that respects them.

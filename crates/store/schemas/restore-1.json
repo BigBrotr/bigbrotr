@@ -38,7 +38,7 @@
     },
     "orphans_removed": {
       "title": "Orphans removed",
-      "description": "The rows of `events` removed for want of a restored sighting.",
+      "description": "The rows of `events` removed for want of a restored copy.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0
@@ -411,7 +411,7 @@
         },
         "name": {
           "title": "Name",
-          "description": "`relay`, `host`, `session`, `import` or `rank`.",
+          "description": "`relay`, `host`, `import` or `rank`.",
           "type": "string"
         },
         "to": {

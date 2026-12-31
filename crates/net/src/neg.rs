@@ -104,17 +104,14 @@ impl From<Vec<(u64, EventId)>> for Local {
 
 impl Local {
     /// The places of the ids inside `w`.
-    pub(crate) fn within(&self, w: Window) -> Range<usize> {
+    fn within(&self, w: Window) -> Range<usize> {
         let below = |t: u64| self.0.partition_point(|(at, _)| *at < t);
         below(w.t_from)..below(w.t_to)
     }
 
-    /// The `created_at` of the oldest id inside `w` that is not in `have`, the list of a reconciliation of `w`, which has
-    /// the order of the set: the oldest one that both sides hold.
-    pub(crate) fn oldest_beside(&self, w: Window, have: &[(EventId, u64)]) -> Option<u64> {
-        let ids = self.0.get(self.within(w)).unwrap_or_default();
-        let lost = ids.iter().zip(have).take_while(|((_, a), (b, _))| a == b);
-        ids.get(lost.count()).map(|(at, _)| *at)
+    /// The ids inside `w`, the oldest first.
+    pub(crate) fn ids_of(&self, w: Window) -> &[(u64, EventId)] {
+        self.0.get(self.within(w)).unwrap_or_default()
     }
 }
 

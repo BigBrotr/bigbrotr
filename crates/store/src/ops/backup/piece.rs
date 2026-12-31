@@ -233,7 +233,7 @@ impl Bring<'_> {
     /// Brings the partition of `e` back with its chain into the table `into` of `database`, and proves it. First every
     /// file that the `RESTORE` reads, at the target (`files::damage`): ClickHouse gets no byte of a damaged piece. Then
     /// the `RESTORE`, the count of its rows, and the checksum of every file of the parts (`CHECK TABLE`). The merges of the
-    /// table are stopped first, so the count is the rows of the piece: a merge of repeat rows (`events`, `sightings`)
+    /// table are stopped first, so the count is the rows of the piece: a merge of repeat rows (`events`, `presence_changes`)
     /// would lower it; the caller loads the table anew, which starts them again, or drops it. With `make` the table is
     /// made from the piece.
     /// Only an answer about the data of the piece is `bad`: a cancel, and a target that does not answer, are an error,

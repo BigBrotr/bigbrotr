@@ -36,7 +36,7 @@ pub struct Places {
 
 impl Places {
     /// The inserts that an epoch sends at one time: a locator insert has 2 s, a wait for a place of its lane included.
-    /// Those of live are the sightings and the four locators; history writes the rows of every other table too.
+    /// Those of live are the copies and the four locators; history writes the rows of every other table too.
     pub const LIVE: Places = Places::new("collect: the chain of live", 6);
     pub const HISTORY: Places = Places::new("collect: the chain of history", 8);
     pub const HISTORY_READS: Places = Places::new("collect: the reads of history", 4);

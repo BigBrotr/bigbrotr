@@ -7,6 +7,7 @@ pub mod bandwidth;
 pub mod dial;
 pub mod fetch;
 pub mod limit;
+pub mod listing;
 pub mod live;
 pub mod metrics;
 pub mod msg;
@@ -23,7 +24,6 @@ pub mod ssl;
 pub mod stream;
 pub mod validate;
 pub mod verify;
-pub mod walk;
 mod way;
 
 use std::fmt;

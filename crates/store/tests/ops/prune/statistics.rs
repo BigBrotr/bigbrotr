@@ -173,7 +173,7 @@ async fn a_month_goes_into_the_record() {
 
 // Property: a second removal of a month, after events of it came again, copies its rows as they are then and leaves no
 // row of the first copy. A table that lost its rows since, all of them or a part of them, keeps the first one, and the prune
-// names it, as one that no job made yet. `prune --provenance` copies the tables that count sightings and no other. `prune
+// names it, as one that no job made yet. `prune --provenance` copies the tables that count copies and no other. `prune
 // --before` copies each month apart, also the time before 2020. Source of truth: docs/spec/data.md#prune-stats, the rows
 // written here.
 #[tokio::test]
@@ -194,19 +194,15 @@ async fn the_newest_copy_counts() {
     let gone = Action::Provenance {
         month: month("2024-12"),
         since: History::LiveOnly,
-        sightings: None,
+        copies: None,
     };
     let doc = prune::apply(db.store(), gone, Some("2024-12"), false)
         .await
         .unwrap();
     assert!(doc.not_counted_by.is_empty(), "{:?}", doc.not_counted_by);
     assert_eq!(
-        (
-            made(Of::Events).await,
-            made(Of::Sightings).await,
-            made(Of::Samples).await
-        ),
-        (vec![0], vec![1], vec![0])
+        (made(Of::Events).await, made(Of::Copies).await),
+        (vec![0], vec![1])
     );
 
     let sql = async |sql: &str| db.clickhouse().query(sql).execute().await.unwrap();
@@ -360,7 +356,7 @@ async fn a_backup_beside_a_removal_holds_the_copy() {
     built(&db, "kind_day", DONE, 3).await;
     let target = target(&db).await;
     let other = another_store(&db).await;
-    let removal = Hooks::awaiting(Point::Listed("sightings"), async {
+    let removal = Hooks::awaiting(Point::Listed("presence_changes"), async {
         prune::keep(db.store(), month("2024-11")).await.unwrap();
     });
     let doc = run_with(&other, &target, plan(start()), removal)

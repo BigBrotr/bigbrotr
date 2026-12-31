@@ -8,17 +8,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
+use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Health, Network, RelayState};
 use bigbrotr_core::relay_state::{CheckReason, Outcome};
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Access, RelayId, SessionId};
 use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::disk_sync;
 use bigbrotr_store::testkit::{self, INSERT_INTO, Manual, TempDb};
 use bigbrotr_store::writer::{
     CensusEpoch, CertRow, CheckKind, CheckRow, Checked, DocRow, Families, Family, HostCopy,
-    IpInfoRow, Refused, RelayCopy, Round, RoundRow, SessionMethod, SessionRow, StateLogRow, Tcp,
-    Verify,
+    IpInfoRow, Refused, RelayCopy, Round, RoundRow, StateLogRow, Tcp, Verify,
 };
 
 mod lost_answer;
@@ -1128,7 +1127,7 @@ async fn registered(db: &TempDb, url: &str) -> (RelayCopy, HostCopy) {
 }
 
 // Property: the census writer and collect's writer, committing at once and both copying the same new relays, lose
-// no row: every check, every session and every `batch` row is stored, and after the merge each relay has one copy,
+// no row: every check, every reading and every `batch` row is stored, and after the merge each relay has one copy,
 // equal to its registry row, with its host copy. Source of truth: the registry rows in PostgreSQL; the rows the
 // test pushed.
 #[tokio::test]
@@ -1149,29 +1148,7 @@ async fn census_and_collect_write_at_once() {
         .unwrap();
         ours.push_round(this, round(1));
         let mut theirs = testkit::epoch(u64::from(n));
-        theirs.push_session(SessionRow {
-            id: SessionId(u64::from(n)),
-            relay: r.id,
-            access: Access::Anon,
-            method: SessionMethod::Live,
-            filter: "{}".to_owned(),
-            t_from: 1,
-            t_to: 2,
-            started_ms: T0,
-            ended_ms: 0,
-            found: 0,
-            missing: 0,
-            remote_ids: 0,
-            bytes: 0,
-            messages: 0,
-            pages: 0,
-            rejected: Vec::new(),
-            unserved: Vec::new(),
-            tls: true,
-            status: bigbrotr_core::session::Status::Open,
-            compared: 0,
-            missing_known: 0,
-        });
+        theirs.push_reading(testkit::heard(r.id, T0, T0 + 1_000));
         testkit::seal(&mut theirs, T0 + 60_000, T0);
         let (a, b) = tokio::join!(census.commit_census(&mut ours), collect.commit(&theirs));
         a.unwrap();
@@ -1179,7 +1156,7 @@ async fn census_and_collect_write_at_once() {
     }
     assert_eq!(count(&db, "SELECT count() FROM checks").await, 20);
     assert_eq!(count(&db, "SELECT count() FROM rounds").await, 20);
-    assert_eq!(count(&db, "SELECT count() FROM sessions FINAL").await, 20);
+    assert_eq!(count(&db, "SELECT count() FROM readings FINAL").await, 20);
     let batches: i64 = db
         .postgres()
         .query_one("SELECT count(*) FROM batch", &[])

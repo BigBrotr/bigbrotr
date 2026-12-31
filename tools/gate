@@ -334,7 +334,7 @@ WEIGHTS='
 --test census_epoch 112
 --test alerts 106
 --test discover 104
---test dedupe_memory 100
+--test memory 100
 --test governor 98
 --test registry 89
 --test bandwidth 86

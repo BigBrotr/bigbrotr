@@ -1,6 +1,6 @@
 //! One kind of `prune --kinds <list> [--before M]`, `--author <pubkey>` and `--id <ref>` (docs/spec/data.md#prune, "By
 //! kind, by author, by id"): step 1 writes the keys of the events that the selection finds into
-//! `prune_keys`; step 2 deletes their sightings, transitions and samples, step 3 the events, each with a lightweight
+//! `prune_keys`; step 2 deletes their copies, step 3 the events, each with a lightweight
 //! delete that names the rows by the keys; the end deletes those of step 2 again and then the run's keys.
 //! Space returns when maintain compacts each marked partition.
 
@@ -8,8 +8,7 @@ use bigbrotr_core::{EventId, PubKey};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Beside, Form, Lock, Month, POINTERS, Plan, Run, SAMPLES, Stop, delete_marked, freed, npub,
-    parts, room, window,
+    Beside, COPIES, Form, Lock, Month, Plan, Run, Stop, delete_marked, freed, npub, room, window,
 };
 use crate::locator::Locator;
 use crate::locator::{Incomplete, Look};
@@ -17,9 +16,6 @@ use crate::migrations::Target;
 use crate::ops::bulk;
 use crate::pg::rows::repeats::Table;
 use crate::{Error, Store, ch_error};
-
-/// The most keys of a run in one set of a read of `samples`.
-const SET: u64 = 1_000_000;
 
 /// Which events a form by key removes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,21 +175,18 @@ pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
         });
     }
     let n: u64 = events.iter().map(|(_, n)| n).sum();
-    let mut rows = n;
-    let mut bytes = freed(store, "events", &[], &events).await?;
-    for (table, key) in POINTERS.into_iter().chain([SAMPLES]) {
-        let table = table.as_str();
-        let pointers: Vec<(u32, u64)> = ch
-            .query(&format!(
-                "SELECT toUInt32(_partition_id) AS p, uniqExact({key}) FROM {table} \
-                 WHERE (created_at, id) IN (SELECT created_at, id FROM events WHERE {find}) GROUP BY p"
-            ))
-            .fetch_all()
-            .await
-            .map_err(ch_error(format!("read the {table} to remove")))?;
-        rows += pointers.iter().map(|(_, n)| n).sum::<u64>();
-        bytes += freed(store, table, &[], &pointers).await?;
-    }
+    let (table, key) = (COPIES.0.as_str(), COPIES.1);
+    let copies: Vec<(u32, u64)> = ch
+        .query(&format!(
+            "SELECT toUInt32(_partition_id) AS p, uniqExact({key}) FROM {table} \
+             WHERE (created_at, id) IN (SELECT created_at, id FROM events WHERE {find}) GROUP BY p"
+        ))
+        .fetch_all()
+        .await
+        .map_err(ch_error("count the copies to remove"))?;
+    let rows = n + copies.iter().map(|(_, n)| n).sum::<u64>();
+    let bytes =
+        freed(store, "events", &[], &events).await? + freed(store, table, &[], &copies).await?;
     Ok(Plan {
         form: Some(Form::Keys(select)),
         months: events.iter().map(|(p, _)| *p).collect(),
@@ -361,7 +354,7 @@ impl Rows {
 pub(super) async fn first_left(
     store: &Store,
     step: u8,
-    pointers: [Rows; 3],
+    pointers: Rows,
     events: Rows,
 ) -> Result<Option<(&'static str, u32)>, Error> {
     let (before, after) = match step {
@@ -369,7 +362,7 @@ pub(super) async fn first_left(
         2 => (Some(events), None),
         _ => (None, None),
     };
-    for rows in before.iter().chain(&pointers).chain(&after) {
+    for rows in before.iter().chain([&pointers]).chain(&after) {
         if let Some((p, _)) = rows.left(store).await?.first() {
             return Ok(Some((rows.table.as_str(), *p)));
         }
@@ -377,46 +370,9 @@ pub(super) async fn first_left(
     Ok(None)
 }
 
-/// The rows of `samples` that `filters` find, which point to an event. An event has its checks in any partition of the
-/// table, and maintain writes each one again on its own, so every delete needs the room of the largest.
-pub(super) async fn samples(store: &Store, filters: Vec<String>) -> Result<Rows, Error> {
-    let (table, key) = SAMPLES;
-    let asked = parts(store, &[table.as_str()]).await?;
-    let largest = asked.iter().max_by_key(|p| p.bytes).map(|p| p.value);
-    let of = |filter| largest.map(|largest| (largest, filter));
-    Ok(Rows {
-        table,
-        key,
-        partitions: filters.into_iter().filter_map(of).collect(),
-    })
-}
-
-/// The keys of the run `id` as filters of `samples`, in sets of `SET` at most, however many one month, author or kind has:
-/// each filter is a read of the whole table. `FINAL`, as a run that goes on writes its keys again: a merge of the two
-/// copies between two sets would move the keys of the second one.
-async fn sets(store: &Store, id: u64) -> Result<Vec<String>, Error> {
-    let keys: u64 = bulk::limited(store.clickhouse())
-        .query("SELECT count() FROM prune_keys FINAL WHERE run = ?")
-        .bind(id)
-        .fetch_one()
-        .await
-        .map_err(ch_error("count the keys of the prune"))?;
-    let filter = |set: u64| {
-        format!(
-            "(created_at, id) IN (SELECT created_at, id FROM prune_keys FINAL WHERE run = {id} \
-             ORDER BY created_at, id LIMIT {SET} OFFSET {})",
-            set * SET
-        )
-    };
-    Ok((0..keys.div_ceil(SET)).map(filter).collect())
-}
-
 /// The rows of the keys that point to an event.
-async fn pointer_rows(store: &Store, id: u64, months: &[u32]) -> Result<[Rows; 3], Error> {
-    let [sightings, transitions] =
-        POINTERS.map(|(table, key)| Rows::new(table, key, months, |p| keys(id, p)));
-    let samples = samples(store, sets(store, id).await?).await?;
-    Ok([sightings, transitions, samples])
+fn pointer_rows(id: u64, months: &[u32]) -> Rows {
+    Rows::new(COPIES.0, COPIES.1, months, |p| keys(id, p))
 }
 
 /// The events of the keys, by the key of `events`, so the engine reads only their granules.
@@ -432,11 +388,8 @@ fn event_rows(id: u64, months: &[u32]) -> Rows {
 
 /// Step 2, and again at the end: the rows of the keys that point to an event. Returns the rows removed.
 pub(super) async fn pointers(store: &Store, lock: &Lock, id: u64) -> Result<u64, Stop> {
-    let mut removed = 0;
-    for rows in pointer_rows(store, id, &months(store, id).await?).await? {
-        removed += rows.delete(store, lock).await?;
-    }
-    Ok(removed)
+    let months = months(store, id).await?;
+    pointer_rows(id, &months).delete(store, lock).await
 }
 
 /// Step 3: the events of the keys. Returns the events removed, each id once.
@@ -447,8 +400,7 @@ pub(super) async fn events(store: &Store, lock: &Lock, id: u64) -> Result<u64, S
 
 /// The next partition that the steps after `step` delete from, with its table, in the order of the steps: the rows that
 /// point to an event (step 2), the events (step 3), the first ones again (the end). Before step 1 no key is written, so
-/// it is the smallest partition of the events that the selection finds, which holds more than the sightings and the
-/// transitions of its month.
+/// it is the smallest partition of the events that the selection finds, which holds more than the copies of its month.
 pub(super) async fn next(
     store: &Store,
     id: u64,
@@ -468,7 +420,7 @@ pub(super) async fn next(
         return Ok(first.first().map(|&p| ("events", p)));
     }
     let months = months(store, id).await?;
-    let pointers = pointer_rows(store, id, &months).await?;
+    let pointers = pointer_rows(id, &months);
     first_left(store, step, pointers, event_rows(id, &months)).await
 }
 
@@ -492,7 +444,7 @@ pub(super) async fn gone(store: &Store, table: &'static str, filter: &str) -> Re
     Ok(())
 }
 
-/// The partition of `events` and `POINTERS` that holds a `created_at` (docs/spec/data.md#partitions), as SQL.
+/// The partition of `events` and `COPIES` that holds a `created_at` (docs/spec/data.md#partitions), as SQL.
 pub(super) const PARTITION: &str = "toUInt32(multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1, \
                                     toYYYYMM(toDateTime(least(created_at, 4294967295)))))";
 
@@ -522,46 +474,8 @@ pub(super) async fn forget(store: &Store, lock: &Lock, id: u64) -> Result<(), Er
 
 #[cfg(test)]
 mod tests {
-    use super::{SET, Select, sets};
+    use super::Select;
     use crate::calendar::Month;
-    use crate::testkit::TempDb;
-
-    // Property: the keys of a run are cut by their number and by nothing that a stranger chooses: 2.4 M events of one
-    // second, written twice as by a run that goes on, make sets of 1 M, 1 M and 0.4 M keys, each key in one set and none
-    // of another run. Source of truth: the keys written here.
-    #[tokio::test]
-    async fn no_set_is_as_large_as_a_month() {
-        let db = TempDb::new().await;
-        for (run, keys) in [(1, 2_400_000), (1, 2_400_000), (2, 10)] {
-            let sql = format!(
-                "INSERT INTO prune_keys (run, created_at, id) \
-                 SELECT {run}, 1733011200, SHA256(toString(number)) FROM numbers({keys})"
-            );
-            db.clickhouse().query(&sql).execute().await.unwrap();
-        }
-        let filters = sets(db.store(), 1).await.unwrap();
-        // Each filter is `(created_at, id) IN (<the keys of the set>)`.
-        let of_sets: Vec<&str> = filters
-            .iter()
-            .map(|filter| filter.split_once(" IN ").unwrap().1)
-            .collect();
-        let mut found = Vec::new();
-        for set in &of_sets {
-            let sql = format!("SELECT count() FROM {set}");
-            found.push(
-                db.clickhouse()
-                    .query(&sql)
-                    .fetch_one::<u64>()
-                    .await
-                    .unwrap(),
-            );
-        }
-        assert_eq!(found, [SET, SET, 400_000]);
-        let all = of_sets.join(" UNION ALL ");
-        let sql = format!("SELECT uniqExact(id) FROM ({all})");
-        let keys: u64 = db.clickhouse().query(&sql).fetch_one().await.unwrap();
-        assert_eq!(keys, 2_400_000);
-    }
 
     // Property: the selection of a kind N of `--kinds` with `--before M` keeps the rows of N whose created_at is before
     // the first second of M. Source of truth: docs/spec/config.md#prune (the kind form with --before);

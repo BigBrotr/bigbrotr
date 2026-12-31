@@ -4,7 +4,7 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::panic)]
 
 use bigbrotr_core::permit::{Pool, PoolKind};
-use bigbrotr_core::{Method, Received, RelayId, SessionId};
+use bigbrotr_core::{Method, Received, RelayId};
 
 pub(crate) mod generate;
 
@@ -18,7 +18,6 @@ pub(crate) fn received(raw: impl Into<bytes::Bytes>) -> Received {
     let permit = Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap();
     Received {
         relay: RelayId(7),
-        session: SessionId(11),
         method: Method::Live,
         access: bigbrotr_core::Access::Anon,
         raw,

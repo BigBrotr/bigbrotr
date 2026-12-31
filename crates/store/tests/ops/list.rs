@@ -114,7 +114,7 @@ async fn list_reads_manifests() {
     proven(
         &target,
         &first.id,
-        &[&nov.piece, "pieces/sightings/202412/other"],
+        &[&nov.piece, "pieces/presence_changes/202412/other"],
     )
     .await;
     proven(&target, &second.id, &[&dec2.piece]).await;

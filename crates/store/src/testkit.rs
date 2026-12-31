@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::Provenance;
-use bigbrotr_core::{EventId, Kind, PubKey};
+use bigbrotr_core::{Access, EventId, Kind, PubKey, RelayId};
 use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -42,8 +42,8 @@ use crate::pg::Connection;
 use crate::url::ClickHouseUrl;
 use crate::writer::doubt::{self, DOUBT};
 use crate::writer::{
-    Ack, Acked, CensusEpoch, ColdBytes, Epoch, Lane, Lanes, Refused, StateLogRow, Writer, lower,
-    lower_to,
+    Ack, Acked, CensusEpoch, ColdBytes, Epoch, Lane, Lanes, Reading, ReadingRows, Refused,
+    StateLogRow, What, Writer, lower, lower_to,
 };
 use crate::{Engine, Error, Store, clickhouse_client};
 
@@ -751,7 +751,7 @@ impl TempDb {
     }
 
     /// The rule that the known read rests on (docs/spec/collect.md#loose-months): the read knows each body of the record, so
-    /// no copy of one is written again, and each sighting has its body. A test of what takes rows away, brings them back
+    /// no copy of one is written again, and each copy has its body. A test of what takes rows away, brings them back
     /// or cuts an epoch calls it at its end.
     pub async fn known_by_the_rule(&self) {
         #[derive(clickhouse::Row, serde::Deserialize)]
@@ -780,11 +780,11 @@ impl TempDb {
         let lacks: Vec<&Key> = keys.iter().filter(|k| !known.contains(&k.id)).collect();
         assert!(lacks.is_empty(), "the known read leaves out {lacks:?}");
         let alone = ch
-            .query("SELECT uniqExact(id) FROM sightings WHERE id NOT IN (SELECT id FROM events)")
+            .query("SELECT uniqExact(id) FROM presence_changes WHERE id NOT IN (SELECT id FROM events)")
             .fetch_one::<u64>()
             .await
-            .expect("count the sightings with no body");
-        assert_eq!(alone, 0, "sightings with no body");
+            .expect("count the copies with no body");
+        assert_eq!(alone, 0, "copies with no body");
     }
 
     /// The stored events `ids` are lowered to `to` by the level copy of `prune --marked`, whatever their marks.
@@ -1232,6 +1232,22 @@ pub fn keep_at_most(mut writer: Writer, bytes: u64) -> Writer {
     writer
 }
 
+/// What live heard of `relay` from `started_ms` to `ended_ms`: a reading that takes nothing else to make.
+pub fn heard(relay: RelayId, started_ms: i64, ended_ms: i64) -> ReadingRows {
+    let r = Reading {
+        relay,
+        started_ms,
+        ended_ms,
+        of: What::Live(None),
+        access: Access::Anon,
+        kinds: vec![(0, u16::MAX)],
+        received: 0,
+        rejected: Vec::new(),
+        bytes: 0,
+    };
+    ReadingRows::new(&r, &[]).expect("a reading with no change")
+}
+
 /// An open epoch with this number, as the chain of a lane makes it.
 pub fn epoch(number: u64) -> Epoch {
     Epoch::new(number, Provenance::All)
@@ -1244,7 +1260,7 @@ pub fn seal(epoch: &mut Epoch, at_ms: i64, w_ms: i64) {
 }
 
 /// The rows pushed into `epoch` from now on follow provenance `off`, as in an epoch of a writer `with_provenance(Off)`:
-/// no sighting, and a copy after the first of its id only counted (docs/spec/config.md#provenance). A sighting pushed
+/// no row of `presence_changes`, and a copy after the first of its id only counted (docs/spec/config.md#provenance). A copy pushed
 /// before stays, and `Writer::commit` refuses the epoch.
 pub fn provenance_off(epoch: &mut Epoch) {
     epoch.set_provenance_off();

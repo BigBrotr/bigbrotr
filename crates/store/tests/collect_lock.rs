@@ -1,5 +1,4 @@
-//! The collect lock and the session ids of collect (docs/spec/collect.md#role, #sessions) on the PostgreSQL of
-//! compose.yaml. The holder of the lock is read in `pg_locks` with the SQL of this file, written from the PostgreSQL
+//! The collect lock (docs/spec/collect.md#role) on the PostgreSQL of compose.yaml. The holder of the lock is read in `pg_locks` with the SQL of this file, written from the PostgreSQL
 //! manual ("Advisory locks": a bigint key is `classid`, the high half, and `objid`, the low half, with `objsubid` 1).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -8,15 +7,13 @@
 #[path = "../../replay/tests/common/rounds.rs"]
 mod rounds;
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
-use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::admit;
-use bigbrotr_core::{Access, KindPolicy, Level, Method, Received, SessionId};
+use bigbrotr_core::{KindPolicy, Level, Method, Received};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::chain::{Inputs, Item};
 use bigbrotr_store::dedupe::Seen;
@@ -24,7 +21,7 @@ use bigbrotr_store::ops::doctor::{Args, Invariants, run_with};
 use bigbrotr_store::pg::CollectLock;
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
-use bigbrotr_store::writer::{Ack, Change, Epoch, Lane, SessionMethod, SessionRow, Writer};
+use bigbrotr_store::writer::{Ack, Change, Epoch, Lane, Writer};
 use bigbrotr_store::{Error, Store};
 
 /// "bbcollec", as docs/spec/collect.md#role writes it.
@@ -111,17 +108,6 @@ fn locked<T>(r: Result<T, Error>) -> bool {
     }
 }
 
-async fn sequence(db: &TempDb) -> i64 {
-    db.postgres()
-        .query_one(
-            "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM session_id",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0)
-}
-
 async fn epochs(db: &TempDb) -> i64 {
     db.postgres()
         .query_one("SELECT count(*) FROM batch", &[])
@@ -174,18 +160,13 @@ async fn collect_lock_is_exclusive() {
 }
 
 // Property: every backend of the database ended, three times: each time the next request of the writer of collect
-// opens a new connection that holds the lock again, the epoch commits on it, and the block of session ids that ends
-// after it comes through it. 3,001 ids: four blocks, three of them taken after an end; no id repeats. A second
-// store is refused at the end. Source of truth: `pg_locks`, the `batch` rows, the sequence `session_id` (the value n
-// gives the ids 1000 n to 1000 n + 999, docs/spec/collect.md#sessions), the ids drawn.
+// opens a new connection that holds the lock again, and the epoch commits on it. A second store is refused at the end.
+// Source of truth: `pg_locks` and the `batch` rows.
 #[tokio::test]
 async fn lock_taken_again_after_every_backend_ends() {
     let db = TempDb::new().await;
     let lock = db.store().collect_lock().await.unwrap();
     let mut w = live_writer(&db, db.store(), lock).await;
-    let mut ids = w.session_ids();
-    let mut seen = HashSet::new();
-    assert!(seen.insert(ids.next().await.unwrap().0));
     for round in 1..=3_i64 {
         let before = holder(&db).await.unwrap();
         // The store of the test is its own connection: the one ended is the writer's.
@@ -200,30 +181,18 @@ async fn lock_taken_again_after_every_backend_ends() {
         let after = holder(&db).await.unwrap();
         assert_ne!(after, before, "round {round}");
         assert_eq!(epochs(&db).await, round);
-        // The 999 ids left in the block come from RAM; the 1,000th needs a block, on the new connection.
-        for _ in 0..1_000 {
-            assert!(seen.insert(ids.next().await.unwrap().0));
-        }
-        assert_eq!(holder(&db).await, Some(after), "round {round}");
-        assert_eq!(sequence(&db).await, round + 1);
     }
-    assert_eq!(seen.len(), 3_001);
-    assert_eq!(seen.iter().min().copied().unwrap(), 1_000);
-    assert_eq!(seen.iter().max().copied().unwrap(), 4 * 1_000);
     assert!(locked(second(&db).await.collect_lock().await));
 }
 
 // Property: another process takes the collect lock after the connection of the writer of collect ended: the writer
-// commits no epoch and takes no block of session ids after that, each with `CollectLocked` (collect exits 1); the
-// other process keeps the lock. Source of truth: `pg_locks`, `pg_try_advisory_lock` on a connection of the test opened
-// before the end, the `batch` rows, the sequence `session_id`.
+// commits no epoch after that, with `CollectLocked` (collect exits 1); the other process keeps the lock. Source of truth:
+// `pg_locks`, `pg_try_advisory_lock` on a connection of the test opened before the end, the `batch` rows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_holder_stops_the_writer() {
     let db = TempDb::new().await;
     let lock = db.store().collect_lock().await.unwrap();
     let mut w = live_writer(&db, db.store(), lock).await;
-    let mut ids = w.session_ids();
-    ids.next().await.unwrap();
     w.commit(&empty(1)).await.unwrap();
     let old = holder(&db).await.unwrap();
     let (rival, connection) = tokio_postgres::connect(&postgres_url(&db), tokio_postgres::NoTls)
@@ -254,12 +223,6 @@ async fn another_holder_stops_the_writer() {
     };
     assert!(locked(refused));
     assert_eq!(epochs(&db).await, 1);
-    // The ids left in the block come from RAM; no new block is taken without the lock.
-    for _ in 1..1_000 {
-        ids.next().await.unwrap();
-    }
-    assert!(locked(ids.next().await));
-    assert_eq!(sequence(&db).await, 1);
     assert_eq!(holder(&db).await, Some(rival_pid));
 }
 
@@ -289,11 +252,11 @@ fn in_flight<T>(r: Result<T, Error>) -> Option<u64> {
 }
 
 // Property: the backend that holds the collect lock ends while an epoch of collect is between its `events` and its
-// `sightings` step. Once the writer sends the epoch again, a new backend holds the lock, and `doctor` waits for that
+// `presence_changes` step. Once the writer sends the epoch again, a new backend holds the lock, and `doctor` waits for that
 // epoch as before the end: it gives no count with a wait of 0, and with no bound it counts 0 after the epoch is
 // acknowledged on the new backend. The lock and the writer are those of a store of the ClickHouse user `collect`,
 // with the grants of the migrations. Source of truth: `pg_locks` and the `batch` rows, read with the SQL of this
-// file; the 5 events of the epoch, held between the two steps by a constraint that no sighting meets; the write
+// file; the 5 events of the epoch, held between the two steps by a constraint that no copy meets; the write
 // order of docs/spec/data.md#write-chain.
 #[tokio::test]
 async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
@@ -306,7 +269,7 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
     let live = BodyWriter::Collect(Lane::Live);
     let number = open_epoch::take(db.postgres(), live, 2).await.unwrap();
     let epoch = bodies(&db, number).await;
-    let held = "ALTER TABLE sightings ADD CONSTRAINT held CHECK relay = 0";
+    let held = "ALTER TABLE presence_changes ADD CONSTRAINT held CHECK relay = 0";
     db.clickhouse().query(held).execute().await.unwrap();
     assert!(matches!(
         w.commit(&epoch).await,
@@ -324,7 +287,7 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
         .unwrap();
     // The chain sends the epoch again. A try can still go to the ended connection, where the journal row of the epoch
     // fails before any body (PostgreSQL); a later one opens a new one, which takes the lock before the first row, and
-    // fails at `sightings` (ClickHouse).
+    // fails at `presence_changes` (ClickHouse).
     let again = within("the writer takes the lock again", async {
         loop {
             let tried = w.commit(&epoch).await;
@@ -367,7 +330,7 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
             {
                 assert!(!run.is_finished());
             }
-            let release = "ALTER TABLE sightings DROP CONSTRAINT held";
+            let release = "ALTER TABLE presence_changes DROP CONSTRAINT held";
             db.clickhouse().query(release).execute().await.unwrap();
             db.postgres().batch_execute("COMMIT").await.unwrap();
             // Collect lives on: the held epoch, then one with no row at each epoch length. Doctor's wait ends whichever
@@ -446,17 +409,14 @@ async fn token(db: &TempDb) -> String {
 }
 
 // Property: a writer of collect whose backend ended while a prune replaced the fence token commits nothing more: the
-// next epoch with bodies and the next block of session ids are `CollectFenced` (exit 1), and the `batch` rows, the
-// sequence `session_id` and `events` are as before; the lock is free when the error returns, and a new take then holds
-// it. Source of truth: `pg_locks`, `pg_stat_activity`, the `batch` rows and the sequence read with the SQL of this
-// file, `count()` of `events`, docs/spec/collect.md#collect-fence.
+// next epoch with bodies is `CollectFenced` (exit 1), and so is the one after it, and the `batch` rows and `events` are as
+// before; the lock is free when the error returns, and a new take then holds it. Source of truth: `pg_locks`,
+// `pg_stat_activity` and the `batch` rows read with the SQL of this file, `count()` of `events`.
 #[tokio::test]
 async fn new_fence_stops_the_writer() {
     let db = TempDb::new().await;
     let lock = db.store().collect_lock().await.unwrap();
     let mut w = live_writer(&db, db.store(), lock).await;
-    let mut ids = w.session_ids();
-    ids.next().await.unwrap();
     w.commit(&empty(1)).await.unwrap();
     let epoch = bodies(&db, 2).await;
 
@@ -466,12 +426,7 @@ async fn new_fence_stops_the_writer() {
     assert_eq!(holder(&db).await, None);
     assert_eq!(epochs(&db).await, 1);
     assert_eq!(events(&db).await, 0);
-    for _ in 1..1_000 {
-        ids.next().await.unwrap();
-    }
-    assert!(fenced(ids.next().await));
     assert!(fenced(w.commit(&epoch).await));
-    assert_eq!(sequence(&db).await, 1);
     assert_eq!(epochs(&db).await, 1);
     assert_eq!(events(&db).await, 0);
     assert_eq!(holder(&db).await, None);
@@ -713,7 +668,6 @@ fn copies(relay: bigbrotr_core::RelayId) -> Vec<bigbrotr_core::verify::Admitted>
             let len = u64::try_from(raw.len()).unwrap();
             let received = Received {
                 relay,
-                session: SessionId(1),
                 method: Method::Req,
                 access: bigbrotr_core::Access::Anon,
                 raw: raw.into(),
@@ -863,9 +817,9 @@ async fn clean_mark_follows_the_writer() {
 }
 
 // Property (fault injection): the backend of the writer ends between two epochs, and again inside an epoch between
-// its `sightings` and `sessions` steps (INSERT on `sessions` revoked from the user `collect` until then): through each
-// gap and each take again the mark stays false; once the input closes, it is true. Source of truth: the row read with
-// SQL, `pg_terminate_backend`, `sightings` and `sessions` counted in ClickHouse, the `batch` rows.
+// its `presence_changes` and `readings` steps (INSERT on `readings` revoked from the user `collect` until then): through
+// each gap and each take again the mark stays false; once the input closes, it is true. Source of truth: the row read
+// with SQL, `pg_terminate_backend`, the copies and readings counted in ClickHouse, the `batch` rows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lost_session_keeps_the_mark_false() {
     let db = TempDb::new().await;
@@ -877,17 +831,17 @@ async fn lost_session_keeps_the_mark_false() {
         .unwrap();
     let mut registry = prometheus_client::registry::Registry::default();
     let metrics = bigbrotr_store::metrics::register(&mut registry);
-    // The `sessions` steps that the writer has run, failed or not: read in this process, with no request.
-    let sessions_steps = || {
+    // The `readings` steps that the writer has run, failed or not: read in this process, with no request.
+    let readings_steps = || {
         let mut text = String::new();
         prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
         text.lines()
             .find_map(|l| {
-                l.strip_prefix("bb_store_chain_seconds_count{lane=\"live\",step=\"sessions\"} ")?
+                l.strip_prefix("bb_store_chain_seconds_count{lane=\"live\",step=\"readings\"} ")?
                     .parse::<u64>()
                     .ok()
             })
-            .unwrap_or_else(|| panic!("no sessions step: {text}"))
+            .unwrap_or_else(|| panic!("no readings step: {text}"))
     };
     let w = live_writer(&db, &collect, collect.collect_lock().await.unwrap()).await;
     let mut chain = Chain::start(w.with_metrics(metrics));
@@ -901,7 +855,7 @@ async fn lost_session_keeps_the_mark_false() {
     assert!(holder(&db).await.is_some());
     assert!(!clean(&db).await, "after the take again");
 
-    db.revoke_insert("sessions").await;
+    db.revoke_insert("readings").await;
     for a in copies(relay) {
         chain
             .tx
@@ -909,54 +863,29 @@ async fn lost_session_keeps_the_mark_false() {
             .await
             .unwrap();
     }
+    let heard = Box::new(testkit::heard(relay, 1_000, 2_000));
     chain
         .tx
-        .send(Item::Session(
-            SessionRow {
-                id: SessionId(1),
-                relay,
-                access: Access::Anon,
-                method: SessionMethod::Req,
-                filter: "{}".to_owned(),
-                t_from: 0,
-                t_to: 1,
-                started_ms: 1_000,
-                ended_ms: 2_000,
-                found: 5,
-                missing: 0,
-                remote_ids: 0,
-                bytes: 0,
-                messages: 0,
-                pages: 1,
-                rejected: Vec::new(),
-                unserved: Vec::new(),
-                tls: true,
-                status: Status::Ok,
-                compared: 0,
-                missing_known: 0,
-            },
-            bigbrotr_store::writer::Stream::History,
-            Change::Keep,
-        ))
+        .send(Item::Reading(heard, Change::Keep))
         .await
         .unwrap();
-    let before = sessions_steps();
+    let before = readings_steps();
     chain.seal().await;
-    // The `sessions` step of the epoch ran and was refused: its `sightings` step is done.
-    within("the sessions step of the epoch is refused", async {
-        while sessions_steps() == before {
+    // The `readings` step of the epoch ran and was refused: its `presence_changes` step is done.
+    within("the readings step of the epoch is refused", async {
+        while readings_steps() == before {
             tokio::task::yield_now().await;
         }
     })
     .await;
     let count = async |sql: &str| -> u64 { db.clickhouse().query(sql).fetch_one().await.unwrap() };
-    assert_eq!(count("SELECT count() FROM sightings").await, 5);
-    assert_eq!(count("SELECT count() FROM sessions").await, 0);
+    assert_eq!(count("SELECT count() FROM presence_changes").await, 5);
+    assert_eq!(count("SELECT count() FROM readings").await, 0);
     end_holder(&db).await;
     assert!(!clean(&db).await, "inside the epoch");
-    db.grant_insert("sessions").await;
+    db.grant_insert("readings").await;
     chain.acked().await;
-    assert_eq!(count("SELECT count() FROM sessions").await, 1);
+    assert_eq!(count("SELECT count() FROM readings").await, 1);
     assert!(!clean(&db).await, "after the epoch");
     let (ended, last) = chain.close().await;
     ended.unwrap();
@@ -966,11 +895,11 @@ async fn lost_session_keeps_the_mark_false() {
 }
 
 // Property (race): 50 rounds (`rounds::rounds`), each a writer that ends cleanly and then a new writer that commits
-// one epoch with 5 sightings of a relay of its round, beside a task that counts those sightings and then reads the
+// one epoch with 5 copies of a relay of its round, beside a task that counts those copies and then reads the
 // mark, in sequence until the commit returns: no read finds a row and then the mark true, and some reads find rows, so
 // the reads reach the steps of the epoch. Each round also reads once before the new writer (the mark true, no row) and
 // once after its commit (rows, the mark false), so both answers are seen in a fixed order. Source of truth:
-// `sightings` counted in ClickHouse, the row read with SQL on a connection of its own.
+// the copies counted in ClickHouse, the row read with SQL on a connection of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn clean_mark_never_beside_a_row_of_the_next_writer() {
     let db = TempDb::new().await;
@@ -999,7 +928,7 @@ async fn clean_mark_never_beside_a_row_of_the_next_writer() {
                 let (ch, pg) = (ch.clone(), Arc::clone(&pg));
                 async move {
                     let rows: u64 = ch
-                        .query("SELECT count() FROM sightings WHERE relay = ?")
+                        .query("SELECT count() FROM presence_changes WHERE relay = ?")
                         .bind(relay.0)
                         .fetch_one()
                         .await

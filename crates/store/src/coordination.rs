@@ -20,7 +20,6 @@ use std::time::SystemTime;
 
 use bigbrotr_core::asks::Asked;
 use bigbrotr_core::doc::RelayState;
-use bigbrotr_core::pace::Pace;
 use bigbrotr_core::path::{Kept, Opens};
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::{RelayId, Window};
@@ -212,15 +211,6 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let rows = relay_status::histories(&c, now_ms).await;
             (c, rows)
-        })
-        .await
-    }
-
-    /// Writes the paces that collect found, by the name of the host (`relay_status::write_paces`).
-    pub async fn write_paces(&self, paces: &[(String, Pace)]) -> Result<(), Error> {
-        self.run(Again::Always, |c| async move {
-            let written = relay_status::write_paces(&c, paces).await;
-            (c, written)
         })
         .await
     }

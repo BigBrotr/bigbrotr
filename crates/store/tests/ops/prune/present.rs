@@ -50,7 +50,7 @@ async fn before_of(db: &TempDb, table: &str) -> (BTreeSet<String>, u64) {
 }
 
 // Property: `prune --before` and `keep` leave the newest profile, contact list and relay list of each author with its
-// sightings and transitions, and nothing else of the months that go. A run that was killed after any step ends with the
+// copies and their changes, and nothing else of the months that go. A run that was killed after any step ends with the
 // same record. The months read `removed`, and a second run finds nothing to remove, until another event of them comes: it
 // goes, and the newest versions stay again. `prune --kinds` takes them, as the file skips the kind. No table of the run is
 // left. Source of truth: docs/spec/data.md#present-state, and the versions marked by hand (`versions`).
@@ -68,13 +68,14 @@ async fn the_present_state_stays() {
     assert_eq!(want.len(), 4);
     let made = async || {
         let db = TempDb::new().await;
-        let (relays, _) = record(&db, &all).await;
-        let of_each: Vec<(&Event, u64)> = all.iter().map(|e| (e, 1)).collect();
-        audited(&db, relays[0], &of_each).await;
+        let relays = record(&db, &all).await;
+        let of_each: Vec<(&Event, u16)> = all.iter().map(|e| (e, 1)).collect();
+        changed(&db, relays[0], &of_each).await;
         (db, relays)
     };
     let holds = async |db: &TempDb, name: &str| {
-        for (table, each) in [("events", 1), ("sightings", 2), ("transitions", 1)] {
+        // Two relays gave each one, and it vanished from the first.
+        for (table, each) in [("events", 1), ("presence_changes", 3)] {
             let left = before_of(db, table).await;
             assert_eq!(left, (want.clone(), 4 * each), "{name}: {table}");
         }
@@ -88,7 +89,7 @@ async fn the_present_state_stays() {
     let rows = |of: &[(BTreeSet<String>, u64)]| of.iter().map(|t| t.1).sum::<u64>();
     let count = async |db: &TempDb| {
         let mut of = Vec::new();
-        for table in ["events", "sightings", "transitions"] {
+        for table in ["events", "presence_changes"] {
             of.push(before_of(db, table).await);
         }
         rows(&of)
@@ -162,7 +163,7 @@ async fn a_newer_version_after_a_stop_stays() {
         let day = |d: u64| month("2024-12").start_s() + d * 86_400;
         let old = profile(0, day(1), "old");
         let all: Vec<Event> = events().into_iter().chain([old]).collect();
-        let (relays, _) = record(&db, &all).await;
+        let relays = record(&db, &all).await;
         prune::before_with(db.store(), month(M), History::LiveOnly, Hooks::killed(stop))
             .await
             .unwrap();
@@ -181,9 +182,9 @@ async fn a_newer_version_after_a_stop_stays() {
     }
 }
 
-// Property: a request to delete that names nothing loses its sightings to a run that stops after step 2; the profile that
+// Property: a request to delete that names nothing loses its copies to a run that stops after step 2; the profile that
 // it names comes then, so the start that finishes the run lets both stay, and `doctor` finds nothing wrong and counts the
-// request as one that a prune left with no sighting. Failing input: that arrival, after which `doctor` exited 3 for good.
+// request as one that a prune left with no copy. Failing input: that arrival, after which `doctor` exited 3 for good.
 // Source of truth: the profile and the request signed here.
 #[tokio::test]
 async fn a_request_whose_profile_comes_after_a_stop() {
@@ -194,7 +195,7 @@ async fn a_request_whose_profile_comes_after_a_stop() {
     let tags = vec![vec!["a".to_owned(), address]];
     let request = signed(&keys()[0], day("2024-12", 3), Kind(5), tags, String::new());
     let all: Vec<Event> = events().into_iter().chain([request.clone()]).collect();
-    let (relays, _) = record(&db, &all).await;
+    let relays = record(&db, &all).await;
     prune::before_with(db.store(), month(M), History::LiveOnly, Hooks::killed(2))
         .await
         .unwrap();
@@ -295,7 +296,7 @@ async fn a_replaced_version_goes_with_the_next_prune() {
     let all: Vec<Event> = (events().into_iter())
         .chain([old.clone(), stays.clone()])
         .collect();
-    let (relays, _) = record(&db, &all).await;
+    let relays = record(&db, &all).await;
     prune_m(db.store()).await.unwrap();
     let ids =
         |of: &[&Event]| -> BTreeSet<String> { of.iter().map(|e| hex::encode(e.id.0)).collect() };
@@ -306,7 +307,7 @@ async fn a_replaced_version_goes_with_the_next_prune() {
     commit(&mut writer, 2, &[(&newer, relays[0], Seen::New)]).await;
     drop(writer);
     let again = prune_m(db.store()).await.unwrap();
-    // The event and its two sightings; `record` commits each event of two relays.
+    // The event and its two copies; `record` commits each event of two relays.
     assert_eq!((again.months, again.rows), (vec![202_412], 3));
     assert_eq!(profiles(&db).await, ids(&[&stays]));
     assert_eq!(prune_m(db.store()).await.unwrap().id, None);
@@ -388,7 +389,7 @@ async fn the_requests_of_what_stays() {
         .chain(requests.iter().map(|(e, _)| e.clone()))
         .chain(synthetic_at(1, day("2023-05", 3)))
         .collect();
-    let (relays, _) = record(&db, &all).await;
+    let relays = record(&db, &all).await;
     let held = async || -> BTreeSet<String> {
         let sql = format!(
             "SELECT DISTINCT lower(hex(id)) FROM events WHERE kind IN (5, 62) AND created_at < {}",

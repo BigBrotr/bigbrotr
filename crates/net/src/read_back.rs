@@ -207,12 +207,11 @@ impl Opened {
         table: &Table,
         back: &mut ReadBack,
     ) -> Answered {
-        let slot = match table.request(url).await {
+        let _slot = match table.request(url).await {
             Ok(slot) => slot,
             Err(pause) => return Answered::End(Found::Paused(pause)),
         };
         let sent = write(&mut self.socket, Message::text(req.encode())).await;
-        drop(slot);
         if sent.is_err() {
             return Answered::End(failed(CheckReason::Protocol));
         }

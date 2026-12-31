@@ -75,7 +75,7 @@
     },
     "events_kept_by_prune": {
       "title": "Events kept by prune",
-      "description": "The events with no sighting that `prune --import` kept, as collect can have received them with no trace: `events_without_sighting` counts none of them. Absent when there is none, and while a migration is pending.",
+      "description": "The events with no copy that `prune --import` kept, as collect can have received them with no trace: `events_without_copy` counts none of them. Absent when there is none, and while a migration is pending.",
       "type": [
         "integer",
         "null"
@@ -363,7 +363,7 @@
         },
         "sightings": {
           "title": "Sightings",
-          "description": "The one count of sightings, their relays and the first and the last arrival, as in `bigbrotr.status/1`.",
+          "description": "The one count of copies, their relays and the first and the last arrival, as in `bigbrotr.status/1`.",
           "$ref": "#/$defs/Sightings"
         }
       },
@@ -593,7 +593,7 @@
         },
         "key": {
           "title": "Key",
-          "description": "What the finding is about, as a path: a key of this document (`invariants.sessions_beyond_data`), or a setting of `bigbrotr.toml` (`serve.access`).",
+          "description": "What the finding is about, as a path: a key of this document (`invariants.readings_beyond_data`), or a setting of `bigbrotr.toml` (`serve.access`).",
           "type": "string"
         },
         "severity": {
@@ -662,6 +662,13 @@
       "description": "Rules that the record holds to; each counts the rows that break it and must be 0.",
       "type": "object",
       "properties": {
+        "copies_without_event": {
+          "title": "Copies without event",
+          "description": "Event keys `(created_at, id)` of `presence_changes` with no row in `events`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
         "cursors_beyond_acknowledged": {
           "title": "Cursors beyond acknowledged",
           "description": "Cursors after W, which `reconcile` moves back to it.",
@@ -669,46 +676,39 @@
           "format": "uint64",
           "minimum": 0
         },
-        "events_without_sighting": {
-          "title": "Events without sighting",
-          "description": "The events with no sighting, without those of the days and the months that keep no sighting. An event whose sighting the next start of collect writes is a warning, not counted here.",
+        "events_without_copy": {
+          "title": "Events without copy",
+          "description": "The events with no copy, without those of the days and the months that keep no copy. An event whose copy the next start of collect writes is a warning, not counted here.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "identity_sequences_behind_data": {
           "title": "Identity sequences behind data",
-          "description": "PostgreSQL sequences whose next value gives an id that ClickHouse already holds: `relay` against `relays.id`, `session_id` (blocks of 1,000) against `sessions.id`, `import_id` against `imports.id`, `sightings.src` and the runs that `prune --import` removed, `rank_run` against `rank_runs.run`.",
+          "description": "PostgreSQL sequences whose next value gives an id that ClickHouse already holds: `relay` against `relays.id`, `import_id` against `imports.id`, `presence_changes.import_id` and the runs that `prune --import` removed, `rank_run` against `rank_runs.run`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "readings_beyond_data": {
+          "title": "Readings beyond data",
+          "description": "`readings` whose `ended_at` is after W, the `w` of the newest `batch` row of the lane that wrote them: a claim that no acknowledged epoch holds.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "relays_missing_in_clickhouse": {
           "title": "Relays missing in ClickHouse",
-          "description": "Relays that a `sightings` or `sessions` row cites with no copy in the ClickHouse table `relays`.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "sessions_beyond_data": {
-          "title": "Sessions beyond data",
-          "description": "Final `sessions` rows whose `ended` is after W, the `w` of the newest `batch` row of collect: a claim of coverage that no acknowledged epoch holds.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "sightings_without_event": {
-          "title": "Sightings without event",
-          "description": "Event keys `(created_at, id)` of `sightings` with no row in `events`.",
+          "description": "Relays that a `presence_changes` or `readings` row names and the ClickHouse table `relays` does not hold.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         }
       },
       "required": [
-        "sightings_without_event",
-        "events_without_sighting",
-        "sessions_beyond_data",
+        "copies_without_event",
+        "events_without_copy",
+        "readings_beyond_data",
         "cursors_beyond_acknowledged",
         "relays_missing_in_clickhouse",
         "identity_sequences_behind_data"
@@ -734,7 +734,7 @@
         },
         "events_checked": {
           "title": "Events checked",
-          "description": "The events of these epochs whose body and sightings were looked up.",
+          "description": "The events of these epochs whose body and copies were looked up.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -940,7 +940,7 @@
       ]
     },
     "PruneInProgress": {
-      "description": "An action of `prune_log` that stopped in the middle or runs now. While it is there, `sightings_without_event` and `events_without_sighting` keep their values and count as no problem.",
+      "description": "An action of `prune_log` that stopped in the middle or runs now. While it is there, `copies_without_event` and `events_without_copy` keep their values and count as no problem.",
       "type": "object",
       "properties": {
         "id": {

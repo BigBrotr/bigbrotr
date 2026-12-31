@@ -18,7 +18,7 @@ use bigbrotr_store::ops::prune::{self, Action, History, KindList, Month, Poorer}
 use bigbrotr_store::ops::{Hooks, LOCATORS, rebuild};
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
-use bigbrotr_store::writer::{Block, Checkpoint, Epoch, ImportSighting, ImportWriter, Lane};
+use bigbrotr_store::writer::{Block, Checkpoint, Epoch, ImportWriter, Lane, PresenceChange};
 use bigbrotr_store::{Error, Store};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -76,15 +76,17 @@ fn lower_hex(e: &Event) -> String {
     hex::encode(e.id.0)
 }
 
-fn sighting(e: &Event, relay: RelayId, method: Method, access: Access, ms: i64) -> ImportSighting {
-    ImportSighting {
-        id: e.id,
+/// What a source says of `e` on `relay`; it has read it with a method of its own.
+fn copy_of(e: &Event, relay: RelayId, access: Access, noticed_ms: i64) -> PresenceChange {
+    PresenceChange {
         created_at: e.created_at,
+        id: e.id,
         kind: e.kind,
         relay,
-        method,
+        seq: 0,
+        method: Method::Req,
         access,
-        first_seen_ms: ms,
+        noticed_ms,
     }
 }
 
@@ -93,7 +95,7 @@ fn block(events: &[Event], relay: RelayId) -> Block {
     let mut block = Block::default();
     for e in events {
         block.push_body(&known_copy(e, relay, 1));
-        block.push_sighting(sighting(e, relay, Method::Req, Access::Anon, 1_000));
+        block.push_change(copy_of(e, relay, Access::Anon, 1_000));
     }
     block
 }
@@ -182,9 +184,9 @@ async fn last_insert(db: &TempDb, run: u16) -> tokio::task::JoinHandle<()> {
     task
 }
 
-// Property: two blocks of a run write the `events` and `sightings` rows of the input, each sighting with `src` = the
-// run, its method (`*_auth` for a session after AUTH) and its first time, the lowest and the highest time included; a
-// second copy in one block adds nothing, and a body stated as `lean` or `meta` has the level, the tags and the content
+// Property: two blocks of a run write the bodies and the copies of the input, each copy with the method `import`, the
+// number of the run, its access and its first time, the lowest and the highest time included; a second copy in one block
+// adds nothing, and a body stated as `lean` or `meta` has the level, the tags and the content
 // length of the source. A block with no row is an epoch too. Each block has a `batch` row of `import:7` with the insert
 // day of its seal, the job row holds the checkpoint of the last block and is `done` after `finish`, when the job lock is
 // free.
@@ -217,27 +219,13 @@ async fn rows_and_batches() {
     assert!(matches!(busy, Err(Error::Import { run: RUN, .. })));
 
     let seen = [
-        (0, 0, Method::Live, Access::Anon, 0, "live"),
-        (
-            0,
-            1,
-            Method::Live,
-            Access::Auth,
-            1_700_000_000_123,
-            "live_auth",
-        ),
-        (1, 0, Method::Req, Access::Anon, 1, "req"),
-        (2, 0, Method::Req, Access::Auth, 2, "req_auth"),
-        (3, 0, Method::Neg, Access::Anon, 3, "neg"),
-        (4, 0, Method::Neg, Access::Auth, 4, "neg_auth"),
-        (
-            5,
-            1,
-            Method::Import,
-            Access::Anon,
-            9_999_999_999_999,
-            "import",
-        ),
+        (0, 0, Access::Anon, 0),
+        (0, 1, Access::Auth, 1_700_000_000_123),
+        (1, 0, Access::Anon, 1),
+        (2, 0, Access::Auth, 2),
+        (3, 0, Access::Anon, 3),
+        (4, 0, Access::Auth, 4),
+        (5, 1, Access::Anon, 9_999_999_999_999),
     ];
     let blocks = || -> [Block; 2] {
         let mut blocks = [Block::default(), Block::default()];
@@ -250,9 +238,8 @@ async fn rows_and_batches() {
             }
         }
         blocks[0].push_body(&known_copy(&events[0], relay[0], 1));
-        for (i, r, method, access, ms, _) in seen {
-            blocks[usize::from(i >= 3)]
-                .push_sighting(sighting(&events[i], relay[r], method, access, ms));
+        for (i, r, access, ms) in seen {
+            blocks[usize::from(i >= 3)].push_change(copy_of(&events[i], relay[r], access, ms));
         }
         blocks
     };
@@ -265,13 +252,13 @@ async fn rows_and_batches() {
         .block(second, |_| progress(json!({"row": 6})))
         .await
         .unwrap();
-    assert_eq!((a.new, a.richer, a.known, a.sightings), (3, 0, 0, 4));
-    assert_eq!((b.new, b.richer, b.known, b.sightings), (3, 0, 0, 3));
+    assert_eq!((a.new, a.richer, a.known, a.copies), (3, 0, 0, 4));
+    assert_eq!((b.new, b.richer, b.known, b.copies), (3, 0, 0, 3));
     let empty = run
         .block(Block::default(), |_| progress(json!({"row": 7})))
         .await
         .unwrap();
-    assert_eq!((empty.new, empty.sightings), (0, 0));
+    assert_eq!((empty.new, empty.copies), (0, 0));
 
     type Row = (String, u64, u16, String, String, u32, String, u16);
     let mut got: Vec<Row> = db
@@ -322,12 +309,13 @@ async fn rows_and_batches() {
         BTreeSet::from(stated)
     );
 
-    let sightings = async || -> Vec<(String, u32, String, u16, i64, u16)> {
+    type CopyOf = (String, u32, u16, String, String, u16, i64, u16);
+    let copies = async || -> Vec<CopyOf> {
         let mut rows = db
             .clickhouse()
             .query(
-                "SELECT lower(hex(id)), relay, toString(method), src, toUnixTimestamp64Milli(first_seen), ins \
-                 FROM sightings FINAL",
+                "SELECT lower(hex(id)), relay, seq, toString(method), toString(access), import_id, \
+                   toUnixTimestamp64Milli(noticed_at), insert_day FROM presence_changes FINAL",
             )
             .fetch_all()
             .await
@@ -335,13 +323,21 @@ async fn rows_and_batches() {
         rows.sort();
         rows
     };
-    let mut want: Vec<(String, u32, String, u16, i64, u16)> = seen
+    let mut want: Vec<CopyOf> = seen
         .iter()
-        .map(|&(i, r, .., ms, method)| {
+        .map(|&(i, r, access, ms)| {
+            let access = if access == Access::Auth {
+                "auth"
+            } else {
+                "anon"
+            };
+            let id = lower_hex(&events[i]);
             (
-                lower_hex(&events[i]),
+                id,
                 relay[r].0,
-                method.to_owned(),
+                0,
+                "import".to_owned(),
+                access.to_owned(),
                 7,
                 ms,
                 SEAL_DAY,
@@ -349,7 +345,7 @@ async fn rows_and_batches() {
         })
         .collect();
     want.sort();
-    assert_eq!(sightings().await, want);
+    assert_eq!(copies().await, want);
 
     let batch: Vec<(i64, i32, i64, i64)> = db
         .postgres()
@@ -397,7 +393,7 @@ async fn rows_and_batches() {
         let ack = again.block(b, |_| progress(json!({}))).await.unwrap();
         assert_eq!((ack.new, ack.richer, ack.known), (0, 0, 3));
     }
-    assert_eq!(sightings().await, want);
+    assert_eq!(copies().await, want);
     assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 6);
     again.finish().await.unwrap();
     assert_eq!(broken(&db).await, []);
@@ -405,7 +401,7 @@ async fn rows_and_batches() {
 
 // Property: a block that a failed call can have taken rows of goes out again in the same run, whole, with the copies of its
 // relays and under its number, before it is acknowledged; its bodies count as new. The first of its two calls stands
-// before its sightings, so when that one fails they are written once. Source of truth: the raw copies in ClickHouse,
+// before its copies, so when that one fails they are written once. Source of truth: the raw copies in ClickHouse,
 // `batch` by SQL, and the calls that this test answers.
 #[tokio::test]
 async fn a_failed_sync_sends_the_block_again() {
@@ -421,7 +417,7 @@ async fn a_failed_sync_sends_the_block_again() {
             Ok(())
         });
         let bodies = ["events", "by_arrival"];
-        let speak = ["sightings", "id_index", "by_time", "by_author"];
+        let speak = ["presence_changes", "id_index", "by_time", "by_author"];
         for table in bodies.iter().chain(&speak).chain(&["relays"]) {
             let stop = format!("SYSTEM STOP MERGES {table}");
             db.clickhouse().query(&stop).execute().await.unwrap();
@@ -575,7 +571,7 @@ async fn checkpoint_counts_what_was_written() {
     let mut poorer = Block::default();
     for e in &held[..4] {
         poorer.push_stated(&stripped(e, Level::Lean), Poorer::Lean, 6);
-        poorer.push_sighting(sighting(e, relay, Method::Req, Access::Anon, 1_000));
+        poorer.push_change(copy_of(e, relay, Access::Anon, 1_000));
     }
     run.block(poorer, |_| progress(json!({}))).await.unwrap();
     run.block(block(&held[4..], relay), |_| progress(json!({})))
@@ -648,7 +644,7 @@ async fn ids() {
     let b = run.block(block(&events[20..], relay), |_| two).await;
     assert_ne!(a.unwrap().epoch, b.unwrap().epoch);
     assert!(!db.store().import_stopped(RUN).await.unwrap());
-    // The copies of the host and the relay once, then for each block the arrivals, one month of bodies, the sightings and
+    // The copies of the host and the relay once, then for each block the arrivals, one month of bodies, the copies and
     // the four other locators.
     let sent: Vec<(String, String)> = db
         .query_log(
@@ -801,7 +797,7 @@ async fn dropped_in_a_pause_ends_the_run() {
 }
 
 // Property: block A of a run is sealed on day D and still writes when block B of another one, sealed on D + 1, is acknowledged: D stays
-// open until A is acknowledged, then it closes with the sightings of A in it. Also when the clock of collect was ahead,
+// open until A is acknowledged, then it closes with the copies of A in it. Also when the clock of collect was ahead,
 // so that the number of A is a millisecond of D + 1. Source of truth: the insert days of the clock set here, a lock of
 // this test that holds the bodies of A, and the rows of each day by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -845,14 +841,14 @@ async fn open_block_keeps_its_day_open() {
             .unwrap();
         assert_eq!(b.epoch, u64::try_from(next_day).unwrap());
 
-        let sightings = format!("SELECT count() FROM sightings WHERE ins = {day}");
+        let copies = format!("SELECT count() FROM presence_changes WHERE insert_day = {day}");
         let closed = async || closed_days(db.store(), day + 1).await.unwrap();
         assert!(!a.is_finished(), "block A was not held");
-        assert_eq!(ch_count(&db, &sightings).await, 0);
+        assert_eq!(ch_count(&db, &copies).await, 0);
         assert_eq!(closed().await, Vec::<Day>::new(), "number {open}");
         drop(release);
         a.await.unwrap().unwrap();
-        assert_eq!(ch_count(&db, &sightings).await, 1);
+        assert_eq!(ch_count(&db, &copies).await, 1);
         assert_eq!(closed().await, vec![day]);
     }
 }
@@ -860,7 +856,7 @@ async fn open_block_keeps_its_day_open() {
 // Property: a block beside two epochs of collect is an epoch like them. `by_arrival` has one row per body row, under the
 // number of the `batch` row of its writer: for a new event and for a full body of an event that is stored `lean`, none
 // for an event that the record holds. The richer body keeps the stored insert day and counts as a repeat. Every body is
-// in the four other locators, and no number is open at the end. The same block again is an epoch with its sightings and
+// in the four other locators, and no number is open at the end. The same block again is an epoch with its copies and
 // no arrival. Source of truth: the events given to each epoch here, and `events`, the locators, `batch` and `repeats` by
 // SQL.
 #[tokio::test]
@@ -1687,7 +1683,7 @@ async fn a_disk_that_refuses_each_call_bounds_the_copies_of_a_block() {
 async fn cut_after_its_bodies(db: &TempDb, events: &[Event]) {
     let relay = relays(db, 1).await[0];
     let mut run = import(db, &db.store_as("collect").await).await;
-    refuse(db, "sightings").await;
+    refuse(db, "presence_changes").await;
     // Boxed: it is part of the future of a test.
     let cut = Box::pin(run.block(block(events, relay), |_| Checkpoint::new())).await;
     assert!(matches!(cut, Err(Error::ClickHouse { .. })), "{cut:?}");
@@ -2004,7 +2000,7 @@ async fn a_start_waits_for_no_copy() {
     assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
 }
 
-// Property: a power cut in the middle of the call of a block takes its bodies and not its sightings, as the kernel writes
+// Property: a power cut in the middle of the call of a block takes its bodies and not its copies, as the kernel writes
 // the files in its own order. Until the import goes on, and after `maintain` has freed its number, no id of the block is
 // known, so a copy of a relay is stored. Source of truth: the known read, the one that collect itself asks.
 #[tokio::test]
@@ -2114,7 +2110,7 @@ async fn a_failed_call_copies_the_relays_of_the_source_again() {
 }
 
 // Property: live makes no call, so it takes no body for stored that an import has not put onto the disk: a power cut
-// could take the body and leave the sighting of live, and the id would stay known. Such a copy of live goes in with its
+// could take the body and leave the copy of live, and the id would stay known. Such a copy of live goes in with its
 // body, and one whose block is acknowledged without. Source of truth: `by_arrival` by SQL, which has one row for each
 // body that a writer wrote.
 #[tokio::test]

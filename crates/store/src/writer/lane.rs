@@ -1,6 +1,6 @@
 //! The two lanes of the writer of collect (docs/spec/flow.md#lanes): live and history each have an open epoch, a chain,
 //! a PostgreSQL session and epoch numbers of their own, so none waits for the other. What they share is here: the
-//! bodies that a lane has not acknowledged, as a sighting never goes out before its body.
+//! bodies that a lane has not acknowledged, as a copy never goes out before its body.
 
 use std::collections::HashSet;
 use std::hash::{BuildHasher, RandomState};
@@ -10,8 +10,6 @@ use std::time::Duration;
 use bigbrotr_core::EventId;
 use bigbrotr_core::permit::PoolKind;
 use tokio::sync::watch;
-
-use super::Stream;
 
 /// The live lane has 1/8 of the memory of the two (start value): its epoch of 2 s holds a few thousand rows, and the
 /// recoveries of a long gap go out in more epochs.
@@ -23,7 +21,7 @@ const LIVE_PART: u64 = 8;
 pub struct Most {
     /// The bytes of `events` rows at which the epochs of the two lanes are full together (`Lane::part`).
     pub bytes: u64,
-    /// The rows of one table at which they are. 1,000,000 sightings take 110 MB (computed: slots of 105 B, 7 in 8 full).
+    /// The rows of one table at which they are. 1,000,000 copies take 110 MB (computed: slots of 105 B, 7 in 8 full).
     pub rows: u64,
     /// The rows at which a cold month goes out also when its epoch has its cold parts, and those that may wait with
     /// neither a permit nor a place in the cold quota.
@@ -40,13 +38,13 @@ impl Default for Most {
     }
 }
 
-/// A lane of the writer of collect. The lane of a row is that of its session (`Stream::lane`). Only live has a cursor,
+/// A lane of the writer of collect. The lane of a row is that of its reading. Only live has a cursor,
 /// so one lane moves it, and the order of its moves holds (docs/spec/flow.md#move-order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Lane {
     /// The live subscriptions and the recoveries of their gaps.
     Live,
-    /// History: walks, NIP-77 sessions, body fetches, spot checks.
+    /// Every reading of the past, and the fetches by id.
     Bulk,
 }
 
@@ -155,16 +153,6 @@ impl<T> Lanes<T> {
     }
 }
 
-impl Stream {
-    /// The lane of the rows of a session that moves this cursor.
-    pub fn lane(self) -> Lane {
-        match self {
-            Stream::Live => Lane::Live,
-            Stream::History => Lane::Bulk,
-        }
-    }
-}
-
 /// The bodies sent to a lane whose epoch is not acknowledged: in its queue, in its open epoch or a cold buffer, or in
 /// the epoch in flight.
 #[derive(Default)]
@@ -175,7 +163,7 @@ struct Sent {
 
 struct Shared {
     /// An id is held by 8 bytes of a hash under a key of this process, not by its own first bytes, which a relay can
-    /// choose. Two ids with one hash make a sighting wait that need not.
+    /// choose. Two ids with one hash make a copy wait that need not.
     key: RandomState,
     sent: Lanes<Mutex<Sent>>,
     /// Changes at each acknowledgement of a lane.
@@ -183,7 +171,7 @@ struct Shared {
 }
 
 /// The bodies that each lane has not acknowledged, as the producer and both chains see them. A body enters before it is
-/// sent (`Rows::send`) and leaves with the acknowledgement of its epoch, so a lane that receives a sighting later finds
+/// sent (`Rows::send`) and leaves with the acknowledgement of its epoch, so a lane that receives a copy later finds
 /// the body here, or it is stored.
 #[derive(Clone)]
 pub(crate) struct Bodies(Arc<Shared>);
@@ -236,7 +224,7 @@ impl Bodies {
         self.0.acks.of(lane).send_replace(());
     }
 
-    /// Whether a sighting of `id` in `lane` must wait: the other lane has the body and has not acknowledged it.
+    /// Whether a copy of `id` in `lane` must wait: the other lane has the body and has not acknowledged it.
     pub(crate) fn elsewhere(&self, lane: Lane, id: &[u8; 32]) -> bool {
         let sent = self.sent(lane.other());
         let hash = self.hash(id);
@@ -255,7 +243,7 @@ mod tests {
 
     use super::{Bodies, Lane};
 
-    // Property: a sighting waits from the send of its body to the acknowledgement of the epoch that holds it, only in
+    // Property: a copy waits from the send of its body to the acknowledgement of the epoch that holds it, only in
     // the lane beside, and an epoch of other bodies ends no wait. Source of truth: docs/spec/flow.md#lanes, by hand.
     #[test]
     fn body_is_elsewhere_until_its_epoch_is_acknowledged() {

@@ -1,15 +1,15 @@
 //! `prune --provenance --before M` (docs/spec/data.md#prune, "Provenance of a period"): step 2 drops the whole
-//! `created_at` months before M of `sightings` and `transitions`; the events stay, so collect is not paused and no
+//! `created_at` months before M of `presence_changes`; the events stay, so collect is not paused and no
 //! locator changes. The months of the row are the `removed` marker of the two, and doctor counts no event of them as
-//! one without a sighting (docs/spec/data.md#write-chain).
+//! one without a copy (docs/spec/data.md#write-chain).
 
-use super::{BEFORE_2020, FROM_2040, Form, Month, POINTERS, Plan, parts};
+use super::{BEFORE_2020, COPIES, FROM_2040, Form, Month, Plan, parts};
 use crate::{Error, Store};
 
-/// The partitions of `POINTERS` before `month`, from the active parts of `system.parts`. Only the months that hold a
-/// row: a month with none keeps its answers (a closed session there still proves absence).
+/// The partitions of `COPIES` before `month`, from the active parts of `system.parts`. Only the months that hold a
+/// row: a month with none keeps its answers (a reading of it still proves absence).
 pub(super) async fn plan(store: &Store, month: Month) -> Result<Plan, Error> {
-    let gone: Vec<_> = parts(store, &POINTERS.map(|(table, _)| table.as_str()))
+    let gone: Vec<_> = parts(store, &[COPIES.0.as_str()])
         .await?
         .into_iter()
         .filter(|p| p.value == BEFORE_2020 || (p.value != FROM_2040 && p.value < month.value()))

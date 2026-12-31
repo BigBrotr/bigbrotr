@@ -182,9 +182,6 @@ pub struct Status {
     pub auth_required: Option<bool>,
     /// `None`: the live part has its socket, or goes for one.
     pub no_live: Option<NoLive>,
-    /// The count at which the relay cut a page (docs/spec/collect.md#req-walk, rule 4); `None`: it cut none since its
-    /// last probe.
-    pub page: Option<u32>,
     /// The relay ignores `limit:0` (`Ctx::limit_zero_ignored`): each live `REQ` to it asks from now, so live misses the
     /// events that come late (docs/spec/collect.md#live), and the daily walk brings them (#recent-walk).
     pub limit_zero_ignored: bool,
@@ -230,7 +227,6 @@ impl Status {
             broad_filters_refused: None,
             auth_required: None,
             no_live: None,
-            page: None,
             limit_zero_ignored: false,
             live_since_ms: None,
             live_filter: None,

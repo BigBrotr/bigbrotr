@@ -186,7 +186,7 @@ async fn prune_under_history_guard() {
             .clickhouse()
             .query(
                 "SELECT count() FROM system.parts WHERE database = currentDatabase() \
-                 AND table IN ('events', 'sightings', 'samples') AND partition_id = ? AND rows > 0",
+                 AND table IN ('events', 'presence_changes') AND partition_id = ? AND rows > 0",
             )
             .bind(gone)
             .fetch_one()

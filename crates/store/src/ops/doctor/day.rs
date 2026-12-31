@@ -10,7 +10,7 @@ use crate::calendar;
 use crate::client::{Client, Query};
 use crate::lookup::Limit;
 use crate::ops::prune::kept;
-use crate::ops::{OFF_DAYS, sighted};
+use crate::ops::{OFF_DAYS, must_have_copy};
 use crate::pg::Again;
 use crate::pg::lock::Key;
 use crate::pg::rows::invariant_day::{self, Check, Invariant};
@@ -25,8 +25,8 @@ const DAY_MEMORY: u64 = 8_000_000_000;
 
 /// The memory of one key in a read of a check: the most measured and 20 % above it, rounded up
 /// (docs/spec/data.md#write-chain). Measured on the engines of `compose.yaml` from 1.05 M to 6.3 M keys: at most 808
-/// B per key of `sightings_without_event` (1.59 GiB at 2.11 M keys) and 819 B of `events_without_sighting`, where
-/// `prune_kept` names each key and each one has a sighting too; 528 B where it names none. It moves with the hash tables
+/// B per key of `copies_without_event` (1.59 GiB at 2.11 M keys) and 819 B of `events_without_copy`, where
+/// `prune_kept` names each key and each one has a copy too; 528 B where it names none. It moves with the hash tables
 /// of the read, which double at powers of two of its keys: 423 B at 6.3 M keys.
 const KEY_BYTES: u64 = 1_000;
 
@@ -110,14 +110,12 @@ pub(super) fn over(e: &Error) -> bool {
         if matches!(Limit::of(source), Some(Limit::Rows | Limit::Time)))
 }
 
-/// An insert day: days since 1970-01-01 UTC, the column `ins`.
+/// An insert day: days since 1970-01-01 UTC, the column `ins` of a body and `insert_day` of a copy.
 pub type Day = i32;
 
 /// The two checks, in the order of the document.
-pub(super) const CHECKS: [Invariant; 2] = [
-    Invariant::SightingsWithoutEvent,
-    Invariant::EventsWithoutSighting,
-];
+pub(super) const CHECKS: [Invariant; 2] =
+    [Invariant::CopiesWithoutEvent, Invariant::EventsWithoutCopy];
 
 /// The insert day of now, UTC.
 pub(super) fn today() -> Day {
@@ -134,19 +132,20 @@ pub(super) struct Days {
     pub(super) after: Option<Day>,
     pub(super) to: Option<Day>,
     pub(super) partition: Option<u32>,
-    /// The keys `[lo, hi]` of `sightings`, by `place`.
+    /// The keys `[lo, hi]` of `presence_changes`, by `place`.
     pub(super) keys: Option<(u128, u128)>,
-    /// From this insert day on an event can still wait for its sightings (`unread_folder`).
+    /// From this insert day on an event can still wait for its copies (`unread_folder`).
     pub(super) unread: Option<Day>,
 }
 
 impl Days {
-    /// The rows of these days: `ins` in the range, the partition and the part of the keys.
-    fn rows(self) -> String {
-        format!("1{}{}", self.on("ins"), self.within())
+    /// The rows of these days in a table whose insert day is the column `day`: the range, the partition and the part of
+    /// the keys.
+    fn rows(self, day: &str) -> String {
+        format!("1{}{}", self.on(day), self.within())
     }
 
-    /// The partition and the part of the keys. The part is a range of `(created_at, id)`, the key of `sightings`, so
+    /// The partition and the part of the keys. The part is a range of `(created_at, id)`, the key of `presence_changes`, so
     /// a read of that table takes the granules of the part only, and one of `events` leaves out the months outside it.
     fn within(self) -> String {
         let keys = self.keys.map_or(String::new(), |(lo, hi)| {
@@ -183,14 +182,14 @@ impl Days {
     }
 }
 
-/// `created_at` and the first 8 bytes of the id of a place in the order of `sightings`: `created_at` in the high 64 bits,
+/// `created_at` and the first 8 bytes of the id of a place in the order of `presence_changes`: `created_at` in the high 64 bits,
 /// the bytes in the low ones, big-endian, so the places have the order of the key.
 fn split(place: u128) -> (u64, u64) {
     let low = u64::try_from(place & u128::from(u64::MAX)).unwrap_or(u64::MAX);
     (u64::try_from(place >> 64).unwrap_or(u64::MAX), low)
 }
 
-/// A span of the keys of `sightings`, by their places (`split`): from `lo`, 2^(`shift` + 16) places, read in 2^16
+/// A span of the keys of `presence_changes`, by their places (`split`): from `lo`, 2^(`shift` + 16) places, read in 2^16
 /// buckets of 2^`shift` places each. At a `shift` of 64 or more a bucket is a range of `created_at`; below it, a range of
 /// the ids of one second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,10 +255,18 @@ fn pack(span: Span, buckets: &[(u16, u64)], most: u64) -> (Vec<(u128, u128)>, Ve
     (parts, deeper)
 }
 
+/// The table whose keys `check` reads, and its column of the insert day.
+const fn keys_of(check: Invariant) -> (&'static str, &'static str) {
+    match check {
+        Invariant::CopiesWithoutEvent => ("presence_changes", "insert_day"),
+        Invariant::EventsWithoutCopy => ("events", "ins"),
+    }
+}
+
 /// The parts of `days` that `check` reads one at a time, each with at most `memory` / `KEY_BYTES` rows of the table
 /// whose keys it reads, so each read stays under its limit at any number of open days (docs/spec/data.md#write-chain).
 /// A key has one part, and each fault belongs to one key, so the parts give the same keys as one read. The rows are
-/// counted per bucket of the key of `sightings`; a bucket over the rows of a part is counted again by smaller buckets.
+/// counted per bucket of the key of `presence_changes`; a bucket over the rows of a part is counted again by smaller buckets.
 /// `[days]` when all its rows fit in one part. `read`: the query of a text; `at`: what the read is called in an error.
 pub(super) async fn parts(
     read: impl Fn(&str) -> Query,
@@ -269,10 +276,7 @@ pub(super) async fn parts(
     at: &str,
 ) -> Result<Vec<Days>, Error> {
     let most = (limits.memory / KEY_BYTES).max(1);
-    let table = match check {
-        Invariant::SightingsWithoutEvent => "sightings",
-        Invariant::EventsWithoutSighting => "events",
-    };
+    let (table, _) = keys_of(check);
     let mut parts = Vec::new();
     let mut todo = vec![Span::ALL];
     while let Some(span) = todo.pop() {
@@ -299,27 +303,31 @@ pub(super) async fn parts(
 }
 
 /// The import of a folder that did not end, the first one to start, and the insert day of its start: a folder brings its
-/// sightings after its last event, so what an event of these days lacks is not known until the import ends.
+/// copies after its last event, so what an event of these days lacks is not known until the import ends.
 pub async fn unread_folder(store: &Store) -> Result<Option<(BodyWriter, Day)>, Error> {
     store
         .postgres_run(Again::Always, |pg| job::first_unended(pg, true))
         .await
 }
 
-/// `ins` of the events whose sightings are here, where `unread` is the day of `unread_folder`.
+/// `ins` of the events whose copies are here, where `unread` is the day of `unread_folder`.
 pub(super) fn read_before(unread: Option<Day>) -> String {
     unread.map_or(String::new(), |day| format!(" AND ins < {day}"))
 }
 
-/// The rows of `days` whose keys `check` reads, in the table of its keys. `events_without_sighting` leaves out the
-/// insert days of `unread`, and those and the months whose bodies have no sighting by design (`sighted`). Each read of the
+/// The rows of `days` whose keys `check` reads, in the table of its keys. `events_without_copy` leaves out the
+/// insert days of `unread`, and those and the months whose bodies have no copy by design (`must_have_copy`). Each read of the
 /// check reads `config_log` again, so a period that collect starts while doctor reads is left out of the second read too.
 fn read_rows(check: Invariant, days: Days) -> String {
+    let rows = days.rows(keys_of(check).1);
     match check {
-        Invariant::SightingsWithoutEvent => days.rows(),
-        Invariant::EventsWithoutSighting => {
-            let read = read_before(days.unread);
-            format!("{}{read} AND {}", days.rows(), sighted())
+        Invariant::CopiesWithoutEvent => rows,
+        Invariant::EventsWithoutCopy => {
+            format!(
+                "{rows}{} AND {}",
+                read_before(days.unread),
+                must_have_copy()
+            )
         }
     }
 }
@@ -327,46 +335,49 @@ fn read_rows(check: Invariant, days: Days) -> String {
 /// The keys `(created_at, id)` that break `check` on the days of `days`. Each fault belongs to one day, so the days
 /// read one at a time or as one range give the same keys, and the stored days, the open days and `--full` count each
 /// fault once:
-/// - `sightings_without_event`: a key whose first sighting is on a day of the range and that has no body.
-/// - `events_without_sighting`: a body of a day of the range with provenance `all` that has no sighting. Its sightings
+/// - `copies_without_event`: a key whose first copy is on a day of the range and that has no body.
+/// - `events_without_copy`: a body of a day of the range with provenance `all` that has no copy. Its copies
 ///   can have a later day: an epoch whose `events` step landed and whose transaction did not is sent again by the next
 ///   writer, with the insert day of its new seal (`chain::many_months_stopped_between_partitions`). A body of a month
-///   whose sightings `prune --provenance` removed is no fault: it counts "outside removed months"
+///   whose copies `prune --provenance` removed is no fault: it counts "outside removed months"
 ///   (docs/spec/data.md#write-chain). Nor is one that `prune --import` kept: `prune_kept` names each one.
 ///
 /// The other side is read by the keys of the range: the `(created_at, id)` primary key limits it to their granules.
 pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
     let (rows, part) = (read_rows(check, days), days.within());
     match check {
-        Invariant::SightingsWithoutEvent => format!(
-            "SELECT created_at, id FROM sightings \
-             WHERE (created_at, id) IN (SELECT created_at, id FROM sightings WHERE {rows}){part} \
+        Invariant::CopiesWithoutEvent => format!(
+            "SELECT created_at, id FROM presence_changes \
+             WHERE (created_at, id) IN (SELECT created_at, id FROM presence_changes WHERE {rows}){part} \
              GROUP BY created_at, id HAVING 1{first} \
              AND (created_at, id) NOT IN (SELECT created_at, id FROM events \
-               WHERE (created_at, id) IN (SELECT created_at, id FROM sightings WHERE {rows}){part})",
-            first = days.on("min(ins)"),
+               WHERE (created_at, id) IN (SELECT created_at, id FROM presence_changes WHERE {rows}){part})",
+            first = days.on(&format!("min({})", keys_of(check).1)),
         ),
-        Invariant::EventsWithoutSighting => format!(
+        Invariant::EventsWithoutCopy => format!(
             "SELECT DISTINCT created_at, id FROM events WHERE {}",
-            unsighted(days)
+            without_copy(days)
         ),
     }
 }
 
-/// The bodies of `events_without_sighting` (`keys_sql`), as a filter of `events`.
-fn unsighted(days: Days) -> String {
-    let rows = read_rows(Invariant::EventsWithoutSighting, days);
+/// The bodies of `events_without_copy` (`keys_sql`), as a filter of `events`.
+fn without_copy(days: Days) -> String {
+    let rows = read_rows(Invariant::EventsWithoutCopy, days);
     format!(
-        "{rows} AND {unnamed} AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings \
+        "{rows} AND {unnamed} AND (created_at, id) NOT IN (SELECT created_at, id FROM presence_changes \
            WHERE (created_at, id) IN (SELECT created_at, id FROM events WHERE {rows}){part})",
-        unnamed = kept::unnamed(&days.rows()),
+        unnamed = kept::unnamed(&days.rows("ins")),
         part = days.within(),
     )
 }
 
-/// The bodies of `events_without_sighting` from the insert day `from` on, for `restore`, which removes them: the filters of
+/// The bodies of `events_without_copy` from the insert day `from` on, for `restore`, which removes them: the filters of
 /// the parts (`parts`) that fit the memory of a statement of `ch`, which has the limits of a job.
-pub(in crate::ops) async fn unsighted_from(ch: &Client, from: Day) -> Result<Vec<String>, Error> {
+pub(in crate::ops) async fn without_copy_from(
+    ch: &Client,
+    from: Day,
+) -> Result<Vec<String>, Error> {
     let memory = ch.query("SELECT toUInt64(getSetting('max_memory_usage'))");
     let memory = memory.fetch_one().await;
     let limits = Limits::full(memory.map_err(ch_error("read the memory limit of a job"))?);
@@ -378,11 +389,11 @@ pub(in crate::ops) async fn unsighted_from(ch: &Client, from: Day) -> Result<Vec
         unread: None,
     };
     let (check, at) = (
-        Invariant::EventsWithoutSighting,
-        "count the events that must have a sighting",
+        Invariant::EventsWithoutCopy,
+        "count the events that must have a copy",
     );
     let parts = parts(|sql| ch.query(sql), check, days, limits, at).await?;
-    Ok(parts.into_iter().map(unsighted).collect())
+    Ok(parts.into_iter().map(without_copy).collect())
 }
 
 /// The newest insert day that is closed at `today` (docs/spec/statistics.md#day-job): day *d* is closed when it has
@@ -467,7 +478,7 @@ pub async fn closed_days(store: &Store, today: Day) -> Result<Vec<Day>, Error> {
         None => {
             let first: (Option<u16>, Option<u16>) = store
                 .clickhouse()
-                .query("SELECT (SELECT minOrNull(ins) FROM events), (SELECT minOrNull(ins) FROM sightings)")
+                .query("SELECT (SELECT minOrNull(ins) FROM events), (SELECT minOrNull(insert_day) FROM presence_changes)")
                 .fetch_one()
                 .await
                 .map_err(ch_error("read the first insert day"))?;
@@ -504,7 +515,7 @@ pub async fn last_removal(store: &Store) -> Result<Option<u64>, Error> {
     Ok((running == 0).then_some(last))
 }
 
-/// The insert days `from` to `to` on which collect wrote no sightings for its bodies (`OFF_DAYS`), in order. A period
+/// The insert days `from` to `to` on which collect wrote no copies for its bodies (`OFF_DAYS`), in order. A period
 /// with no end has every later day, more than one parameter of a statement can hold.
 pub async fn off_days(store: &Store, (from, to): (u16, u16)) -> Result<Vec<u16>, Error> {
     store
@@ -567,108 +578,4 @@ pub(super) fn date(d: Day) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use proptest::prelude::*;
-
-    use super::{Span, date, memory, pack};
-
-    /// Ranges `[lo, hi]` cover `[from, to]`, each value once.
-    fn covers(mut ranges: Vec<(u128, u128)>, from: u128, to: u128) {
-        ranges.sort_unstable();
-        let mut next = Some(from);
-        for (lo, hi) in ranges {
-            assert_eq!(Some(lo), next, "a gap or an overlap before {lo}");
-            assert!(lo <= hi);
-            next = hi.checked_add(1);
-        }
-        assert_eq!(next, to.checked_add(1), "the end is not covered");
-    }
-
-    /// The place of a key of the group `group`: any place, the seconds of one day, the ids of one second, ids of it that
-    /// share 6 bytes, or one place, so that the split goes to each depth.
-    fn place(group: u8, bits: u128) -> u128 {
-        const SECOND: u128 = 1_800_000_000;
-        match group {
-            0 => bits,
-            1 => (SECOND + (bits >> 64) % 86_400) << 64 | bits & u128::from(u64::MAX),
-            2 => SECOND << 64 | bits >> 64,
-            3 => SECOND << 64 | 0x0123_4567_89ab << 16 | bits >> 112,
-            _ => SECOND << 64 | 0x1234_5678_9abc_def0,
-        }
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(256))]
-
-        // Property (hostile input: any `created_at`, many events in one second, ids that share 6 or 8 bytes): the split
-        // of the keys into parts, followed from all keys down to buckets of one place, gives parts that cover every
-        // place once, so a key that comes after the count is read too; at each step the parts and the spans counted
-        // again cover the span; a span counted again holds more than `most` rows; and each part holds at most `most`
-        // rows, or rows of one place only, which no smaller bucket can split. Source of truth: the rows of each range
-        // counted here from the places one by one, not from the buckets.
-        #[test]
-        fn parts_cover_every_id_once(
-            keys in prop::collection::vec((0u8..5, any::<u128>(), 1u64..5), 0..400),
-            most in 1u64..60,
-        ) {
-            let keys: Vec<(u128, u64)> = keys.into_iter().map(|(g, b, n)| (place(g, b), n)).collect();
-            let rows = |lo: u128, hi: u128| -> u64 {
-                keys.iter().filter(|(v, _)| (lo..=hi).contains(v)).map(|(_, n)| n).sum()
-            };
-            let mut parts = Vec::new();
-            let mut todo = vec![Span::ALL];
-            while let Some(span) = todo.pop() {
-                let mut buckets = BTreeMap::new();
-                for (v, n) in keys.iter().filter(|(v, _)| (span.lo..=span.hi()).contains(v)) {
-                    *buckets.entry(u16::try_from(v >> span.shift & 0xffff).unwrap()).or_insert(0) += n;
-                }
-                let (whole, deeper) = pack(span, &buckets.into_iter().collect::<Vec<_>>(), most);
-                covers(
-                    whole.iter().copied().chain(deeper.iter().map(|d| (d.lo, d.hi()))).collect(),
-                    span.lo,
-                    span.hi(),
-                );
-                for d in &deeper {
-                    prop_assert!(rows(d.lo, d.hi()) > most, "{d:?}");
-                }
-                parts.extend(whole);
-                todo.extend(deeper);
-            }
-            covers(parts.clone(), 0, u128::MAX);
-            for (lo, hi) in parts {
-                let values: Vec<u128> = keys.iter().map(|(v, _)| *v).filter(|v| (lo..=hi).contains(v)).collect();
-                prop_assert!(
-                    rows(lo, hi) <= most || values.iter().all(|v| *v == values[0]),
-                    "part [{lo}, {hi}]: {} rows",
-                    rows(lo, hi)
-                );
-            }
-        }
-    }
-
-    // Property: the memory limit of a check is min(8 GB, share / 2), 8 GB with no share, and never 0, which ClickHouse
-    // reads as no limit. Source of truth: the rule of docs/spec/data.md#write-chain; the share of `"3GB"` of
-    // docs/spec/config.md#shares, 1.43 GB; `max_memory_usage` in the ClickHouse settings documentation ("0 means
-    // unlimited").
-    #[test]
-    fn memory_of_a_check() {
-        assert_eq!(memory(None), 8_000_000_000);
-        assert_eq!(memory(Some(0)), 1);
-        assert_eq!(memory(Some(1)), 1);
-        assert_eq!(memory(Some(1_434_299_809)), 717_149_904);
-        assert_eq!(memory(Some(15_999_999_998)), 7_999_999_999);
-        assert_eq!(memory(Some(16_000_000_002)), 8_000_000_000);
-        assert_eq!(memory(Some(u64::MAX)), 8_000_000_000);
-    }
-
-    // Property: an insert day prints as its UTC date. Source of truth: `date -u -d @<d * 86400>` of GNU date.
-    #[test]
-    fn date_of_an_insert_day() {
-        assert_eq!(date(0), "1970-01-01");
-        assert_eq!(date(20_796), "2026-12-09");
-        assert_eq!(date(19_782), "2024-02-29");
-        assert_eq!(date(11_016), "2000-02-29");
-    }
-}
+mod tests;

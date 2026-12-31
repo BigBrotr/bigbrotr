@@ -10,7 +10,7 @@ use std::path::Path;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
-use bigbrotr_core::{Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, SessionId};
+use bigbrotr_core::{Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::testkit::{self, TempDb};
@@ -488,7 +488,6 @@ fn admitted(e: &Event, relay: bigbrotr_core::RelayId, method: Method, recv_ms: i
     let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
         relay,
-        session: SessionId(1_000),
         method,
         access: bigbrotr_core::Access::Anon,
         raw: raw.into(),

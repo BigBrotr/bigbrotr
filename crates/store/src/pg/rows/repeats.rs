@@ -12,9 +12,7 @@ use crate::{Error, pg_error};
 text_enum! {
     Table {
         Events = "events",
-        Sightings = "sightings",
-        Transitions = "transitions",
-        Samples = "samples",
+        PresenceChanges = "presence_changes",
     }
 }
 

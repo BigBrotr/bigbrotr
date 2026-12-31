@@ -32,7 +32,7 @@
     },
     "epoch": {
       "title": "Epoch",
-      "description": "The last acknowledged epoch, and the insert day from which on a restore looks for the bodies with no sighting; `null` before the first epoch.",
+      "description": "The last acknowledged epoch, and the insert day from which on a restore looks for the bodies with no copy; `null` before the first epoch.",
       "$ref": "#/$defs/Cut"
     },
     "files": {
@@ -132,7 +132,7 @@
   ],
   "$defs": {
     "Cut": {
-      "description": "The last acknowledged epoch, and the insert day from which on a restore looks for the bodies with no sighting; `null` before the first epoch.",
+      "description": "The last acknowledged epoch, and the insert day from which on a restore looks for the bodies with no copy; `null` before the first epoch.",
       "type": "object",
       "properties": {
         "insert_day": {

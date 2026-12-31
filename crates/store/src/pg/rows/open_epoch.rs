@@ -24,7 +24,7 @@ use crate::{Error, pg_error};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BodyWriter {
     Collect(Lane),
-    /// The run `imports.id`, never 0: a sighting with `src` 0 is one of this installation.
+    /// The run `imports.id`, never 0: a copy with `src` 0 is one of this installation.
     Import(NonZeroU16),
 }
 
@@ -202,8 +202,7 @@ pub(crate) async fn keys(
 }
 
 /// `take` of a lane of collect, with the `epoch_journal` rows of the epoch under the number that it gives, in the same
-/// transaction: one commit for all. `journal`: `None` for an epoch with neither body nor sample; its number is
-/// not read. `CollectLocked` when another writer has journal rows under that number, which stay; none of this epoch is
+/// transaction: one commit for all. `journal`: `None` for an epoch with no body; its number is not read. `CollectLocked` when another writer has journal rows under that number, which stay; none of this epoch is
 /// written then.
 pub(crate) async fn take_with_journal(
     c: &Client,
@@ -354,8 +353,8 @@ fn lost(writer: BodyWriter) -> String {
     }
 }
 
-const ROW: &str = "INSERT INTO epoch_journal (epoch, part, parts, ins, n, rows, m, samples) \
-     SELECT epoch, $2, $3, $4, $5, $6, $7, $8 FROM open_epoch WHERE writer = $1";
+const ROW: &str = "INSERT INTO epoch_journal (epoch, part, parts, ins, n, rows) \
+     SELECT epoch, $2, $3, $4, $5, $6 FROM open_epoch WHERE writer = $1";
 
 /// The one row of `sql` in a transaction that takes the lock `epoch_number`, then runs `first`. After `sql` it writes
 /// `journal` with the statement `row`, each the name of a lane and the columns of a journal row, under the open number

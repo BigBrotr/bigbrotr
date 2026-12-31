@@ -1,0 +1,541 @@
+//! What a relay has, from the write to the answer: the two tables `presence_changes` and `readings`, written by the chain
+//! and stopped at each of its steps, and the views that say of an event where it is.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::reading::{End, Reason};
+use bigbrotr_core::refusal::Closed;
+use bigbrotr_core::url::canonical;
+use bigbrotr_core::verify::{Admitted, admit};
+use bigbrotr_core::{
+    Access, Event, EventId, Kind, KindPolicy, Level, Method, Received, RelayId, Window,
+};
+use bigbrotr_replay::fixtures::synthetic;
+use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::migrations::Target;
+use bigbrotr_store::presence::{self, Copy};
+use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::writer::{
+    Epoch, Judged, Looked, LookedAt, PresenceChange, Reading, ReadingRows, What,
+};
+use futures_util::TryStreamExt;
+
+/// 2026-12-09 12:00:00 UTC.
+const NOON: i64 = 1_796_817_600_000;
+const HOUR: i64 = 3_600_000;
+
+/// The tables of one epoch in the order in which the chain writes them, and the transaction that ends it.
+const STEPS: [&str; 10] = [
+    "relays",
+    "by_arrival",
+    "events",
+    "presence_changes",
+    "id_index",
+    "tags",
+    "by_time",
+    "by_author",
+    "readings",
+    "batch",
+];
+
+fn copy(e: &Event, relay: RelayId, method: Method, recv_ms: i64) -> Admitted {
+    let raw = e.to_json();
+    let len = u64::try_from(raw.len()).unwrap();
+    let permit = Pool::new(len, 0, 0).try_take(PoolKind::Live, len);
+    let received = Received {
+        relay,
+        method,
+        access: Access::Anon,
+        raw: raw.into(),
+        recv_ms,
+        permit: permit.unwrap(),
+    };
+    admit(&received, &KindPolicy::all(Level::Full), 1 << 20, |_| None).unwrap()
+}
+
+async fn relays(db: &TempDb, n: usize) -> Vec<RelayId> {
+    let mut out = Vec::new();
+    for i in 0..n {
+        let url = canonical(&format!("wss://relay{i}.example.com")).unwrap();
+        out.push(db.store().relay_id(&url, "operator").await.unwrap());
+    }
+    out
+}
+
+fn around(events: &[Event]) -> Window {
+    let times = || events.iter().map(|e| e.created_at);
+    Window {
+        t_from: times().min().unwrap(),
+        t_to: times().max().unwrap() + 1,
+    }
+}
+
+fn reading(relay: RelayId, window: Window, end: End, started_ms: i64) -> Reading {
+    Reading {
+        relay,
+        started_ms,
+        ended_ms: started_ms + 60_000,
+        of: What::Past {
+            by_neg: false,
+            window,
+            end,
+            judged: Judged::default(),
+        },
+        access: Access::Anon,
+        kinds: vec![(0, u16::MAX)],
+        received: 0,
+        rejected: vec![("bad_sig".to_owned(), 1)],
+        bytes: 1_000,
+    }
+}
+
+fn change(e: &Event, relay: RelayId, seq: u16, noticed_ms: i64) -> PresenceChange {
+    PresenceChange {
+        created_at: e.created_at,
+        id: e.id,
+        kind: e.kind,
+        relay,
+        seq,
+        method: Method::Req,
+        access: Access::Anon,
+        noticed_ms,
+    }
+}
+
+fn seal(mut epoch: Epoch, at_ms: i64) -> Epoch {
+    testkit::seal(&mut epoch, at_ms, at_ms);
+    epoch
+}
+
+async fn number(db: &TempDb, sql: &str) -> u64 {
+    db.clickhouse().query(sql).fetch_one().await.unwrap()
+}
+
+/// `None`: the view has no row for the relay.
+async fn answer(
+    db: &TempDb,
+    relay: usize,
+    e: &Event,
+    at_ms: i64,
+) -> Option<(String, String, String)> {
+    let url = canonical(&format!("wss://relay{relay}.example.com")).unwrap();
+    let sql = format!(
+        "SELECT presence, ifNull(reason, ''), ifNull(cause, '') FROM bb.presence(relay = '{}', id = '{}', \
+         at = fromUnixTimestamp64Milli({at_ms}, 'UTC'))",
+        url.as_str(),
+        hex::encode(e.id.0)
+    );
+    let sql = Target {
+        database: db.name().to_owned(),
+    }
+    .statement(&sql);
+    db.clickhouse().query(&sql).fetch_optional().await.unwrap()
+}
+
+// Property: whatever step a kill stops the chain at, the disk never says more than was written: no copy without its
+// body, and no reading before the copies that it speaks for. The next start and the same work once more give the record
+// of a run with no kill. Source of truth: the rows that were sent, counted here.
+#[tokio::test]
+async fn a_kill_at_each_write_leaves_nothing_that_is_not_true() {
+    let db = TempDb::without_fsync().await;
+    let relays = relays(&db, 2).await;
+    let all = synthetic(20 * STEPS.len());
+    for (n, (step, events)) in (1..).zip(STEPS.into_iter().zip(all.chunks(20))) {
+        let window = around(events);
+        let vanished = &events[0];
+        let work = |number: u64| {
+            let mut epoch = testkit::epoch(number);
+            for e in events {
+                epoch.push(copy(e, relays[0], Method::Req, NOON), Seen::New);
+            }
+            let read = reading(relays[0], window, End::Complete, NOON + HOUR);
+            let gone = change(vanished, relays[0], 1, NOON + HOUR);
+            epoch.push_reading(ReadingRows::new(&read, &[gone]).unwrap());
+            seal(epoch, NOON + 2 * HOUR)
+        };
+        let ids: Vec<String> = events
+            .iter()
+            .map(|e| format!("unhex('{}')", hex::encode(e.id.0)))
+            .collect();
+        let ids = format!("id IN ({})", ids.join(","));
+        let lone = format!(
+            "SELECT count() FROM presence_changes WHERE {ids} AND (created_at, id) NOT IN (SELECT created_at, id FROM events)"
+        );
+        let read = format!(
+            "SELECT count() FROM readings FINAL WHERE t_from = {} AND t_to = {}",
+            window.t_from, window.t_to
+        );
+        let copies = format!("SELECT uniqExact(id, seq) FROM presence_changes WHERE {ids}");
+
+        match step {
+            "batch" => db.refuse_insert_postgres(step).await,
+            "relays" if n > 1 => {}
+            _ => db.revoke_insert(step).await,
+        }
+        let mut writer = db.writers().await.bulk;
+        let mut epoch = work(0);
+        let done = testkit::commit(&mut writer, &mut epoch).await;
+        assert!(done.is_err(), "{step}: the commit passed");
+        drop(writer);
+        assert_eq!(number(&db, &lone).await, 0, "{step}: a copy with no body");
+        if number(&db, &read).await > 0 {
+            assert_eq!(number(&db, &copies).await, 21, "{step}: a reading alone");
+        }
+
+        match step {
+            "batch" => db.allow_insert_postgres(step).await,
+            _ => db.grant_insert(step).await,
+        }
+        let mut writer = db.writers().await.bulk;
+        writer.complete_journal().await.unwrap();
+        assert_eq!(
+            number(&db, &lone).await,
+            0,
+            "{step}: a copy after the start"
+        );
+        testkit::commit(&mut writer, &mut work(0)).await.unwrap();
+        let got = (number(&db, &copies).await, number(&db, &read).await);
+        assert_eq!(got, (21, 1), "{step}: after the same work once more");
+        let known = presence::copies(db.store(), relays[0], window, None);
+        let mut known: Vec<Copy> = known.try_collect().await.unwrap();
+        known.retain(|c| events.iter().any(|e| e.id == c.id));
+        let gone: Vec<&Copy> = known.iter().filter(|c| c.seq % 2 == 1).collect();
+        assert_eq!(known.len(), 20, "{step}");
+        assert_eq!((gone.len(), gone[0].id), (1, vanished.id), "{step}");
+    }
+}
+
+// Property: a copy that vanished where the reading did not look is refused: below where it got to, at the edge of its
+// window, on another relay, of a kind that it did not ask, by a login that it had not, and by one that heard live. What
+// appeared needs no proof. Source of truth: the cases by hand.
+#[test]
+fn only_a_reading_that_looked_says_that_a_copy_vanished() {
+    let e = &synthetic(1)[0];
+    let (relay, at) = (RelayId(7), e.created_at);
+    let gone = change(e, relay, 1, NOON);
+    let window = |t_from, t_to| Window { t_from, t_to };
+    let short = |reached| End::Short {
+        reached,
+        reason: Reason::TurnOver,
+    };
+    let is_taken = |r: &Reading, c| ReadingRows::new(r, &[c]).is_ok();
+    let whole = reading(relay, window(at, at + 1), End::Complete, NOON);
+    assert!(is_taken(&whole, gone));
+    assert!(is_taken(
+        &reading(relay, window(0, at + 1), short(at), NOON),
+        gone
+    ));
+    assert!(!is_taken(
+        &reading(relay, window(0, at + 1), short(at + 1), NOON),
+        gone
+    ));
+    assert!(!is_taken(
+        &reading(relay, window(0, at), End::Complete, NOON),
+        gone
+    ));
+    assert!(!is_taken(
+        &reading(RelayId(8), window(at, at + 1), End::Complete, NOON),
+        gone
+    ));
+    let other_kind = (e.kind.0 + 1, u16::MAX);
+    assert!(!is_taken(
+        &Reading {
+            kinds: vec![other_kind],
+            ..whole.clone()
+        },
+        gone
+    ));
+    assert!(!is_taken(
+        &Reading {
+            access: Access::Auth,
+            ..whole.clone()
+        },
+        gone
+    ));
+    let live = Reading {
+        of: What::Live(None),
+        ..whole.clone()
+    };
+    assert!(!is_taken(&live, gone));
+    assert!(is_taken(&live, PresenceChange { seq: 2, ..gone }));
+}
+
+// Property: the answer for one event at one instant follows the last change up to then; with no change, the readings that
+// looked; with none, nobody knows. Source of truth: the script of five relays, by hand.
+#[tokio::test]
+async fn an_event_is_where_its_last_change_says() {
+    let db = TempDb::without_fsync().await;
+    let relays = relays(&db, 5).await;
+    let events = synthetic(3);
+    let (e, window) = (&events[0], around(&events));
+    let mut epoch = testkit::epoch(1);
+    epoch.push(copy(e, relays[0], Method::Live, NOON), Seen::New);
+    // Vanished, then there again.
+    for (seq, hours) in [(1, 1), (2, 2), (3, 4)] {
+        let r = reading(relays[0], window, End::Complete, NOON + hours * HOUR);
+        let c = change(e, relays[0], seq, NOON + hours * HOUR);
+        epoch.push_reading(ReadingRows::new(&r, &[c]).unwrap());
+    }
+    // Never there; refused; not that far.
+    let ends = [
+        End::Complete,
+        End::Short {
+            reached: window.t_to,
+            reason: Reason::Said(Closed::AuthRequired),
+        },
+        End::Short {
+            reached: window.t_to,
+            reason: Reason::ConnectionLost,
+        },
+    ];
+    for (&relay, end) in relays[1..].iter().zip(ends) {
+        let r = reading(relay, window, end, NOON + HOUR);
+        epoch.push_reading(ReadingRows::new(&r, &[]).unwrap());
+    }
+    let mut writer = db.writers().await.bulk;
+    testkit::commit(&mut writer, &mut seal(epoch, NOON + 5 * HOUR))
+        .await
+        .unwrap();
+
+    let word = |presence: &str, reason: &str, cause: &str| {
+        Some((presence.to_owned(), reason.to_owned(), cause.to_owned()))
+    };
+    let later = NOON + 5 * HOUR;
+    let cases = [
+        (0, NOON + HOUR / 2, word("served", "", "")),
+        (0, NOON + HOUR + HOUR / 2, word("absent", "", "unexplained")),
+        (0, NOON + 3 * HOUR, word("served", "", "")),
+        (0, later, word("absent", "", "unexplained")),
+        (1, NOON + HOUR / 2, word("unknown", "not_asked", "")),
+        (1, later, word("absent", "", "")),
+        (2, later, word("unknown", "refused", "")),
+        (3, later, word("unknown", "not_asked", "")),
+        // Nobody ever read it.
+        (4, later, None),
+    ];
+    for (relay, at_ms, want) in cases {
+        assert_eq!(
+            answer(&db, relay, e, at_ms).await,
+            want,
+            "relay {relay} at {at_ms}"
+        );
+    }
+}
+
+// Property: what a start reads back is what was written: each stretch once, as far as it got, and what live heard. A row
+// written again as its reading goes on replaces the one before. Source of truth: the readings of the test.
+#[tokio::test]
+async fn a_start_reads_back_what_was_looked_at() {
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let window = Window {
+        t_from: 1_000,
+        t_to: 9_000,
+    };
+    let mut writer = db.writers().await.bulk;
+    let short = |reached| End::Short {
+        reached,
+        reason: Reason::TurnOver,
+    };
+    for (n, end) in (1..).zip([short(9_000), short(6_000), short(2_000)]) {
+        let mut r = reading(relay, window, end, NOON);
+        r.ended_ms = NOON + n * 60_000;
+        let mut epoch = testkit::epoch(0);
+        epoch.push_reading(ReadingRows::new(&r, &[]).unwrap());
+        testkit::commit(&mut writer, &mut seal(epoch, NOON + HOUR))
+            .await
+            .unwrap();
+    }
+    let nothing = reading(relay, window, short(9_000), NOON + HOUR);
+    let live = Reading {
+        of: What::Live(Some(Reason::ConnectionLost)),
+        ..reading(relay, window, End::Complete, NOON + 2 * HOUR)
+    };
+    let mut epoch = testkit::epoch(0);
+    for r in [&nothing, &live] {
+        epoch.push_reading(ReadingRows::new(r, &[]).unwrap());
+    }
+    testkit::commit(&mut writer, &mut seal(epoch, NOON + 3 * HOUR))
+        .await
+        .unwrap();
+
+    let looked: Vec<Looked> = presence::looked(db.store()).try_collect().await.unwrap();
+    let at: Vec<LookedAt> = looked.iter().map(|l| l.at).collect();
+    let read = Window {
+        t_from: 2_000,
+        t_to: 9_000,
+    };
+    let (from_ms, until_ms) = (live.started_ms, live.ended_ms);
+    let want = [
+        LookedAt::Read {
+            window: read,
+            started_ms: NOON,
+        },
+        LookedAt::Heard { from_ms, until_ms },
+    ];
+    assert_eq!(at, want);
+    let of: BTreeSet<RelayId> = looked.iter().map(|l| l.relay).collect();
+    assert_eq!(of, BTreeSet::from([relay]));
+}
+
+// Property: a reading of a day on which the copies were not recorded proves nothing: the relay can have had the event.
+// Source of truth: one relay that serves the event while provenance is `off`, and is read again once it is `all`.
+#[tokio::test]
+async fn a_day_with_provenance_off_proves_nothing() {
+    const DAY: i64 = 24 * HOUR;
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let events = synthetic(1);
+    let (e, window) = (&events[0], around(&events));
+    let log =
+        "INSERT INTO config_log (at, provenance) VALUES (fromUnixTimestamp64Milli(?, 'UTC'), ?)";
+    for (at_ms, provenance) in [(NOON, "off"), (NOON + 2 * DAY, "all")] {
+        let row = db.clickhouse().query(log).bind(at_ms).bind(provenance);
+        row.execute().await.unwrap();
+    }
+    let mut writer = db.writers().await.bulk;
+    let mut off = testkit::epoch(1);
+    testkit::provenance_off(&mut off);
+    off.push(copy(e, relay, Method::Req, NOON + HOUR), Seen::New);
+    let mut all = testkit::epoch(2);
+    for (epoch, started_ms) in [(&mut off, NOON + HOUR), (&mut all, NOON + 3 * DAY)] {
+        let r = reading(relay, window, End::Complete, started_ms);
+        epoch.push_reading(ReadingRows::new(&r, &[]).unwrap());
+    }
+    let is = async |at_ms| answer(&db, 0, e, at_ms).await.unwrap().0;
+    writer.commit(&seal(off, NOON + 2 * HOUR)).await.unwrap();
+    assert_eq!(is(NOON + 2 * HOUR).await, "unknown");
+    writer
+        .commit(&seal(all, NOON + 3 * DAY + HOUR))
+        .await
+        .unwrap();
+    assert_eq!(is(NOON + 3 * DAY + HOUR).await, "absent");
+}
+
+// Property: what a relay has is, for each event of the window, its last change, by `created_at` and id: when it was
+// noticed first, `auth` only when no row of it came without a login, and announced only when no row of it was served; an
+// import and another relay say nothing of it, in parts that no merge has joined. Only the rows of the relay leave
+// ClickHouse. Source of truth: the same rows judged one by one here.
+#[tokio::test]
+async fn what_a_relay_has_is_the_last_change_of_each_event() {
+    const FROM: u64 = 1_796_688_000;
+    let db = TempDb::without_fsync().await;
+    let stop = "SYSTEM STOP MERGES presence_changes";
+    db.clickhouse().query(stop).execute().await.unwrap();
+    // Per row: the event, its relay, `seq`, whether it was announced, whether behind a login, the run of an import.
+    type Row = (u64, u32, u16, bool, bool, u16);
+    let mut seed = 0x3023_u64;
+    let mut draw = |n: u64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    let rows: Vec<Row> = (0..4_000)
+        .map(|_| {
+            let seq = u16::try_from(draw(3)).unwrap();
+            let run = if draw(8) == 0 { 5 } else { 0 };
+            (
+                draw(400),
+                1 + u32::from(draw(3) > 0),
+                seq,
+                draw(2) == 0,
+                draw(2) == 0,
+                run,
+            )
+        })
+        .collect();
+    let id = |n: u64| {
+        let mut id = [0; 32];
+        // The order of the ids is not that of the times.
+        id[..8].copy_from_slice(&n.wrapping_mul(0x9e37_79b9_7f4a_7c15).to_be_bytes());
+        id
+    };
+    let (at, kind) = (
+        |n: u64| FROM + n % 50,
+        |n: u64| u16::try_from(n % 3).unwrap(),
+    );
+    for (part, rows) in rows.chunks(500).enumerate() {
+        let values: Vec<String> = rows
+            .iter()
+            .zip(500 * part..)
+            .map(|(&(n, relay, seq, is_neg, is_auth, run), ms)| {
+                let method = match (run, is_neg) {
+                    (1.., _) => "import",
+                    (0, true) => "neg",
+                    (0, false) => "req",
+                };
+                let access = if is_auth { "auth" } else { "anon" };
+                format!(
+                    "({}, unhex('{}'), {relay}, {seq}, '{method}', '{access}', {run}, \
+                     fromUnixTimestamp64Milli({NOON} + {ms}), 20796, {})",
+                    at(n),
+                    hex::encode(id(n)),
+                    kind(n)
+                )
+            })
+            .collect();
+        let sql = format!(
+            "INSERT INTO presence_changes \
+             (created_at, id, relay, seq, method, access, import_id, noticed_at, insert_day, kind) VALUES {}",
+            values.join(", ")
+        );
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+
+    let window = Window {
+        t_from: FROM + 5,
+        t_to: FROM + 40,
+    };
+    let collect = db.store_as("collect").await;
+    let mut left = Vec::new();
+    for (relay, kinds) in [
+        (1, None),
+        (2, None),
+        (2, Some(&[Kind(0), Kind(2)][..])),
+        (3, None),
+    ] {
+        let mut want: BTreeMap<(u64, [u8; 32]), Copy> = BTreeMap::new();
+        for (&(n, of, seq, is_neg, is_auth, run), ms) in rows.iter().zip(NOON..) {
+            let asked = kinds.is_none_or(|kinds| kinds.contains(&Kind(kind(n))));
+            if of != relay || run != 0 || !window.contains(at(n)) || !asked {
+                continue;
+            }
+            let row = Copy {
+                created_at: at(n),
+                id: EventId(id(n)),
+                kind: Kind(kind(n)),
+                seq,
+                noticed_ms: ms,
+                access: if is_auth { Access::Auth } else { Access::Anon },
+                is_only_announced: is_neg,
+            };
+            let last = want.entry((at(n), id(n))).or_insert(row);
+            if seq > last.seq {
+                *last = row;
+            } else if seq == last.seq {
+                last.is_only_announced &= is_neg;
+                last.access = if is_auth { last.access } else { Access::Anon };
+            }
+        }
+        let got = presence::copies(&collect, RelayId(relay), window, kinds);
+        let got: Vec<Copy> = got.try_collect().await.unwrap();
+        assert_eq!(want.is_empty(), relay == 3);
+        left.push(u64::try_from(got.len()).unwrap());
+        assert_eq!(
+            got,
+            want.into_values().collect::<Vec<_>>(),
+            "{relay} {kinds:?}"
+        );
+    }
+    let sent: Vec<u64> = db
+        .query_log(
+            "SELECT result_rows FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+             AND query_kind = 'Select' AND query LIKE 'SELECT p.created_at AS created_at%' \
+             ORDER BY event_time_microseconds",
+            4,
+        )
+        .await;
+    assert_eq!(sent, left);
+}

@@ -11,7 +11,7 @@
 -- Each statement is safe to run again: ClickHouse has no transaction, so a migrate that stopped half way runs the
 -- whole file again on its next start.
 
--- The record: events, sightings, sessions, relays, config_log, and the locators id_index and tags
+-- The record: events, presence_changes, readings, relays, config_log, and the locators id_index and tags
 -- (docs/spec/data.md).
 
 CREATE TABLE IF NOT EXISTS events (
@@ -48,22 +48,27 @@ SETTINGS index_granularity = 256, min_compress_block_size = 16384,  -- a read by
          text_index_max_memory_usage_before_flush = 268435456,  -- 256 MiB
          storage_policy = 'record';
 
-CREATE TABLE IF NOT EXISTS sightings (
+-- What a relay has of the events, and since when: one row for each time that it changed. An event that is there from the
+-- first moment to now has one row. Written when it is noticed, never changed.
+CREATE TABLE IF NOT EXISTS presence_changes (
   created_at UInt64          CODEC(Delta, ZSTD(3)),
   id         FixedString(32) CODEC(ZSTD(3)),        -- the rows of one id are adjacent: it compresses
-  relay      UInt32          CODEC(Delta, ZSTD(3)), -- registry id of the address that produced the row
-  method     Enum8('live' = 1, 'req' = 2, 'neg' = 3, 'import' = 4,
-                   'live_auth' = 5, 'req_auth' = 6, 'neg_auth' = 7) CODEC(ZSTD(1)),
-  src        UInt16          CODEC(ZSTD(1)),        -- 0: this installation; N: imports.id
-  first_seen SimpleAggregateFunction(min, DateTime64(3)) CODEC(ZSTD(3)),
-  ins        SimpleAggregateFunction(min, UInt16)        CODEC(ZSTD(1)),
+  relay      UInt32          CODEC(Delta, ZSTD(3)), -- registry id of the address that was read
+  seq        UInt16          CODEC(ZSTD(1)),        -- 0 it appeared, 1 vanished, 2 appeared again, and so on: written twice, it is one
+  method     Enum8('live' = 1, 'req' = 2, 'neg' = 3, 'import' = 4) CODEC(ZSTD(1)), -- neg: announced by NIP-77, and not served
+  access     Enum8('anon' = 1, 'auth' = 2) CODEC(ZSTD(1)), -- auth: seen after a login
+  import_id  UInt16          CODEC(ZSTD(1)),        -- 0: this installation; N: imports.id
+  noticed_at SimpleAggregateFunction(min, DateTime64(3)) CODEC(ZSTD(3)),
+  insert_day SimpleAggregateFunction(min, UInt16)        CODEC(ZSTD(1)),
   kind       SimpleAggregateFunction(any, UInt16)        CODEC(ZSTD(1)),
-  INDEX ins_mm ins TYPE minmax GRANULARITY 1,
-  INDEX relay_set relay TYPE set(0) GRANULARITY 1       -- a read of one relay skips the granules without it
+  state      Enum8('appeared' = 0, 'vanished' = 1) ALIAS CAST(toInt8(seq % 2), 'Enum8(\'appeared\' = 0, \'vanished\' = 1)'),
+  INDEX insert_day_mm insert_day TYPE minmax GRANULARITY 1,
+  INDEX relay_set relay TYPE set(0) GRANULARITY 1,      -- a read of one relay skips the granules without it
+  CONSTRAINT import_has_a_run CHECK (method = 'import') = (import_id != 0)
 ) ENGINE = AggregatingMergeTree
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
-ORDER BY (created_at, id, relay, method, src)
+ORDER BY (created_at, id, relay, seq, method, access, import_id)
 PRIMARY KEY (created_at, id)
 SETTINGS index_granularity = 2048,           -- collect asks for the relays of single ids
          fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
@@ -72,80 +77,37 @@ SETTINGS index_granularity = 2048,           -- collect asks for the relays of s
          min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it from disk_free_min, in steps
          storage_policy = 'record';
 
--- A session has a row at its open and one at its end, which replaces it: only when both have the same `started`, as the
--- month of it is in the key (docs/spec/data.md#sessions-key).
-CREATE TABLE IF NOT EXISTS sessions (
-  id      UInt64 CODEC(LZ4),                        -- PostgreSQL sequence session_id, never reused
-  relay   UInt32 CODEC(LZ4),
-  access  Enum8('anon' = 1, 'auth' = 2) CODEC(LZ4),
-  method  Enum8('live' = 1, 'req' = 2, 'neg' = 3) CODEC(LZ4),
-  filter  String CODEC(ZSTD(3)),                    -- the filter as JSON, with the kinds the config skips (or keeps)
-  t_from  UInt64 CODEC(LZ4),                        -- created_at window, req and neg
-  t_to    UInt64 CODEC(LZ4),
-  started DateTime64(3) CODEC(LZ4),                 -- arrival window, live
-  ended   DateTime64(3) CODEC(LZ4),
-  ins     UInt16 DEFAULT toUInt16(toDate(ended, 'UTC')) CODEC(LZ4), -- insert day of the row: that of the epoch that wrote it
-  found   UInt64 CODEC(LZ4),                        -- copies or ids found
-  missing UInt64 CODEC(LZ4),                        -- ids announced and never served
-  remote_ids UInt64 CODEC(LZ4),                     -- neg: size of the relay's set for the finished pieces; 0 for req and live
-  bytes    UInt64 CODEC(LZ4),                       -- bytes received in the session
-  messages UInt64 CODEC(LZ4),                       -- relay messages received
-  pages    UInt32 CODEC(LZ4),                       -- REQ pages or NEG-MSG rounds
-  rejected Map(LowCardinality(String), UInt32) CODEC(LZ4), -- copies not stored, by reason
-  unserved Array(FixedString(32)) CODEC(ZSTD(3)),   -- up to 100 ids announced and never served (neg)
-  tls     Enum8('none' = 0, 'verified' = 1) CODEC(LZ4), -- ws, or wss with a valid chain
-  status  Enum8('open' = 0, 'ok' = 1, 'interrupted' = 2, 'saturated' = 3, 'refused_auth' = 4,
-                'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8,
-                'no_credit' = 9, 'inconsistent' = 10) CODEC(LZ4),
-  compared UInt64 DEFAULT 0 CODEC(LZ4),             -- ok audit: ids of the local set compared; 0 for every other session
-  missing_known UInt64 DEFAULT 0 CODEC(LZ4),        -- req: known ids of the walked stretches that the walk did not return (v0.3)
-  -- the window that the filter asked, both ends included; from 1 to 0 when it has no until: the req session of a live REQ
-  asked_from UInt64 MATERIALIZED if(JSONHas(filter, 'until'), JSONExtractUInt(filter, 'since'), 1) CODEC(LZ4),
-  asked_to   UInt64 MATERIALIZED JSONExtractUInt(filter, 'until') CODEC(LZ4),
-  INDEX ended_mm ended TYPE minmax GRANULARITY 1,
-  INDEX ins_mm ins TYPE minmax GRANULARITY 1
-) ENGINE = ReplacingMergeTree(ended)
-ORDER BY (toYYYYMM(started, 'UTC'), relay, method, id)
+-- Each reading of a relay: what was asked, how far down it was read, and why it ended. What presence_changes does not say
+-- of a time, this table says whether anybody looked. A reading that goes on is written again as it gets further, a live one
+-- each hour; the row that ended last stands.
+CREATE TABLE IF NOT EXISTS readings (
+  relay      UInt32 CODEC(Delta, ZSTD(1)),              -- registry id of the address that was read
+  started_at DateTime64(3) CODEC(Delta, ZSTD(1)),
+  method     Enum8('live' = 1, 'req' = 2, 'neg' = 3) CODEC(ZSTD(1)),
+  access     Enum8('anon' = 1, 'auth' = 2) CODEC(ZSTD(1)),
+  kinds      Array(Tuple(UInt16, UInt16)) CODEC(ZSTD(1)), -- the kinds that were asked, as runs [first, last]
+  -- req and neg: the created_at that was asked, [t_from, t_to), and down to where all was read; 0 in a live one, which
+  -- hears what comes from started_at to ended_at
+  t_from     UInt64 CODEC(ZSTD(1)),
+  t_to       UInt64 CODEC(ZSTD(1)),
+  reached    UInt64 CODEC(ZSTD(1)),
+  ended_at   DateTime64(3) CODEC(ZSTD(1)),
+  outcome    Enum8('complete' = 1, 'interrupted' = 2, 'refused' = 3) CODEC(ZSTD(1)),
+  reason     LowCardinality(String) CODEC(ZSTD(1)),     -- why it is not complete; '' when it is
+  received   UInt64 CODEC(ZSTD(1)),                     -- the events of the answers
+  compared   UInt64 CODEC(ZSTD(1)),                     -- the copies known before that it judged: still there, or vanished
+  rejected   Map(LowCardinality(String), UInt32) CODEC(ZSTD(1)), -- those that are not stored, by reason
+  unserved   UInt32 CODEC(ZSTD(1)),                     -- announced by NIP-77, asked for, and not served
+  served_by_id UInt32 CODEC(ZSTD(1)),                   -- not in the answers, and served when asked by id
+  bytes      UInt64 CODEC(ZSTD(1)),
+  insert_day UInt16 CODEC(ZSTD(1)),
+  INDEX insert_day_mm insert_day TYPE minmax GRANULARITY 1,
+  CONSTRAINT complete_is_whole CHECK method = 'live' OR (outcome = 'complete') = (reached <= t_from),
+  CONSTRAINT complete_has_no_reason CHECK (outcome = 'complete') = (reason = '')
+) ENGINE = ReplacingMergeTree(ended_at)
+PARTITION BY toYYYYMM(started_at, 'UTC')
+ORDER BY (relay, started_at, method)
 SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
-
--- One row per ok audit (a neg session over a month that history covered) that found a horizon. The key is the whole row, so
--- only equal ones merge, and a new column goes into the hash (docs/spec/data.md#retention-key): read with FINAL
-CREATE TABLE IF NOT EXISTS retention (
-  relay   UInt32         COMMENT 'The address audited, as sessions.relay.' CODEC(ZSTD(3)),
-  at      DateTime64(3)  COMMENT 'Start of the session.' CODEC(ZSTD(3)),
-  ended   DateTime64(3)  DEFAULT at COMMENT 'End of the session.' CODEC(ZSTD(3)),
-  session UInt64         COMMENT 'sessions.id of the audit session.' CODEC(ZSTD(3)),
-  access  Enum8('anon' = 1, 'auth' = 2) COMMENT 'Access of the session.' CODEC(LZ4),
-  t_from  UInt64         COMMENT 'Start of the audited window.' CODEC(ZSTD(3)),
-  t_min   UInt64         COMMENT 'The relay holds nothing with created_at in [t_from, t_min) but of the kinds skipped.' CODEC(ZSTD(3)),
-  n       UInt64         COMMENT 'Ids of the local set in [t_from, t_min) that the session proves gone: since the last horizon.' CODEC(ZSTD(3)),
-  skipped Array(Tuple(UInt16, UInt16)) COMMENT 'The runs of kinds of which the row says nothing: the session did not ask them, or has a row for them.' CODEC(ZSTD(3)),
-  kind    Nullable(UInt16) MATERIALIZED if(arraySum(k -> toUInt32(k.2) - k.1 + 1, skipped) = 65535, toUInt16(if(skipped[1].1 = 1, 0, skipped[1].2 + 1)), NULL)
-                         COMMENT 'The kind of a row of one kind alone; NULL: the row is of every kind but skipped.' CODEC(ZSTD(3)),
-  ins     UInt16 DEFAULT toUInt16(toDate(at, 'UTC')) COMMENT 'Insert day.' CODEC(ZSTD(3))
-) ENGINE = ReplacingMergeTree
-PRIMARY KEY (relay, at)
-ORDER BY (relay, at, sipHash64(tuple(ended, session, access, t_from, t_min, n, skipped, kind, ins)))
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
-
--- One row per event that an ok session finds gone from inside the retained range of a relay, or back on it. The partitions
--- and the head of the key are those of sightings: the two are read together
-CREATE TABLE IF NOT EXISTS transitions (
-  created_at UInt64                        COMMENT 'created_at of the event.' CODEC(Delta, ZSTD(3)),
-  id         FixedString(32)               COMMENT 'Event id.' CODEC(ZSTD(3)),
-  relay      UInt32                        COMMENT 'The address audited, as sessions.relay.' CODEC(ZSTD(3)),
-  at         DateTime64(3)                 COMMENT 'Start of the session that found the change.' CODEC(ZSTD(3)),
-  ended      DateTime64(3) DEFAULT at      COMMENT 'End of that session.' CODEC(ZSTD(3)),
-  state      Enum8('gone' = 1, 'back' = 2) COMMENT 'gone: the relay no longer served the event; back: it served it again.' CODEC(ZSTD(3)),
-  session    UInt64                        COMMENT 'sessions.id of that session.' CODEC(ZSTD(3)),
-  ins        UInt16 DEFAULT toUInt16(toDate(at, 'UTC')) COMMENT 'Insert day.' CODEC(ZSTD(3))
-) ENGINE = ReplacingMergeTree
-PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
-                     toYYYYMM(toDateTime(least(created_at, 4294967295))))
-ORDER BY (created_at, id, relay, at)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
-         min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
-         enable_max_bytes_limit_for_min_age_to_force_merge = 1, storage_policy = 'record';
 
 CREATE TABLE IF NOT EXISTS relays (
   id           UInt32 CODEC(LZ4),
@@ -254,21 +216,6 @@ CREATE TABLE IF NOT EXISTS relay_canon (
 ) ENGINE = MergeTree ORDER BY (relay, version)   -- every version stays
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
-CREATE TABLE IF NOT EXISTS samples (
-  relay      UInt32          CODEC(ZSTD(3)),   -- the address asked, as sessions.relay
-  session    UInt64          CODEC(ZSTD(3)),   -- sessions.id of the session that sampled the id
-  id         FixedString(32) CODEC(ZSTD(3)),
-  created_at UInt64          CODEC(ZSTD(3)),   -- of the event, for joins on the sightings key head
-  kind       UInt16          CODEC(ZSTD(3)),
-  claim      Enum8('known' = 1, 'announced' = 2, 'elsewhere' = 3, 'deleted_target' = 4) CODEC(LZ4),
-  outcome    Enum8('served' = 1, 'not_served' = 2, 'not_checkable' = 3) CODEC(LZ4),
-  asked_at   DateTime64(3)   CODEC(ZSTD(3)),   -- the last request for the id
-  ins        UInt16          CODEC(ZSTD(3))    -- insert day of the epoch that wrote the row
-) ENGINE = ReplacingMergeTree
-PARTITION BY toYYYYMM(asked_at)
-ORDER BY (relay, session, id)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
-
 -- One row per prune or keep action; a new version of the row after each step
 CREATE TABLE IF NOT EXISTS prune_log (
   id         UInt64 CODEC(LZ4),            -- one above every id here, taken under the job lock prune
@@ -321,7 +268,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 
 -- One row per import run
 CREATE TABLE IF NOT EXISTS imports (
-  id        UInt16 COMMENT 'The src value of its sightings: the PostgreSQL sequence import_id, never reused.' CODEC(LZ4),
+  id        UInt16 COMMENT 'The import_id of its copies: the PostgreSQL sequence import_id, never reused.' CODEC(LZ4),
   job       UInt64 COMMENT 'The PostgreSQL job id (job name import:<id>).' CODEC(LZ4),
   source    String COMMENT 'What was imported, such as jsonl:v0l-2026-03 or export:<name>.' CODEC(LZ4),
   format    Enum8('jsonl' = 1, 'export' = 2) COMMENT 'Format of the source.' CODEC(LZ4),
@@ -330,7 +277,7 @@ CREATE TABLE IF NOT EXISTS imports (
   started   DateTime64(3) COMMENT 'Start of the run.' CODEC(LZ4),
   ended     DateTime64(3) COMMENT 'End of the run; the version of the row.' CODEC(LZ4),
   events    UInt64 COMMENT 'Events written.' CODEC(LZ4),
-  sightings UInt64 COMMENT 'Sightings written.' CODEC(LZ4),
+  copies    UInt64 COMMENT 'Rows of presence_changes written.' CODEC(LZ4),
   not_verifiable UInt64 COMMENT 'lean and meta rows imported as the source states them: no id or signature check.' CODEC(LZ4),
   rejected  UInt64 COMMENT 'Rows that failed admission, written to rejects/.' CODEC(LZ4),
   meta_kinds Array(Nullable(UInt16)) DEFAULT [NULL]
@@ -457,57 +404,9 @@ PARTITION BY toYYYYMM(at)
 ORDER BY (type, method, host, relay, at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
--- The first and the last time that collect read each address, by its sessions and by the connections that it tried, and
--- its newest session on each of its two sockets, which says whether collect reads it now. The row that a restore writes
--- for a lost month is no read. The two views write it at each insert, with the rights of no user, so no writer has INSERT
--- on it; a repair computes it again with their SELECT (docs/spec/data.md#collect-span), so no insert is synced.
-CREATE TABLE IF NOT EXISTS collect_span (
-  relay    UInt32                                       CODEC(LZ4), -- the address asked, as sessions.relay
-  first_at SimpleAggregateFunction(min, DateTime64(3))  CODEC(LZ4),
-  last_at  SimpleAggregateFunction(max, DateTime64(3))  CODEC(LZ4),
-  live     SimpleAggregateFunction(max, Tuple(id UInt64, closed UInt8)) CODEC(LZ4), -- the newest live session; id 0: none
-  history  SimpleAggregateFunction(max, Tuple(id UInt64, closed UInt8)) CODEC(LZ4)  -- the newest req or neg session
-) ENGINE = AggregatingMergeTree ORDER BY relay
-SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
-
-CREATE MATERIALIZED VIEW IF NOT EXISTS collect_span_of_sessions TO collect_span SQL SECURITY NONE AS
-SELECT relay, min(started) AS first_at, max(greatest(started, ended)) AS last_at,
-       maxIf((id, status != 'open'), method = 'live') AS live, maxIf((id, status != 'open'), method != 'live') AS history
-FROM sessions WHERE NOT JSONExtractBool(filter, 'lost') GROUP BY relay;
-
-CREATE MATERIALIZED VIEW IF NOT EXISTS collect_span_of_checks TO collect_span SQL SECURITY NONE AS
-SELECT relay, min(at) AS first_at, max(at) AS last_at, (0, 0) AS live, (0, 0) AS history FROM checks
-WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 GROUP BY relay;
-
--- The windows that the history sessions covered, by the insert day of their rows: a count takes the days that
--- coverage_span has not closed yet from here, so it reads no session. Written and computed again as collect_span.
-CREATE TABLE IF NOT EXISTS session_span (
-  day    UInt16                                         CODEC(LZ4),
-  relay  UInt32                                         CODEC(LZ4), -- the address asked, as sessions.relay
-  access Enum8('anon' = 1, 'auth' = 2)                  CODEC(LZ4),
-  method Enum8('live' = 1, 'req' = 2, 'neg' = 3)        CODEC(LZ4),
-  -- one of each session, as its row has them; skipped: the runs of the kinds that it did not ask for; found: 1 when it
-  -- found an event, and no number, as a visitor counts with this table
-  spans  SimpleAggregateFunction(groupUniqArrayArray,
-           Array(Tuple(t_from UInt64, t_to UInt64, skipped Array(Tuple(UInt16, UInt16)), found UInt8))) CODEC(ZSTD(3))
-) ENGINE = AggregatingMergeTree ORDER BY (day, relay, access, method)
-SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
-
-CREATE MATERIALIZED VIEW IF NOT EXISTS session_span_of_sessions TO session_span SQL SECURITY NONE AS
-WITH if(JSONHas(filter, 'kept'),
-        arrayFilter(k -> k.1 <= k.2, arrayZip(arrayPushFront(arrayMap(k -> k.2 + 1,
-                                                JSONExtract(filter, 'kept', 'Array(Tuple(UInt16, UInt16))') AS kept), 0),
-                                              arrayPushBack(arrayMap(k -> k.1 - 1, kept), 65535))),
-        JSONExtract(filter, 'skipped', 'Array(Tuple(UInt16, UInt16))')) AS skipped
-SELECT ins AS day, relay, access, method,
-       groupUniqArray((t_from, t_to, skipped, found > 0)) AS spans
-FROM sessions WHERE method IN ('req', 'neg') AND status != 'open' AND (t_from < t_to OR found > 0)
-  AND NOT JSONExtractBool(filter, 'present')
-GROUP BY day, relay, access, method;
-
 -- What the checks of one UTC day say of a relay: the newest one of each kind, and the runs of the day, each once. The
 -- relay list and the document of a relay read their last 30 days here and no row of checks, which has a hundred for each
--- of these (docs/spec/data.md#check-day). Written and computed again as collect_span; maintain drops the old months.
+-- of these (docs/spec/data.md#check-day). A view writes it at each insert, and a repair computes it again; maintain drops the old months.
 CREATE TABLE IF NOT EXISTS check_day (
   day   Date   CODEC(LZ4),
   relay UInt32 CODEC(LZ4),                                                  -- the address, as checks.relay

@@ -1285,7 +1285,7 @@ async fn presence_reads_prune_forms() {
     let november = Action::Provenance {
         month: Month::parse("2024-11").unwrap(),
         since: History::LiveOnly,
-        sightings: Some(true),
+        copies: Some(true),
     };
     let forms: [(Action, &str, &[&str]); 7] = [
         (november, "provenance", &["before_2020", "october"]),

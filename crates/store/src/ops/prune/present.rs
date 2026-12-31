@@ -1,5 +1,5 @@
 //! What a removal of whole months leaves (docs/spec/data.md#present-state): the newest profile, contact list and relay
-//! list of each author, the requests that name one of them, and the sightings and transitions of both. Step 1 writes
+//! list of each author, the requests that name one of them, and the copies of both. Step 1 writes
 //! their keys into `prune_keys`; steps 2 and 3 put in place of each partition the rows of its keys, or drop one that has
 //! none. A partition changes in one statement, so a reader finds the rows that stay at any moment. A run that stopped
 //! after step 1 or 2 writes the keys again first: collect wrote meanwhile, also into these months, and `events` holds
@@ -87,15 +87,15 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, form: &Form) -> R
         .map_err(ch_error("write the keys of the newest versions"))
 }
 
-/// Names in `prune_kept` what stays by the keys of the run `id` and has no sighting: a request that named nothing when
-/// step 2 took its sightings, and that names a version that came after the run stopped.
+/// Names in `prune_kept` what stays by the keys of the run `id` and has no copy: a request that named nothing when
+/// step 2 took its copies, and that names a version that came after the run stopped.
 pub(super) async fn name(store: &Store, lock: &Lock, id: u64) -> Result<(), Error> {
     for p in months(store, id).await? {
         let window = window(p);
-        // Of the sightings, those of the keys alone: step 2 can have stopped before it took the others of the month.
+        // Of the copies, those of the keys alone: step 2 can have stopped before it took the others of the month.
         let unseen = format!(
             "SELECT created_at, id FROM prune_keys WHERE run = {id} AND {window} \
-               AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE {window} AND {})",
+               AND (created_at, id) NOT IN (SELECT created_at, id FROM presence_changes WHERE {window} AND {})",
             keys(id, p)
         );
         kept::write(store, lock, p, &unseen).await?;
@@ -118,8 +118,8 @@ pub(super) async fn with_history(store: &Store, months: &[u32]) -> Result<Vec<u3
 }
 
 /// What a removal of whole months takes of `parts`: each without what stays, and none of which nothing goes. The events
-/// are counted, each stored row; the sightings and the transitions go in the proportion of their events, and the bytes in
-/// that of the rows, an estimate: a count would read the ids of every sighting.
+/// are counted, each stored row; the copies go in the proportion of their events, and the bytes in
+/// that of the rows, an estimate: a count would read the ids of every copy.
 pub(super) async fn goes(store: &Store, parts: Vec<Part>) -> Result<Vec<Part>, Error> {
     #[derive(clickhouse::Row, Deserialize)]
     struct Stays {
@@ -142,13 +142,8 @@ pub(super) async fn goes(store: &Store, parts: Vec<Part>) -> Result<Vec<Part>, E
         .map_err(ch_error("count the newest versions, which stay"))?;
     let stays: BTreeMap<u32, u64> = stays.into_iter().map(|s| (s.month, s.rows)).collect();
     let gone = |mut part: Part| {
-        let (of, stays) = match part.table.as_str() {
-            "samples" => (0, 0),
-            _ => (
-                held.get(&part.value).copied().unwrap_or(0),
-                stays.get(&part.value).copied().unwrap_or(0),
-            ),
-        };
+        let of = held.get(&part.value).copied().unwrap_or(0);
+        let stays = stays.get(&part.value).copied().unwrap_or(0);
         if of > 0 {
             let left = |n: u64| {
                 let stays = u128::from(n) * u128::from(stays.min(of)) / u128::from(of);

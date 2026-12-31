@@ -39,7 +39,7 @@ CREATE USER collect IDENTIFIED WITH sha256_hash BY '{ch_collect}' SETTINGS use_s
 -- maintain or migrate fills.
 GRANT SELECT, INSERT ON bigbrotr.* TO collect;
 REVOKE
-    INSERT ON bigbrotr.relay_state_log, INSERT ON bigbrotr.collect_span, INSERT ON bigbrotr.session_span,
+    INSERT ON bigbrotr.relay_state_log,
     INSERT ON bigbrotr.check_day, INSERT ON bigbrotr.kinds, INSERT ON bigbrotr.headline_log,
     INSERT ON bigbrotr.deletion_log, INSERT ON bigbrotr.seen_day, INSERT ON bigbrotr.facet_month,
     INSERT ON bigbrotr.facet_day, INSERT ON bigbrotr.cited_day, INSERT ON bigbrotr.author_volume_month,
@@ -71,8 +71,8 @@ GRANT SELECT(name, value, remote) ON system.errors TO collect;
 GRANT SELECT(database, name, status, last_exception) ON system.dictionaries TO collect;
 GRANT SHOW DICTIONARIES ON bigbrotr.canon TO collect;
 
--- census reads the database and inserts only into its own tables and the copies; never into events, sightings, sessions,
--- transitions or samples.
+-- census reads the database and inserts only into its own tables and the copies; never into events,
+-- presence_changes or readings.
 CREATE USER census IDENTIFIED WITH sha256_hash BY '{ch_census}' SETTINGS use_statistics = 0;
 GRANT SELECT ON bigbrotr.*,
     INSERT ON bigbrotr.rounds, INSERT ON bigbrotr.checks, INSERT ON bigbrotr.relay_latest, INSERT ON bigbrotr.relays,
@@ -167,7 +167,7 @@ CREATE USER reader_public IDENTIFIED WITH sha256_hash BY '{ch_reader_public}' SE
 -- reads every row. {restricted_kinds} is the list of the binary, the one of docs/spec/collect.md#restricted. A granted
 -- table with a kind beside an id or an author belongs here: the test schema::public::policy_on_each_table reads the columns.
 CREATE ROW POLICY restricted ON
-    bigbrotr.events, bigbrotr.sightings, bigbrotr.by_time, bigbrotr.by_arrival, bigbrotr.current, bigbrotr.list_span,
+    bigbrotr.events, bigbrotr.presence_changes, bigbrotr.by_time, bigbrotr.by_arrival, bigbrotr.current, bigbrotr.list_span,
     bigbrotr.selective_absence_author
   USING kind NOT IN ({restricted_kinds}) TO reader_public;
 
@@ -182,9 +182,8 @@ CREATE ROW POLICY restricted ON
 -- text, so only what stands behind it is here. Every other table is closed: those that a job makes beside a table
 -- (`<table>_next`, `<table>_slice`, `<table>_part`) too, where no policy holds, because a policy goes by the name of its
 -- table. The test schema::public::the_grants_are_what_an_answer_reads compares the list with the statements.
-GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.sightings, SELECT ON bigbrotr.sessions,
-    SELECT ON bigbrotr.retention, SELECT ON bigbrotr.transitions, SELECT ON bigbrotr.relays,
-    SELECT ON bigbrotr.collect_span, SELECT ON bigbrotr.config_log, SELECT ON bigbrotr.id_index,
+GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.presence_changes, SELECT ON bigbrotr.readings,
+    SELECT ON bigbrotr.relays, SELECT ON bigbrotr.config_log, SELECT ON bigbrotr.id_index,
     SELECT ON bigbrotr.tags, SELECT ON bigbrotr.by_time, SELECT ON bigbrotr.by_author, SELECT ON bigbrotr.by_arrival,
     SELECT ON bigbrotr.relay_canon, SELECT ON bigbrotr.prune_log, SELECT ON bigbrotr.imports,
     SELECT ON bigbrotr.derived_state, SELECT ON bigbrotr.relay_state_log, SELECT ON bigbrotr.rounds,
@@ -199,12 +198,12 @@ GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.sightings, SELECT ON bigbrot
     SELECT ON bigbrotr.kinds, SELECT ON bigbrotr.headline_log, SELECT ON bigbrotr.deletion_log, SELECT ON bigbrotr.seen_day,
     SELECT ON bigbrotr.cited_day, SELECT ON bigbrotr.author_volume_month, SELECT ON bigbrotr.author_cohort,
     SELECT ON bigbrotr.author_dist, SELECT ON bigbrotr.relay_reach, SELECT ON bigbrotr.arrival_spread,
-    SELECT ON bigbrotr.id_checks, SELECT ON bigbrotr.deletion_compliance, SELECT ON bigbrotr.no_holder_left,
+    SELECT ON bigbrotr.deletion_compliance, SELECT ON bigbrotr.no_holder_left,
     SELECT ON bigbrotr.selective_absence, SELECT ON bigbrotr.selective_absence_author,
     SELECT ON bigbrotr.author_counts, SELECT ON bigbrotr.rank_runs, SELECT ON bigbrotr.rank,
     SELECT ON bigbrotr.relay_list, SELECT ON bigbrotr.one_time_kinds, SELECT ON bb.event,
-    SELECT ON bigbrotr.nip11_facts, SELECT ON bb.session, SELECT ON bigbrotr.stored_facts,
-    SELECT ON bigbrotr.session_span, SELECT ON bigbrotr.relay_list_stats, SELECT ON bigbrotr.relay_removal_month,
+    SELECT ON bigbrotr.nip11_facts, SELECT ON bigbrotr.stored_facts, SELECT ON bigbrotr.off_days,
+    SELECT ON bigbrotr.relay_list_stats, SELECT ON bigbrotr.relay_removal_month,
     SELECT ON bigbrotr.relay_first, SELECT ON bigbrotr.restricted_served, SELECT ON bigbrotr.check_day,
     SELECT ON bigbrotr.zap_month, SELECT ON bigbrotr.zap_signer_month, SELECT ON bigbrotr.relay_census_day,
     SELECT ON bigbrotr.holder_month, SELECT ON bigbrotr.hosts

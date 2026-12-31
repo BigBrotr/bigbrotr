@@ -1169,13 +1169,13 @@ struct MostParts {
 }
 
 // docs/spec/flow.md#disk, "Freeing space under the guards".
-/// The whole `created_at` months of `events` and `sightings` before the current one, which `prune --before` drops at
+/// The whole `created_at` months of `events` and `presence_changes` before the current one, which `prune --before` drops at
 /// once under every guard.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 struct Months {
     count: usize,
     events_bytes: u64,
-    sightings_bytes: u64,
+    copies_bytes: u64,
     /// The first `MONTHS_NAMED` of them, the oldest first.
     oldest: Vec<MonthSize>,
 }
@@ -1185,7 +1185,7 @@ struct MonthSize {
     /// `YYYY-MM`, or `before 2020` for the one partition of every earlier month.
     month: String,
     events_bytes: u64,
-    sightings_bytes: u64,
+    copies_bytes: u64,
 }
 
 /// The months that the row names one by one: a list prints its count and its first three items
@@ -1206,7 +1206,7 @@ impl Months {
             }
             let size = match p.table.as_str() {
                 "events" => &mut sizes.entry(month).or_default().0,
-                "sightings" => &mut sizes.entry(month).or_default().1,
+                "presence_changes" => &mut sizes.entry(month).or_default().1,
                 _ => continue,
             };
             *size = size.saturating_add(p.bytes);
@@ -1214,14 +1214,14 @@ impl Months {
         Months {
             count: sizes.len(),
             events_bytes: sizes.values().map(|s| s.0).sum(),
-            sightings_bytes: sizes.values().map(|s| s.1).sum(),
+            copies_bytes: sizes.values().map(|s| s.1).sum(),
             oldest: sizes
                 .iter()
                 .take(MONTHS_NAMED)
-                .map(|(month, (events, sightings))| MonthSize {
+                .map(|(month, (events, copies))| MonthSize {
                     month: calendar::partition_name(*month),
                     events_bytes: *events,
-                    sightings_bytes: *sightings,
+                    copies_bytes: *copies,
                 })
                 .collect(),
         }
@@ -1337,7 +1337,7 @@ mod tests {
 
     // Property: the `store` part of a reading holds the bytes of every table, the volume, `disk_free_min` with the
     // partition that `"auto"` follows (the largest one of a record table, also when the 10 GB floor is above it), the
-    // partition with the most parts, and the whole months before the current one of `events` and `sightings`: their
+    // partition with the most parts, and the whole months before the current one of `events` and `presence_changes`: their
     // count and sizes, and the oldest three by name. A size, a percent and a record with no partition name no largest
     // partition; the partition from 2040, the current month and the months of other tables are no month to drop. Each
     // table has its rows and its bytes, the largest first, and a table of a step of a run has none.
@@ -1367,16 +1367,17 @@ mod tests {
             part("events", "202702", 1, 20, true),
             part("events", "202704", 1, 90, true),
             part("events", "202705", 4, 150, true),
-            part("sightings", "202702", 1, 7, true),
-            part("sightings", "202705", 9, 40, true),
+            part("presence_changes", "202702", 1, 7, true),
+            part("presence_changes", "202705", 9, 40, true),
             part("wanted_log", "202701", 1, 3, true),
             part("sessions", "tuple()", 2, 200, false),
             part("tags", "202705", 5, 500, false),
             part("relay_day_next", "202705", 1, 900, false),
         ];
         let small = [part("events", "202705", 2, 5, true)];
-        let none = serde_json::json!({ "count": 0, "events_bytes": 0, "sightings_bytes": 0, "oldest": [] });
-        let month = |month: &str, events: u64, sightings: u64| serde_json::json!({ "month": month, "events_bytes": events * GB, "sightings_bytes": sightings * GB });
+        let none =
+            serde_json::json!({ "count": 0, "events_bytes": 0, "copies_bytes": 0, "oldest": [] });
+        let month = |month: &str, events: u64, copies: u64| serde_json::json!({ "month": month, "events_bytes": events * GB, "copies_bytes": copies * GB });
         let largest = |bytes: u64| serde_json::json!({ "table": "events", "partition": "202705", "bytes": bytes * GB });
         let most = |table: &str| serde_json::json!({ "table": table, "partition": "202705" });
         let table = |name: &str, gb: u64| serde_json::json!([name, gb * 10, gb * GB]);
@@ -1386,11 +1387,11 @@ mod tests {
                 DiskFreeMin::Auto,
                 &full[..],
                 serde_json::json!({ "tables_bytes": 1_023 * GB, "volume_bytes": 1_000 * GB,
-                    "disk_free_min_bytes": 180 * GB, "largest_partition": largest(150), "most_parts": most("sightings"),
-                    "months": { "count": 4, "events_bytes": 121 * GB, "sightings_bytes": 7 * GB,
+                    "disk_free_min_bytes": 180 * GB, "largest_partition": largest(150), "most_parts": most("presence_changes"),
+                    "months": { "count": 4, "events_bytes": 121 * GB, "copies_bytes": 7 * GB,
                                 "oldest": [month("before 2020", 1, 0), month("2027-01", 10, 0), month("2027-02", 20, 7)] },
                     "tables": [table("tags", 500), table("events", 273), table("sessions", 200),
-                               table("sightings", 47), table("wanted_log", 3)] }),
+                               table("presence_changes", 47), table("wanted_log", 3)] }),
             ),
             (
                 DiskFreeMin::Auto,

@@ -117,14 +117,6 @@ impl ListPermit {
     pub(crate) fn ids(&self) -> usize {
         self.0.as_ref().map_or(0, |(ids, _)| *ids)
     }
-
-    /// Moves the room of `ids` ids into a permit of its own; `ids` above what this one holds moves nothing.
-    pub(crate) fn split(&mut self, ids: usize) -> ListPermit {
-        ListPermit(self.0.as_mut().and_then(|(held, count)| {
-            *held = held.checked_sub(ids)?;
-            Some((ids, count.clone()))
-        }))
-    }
 }
 
 impl Drop for ListPermit {
@@ -164,11 +156,11 @@ mod tests {
     #[test]
     fn a_smaller_room_waits_for_its_permits() {
         let room = room(100);
-        let (mut a, b) = (room.try_take(60).unwrap(), room.try_take(30).unwrap());
+        let (a, part) = (room.try_take(10).unwrap(), room.try_take(50).unwrap());
+        let b = room.try_take(30).unwrap();
         resize(&room, 50);
         assert_eq!((room.ids(), room.in_use()), (50, 90));
         assert!(room.try_take(1).is_none());
-        let part = a.split(50);
         drop(part);
         assert_eq!(room.in_use(), 40);
         assert!(room.try_take(11).is_none());

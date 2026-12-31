@@ -824,7 +824,7 @@ async fn repaired_and_live(db: &TempDb, c: &Collect) {
     .await;
 }
 
-/// A body written with SQL with no sighting and no journal row: `doctor` counts it in `events_without_sighting` and
+/// A body written with SQL with no sighting and no journal row: `doctor` counts it in `events_without_copy` and
 /// exits 3 (docs/spec/cli.md#doctor). Its insert day is today, the open day that `doctor` reads.
 async fn planted_body_counts(db: &TempDb) {
     db.clickhouse()
@@ -833,7 +833,7 @@ async fn planted_body_counts(db: &TempDb) {
         .await
         .unwrap();
     let (doc, code) = doctor(db);
-    assert_eq!(doc["invariants"]["events_without_sighting"], 1, "{doc}");
+    assert_eq!(doc["invariants"]["events_without_copy"], 1, "{doc}");
     assert_eq!(code, Some(3), "{doc}");
 }
 

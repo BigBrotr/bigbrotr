@@ -216,7 +216,7 @@ async fn closed_req_sessions(db: &TempDb) -> Vec<ReqSession> {
 async fn invariants(db: &TempDb) -> Vec<(&'static str, u64)> {
     let w = w_ms(db).await;
     let ch = |sql: &'static str| count(db, sql);
-    let sessions_beyond_data: u64 = db
+    let readings_beyond_data: u64 = db
         .clickhouse()
         .query("SELECT count() FROM sessions FINAL WHERE status != 'open' AND toUnixTimestamp64Milli(ended) > ?")
         .bind(w)
@@ -255,18 +255,18 @@ async fn invariants(db: &TempDb) -> Vec<(&'static str, u64)> {
         + u64::from(i128::from(import_next) <= i128::from(import_max));
     vec![
         (
-            "sightings_without_event",
+            "copies_without_event",
             ch("SELECT count() FROM (SELECT DISTINCT created_at, id FROM sightings) \
                 WHERE (created_at, id) NOT IN (SELECT created_at, id FROM events)")
             .await,
         ),
         (
-            "events_without_sighting",
+            "events_without_copy",
             ch("SELECT count() FROM (SELECT DISTINCT created_at, id FROM events) \
                 WHERE (created_at, id) NOT IN (SELECT created_at, id FROM sightings)")
             .await,
         ),
-        ("sessions_beyond_data", sessions_beyond_data),
+        ("readings_beyond_data", readings_beyond_data),
         ("cursors_beyond_acknowledged", u64::try_from(cursors).unwrap()),
         (
             "relays_missing_in_clickhouse",

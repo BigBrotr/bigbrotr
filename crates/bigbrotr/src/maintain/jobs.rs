@@ -34,7 +34,7 @@ use bigbrotr_store::ops::backup::verify::{self, Ended, Scope, Verify, Wait};
 use bigbrotr_store::ops::backup::{BackupCmd, LOCK_WAIT};
 use bigbrotr_store::ops::rebuild::{self, MonthDone, Rebuild};
 use bigbrotr_store::ops::{
-    Checked, Facts, OpsCmd, bulk, compact, prune, scrub, text_index, view_tables,
+    Checked, Facts, OpsCmd, bulk, check_day, compact, prune, scrub, text_index,
 };
 use bigbrotr_store::pg::rows::job::STARTS;
 use serde_json::{Value, json};
@@ -1228,7 +1228,7 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
                     "the weeks of by_arrival before its window are removed"
                 );
             }
-            view_tables::trim_check_days(store, now).await?;
+            check_day::trim(store, now).await?;
             removal(with, now).await
         }
         Work::Statistics => statistics(with, now).await,

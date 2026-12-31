@@ -17,7 +17,7 @@ use crate::{Error, pg_error};
 pub struct Added {
     /// The bodies whose id the record did not hold before the epoch.
     pub events: u64,
-    /// The relays of its sightings. One that the row names already changes nothing, but the whole list is written
+    /// The relays of its copies. One that the row names already changes nothing, but the whole list is written
     /// again: the writer leaves it out (`relays`).
     pub relays: Vec<i32>,
     /// The insert day, a day number, and the seal time.
@@ -68,7 +68,7 @@ pub(crate) async fn relays(c: &impl GenericClient, lane: Lane) -> Result<HashSet
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seen {
     pub events: i64,
-    /// The relays that gave a sighting, in either lane.
+    /// The relays that gave a copy, in either lane.
     pub relays: i32,
     /// The seal of the first epoch.
     pub since: SystemTime,

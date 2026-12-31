@@ -105,7 +105,7 @@ pub(crate) const BEFORE_2020: u32 = Partition::BEFORE_2020.value();
 /// The one partition of every `created_at` from 2040.
 pub(crate) const FROM_2040: u32 = Partition::FROM_2040.value();
 
-/// The partition of `events` and `sightings`: `mon(created_at)` of docs/spec/data.md#conventions.
+/// The partition of `events` and `presence_changes`: `mon(created_at)` of docs/spec/data.md#conventions.
 pub(crate) fn partition(created_at: u64) -> u32 {
     Partition::of(created_at).value()
 }

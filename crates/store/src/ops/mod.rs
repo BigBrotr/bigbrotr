@@ -4,6 +4,7 @@
 
 pub mod backup;
 pub mod bulk;
+pub mod check_day;
 pub mod compact;
 pub mod doctor;
 pub mod large;
@@ -18,7 +19,6 @@ pub mod restore;
 pub mod scrub;
 pub mod stop;
 pub mod text_index;
-pub mod view_tables;
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -539,24 +539,13 @@ pub async fn unmigrated(store: &Store) -> Result<(), Error> {
 /// A `FINAL` read merges inside each partition only, as the scan views do (docs/spec/data.md#exact-counts).
 pub(crate) const PER_PARTITION: &str = "SETTINGS do_not_merge_across_partitions_select_final = 1";
 
-/// The insert days with provenance `off` for any part of the day, as a subquery of `ins` values: collect writes no
-/// sighting then, so `events_without_sighting` of `doctor` leaves their bodies out and `restore` removes none of them
-/// (docs/spec/data.md#write-chain). Each `config_log` row starts a period that ends at the next row; the last one has no
-/// end and holds every insert day from its start (`ins` is a `UInt16`: day 65,535 at most). A day is `off` when an `off`
-/// period starts before the day ends and ends after the day starts: days `floor(start)` to `ceil(stop) - 1`. Rows of the
-/// same instant are ordered by their provenance as well, so each read gives the same days. The column is `off`.
-const OFF_DAYS: &str = "SELECT toUInt16(arrayJoin(range(intDiv(greatest(start, 0), 86400000), \
-       least(intDiv(greatest(stop, 0) + 86399999, 86400000), 65536)))) AS off \
-     FROM (SELECT toUnixTimestamp64Milli(at) AS start, provenance, \
-       leadInFrame(toUnixTimestamp64Milli(at), 1, toInt64(65536) * 86400000) \
-         OVER (ORDER BY at, provenance ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) AS stop \
-       FROM config_log) \
-     WHERE provenance = 'off'";
+/// The insert days on which collect ran with provenance `off`, whole or in part, as the column `off`.
+const OFF_DAYS: &str = "SELECT off FROM off_days";
 
-/// The bodies that have a sighting by their insert day and their month, as a filter of `events`: collect writes none on
+/// The bodies that have a copy by their insert day and their month, as a filter of `events`: collect writes none on
 /// a day of `OFF_DAYS`, and `prune --provenance` removed those of its months (docs/spec/data.md#write-chain). The ones
 /// that a prune left with none all the same are in `prune_kept` (`prune::kept`).
-fn sighted() -> String {
+fn must_have_copy() -> String {
     format!(
         "ins NOT IN ({OFF_DAYS}) AND _partition_id NOT IN ( \
            SELECT toString(arrayJoin(JSONExtract(arg, 'Array(UInt32)'))) FROM prune_log FINAL \

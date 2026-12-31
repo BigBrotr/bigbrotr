@@ -208,7 +208,7 @@ async fn host_row(store: &Store, c: &RelayCopy) -> Result<Option<i32>, Error> {
 /// A PostgreSQL sequence moved: the next value it gives, before and after.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SequenceMove {
-    /// `relay`, `host`, `session`, `import` or `rank`.
+    /// `relay`, `host`, `import` or `rank`.
     pub name: String,
     /// The next value before.
     pub from: i64,
@@ -216,34 +216,32 @@ pub struct SequenceMove {
     pub to: i64,
 }
 
-/// The highest number of an import that the record names, as SQL: a run that a restore cut can have sightings and no
-/// `imports` row, and of one that `prune --import` removed only the `prune_log` row is left. It reads every sighting;
-/// without `sightings`, the two small tables alone.
-pub(crate) fn highest_import(sightings: bool) -> String {
-    let sightings = if sightings {
-        "UNION ALL SELECT max(src) FROM sightings "
+/// The highest number of an import that the record names, as SQL: a run that a restore cut can have copies and no
+/// `imports` row, and of one that `prune --import` removed only the `prune_log` row is left. It reads every copy;
+/// without `presence_changes`, the two small tables alone.
+pub(crate) fn highest_import(copies: bool) -> String {
+    let copies = if copies {
+        "UNION ALL SELECT max(import_id) FROM presence_changes "
     } else {
         ""
     };
     format!(
-        "assumeNotNull((SELECT max(id) FROM (SELECT id FROM imports {sightings}\
+        "assumeNotNull((SELECT max(id) FROM (SELECT id FROM imports {copies}\
          UNION ALL SELECT toUInt16(JSONExtractUInt(arg, 'import')) FROM prune_log WHERE what = 'import')))"
     )
 }
 
 /// Moves the identity sequences above the highest id that either engine holds, so that no id is used twice
 /// (docs/spec/data.md#write-chain): `relay` above `relays.id` and `relay.id`, `host` above `relays.host` and
-/// `host.id`, `session_id` above `sessions.id`, `import_id` above `imports.id`, `sightings.src` and each run that
-/// `prune_log` says was removed, `rank_run` above `rank_runs.run`. One value `n` of `session_id` gives the ids `1000 n`
-/// to `1000 n + 999` (crate::pg::SessionIds). A sequence never moves down.
+/// `host.id`, `import_id` above `imports.id`, `presence_changes.import_id` and each run that `prune_log` says was
+/// removed, `rank_run` above `rank_runs.run`. A sequence never moves down.
 pub async fn sequences(store: &Store) -> Result<Vec<SequenceMove>, Error> {
-    let (ch_relay, ch_host, ch_session, ch_import, ch_rank): (u32, u32, u64, u16, u32) = store
+    let (ch_relay, ch_host, ch_import, ch_rank): (u32, u32, u16, u32) = store
         .clickhouse()
         // A scalar subquery is Nullable; max over no row is 0.
         .query(&format!(
             "SELECT assumeNotNull((SELECT max(id) FROM relays)), assumeNotNull((SELECT max(host) FROM relays)), \
-                    assumeNotNull((SELECT max(id) FROM sessions)), {}, \
-                    assumeNotNull((SELECT max(run) FROM rank_runs))",
+                    {}, assumeNotNull((SELECT max(run) FROM rank_runs))",
             highest_import(true)
         ))
         .fetch_one()
@@ -259,26 +257,23 @@ pub async fn sequences(store: &Store) -> Result<Vec<SequenceMove>, Error> {
         .map_err(pg_error("read the largest ids"))?;
     let (pg_relay, pg_host): (i32, i32) = (row.get(0), row.get(1));
     let wide = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
-    // (name, the sequence, ids per value, the highest id held)
+    // (name, the sequence, the highest id held)
     let targets = [
         (
             "relay",
             "relay_id_seq",
-            1,
             wide(u64::from(ch_relay)).max(i64::from(pg_relay)),
         ),
         (
             "host",
             "host_id_seq",
-            1,
             wide(u64::from(ch_host)).max(i64::from(pg_host)),
         ),
-        ("session", "session_id", 1_000, wide(ch_session)),
-        ("import", "import_id", 1, i64::from(ch_import)),
-        ("rank", "rank_run", 1, i64::from(ch_rank)),
+        ("import", "import_id", i64::from(ch_import)),
+        ("rank", "rank_run", i64::from(ch_rank)),
     ];
     let mut moved = Vec::new();
-    for (name, sequence, block, max) in targets {
+    for (name, sequence, max) in targets {
         let next: i64 = pg
             .query_one(
                 &format!(
@@ -289,24 +284,23 @@ pub async fn sequences(store: &Store) -> Result<Vec<SequenceMove>, Error> {
             .await
             .map_err(pg_error(format!("read the sequence {sequence}")))?
             .get(0);
-        if next.saturating_mul(block) > max {
+        if next > max {
             continue;
         }
         // setval(s, v) makes v the last value given, so the next one is v + 1.
-        let last = max / block;
-        pg.execute(&format!("SELECT setval('{sequence}', $1)"), &[&last])
+        pg.execute(&format!("SELECT setval('{sequence}', $1)"), &[&max])
             .await
             .map_err(pg_error(format!("move the sequence {sequence}")))?;
         tracing::info!(
             sequence = name,
             from = next,
-            to = last + 1,
+            to = max + 1,
             "sequence moved above the record"
         );
         moved.push(SequenceMove {
             name: name.to_owned(),
             from: next,
-            to: last + 1,
+            to: max + 1,
         });
     }
     Ok(moved)

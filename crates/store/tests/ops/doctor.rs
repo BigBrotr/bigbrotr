@@ -2,7 +2,7 @@
 //! committed schema.
 
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Access, Event, Level, Method, RelayId, SessionId};
+use bigbrotr_core::{Access, Event, Level, Method, RelayId};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use std::collections::{BTreeMap, HashSet};
@@ -17,19 +17,16 @@ use bigbrotr_store::ops::doctor::{
 };
 use bigbrotr_store::ops::prune::{self, History};
 use bigbrotr_store::ops::{Hooks, OpsCmd, OpsReport, compact};
-use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Journal, PART};
 use bigbrotr_store::pg::rows::invariant_day::{self, Check, Invariant};
 use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
 use bigbrotr_store::testkit::{Manual, TempDb};
-use bigbrotr_store::writer::{
-    Block, Checkpoint, Epoch, ImportSighting, Lanes, SessionMethod, SessionRow, Writer,
-};
+use bigbrotr_store::writer::{Block, Checkpoint, Epoch, Lanes, PresenceChange, Writer};
 use serde_json::Value;
 
 use super::{
-    SHARE_6GB, SHARE_8GB, SHARE_32GB, W_MS, another_store, copy, json, record, schema_errors,
-    session,
+    COPY, SHARE_6GB, SHARE_8GB, SHARE_32GB, W_MS, another_store, around, copy, json, live, read,
+    record, schema_errors,
 };
 
 /// `doctor --full`: no day job runs in these tests, so no closed day has a stored check, and a plain run does not count it.
@@ -53,13 +50,10 @@ async fn doctor(db: &TempDb) -> (OpsReport, DoctorDoc) {
 
 /// The faults, one per invariant, and the key each one must raise.
 const FAULTS: [(&str, &str); 7] = [
-    ("sighting with no event", "sightings_without_event"),
-    ("event with no sighting", "events_without_sighting"),
-    ("session past W", "sessions_beyond_data"),
-    (
-        "history session past the W of history",
-        "sessions_beyond_data",
-    ),
+    ("copy with no event", "copies_without_event"),
+    ("event with no copy", "events_without_copy"),
+    ("live past W", "readings_beyond_data"),
+    ("reading past the W of history", "readings_beyond_data"),
     ("cursor past W", "cursors_beyond_acknowledged"),
     ("relay only in PostgreSQL", "relays_missing_in_clickhouse"),
     (
@@ -75,21 +69,21 @@ const RECONCILE_KEYS: [&str; 3] = [
     "identity_sequences_behind_data",
 ];
 
-async fn plant(db: &TempDb, fault: &str, relays: &[RelayId], ids: &mut SessionIds) {
+async fn plant(db: &TempDb, fault: &str, relays: &[RelayId]) {
     let ch = db.clickhouse();
     let pg = db.postgres();
     let relay = relays[0].0;
     match fault {
-        "sighting with no event" => ch
-            .query(
-                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-                 VALUES (1700000000, unhex(repeat('ab', 32)), ?, 'req', 0, now64(3), 20797, 1)",
-            )
+        "copy with no event" => ch
+            .query(&format!(
+                "INSERT INTO presence_changes {COPY} \
+                 VALUES (1700000000, unhex(repeat('ab', 32)), ?, 'req', now64(3), 20797, 1)"
+            ))
             .bind(relay)
             .execute()
             .await
             .unwrap(),
-        "event with no sighting" => ch
+        "event with no copy" => ch
             .query(
                 "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
                  VALUES (1, unhex(repeat('01', 32)), 1700000000, unhex(repeat('cd', 32)), unhex(repeat('00', 64)), \
@@ -98,24 +92,16 @@ async fn plant(db: &TempDb, fault: &str, relays: &[RelayId], ids: &mut SessionId
             .execute()
             .await
             .unwrap(),
-        "session past W" => {
-            let id = ids.next().await.unwrap();
+        "live past W" => {
             let mut epoch = bigbrotr_store::testkit::epoch(2);
-            epoch.push_session(bigbrotr_store::writer::SessionRow {
-                ended_ms: W_MS + 1_000,
-                ..session(id, relays[0], SessionMethod::Live)
-            });
+            epoch.push_reading(live(relays[0], W_MS + 1_000));
             bigbrotr_store::testkit::seal(&mut epoch, super::SEAL_MS + 2_000, W_MS);
             db.writer().await.commit(&epoch).await.unwrap();
         }
         // Before the W of the live lane, which says nothing of the rows of history.
-        "history session past the W of history" => {
-            let id = ids.next().await.unwrap();
+        "reading past the W of history" => {
             let mut epoch = bigbrotr_store::testkit::epoch(2);
-            epoch.push_session(bigbrotr_store::writer::SessionRow {
-                ended_ms: W_MS - 1_000,
-                ..session(id, relays[0], SessionMethod::Neg)
-            });
+            epoch.push_reading(read(relays[0], around(&synthetic(1)), W_MS - 1_000));
             bigbrotr_store::testkit::seal(&mut epoch, super::SEAL_MS + 2_000, W_MS - 2_000);
             db.writers().await.bulk.commit(&epoch).await.unwrap();
         }
@@ -130,17 +116,7 @@ async fn plant(db: &TempDb, fault: &str, relays: &[RelayId], ids: &mut SessionId
         "relay only in PostgreSQL" => {
             let url = canonical("wss://only-in-postgres.example.com").unwrap();
             let only = db.store().relay_id(&url, "operator").await.unwrap();
-            let id = ids.next().await.unwrap();
-            ch.query(
-                "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, \
-                 missing, remote_ids, bytes, messages, pages, rejected, unserved, tls, status) \
-                 VALUES (?, ?, 'anon', 'live', '{}', 0, 0, now64(3), 0, 0, 0, 0, 0, 0, 0, map(), [], 'verified', 'open')",
-            )
-            .bind(id.0)
-            .bind(only.0)
-            .execute()
-            .await
-            .unwrap();
+            heard(db, only, W_MS).await;
         }
         "sequence below the maximum id" => {
             pg.execute("SELECT setval('relay_id_seq', 1, false)", &[])
@@ -153,7 +129,7 @@ async fn plant(db: &TempDb, fault: &str, relays: &[RelayId], ids: &mut SessionId
 
 // Property: each planted fault raises exactly its invariant to 1 and leaves the other five at 0; doctor exits 3, and
 // the three invariants that reconcile repairs print it as their repair. The record with no fault has every invariant
-// at 0 and exits 0; a sighting of an import is counted, and its placeholder relay is no relay with sightings
+// at 0 and exits 0; a copy of an import is counted, and its placeholder relay is no relay with copies
 // (docs/spec/cli.md#import). Source of truth: the faults planted here with SQL, one rule of
 // docs/spec/data.md#write-chain each, on a record written by the writer.
 #[tokio::test]
@@ -170,14 +146,15 @@ async fn finds_seeded_faults() {
     let import = db.store().import(run.try_into().unwrap(), &first);
     let mut import = import.await.unwrap();
     let mut block = Block::default();
-    block.push_sighting(ImportSighting {
-        id: events[0].id,
+    block.push_change(PresenceChange {
         created_at: events[0].created_at,
+        id: events[0].id,
         kind: events[0].kind,
         relay: RelayId(u32::try_from(placeholder.get::<_, i32>(0)).unwrap()),
+        seq: 0,
         method: Method::Import,
         access: Access::Anon,
-        first_seen_ms: W_MS - 1_000,
+        noticed_ms: W_MS - 1_000,
     });
     import.block(block, |_| Checkpoint::new()).await.unwrap();
     import.finish().await.unwrap();
@@ -193,8 +170,8 @@ async fn finds_seeded_faults() {
 
     for (fault, key) in FAULTS {
         let db = TempDb::new().await;
-        let (relays, mut ids) = record(&db, &events).await;
-        plant(&db, fault, &relays, &mut ids).await;
+        let relays = record(&db, &events).await;
+        plant(&db, fault, &relays).await;
         let (report, doc) = doctor(&db).await;
         let found: Vec<(&str, u64)> = doc.invariants.unwrap().list().to_vec();
         let want: Vec<(&str, u64)> = found
@@ -237,15 +214,15 @@ async fn waiting_n(db: &TempDb, n: i64) {
     }
 }
 
-// Property: an epoch that a writer commits while doctor reads is no fault. The epoch takes a relay id and a block
-// of session ids, writes their rows, moves W and then two cursors, all after doctor has read
+// Property: an epoch that a writer commits while doctor reads is no fault. The epoch takes a relay id, writes its
+// rows, moves W and then two cursors, all after doctor has read
 // ClickHouse and before it reads the cursors. Source of truth: the same record read by doctor with no writer, which
 // has every invariant at 0, and the write order of docs/spec/data.md#write-chain.
 #[tokio::test]
 async fn epoch_during_the_run_is_no_fault() {
     let events = synthetic(25);
     let db = TempDb::new().await;
-    let (relays, _) = record(&db, &events[..20]).await;
+    let relays = record(&db, &events[..20]).await;
     let mut writer = db.writer().await;
     let (doctor_store, registry) = (another_store(&db).await, another_store(&db).await);
 
@@ -273,7 +250,6 @@ async fn epoch_during_the_run_is_no_fault() {
 
     let url = canonical("wss://relay-of-the-epoch.example.com").unwrap();
     let relay = registry.relay_id(&url, "operator").await.unwrap();
-    let mut ids = writer.session_ids();
     let mut epoch = bigbrotr_store::testkit::epoch(2);
     for (i, e) in events[20..].iter().enumerate() {
         epoch.push(
@@ -281,19 +257,10 @@ async fn epoch_during_the_run_is_no_fault() {
             Seen::New,
         );
     }
-    let t_from = events[20..].iter().map(|e| e.created_at).min().unwrap();
-    let w_ms = W_MS + 2_000;
-    epoch.push_session(SessionRow {
-        t_from,
-        t_to: events[20..].iter().map(|e| e.created_at).max().unwrap() + 1,
-        ended_ms: W_MS + 1_000,
-        ..session(ids.next().await.unwrap(), relay, SessionMethod::Req)
-    });
-    epoch.push_session(SessionRow {
-        ended_ms: W_MS + 1_000,
-        ..session(ids.next().await.unwrap(), relays[0], SessionMethod::Live)
-    });
-    bigbrotr_store::testkit::seal(&mut epoch, super::SEAL_MS + 2_000, w_ms);
+    for relay in [relay, relays[0]] {
+        epoch.push_reading(live(relay, W_MS + 1_000));
+    }
+    bigbrotr_store::testkit::seal(&mut epoch, super::SEAL_MS + 2_000, W_MS + 2_000);
     writer.commit(&epoch).await.unwrap();
     db.postgres()
         .execute(
@@ -327,8 +294,8 @@ async fn epoch_during_the_run_is_no_fault() {
     assert_eq!(after.data.unwrap().events, 25);
 }
 
-/// Epoch 2 of `events`, served by `relay`, whose `events` step is committed and whose `sightings` step is not: a
-/// constraint that no sighting meets fails the sightings insert, as the writer is between the two steps. Its
+/// Epoch 2 of `events`, served by `relay`, whose `events` step is committed and whose `presence_changes` step is not: a
+/// constraint that no copy meets fails the copies insert, as the writer is between the two steps. Its
 /// `epoch_journal` row stays. The constraint goes with `release`; the same epoch can then be sent again.
 async fn half_written(db: &TempDb, writer: &mut Writer, events: &[Event], relay: RelayId) -> Epoch {
     half_written_at(db, writer, events, relay, 2).await
@@ -357,7 +324,7 @@ async fn half_written_at(
         .await
         .unwrap();
     db.clickhouse()
-        .query("ALTER TABLE sightings ADD CONSTRAINT held CHECK relay = 0")
+        .query("ALTER TABLE presence_changes ADD CONSTRAINT held CHECK relay = 0")
         .execute()
         .await
         .unwrap();
@@ -367,7 +334,7 @@ async fn half_written_at(
 
 async fn release(db: &TempDb) {
     db.clickhouse()
-        .query("ALTER TABLE sightings DROP CONSTRAINT held")
+        .query("ALTER TABLE presence_changes DROP CONSTRAINT held")
         .execute()
         .await
         .unwrap();
@@ -481,34 +448,28 @@ async fn collect_gone(db: &TempDb) {
     .await;
 }
 
-// Property: beside a live collect, an epoch whose events step is committed and whose sightings step is not is no
-// fault: doctor reads the bodies of the epoch without sightings, waits until the epoch is acknowledged, and counts
-// 0; a sighting whose body is committed after doctor's first read counts 0 too. A real fault beside the same live
-// collect is not hidden: an event planted with no sighting counts 1 once collect acknowledges its next epoch, and
+// Property: beside a live collect, an epoch whose events step is committed and whose copies step is not is no
+// fault: doctor reads the bodies of the epoch without copies, waits until the epoch is acknowledged, and counts
+// 0; a copy whose body is committed after doctor's first read counts 0 too. A real fault beside the same live
+// collect is not hidden: an event planted with no copy counts 1 once collect acknowledges its next epoch, and
 // still 1 after collect stops. Source of truth: the write order of docs/spec/data.md#write-chain (a body and its
-// first sighting are in one epoch, acknowledged by its `batch` row), the epoch held here between its two steps, and
+// first copy are in one epoch, acknowledged by its `batch` row), the epoch held here between its two steps, and
 // the rows planted here with SQL.
 #[tokio::test]
 async fn epoch_between_its_steps_is_no_fault() {
     let events = synthetic(25);
     let db = TempDb::new().await;
-    let (relays, _) = record(&db, &events[..20]).await;
+    let relays = record(&db, &events[..20]).await;
     let collect = another_store(&db).await;
     let collect = collect.collect_lock().await.unwrap();
-    plant(
-        &db,
-        "sighting with no event",
-        &relays,
-        &mut db.writer().await.session_ids(),
-    )
-    .await;
+    plant(&db, "copy with no event", &relays).await;
     let mut writer = db.writer().await;
     let epoch = half_written(&db, &mut writer, &events[20..], relays[0]).await;
-    let (bodies, sightings) = data_counts(&db).await;
-    assert_eq!((bodies, sightings), (25, 41));
+    let (bodies, copies) = data_counts(&db).await;
+    assert_eq!((bodies, copies), (25, 41));
 
     let run = doctor_at_epochs(&db, NO_BOUND).await;
-    // The body of the planted sighting, as a writer whose events step ends while doctor reads.
+    // The body of the planted copy, as a writer whose events step ends while doctor reads.
     db.clickhouse()
         .query(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
@@ -527,49 +488,44 @@ async fn epoch_between_its_steps_is_no_fault() {
 
     // Collect lives on. Doctor finds the planted body, cannot tell it from an epoch in flight, and waits for the
     // next epoch of collect.
-    plant(
-        &db,
-        "event with no sighting",
-        &relays,
-        &mut writer.session_ids(),
-    )
-    .await;
+    plant(&db, "event with no copy", &relays).await;
     let run = doctor_at_epochs(&db, NO_BOUND).await;
     db.postgres().batch_execute("COMMIT").await.unwrap();
     let (report, _) = collect_lives_until(run, &mut writer, next).await;
-    assert_eq!(counts(&report), only("events_without_sighting", 1));
+    assert_eq!(counts(&report), only("events_without_copy", 1));
     assert_eq!(report.exit_code(), 3);
 
     // Collect stops: with no session on its lock, nothing is in flight and doctor waits for no epoch.
     drop(collect);
     let (report, _) = doctor(&db).await;
-    assert_eq!(counts(&report), only("events_without_sighting", 1));
+    assert_eq!(counts(&report), only("events_without_copy", 1));
     assert_eq!(report.exit_code(), 3);
 }
 
-/// One closed live session of `relay` that ended at `ended_ms`, as the `sessions` step of an epoch writes it.
-async fn session_row(db: &TempDb, id: SessionId, relay: RelayId, ended_ms: i64) {
-    let sql = "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, \
-               remote_ids, bytes, messages, pages, rejected, unserved, tls, status) \
-               SELECT ?, ?, 'anon', 'live', '{}', 0, 0, fromUnixTimestamp64Milli(?), fromUnixTimestamp64Milli(?), 0, 0, 0, \
-                 0, 0, 0, map(), [], 'verified', 'ok'";
-    let row = db.clickhouse().query(sql).bind(id.0).bind(relay.0);
-    row.bind(W_MS).bind(ended_ms).execute().await.unwrap();
+/// The row of live on `relay` up to `until_ms`, as the `readings` step of an epoch writes it.
+async fn heard(db: &TempDb, relay: RelayId, until_ms: i64) {
+    let sql = "INSERT INTO readings (relay, started_at, method, access, ended_at) \
+               SELECT ?, fromUnixTimestamp64Milli(?), 'live', 'anon', fromUnixTimestamp64Milli(?)";
+    let row = db.clickhouse().query(sql).bind(relay.0);
+    row.bind(until_ms - 60_000)
+        .bind(until_ms)
+        .execute()
+        .await
+        .unwrap();
 }
 
-// Property (docs/spec/cli.md#doctor): a session after W is no fault while its epoch is in flight. Its row is in
-// ClickHouse and its epoch is not acknowledged when doctor reads W; doctor waits for that epoch and counts 0. A session
+// Property (docs/spec/cli.md#doctor): a reading after W is no fault while its epoch is in flight. Its row is in
+// ClickHouse and its epoch is not acknowledged when doctor reads W; doctor waits for that epoch and counts 0. A reading
 // after W that stays there counts 1, also beside a collect that lives. Source of truth: the write order of
 // docs/spec/data.md#write-chain, and the W that each epoch here moves.
 #[tokio::test]
-async fn a_session_of_the_epoch_in_flight_is_no_fault() {
+async fn a_reading_of_the_epoch_in_flight_is_no_fault() {
     let db = TempDb::new().await;
-    let (relays, _) = record(&db, &synthetic(5)).await;
+    let relays = record(&db, &synthetic(5)).await;
     let collect = another_store(&db).await;
     let _collect = collect.collect_lock().await.unwrap();
     let mut writer = db.writer().await;
-    let mut ids = writer.session_ids();
-    session_row(&db, ids.next().await.unwrap(), relays[0], W_MS + 1_000).await;
+    heard(&db, relays[0], W_MS + 1_000).await;
     let open = "INSERT INTO open_epoch (epoch, writer) VALUES (2, 'live')";
     db.postgres().execute(open, &[]).await.unwrap();
     let run = doctor_at_epochs(&db, NO_BOUND).await;
@@ -581,31 +537,31 @@ async fn a_session_of_the_epoch_in_flight_is_no_fault() {
     assert_eq!(counts(&report), Invariants::default().list().to_vec());
     assert_eq!(report.exit_code(), 0);
 
-    session_row(&db, ids.next().await.unwrap(), relays[0], W_MS + 60_000).await;
+    heard(&db, relays[0], W_MS + 60_000).await;
     let run = doctor_at_epochs(&db, NO_BOUND).await;
     db.postgres().batch_execute("COMMIT").await.unwrap();
     let (report, _) = collect_lives_until(run, &mut writer, next).await;
-    assert_eq!(counts(&report), only("sessions_beyond_data", 1));
+    assert_eq!(counts(&report), only("readings_beyond_data", 1));
     assert_eq!(report.exit_code(), 3);
 }
 
-// Property: a collect that dies between the events and the sightings step of an epoch (signal 9 closes its session,
+// Property: a collect that dies between the events and the copies step of an epoch (signal 9 closes its session,
 // and with it the collect lock) leaves its bodies to the journal row of the epoch, and a body that no journal row
 // holds beside them is a fault that doctor reports, also when doctor was waiting for that epoch: the wait ends when
 // the writer has stopped, with one count for that body and one `epoch-cut` warning for the 5 journaled bodies. The
 // document holds counts only, no byte of an event. Source of truth: the 5 events of the epoch held here, never
-// acknowledged, the body planted here with SQL, `truth` (SQL over events, sightings and epoch_journal), and the ids
+// acknowledged, the body planted here with SQL, `truth` (SQL over events, copies and epoch_journal), and the ids
 // and pubkeys written here in hex.
 #[tokio::test]
 async fn collect_killed_mid_epoch_leaves_a_fault() {
     let events = synthetic(25);
     let db = TempDb::new().await;
-    let (relays, mut ids) = record(&db, &events[..20]).await;
+    let relays = record(&db, &events[..20]).await;
     let collect = another_store(&db).await;
     let collect = collect.collect_lock().await.unwrap();
     let mut writer = db.writer().await;
     half_written(&db, &mut writer, &events[20..], relays[0]).await;
-    plant(&db, "event with no sighting", &relays, &mut ids).await;
+    plant(&db, "event with no copy", &relays).await;
 
     let run = doctor_at_epochs(&db, NO_BOUND).await;
     db.postgres().batch_execute("COMMIT").await.unwrap();
@@ -614,7 +570,7 @@ async fn collect_killed_mid_epoch_leaves_a_fault() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(counts(&report), only("events_without_sighting", 1));
+    assert_eq!(counts(&report), only("events_without_copy", 1));
     assert_eq!(cut_warnings(&report), truth(&db).await.1);
     assert_eq!(cut_warnings(&report), [cut_text(2, 5)]);
     // The kill was no clean stop: the day of its last batch stays open.
@@ -649,7 +605,7 @@ async fn epoch_in_flight_past_the_wait_is_exit_1() {
     };
     let events = synthetic(25);
     let db = TempDb::new().await;
-    let (relays, _) = record(&db, &events[..20]).await;
+    let relays = record(&db, &events[..20]).await;
     let collect = another_store(&db).await;
     let collect = collect.collect_lock().await.unwrap();
     let mut writer = db.writer().await;
@@ -681,19 +637,13 @@ async fn epoch_in_flight_past_the_wait_is_exit_1() {
         .unwrap();
     assert_eq!(after.invariants.unwrap(), Invariants::default());
 
-    plant(
-        &db,
-        "event with no sighting",
-        &relays,
-        &mut writer.session_ids(),
-    )
-    .await;
+    plant(&db, "event with no copy", &relays).await;
     let report = OpsReport::Doctor(Box::new(
         run_with(db.store(), Args::waiting(Duration::ZERO))
             .await
             .unwrap(),
     ));
-    assert_eq!(counts(&report), only("events_without_sighting", 1));
+    assert_eq!(counts(&report), only("events_without_copy", 1));
     // With an epoch of history in flight, the body can be one of it.
     db.postgres()
         .execute(
@@ -715,14 +665,14 @@ async fn epoch_in_flight_past_the_wait_is_exit_1() {
             .await
             .unwrap(),
     ));
-    assert_eq!(counts(&report), only("events_without_sighting", 1));
+    assert_eq!(counts(&report), only("events_without_copy", 1));
     assert_eq!(report.exit_code(), 3);
 }
 
-/// The rows of `events` and `sightings`, each once: a start leaves a second copy until a merge (docs/spec/flow.md#doubt).
+/// The rows of `events` and `presence_changes`, each once: a start leaves a second copy until a merge (docs/spec/flow.md#doubt).
 async fn data_counts(db: &TempDb) -> (u64, u64) {
     db.clickhouse()
-        .query("SELECT assumeNotNull((SELECT count() FROM events FINAL)), assumeNotNull((SELECT count() FROM sightings FINAL))")
+        .query("SELECT assumeNotNull((SELECT count() FROM events FINAL)), assumeNotNull((SELECT count() FROM presence_changes FINAL))")
         .fetch_one()
         .await
         .unwrap()
@@ -799,8 +749,8 @@ async fn json_matches_schema() {
     );
 
     let faulty = TempDb::new().await;
-    let (relays, mut ids) = record(&faulty, &synthetic(5)).await;
-    plant(&faulty, "relay only in PostgreSQL", &relays, &mut ids).await;
+    let relays = record(&faulty, &synthetic(5)).await;
+    plant(&faulty, "relay only in PostgreSQL", &relays).await;
     let (report, _) = doctor(&faulty).await;
     let value = check(&report);
     assert_eq!(report.exit_code(), 3);
@@ -842,13 +792,13 @@ pub(super) async fn doctor_on(db: &TempDb, today: Day, full: bool) -> (u8, Docto
     (OpsReport::Doctor(Box::new(doc.clone())).exit_code(), doc)
 }
 
-/// A sighting of the key `(1700000000, byte × 32)` with no body, on the insert day `ins`.
-async fn lone_sighting(db: &TempDb, ins: Day, byte: u8) {
+/// A copy of the key `(1700000000, byte × 32)` with no body, on the insert day `ins`.
+async fn lone_copy(db: &TempDb, ins: Day, byte: u8) {
     db.clickhouse()
-        .query(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-             VALUES (1700000000, unhex(repeat(?, 32)), 1, 'req', 0, now64(3), ?, 1)",
-        )
+        .query(&format!(
+            "INSERT INTO presence_changes {COPY} \
+             VALUES (1700000000, unhex(repeat(?, 32)), 1, 'req', now64(3), ?, 1)"
+        ))
         .bind(format!("{byte:02x}"))
         .bind(ins)
         .execute()
@@ -892,17 +842,17 @@ async fn check(db: &TempDb, day: Day) {
     let mut found = Vec::new();
     for (name, faults) in [
         (
-            Invariant::SightingsWithoutEvent,
+            Invariant::CopiesWithoutEvent,
             format!(
-                "SELECT count() FROM (SELECT created_at, id FROM sightings GROUP BY created_at, id HAVING min(ins) = {day}) \
+                "SELECT count() FROM (SELECT created_at, id FROM presence_changes GROUP BY created_at, id HAVING min(insert_day) = {day}) \
                  WHERE (created_at, id) NOT IN (SELECT created_at, id FROM events)"
             ),
         ),
         (
-            Invariant::EventsWithoutSighting,
+            Invariant::EventsWithoutCopy,
             format!(
                 "SELECT uniqExact(created_at, id) FROM events WHERE ins = {day} AND NOT {off} \
-                   AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings) \
+                   AND (created_at, id) NOT IN (SELECT created_at, id FROM presence_changes) \
                    AND (ins, created_at, id) NOT IN (SELECT ins, created_at, id FROM prune_kept) \
                    AND _partition_id NOT IN (SELECT toString(arrayJoin(JSONExtract(arg, 'Array(UInt32)'))) \
                                              FROM prune_log FINAL WHERE what = 'provenance')"
@@ -963,9 +913,8 @@ async fn clean_end_on(store: &Store, ins: Day) {
     drop(rows);
     let acks = Lanes::each(|_| tokio::sync::watch::Sender::new(None));
     let closed = tokio::sync::mpsc::unbounded_channel().0;
-    within("the chains end", chain::run(items, writers, acks, closed))
-        .await
-        .unwrap();
+    let chains = Box::pin(chain::run(items, writers, acks, closed));
+    within("the chains end", chains).await.unwrap();
 }
 
 // Property: for collect, day d closes only at a `batch` row of each lane with `ins` > d or while the clean-stop mark is
@@ -1233,8 +1182,8 @@ async fn lost_session_keeps_day_open() {
     assert_eq!(
         stored_rows(&db).await,
         vec![
-            (D, "events_without_sighting".to_owned(), 0),
-            (D, "sightings_without_event".to_owned(), 0),
+            (D, "copies_without_event".to_owned(), 0),
+            (D, "events_without_copy".to_owned(), 0),
         ]
     );
     let (exit, stored) = doctor_on(&db, D + 3, false).await;
@@ -1245,10 +1194,10 @@ async fn lost_session_keeps_day_open() {
 }
 
 // Property: a cut epoch keeps its day open. A writer of collect wrote the `events` step of an epoch of D and was
-// dropped before its `sightings` step (a constraint refuses them): its journal row stays, the lock is free and D stays
+// dropped before its `presence_changes` step (a constraint refuses them): its journal row stays, the lock is free and D stays
 // open. A new writer completes the journal and commits a batch of D + 1: D closes, and its stored check has
-// `events_without_sighting` 0. Source of truth: docs/spec/statistics.md#clean-stop ("after an unclean stop the first
-// batch of the next start, which first writes the journaled sightings"), the `epoch_journal` rows and the record
+// `events_without_copy` 0. Source of truth: docs/spec/statistics.md#clean-stop ("after an unclean stop the first
+// batch of the next start, which first writes the journaled copies"), the `epoch_journal` rows and the record
 // counted with SQL.
 #[tokio::test]
 async fn journal_keeps_day_open() {
@@ -1262,7 +1211,7 @@ async fn journal_keeps_day_open() {
         .unwrap();
     batches_on(&mut writers, 1, D).await;
     db.clickhouse()
-        .query("ALTER TABLE sightings ADD CONSTRAINT held CHECK relay = 0")
+        .query("ALTER TABLE presence_changes ADD CONSTRAINT held CHECK relay = 0")
         .execute()
         .await
         .unwrap();
@@ -1297,8 +1246,8 @@ async fn journal_keeps_day_open() {
     assert_eq!(
         stored_rows(&db).await,
         vec![
-            (D, "events_without_sighting".to_owned(), 0),
-            (D, "sightings_without_event".to_owned(), 0),
+            (D, "copies_without_event".to_owned(), 0),
+            (D, "events_without_copy".to_owned(), 0),
         ]
     );
 }
@@ -1311,15 +1260,15 @@ async fn collect_ran(db: &TempDb) {
 }
 
 // Property: doctor checks every open day on the record, not only today. With D - 1 and D open (collect stopped with
-// no clean end after a batch of D - 1) and a sighting with no event seeded on D - 1, doctor on day D finds it by the
-// direct check: exit 3, `sightings_without_event` 1, no stored check and no stored day in the finding. Source of truth:
+// no clean end after a batch of D - 1) and a copy with no event seeded on D - 1, doctor on day D finds it by the
+// direct check: exit 3, `copies_without_event` 1, no stored check and no stored day in the finding. Source of truth:
 // docs/spec/statistics.md#clean-stop ("`doctor` checks them directly"), the fault seeded here with SQL on D - 1.
 #[tokio::test]
 async fn open_days_checked() {
     let db = TempDb::new().await;
     collect_ran(&db).await;
     batches_on(&mut db.writers().await, 1, D - 1).await;
-    lone_sighting(&db, D - 1, 0xa3).await;
+    lone_copy(&db, D - 1, 0xa3).await;
     assert_eq!(closed_days(db.store(), D).await.unwrap(), Vec::<Day>::new());
     let (exit, doc) = doctor_on(&db, D, false).await;
     assert_eq!((exit, record_checks(&doc)), (3, (1, 0)));
@@ -1328,7 +1277,7 @@ async fn open_days_checked() {
     let finding = doc
         .findings
         .iter()
-        .find(|f| f.key == "invariants.sightings_without_event")
+        .find(|f| f.key == "invariants.copies_without_event")
         .unwrap();
     assert!(!finding.detail.contains("stored"), "{finding:?}");
 }
@@ -1527,11 +1476,11 @@ pub(super) async fn pg_session(db: &TempDb) -> tokio_postgres::Client {
 /// The two invariants that read the record, from a document.
 fn record_checks(doc: &DoctorDoc) -> (u64, u64) {
     let inv = doc.invariants.unwrap();
-    (inv.sightings_without_event, inv.events_without_sighting)
+    (inv.copies_without_event, inv.events_without_copy)
 }
 
 // Property: the two checks of a closed day are stored once in `invariant_day` with their values, and doctor reads the
-// stored rows: a sighting without event and a body without sighting seeded on closed day D give values 1 and doctor
+// stored rows: a copy without event and a body without copy seeded on closed day D give values 1 and doctor
 // exit 3, with the stored day named in the finding and `invariants_checked_to` the last closed day; `--full` gives the
 // same values. The same faults on the open day are found directly, with no row stored for that day. A stored row is
 // what doctor reads: after the body of the stored fault arrives, doctor still counts it and `--full` does not, and
@@ -1542,17 +1491,17 @@ fn record_checks(doc: &DoctorDoc) -> (u64, u64) {
 async fn stored_invariants() {
     let db = TempDb::new().await;
     record(&db, &synthetic(5)).await;
-    lone_sighting(&db, D, 0xa1).await;
+    lone_copy(&db, D, 0xa1).await;
     body(&db, D, 0xb1).await;
     let today = D + 2;
     assert_eq!(check_closed(&db, today).await, vec![D, D + 1]);
     assert_eq!(
         stored_rows(&db).await,
         vec![
-            (D, "events_without_sighting".to_owned(), 1),
-            (D, "sightings_without_event".to_owned(), 1),
-            (D + 1, "events_without_sighting".to_owned(), 0),
-            (D + 1, "sightings_without_event".to_owned(), 0),
+            (D, "copies_without_event".to_owned(), 1),
+            (D, "events_without_copy".to_owned(), 1),
+            (D + 1, "copies_without_event".to_owned(), 0),
+            (D + 1, "events_without_copy".to_owned(), 0),
         ]
     );
     assert!(closed_days(db.store(), today).await.unwrap().is_empty());
@@ -1573,7 +1522,7 @@ async fn stored_invariants() {
     assert_eq!(full.invariants_checked_to, None);
 
     // The same faults on the open day: found directly, and no row is stored for it.
-    lone_sighting(&db, today, 0xa2).await;
+    lone_copy(&db, today, 0xa2).await;
     body(&db, today, 0xb2).await;
     let (exit, doc) = doctor_on(&db, today, false).await;
     assert_eq!((exit, record_checks(&doc)), (3, (2, 2)));
@@ -1581,10 +1530,7 @@ async fn stored_invariants() {
     assert_eq!(stored_rows(&db).await.len(), 4);
 
     // A row of the open day, written by hand with 0, is not read: the open day is still read on the record.
-    for name in [
-        Invariant::SightingsWithoutEvent,
-        Invariant::EventsWithoutSighting,
-    ] {
+    for name in [Invariant::CopiesWithoutEvent, Invariant::EventsWithoutCopy] {
         invariant_day::put(
             db.postgres(),
             &Check {
@@ -1602,10 +1548,10 @@ async fn stored_invariants() {
     assert_eq!(record_checks(&doc), (2, 2));
     assert_eq!(doc.invariants_checked_to.as_deref(), Some("2026-12-10"));
 
-    // The stale stored row: the body of the stored sighting and a sighting of the stored body arrive on day D. Doctor
+    // The stale stored row: the body of the stored copy and a copy of the stored body arrive on day D. Doctor
     // reads the stored values; `--full` reads the record.
     body(&db, D, 0xa1).await;
-    lone_sighting(&db, D, 0xb1).await;
+    lone_copy(&db, D, 0xb1).await;
     assert_eq!(record_checks(&doctor_on(&db, today, false).await.1), (2, 2));
     assert_eq!(record_checks(&doctor_on(&db, today, true).await.1), (1, 1));
 }
@@ -1617,7 +1563,7 @@ async fn stored_invariants() {
 async fn closed_days_not_checked_are_said() {
     let db = TempDb::new().await;
     record(&db, &synthetic(5)).await;
-    lone_sighting(&db, D, 0xa1).await;
+    lone_copy(&db, D, 0xa1).await;
     let left = |doc: &DoctorDoc| {
         let days = doc.invariants_not_checked.as_ref();
         days.map(|days| format!("{} {}", days.from, days.to))
@@ -1643,9 +1589,9 @@ async fn closed_days_not_checked_are_said() {
     assert_eq!((exit, record_checks(&doc), left(&doc)), (3, (1, 0), None));
 }
 
-// Property: an event with no sighting is a fault, but not from the day on which the import of a folder started that has
+// Property: an event with no copy is a fault, but not from the day on which the import of a folder started that has
 // not ended, on an open day and in `--full`: `doctor` names the import and exits 0. An event of the day before is one still,
-// and that of the import once the import has ended with no sighting of it. A file of events, whose blocks have both, holds
+// and that of the import once the import has ended with no copy of it. A file of events, whose blocks have both, holds
 // no day back. Source of truth: docs/spec/data.md#write-chain, the bodies seeded here with SQL.
 #[tokio::test]
 async fn an_import_of_a_folder_that_did_not_end() {
@@ -1698,11 +1644,11 @@ pub(super) async fn config_start(db: &TempDb, at_ms: i64, provenance: &str) {
         .unwrap();
 }
 
-// Property (#2161; docs/spec/data.md#write-chain: `events_without_sighting` is checked outside `off` periods): a body
-// with no sighting on an insert day that had provenance `off` for any part of it is no fault; one on a day of
+// Property (#2161; docs/spec/data.md#write-chain: `events_without_copy` is checked outside `off` periods): a body
+// with no copy on an insert day that had provenance `off` for any part of it is no fault; one on a day of
 // provenance `all` is. The periods: `all` from D 00:00, `off` from D + 1 01:00, `all` from D + 2 00:00, `off` from
 // D + 3 01:00 with no end; so D + 1 and D + 3 are `off`, and D + 2, whose day starts as the `off` period ends, is
-// `all`. One body with no sighting on each of D to D + 3: with D + 2 and D + 3 open doctor counts the one of D + 2, and
+// `all`. One body with no copy on each of D to D + 3: with D + 2 and D + 3 open doctor counts the one of D + 2, and
 // with `--full` the two of D and D + 2; the stored checks of the closed days hold 1, 0 and 1; doctor then counts 2 from
 // them and the open day D + 3. Before the fix every path counted 4. Source of truth: the periods and the bodies written here with SQL,
 // and the rule of the spec (provenance `all` on day d). A row of `prune_kept` (docs/spec/data.md#prune-kept)
@@ -1736,7 +1682,7 @@ async fn provenance_off_days_left_out() {
     let stored: Vec<(Day, i64)> = stored_rows(&db)
         .await
         .into_iter()
-        .filter(|(_, name, _)| name == "events_without_sighting")
+        .filter(|(_, name, _)| name == "events_without_copy")
         .map(|(ins, _, value)| (ins, value))
         .collect();
     assert_eq!(stored, vec![(D, 1), (D + 1, 0), (D + 2, 1)]);
@@ -1806,7 +1752,7 @@ pub(crate) async fn break_a_part(db: &TempDb, table: &str) -> String {
 // Property: a broken part of a record table set aside by the engine counts in `detached_parts`, a problem with its
 // finding, and exit 3; a broken part of `tags`, a locator rebuilt from the record, and a part that a user detached do
 // not count. maintain's door to `RecordPartBroken`, `doctor::broken_parts`, gives the same count: 1 for a broken part
-// of a `sightings` partition, 2 with one of `events` beside it; a user without the grant on `system.detached_parts`
+// of a `presence_changes` partition, 2 with one of `events` beside it; a user without the grant on `system.detached_parts`
 // gets the engine's `ACCESS_DENIED`, never 0. Source of truth: the parts cut here on the engine's disk, and the reason
 // the engine gives for each in `system.detached_parts`, read as the admin user.
 #[tokio::test]
@@ -1818,21 +1764,14 @@ async fn detached_record_part() {
 
     // A part of a record table that a user detached has no reason: it is no damage.
     let ch = db.clickhouse();
-    ch.query(
-        "INSERT INTO samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) \
-         SELECT 1, 1, unhex(repeat('aa', 32)), 1700000000, 1, 'known', 'served', now64(3), 20796",
-    )
-    .execute()
-    .await
-    .unwrap();
     let part: String = ch
         .query(
-            "SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 'samples' AND active LIMIT 1",
+            "SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 'readings' AND active LIMIT 1",
         )
         .fetch_one()
         .await
         .unwrap();
-    ch.query(&format!("ALTER TABLE samples DETACH PART '{part}'"))
+    ch.query(&format!("ALTER TABLE readings DETACH PART '{part}'"))
         .execute()
         .await
         .unwrap();
@@ -1847,7 +1786,11 @@ async fn detached_record_part() {
     assert_eq!((report.exit_code(), doc.detached_parts), (0, Some(0)));
     assert_eq!(broken_parts(db.store()).await.unwrap(), 0);
 
-    assert!(break_a_part(&db, "sightings").await.starts_with("broken"));
+    assert!(
+        break_a_part(&db, "presence_changes")
+            .await
+            .starts_with("broken")
+    );
     assert_eq!(broken_parts(db.store()).await.unwrap(), 1);
     let (report, doc) = doctor(&db).await;
     assert_eq!((report.exit_code(), doc.detached_parts), (3, Some(1)));
@@ -1968,24 +1911,16 @@ pub(crate) async fn snapshot(db: &TempDb) {
         .unwrap();
 }
 
-/// One `samples` row asked at `asked_s`: one insert, so one part of the month of `asked_s`.
-async fn sample(db: &TempDb, asked_s: u64) {
-    db.clickhouse()
-        .query(
-            "INSERT INTO samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) \
-             SELECT 1, 1, unhex(repeat('aa', 32)), 1700000000, 1, 'known', 'served', toDateTime64(?, 3), 20796",
-        )
-        .bind(asked_s)
-        .execute()
-        .await
-        .unwrap();
+/// Live on `relay` for the minute before the second `s`: one insert, so one part of `readings` in that month.
+async fn heard_at(db: &TempDb, relay: RelayId, s: u64) {
+    heard(db, relay, i64::try_from(s).unwrap() * 1_000).await;
 }
 
-/// The active parts of `samples` in `partition`, oldest block first.
+/// The active parts of `readings` in `partition`, oldest block first.
 async fn parts_of(db: &TempDb, partition: &str) -> Vec<String> {
     db.clickhouse()
         .query(
-            "SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 'samples' AND active \
+            "SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 'readings' AND active \
              AND partition_id = ? ORDER BY min_block_number",
         )
         .bind(partition)
@@ -2006,20 +1941,20 @@ fn uncovered(doc: &DoctorDoc) -> u64 {
 // them, the parts dropped here by hand, and the `prune_log` rows of the real prune.
 #[tokio::test]
 async fn uncovered_part_range() {
-    let (db, _, _) = super::prune::setup().await;
+    let (db, _, relays) = super::prune::setup().await;
     let ch = db.clickhouse();
     assert_eq!(doctor(&db).await.1.parts, None);
     snapshot(&db).await;
     let (report, doc) = doctor(&db).await;
     assert_eq!((report.exit_code(), uncovered(&doc)), (0, 0));
 
-    // Three parts of one month of samples in the snapshot, then merged into one: every range is covered.
+    // Three parts of one month of readings in the snapshot, then merged into one: every range is covered.
     let feb = super::prune::month("2025-02").start_s();
-    for s in [10, 20, 30] {
-        sample(&db, feb + s).await;
+    for s in [100, 200, 300] {
+        heard_at(&db, relays[0], feb + s).await;
     }
     snapshot(&db).await;
-    for table in ["events", "sightings", "samples"] {
+    for table in ["events", "presence_changes", "readings"] {
         ch.query(&format!("OPTIMIZE TABLE {table} FINAL"))
             .execute()
             .await
@@ -2028,8 +1963,7 @@ async fn uncovered_part_range() {
     assert_eq!(parts_of(&db, "202502").await.len(), 1);
     assert_eq!(uncovered(&doctor(&db).await.1), 0);
 
-    // `keep`, then a prune, drop a month and the months before M from three tables after the snapshot: none is
-    // uncovered.
+    // `keep`, then a prune, drop a month and the months before M after the snapshot: none is uncovered.
     let nov = super::prune::month("2024-11");
     let kept = prune::keep(db.store(), nov).await.unwrap();
     assert!(kept.rows > 0);
@@ -2041,12 +1975,12 @@ async fn uncovered_part_range() {
 
     // A hole: three parts of one month, the middle one lost.
     let mar = super::prune::month("2025-03").start_s();
-    for s in [10, 20, 30] {
-        sample(&db, mar + s).await;
+    for s in [100, 200, 300] {
+        heard_at(&db, relays[0], mar + s).await;
     }
     snapshot(&db).await;
     let middle = parts_of(&db, "202503").await.remove(1);
-    ch.query(&format!("ALTER TABLE samples DROP PART '{middle}'"))
+    ch.query(&format!("ALTER TABLE readings DROP PART '{middle}'"))
         .execute()
         .await
         .unwrap();
@@ -2060,9 +1994,11 @@ async fn uncovered_part_range() {
     assert_eq!(uncovered(&doc), 1);
 
     // A month that comes back after the prune and is then lost: the prune came before this snapshot, so it counts.
-    sample(&db, nov.start_s() + 10).await;
+    let again =
+        "INSERT INTO presence_changes (created_at, id, relay) SELECT ?, unhex(repeat('aa', 32)), 1";
+    ch.query(again).bind(nov.start_s()).execute().await.unwrap();
     snapshot(&db).await;
-    ch.query("ALTER TABLE samples DROP PARTITION ID '202411'")
+    ch.query("ALTER TABLE presence_changes DROP PARTITION ID '202411'")
         .execute()
         .await
         .unwrap();
@@ -2073,18 +2009,16 @@ async fn uncovered_part_range() {
 // Property: a prune by kind empties each part of the record that held only that kind, and the merge then drops it: no
 // range is uncovered, with a daily snapshot from before the prune and with one from between the prune and the merge.
 // The other partitions keep their ranges, so a part lost there is still a problem (exit 3). Source of truth: the
-// `system.parts` rows after the merge (none of `events`, `sightings` and `transitions`), the samples part dropped here
+// `system.parts` rows after the merge (none of `events` and `presence_changes`), the part of `readings` dropped here
 // by hand, and docs/spec/data.md#postgresql (`part_snapshot`).
 #[tokio::test]
 async fn an_emptied_part_is_not_lost() {
     for again in [false, true] {
         let db = TempDb::new().await;
         let events = synthetic(6);
-        let (relays, _) = record(&db, &events).await;
-        let gone: Vec<(&Event, u64)> = events.iter().map(|e| (e, 1)).collect();
-        super::prune::audited(&db, relays[0], &gone).await;
+        let relays = record(&db, &events).await;
         let feb = super::prune::month("2025-02").start_s();
-        sample(&db, feb + 10).await;
+        heard_at(&db, relays[0], feb + 100).await;
         compact::snapshot(db.store()).await.unwrap();
         prune::apply(
             db.store(),
@@ -2097,10 +2031,10 @@ async fn an_emptied_part_is_not_lost() {
         if again {
             compact::snapshot(db.store()).await.unwrap();
         }
-        let sql = "SELECT count(*) FROM part_snapshot WHERE tbl IN ('events', 'sightings', 'transitions')";
+        let sql = "SELECT count(*) FROM part_snapshot WHERE tbl IN ('events', 'presence_changes')";
         let named: i64 = db.postgres().query_one(sql, &[]).await.unwrap().get(0);
         assert_eq!(named, 0, "{again}");
-        for table in ["events", "sightings", "transitions"] {
+        for table in ["events", "presence_changes"] {
             db.clickhouse()
                 .query(&format!("OPTIMIZE TABLE {table} FINAL"))
                 .execute()
@@ -2111,7 +2045,7 @@ async fn an_emptied_part_is_not_lost() {
             .clickhouse()
             .query(
                 "SELECT count() FROM system.parts WHERE database = currentDatabase() AND active AND rows > 0 \
-                 AND table IN ('events', 'sightings', 'transitions')",
+                 AND table IN ('events', 'presence_changes')",
             )
             .fetch_one()
             .await
@@ -2121,7 +2055,7 @@ async fn an_emptied_part_is_not_lost() {
         assert_eq!((report.exit_code(), uncovered(&doc)), (0, 0), "{again}");
 
         db.clickhouse()
-            .query("ALTER TABLE samples DROP PARTITION ID '202502'")
+            .query("ALTER TABLE readings DROP PARTITION ID '202502'")
             .execute()
             .await
             .unwrap();
@@ -2131,40 +2065,30 @@ async fn an_emptied_part_is_not_lost() {
 }
 
 // Property (race): a merge or a prune while doctor reads leaves no range uncovered. Merges run in a loop beside 20
-// runs of doctor; a prune stopped after its step 2 (sightings and samples dropped, events not yet) is read by doctor
+// runs of doctor; a prune stopped after its step 2 (copies dropped, events not yet) is read by doctor
 // with the prune warning and no uncovered range. Source of truth: the snapshot taken before both, and the rule that a
 // merge only joins ranges (docs/spec/cli.md#doctor, `parts`).
 #[tokio::test]
 async fn parts_read_beside_merges_and_a_prune() {
-    let (db, _, _) = super::prune::setup().await;
+    let (db, _, relays) = super::prune::setup().await;
     let jan = super::prune::month("2025-01").start_s();
-    for s in 0..6 {
-        sample(&db, jan + s).await;
+    for s in 100..106 {
+        heard_at(&db, relays[0], jan + s).await;
     }
     snapshot(&db).await;
-    let merger = another_store(&db).await;
-    let ch = db.clickhouse().clone();
-    let merges = tokio::spawn(async move {
-        for s in 6..26 {
-            ch.query(
-                "INSERT INTO samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) \
-                 SELECT 1, 1, unhex(repeat('aa', 32)), 1700000000, 1, 'known', 'served', toDateTime64(?, 3), 20796",
-            )
-            .bind(jan + s)
-            .execute()
-            .await
-            .unwrap();
-            ch.query("OPTIMIZE TABLE samples FINAL")
-                .execute()
-                .await
-                .unwrap();
+    let merges = async {
+        for s in 106..126 {
+            heard_at(&db, relays[0], jan + s).await;
+            let merge = db.clickhouse().query("OPTIMIZE TABLE readings FINAL");
+            merge.execute().await.unwrap();
         }
-        drop(merger);
-    });
-    for _ in 0..20 {
-        assert_eq!(uncovered(&doctor(&db).await.1), 0);
-    }
-    merges.await.unwrap();
+    };
+    let reads = async {
+        for _ in 0..20 {
+            assert_eq!(uncovered(&doctor(&db).await.1), 0);
+        }
+    };
+    tokio::join!(merges, reads);
 
     let store = another_store(&db).await;
     let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -2226,7 +2150,7 @@ async fn check_limits(db: &TempDb, n: usize) -> Vec<(String, String)> {
 
 /// A read of a record check in `system.query_log`: the count of the rows of its parts, or a read of the faults.
 const CHECK_READ: &str = "(startsWith(query, 'SELECT toUInt16(bitAnd(') \
-     OR startsWith(query, 'SELECT created_at, id FROM sightings WHERE') \
+     OR startsWith(query, 'SELECT created_at, id FROM presence_changes WHERE') \
      OR startsWith(query, 'SELECT DISTINCT created_at, id FROM events WHERE'))";
 /// The kind of a `CHECK_READ`: "parts" or "doctor".
 const READ_KIND: &str = "if(startsWith(query, 'SELECT toUInt16'), 'parts', 'doctor')";
@@ -2247,7 +2171,7 @@ async fn check_memory_follows_the_share() {
     );
     let db = TempDb::new().await;
     // A fault of each check on D, so doctor makes both reads of each check.
-    lone_sighting(&db, D, 0xa1).await;
+    lone_copy(&db, D, 0xa1).await;
     body(&db, D, 0xb1).await;
     let mut want = Vec::new();
     for (share, limit) in [
@@ -2283,7 +2207,7 @@ async fn check_memory_follows_the_share() {
 #[tokio::test]
 async fn check_over_its_memory_fails_alone() {
     let db = TempDb::new().await;
-    lone_sighting(&db, D, 0xa1).await;
+    lone_copy(&db, D, 0xa1).await;
     let e = run_with(
         db.store(),
         Args {
@@ -2302,8 +2226,8 @@ async fn check_over_its_memory_fails_alone() {
 }
 
 /// The keys `k` from 0 to `n`, on D at `created_at` 1700000000 + k / `per_s`, with the id SHA-256(`tag` k) whose first
-/// bytes are `first` (hex): a sighting from each of `relays` for k < `n`, a body for k > 0. So key 0 is a sighting
-/// without event and key `n` an event without sighting, and the other keys are no fault.
+/// bytes are `first` (hex): a copy from each of `relays` for k < `n`, a body for k > 0. So key 0 is a copy
+/// without event and key `n` an event without copy, and the other keys are no fault.
 async fn keyed(db: &TempDb, n: u64, relays: &[RelayId], (per_s, first): (u64, &str), tag: &str) {
     // `h`: the SHA-256 of key `k`.
     let id = format!(
@@ -2327,8 +2251,8 @@ async fn keyed(db: &TempDb, n: u64, relays: &[RelayId], (per_s, first): (u64, &s
     .await
     .unwrap();
     ch.query(&format!(
-        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-         SELECT 1700000000 + intDiv(k, {per_s}), {id}, [{relays}][number % {per} + 1], 'req', 0, now64(3), {D}, 1 \
+        "INSERT INTO presence_changes {COPY} \
+         SELECT 1700000000 + intDiv(k, {per_s}), {id}, [{relays}][number % {per} + 1], 'req', now64(3), {D}, 1 \
          FROM (SELECT number, intDiv(number, {per}) AS k, {h} FROM numbers({n} * {per}))"
     ))
     .execute()
@@ -2363,11 +2287,11 @@ async fn check_memory(db: &TempDb, n: usize) -> Vec<(String, u64, String)> {
     .await
 }
 
-// Property (hostile input, #2027): two sightings of each key, all on open days with no stored check, as on a v0.2
+// Property (hostile input, #2027): two copies of each key, all on open days with no stored check, as on a v0.2
 // installation where no role stores a day: doctor answers `doctor/1` with both record invariants, and each read of the
 // checks stays under its limit min(8 GB, share / 2): the checks read the keys in parts, at least 5 of
-// `sightings_without_event` and 3 of `events_without_sighting`. One read of all the keys needs more, so the old one
-// read failed here. The case is 10 M sightings of 5 M keys at the share of `"8GB"` (a limit of 2.44 GB, 2.44 M rows a
+// `copies_without_event` and 3 of `events_without_copy`. One read of all the keys needs more, so the old one
+// read failed here. The case is 10 M copies of 5 M keys at the share of `"8GB"` (a limit of 2.44 GB, 2.44 M rows a
 // part), rows and share divided by `SCALE`. Source of truth: ClickHouse's own `system.query_log` (`memory_usage`,
 // `Settings`), the one fault of each check seeded here with SQL, the rule of docs/spec/data.md#write-chain and the
 // share of docs/spec/config.md#shares.
@@ -2377,7 +2301,7 @@ async fn open_days_read_in_parts() {
     /// is as far above one as a part of 2.44 M rows, and takes the same share of its limit.
     const SCALE: u64 = 16;
     let db = TempDb::new().await;
-    let (relays, _) = record(&db, &synthetic(1)).await;
+    let relays = record(&db, &synthetic(1)).await;
     let share = SHARE_8GB / SCALE;
     keyed(&db, 5_000_000 / SCALE, &relays, (100, ""), "open").await;
     let doc = doctor_at_share(db.store(), share).await.unwrap();
@@ -2402,9 +2326,9 @@ async fn open_days_read_in_parts() {
 }
 
 // Property (race): collect writes epochs while doctor reads the open days in parts, and no key that it writes then is
-// a fault or is lost: beside 800 k sightings of 400 k keys, read in parts at a share of 400 MB (at most 200 k rows a
+// a fault or is lost: beside 800 k copies of 400 k keys, read in parts at a share of 400 MB (at most 200 k rows a
 // part), epochs of collect commit between the first and the last read of the parts, and doctor counts the one fault
-// of each check that is seeded, no more. A body without sighting found beside the live collect counts once collect
+// of each check that is seeded, no more. A body without copy found beside the live collect counts once collect
 // has acknowledged a later epoch. Source of truth: the faults seeded here with SQL, the write order of
 // docs/spec/data.md#write-chain, and ClickHouse's own `system.query_log`, which shows the inserts of the writer
 // between the reads.
@@ -2412,7 +2336,7 @@ async fn open_days_read_in_parts() {
 async fn epochs_between_the_parts_are_no_fault() {
     let events = synthetic(50);
     let db = TempDb::new().await;
-    let (relays, _) = record(&db, &events[..1]).await;
+    let relays = record(&db, &events[..1]).await;
     keyed(&db, 400_000, &relays, (100, ""), "race").await;
     let collect = another_store(&db).await;
     let collect = collect.collect_lock().await.unwrap();
@@ -2452,16 +2376,16 @@ async fn epochs_between_the_parts_are_no_fault() {
     assert_eq!(record_checks(&doc), (1, 1));
     assert!(sent > 1, "no epoch with an event during a read");
 
-    // Each insert of the writer into sightings, and each read of the checks: (insert, start, end) in microseconds.
+    // Each insert of the writer into copies, and each read of the checks: (insert, start, end) in microseconds.
     let log: Vec<(bool, i64, i64)> = db
         .query_log(
             &format!(
                 "SELECT query_kind = 'Insert', toUnixTimestamp64Micro(query_start_time_microseconds), \
                  toUnixTimestamp64Micro(event_time_microseconds) FROM system.query_log \
                  WHERE current_database = ? AND type = 'QueryFinish' \
-                   AND (has(tables, concat(current_database, '.sightings')) AND query_kind = 'Insert' OR {CHECK_READ})"
+                   AND (has(tables, concat(current_database, '.presence_changes')) AND query_kind = 'Insert' OR {CHECK_READ})"
             ),
-            // The counts of the two checks, 4 parts of sightings and 2 of events, the second reads of the faults.
+            // The counts of the two checks, 4 parts of copies and 2 of events, the second reads of the faults.
             2 * 4 + 4 + 2 + 2,
         )
         .await;
@@ -2486,12 +2410,12 @@ async fn epochs_between_the_parts_are_no_fault() {
 #[tokio::test]
 async fn one_second_split_by_ids() {
     let db = TempDb::new().await;
-    let (relays, _) = record(&db, &synthetic(1)).await;
+    let relays = record(&db, &synthetic(1)).await;
     keyed(&db, 300_000, &relays, (1_000_000, "abcd"), "two").await;
     let share = 400_000_000;
     let doc = doctor_at_share(db.store(), share).await.unwrap();
     assert_eq!(record_checks(&doc), (1, 1));
-    // Per check: 4 counts down to the second, 2 down to the bytes after the shared ones, at least 2 parts (sightings:
+    // Per check: 4 counts down to the second, 2 down to the bytes after the shared ones, at least 2 parts (copies:
     // 600 k rows), and the second read of the fault.
     let reads = check_memory(&db, 2 * (4 + 2 + 2 + 1)).await;
     for (kind, memory, setting) in &reads {
@@ -2514,7 +2438,7 @@ async fn one_second_split_by_ids() {
     let e = doctor_at_share(db.store(), 100_000_000).await.unwrap_err();
     let text = e.to_string();
     assert!(
-        text.contains("read the sightings without event with a memory limit of 50000000 B")
+        text.contains("read the copies without event with a memory limit of 50000000 B")
             && text.contains("MEMORY_LIMIT_EXCEEDED"),
         "{text}"
     );
@@ -2522,7 +2446,7 @@ async fn one_second_split_by_ids() {
 
 /// A record of D written by collect with no closed day stored: `epochs` acknowledged epochs 2 s apart, each with `per`
 /// events of 1,000 authors, the half of them of the minute before the epoch and the half of three years of history, and
-/// one sighting of each.
+/// one copy of each.
 /// Event k (from 0) is of epoch k / `per`; the id is SHA-256("open" k).
 async fn open_day(db: &TempDb, epochs: u64, per: u64) {
     let rows = format!(
@@ -2543,8 +2467,8 @@ async fn open_day(db: &TempDb, epochs: u64, per: u64) {
              SELECT 1, pubkey, created_at, id, unhex(repeat('00', 64)), [], '', 0, 'meta', {D} FROM ({rows})"
         ),
         format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-             SELECT created_at, id, 1, 'req', 0, fromUnixTimestamp64Milli(epoch), {D}, 1 FROM ({rows})"
+            "INSERT INTO presence_changes {COPY} \
+             SELECT created_at, id, 1, 'req', fromUnixTimestamp64Milli(epoch), {D}, 1 FROM ({rows})"
         ),
     ] {
         db.clickhouse().query(&sql).execute().await.unwrap();
@@ -2596,7 +2520,7 @@ async fn lose(db: &TempDb, table: &str, k: u64) {
         .unwrap();
 }
 
-/// The rows of `events`, `sightings` and `by_arrival` that the statements of doctor read in `db` since the last call:
+/// The rows of `events`, `presence_changes` and `by_arrival` that the statements of doctor read in `db` since the last call:
 /// their sum, and whether each one ran in the CPU share of the reads with a bound of its own.
 async fn rows_read(db: &TempDb, since: &mut i64) -> (u64, bool) {
     let log: Vec<(i64, u64, u8)> = db
@@ -2605,7 +2529,7 @@ async fn rows_read(db: &TempDb, since: &mut i64) -> (u64, bool) {
                 "SELECT toUnixTimestamp64Micro(event_time_microseconds), read_rows, \
                    Settings['workload'] = 'reads_operator' AND Settings['max_rows_to_read'] != '' FROM system.query_log \
                  WHERE current_database = ? AND type != 'QueryStart' AND query_kind = 'Select' \
-                   AND hasAny(tables, arrayMap(t -> concat(current_database, '.', t), ['events', 'sightings', 'by_arrival'])) \
+                   AND hasAny(tables, arrayMap(t -> concat(current_database, '.', t), ['events', 'presence_changes', 'by_arrival'])) \
                    AND toUnixTimestamp64Micro(event_time_microseconds) > {since} ORDER BY 1"
             ),
             3 * 16,
@@ -2618,7 +2542,7 @@ async fn rows_read(db: &TempDb, since: &mut i64) -> (u64, bool) {
 // Property: on an open day with more rows than its bound, doctor reads a bounded number of rows and says which part it
 // checked: 16 epochs of the day and 32 events of each, the newest epoch always one of them. A day of four times the
 // rows costs at most the same again, and the counts of the record are then the rows of its parts. Each read has a
-// bound and is in the CPU share of the reads. A body that a checked epoch lost and a sighting that one lost count.
+// bound and is in the CPU share of the reads. A body that a checked epoch lost and a copy that one lost count.
 // Source of truth: ClickHouse's own `system.query_log` (`read_rows`, `Settings`), the epochs and the two losses made
 // here with SQL, and docs/spec/cli.md#doctor-bound. The bound is 20,000 rows here, for days of 60,000 and 240,000
 // events.
@@ -2659,7 +2583,7 @@ async fn open_day_is_bounded() {
             .await
             .unwrap();
         lose(&db, "events", newest[0]).await;
-        lose(&db, "sightings", newest[1]).await;
+        lose(&db, "presence_changes", newest[1]).await;
         let doc = bounded(&db, ROWS, false).await;
         assert_eq!(record_checks(&doc), (1, 1));
         assert!(!doc.ok);
@@ -2668,15 +2592,15 @@ async fn open_day_is_bounded() {
     assert!(read[1] < 2 * read[0] && read[1] < 4_000_000, "{read:?}");
 }
 
-// Property: a fault that the part of a run does not hold is no fault of that run, and `--full` finds it: the sighting of
+// Property: a fault that the part of a run does not hold is no fault of that run, and `--full` finds it: the copy of
 // one event of the second newest of 1,000 epochs is lost, and the steps of the sample leave that epoch out. A run
 // within its bound checks every event, so it finds the fault too and names no part. Source of truth: the loss made
 // here with SQL, and docs/spec/cli.md#doctor-bound.
 #[tokio::test]
-async fn finds_a_missing_sighting_with_full() {
+async fn finds_a_missing_copy_with_full() {
     let db = TempDb::new().await;
     open_day(&db, 1_000, 60).await;
-    lose(&db, "sightings", 998 * 60 + 7).await;
+    lose(&db, "presence_changes", 998 * 60 + 7).await;
     let doc = bounded(&db, 20_000, false).await;
     assert_eq!(record_checks(&doc), (0, 0));
     assert_eq!(doc.invariants_part.map(|p| p.epochs), Some(1_000));
@@ -2689,16 +2613,16 @@ async fn finds_a_missing_sighting_with_full() {
     }
 }
 
-// Property: a sample counts only what the rule of the two checks counts. A body with no sighting is no fault on a day of
+// Property: a sample counts only what the rule of the two checks counts. A body with no copy is no fault on a day of
 // provenance `off`, nor when `prune_kept` names it; the epoch that a stopped collect cut after its bodies is a warning,
-// with the most sightings that its next start writes, and beside a live collect it is the epoch in flight, which is
+// with the most copies that its next start writes, and beside a live collect it is the epoch in flight, which is
 // nothing. Source of truth: the rows written here with SQL and docs/spec/data.md#write-chain.
 #[tokio::test]
 async fn a_sample_keeps_the_rule_of_the_checks() {
     let db = TempDb::new().await;
     open_day(&db, 1_000, 30).await;
     let newest = 999 * 30;
-    lose(&db, "sightings", newest).await;
+    lose(&db, "presence_changes", newest).await;
     assert_eq!(record_checks(&bounded(&db, 20_000, false).await), (0, 1));
     db.clickhouse()
         .query(&format!(
@@ -2708,17 +2632,17 @@ async fn a_sample_keeps_the_rule_of_the_checks() {
         .await
         .unwrap();
     assert_eq!(record_checks(&bounded(&db, 20_000, false).await), (0, 0));
-    lose(&db, "sightings", newest + 1).await;
+    lose(&db, "presence_changes", newest + 1).await;
     assert_eq!(record_checks(&bounded(&db, 20_000, false).await), (0, 1));
     config_start(&db, i64::from(D) * DAY_MS, "off").await;
     assert_eq!(record_checks(&bounded(&db, 20_000, false).await), (0, 0));
 
-    // The epoch after the newest: its bodies are the two that lost their sightings, and its row names 2 relays of each.
+    // The epoch after the newest: its bodies are the two that lost their copies, and its row names 2 relays of each.
     let db = TempDb::new().await;
     open_day(&db, 1_000, 30).await;
     let mut entries = Vec::new();
     for k in [newest, newest + 1] {
-        lose(&db, "sightings", k).await;
+        lose(&db, "presence_changes", k).await;
         let (created_at, keys): (u64, String) = db
             .clickhouse()
             .query(&format!(
@@ -2751,7 +2675,7 @@ async fn a_sample_keeps_the_rule_of_the_checks() {
     assert_eq!(
         cut_warnings(&OpsReport::Doctor(Box::new(doc))),
         [format!(
-            "collect stopped in the middle of the write {}; its next start writes the at most 4 sightings that are missing",
+            "collect stopped in the middle of the write {}; its next start writes the at most 4 copies that are missing",
             epoch_at(1_000)
         )]
     );
@@ -2816,10 +2740,10 @@ async fn full_reads_in_the_room_of_the_governor() {
     assert!(first[0].0 >= opened - 1_000_000, "{first:?} {opened}");
 }
 
-/// The `epoch-cut` text of docs/spec/cli.md#doctor for epoch `epoch` and `k` sightings.
+/// The `epoch-cut` text of docs/spec/cli.md#doctor for epoch `epoch` and `k` copies.
 fn cut_text(epoch: i64, k: u64) -> String {
     format!(
-        "collect stopped in the middle of the write {epoch}; its next start writes the {k} sightings that are missing"
+        "collect stopped in the middle of the write {epoch}; its next start writes the {k} copies that are missing"
     )
 }
 
@@ -2833,7 +2757,7 @@ fn cut_warnings(report: &OpsReport) -> Vec<String> {
         .iter()
         .filter(|f| f.severity == Severity::Warning && f.key != UNCLEAN_KEY)
         .map(|f| {
-            assert_eq!(f.key, "invariants.events_without_sighting", "{f:?}");
+            assert_eq!(f.key, "invariants.events_without_copy", "{f:?}");
             assert_eq!(
                 f.fix,
                 ["docker compose up -d --no-recreate collect"],
@@ -2844,16 +2768,16 @@ fn cut_warnings(report: &OpsReport) -> Vec<String> {
         .collect()
 }
 
-/// The source of truth of the journal exception, by SQL written here: the bodies with no sighting whose id no
-/// `epoch_journal` row holds, and per row, by epoch, the `epoch-cut` text with the distinct (id, relay, method) of
-/// its entries whose body has no sighting; a row with none gives no text. The entries are cut out of `rows` with the
-/// 88-byte layout of docs/spec/data.md#postgresql (id at byte 42, relay at 74 little-endian, method at 78).
+/// The source of truth of the journal exception, by SQL written here: the bodies with no copy whose id no
+/// `epoch_journal` row holds, and per row, by epoch, the `epoch-cut` text with the distinct (id, relay, method, access)
+/// of its entries whose body has no copy; a row with none gives no text. The entries are cut out of `rows` with the
+/// 89-byte layout that the table names: the id at byte 42, then the 6 bytes of the relay, the method and the access.
 async fn truth(db: &TempDb) -> (u64, Vec<String>) {
-    let unsighted: HashSet<String> = db
+    let bare: HashSet<String> = db
         .clickhouse()
         .query(
             "SELECT DISTINCT lower(hex(id)) FROM events \
-             WHERE (created_at, id) NOT IN (SELECT created_at, id FROM sightings)",
+             WHERE (created_at, id) NOT IN (SELECT created_at, id FROM presence_changes)",
         )
         .fetch_all::<String>()
         .await
@@ -2863,32 +2787,23 @@ async fn truth(db: &TempDb) -> (u64, Vec<String>) {
     let entries = db
         .postgres()
         .query(
-            "SELECT j.epoch, encode(substring(j.rows FROM 88 * i + 43 FOR 32), 'hex'), \
-             get_byte(j.rows, 88 * i + 74)::bigint + (get_byte(j.rows, 88 * i + 75)::bigint << 8) \
-             + (get_byte(j.rows, 88 * i + 76)::bigint << 16) + (get_byte(j.rows, 88 * i + 77)::bigint << 24), \
-             get_byte(j.rows, 88 * i + 78) \
+            "SELECT j.epoch, encode(substring(j.rows FROM 89 * i + 43 FOR 32), 'hex'), \
+             encode(substring(j.rows FROM 89 * i + 75 FOR 6), 'hex') \
              FROM epoch_journal j CROSS JOIN LATERAL generate_series(0, j.n - 1) AS i ORDER BY j.epoch",
             &[],
         )
         .await
         .unwrap();
     let mut journaled = HashSet::new();
-    let mut per_epoch: BTreeMap<i64, HashSet<(String, i64, i32)>> = BTreeMap::new();
+    let mut per_epoch: BTreeMap<i64, HashSet<(String, String)>> = BTreeMap::new();
     for r in &entries {
-        let (epoch, id, relay, method): (i64, String, i64, i32) =
-            (r.get(0), r.get(1), r.get(2), r.get(3));
+        let (epoch, id, how): (i64, String, String) = (r.get(0), r.get(1), r.get(2));
         journaled.insert(id.clone());
-        if unsighted.contains(&id) {
-            per_epoch
-                .entry(epoch)
-                .or_default()
-                .insert((id, relay, method));
+        if bare.contains(&id) {
+            per_epoch.entry(epoch).or_default().insert((id, how));
         }
     }
-    let faults = unsighted
-        .iter()
-        .filter(|id| !journaled.contains(*id))
-        .count();
+    let faults = bare.iter().filter(|id| !journaled.contains(*id)).count();
     let cuts = per_epoch
         .into_iter()
         .map(|(epoch, s)| cut_text(epoch, u64::try_from(s.len()).unwrap()))
@@ -2910,7 +2825,6 @@ async fn journal_rows(db: &TempDb) -> Vec<(i64, i32, i32, Vec<u8>)> {
         .collect()
 }
 
-/// Doctor as the ClickHouse user `user`, with no bound on its wait.
 /// Doctor as the ClickHouse user `user`, on the insert day `today`.
 async fn doctor_as(
     db: &TempDb,
@@ -2930,16 +2844,16 @@ async fn doctor_as(
 // Property: while collect is stopped, the bodies of a cut epoch that its `epoch_journal` row holds are no fault. The
 // writer of collect, which took the collect lock and so cleared the clean-stop mark, stops between the two steps of an
 // epoch: doctor as `collect` (the user of `docker compose run --rm collect doctor`), with the lock free, counts 0,
-// gives one `warning` per row that names the epoch and the k sightings, one of the unclean stop, no problem, and exits
+// gives one `warning` per row that names the epoch and the k copies, one of the unclean stop, no problem, and exits
 // 0; a second row gives a second warning. The document validates against the committed schema with the severity
-// `warning`. Doctor writes nothing: the journal rows and the rows of `events` and `sightings` are the same after it.
-// Source of truth: the epochs held here between their two steps, `truth` (SQL over events, sightings and
+// `warning`. Doctor writes nothing: the journal rows and the rows of `events` and `presence_changes` are the same after it.
+// Source of truth: the epochs held here between their two steps, `truth` (SQL over events, copies and
 // epoch_journal), and crates/store/schemas/doctor-1.json.
 #[tokio::test]
 async fn journaled_cut_epoch_is_no_fault() {
     let events = synthetic(28);
     let db = TempDb::new().await;
-    let (relays, _) = record(&db, &events[..20]).await;
+    let relays = record(&db, &events[..20]).await;
     let collect = another_store(&db).await;
     let lock = collect.collect_lock().await.unwrap();
     let mut writer = collect.collect_writers(lock).await.unwrap().live;
@@ -2994,14 +2908,14 @@ async fn journaled_cut_epoch_is_no_fault() {
 }
 
 // Property: what a power cut took of the epochs that live has acknowledged is no fault while collect is stopped, as its
-// next start sends them again: an epoch without its bodies gives nothing, and one without its sightings the warning of a
+// next start sends them again: an epoch without its bodies gives nothing, and one without its copies the warning of a
 // cut epoch, with their count. Without the journal both are faults. Source of truth: the rows removed here.
 #[tokio::test]
 async fn what_live_sends_again_is_no_fault() {
     let events = synthetic(28);
     let mut db = TempDb::new().await;
     db.sync_with(|| Ok(()));
-    let (relays, _) = record(&db, &events[..20]).await;
+    let relays = record(&db, &events[..20]).await;
     let mut writer = db.writer().await;
     let mut last = 0;
     for part in [&events[20..25], &events[25..]] {
@@ -3023,7 +2937,7 @@ async fn what_live_sends_again_is_no_fault() {
         db.clickhouse().query(&sql).execute().await.unwrap();
     };
     gone("events", &events[20..25]).await;
-    gone("sightings", &events[25..]).await;
+    gone("presence_changes", &events[25..]).await;
 
     let (report, _) = doctor(&db).await;
     assert_eq!(counts(&report), Invariants::default().list().to_vec());
@@ -3037,7 +2951,6 @@ async fn what_live_sends_again_is_no_fault() {
     assert_eq!(faults, 5 + 3);
 }
 
-/// A journal entry of the body of `id` at `created_at`, served by `relay`.
 /// The journal of `epoch` with `entries`, as its writer writes it.
 async fn put_journal(db: &TempDb, epoch: i64, ins: u16, entries: &[Entry]) {
     let mut client = pg_session(db).await;
@@ -3045,13 +2958,13 @@ async fn put_journal(db: &TempDb, epoch: i64, ins: u16, entries: &[Entry]) {
         epoch: u64::try_from(epoch).unwrap(),
         ins,
         entries: entries.to_vec(),
-        samples: Vec::new(),
     };
     let held = epoch_journal::write(&mut client, &journal).await.unwrap();
     assert!(held.is_some());
 }
 
-fn entry(created_at: u64, id: [u8; 32], relay: RelayId, first_seen: i64) -> Entry {
+/// A journal entry of the body of `id` at `created_at`, which `relay` served.
+fn entry(created_at: u64, id: [u8; 32], relay: RelayId, noticed_at: i64) -> Entry {
     Entry {
         kind: 1,
         pubkey: [1; 32],
@@ -3059,28 +2972,29 @@ fn entry(created_at: u64, id: [u8; 32], relay: RelayId, first_seen: i64) -> Entr
         id,
         relay: relay.0,
         method: 1,
-        first_seen,
+        access: 1,
+        noticed_at,
         level: 30,
     }
 }
 
-// Property: a journal row hides only the bodies that it holds and that have no sighting, and its warning counts
-// only their sightings, one per id, relay and method. A hostile row, written by hand with the number of an epoch that
-// `batch` already acknowledged, that holds 3 bodies with no sighting (one of them twice with the same relay and
-// method, then with a second relay; one with a second method), a body that has its sightings and a body that `events`
-// does not hold, gives one warning of 5, which is 3 if the count were one per id; a body with no sighting beside it that
+// Property: a journal row hides only the bodies that it holds and that have no copy, and its warning counts
+// only their copies, one per id, relay, method and access. A hostile row, written by hand with the number of an epoch
+// that `batch` already acknowledged, that holds 3 bodies with no copy (one of them twice with the same relay and
+// method, then with a second relay; one with a second method and with a login), a body that has its copies and a body
+// that `events` does not hold, gives one warning of 6, which is 3 if the count were one per id; a body with no copy beside it that
 // no row holds still counts 1, exit 3. A torn row (its `n` disagrees with its bytes) hides nothing: doctor gives no
 // document and its error names the epoch of the row. Source of truth: the rows planted here with SQL, and `truth`.
 #[tokio::test]
 async fn journal_row_hides_only_its_cut_bodies() {
     let events = synthetic(5);
     let db = TempDb::new().await;
-    let (relays, mut ids) = record(&db, &events).await;
-    plant(&db, "event with no sighting", &relays, &mut ids).await;
+    let relays = record(&db, &events).await;
+    plant(&db, "event with no copy", &relays).await;
     for b in [0xe1, 0xe2, 0xe3] {
         body(&db, D + 1, b).await;
     }
-    let sighted = &events[0];
+    let copied = &events[0];
     let entries = [
         entry(1_700_000_000, [0xe1; 32], relays[0], W_MS),
         entry(1_700_000_000, [0xe1; 32], relays[0], W_MS + 1),
@@ -3090,8 +3004,12 @@ async fn journal_row_hides_only_its_cut_bodies() {
             method: 2,
             ..entry(1_700_000_000, [0xe2; 32], relays[0], W_MS)
         },
+        Entry {
+            access: 2,
+            ..entry(1_700_000_000, [0xe2; 32], relays[0], W_MS)
+        },
         entry(1_700_000_000, [0xe3; 32], relays[1], W_MS),
-        entry(sighted.created_at, sighted.id.0, relays[0], W_MS),
+        entry(copied.created_at, copied.id.0, relays[0], W_MS),
         entry(1_700_000_000, [0xf0; 32], relays[0], W_MS),
     ];
     let acknowledged: i64 = db
@@ -3103,9 +3021,9 @@ async fn journal_row_hides_only_its_cut_bodies() {
     put_journal(&db, acknowledged, 20_797, &entries).await;
 
     let (report, _) = doctor(&db).await;
-    assert_eq!(truth(&db).await, (1, vec![cut_text(acknowledged, 5)]));
-    assert_eq!(counts(&report), only("events_without_sighting", 1));
-    assert_eq!(cut_warnings(&report), [cut_text(acknowledged, 5)]);
+    assert_eq!(truth(&db).await, (1, vec![cut_text(acknowledged, 6)]));
+    assert_eq!(counts(&report), only("events_without_copy", 1));
+    assert_eq!(cut_warnings(&report), [cut_text(acknowledged, 6)]);
     assert_eq!(report.exit_code(), 3);
 
     db.postgres()
@@ -3129,15 +3047,15 @@ async fn journal_row_hides_only_its_cut_bodies() {
     );
 }
 
-// Property: doctor reads a cut epoch of several journal rows as one: `--full` gives it one warning, with the sightings
+// Property: doctor reads a cut epoch of several journal rows as one: `--full` gives it one warning, with the copies
 // of the bodies that have none, in whichever row they are, and no fault; the bounded read gives one warning too, with
-// the entries of every row as the most that the start writes. Source of truth: the 5 bodies whose sightings were
+// the entries of every row as the most that the start writes. Source of truth: the 5 bodies whose copies were
 // refused, 3 of them in the first row and 2 in the second, and the number of entries written here.
 #[tokio::test]
 async fn cut_epoch_of_many_rows() {
     let events = synthetic(25);
     let db = TempDb::new().await;
-    let (relays, _) = record(&db, &events[..20]).await;
+    let relays = record(&db, &events[..20]).await;
     let mut writer = db.writer().await;
     half_written(&db, &mut writer, &events[20..], relays[0]).await;
     release(&db).await;
@@ -3166,16 +3084,16 @@ async fn cut_epoch_of_many_rows() {
 
 // Property: a start of collect that completes a journal row while doctor reads makes doctor count no body twice and
 // report no cut that the start has closed: doctor reads the journal before its second read of the record, so a row
-// gone by its journal read has its sightings in the record by its second read. The test plays the start between the
+// gone by its journal read has its copies in the record by its second read. The test plays the start between the
 // two reads of doctor: it holds `epoch_journal` with ACCESS EXCLUSIVE from before doctor's wait ends, and once doctor
-// waits on that table, writes the sightings of the row and deletes it in the same transaction, then commits. In this
+// waits on that table, writes the copies of the row and deletes it in the same transaction, then commits. In this
 // order: 0, no warning, exit 0. With the second read before the journal read, doctor would count the 5 bodies at that
 // read, find no row, and exit 3. Source of truth: the epoch held here between its two steps, `pg_locks`, and `truth`.
 #[tokio::test]
 async fn start_between_the_reads_is_no_fault() {
     let events = synthetic(25);
     let db = TempDb::new().await;
-    let (relays, _) = record(&db, &events[..20]).await;
+    let relays = record(&db, &events[..20]).await;
     let mut writer = db.writer().await;
     half_written(&db, &mut writer, &events[20..], relays[0]).await;
     release(&db).await;
@@ -3213,7 +3131,7 @@ async fn start_between_the_reads_is_no_fault() {
     .await;
     assert!(!run.is_finished());
 
-    // As the start completes the row: its sightings, then the delete of the row (docs/spec/data.md#write-chain).
+    // As the start completes the row: its copies, then the delete of the row (docs/spec/data.md#write-chain).
     let mut rows = Vec::new();
     let held = epoch_journal::each(&start, |row| rows.push(row)).await;
     let held = held.unwrap();
@@ -3222,14 +3140,15 @@ async fn start_between_the_reads_is_no_fault() {
     for e in &row.entries {
         db.clickhouse()
             .query(
-                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-                 VALUES (?, unhex(?), ?, ?, 0, fromUnixTimestamp64Milli(?), ?, ?)",
+                "INSERT INTO presence_changes (created_at, id, relay, method, access, noticed_at, insert_day, kind) \
+                 VALUES (?, unhex(?), ?, ?, ?, fromUnixTimestamp64Milli(?), ?, ?)",
             )
             .bind(e.created_at)
             .bind(hex::encode(e.id))
             .bind(e.relay)
             .bind(e.method)
-            .bind(e.first_seen)
+            .bind(e.access)
+            .bind(e.noticed_at)
             .bind(row.ins)
             .bind(e.kind)
             .execute()
@@ -3269,7 +3188,7 @@ pub(crate) fn import_id(db: &TempDb, run: u16, token: &str) -> String {
     format!("import:{}:{run}:1:{token}", db.name())
 }
 
-/// An insert of `ch` into `sightings` with the query id `id` whose client died: the engine goes on with it
+/// An insert of `ch` into `presence_changes` with the query id `id` whose client died: the engine goes on with it
 /// (docs/spec/data.md#writer-stopped). 5 rows of the relay 99 from the second `created_at` on land at once, then empty
 /// blocks keep it running for 1,800 s, as long as `within` waits, so only the test ends it.
 pub(crate) async fn insert_of_a_dead_client(
@@ -3281,11 +3200,11 @@ pub(crate) async fn insert_of_a_dead_client(
     let insert = tokio::spawn({
         let id = id.to_owned();
         async move {
-            ch.query(
-                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-                 SELECT ? + number, SHA256(toString(number)), 99, 'req', 0, now64(3), 20797, 1 FROM numbers(180000) \
-                 WHERE number < 10 OR sleepEachRow(0.01) != 0",
-            )
+            ch.query(&format!(
+                "INSERT INTO presence_changes {COPY} \
+                 SELECT ? + number, SHA256(toString(number)), 99, 'req', now64(3), 20797, 1 FROM numbers(180000) \
+                 WHERE number < 10 OR sleepEachRow(0.01) != 0"
+            ))
             .bind(created_at)
             .with_setting("query_id", id)
             .with_setting("max_threads", "1")
@@ -3300,7 +3219,7 @@ pub(crate) async fn insert_of_a_dead_client(
     within("the first block of the insert lands", async {
         while db
             .clickhouse()
-            .query("SELECT count() FROM sightings WHERE relay = 99")
+            .query("SELECT count() FROM presence_changes WHERE relay = 99")
             .fetch_one::<u64>()
             .await
             .unwrap()
@@ -3463,20 +3382,20 @@ async fn waits_for_a_running_chain_insert() {
         .unwrap();
     let (faults, cuts) = truth(&db).await;
     assert_eq!((faults, cuts), (5, Vec::new()));
-    assert_eq!(counts(&report), only("events_without_sighting", faults));
+    assert_eq!(counts(&report), only("events_without_copy", faults));
     assert_eq!(report.exit_code(), 3);
 }
 
 // Property: a query of `reader` with the public start of a chain id (`chain:<database>:events`), or with the id of a
-// wrong token, is no insert of the chain: with the lock free and a body with no sighting, doctor as `collect` returns
+// wrong token, is no insert of the chain: with the lock free and a body with no copy, doctor as `collect` returns
 // its document with that body counted while both queries still run. The queries run as the reader of the test
 // (`TempDb::reader`: the grants of `reader`, and query slots of its own). Source of truth:
 // docs/spec/security.md#hostile-reader, the ids built here, `system.processes` as the admin user, and `truth`.
 #[tokio::test]
 async fn foreign_query_is_no_chain_insert() {
     let db = TempDb::new().await;
-    let (relays, mut ids) = record(&db, &synthetic(5)).await;
-    plant(&db, "event with no sighting", &relays, &mut ids).await;
+    let relays = record(&db, &synthetic(5)).await;
+    plant(&db, "event with no copy", &relays).await;
     let public = format!("chain:{}:events", db.name());
     let wrong: String = db
         .postgres()
@@ -3500,7 +3419,7 @@ async fn foreign_query_is_no_chain_insert() {
     .await
     .unwrap();
     assert_eq!(truth(&db).await, (1, Vec::new()));
-    assert_eq!(counts(&report), only("events_without_sighting", 1));
+    assert_eq!(counts(&report), only("events_without_copy", 1));
     assert_eq!(report.exit_code(), 3);
     assert_eq!(
         (running(&db, &public).await, running(&db, &wrong).await),
@@ -3518,7 +3437,7 @@ async fn foreign_query_is_no_chain_insert() {
 }
 
 // Property: a user that cannot read `system.processes` never takes the writer as stopped: with the lock free and a
-// body with no sighting, doctor as `census` gives no document and the engine's ACCESS_DENIED error, which names
+// body with no copy, doctor as `census` gives no document and the engine's ACCESS_DENIED error, which names
 // `system.processes`. While collect holds the lock, doctor waits for its next epoch and reads no process: `census`
 // gets past the invariants, and its first refused read is `system.detached_parts`, which no migration grants to
 // `census` either (migrations/clickhouse/views.sql grants it to `collect` only). `census` is never a user of doctor
@@ -3528,8 +3447,8 @@ async fn foreign_query_is_no_chain_insert() {
 #[tokio::test]
 async fn no_processes_read_is_an_error() {
     let db = TempDb::new().await;
-    let (relays, mut ids) = record(&db, &synthetic(5)).await;
-    plant(&db, "event with no sighting", &relays, &mut ids).await;
+    let relays = record(&db, &synthetic(5)).await;
+    plant(&db, "event with no copy", &relays).await;
     let denied = |e: &bigbrotr_store::Error, table: &str| {
         matches!(e, bigbrotr_store::Error::ClickHouse { source, .. }
             if source.to_string().contains("(ACCESS_DENIED)") && source.to_string().contains(table))

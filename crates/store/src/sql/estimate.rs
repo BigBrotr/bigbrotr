@@ -13,7 +13,7 @@ use crate::Error;
 use crate::client::Client;
 
 /// The tables of the record behind the scan views (docs/spec/data.md#views): too large to read whole.
-const SCANNED: [&str; 2] = ["events", "sightings"];
+const SCANNED: [&str; 2] = ["events", "presence_changes"];
 
 /// The columns that let the engine skip parts of them: by the key, the partition or the least and the largest value.
 const SKIPPING: [&str; 2] = ["kind", "created_at"];
@@ -32,7 +32,7 @@ pub struct Estimate {
     pub marks: u64,
     /// The rows that the subqueries of the statement read to make this estimate.
     pub subquery_rows: u64,
-    /// The statement reads the events or the sightings with no kind and no `created_at` range: add both.
+    /// The statement reads the events or the copies with no kind and no `created_at` range: add both.
     pub slow: bool,
     pub limits: Limits,
 }

@@ -1,9 +1,9 @@
 //! The known read (docs/spec/collect.md#dedupe-map, "The known read"): which ids of copies and of NIP-77 need lists have a
-//! stored body, from `sightings`. Its key starts with `created_at`, and the pages of a session are stretches of time, so
+//! stored body, from `presence_changes`. Its key starts with `created_at`, and the pages of a reading are stretches of time, so
 //! the read takes a few marks in a row where a read by the key of `events` takes one other place of the disk for each id.
-//! It rests on one rule: no body is stored without its sighting, but in a loose month (`Loose`), where an id with no
-//! sighting is asked of `events` too; so it is everywhere while an import has not ended. The chain of live asks the same
-//! way (`possible`): its new events are of the last seconds, side by side in `sightings`.
+//! It rests on one rule: no body is stored without its copy, but in a loose month (`Loose`), where an id with no
+//! copy is asked of `events` too; so it is everywhere while an import has not ended. The chain of live asks the same
+//! way (`possible`): its new events are of the last seconds, side by side in `presence_changes`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -19,11 +19,11 @@ use crate::client::Client;
 use crate::pg::Again;
 use crate::{Error, Store, ch_error, count, pg_error};
 
-/// The months in which `events` can hold a body that `sightings` has no row of.
+/// The months in which `events` can hold a body that `presence_changes` has no row of.
 struct Loose {
     /// A collect ran, or runs, with provenance `off`: any month.
     off: bool,
-    /// The months, as partitions, whose sightings an operator took away.
+    /// The months, as partitions, whose copies an operator took away.
     pruned: BTreeSet<u32>,
 }
 
@@ -35,10 +35,10 @@ struct Pruned {
 
 impl Loose {
     /// The loose months now. A prune of provenance does not pause collect, but its row of `prune_log` is there before its
-    /// first drop: a read after that of the sightings has the month of each one that is gone.
+    /// first drop: a read after that of the copies has the month of each one that is gone.
     async fn read(ch: &Client) -> Result<Loose, Error> {
         // `prune_kept`, whose partitions are the same months, holds the events that `prune --import` kept with no
-        // sighting.
+        // copy.
         let row: Pruned = ch
             .query(
                 "SELECT toUInt8(countIf(provenance = 'off') > 0) AS off, arrayConcat( \
@@ -49,7 +49,7 @@ impl Loose {
             )
             .fetch_one()
             .await
-            .map_err(ch_error("read the months without sightings"))?;
+            .map_err(ch_error("read the months without their copies"))?;
         Ok(Loose {
             off: row.off == 1,
             pruned: row.months.into_iter().collect(),
@@ -61,8 +61,8 @@ impl Loose {
     }
 }
 
-/// Whether an import runs, or was cut or failed and has not ended since: it writes its bodies before their sightings, so
-/// any month can hold one without. Asked before the sightings: an import that begins later is one more writer beside
+/// Whether an import runs, or was cut or failed and has not ended since: it writes its bodies before their copies, so
+/// any month can hold one without. Asked before the copies: an import that begins later is one more writer beside
 /// this copy, as a relay is.
 pub(crate) async fn importing(pg: &impl GenericClient) -> Result<bool, Error> {
     let sql = "SELECT EXISTS (SELECT 1 FROM job WHERE starts_with(name, 'import:') AND state IN ('running', 'failed'))";
@@ -70,7 +70,7 @@ pub(crate) async fn importing(pg: &impl GenericClient) -> Result<bool, Error> {
     row.map(|r| r.get(0)).map_err(pg_error("read the imports"))
 }
 
-/// The keys of `keys` whose body `events` can hold: those with a sighting, and those with none in a loose month, which
+/// The keys of `keys` whose body `events` can hold: those with a copy, and those with none in a loose month, which
 /// every month is with `importing`.
 pub(crate) async fn possible(
     ch: &Client,
@@ -108,19 +108,19 @@ pub async fn stored(
     Ok(known.chain(found.into_iter().map(|f| f.key.id)).collect())
 }
 
-/// The rows of `sightings` that cost as much as one row of `id_index` (start value): 0.017 us of CPU against 0.068 us, as
+/// The rows of `presence_changes` that cost as much as one row of `id_index` (start value): 0.017 us of CPU against 0.068 us, as
 /// each id is at another place of each part of the locator, and its blocks are small.
 const ROWS_A_ROW: u64 = 4;
-/// The rows of a granule of `id_index` and of `sightings`: what an id costs in a part.
+/// The rows of a granule of `id_index` and of `presence_changes`: what an id costs in a part.
 const GRANULE: u64 = 256;
-const SIGHTINGS_GRANULE: u64 = 2_048;
+const COPIES_GRANULE: u64 = 2_048;
 
 /// Those of `ids`, which a relay listed for the piece `window`, whose body the record says is stored. A list has no
-/// `created_at`, but the ids of a piece are of its seconds: `sightings` there tells almost all of them in one read of
+/// `created_at`, but the ids of a piece are of its seconds: `presence_changes` there tells almost all of them in one read of
 /// rows in a row. For the others, and for all when the piece has too many rows (`is_short`), the locator `id_index`
-/// gives the seconds, and `sightings` says what is stored there: the locator keeps the row of a pruned body until its
+/// gives the seconds, and `presence_changes` says what is stored there: the locator keeps the row of a pruned body until its
 /// rebuild, and holds 8 bytes of an id. So an event that a relay lists in a piece of other seconds is known too, and is
-/// not asked again in each session. One that is stored and not found, in a loose month or with no row in the locator, is
+/// not asked again in each reading. One that is stored and not found, in a loose month or with no row in the locator, is
 /// asked of the relay, and the known read of its copy finds it. With `provenance = "off"` the locator alone says it.
 pub async fn known_ids(
     store: &Store,
@@ -135,28 +135,29 @@ pub async fn known_ids(
             let found = within(store, window, batch).await?;
             let ids: HashSet<[u8; 32]> = found.iter().map(|r| r.id).collect();
             left.retain(|id| !ids.contains(&id.0));
-            known.extend(found.into_iter().map(Sighted::known));
+            known.extend(found.into_iter().map(Held::known));
         }
         let mut found = indexed(store, &left).await?;
         if provenance == Provenance::All {
             let at: Vec<_> = found.iter().map(|k| (k.created_at, k.id)).collect();
             let rows = sighted(store.clickhouse(), &at).await?;
-            found = rows.into_iter().map(Sighted::known).collect();
+            found = rows.into_iter().map(Held::known).collect();
         }
         known.extend(found);
     }
     Ok(known)
 }
 
-/// Whether the read of `sightings` in `window` costs less than that of `ids` ids by the locator. Both are known before the
+/// Whether the read of `presence_changes` in `window` costs less than that of `ids` ids by the locator. Both are known before the
 /// read: the rows of the granules of the window; and for each id a granule in each part of `id_index`, then one in each
-/// part of `sightings` of its month, which has the mean of the parts of the months of the window.
+/// part of `presence_changes` of its month, which has the mean of the parts of the months of the window.
 async fn is_short(store: &Store, window: Window, ids: usize) -> Result<bool, Error> {
     if window.is_empty() {
         return Ok(false);
     }
     // The columns of the answer: database, table, parts, rows, marks; no row for no part.
-    let sql = "EXPLAIN ESTIMATE SELECT id FROM sightings WHERE created_at >= ? AND created_at < ?";
+    let sql =
+        "EXPLAIN ESTIMATE SELECT id FROM presence_changes WHERE created_at >= ? AND created_at < ?";
     let estimate = store.clickhouse().query(sql);
     let tables: Vec<(String, String, u64, u64, u64)> = estimate
         .bind(window.t_from)
@@ -170,7 +171,7 @@ async fn is_short(store: &Store, window: Window, ids: usize) -> Result<bool, Err
     // An id is in one month alone: with the parts of all of them, a few ids would have a range of many months read whole.
     let parts = parts.div_ceil(u64::from(window.month_count()).max(1));
     let ids = count(ids);
-    let second = ids.saturating_mul(parts).saturating_mul(SIGHTINGS_GRANULE);
+    let second = ids.saturating_mul(parts).saturating_mul(COPIES_GRANULE);
     let of_part = ids.saturating_mul(GRANULE);
     // The locator has a part at least: most pieces need no look at how many.
     if rows <= second.saturating_add(of_part.saturating_mul(ROWS_A_ROW)) {
@@ -188,12 +189,12 @@ async fn is_short(store: &Store, window: Window, ids: usize) -> Result<bool, Err
     Ok(rows <= second.saturating_add(first.saturating_mul(ROWS_A_ROW)))
 }
 
-/// The ids of `ids` that have a sighting in `window`.
-async fn within(store: &Store, window: Window, ids: &[EventId]) -> Result<Vec<Sighted>, Error> {
+/// The ids of `ids` that have a copy in `window`.
+async fn within(store: &Store, window: Window, ids: &[EventId]) -> Result<Vec<Held>, Error> {
     let data: Vec<u8> = ids.iter().flat_map(|id| id.0).collect();
     let (bytes, fields) = bytes_of(&data, 0);
     let sql = format!(
-        "SELECT created_at, id, any(kind) AS kind FROM sightings \
+        "SELECT created_at, id, any(kind) AS kind FROM presence_changes \
          PREWHERE created_at >= ? AND created_at < ? AND id IN ({bytes} \
          SELECT toFixedString(substring(bytes, n * 32 + 1, 32), 32) \
          FROM (SELECT arrayJoin(range(intDiv(length(bytes), 32))) AS n)) \
@@ -207,13 +208,13 @@ async fn within(store: &Store, window: Window, ids: &[EventId]) -> Result<Vec<Si
 }
 
 #[derive(clickhouse::Row, Deserialize)]
-struct Sighted {
+struct Held {
     created_at: u64,
     id: [u8; 32],
     kind: u16,
 }
 
-impl Sighted {
+impl Held {
     fn known(self) -> KnownId {
         KnownId {
             id: EventId(self.id),
@@ -223,11 +224,11 @@ impl Sighted {
     }
 }
 
-/// The ids of `keys`, each with its second, that have a sighting. An id is the hash of its event, `created_at` in it, so
+/// The ids of `keys`, each with its second, that have a copy. An id is the hash of its event, `created_at` in it, so
 /// a row with the id has the second of the key. The filter is the pair, so a key costs one or two granules in each
 /// part of its month at most, whatever the others are: with the seconds and the ids as two filters, one key in a second with a
 /// million rows makes every id of the read be looked for there, and who publishes chooses the second.
-async fn sighted(ch: &Client, keys: &[(u64, EventId)]) -> Result<Vec<Sighted>, Error> {
+async fn sighted(ch: &Client, keys: &[(u64, EventId)]) -> Result<Vec<Held>, Error> {
     if keys.is_empty() {
         return Ok(Vec::new());
     }
@@ -241,7 +242,7 @@ async fn sighted(ch: &Client, keys: &[(u64, EventId)]) -> Result<Vec<Sighted>, E
     let id = "toFixedString(substring(bytes, n * 40 + 9, 32), 32)";
     // The read method is for the memory, as in the key read (`fallback`).
     let sql = format!(
-        "SELECT created_at, id, any(kind) AS kind FROM sightings \
+        "SELECT created_at, id, any(kind) AS kind FROM presence_changes \
          PREWHERE id IN ({bytes} SELECT {id} {keys}) \
          WHERE (created_at, id) IN ({bytes} \
          SELECT reinterpretAsUInt64(substring(bytes, n * 40 + 1, 8)), {id} {keys}) \
@@ -261,7 +262,7 @@ struct Indexed {
 }
 
 /// Those of `ids` that `id_index` holds, by their first 8 bytes: an id made up from those of a stored one is no loss, as
-/// no relay has its event, and with `provenance = "off"` no sighting cites it.
+/// no relay has its event, and with `provenance = "off"` no copy cites it.
 async fn indexed(store: &Store, ids: &[EventId]) -> Result<Vec<KnownId>, Error> {
     if ids.is_empty() {
         return Ok(Vec::new());

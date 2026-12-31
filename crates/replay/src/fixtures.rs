@@ -2,7 +2,7 @@
 //! test corpus (docs/spec/code.md#tests).
 
 use bigbrotr_core::permit::{Pool, PoolKind};
-use bigbrotr_core::{Event, EventId, Kind, Method, PubKey, Received, RelayId, SessionId};
+use bigbrotr_core::{Event, EventId, Kind, Method, PubKey, Received, RelayId};
 use secp256k1::{Keypair, schnorr};
 
 /// The `created_at` of the first second of the generated events.
@@ -126,7 +126,6 @@ pub fn received(raw: Vec<u8>) -> Option<Received> {
     let len = u64::try_from(raw.len()).ok()?;
     Some(Received {
         relay: RelayId(0),
-        session: SessionId(0),
         method: Method::Req,
         access: bigbrotr_core::Access::Anon,
         raw: raw.into(),

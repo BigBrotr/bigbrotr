@@ -45,7 +45,7 @@ use super::restore::through;
 const OCT: u64 = 1_727_740_800;
 
 /// A record as collect writes it with 20 signed events in each of 2024-10, 2024-11 and 2024-12: three partitions of
-/// `events` and of `sightings`.
+/// `events` and of `presence_changes`.
 async fn seed(db: &TempDb) {
     let mut events = Vec::new();
     for month in [OCT, NOV, DEC] {
@@ -211,7 +211,7 @@ async fn verify_order() {
     let second = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
     let m2 = manifest(&target, &second.id).await;
     let pairs = |month: &str| {
-        ["events", "sightings"]
+        ["events", "presence_changes"]
             .map(|t| (t.to_owned(), month.to_owned()))
             .into()
     };
@@ -265,8 +265,10 @@ async fn every_partition_gets_a_turn() {
     let all = done(&db, &collect, &target, None, Scope::All).await;
     assert!(all.ok, "{all:?}");
     let order = proven(&all);
-    let month = ("sightings".to_owned(), "202411".to_owned());
-    assert_eq!(order[1], month, "{order:?}");
+    let month = ("presence_changes".to_owned(), "202411".to_owned());
+    let place = order.iter().position(|p| *p == month).unwrap();
+    let before = &order[..place];
+    assert!(!before.is_empty(), "{order:?}");
     // A merge would take the damaged part out of the backups of the next days.
     let stop = format!("SYSTEM STOP MERGES {}.{}", db.name(), month.0);
     db.clickhouse().query(&stop).execute().await.unwrap();
@@ -291,20 +293,23 @@ async fn every_partition_gets_a_turn() {
         ((of.bases, of.increments), step)
     };
     let changed = || vec![month.1.clone()];
+    for older in before {
+        let (copied, doc) = step().await;
+        assert_eq!(copied, (Vec::new(), changed()));
+        assert_eq!((proven(&doc), doc.ok), (vec![older.clone()], true));
+    }
     let (copied, doc) = step().await;
     assert_eq!(copied, (Vec::new(), changed()));
-    assert_eq!((proven(&doc), doc.ok), (order[..1].to_vec(), true));
-    let (copied, doc) = step().await;
-    assert_eq!(copied, (Vec::new(), changed()));
-    assert_eq!((proven(&doc), doc.ok), (order[1..2].to_vec(), false));
+    assert_eq!((proven(&doc), doc.ok), (vec![month.clone()], false));
     let bad = &doc.partitions[0];
-    assert_eq!(bad.chain, 2);
+    assert_eq!(usize::try_from(bad.chain).unwrap(), place + 1);
     let detail = bad.detail.as_deref().unwrap();
     assert!(detail.starts_with("file: "), "{bad:?}");
 
     let (copied, doc) = step().await;
     assert_eq!(copied, (changed(), Vec::new()));
-    assert_eq!((proven(&doc), doc.ok), (order[1..3].to_vec(), true));
+    let both = order[place..place + 2].to_vec();
+    assert_eq!((proven(&doc), doc.ok), (both, true));
     clean(&target).await;
 }
 
@@ -1798,8 +1803,8 @@ async fn verify_all_goes_on() {
     insert(&db, NOV, 3, 10).await;
     let backup = run(db.store(), &target, plan(start())).await.unwrap();
     let mut m = manifest(&target, &backup.id).await;
-    // The five partitions of the box: the months of `events` and `sightings`, and one more.
-    let of_events = |t: &str| t == "events" || t == "sightings";
+    // The five partitions of the box: the months of `events` and `presence_changes`, and one more.
+    let of_events = |t: &str| t == "events" || t == "presence_changes";
     let one = m.tables.iter().position(|e| !of_events(&e.table)).unwrap();
     let mut i = 0;
     m.tables.retain(|e| {
