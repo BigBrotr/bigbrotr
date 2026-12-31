@@ -3,6 +3,7 @@
 //! sends none.
 
 mod arrival_spread;
+mod live_arrival;
 
 /// The statistics that maintain counts by these files.
 pub const COUNTS: &[&Count] = &[&arrival_spread::COUNT];
@@ -19,10 +20,23 @@ pub struct Count {
     pub columns: &'static [(&'static str, &'static str, &'static str)],
     /// So many days after an event came, all that its row says of it is known, and the event counts.
     pub waits_days: u16,
+    /// What the statement reads.
+    pub reads: &'static Source,
     /// Writes the rows of the events that came first from `{first}` to `{last}`, of one piece of the record: the number
     /// of the statement `{fill}`, the day, the columns, and how many events. One piece and one day after the other give
     /// the same sums as all in one.
     pub insert: &'static str,
+}
+
+/// A view of the record by which counts read it, one piece after the other.
+#[derive(Debug)]
+pub struct Source {
+    /// The table of the record that it is of: a count of all goes through its partitions, the months of `created_at`.
+    pub table: &'static str,
+    /// The statement that makes the view.
+    pub view: &'static str,
+    /// The second of `created_at` in the middle of a piece that did not fit in the memory of a statement.
+    pub middle: &'static str,
 }
 
 impl Count {

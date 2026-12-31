@@ -3,10 +3,10 @@
 //! one record of how far a table is, so nothing else can say something other than the rows.
 
 use bigbrotr_core::clock;
-use bigbrotr_core::questions::Count;
+use bigbrotr_core::questions::{Count, Source};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
+use crate::migrations::{self, fingerprint};
 use crate::{Error, Store, ch_error};
 
 /// The statement that makes the table of `count`.
@@ -67,8 +67,6 @@ fn quoted(text: &str) -> String {
 pub struct Counted {
     /// The last closed day of which the table has all, days since 1970-01-01.
     pub day: u16,
-    /// That day at the start of the count of all that the numbers come from.
-    pub began: u16,
     /// Of a count of all on its way: the last month of `created_at` that it has, as a partition value.
     pub month: Option<u32>,
     /// The version of the relay map.
@@ -77,8 +75,17 @@ pub struct Counted {
     pub rule: u64,
     pub fills: Vec<u64>,
     pub rows: u64,
-    /// The events that did not fit in the memory of a statement.
-    pub left_out: Vec<String>,
+}
+
+impl Counted {
+    /// The UTC day on which the count of all began that the numbers come from: the one of its first statement.
+    pub fn began(&self) -> u16 {
+        let first = self
+            .fills
+            .first()
+            .map(|fill| u16::try_from(fill >> RANDOM_BITS));
+        first.and_then(Result::ok).unwrap_or(self.day)
+    }
 }
 
 /// The rows of a table in `counted`.
@@ -98,27 +105,35 @@ struct Row {
     state: i8,
     at: i64,
     day: u16,
-    began: u16,
     month: Option<u32>,
     map: u32,
     rule: u64,
     fills: Vec<u64>,
     rows: u64,
-    left_out: Vec<String>,
 }
 
 const STANDS: i8 = 1;
 const COMING: i8 = 2;
 
-/// The first bytes of the hash of the statement: the numbers of two statements do not add.
+const RANDOM_BITS: u32 = 47;
+
+/// The number of a statement that is sent at `ms`, Unix ms: its UTC day before bits of `random`, so that one of an older day
+/// is smaller.
+pub fn number(ms: i64, random: u64) -> u64 {
+    ms.div_euclid(86_400_000).cast_unsigned() << RANDOM_BITS | random >> (u64::BITS - RANDOM_BITS)
+}
+
+/// What `count` counts, as one number: by its statement, the view that this reads, and the view of what removals took. The
+/// numbers of two rules do not add.
 pub fn rule(count: &Count) -> u64 {
-    let hash = Sha256::digest(count.insert);
+    let removed = migrations::view("removed_whole", &[]);
+    let hash = fingerprint::hash(&[count.insert, count.reads.view, &removed].join("; "));
     (hash.iter().take(8)).fold(0, |n, byte| n << 8 | u64::from(*byte))
 }
 
 impl Counts {
     pub async fn read(store: &Store, count: &Count) -> Result<Counts, Error> {
-        let sql = "SELECT table, state, at, day, began, month, map, rule, fills, rows, left_out FROM counted FINAL \
+        let sql = "SELECT table, state, at, day, month, map, rule, fills, rows FROM counted FINAL \
                    WHERE table = ?";
         let rows = store.clickhouse().query(sql).bind(count.table).fetch_all();
         let rows: Vec<Row> = rows.await.map_err(ch_error("read what counts"))?;
@@ -131,13 +146,11 @@ impl Counts {
             }
             let counted = Some(Counted {
                 day: row.day,
-                began: row.began,
                 month: row.month,
                 map: row.map,
                 rule: row.rule,
                 fills: row.fills,
                 rows: row.rows,
-                left_out: row.left_out,
             });
             match row.state {
                 STANDS => counts.stands = counted,
@@ -158,13 +171,11 @@ impl Counts {
                 state,
                 at: self.at,
                 day: of.day,
-                began: of.began,
                 month: of.month,
                 map: of.map,
                 rule: of.rule,
                 fills: of.fills,
                 rows: of.rows,
-                left_out: of.left_out,
             }
         };
         let (stands, coming) = (row(STANDS, &self.stands), row(COMING, &self.coming));
@@ -207,14 +218,19 @@ pub async fn sweep(store: &Store, count: &Count, before: u64) -> Result<(), Erro
     Ok(())
 }
 
-/// The first month of `created_at` after `after` that has sightings, or whose sightings a removal took, as a partition value.
-pub async fn next_month(store: &Store, after: Option<u32>) -> Result<Option<u32>, Error> {
+/// The first month of `created_at` after `after` of which `source` has rows, or from which a removal took them, as a partition
+/// value.
+pub async fn next_month(
+    store: &Store,
+    source: &Source,
+    after: Option<u32>,
+) -> Result<Option<u32>, Error> {
     let sql = "SELECT month FROM ( \
                  SELECT toUInt32(partition) AS month FROM system.parts \
-                 WHERE database = currentDatabase() AND table = 'sightings' AND active \
+                 WHERE database = currentDatabase() AND table = ? AND active \
                  UNION ALL SELECT arrayJoin(months) FROM removed_whole) \
                WHERE month > ? OR ? ORDER BY month LIMIT 1";
-    let query = store.clickhouse().query(sql);
+    let query = store.clickhouse().query(sql).bind(source.table);
     let month = query.bind(after.unwrap_or(0)).bind(after.is_none());
     month
         .fetch_optional()
@@ -222,11 +238,15 @@ pub async fn next_month(store: &Store, after: Option<u32>) -> Result<Option<u32>
         .map_err(ch_error("read the months of the record"))
 }
 
-/// All that removals took whole so far, as one number: another one means that one more took something.
-pub async fn gone(store: &Store) -> Result<u64, Error> {
-    let sql = "SELECT cityHash64(arraySort(months), arraySort(kinds)) FROM removed_whole";
-    let gone = store.clickhouse().query(sql).fetch_one().await;
-    gone.map_err(ch_error("read what removals took"))
+/// What a piece of `count` begins from, as one number: all that removals took whole so far, and when it was last written what
+/// counts. Another number means that the piece read what is not there any more, or would write over what it did not read.
+pub async fn ground(store: &Store, count: &Count) -> Result<u64, Error> {
+    let sql = "SELECT cityHash64(arraySort(months), arraySort(kinds), (SELECT max(at) FROM counted WHERE table = ?)) \
+               FROM removed_whole";
+    let ground = (store.clickhouse().query(sql).bind(count.table)).fetch_one();
+    ground
+        .await
+        .map_err(ch_error("read what removals took and what counts"))
 }
 
 /// The version of the relay map in the record.
@@ -236,40 +256,45 @@ pub async fn map(store: &Store) -> Result<u32, Error> {
     map.map_err(ch_error("read the version of the relay map"))
 }
 
-/// The statement that gives a count of all what the record cannot give any more, because a removal took it after it had
-/// counted: the rows of the days `{first}` to `{last}` and of the partition `{month}`, or of each one with a null. They are
-/// those that count now. When none do, as after a restore, they are the copy that the removal of `{month}` wrote: it is
-/// older than the count of all, so it goes whole with its month, and a null has none.
-pub fn kept(count: &Count, stands: bool) -> String {
-    let table = count.table;
-    let of_stands = format!(
-        "SELECT {{fill:UInt64}}, {names} FROM {table} \
+/// The statement that gives a count of all what a removal took from the record after it had counted: of the rows that count
+/// now, those of the days `{first}` to `{last}` and of the partition `{month}`, a null: of each one.
+pub fn taken_from_rows(count: &Count) -> String {
+    format!(
+        "INSERT INTO {table} SELECT {{fill:UInt64}}, {names} FROM {table} \
          WHERE fill IN ({named}) AND day BETWEEN {{first:Date}} AND {{last:Date}} \
            AND ({{month:Nullable(UInt32)}} IS NULL OR {PARTITION} = {{month:Nullable(UInt32)}}) \
            AND (has((SELECT months FROM removed_whole), {PARTITION}) \
                 OR arrayExists(k -> k.1 = kind AND day <= k.2 AND (k.3 = 0 OR toYYYYMM(month) < k.3), \
                                (SELECT kinds FROM removed_whole)))",
+        table = count.table,
         names = count.names(),
-        named = self::stands(table),
-    );
+        named = stands(count.table),
+    )
+}
+
+/// `taken_from_rows` when no row counts any more, as after a restore: the copy that the removal of `{month}` wrote. It is
+/// older than the count of all, so it goes whole with its month, and a null has none.
+pub fn taken_from_copies(count: &Count) -> String {
     let types: Vec<&str> = count.columns.iter().map(|(_, kind, _)| *kind).collect();
     let places: Vec<String> = (2..types.len() + 4).map(|n| format!("r.{n}")).collect();
     // No condition on a value of the copied row: the engine would look at it before the name of the table, and the row of
     // another table does not have this form.
-    let of_copy = format!(
-        "SELECT {{fill:UInt64}}, {places} \
+    format!(
+        "INSERT INTO {table} SELECT {{fill:UInt64}}, {places} \
          FROM (SELECT CAST(row, 'Tuple(UInt64, Date, {types}, Int64)') AS r FROM prune_stats \
                WHERE tbl = '{table}' AND row != '' AND month = {{month:Nullable(UInt32)}} \
                  AND has((SELECT months FROM removed_whole), month) \
                  AND (month, at) IN (SELECT month, max(at) FROM prune_stats \
                                      WHERE tbl = '{table}' AND row = '' GROUP BY month))",
+        table = count.table,
         places = places.join(", "),
         types = types.join(", "),
-    );
-    let kept = if stands { of_stands } else { of_copy };
-    format!("INSERT INTO {table} {kept}")
+    )
 }
 
 /// The partition value of a `month` that is a `Date`.
 const PARTITION: &str =
     "multiIf(month < '2020-01-01', 0, month >= '2040-01-01', 1, toYYYYMM(month))";
+
+#[cfg(test)]
+mod tests;

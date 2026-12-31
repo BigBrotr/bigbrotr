@@ -17,7 +17,7 @@ use super::failed::{self, Piece};
 use super::rebuild::{Ended, Leaving, Said, Tell};
 use super::run::{Job, Session};
 use crate::Error;
-use crate::count::{self, Counter};
+use crate::count::{self, Before, Counter};
 
 /// The count of the table `name`; `None`: an old job counts it.
 pub(super) fn of(name: &str) -> Option<&'static Count> {
@@ -89,7 +89,7 @@ async fn state(
     let row = match stands {
         Some(stands) => Derived {
             done_ins: stands.day.into(),
-            epoch: stands.began.into(),
+            epoch: stands.began().into(),
             canon: i32::try_from(stands.map).unwrap_or(i32::MAX),
             ..Derived::first(count.table, State::Ok, clock::now())
         },
@@ -122,13 +122,19 @@ pub(super) async fn asked(
     tell: Tell<'_>,
 ) -> Result<Option<(Ended, u64)>, Error> {
     let (session, counter) = (Session::open(job).await?, counter(job, closed)?);
+    let today = Day::try_from(clock::now_ms().div_euclid(86_400_000));
     tell(Said::Begins {
-        epoch: closed,
+        epoch: today.unwrap_or(closed),
         day: closed,
         months: None,
     });
     statistics::forget(job.store, count.table, drop).await?;
-    counter.again(count, drop.is_empty()).await?;
+    let before = if drop.is_empty() {
+        Before::Stands
+    } else {
+        Before::Goes
+    };
+    counter.again(count, before).await?;
     loop {
         let start = Instant::now();
         match counter.piece(count).await? {
@@ -136,8 +142,7 @@ pub(super) async fn asked(
                 month,
                 took: start.elapsed(),
             }),
-            count::Piece::Again => tell(Said::Again),
-            count::Piece::Days => {}
+            count::Piece::Again | count::Piece::Days => {}
             count::Piece::All | count::Piece::Nothing => break,
         }
     }
@@ -148,7 +153,7 @@ pub(super) async fn asked(
     Ok(stands.map(|stands| {
         let ended = Ended {
             table: count.table,
-            epoch: stands.began.into(),
+            epoch: stands.began().into(),
             day: stands.day.into(),
             not_counted: drop.to_vec(),
         };

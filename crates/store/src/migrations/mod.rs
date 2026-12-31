@@ -18,7 +18,7 @@
 //! (`rewrite`).
 
 mod cmd;
-mod fingerprint;
+pub(crate) mod fingerprint;
 mod kinds;
 mod limits;
 mod lock;

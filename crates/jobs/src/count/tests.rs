@@ -3,7 +3,7 @@
 use bigbrotr_core::questions::COUNTS;
 use bigbrotr_store::counted::{self, Counted, Counts};
 
-use super::{Next, Range, next, number};
+use super::{Next, Range, next};
 
 // Property: a range is cut until each part is one event, no event is in two parts, and none is left out. Source of truth:
 // the events written here, with the smallest and the largest value of each side.
@@ -40,14 +40,13 @@ fn a_range_is_cut_down_to_one_event() {
 }
 
 // Property: what a count does next, in each state that a run, a kill or a change of the relay map leaves. The new days go
-// first; a count of all goes on with its own map; another map alone begins one count of all for a closed day. Source of
+// first; a count of all goes on with its own map; another map, nothing that stands and another rule begin one. Source of
 // truth: the states written here.
 #[test]
-fn the_days_go_before_a_count_of_all_and_a_map_makes_one_a_day() {
+fn the_days_go_before_a_count_of_all() {
     let count = COUNTS[0];
-    let of = |day, began, map| Counted {
+    let of = |day, map| Counted {
         day,
-        began,
         map,
         rule: counted::rule(count),
         ..Counted::default()
@@ -55,34 +54,24 @@ fn the_days_go_before_a_count_of_all_and_a_map_makes_one_a_day() {
     let old = |of: Counted| Counted { rule: 1, ..of };
     let half = Counted {
         month: Some(202_603),
-        ..of(9, 9, 1)
+        ..of(9, 1)
     };
     let does = |stands: Option<Counted>, coming: Option<Counted>, map| {
         let mut counts = Counts::default();
         (counts.stands, counts.coming) = (stands, coming);
         next(count, &counts, 10, map)
     };
-    let new = Next::All(of(10, 10, 2));
+    let new = Next::All(of(10, 2));
     assert_eq!(does(None, None, 2), new);
-    assert_eq!(does(Some(of(10, 3, 2)), None, 2), Next::Nothing);
+    assert_eq!(does(Some(of(10, 2)), None, 2), Next::Nothing);
     assert_eq!(
-        does(Some(of(9, 3, 1)), Some(half.clone()), 2),
-        Next::Days(of(9, 3, 1))
+        does(Some(of(9, 1)), Some(half.clone()), 2),
+        Next::Days(of(9, 1))
     );
     assert_eq!(
-        does(Some(of(10, 3, 1)), Some(half.clone()), 2),
+        does(Some(of(10, 1)), Some(half.clone()), 2),
         Next::All(half.clone())
     );
-    assert_eq!(does(Some(of(10, 3, 1)), None, 2), new);
-    assert_eq!(does(Some(of(10, 10, 1)), None, 2), Next::Nothing);
-    assert_eq!(does(Some(old(of(10, 10, 2))), Some(old(half)), 2), new);
-}
-
-// Property: the number of a statement of an older day is smaller, so a sweep by the number spares what is new. Source of
-// truth: the times written here.
-#[test]
-fn a_number_grows_with_its_day() {
-    const DAY: i64 = 86_400_000;
-    assert!(number(20_000 * DAY - 1, u64::MAX) < number(20_000 * DAY, 0));
-    assert_ne!(number(5, 1 << 20), number(5, 1 << 21));
+    assert_eq!(does(Some(of(10, 1)), None, 2), new);
+    assert_eq!(does(Some(old(of(10, 2))), Some(old(half)), 2), new);
 }

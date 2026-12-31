@@ -1,8 +1,8 @@
 //! The count of `core::questions::arrival_spread`: an event counts once, whatever happens between two statements.
 
 use bigbrotr_core::Level;
-use bigbrotr_core::questions::{COUNTS, Count};
-use bigbrotr_jobs::count::{Counter, Piece};
+use bigbrotr_core::questions::{COUNTS, Count, Source};
+use bigbrotr_jobs::count::{Before, Counter, Piece};
 use bigbrotr_store::Store;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::Turns;
@@ -45,11 +45,15 @@ async fn uncounted() -> Rig {
     rig
 }
 
-/// Does all that the table lacks with the closed day `closed`, and says what each piece did.
+/// Does all that the table lacks with the closed day of `counter`, and says what each piece did.
 async fn bring(counter: Counter<'_>) -> Vec<Piece> {
+    bring_by(counter, count()).await
+}
+
+async fn bring_by(counter: Counter<'_>, count: &Count) -> Vec<Piece> {
     let mut did = Vec::new();
     loop {
-        match counter.piece(count()).await.unwrap() {
+        match counter.piece(count).await.unwrap() {
             Piece::Nothing => return did,
             piece => did.push(piece),
         }
@@ -209,7 +213,10 @@ async fn an_event_counts_once_by_its_relays_and_its_time() {
     assert_eq!(rig.read(ROWS).await, expected);
     assert_eq!(rig.read(&direct(D)).await, expected);
 
-    counter(store, D).again(count(), true).await.unwrap();
+    counter(store, D)
+        .again(count(), Before::Stands)
+        .await
+        .unwrap();
     assert_eq!(bring(counter(store, D)).await, months);
     assert_eq!(rig.read(ROWS).await, expected);
 }
@@ -243,7 +250,7 @@ async fn removals_during_a_long_count() {
         turns: Some(&turns),
         ..counter(store, D + 1)
     };
-    counting.again(count(), true).await.unwrap();
+    counting.again(count(), Before::Stands).await.unwrap();
     let removals = async {
         for kind in [6, 7, 16] {
             let _turn = turns.take().await;
@@ -255,14 +262,17 @@ async fn removals_during_a_long_count() {
         }
     };
     let (did, ()) = tokio::join!(bring(counting), removals);
+    assert_eq!(rig.read(ROWS).await, before, "{did:?}");
     let again = did.iter().filter(|piece| **piece == Piece::Again).count();
     assert!((1..=5).contains(&again), "{did:?}");
-    assert_eq!(rig.read(ROWS).await, before);
 
     write(9).await;
     assert_eq!(bring(counter(store, D + 9)).await, [Piece::Days]);
     assert_eq!(rig.read(ROWS).await, before);
-    counter(store, D + 9).again(count(), true).await.unwrap();
+    counter(store, D + 9)
+        .again(count(), Before::Stands)
+        .await
+        .unwrap();
     bring(counter(store, D + 9)).await;
     assert_eq!(rig.read(ROWS).await, before);
 
@@ -292,6 +302,69 @@ async fn prune_kind(rig: &Rig, kind: u16) {
     };
     let pruned = prune::apply(rig.db.store(), removal, Some(&kind.to_string()), false).await;
     pruned.unwrap();
+}
+
+// Property: who asks for a count of all in the middle of a piece gets it: the piece says nothing of what counts, and the
+// numbers that the request took away do not stand again. Source of truth: the rows before, without those of the kind that
+// left the record and that only the numbers of before still had.
+#[tokio::test]
+async fn a_request_in_the_middle_of_a_piece_is_done() {
+    let rig = uncounted().await;
+    for kind in [6, 7] {
+        live(&rig, kind, kind.into(), NOON, &on(2, 5)).await;
+    }
+    let store = rig.db.store();
+    bring(counter(store, D)).await;
+    rig.checkpoint("arrival_spread", D, "ok").await;
+    let before = rig.read(ROWS).await;
+    prune_kind(&rig, 6).await;
+
+    let turns = Turns::default();
+    let counting = Counter {
+        turns: Some(&turns),
+        ..counter(store, D)
+    };
+    counting.again(count(), Before::Stands).await.unwrap();
+    let request = async {
+        loop {
+            // With the turn held no statement of a piece runs: a row that nothing names is of one that is half done.
+            let _turn = turns.take().await;
+            let half = "SELECT count() FROM arrival_spread WHERE fill NOT IN (SELECT arrayJoin(fills) FROM counted FINAL)";
+            if rig.read(half).await != ["0"] {
+                return counting.again(count(), Before::Goes).await.unwrap();
+            }
+        }
+    };
+    let (did, ()) = tokio::join!(bring(counting), request);
+    assert_eq!(rig.read(ROWS).await, before[1..], "{did:?}");
+}
+
+// Property: with another text of the view that says what a live arrival is, all is counted again, so no number of the old
+// text is added to one of the new. Source of truth: the two events written here, of which the old text has one.
+#[tokio::test]
+async fn another_text_of_the_view_counts_all_again() {
+    let rig = uncounted().await;
+    live(&rig, 1, 1, NOON, &on(2, 5)).await;
+    live(&rig, 1, 2, NOON, &on(1, 0)).await;
+    let first = u64::try_from(FIRST).unwrap();
+    let asked = row(1, 2, NOON, 11, "req", 0, NOON * 1_000 + 5, first);
+    sightings(&rig, &[asked]).await;
+    let store = rig.db.store();
+    let months = bring(counter(store, D)).await;
+    let line = |n: u8| [format!("2026-12-01 1 2 8 {FIRST} {n}")];
+    assert_eq!(rig.read(ROWS).await, line(1));
+
+    let live_alone = "('live', 'live_auth')";
+    let with_req = "('live', 'live_auth', 'req')";
+    let view = count().reads.view.replace(live_alone, with_req);
+    rig.ch(&view.replace("bigbrotr.", "")).await;
+    let reads = Box::leak(Box::new(Source {
+        view: view.leak(),
+        ..*count().reads
+    }));
+    let other = Count { reads, ..*count() };
+    assert_eq!(bring_by(counter(store, D), &other).await, months);
+    assert_eq!(rig.read(ROWS).await, line(2));
 }
 
 // Property: 60,000 events of one second, beside ten times as many of other days, do not fit one statement of the memory
@@ -340,9 +413,4 @@ async fn a_second_that_does_not_fit_is_cut() {
     let sent = sent(&rig, "arrival_spread", 4).await;
     assert!(sent.iter().any(|statement| statement.code == 241));
     assert!(sent.len() < 40, "{} statements", sent.len());
-    assert_eq!(
-        rig.read("SELECT arrayJoin(left_out) FROM counted FINAL")
-            .await,
-        [""; 0]
-    );
 }

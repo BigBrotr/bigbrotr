@@ -1,8 +1,9 @@
 //! Counts the statistics of `core::questions` from the record, one piece after the other: the closed days that a table lacks,
 //! then, when it needs one, a month of a count of all. Each `INSERT` has a number of its own, and the last thing that a
 //! piece does is to name its numbers in `counted`. Before that nothing changed for a reader, so a piece that is killed at
-//! any of its statements is counted again, and nothing twice; and it takes no lock, because two that run at once name two
-//! right answers. The table counts on by its old rows until a count of all ends.
+//! any of its statements is counted again, and nothing twice. It takes no lock: of two that run at once the first one names
+//! its numbers, and the other sees that and does its piece again. The table counts on by its old rows until a count of all
+//! ends.
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
@@ -22,14 +23,6 @@ use crate::Error;
 const DAY_MS: i64 = 86_400_000;
 /// How often a piece that waits asks the governor again.
 const ASKS_EVERY: Duration = Duration::from_secs(1);
-
-/// The second of `created_at` in the middle of a piece, by a sample of its arrivals. It reads no id and groups nothing, so it
-/// fits where the piece did not.
-const MIDDLE: &str = "\
-SELECT arraySort(groupArraySample(999)(created_at) AS some)[intDiv(length(some) + 1, 2)]
-FROM sightings
-WHERE created_at BETWEEN {from_s:UInt64} AND {to_s:UInt64} AND method IN ('live', 'live_auth') AND src = 0
-  AND ({first:Date} = toDate(0) OR ins BETWEEN toUInt16({first:Date}) AND toUInt16({last:Date}) + 1)";
 
 /// Who counts, up to which day.
 #[derive(Clone, Copy)]
@@ -51,10 +44,19 @@ pub enum Piece {
     Month(u32),
     /// A count of all is in the place of the numbers before it.
     All,
-    /// A removal took a part of what the piece read: it is counted again without that.
+    /// A removal took a part of what the piece read, or another writer said meanwhile what counts: it is counted again.
     Again,
     /// The table lacks nothing.
     Nothing,
+}
+
+/// What becomes of the numbers of now when all is counted again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Before {
+    /// They count until the end, and what a removal took from the record comes from them.
+    Stands,
+    /// Nothing counts until the end.
+    Goes,
 }
 
 /// Whether `count` has something to do with the closed day `closed`.
@@ -73,7 +75,7 @@ enum Next {
 }
 
 /// The days first, by the map that the table is of, so no page waits for a count of all. All is counted again when nothing
-/// stands, when the statement is another one, and when the relay map is, for that at most once for each closed day.
+/// stands, by another rule, and by another relay map: of these no stranger brings more than one in `canon::RELOAD_AGE`.
 fn next(count: &Count, counts: &Counts, closed: u16, map: u32) -> Next {
     let rule = counted::rule(count);
     let of_this_rule =
@@ -82,7 +84,7 @@ fn next(count: &Count, counts: &Counts, closed: u16, map: u32) -> Next {
     match (stands, coming) {
         (Some(stands), _) if stands.day < closed => Next::Days(stands),
         (_, Some(coming)) => Next::All(coming),
-        (Some(stands), None) if stands.map == map || stands.began == closed => Next::Nothing,
+        (Some(stands), None) if stands.map == map => Next::Nothing,
         _ => Next::All(from_nothing(count, closed, map)),
     }
 }
@@ -91,7 +93,6 @@ fn next(count: &Count, counts: &Counts, closed: u16, map: u32) -> Next {
 fn from_nothing(count: &Count, closed: u16, map: u32) -> Counted {
     Counted {
         day: closed,
-        began: closed,
         map,
         rule: counted::rule(count),
         ..Counted::default()
@@ -101,9 +102,10 @@ fn from_nothing(count: &Count, closed: u16, map: u32) -> Counted {
 impl Counter<'_> {
     /// Does the next piece of `count`.
     pub async fn piece(&self, count: &Count) -> Result<Piece, Error> {
+        // Before all that the piece reads.
+        let ground = counted::ground(self.store, count).await?;
         let mut counts = Counts::read(self.store, count).await?;
         let map = counted::map(self.store).await?;
-        let gone = counted::gone(self.store).await?;
         let did = match next(count, &counts, self.closed, map) {
             Next::Nothing => return Ok(Piece::Nothing),
             Next::Days(mut stands) => {
@@ -114,7 +116,7 @@ impl Counter<'_> {
                 Piece::Days
             }
             Next::All(mut coming) => {
-                let month = counted::next_month(self.store, coming.month).await?;
+                let month = counted::next_month(self.store, count.reads, coming.month).await?;
                 // After its last month the days that closed meanwhile.
                 let (days, range) = match month {
                     Some(month) => ((0, coming.day), Range::of_month(month)?),
@@ -122,8 +124,12 @@ impl Counter<'_> {
                 };
                 if days.0 <= days.1 {
                     self.fill(count, &mut coming, days, range).await?;
-                    let stands = counts.stands.is_some();
-                    self.keep(count, &mut coming, days, month, stands).await?;
+                    let taken = if counts.stands.is_some() {
+                        counted::taken_from_rows(count)
+                    } else {
+                        counted::taken_from_copies(count)
+                    };
+                    self.keep(count, &mut coming, days, month, &taken).await?;
                 }
                 coming.month = month;
                 if let Some(month) = month {
@@ -137,57 +143,56 @@ impl Counter<'_> {
             }
         };
         // A removal says what it takes before it takes the first row, and a statement reads the parts that it opened to
-        // their end: so with nothing more gone, all that was read was whole.
-        if counted::gone(self.store).await? != gone {
+        // their end: so on the same ground all that was read was whole. Between this look and the write stands no lock:
+        // what another one writes in that moment is lost, a piece of it is counted again, and a request (`again`) is not
+        // done.
+        if counted::ground(self.store, count).await? != ground {
             return Ok(Piece::Again);
         }
         counts.write(self.store, count).await?;
         if !matches!(did, Piece::Month(_)) {
             // A reader that began before can still read what counted then.
             let yesterday = clock::now_ms() - DAY_MS;
-            counted::sweep(self.store, count, number(yesterday, 0)).await?;
+            counted::sweep(self.store, count, counted::number(yesterday, 0)).await?;
         }
         Ok(did)
     }
 
-    /// Asks for a count of all, which the next pieces do. `keeps`: with what a removal took from the record; without it
-    /// nothing counts until the end.
-    pub async fn again(&self, count: &Count, keeps: bool) -> Result<(), Error> {
+    /// Asks for a count of all, which the next pieces do.
+    pub async fn again(&self, count: &Count, before: Before) -> Result<(), Error> {
         let mut counts = Counts::read(self.store, count).await?;
-        counts.coming = Some(from_nothing(
-            count,
-            self.closed,
-            counted::map(self.store).await?,
-        ));
-        counts.stands = counts.stands.filter(|_| keeps);
+        let map = counted::map(self.store).await?;
+        counts.coming = Some(from_nothing(count, self.closed, map));
+        if before == Before::Goes {
+            counts.stands = None;
+        }
         Ok(counts.write(self.store, count).await?)
     }
 
     /// Adds what counted on the days `first` to `last` before a removal took it from the record, of one month of `created_at`
-    /// or of all (`counted::kept`).
+    /// or of all, by the statement `taken`.
     async fn keep(
         &self,
         count: &Count,
         to: &mut Counted,
         (first, last): (u16, u16),
         month: Option<u32>,
-        stands: bool,
+        taken: &str,
     ) -> Result<(), Error> {
-        let fill = number(clock::now_ms(), RandomState::new().hash_one(month));
-        let kept = self
-            .store
-            .job_query(&counted::kept(count, stands), count.table)?;
-        let kept = kept.param("fill", fill).param("month", month);
-        let kept = kept
+        let fill = counted::number(clock::now_ms(), RandomState::new().hash_one(month));
+        let taken = self.store.job_query(taken, count.table)?;
+        let taken = taken.param("fill", fill).param("month", month);
+        let taken = taken
             .param("first", came(count, first))
             .param("last", came(count, last));
-        self.send(count, kept, false).await?;
+        self.send(count, taken, Bulk::MayStart).await?;
         self.add(count, to, vec![fill]).await
     }
 
     /// Counts the events of `range` on the days `first` to `last`, or on every day to `last` with a `first` of 0, and adds
-    /// the numbers of the statements to `to`. A statement that has not enough memory is cut in two; one event that has not
-    /// is named in `left_out`, and the others count.
+    /// the numbers of the statements to `to`. A statement that has not enough memory is cut in two, down to one event: that
+    /// has no more rows than there are addresses, so one that does not fit is an error of this host and no work of a
+    /// stranger.
     async fn fill(
         &self,
         count: &Count,
@@ -195,6 +200,13 @@ impl Counter<'_> {
         (first, last): (u16, u16),
         range: Range,
     ) -> Result<(), Error> {
+        // The new days go on past the history guard. A count of all ends there, so that it holds up no job that frees the
+        // disk.
+        let needs = if first > 0 {
+            Bulk::Days
+        } else {
+            Bulk::MayStart
+        };
         let (mut waiting, mut fills) = (vec![range], Vec::new());
         while let Some(range) = waiting.pop() {
             let query = |sql| -> Result<Query, Error> {
@@ -204,22 +216,24 @@ impl Counter<'_> {
                     .param("first", came(count, first));
                 Ok(range.of(query.param("last", came(count, last))))
             };
-            let fill = number(clock::now_ms(), RandomState::new().hash_one(range));
+            let fill = counted::number(clock::now_ms(), RandomState::new().hash_one(range));
             let sent = self
-                .send(count, query(count.insert)?.param("fill", fill), first > 0)
+                .send(count, query(count.insert)?.param("fill", fill), needs)
                 .await;
             match sent {
                 Ok(()) => fills.push(fill),
                 Err(Error::Store(e)) if e.is_over_memory() => {
                     let (from, end) = range.seconds;
-                    let middle = match from < end {
-                        true => query(MIDDLE)?.fetch_one().await.map_err(failed(count))?,
-                        false => from,
+                    let middle = if from < end {
+                        let middle = query(count.reads.middle)?.fetch_one().await;
+                        middle.map_err(failed(count))?
+                    } else {
+                        from
                     };
-                    match range.halves(middle) {
-                        Some((one, two)) => waiting.extend([two, one]),
-                        None => to.left_out.push(format!("{from}:{:016x}", range.ids.0)),
-                    }
+                    let Some((one, two)) = range.halves(middle) else {
+                        return Err(Error::Store(e));
+                    };
+                    waiting.extend([two, one]);
                 }
                 Err(e) => return Err(e),
             }
@@ -233,9 +247,10 @@ impl Counter<'_> {
         Ok(())
     }
 
-    /// Sends one statement once the governor lets it go. The new days go on past the history guard and a count of all ends
-    /// there, so that it holds up no job that frees the disk; that of a person waits.
-    async fn send(&self, count: &Count, query: Query, days: bool) -> Result<(), Error> {
+    /// Sends one statement once the governor gives the go-ahead `needs`. Where only the new days may go on, a job of maintain
+    /// ends and that of a person waits.
+    async fn send(&self, count: &Count, query: Query, needs: Bulk) -> Result<(), Error> {
+        let days = needs == Bulk::Days;
         let _turn: Option<Turn<'_>> = loop {
             match governor::may_start(self.store, self.disk_free_min, self.turns, days).await {
                 Ok(turn) => break turn,
@@ -250,11 +265,6 @@ impl Counter<'_> {
 /// The day on which the events came first that count on `day`; 1970-01-01 for the day 0.
 fn came(count: &Count, day: u16) -> String {
     Date::from_days(day.saturating_sub(count.waits_days).into()).to_string()
-}
-
-/// The number of a statement of the time `ms`: its day, and 47 random bits. So one of an older day is smaller.
-fn number(ms: i64, random: u64) -> u64 {
-    ms.div_euclid(DAY_MS).cast_unsigned() << 47 | random >> 17
 }
 
 fn failed(count: &Count) -> impl FnOnce(clickhouse::error::Error) -> Error {

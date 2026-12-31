@@ -8,7 +8,11 @@ use super::filled;
 
 /// The fingerprint of `sql`, lower-case hex.
 pub(super) fn of(sql: &str) -> String {
-    hex::encode(Sha256::digest(tokens(filled(sql).as_bytes()).join(&b' ')))
+    hex::encode(hash(sql))
+}
+
+pub(crate) fn hash(sql: &str) -> [u8; 32] {
+    Sha256::digest(tokens(filled(sql).as_bytes()).join(&b' ')).into()
 }
 
 /// The tokens of `sql`: a quoted text, a word, or any other byte that is no white space. No comment, and no `COMMENT`

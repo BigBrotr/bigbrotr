@@ -1,6 +1,7 @@
 //! How fast does an event spread to other relays?
 
 use super::Count;
+use super::live_arrival::LIVE_ARRIVAL;
 
 pub(super) const COUNT: Count = Count {
     table: "arrival_spread",
@@ -20,6 +21,7 @@ pub(super) const COUNT: Count = Count {
         ),
     ],
     waits_days: 8,
+    reads: &LIVE_ARRIVAL,
     // The arrivals of 7 days are 604,800,000 ms. A step of the time doubles, so a middle value read from the steps is
     // wrong by less than a factor of 2.
     insert: "\

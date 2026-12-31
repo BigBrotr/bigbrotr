@@ -583,13 +583,11 @@ CREATE TABLE IF NOT EXISTS counted (
   state    Enum8('stands' = 1, 'coming' = 2) COMMENT 'stands: what every reader sees. coming: all counted again, of which a part is done; it has no fills when none is on its way.',
   at       DateTime64(3)                     COMMENT 'When this was written; the newest row holds.',
   day      Date                              COMMENT 'The last closed day of which the table has all; of a coming one that of its months.',
-  began    Date                              COMMENT 'The last closed day at the start of the count of all that these numbers come from.',
   month    Nullable(UInt32)                  COMMENT 'Of a coming one: its last month of created_at that is done, as a partition value.',
   map      UInt32                            COMMENT 'The version of the relay map by which two addresses are one relay.',
-  rule     UInt64                            COMMENT 'The first 8 bytes of the SHA-256 of the statement that counts.',
+  rule     UInt64                            COMMENT 'The first 8 bytes of the fingerprint of what counts: the statement, and the views that it reads.',
   fills    Array(UInt64)                     COMMENT 'The numbers of the statements whose rows count.',
-  rows     UInt64                            COMMENT 'How many rows they wrote. With fewer in the table a part was lost, and all is counted again.',
-  left_out Array(String)                     COMMENT 'The events that no statement had the memory for: created_at and the first 8 bytes of the id.'
+  rows     UInt64                            COMMENT 'How many rows they wrote. With fewer in the table a part was lost, and all is counted again.'
 ) ENGINE = ReplacingMergeTree(at) ORDER BY (table, state)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
