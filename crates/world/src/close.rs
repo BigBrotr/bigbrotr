@@ -108,25 +108,46 @@ fn shown(html: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The file `csv` has the rows of `items`, each cell the value of the field that its column names.
+/// The file `csv` has the rows of `items`, each cell the value of the field that its column names, as `p50_ms.from_ms`.
 fn is_the_file(csv: &str, items: &Value) {
-    let mut lines = csv
-        .lines()
-        .map(|line| line.trim_end_matches('\r').split(','));
-    let names: Vec<&str> = lines.next().into_iter().flatten().collect();
-    let rows: Vec<Vec<&str>> = lines.map(Iterator::collect).collect();
+    let mut lines = lines_of(csv).into_iter();
+    let names = lines.next().unwrap_or_default();
     let items = items.as_array().cloned().unwrap_or_default();
-    assert_eq!(rows.len(), items.len(), "{csv}");
-    for (row, item) in rows.iter().zip(&items) {
-        for (name, cell) in names.iter().zip(row) {
-            let value = match &item[*name] {
-                Value::Null => String::new(),
-                Value::String(text) => text.clone(),
-                value => value.to_string(),
+    assert_eq!(lines.len(), items.len(), "{csv}");
+    for (row, item) in lines.zip(&items) {
+        assert_eq!(row.len(), names.len(), "{csv}");
+        for (name, cell) in names.iter().zip(&row) {
+            let field = item.pointer(&format!("/{}", name.replace('.', "/")));
+            let is_same = match field.unwrap_or(&Value::Null) {
+                Value::Null => cell.is_empty(),
+                Value::String(text) => text == cell,
+                value => serde_json::from_str::<Value>(cell).is_ok_and(|cell| cell == *value),
             };
-            assert_eq!(*cell, value, "{name} of {item}:\n{csv}");
+            assert!(is_same, "{name} of {item} is {cell:?}:\n{csv}");
         }
     }
+}
+
+/// The cells of a file as RFC 4180 has them: one that holds a comma, a quote or the end of a line stands in quotes, and a
+/// quote in it is two.
+fn lines_of(csv: &str) -> Vec<Vec<String>> {
+    let (mut lines, mut line, mut cell) = (Vec::new(), Vec::new(), String::new());
+    let mut quoted = false;
+    let mut chars = csv.chars().peekable();
+    while let Some(char) = chars.next() {
+        match char {
+            '"' if quoted && chars.next_if_eq(&'"').is_some() => cell.push('"'),
+            '"' => quoted = !quoted,
+            ',' if !quoted => line.push(std::mem::take(&mut cell)),
+            '\r' if !quoted => {}
+            '\n' if !quoted => {
+                line.push(std::mem::take(&mut cell));
+                lines.push(std::mem::take(&mut line));
+            }
+            char => cell.push(char),
+        }
+    }
+    lines
 }
 
 async fn doctor(installation: &Installation) {

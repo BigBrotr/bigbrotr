@@ -278,18 +278,21 @@ impl World {
     }
 
     /// A person runs `args`.
-    pub async fn runs<const N: usize>(&self, args: [&str; N]) -> String {
+    async fn runs<const N: usize>(&self, args: [&str; N]) -> String {
         self.installation().await.runs("cli", &args).await
     }
 
-    /// Collect ends and starts again.
-    pub async fn restarts_collect(&self) {
+    /// A person moves the start of the record to the month `month`, `2026-03`, and removes the events before it.
+    pub async fn removes_before(&self, month: &str) {
         let installation = self.installation().await;
+        installation.collects_since(&format!("{month}-01"));
         installation.stop("collect").await;
         installation.start("collect").await;
         for relay in 0..self.script().relays.len() {
             self.connected(relay).await;
         }
+        let confirm = format!("--confirm={month}");
+        self.runs(["prune", "--before", month, &confirm]).await;
     }
 
     /// What the script says is true. The time runs from the last `until` on, for an hour at most.

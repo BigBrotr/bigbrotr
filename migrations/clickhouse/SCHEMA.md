@@ -27,25 +27,24 @@ SELECT start, authors FROM bb.active_authors WHERE period = 'month' ORDER BY sta
 
 Statistics view.
 
-Events with a live arrival on 2 relays or more, by the time between the first and the last of these arrivals within 7 days, as this host saw them by its clock, also while that clock was wrong. The time does not say how an event came to a relay: clients send to several relays, and some relays copy events from others.
+The events that came live from two relays or more within 7 days, by the time from the first of these arrivals to the last, by the clock of this host. The time does not say how an event came to a relay: clients send to many, and some relays copy.
 
 Answers: How far apart did the live arrivals of one event on several relays come?
 
 Cost: ms: a few rows per month, kind and band.
 
 ```sql
-SELECT k_band, from_ms, to_ms, sum(events) AS events FROM bb.arrival_spread WHERE month = '2026-11-01' AND kind = 1 GROUP BY k_band, from_ms, to_ms ORDER BY k_band, from_ms
+SELECT relays_from, under_ms, sum(events) AS events FROM bb.arrival_spread WHERE month = '2026-11-01' AND kind = 1 GROUP BY ALL ORDER BY ALL
 ```
 
 | Column | Type | Comment |
 |---|---|---|
-| month | Date | Month of created_at, UTC, as its first day. |
-| kind | UInt16 | Event kind. |
-| k_band | UInt8 | Band of the relays with a live arrival, by its lower bound: 2, 3 (3-4), 5 (5-9), 10 (10-19), 20 (20-49), 50 (50 and more). The spread grows with it: never add two bands. |
-| from_ms | UInt64 | Start of the bucket of the spread, included, milliseconds. |
-| to_ms | UInt64 | End of the bucket, excluded. |
-| events | UInt64 | Events of the bucket. |
-| as_of | Nullable(Date) | The last insert day in the counts, UTC. |
+| day | Date | The UTC day on which the events came first. |
+| month | Date | First day of the month of created_at. |
+| kind | UInt16 | Kind of the events. |
+| relays_from | UInt8 | They came from so many relays or more, and from fewer than the next step: 2, 3, 5, 10, 20, 50. The time grows with it: never add two steps. |
+| under_ms | UInt32 | First to last arrival took less than so many milliseconds, a power of 2, and not less than half of it; 1: under 1 ms. |
+| events | Int64 | Events, to be added up: a row below 0 takes back what another one counted. |
 
 ## bb.author_cohort
 

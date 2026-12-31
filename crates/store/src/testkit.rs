@@ -827,7 +827,10 @@ impl TempDb {
         let mut counts = Counts::read(&self.store, count).await.expect("what counts");
         let mut stands = counts.stands.take().unwrap_or_default();
         let fill = stands.fills.len() as u64 + 1;
-        let sql = format!("INSERT INTO {table} SELECT {fill}, * FROM ({rows})");
+        let sql = format!(
+            "INSERT INTO {table} SELECT {fill}, * FROM ({rows}) AS t ({})",
+            count.names()
+        );
         let sent = self.clickhouse().query(&sql).execute().await;
         sent.unwrap_or_else(|e| panic!("{sql}: {e}"));
         stands.fills.push(fill);

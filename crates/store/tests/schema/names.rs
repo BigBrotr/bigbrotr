@@ -219,6 +219,7 @@ const TYPES: &[(&str, &str)] = &[
     ("relays", "UInt32"),
     ("relays_collected", "Nullable(UInt64)"),
     ("relays_covered", "Nullable(UInt64)"),
+    ("relays_from", "UInt8"),
     ("relays_mean", "Float64"),
     ("relays_p50", "UInt32"),
     ("relays_p90", "UInt32"),
@@ -270,6 +271,7 @@ const TYPES: &[(&str, &str)] = &[
     ("top100", "Nullable(UInt64)"),
     ("top1000", "Nullable(UInt64)"),
     ("type", "Enum8"),
+    ("under_ms", "UInt32"),
     ("unexplained", "UInt64"),
     ("unexplained_audited", "UInt64"),
     ("unexplained_share", "Nullable(Float64)"),
@@ -304,6 +306,7 @@ const TYPES: &[(&str, &str)] = &[
 /// document; a value left out of a facet has no number of events; a group of `author_volume_month` has one of its three
 /// names; a headline has a name and a number.
 const OTHER_TYPES: &[(&str, &str, &str)] = &[
+    ("arrival_spread", "events", "Int64"),
     ("author_counts", "first_created_at", "Nullable(UInt64)"),
     ("author_volume_month", "kind", "Nullable(UInt16)"),
     ("author_volume_month", "family", "Nullable(String)"),

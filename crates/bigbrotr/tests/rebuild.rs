@@ -1819,7 +1819,12 @@ async fn answers(db: &TempDb, ids: &[String]) -> BTreeMap<String, BTreeSet<Strin
         (format!("bb_presence_of {n}"), of)
     });
     let names = tables.chain(["bb_sighting"]);
-    let reads = names.map(|name| (name.to_owned(), name.to_owned()));
+    // Of a table whose rows have the number of their statement, what a reader sees.
+    let seen = |name| match name {
+        "arrival_spread" => "bb_arrival_spread",
+        name => name,
+    };
+    let reads = names.map(|name| (name.to_owned(), seen(name).to_owned()));
     let answer = |(name, from): (String, String)| async move {
         let sql = format!("SELECT toValidUTF8(toString(tuple(*))) FROM {from} SETTINGS final = 1");
         (name, rows(db, &sql).await)

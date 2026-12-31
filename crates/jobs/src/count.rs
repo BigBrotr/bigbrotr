@@ -23,11 +23,13 @@ const DAY_MS: i64 = 86_400_000;
 /// How often a piece that waits asks the governor again.
 const ASKS_EVERY: Duration = Duration::from_secs(1);
 
-/// The second of `created_at` in the middle of a piece, by a sample of its arrivals.
+/// The second of `created_at` in the middle of a piece, by a sample of its arrivals. It reads no id and groups nothing, so it
+/// fits where the piece did not.
 const MIDDLE: &str = "\
 SELECT arraySort(groupArraySample(999)(created_at) AS some)[intDiv(length(some) + 1, 2)]
-FROM live_arrival(map = {map:UInt32}, first = {first:Date}, last = {last:Date}, from_s = {from_s:UInt64},
-                  to_s = {to_s:UInt64}, from_id = {from_id:String}, to_id = {to_id:String})";
+FROM sightings
+WHERE created_at BETWEEN {from_s:UInt64} AND {to_s:UInt64} AND method IN ('live', 'live_auth') AND src = 0
+  AND ({first:Date} = toDate(0) OR ins BETWEEN toUInt16({first:Date}) AND toUInt16({last:Date}) + 1)";
 
 /// Who counts, up to which day.
 #[derive(Clone, Copy)]

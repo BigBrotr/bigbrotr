@@ -38,6 +38,13 @@ fn counter(store: &Store, closed: i32) -> Counter<'_> {
     }
 }
 
+/// A rig where nothing of the table is counted yet.
+async fn uncounted() -> Rig {
+    let rig = Rig::new().await;
+    rig.ch("TRUNCATE TABLE counted").await;
+    rig
+}
+
 /// Does all that the table lacks with the closed day `closed`, and says what each piece did.
 async fn bring(counter: Counter<'_>) -> Vec<Piece> {
     let mut did = Vec::new();
@@ -65,7 +72,7 @@ const DIRECT: &str = "
       WHERE a.t <= e.t0 + INTERVAL 7 DAY GROUP BY a.created_at, a.id)
     SELECT toDate(formatDateTime(toDateTime(least(created_at, 4294967295)), '%Y-%m-01')) AS month, kind,
            arrayMax(arrayFilter(low -> low <= k, [2, 3, 5, 10, 20, 50])) AS relays,
-           if(s = 0, 1, bitShiftLeft(1, length(trim(LEADING '0' FROM bin(s))))) AS under, day, count()
+           if(s = 0, 1, bitShiftLeft(toUInt32(1), length(trim(LEADING '0' FROM bin(s))))) AS under, day, count()
     FROM spread WHERE k >= 2 AND day <= {last} GROUP BY ALL ORDER BY month, kind, relays, under, day";
 
 /// `DIRECT` of the events that count with the closed day `closed`.
@@ -135,7 +142,7 @@ fn on(k: u32, ms: u64) -> Vec<(u32, u64)> {
 // truth: the rows written here, and the direct query over `sightings`.
 #[tokio::test]
 async fn an_event_counts_once_by_its_relays_and_its_time() {
-    let rig = Rig::new().await;
+    let rig = uncounted().await;
     let november = T - 20 * DAY;
     for (n, k) in (1..).zip([2, 4, 9, 10, 20, 50]) {
         live(&rig, 1, n, november, &on(k, 0)).await;
@@ -215,8 +222,8 @@ async fn an_event_counts_once_by_its_relays_and_its_time() {
 #[tokio::test]
 async fn removals_during_a_long_count() {
     const KINDS: [u16; 5] = [1, 6, 7, 16, 9_735];
-    let rig = Rig::new().await;
-    let months = [90, 60, 40, 1].map(|days| NOON - days * DAY);
+    let rig = uncounted().await;
+    let months = [90, 45, 20, 0].map(|days| NOON - days * DAY);
     let write = async |days: u64| {
         for (m, at) in (0..).zip(months) {
             for (n, kind) in (0..).zip(KINDS) {
@@ -290,7 +297,7 @@ async fn prune_kind(rig: &Rig, kind: u16) {
 #[tokio::test]
 async fn a_second_that_does_not_fit_is_cut() {
     const EVENTS: u64 = 60_000;
-    let rig = Rig::new().await;
+    let rig = uncounted().await;
     let write = async |first: u64, n: u64, came: i32, at: &str| {
         rig.ch(&format!(
             "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \

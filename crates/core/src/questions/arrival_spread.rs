@@ -4,14 +4,14 @@ use super::Count;
 
 pub(super) const COUNT: Count = Count {
     table: "arrival_spread",
-    row: "The events that came live from two relays or more within 7 days, by the time from the first of these arrivals to the last.",
+    row: "The events that came live from two relays or more within 7 days, by the time from the first of these arrivals to the last, by the clock of this host. The time does not say how an event came to a relay: clients send to many, and some relays copy.",
     columns: &[
         ("month", "Date", "First day of the month of created_at."),
         ("kind", "UInt16", "Kind of the events."),
         (
             "relays_from",
             "UInt8",
-            "They came from so many relays or more, and from fewer than the next step: 2, 3, 5, 10, 20, 50.",
+            "They came from so many relays or more, and from fewer than the next step: 2, 3, 5, 10, 20, 50. The time grows with it: never add two steps.",
         ),
         (
             "under_ms",

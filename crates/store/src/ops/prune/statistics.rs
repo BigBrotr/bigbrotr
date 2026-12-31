@@ -273,7 +273,8 @@ pub(super) async fn copy(
             continue;
         };
         now.insert(table.table, row.updated);
-        if seen.get(table.table) == Some(&row.updated) {
+        // `derived` hears of a table of `counted` after its rows count, so a day can have ended that it does not name.
+        if table.by != By::Named && seen.get(table.table) == Some(&row.updated) {
             continue;
         }
         let earlier = copies(store, table.table).await?;

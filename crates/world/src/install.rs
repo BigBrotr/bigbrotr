@@ -195,6 +195,18 @@ impl Installation {
         }
     }
 
+    /// The file asks for events from `day` on, `2026-03-01`, and for none before.
+    pub(crate) fn collects_since(&self, day: &str) {
+        for file in ["bigbrotr.toml", "deploy/config/bigbrotr.toml"] {
+            let file = self.folder.join(file);
+            let written = std::fs::read_to_string(&file).and_then(|text| {
+                let since = format!("[collect]\nsince = \"{day}\"");
+                std::fs::write(&file, text.replacen("[collect]", &since, 1))
+            });
+            written.unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        }
+    }
+
     /// Runs `args`, which make the tables, and gives the databases users of their own.
     pub(crate) async fn made_by(mut self, args: &[&str]) -> Installation {
         self.runs("migrate", args).await;

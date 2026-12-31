@@ -253,16 +253,17 @@ pub fn kept(count: &Count, stands: bool) -> String {
     );
     let types: Vec<&str> = count.columns.iter().map(|(_, kind, _)| *kind).collect();
     let places: Vec<String> = (2..types.len() + 4).map(|n| format!("r.{n}")).collect();
+    let row = format!("'Tuple(UInt64, Date, {}, Int64)'", types.join(", "));
+    // The engine looks at the day of a row before it leaves out the row that ends a copy, which is empty.
     let of_copy = format!(
         "SELECT {{fill:UInt64}}, {places} \
-         FROM (SELECT CAST(row, 'Tuple(UInt64, Date, {types}, Int64)') AS r FROM prune_stats \
+         FROM (SELECT if(row = '', defaultValueOfTypeName({row}), CAST(row, {row})) AS r FROM prune_stats \
                WHERE tbl = '{table}' AND row != '' AND has((SELECT months FROM removed_whole), month) \
                  AND ({{month:Nullable(UInt32)}} IS NULL OR month = {{month:Nullable(UInt32)}}) \
                  AND (month, at) IN (SELECT month, max(at) FROM prune_stats \
                                      WHERE tbl = '{table}' AND row = '' GROUP BY month)) \
          WHERE r.2 BETWEEN {{first:Date}} AND {{last:Date}}",
         places = places.join(", "),
-        types = types.join(", "),
     );
     let kept = if stands { of_stands } else { of_copy };
     format!("INSERT INTO {table} {kept}")

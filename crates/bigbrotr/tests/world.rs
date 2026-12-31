@@ -108,9 +108,7 @@ async fn an_event_of_a_removed_month_that_comes_again_counts_once() {
         a.gets(&new, "day 1 12:01:00.000").await;
         b.gets(&new, "day 1 12:01:02.000").await;
         w.until("day 10 04:00").await;
-        w.runs(["prune", "--before", "2026-03", "--confirm=2026-03"])
-            .await;
-        w.restarts_collect().await;
+        w.removes_before("2026-03").await;
         a.gets(&old, "day 10 12:00:00.000").await;
         b.gets(&old, "day 10 12:00:05.000").await;
         w.until("day 19 04:00").await;
