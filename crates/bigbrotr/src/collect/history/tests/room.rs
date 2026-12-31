@@ -456,7 +456,7 @@ async fn lists_leave_with_their_holder() {
     let own = all[..500].iter().map(|e| (e, relay.0));
     sightings_by_writer(&db, &own.collect::<Vec<_>>()).await;
     let wiring = Wiring {
-        hold_from: vec![(relay.0, Trigger::Bodies(1))],
+        hold_from: vec![(relay.0, Trigger::Bodies(0))],
         piece_first: u64::MAX,
         ..Wiring::default()
     };
@@ -590,7 +590,7 @@ async fn waiting_relays_stop_no_other_relay() {
         write_class(&db, *relay, Class::Nip77).await;
     }
     let (wait, others) = own.relays.split_at(3);
-    let mut hold_from: Vec<_> = wait.iter().map(|(r, _)| (*r, Trigger::Bodies(1))).collect();
+    let mut hold_from: Vec<_> = wait.iter().map(|(r, _)| (*r, Trigger::Bodies(0))).collect();
     hold_from.extend(others.iter().map(|(r, _)| (*r, Trigger::Need)));
     let wiring = Wiring {
         room: 2_400_000,
@@ -647,7 +647,7 @@ async fn what_nobody_goes_on_with_leaves() {
     let (falls, waits) = (own.relays[0].clone(), own.relays[1].clone());
     let both = [falls.0, waits.0];
     let wiring = Wiring {
-        hold_from: both.map(|r| (r, Trigger::Bodies(1))).to_vec(),
+        hold_from: both.map(|r| (r, Trigger::Bodies(0))).to_vec(),
         piece_first: u64::MAX,
         step_s: 60,
         plan_net: true,

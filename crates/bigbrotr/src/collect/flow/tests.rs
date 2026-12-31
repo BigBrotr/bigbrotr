@@ -43,6 +43,7 @@ use super::super::StoreIds;
 use super::super::admit::{self, Admission, Inbox, one_sink};
 use super::super::evidence::Evidence;
 use super::super::metrics;
+use super::super::neg_tests::answers;
 use super::super::rows::{Board, Rows};
 use super::*;
 use crate::config;
@@ -255,7 +256,7 @@ async fn guard_closes_subscriptions() {
                 let a = actor::spawn(
                     *id,
                     url.clone(),
-                    actor::Stored::default(),
+                    answers(),
                     shared.clone(),
                     pool.clone(),
                     one_sink(tap.clone()),
@@ -1185,7 +1186,7 @@ impl Role {
 
     /// The actor of `relay` on the registry host `host`, as the role starts one.
     fn spawn_on(&self, relay: RelayId, url: &RelayUrl, host: u32) {
-        self.spawn_from(relay, url, host, actor::Stored::default());
+        self.spawn_from(relay, url, host, answers());
     }
 
     /// `spawn_on` with what the rows hold of the relay.
@@ -2242,6 +2243,7 @@ async fn status_rows_tick() {
         probed_at: Some(at),
         auth_required: Some(false),
         broad_filters_refused: Some(false),
+        again_at: None,
     };
     {
         let _rows = role.board.write().await;
@@ -3044,7 +3046,7 @@ async fn bandwidth_caps_history() {
         let a = actor::spawn(
             relay,
             url,
-            actor::Stored::default(),
+            answers(),
             shared.clone(),
             pool.clone(),
             one_sink(sink.clone()),

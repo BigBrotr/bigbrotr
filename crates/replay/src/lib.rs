@@ -94,6 +94,9 @@ pub struct Nip77 {
     pub frame_max: u64,
     /// It answers `COUNT`; else `CLOSED`, as a relay of `Class::Paged`.
     pub count: bool,
+    /// The set of a `NEG-OPEN` has the newest `newest` events of the filter alone, and nothing says so, as on a relay
+    /// that reads its set with a limit; `COUNT` and `REQ` have them all. Not with a history store.
+    pub newest: usize,
 }
 
 impl Default for Nip77 {
@@ -102,6 +105,7 @@ impl Default for Nip77 {
             max_sync: 1_000_000,
             frame_max: 500_000,
             count: true,
+            newest: usize::MAX,
         }
     }
 }
@@ -1393,9 +1397,15 @@ impl Relay {
                 let answer = match (self.class, refused) {
                     (Class::Nip77(_), Some(reason)) => Err(reason.to_owned()),
                     (Class::Nip77(limits), None) => {
-                        let stored = self
+                        let mut rows: Vec<_> = self
                             .stored
                             .iter()
+                            .filter(|e| view.shows(&filter, e, Access::Req))
+                            .collect();
+                        rows.sort_unstable_by_key(|e| newest_first(e));
+                        rows.truncate(limits.newest);
+                        let stored = rows
+                            .into_iter()
                             .filter(|e| view.shows(&filter, e, Access::Set));
                         let announced = self.announced.iter().filter(|e| filter.matches(e));
                         let members: Vec<(u64, EventId)> = stored

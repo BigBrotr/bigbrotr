@@ -129,7 +129,7 @@ text_enum! {
 const NEW_SOCKET: Socket = Socket::Probe;
 
 /// The columns of the tick with their types, in the order of `Tick`. `jsonb` columns bind as text (`super::Json`).
-const TICK: [(&str, &str); 32] = [
+const TICK: [(&str, &str); 33] = [
     ("socket", "text"),
     ("class", "text"),
     ("probed_at", "timestamptz"),
@@ -162,6 +162,7 @@ const TICK: [(&str, &str); 32] = [
     ("no_live", "text"),
     ("history", "text"),
     ("open_found", "jsonb"),
+    ("leaves_out_at", "timestamptz"),
 ];
 
 /// The columns that the 10 s tick of collect writes. Meanings: docs/spec/data.md#postgresql.
@@ -201,6 +202,7 @@ pub struct Tick {
     pub history: Option<HistoryState>,
     /// The copies so far of each open session, by its id.
     pub open_found: Option<serde_json::Value>,
+    pub leaves_out_at: Option<SystemTime>,
 }
 
 impl Tick {
@@ -240,6 +242,7 @@ impl Tick {
             no_live: None,
             history: None,
             open_found: None,
+            leaves_out_at: None,
         }
     }
 }
@@ -372,7 +375,7 @@ pub async fn upsert_counted(
         let a = asked.get(&RelayId(u32::try_from(t.relay).ok()?));
         a.filter(today(at))
     };
-    let params: [&(dyn ToSql + Sync); 37] = [
+    let params: [&(dyn ToSql + Sync); 38] = [
         &rows.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
         &column(&rows, |t| t.relay),
         &column(&rows, |t| t.socket.as_str()),
@@ -407,6 +410,7 @@ pub async fn upsert_counted(
         &column(&rows, |t| t.no_live.map(NoLive::as_str)),
         &column(&rows, |t| t.history.map(HistoryState::as_str)),
         &column(&rows, |t| json_text(t.open_found.as_ref())),
+        &column(&rows, |t| t.leaves_out_at),
         &column(&rows, |t| asked(t).map(day)),
         &column(&rows, |t| asked(t).map(requests)),
         &column(&rows, |t| asked(t).and_then(refusals)),
@@ -538,6 +542,7 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
         no_live: get(r, t(29), at)?,
         history: history(get(r, t(30), at)?),
         open_found: json(r, t(31), at)?,
+        leaves_out_at: get(r, t(32), at)?,
     };
     Ok(Listed {
         url: get(r, 1, at)?,

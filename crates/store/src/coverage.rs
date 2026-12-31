@@ -36,7 +36,7 @@ use crate::{Error, Store, ch_error};
 
 pub use deletion::{Given, GivenBefore, Target, is_old, place};
 pub use denominators::{Count, Denominators, denominators, weighed};
-pub use history::{Closed, Coverage, History, Pace, Received, Refused};
+pub use history::{Closed, Coverage, History, Pace, Received, Refused, gaps};
 pub(crate) use history::{Note, Row};
 pub use window::{CoverageAt, Covered};
 
@@ -71,6 +71,10 @@ const TARGETS_TO: &str = "JSONExtractInt(filter, 'targets_to')";
 
 /// An audit of a month that history covered, by the note of its `filter` (docs/spec/collect.md#audit): a revisit too.
 const AUDIT: &str = "JSONExtractBool(filter, 'audit')";
+
+/// A walk of the kinds that joined a list of its relay, by the note of its `filter` (docs/spec/collect.md#joined-kinds): it
+/// claims no window.
+const JOINED: &str = "JSONHas(filter, 'joined')";
 
 /// The window `[asked.1, asked.2)` of `created_at` that a closed `req` or `neg` row of `sessions` stands for: the
 /// written one; when that covers nothing, the asked one, `[since, until + 1)` of `filter`
@@ -370,13 +374,13 @@ impl Store {
         relay: RelayId,
         since: SystemTime,
     ) -> Result<Vec<HistoryEnd>, Error> {
-        type Raw = (u8, u8, u64, u64, i64, bool);
+        type Raw = (u8, u8, u64, u64, i64, bool, bool);
         let rows: Vec<Raw> = self
             .clickhouse()
             .query(&format!(
                 "WITH {ASKED} AS asked \
                  SELECT toUInt8(method), toUInt8(status), asked.1, asked.2, toUnixTimestamp64Milli(ended) AS ended_ms, \
-                   {REVISIT} \
+                   {REVISIT}, toBool({JOINED}) \
                  FROM sessions FINAL WHERE relay = ? AND {HISTORY} AND status != 'open' AND ended_ms >= ? \
                  ORDER BY ended_ms, id"
             ))
@@ -387,7 +391,7 @@ impl Store {
             .map_err(ch_error("read the history ends of a relay"))?;
         let mut out = Vec::with_capacity(rows.len());
         let mut bad = 0_usize;
-        for (method, status, t_from, t_to, ended_ms, revisit) in rows {
+        for (method, status, t_from, t_to, ended_ms, revisit, joined) in rows {
             // The statement reads only the two methods (`req` 2, `neg` 3) and closed statuses.
             let method = match method {
                 2 => Method::Req,
@@ -398,7 +402,7 @@ impl Store {
                 continue;
             };
             let asked = Window { t_from, t_to };
-            if asked.is_empty() {
+            if asked.is_empty() && !joined {
                 bad += 1;
             }
             out.push(HistoryEnd {
@@ -551,7 +555,8 @@ impl Store {
         self.open_gaps(&tops).await
     }
 
-    /// Per relay, its newest closed revisit of the recent window that ended at or after `since`: no audit. One whose
+    /// Per relay, its newest closed revisit of the recent window that ended at or after `since`: no audit, and no walk of the
+    /// kinds that joined a list. One whose
     /// filter names no window below its `t_to` is not in it, and one whose window is asked again (`RETRY`) is as one never
     /// asked.
     pub async fn revisits(&self, since: SystemTime) -> Result<BTreeMap<RelayId, Revisited>, Error> {
@@ -562,7 +567,7 @@ impl Store {
                 "SELECT relay, toUInt8(status), JSONExtractUInt(filter, 'since') AS since, t_from, t_to, \
                    toUnixTimestamp64Milli(started) AS started_ms, toUnixTimestamp64Milli(ended) AS ended_ms \
                  FROM sessions FINAL \
-                 WHERE {HISTORY} AND {REVISIT} AND NOT {AUDIT} AND NOT {RETRY} AND status != 'open' AND ended_ms >= ? \
+                 WHERE {HISTORY} AND {REVISIT} AND NOT {AUDIT} AND NOT {JOINED} AND NOT {RETRY} AND status != 'open' AND ended_ms >= ? \
                    AND JSONHas(filter, 'since') AND since < t_to \
                  ORDER BY relay, started_ms DESC, id DESC LIMIT 1 BY relay"
             ))

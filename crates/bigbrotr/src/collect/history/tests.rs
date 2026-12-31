@@ -46,8 +46,10 @@ use tracing_subscriber::layer::SubscriberExt;
 use super::super::StoreIds;
 use super::super::admit::{self, Admission, Hub, Inbox};
 use super::super::flow::{self, Acting, Actors, Shares, Steer, changed};
+use super::super::lists;
 use super::super::memory::{Account, Lists};
 use super::super::metrics;
+use super::super::neg_tests::answers;
 use super::super::rows::Rows;
 use super::*;
 use crate::config;
@@ -236,6 +238,8 @@ struct Wiring {
     credit_at: Option<fn(u64) -> u64>,
     /// The kind policy of the actors and the runner.
     policy: KindPolicy,
+    /// The lists of known kinds that live asks; `None`: live asks what the policy keeps.
+    lists: lists::Now,
     /// With `Some`: `[collect] auth = "on"`, and the actors answer with it.
     auth: Option<Identity>,
     /// What the lists of the sessions may hold (`config::Collect::lists`).
@@ -330,7 +334,7 @@ enum Trigger {
     Copy(EventId),
     /// The spot check of a stretch of a walk that holds this second.
     Check(u64),
-    /// The `n`-th question for the bodies of a piece: the bodies of the `n - 1` requests before it came.
+    /// The first question for the bodies of a piece once so many requests for bodies had their answer.
     Bodies(usize),
 }
 
@@ -354,6 +358,7 @@ impl Default for Wiring {
             credit: CREDIT,
             credit_at: None,
             policy: KindPolicy::all(Level::Full),
+            lists: None,
             auth: None,
             room: ROOM,
             follow: SOCKETS.follow(),
@@ -418,8 +423,8 @@ struct Tapped {
     opened: Vec<(RelayId, u64)>,
     /// Those of them by NIP-77, in the order of their start.
     neg: BTreeSet<SessionId>,
-    /// The questions for the bodies of a piece (`Report::Bodies`) of each relay so far.
-    asked_bodies: HashMap<RelayId, usize>,
+    /// The answered requests for bodies of each relay so far.
+    answered_bodies: HashMap<RelayId, usize>,
     /// The end of each walk (`req`) that the tap gives the stage: its relay and the window that it covers.
     walked: Vec<(RelayId, Window)>,
     /// The relay of each end of a NEG session that the tap gave the stage.
@@ -513,7 +518,7 @@ impl Tapped {
                         stretch.contains(at)
                     }
                     (Trigger::Bodies(n), Report::Bodies { .. }) => {
-                        self.asked_bodies.get(&relay).copied().unwrap_or(0) == n
+                        self.answered_bodies.get(&relay).copied().unwrap_or(0) == n
                     }
                     _ => false,
                 }
@@ -760,10 +765,14 @@ impl Role {
                     }
                     {
                         let mut t = tapped.lock().unwrap();
-                        if let Report::Bodies { session, .. } = &r
+                        if let Report::Bodies {
+                            session,
+                            asked: Some(_),
+                            ..
+                        } = &r
                             && let Some(relay) = t.relay_of.get(session).copied()
                         {
-                            *t.asked_bodies.entry(relay).or_default() += 1;
+                            *t.answered_bodies.entry(relay).or_default() += 1;
                         }
                         if let Some(relay) = t.holds(&r, &free) {
                             t.held_from.push((relay, r));
@@ -842,7 +851,7 @@ impl Role {
             Arc::new(Loopback { down: wiring.down }),
             Guard::default(),
             Arc::clone(&ids),
-            ((limits, policy), None, wiring.auth.clone()),
+            ((limits, policy), wiring.lists.clone(), wiring.auth.clone()),
             admit::fingerprints(&map),
             (
                 None,
@@ -875,7 +884,8 @@ impl Role {
                         no_live: flagged
                             .contains(id)
                             .then_some(bigbrotr_net::actor::status::NoLive::BroadFiltersRefused),
-                        ..actor::Stored::default()
+                        broad_filters_refused: Some(flagged.contains(id)),
+                        ..answers()
                     };
                     let a = actor::spawn(
                         *id,
@@ -1661,6 +1671,7 @@ async fn probe_writes_class() {
         probed_at: Some(start),
         auth_required: Some(false),
         broad_filters_refused: Some(false),
+        again_at: None,
     };
     db.store().write_probe(b, start, &nip77).await.unwrap();
     let start_s = i64::try_from(START_S).unwrap();
@@ -1870,20 +1881,24 @@ async fn sightings_of(db: &TempDb, id: &EventId) -> BTreeSet<(u32, String)> {
         .collect()
 }
 
-/// The NEG row of `relay` that covers 2023-11, as (status, found, missing, unserved ids in hex joined by commas), once
-/// it is in.
+/// The NEG row of `relay` that covers 2023-11 (`closed_neg`), once it is in.
 async fn november_neg(db: &TempDb, relay: RelayId) -> Option<(String, u64, u64, String)> {
-    db.clickhouse()
-        .query(
-            "SELECT toString(status), found, missing, arrayStringConcat(arrayMap(x -> lower(hex(x)), unserved), ',') FROM sessions FINAL \
-             WHERE relay = ? AND method = 'neg' AND status != 'open' AND t_from = ? AND t_to = ?",
-        )
-        .bind(relay.0)
-        .bind(NOV_1)
-        .bind(DEC_1)
-        .fetch_optional()
-        .await
-        .unwrap()
+    closed_neg(db, relay, "(t_from, t_to) = (?, ?)", (NOV_1, DEC_1)).await
+}
+
+/// The closed NEG row of `relay` whose `window` is `of`, as (status, found, missing, unserved ids in hex joined by commas).
+async fn closed_neg(
+    db: &TempDb,
+    relay: RelayId,
+    window: &str,
+    of: (u64, u64),
+) -> Option<(String, u64, u64, String)> {
+    let sql = format!(
+        "SELECT toString(status), found, missing, arrayStringConcat(arrayMap(x -> lower(hex(x)), unserved), ',') FROM sessions FINAL \
+         WHERE relay = ? AND method = 'neg' AND status != 'open' AND {window}"
+    );
+    let row = db.clickhouse().query(&sql).bind(relay.0);
+    row.bind(of.0).bind(of.1).fetch_optional().await.unwrap()
 }
 
 // neg::a_kill_in_a_piece (docs/spec/collect.md#nip77, "An open piece"). Property: a crash of the role with a piece open
@@ -1901,7 +1916,7 @@ async fn a_kill_in_a_piece() {
     let class = ReplayClass::Nip77(Nip77::default());
     let a = own.add(&db, &events, class, None).await;
     let wiring = Wiring {
-        hold_from: vec![(a, Trigger::Bodies(2))],
+        hold_from: vec![(a, Trigger::Bodies(1))],
         ..Wiring::default()
     };
     let mut first = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
@@ -1969,10 +1984,12 @@ fn times_asked(net: &bigbrotr_replay::Handle, i: usize, id: &EventId) -> usize {
         .count()
 }
 
-// Hostile case of the body requests (docs/spec/collect.md#nip77, "Bodies"): only an id asked and served is served. Property: a body request answered with a valid event of another id counts the asked id as not
-// served: after 3 such answers the id is in `missing` and `unserved`. One NIP-77 replay relay announces one made-up
-// id of 2023-11 and holds nothing else (`Hostile::Advertise`, no `serve`); from before its first connection it answers
-// each `REQ` first with a signed event of another id (`Hostile::Huge`, a mode that the replay reads at each new
+// Hostile case of the body requests (docs/spec/collect.md#nip77, "Bodies"): only an id asked and served is served.
+// Property: a body request answered with a valid event of another id counts the asked id as not served: after 3 such
+// answers the id is in `missing` and `unserved`. The set does not name the other event, which the relay also gives to
+// the question after it, so it is not whole (#set-proof) and claims nothing. One NIP-77 replay relay announces one
+// made-up id of 2023-11 and holds nothing else (`Hostile::Advertise`, no `serve`); from before its first connection it
+// answers each `REQ` first with a signed event of another id (`Hostile::Huge`, a mode that the replay reads at each new
 // connection), so each body request gets that event and then `EOSE`. Oracles: the request log of the replay relay and
 // `sessions FINAL`, read with SQL of this test; the ids of the need list that the tap saw.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2008,27 +2025,28 @@ async fn other_id_not_served() {
     })
     .await;
     role.hold_chain.send_replace(false);
+    // It covers nothing, so only its filter says what it asked.
+    let asked = "(JSONExtractUInt(filter, 'since'), JSONExtractUInt(filter, 'until')) = (?, ?)";
+    let row = || closed_neg(&db, relay, asked, (NOV_1, DEC_1 - 1));
     role.until("the final row of 2023-11", || async {
-        november_neg(&db, relay).await.is_some()
+        row().await.is_some()
     })
     .await;
     let made_up = made_up(&role.tapped, &[]);
     role.stop().await;
     assert_eq!(made_up.len(), 1, "{made_up:?}");
     let made_up = *made_up.first().unwrap();
-    let (status, found, missing, unserved) = november_neg(&db, relay).await.unwrap();
-    assert_eq!(
-        (status.as_str(), found, missing, unserved),
-        ("ok", 0, 1, hex::encode(made_up.0))
-    );
+    // The question brought the other event.
+    let want = ("refused_size".to_owned(), 1, 1, hex::encode(made_up.0));
+    assert_eq!(row().await, Some(want));
     assert_eq!(times_asked(&net, 0, &made_up), 3);
 }
 
 // scheduler::down_relay_waits (docs/spec/collect.md#history-wait). Property: a relay that fails or violates at each
 // history session gets the sessions of its wait, not one at each step of the plan. Two paged relays, their class
 // written by SQL: D, whose name does not resolve (each history session ends `interrupted` at its dial and covers
-// nothing), and V, which ignores `until` and holds only events newer than the plan's clock, so each walk gets copies
-// outside its filter and ends `violation` (docs/spec/collect.md#req-walk). The plan steps every 30 s of its clock,
+// nothing), and V, which ignores `until` and holds only events newer than the plan's clock, so each walk gets 25 copies
+// outside its filter and ends `violation` (docs/spec/collect.md#req-walk, rule 9: from 20 on). The plan steps every 30 s of its clock,
 // as `READ_EVERY` in the role, for 2 h. Expected, from the failure ladder and the violation wait of
 // docs/spec/collect.md#backoff with the spread of ±20% and the 30 s of a step: D gets 2 to 16 sessions (241 at a
 // session per step); V's second session starts 12 to 19 min after its first end, its third 24 to 37 min after its
@@ -2041,7 +2059,7 @@ async fn down_relay_waits() {
     const LAST: u64 = 1 + 2 * 3600 / STEP;
     let db = TempDb::new().await;
     let net = bigbrotr_replay::Server::spawn(Config {
-        corpus: synthetic_at(5, START_S + 86_400),
+        corpus: synthetic_at(25, START_S + 86_400),
         relays: 1,
         rate: Rate::off(),
         hostile: vec![Hostile::IgnoreUntil],
@@ -2060,6 +2078,7 @@ async fn down_relay_waits() {
             probed_at: Some(probed),
             auth_required: Some(false),
             broad_filters_refused: Some(false),
+            again_at: None,
         };
         db.store()
             .write_probe(*relay, probed, &probe)

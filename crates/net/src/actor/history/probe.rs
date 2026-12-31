@@ -63,8 +63,8 @@ fn next(tries: &mut &'static [ReqFilter]) -> bool {
 }
 
 impl<R: Resolve + Send + Sync + 'static> History<R> {
-    /// Steps 1 to 5. With a result, the actor takes its frame limit and its flags before it answers, and forgets the
-    /// cut of the pages, so the next walk asks for more again; without one, `reply` drops and the actor keeps what it
+    /// Steps 1 to 5. With a result, the actor takes its frame limit and its flags before it answers, and forgets where the
+    /// relay cuts its answers, so the next walk asks for more again; without one, `reply` drops and the actor keeps what it
     /// had. The live part comes back when a step 1 passed: the relay refuses it no more.
     pub(super) async fn probe(&mut self, ids: &[EventId], reply: oneshot::Sender<Probed>) {
         let Ok((steps, stored)) = self.steps(ids).await else {
@@ -84,14 +84,22 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.frame_limit = usize::try_from(probe.frame_limit).unwrap_or(usize::MAX);
         self.ctx.history.set(probe.filter);
         let broad = probe.broad_filters_refused;
+        let probed = Probed { probe, steps };
         self.ctx.note(|s| {
-            s.broad_filters_refused = Some(broad);
-            s.auth_required = Some(probe.auth_required);
+            // One that could not tell leaves what is known: only a refusal is over, as live asks again.
+            let known = s.broad_filters_refused.filter(|refused| !refused);
+            s.broad_filters_refused = probed.broad_filters().or(known);
+            s.auth_required = Some(probed.probe.auth_required);
             s.page = None;
         });
+        self.largest = 0;
+        for course in self.courses.iter_mut().flatten() {
+            course.probed();
+        }
+        // It wakes the live part, which can wait for what the probe found.
         self.ctx
             .refuses(refused.or(broad.then_some(NoLive::BroadFiltersRefused)));
-        let _ = reply.send(Probed { probe, steps });
+        let _ = reply.send(probed);
     }
 
     /// Each step that went out, in order, and whether the relay answered step 1 with a page of its store (`Stored`),
@@ -406,7 +414,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             _ if self.stopping() => return Err(NoResult),
             Reconciled::Blocked(_)
             | Reconciled::Above
-            | Reconciled::Silent
+            | Reconciled::Broken
             | Reconciled::End(_) => None,
         };
         Ok(ms.map(|ms| Step::Nip77 { asks, done, ms }))

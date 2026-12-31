@@ -253,6 +253,8 @@ struct Live {
     /// them (docs/spec/collect.md#live, rule 2); the session opens with this id, or ends before its start
     /// (`Actor::end_waiting`).
     next: Option<Running>,
+    /// `next` waits until the relay is known to answer such a request (`Ctx::answers`), and for no 60 s.
+    unproven: bool,
     /// A live `REQ` went out and no `CLOSE` or `CLOSED` ended it.
     subscribed: bool,
     /// `Conn::gap_waits` of a recovery that got its `EOSE` first: the gap start is the request time of that recovery,
@@ -613,6 +615,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 session: None,
                 early: None,
                 next: None,
+                unproven: false,
                 subscribed: false,
                 reads_gap: None,
                 refused: false,

@@ -23,8 +23,8 @@ pub(crate) const REQUEST: usize = bigbrotr_net::walk::PAGE_START;
 pub(crate) enum Knows {
     /// Its body is stored or in an open epoch.
     Body,
-    /// It is of a kind at `skip`: no body is stored.
-    Skipped,
+    /// It is of a kind at `skip`, of this `created_at`: no body is stored.
+    Skipped(u64),
     /// Another session asks it now.
     Flies,
     Nothing,
@@ -45,6 +45,8 @@ pub(crate) struct Piece {
     /// Those of the request in flight.
     given: Vec<(EventId, u8)>,
     unserved: Vec<EventId>,
+    /// The `created_at` of its oldest id that was here before the relay was asked for it (`actor::Next::Done`).
+    oldest: Option<u64>,
 }
 
 /// What came of a request (`Piece::came`).
@@ -65,7 +67,19 @@ impl Piece {
             last: VecDeque::new(),
             given: Vec::new(),
             unserved: Vec::new(),
+            oldest: None,
         }
+    }
+
+    /// An id of `created_at` was here. A relay can name one outside the piece of its `created_at`: that one says nothing.
+    pub(crate) fn here(&mut self, created_at: u64) {
+        if self.window.contains(created_at) {
+            self.oldest = self.oldest.into_iter().chain([created_at]).min();
+        }
+    }
+
+    pub(crate) fn oldest(&self) -> Option<u64> {
+        self.oldest
     }
 
     /// The ids that wait for their body.
@@ -101,8 +115,12 @@ impl Piece {
         knows: impl Fn(&EventId) -> Knows,
         mut known: impl FnMut(EventId),
     ) -> Vec<EventId> {
+        let mut here = Vec::new();
         let mut free = |(id, attempts): (EventId, u8)| match knows(&id) {
-            Knows::Skipped => None,
+            Knows::Skipped(created_at) => {
+                here.push(created_at);
+                None
+            }
             Knows::Body if attempts == 0 => {
                 known(id);
                 None
@@ -127,6 +145,7 @@ impl Piece {
                 }
             }
         }
+        here.into_iter().for_each(|at| self.here(at));
         self.given.iter().map(|(id, _)| *id).collect()
     }
 
@@ -251,7 +270,7 @@ mod tests {
             |i| match i {
                 i if *i == id(0) => Knows::Flies,
                 i if *i == id(1) => Knows::Body,
-                i if *i == id(2) => Knows::Skipped,
+                i if *i == id(2) => Knows::Skipped(7),
                 _ => Knows::Nothing,
             },
             |i| known.push(i),

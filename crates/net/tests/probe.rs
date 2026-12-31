@@ -672,8 +672,8 @@ fn read(step: &Step) -> (usize, A) {
 /// Every order of answers: each of the four steps passes, fails, stays silent or refuses (256 cases). The probe sends
 /// at most four requests, each with a slot of the host ceiling; step 4 only after an empty step 3 (`Fail`), so a
 /// silent or refused step 3 has none; nothing after a refusal, which gives no result and pauses the host; else the
-/// class and the flag of step 5, and one step per request on the wire with the answer of the case and its time: none
-/// on the paused clock for an answer, the silence limit for silence. Source of truth: the tap log, the table
+/// class and the flag of step 5, which a silent step 3 or 4 leaves open, and one step per request on the wire with the
+/// answer of the case and its time: none on the paused clock for an answer, the silence limit for silence. Source of truth: the tap log, the table
 /// counters, and step 5 applied by hand to the case.
 #[tokio::test(start_paused = true)]
 async fn four_requests_at_most() {
@@ -722,7 +722,15 @@ async fn four_requests_at_most() {
         } else {
             Class::Live
         };
-        let Probed { probe: got, steps } = got.unwrap_or_else(|| panic!("{case:?}: no result"));
+        let got = got.unwrap_or_else(|| panic!("{case:?}: no result"));
+        let settled = match (case[2], case[3]) {
+            (A::Pass, _) => Some(false),
+            (A::Fail, A::Pass) => Some(true),
+            (A::Fail, A::Fail) => Some(false),
+            _ => None,
+        };
+        assert_eq!(got.broad_filters(), settled, "{case:?}");
+        let Probed { probe: got, steps } = got;
         let answered: Vec<(usize, A)> = steps.iter().map(read).collect();
         let want: Vec<(usize, A)> = sent.iter().map(|&k| (k, case[k - 1])).collect();
         assert_eq!(answered, want, "{case:?}");

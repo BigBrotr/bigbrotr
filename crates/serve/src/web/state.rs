@@ -71,7 +71,7 @@ pub fn session(status: Status) -> &'static str {
         Status::Open => "still running",
         Status::Ok => "ok",
         Status::Interrupted => "interrupted",
-        Status::Saturated => "the relay sent its most",
+        Status::Saturated => "all but one second",
         Status::RefusedAuth => "refused: login",
         Status::RefusedSize => "refused: size",
         Status::RefusedAge => "refused: age",

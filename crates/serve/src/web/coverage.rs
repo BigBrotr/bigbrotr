@@ -405,11 +405,15 @@ pub(super) fn covers(status: Status) -> &'static str {
         Status::Ok => "the whole window; every spot check passed",
         Status::Open => "it runs now",
         Status::Interrupted => "a part: from its start to the last event that was read",
-        Status::Saturated => "all but one second that holds more events than a page",
+        Status::Saturated => {
+            "all but one second: it holds more events than a page, or the relay always breaks off its answer there"
+        }
         Status::Refused => "a part, until the relay refused more requests",
         Status::NoCredit => "a part, until this installation took its room away",
         Status::RefusedAuth => "nothing: the relay asked for a login",
-        Status::RefusedSize => "nothing: the relay refused to compare even one hour",
+        Status::RefusedSize => {
+            "nothing: the relay did not compare even one hour, or the list of its events is not shown to be whole"
+        }
         Status::RefusedAge => "nothing: the relay refuses dates past an age",
         Status::Violation => "nothing: more than 1 % of the ids were wrong or not served",
         Status::Inconsistent => "nothing: a spot check found an event that the relay had left out",

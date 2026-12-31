@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+use bigbrotr_core::policy::KindList;
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::relay_state::CheckReason;
 use prometheus_client::metrics::family::Family;
@@ -175,7 +176,8 @@ pub struct Status {
     pub bucket: f64,
     /// The history permits that the actor holds now: the reservations of its request and of its samples.
     pub credit_bytes: u64,
-    /// The last probe flagged the relay `broad filters refused`; `None` before a probe gave a result.
+    /// Whether the relay refuses a question that names no id: a probe found it, or an event came to one (`false`). `None`:
+    /// nobody knows. The one place that says whether "nothing" is an answer of the relay (docs/spec/collect.md#live-proof).
     pub broad_filters_refused: Option<bool>,
     /// The relay refused to be read without a login: the last live `REQ` of each filter, or step 1 of the last probe.
     /// `None` before either said something.
@@ -185,6 +187,8 @@ pub struct Status {
     /// The count at which the relay cut a page (docs/spec/collect.md#req-walk, rule 4); `None`: it cut none since its
     /// last probe.
     pub page: Option<u32>,
+    /// When the relay was first seen to leave events out of its answers (`Seen::leaves_out`).
+    pub leaves_out_ms: Option<i64>,
     /// The relay ignores `limit:0` (`Ctx::limit_zero_ignored`): each live `REQ` to it asks from now, so live misses the
     /// events that come late (docs/spec/collect.md#live), and the daily walk brings them (#recent-walk).
     pub limit_zero_ignored: bool,
@@ -195,6 +199,8 @@ pub struct Status {
     pub live_since_ms: Option<i64>,
     /// The filter of the last live subscription that the relay took; `None` before the first.
     pub live_filter: Option<ReqFilter>,
+    /// The list of kinds that this filter names; `None`: the policy alone says its kinds.
+    pub live_list: Option<KindList>,
     /// The UTC day of the three day counters below, in days since 1970-01-01.
     pub day: i64,
     /// The bytes of the messages read on the history socket that day.
@@ -231,9 +237,11 @@ impl Status {
             auth_required: None,
             no_live: None,
             page: None,
+            leaves_out_ms: None,
             limit_zero_ignored: false,
             live_since_ms: None,
             live_filter: None,
+            live_list: None,
             day: unix_ms.div_euclid(DAY_MS),
             served_today: 0,
             silence_closes: 0,

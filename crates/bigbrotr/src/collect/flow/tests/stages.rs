@@ -168,12 +168,13 @@ async fn relay_counts_from_rows() {
     role.spawn(mute, &urls[n + 3]);
     let flagged = actor::Stored {
         no_live: Some(net_status::NoLive::BroadFiltersRefused),
-        ..actor::Stored::default()
+        broad_filters_refused: Some(true),
+        ..answers()
     };
     role.spawn_from(ids[n + 4], &urls[n + 4], 0, flagged);
     let shut = actor::Stored {
         no_live: Some(net_status::NoLive::AuthRequired),
-        ..actor::Stored::default()
+        ..answers()
     };
     role.spawn_from(ids[n + 5], &urls[n + 5], 0, shut);
     // The refusal is counted before its pause is written, and the socket says it before both.

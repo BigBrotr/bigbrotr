@@ -475,6 +475,7 @@ async fn neg_session_open_across_the_pause() {
         probed_at: Some(SystemTime::now()),
         auth_required: Some(false),
         broad_filters_refused: Some(false),
+        again_at: None,
     };
     db.store()
         .write_probe(RelayId(relay), SystemTime::now(), &probe)
@@ -584,6 +585,7 @@ async fn a_window_of_the_operator_goes_on_after_the_pause() {
         probed_at: Some(now),
         auth_required: Some(false),
         broad_filters_refused: Some(false),
+        again_at: None,
     };
     let store = db.store();
     store

@@ -689,8 +689,8 @@ mod limit {
     }
 
     /// A history request answered with a message above the limit: its header and 1,000 B of its payload in one
-    /// write. The request ends with the gap at the `Head` mark, and its session counts the bytes read of the
-    /// message: its first 128 B and the bytes after them that came in the same read, which no mark counts. The bytes
+    /// write. The walk reads past it, and the rest never comes: the silence ends the request, and its session has the gap and
+    /// counts the bytes read of the message: its first 128 B and the bytes after them, which no mark counts. The bytes
     /// served today of the status snapshot count them too (`relay_status.served_today`, docs/spec/data.md#postgresql:
     /// "bytes served today (history and audit)"): it is the only message of the history socket.
     #[tokio::test(start_paused = true)]
@@ -726,7 +726,7 @@ mod limit {
             (open.session, Status::Interrupted)
         );
         assert!(
-            end.filter.ends_with(r#","gap":"message_limit"}"#),
+            end.filter.contains(r#""gap":"message_limit""#),
             "{}",
             end.filter
         );

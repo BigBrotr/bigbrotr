@@ -578,20 +578,24 @@ mod bandwidth {
         run.stop(Stop::Clean).await;
     }
 
-    /// Hostile: a relay that answers each `REQ` first with one message of 2 MB, above the message limit. Its bytes
-    /// are read under the budget like any other: the reads stay within 4 KB/s at each instant, also while the
-    /// socket reads up to the head of the message, where the request ends with the gap `message_limit`.
+    /// Hostile: a relay that answers each `REQ` first with one message above the message limit, here 64 KiB. Its bytes
+    /// are read under the budget like any other: the reads stay within 4 KB/s at each instant, also while the socket
+    /// reads past the message, and the row names the gap `message_limit`.
     #[tokio::test(start_paused = true)]
     async fn huge_message_reads_under_the_budget() {
         // Less than one read of the socket (8 KiB) a second: an ungated read would pass the bound at once.
         const RATE: u64 = 4_000;
-        const HUGE: usize = 2_000_000;
+        const HUGE: usize = 100_000;
         let (corpus, w) = days(1, 100);
         let net = replay(config(corpus, 0, vec![Hostile::Huge { bytes: HUGE }])).await;
         let meter = Meter::spawn(net.addr(0)).await;
         let start = Instant::now();
         let bw = budget(RATE);
-        let run = spawn_budget(meter.addr, false, limits(), Some(bw), unknown());
+        let limits = Limits {
+            message_max: 64 << 10,
+            ..limits()
+        };
+        let run = spawn_budget(meter.addr, false, limits, Some(bw), unknown());
         run.actor.history(w, Class::Paged, SessionId(1), None);
         let metrics = vec![run.metrics.clone()];
         let tasks = vec![tokio::spawn(drive(run, 1))];
@@ -603,8 +607,8 @@ mod bandwidth {
             ends[0]
         );
         assert!(
-            meter.sent() > RATE,
-            "the relay sent less than the budget gave"
+            meter.sent() > u64::try_from(HUGE).unwrap(),
+            "the relay did not send the message"
         );
         run.stop(Stop::Clean).await;
     }

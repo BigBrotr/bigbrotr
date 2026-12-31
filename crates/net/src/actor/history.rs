@@ -14,6 +14,7 @@ mod probe;
 mod sync;
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::mem::Discriminant;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::task::Poll;
@@ -40,8 +41,9 @@ use crate::bandwidth::Take;
 use crate::dial::{DialError, Resolve, Socket};
 use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
+use crate::proof::Seen;
 use crate::refused;
-use crate::walk::{CheckResult, EVENT_BYTES_START, Fate, PAGE_START, Seam, Step, Walk};
+use crate::walk::{Broke, CheckResult, EVENT_BYTES_START, Fate, PAGE_START, Rejects, Step, Walk};
 
 /// The history socket closes after this long without work (docs/spec/collect.md#limits).
 const IDLE: Duration = Duration::from_secs(600);
@@ -57,6 +59,8 @@ pub(super) enum Work {
     Window {
         w: Window,
         session: SessionId,
+        /// `None`: what history asks the relay now, by the `note`.
+        kinds: Option<HistoryAsks>,
         note: Option<Note>,
         /// Of a revisit (`Handle::recent`): the walk asks no page after so many answers with `EOSE`.
         pages: Option<u64>,
@@ -130,8 +134,11 @@ pub(super) struct History<R> {
     /// The events of the page that credit 0 cut last, with the one that did not fit, until a page comes whole: the next walk
     /// starts with a page of so many (docs/spec/collect.md#page).
     came: Option<usize>,
-    /// Where the credit stopped the last walk of history, and the last revisit, with its access (`Walk::goes_on`).
-    seams: [Option<(Access, Seam)>; 2],
+    /// The events of the largest answer to a question without ids.
+    largest: usize,
+    /// The last answer that the relay broke off, until its answers come whole for some time, by the kind of the walk: each goes on
+    /// from where the last one of its own kind stopped, so a second that breaks off in the one says nothing in the other.
+    broke: HashMap<Option<Discriminant<Note>>, Broke>,
     /// The time that the relay took for the answer that is read now, without our own waits (`read`).
     waited: Duration,
 }
@@ -159,6 +166,8 @@ struct Sub {
 struct Bodies {
     r: Running,
     sub: Sub,
+    /// The `created_at` of each id that came of the last call of `History::bodies`, those of a kind at `skip` too.
+    came: Vec<u64>,
 }
 
 /// How a call of `History::bodies` ended.
@@ -257,6 +266,10 @@ fn past(s: &mut Running, mark: Option<&Mark>) -> Option<Cost> {
     match mark? {
         Mark::Head { bytes, .. } => {
             s.past = s.past.checked_sub(1)?;
+            if let Some(lost) = &mut s.lost {
+                lost.add(None);
+                s.message_limit = true;
+            }
             Some(Cost::dropped(1, *bytes))
         }
         // Its first mark ended no request, so this one ends none.
@@ -343,7 +356,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             unheard: None,
             event_bytes: EVENT_BYTES_START,
             came: None,
-            seams: [None, None],
+            largest: 0,
+            broke: HashMap::new(),
             waited: Duration::ZERO,
         }
     }
@@ -370,9 +384,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Work::Window {
                     w,
                     session,
+                    kinds,
                     note,
                     pages,
-                } => self.window(w, session, (note, pages)).await,
+                } => self.window(w, session, kinds, (note, pages)).await,
                 Work::Count { w, reply } => self.count_of(w, reply).await,
                 Work::Sync {
                     w,
@@ -503,9 +518,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         &mut self,
         w: Window,
         session: SessionId,
+        kinds: Option<HistoryAsks>,
         (note, pages): (Option<Note>, Option<u64>),
     ) {
-        let mut first = self.walk(w, (session, None), (note, pages)).await;
+        let own = kinds.clone();
+        let mut first = self.walk(w, (session, None), own, (note, pages)).await;
         let left = pages.map(|pages| pages.saturating_sub(first.s.cost.pages));
         if first.status == Status::RefusedAuth {
             first.s.retry = self.retry().await;
@@ -513,7 +530,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let retry = first.s.retry;
         self.ctx.end(first.s, first.status, first.ended).await;
         if let Some(Retry::Auth(next)) = retry {
-            let second = self.walk(w, (next, Some(session)), (note, left)).await;
+            let as_auth = (next, Some(session));
+            let second = self.walk(w, as_auth, kinds, (note, left)).await;
             self.ctx.end(second.s, second.status, second.ended).await;
         }
     }
@@ -589,16 +607,19 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         &mut self,
         w: Window,
         (session, retries): (SessionId, Option<SessionId>),
+        kinds: Option<HistoryAsks>,
         (note, most): (Option<Note>, Option<u64>),
     ) -> Walked {
         // A short list of the kept kinds of history is asked by name (docs/spec/config.md#filters), and so are the
         // known kinds on a relay that refuses a filter with none (docs/spec/collect.md#class). A relay that ignores
         // `kinds` sends the others all the same: admission counts those of a kind at `skip` (rule 2), and a kept
         // ephemeral kind, which history does not list, is a copy (`Walk::on_page`).
-        let asks = match note {
+        let asks = kinds.unwrap_or_else(|| match note {
             Some(Note::Present) => self.ctx.history.present(),
             _ => self.ctx.history.now(),
-        };
+        });
+        // A walk of a few kinds claims no window, so it needs no spot check.
+        let claims = !matches!(note, Some(Note::Joined(_)));
         let kinds = asks.kinds();
         let mut s = self
             .open_window(w, (session, retries), Method::Req, asks, (note, None))
@@ -617,12 +638,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             false => usize::MAX,
         };
         walk = walk.starts_at(self.came.unwrap_or(usize::MAX).min(fits));
-        let revisit = usize::from(most.is_some());
-        if let Some((access, seam)) = &self.seams[revisit]
-            && *access == s.access
-        {
-            walk = walk.goes_on(seam);
-        }
+        let kind = note.as_ref().map(std::mem::discriminant);
+        walk = walk
+            .knows(self.seen())
+            .after(self.broke.get(&kind).copied());
         if most.is_none() {
             walk = walk.by_month();
         }
@@ -642,45 +661,37 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     }
                     let cut = most.is_some_and(|pages| s.cost.pages >= pages);
                     if cut {
-                        walk.on_last_page();
+                        walk.on_no_credit();
                         cuts = true;
                         continue;
                     }
-                    let looks = walk.looks();
-                    if looks {
-                        // On the socket that is open, and with a permit that comes at once: no walk is held open for it.
-                        let bytes = filter.limit.saturating_mul(EVENT_BYTES_START);
-                        if self.socket.is_none() || !self.past_credit(bytes, &mut reserve) {
+                    if self.ctx.pool.credit().get() == 0 {
+                        walk.on_no_credit();
+                        continue;
+                    }
+                    drop(reserve.take());
+                    let need = self.page_bytes(filter.limit);
+                    // A larger page does not wait: its room never comes under a low credit, and the walks beside it take each
+                    // part of the room that comes free.
+                    if !self.fits(need) && walk.on_no_room() {
+                        continue;
+                    }
+                    match self.reserve(need).await {
+                        Ok(permit) => reserve = Some(permit),
+                        // The credit fell to 0 while the page waited for room.
+                        Err(Answer::NoPermit) => {
                             walk.on_no_credit();
                             continue;
                         }
-                    } else {
-                        if self.ctx.pool.credit().get() == 0 {
-                            walk.on_no_credit();
+                        // `stop`.
+                        Err(_) => {
+                            walk.on_unsent();
                             continue;
-                        }
-                        drop(reserve.take());
-                        let need = self.page_bytes(filter.limit);
-                        // A larger page does not wait: its room never comes under a low credit, and the walks beside it
-                        // take each part of the room that comes free.
-                        if !self.fits(need) && walk.on_no_room() {
-                            continue;
-                        }
-                        match self.reserve(need).await {
-                            Ok(permit) => reserve = Some(permit),
-                            // The credit fell to 0 while the page waited for room.
-                            Err(Answer::NoPermit) => {
-                                walk.on_no_credit();
-                                continue;
-                            }
-                            // `stop`.
-                            Err(_) => {
-                                walk.on_silence();
-                                continue;
-                            }
                         }
                     }
                     let (before, mut events) = (s.cost.bytes, 0);
+                    s.past = filter.limit;
+                    s.lost = Some(Rejects::of(filter.since, filter.until));
                     let answer = self
                         .ask(
                             |sub| ClientMsg::ReqPage { sub, filter },
@@ -699,14 +710,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                                     Err(Reject::Skipped { id, created_at }) => {
                                         walk.on_skipped(id, created_at)
                                     }
-                                    Err(_) => {
-                                        walk.on_rejected();
-                                        Fate::Out
-                                    }
+                                    // `Running::lost` has it.
+                                    Err(_) => Fate::Out,
                                 }
                             },
                         )
                         .await;
+                    s.past = 0;
+                    walk.on_rejected(s.lost.take().unwrap_or_default());
                     let bytes = s.cost.bytes.saturating_sub(before);
                     match answer {
                         Answer::Eose => {
@@ -717,8 +728,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                             let _ = walk.on_page(&[], true);
                         }
                         Answer::Closed(text) => walk.on_closed(Closed::parse(&text)),
-                        Answer::Lost => walk.on_silence(),
-                        Answer::Unsent => walk.on_unsent(),
+                        Answer::Lost if !self.is_ours() => walk.on_break(),
+                        Answer::Lost | Answer::Unsent => walk.on_unsent(),
                         Answer::Violation => walk.on_violation(),
                         // The next request cannot go out: the walk ends `refused` at the point reached.
                         Answer::Refused { open: true } => walk.on_notice(),
@@ -727,16 +738,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         // next walk asks that and the event that did not fit, with a reservation of their size, so it gets
                         // below that event.
                         Answer::Budget => {
-                            if !looks {
-                                self.measured(events + 1, bytes);
-                                self.came = Some(events + 1);
-                            }
+                            self.measured(events + 1, bytes);
+                            self.came = Some(events + 1);
                             walk.on_no_credit();
                         }
                         // The reservation did not come back after the dial.
                         Answer::NoPermit => walk.on_no_credit(),
                     }
                 }
+                Step::Check { .. } if !claims => walk.on_check(CheckResult::Passed),
                 Step::Check { stretch, saturated } => {
                     self.credit(&reserve);
                     self.ctx
@@ -747,7 +757,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         })
                         .await;
                     let Some(ids) = self.answer(session).await else {
-                        walk.on_silence();
+                        walk.on_unsent();
                         continue;
                     };
                     self.check(&ids, &mut sub, &mut s, &mut reserve, &mut walk)
@@ -757,17 +767,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         drop(reserve);
         self.credit(&None);
-        if matches!(
-            outcome.status,
-            Status::Ok | Status::Inconsistent | Status::Saturated
-        ) {
-            self.ask_targets(session, &mut sub, &mut s).await;
-        }
         let ended = self.ctx.shared.clock.unix_ms();
         self.unsubscribe(&sub).await;
         // A walk that `stop` ended says nothing of the page that was out. A cut that is kept stays until a probe: a walk
         // finds a lower one again, and a relay that leaves events out of its answers would lower it with each walk.
         let kept = self.ctx.status.borrow().page.is_some();
+        match outcome.broke {
+            Some(broke) => self.broke.insert(kind, broke),
+            None => self.broke.remove(&kind),
+        };
         if !self.stopping() && !kept {
             self.ctx.page.store(outcome.page, Ordering::Relaxed);
             if let Some(cut) = outcome.cut {
@@ -775,22 +783,49 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 self.ctx.note(|s| s.page = Some(cut));
             }
         }
-        if let Some(seam) = outcome.seam {
-            self.seams[revisit] = Some((s.access, seam));
+        if claims {
+            self.saw(outcome.seen);
+            (s.window, s.unclaimed) = (outcome.window, outcome.unclaimed);
+        } else {
+            // Also past a place that keeps nothing: the next one goes on from there.
+            s.read = Some(outcome.unclaimed.unwrap_or(outcome.window).t_from);
         }
-        s.window = outcome.window;
         if outcome.whole {
             s.fit = Fit::Whole;
         }
         s.saturated = outcome.saturated;
         s.filter.since = Some(outcome.asked.t_from);
-        if cuts && outcome.status == Status::NoCredit && !outcome.window.is_empty() {
+        if claims && cuts && outcome.status == Status::NoCredit && !outcome.window.is_empty() {
             s.filter.since = Some(outcome.window.t_from);
         }
         Walked {
             s,
             status: outcome.status,
             ended,
+        }
+    }
+
+    /// What the relay was seen to do with questions without ids.
+    fn seen(&self) -> Seen {
+        let answers = self.ctx.answers();
+        let status = self.ctx.status.borrow();
+        // Where it cuts its answers is the number of its largest ones.
+        let cut = status.page.and_then(|n| usize::try_from(n).ok());
+        Seen {
+            largest: answers.then_some(self.largest.max(cut.unwrap_or(0))),
+            leaves_out: status.leaves_out_ms.is_some(),
+        }
+    }
+
+    /// After an answer to one, or a walk.
+    fn saw(&mut self, seen: Seen) {
+        if let Some(largest) = seen.largest {
+            self.largest = largest;
+            self.ctx.gave_event();
+        }
+        if seen.leaves_out && self.ctx.status.borrow().leaves_out_ms.is_none() {
+            let now = self.ctx.shared.clock.unix_ms();
+            self.ctx.note(|s| s.leaves_out_ms = Some(now));
         }
     }
 
@@ -806,10 +841,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         asks: HistoryAsks,
         (note, resumes): (Option<Note>, Option<i64>),
     ) -> Running {
+        // A walk of a few kinds asks no window of the relay, and a row with no `until` says so to every reader.
+        let is_window = !matches!(note, Some(Note::Joined(_)));
         let asked = Filter {
             kinds: asks.kinds(),
             since: Some(w.t_from),
-            until: Some(w.t_to.saturating_sub(1)),
+            until: is_window.then_some(w.t_to.saturating_sub(1)),
             limit: None,
         };
         let at = self.ctx.shared.clock.unix_ms();
@@ -860,9 +897,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.event_bytes = mean.saturating_add(mean / 4).max(EVENT_BYTES_START);
     }
 
-    /// The spot check of a stretch: `ids` asked once by id on the walk's subscription, then its result goes to the
-    /// walk, and what came of each id to collect (`Report::Checked`). Each request reads its answer from what is left
-    /// of the reservation of the walk, or from a permit of its own (`can_check`).
+    /// The spot check of a stretch: `ids` and the targets that collect named with them (`Handle::targets`) asked once by
+    /// id on the walk's subscription, then its result goes to the walk, and what came of each id to collect
+    /// (`Report::Checked`, `Report::Targets`). A stretch with one of either not asked is not claimed. Each request reads
+    /// its answer from what is left of the reservation of the walk, or from a permit of its own (`can_check`).
     async fn check(
         &mut self,
         ids: &[EventId],
@@ -871,42 +909,46 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         reserve: &mut Option<Permit>,
         walk: &mut Walk,
     ) {
+        let targets = self.named(s.id);
         let mut outcomes = Outcomes::default();
-        let mut answer = Answer::Eose;
-        for chunk in ids.chunks(self.ctx.ids_per_request()) {
-            let served;
-            (answer, served) = match self.can_check(chunk.len(), sub, s, reserve).await {
+        let mut stopped = None;
+        for chunk in [ids, &targets].concat().chunks(self.ctx.ids_per_request()) {
+            let (answer, served) = match self.can_check(chunk.len(), sub, s, reserve).await {
                 Ok(()) => self.by_ids(chunk.to_vec(), sub, s, reserve).await,
                 Err(answer) => (answer, None),
             };
             if let Some(served) = served {
                 outcomes.once(chunk, &served, &answer, s.sent_ms);
             }
-            match &answer {
-                Answer::Eose => {}
-                // An id refused for AUTH is not checkable: neither served nor not served.
-                Answer::Closed(text) if Closed::parse(text).status() == Status::RefusedAuth => {
-                    answer = Answer::Eose;
+            match answer {
+                // An id that got no answer is not checkable, neither served nor not served: a relay that never answers a
+                // question by ids would else be asked its pages for ever.
+                Answer::Eose | Answer::Closed(_) => {}
+                Answer::Lost if !self.is_ours() => {}
+                answer => {
+                    stopped = Some(answer);
+                    break;
                 }
-                _ => break,
             }
         }
+        let of = outcomes.0.extract_if(.., |c| targets.contains(&c.id));
+        let of = Outcomes(of.collect());
+        self.targeted(s.id, of).await;
         let served = outcomes.served();
         self.checked(s.id, outcomes).await;
-        match answer {
-            Answer::Eose => walk.on_check(if served {
+        match stopped {
+            None => walk.on_check(if served {
                 CheckResult::Served
             } else {
                 CheckResult::Passed
             }),
-            Answer::Closed(text) => walk.on_closed(Closed::parse(&text)),
-            Answer::Lost | Answer::Unsent => walk.on_silence(),
-            Answer::Violation => walk.on_violation(),
+            Some(Answer::Violation) => walk.on_violation(),
             // A check does not go out during a host pause: the stretch stays unproved.
-            Answer::Refused { .. } | Answer::Paused => walk.on_refused(),
+            Some(Answer::Refused { .. } | Answer::Paused) => walk.on_refused(),
             // At credit 0 the answer does not fit its permit, or the check could not go out (`can_check`): the stretch stays
             // unproved.
-            Answer::Budget | Answer::NoPermit => walk.on_spent(),
+            Some(Answer::Budget | Answer::NoPermit) => walk.on_no_credit(),
+            Some(_) => walk.on_unsent(),
         }
     }
 
@@ -996,10 +1038,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         (answer, sent.then_some(served))
     }
 
-    /// Asks the targets that collect named for `session` (`Handle::targets`), once and by id, and gives it what came of
-    /// them. It counts in no rule of the session: only its copies, its cost and its rejects are of it. Nothing goes out
-    /// at credit 0.
-    async fn ask_targets(&mut self, session: SessionId, sub: &mut Sub, s: &mut Running) {
+    /// The targets that collect named for `session` since the last time.
+    fn named(&mut self, session: SessionId) -> Vec<EventId> {
         let mut ids = Vec::new();
         while let Ok(named) = self.targets.try_recv() {
             // Those of a session that ended before are dropped.
@@ -1007,6 +1047,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 ids = named.ids;
             }
         }
+        ids
+    }
+
+    /// Asks the targets that collect named for the NIP-77 `session`, once and by id, and gives it what came of them. It
+    /// counts in no rule of the session: only its copies, its cost and its rejects are of it. Nothing goes out at credit
+    /// 0.
+    async fn ask_targets(&mut self, session: SessionId, sub: &mut Sub, s: &mut Running) {
+        let ids = self.named(session);
         if ids.is_empty() {
             return;
         }
@@ -1033,8 +1081,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         drop(reserve);
         self.credit(&None);
         s.takes(r);
-        if !outcomes.0.is_empty() {
-            let ids = outcomes.0;
+        self.targeted(session, outcomes).await;
+    }
+
+    /// Gives collect what came of the targets of `session`, when a request went out.
+    async fn targeted(&self, session: SessionId, o: Outcomes) {
+        if !o.0.is_empty() {
+            let ids = o.0;
             self.ctx.report(Report::Targets { session, ids }).await;
         }
     }
@@ -1100,7 +1153,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             .running(session, Access::Anon, Method::Req, Filter::default(), at);
         r.bad = Some(HashMap::new());
         r.asked = asked;
-        Bodies { r, sub: self.sub() }
+        Bodies {
+            r,
+            sub: self.sub(),
+            came: Vec::new(),
+        }
     }
 
     /// Asks `ids`, each once in it, by id (docs/spec/collect.md#class, "Limits from measurement"). An answer with some of the
@@ -1109,6 +1166,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     async fn bodies(&mut self, ids: Vec<EventId>, b: &mut Bodies) -> Asked {
         let mut of = Missed::default();
         let mut end = None;
+        b.came.clear();
         // The requests that did not go out yet.
         let mut requests: VecDeque<Vec<EventId>> = ids
             .chunks(self.ctx.ids_per_request())
@@ -1141,6 +1199,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             b.r.past = chunk.len();
             // The ids that nothing came for, and those that came as a kind at `skip`: collect says whether they came.
             let (mut left, mut skipped) = (chunk.clone(), Vec::new());
+            let came = &mut b.came;
             let answer = self
                 .ask(
                     |sub| ClientMsg::ReqIds { sub, ids },
@@ -1150,11 +1209,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     // An id not asked, or a body that fails verification, answers nothing.
                     |copy| match copy {
                         Ok(copy) if chunk.contains(&copy.event().id) => {
+                            came.push(copy.event().created_at);
                             left.retain(|id| *id != copy.event().id);
                             skipped.retain(|id| *id != copy.event().id);
                             Fate::New
                         }
-                        Err(Reject::Skipped { id, .. }) if chunk.contains(&id) => {
+                        Err(Reject::Skipped { id, created_at }) if chunk.contains(&id) => {
+                            came.push(created_at);
                             skipped.extend(left.extract_if(.., |asked| *asked == id));
                             Fate::New
                         }
@@ -1207,6 +1268,16 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
         of.unsent.extend(requests.into_iter().flatten());
         Asked { of, end }
+    }
+
+    /// The socket has a challenge of the relay that the one `AUTH` of it can still answer.
+    fn can_sign_in(&self) -> bool {
+        self.ctx.shared.auth.is_some() && self.nip42.can_answer()
+    }
+
+    /// Our own side ended the last answer: it says nothing of the relay.
+    fn is_ours(&self) -> bool {
+        self.stopping() || self.ctx.own.fault().is_some()
     }
 
     /// `stop`, the end of the `Handle`, or the end of collect.
@@ -1633,12 +1704,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 continue;
             }
             let Some(frame) = frame else {
+                self.unended(socket, s);
                 return Read::Silent;
             };
             match self.frame(socket, s.as_deref_mut(), frame, deadline).await {
                 Ok(Some(text)) => break text,
                 Ok(None) => {}
                 Err(Read::Closed) => {
+                    self.unended(socket, s.as_deref_mut());
                     if let Some(read) = self.again(socket, s.as_deref_mut(), reserve).await {
                         return read;
                     }
@@ -1732,6 +1805,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
+    /// The answer ends inside a message above the limit that it reads past: what came of it counts too.
+    fn unended(&mut self, socket: &Socket, s: Option<&mut Running>) {
+        let read = socket.ws.get_ref().unmarked();
+        self.ctx.served(read);
+        self.received(s, Cost::dropped(0, read));
+    }
+
     /// `cost` counts in `s`; with no session, in the next one.
     fn received(&mut self, s: Option<&mut Running>, cost: Cost) {
         match s {
@@ -1786,9 +1866,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// request still goes out with the permit of its answer (docs/spec/flow.md#permits, item 3). That take is a new
     /// take under the credit (`reserve`): it ends at credit 0, so no request waits for credit there
     /// (docs/spec/collect.md#scheduler, "Budget"; docs/spec/collect.md#spot-checks). A history session `s` that had its
-    /// `Report::Asked` waits for no new connection (`redials`). `Err` as `dial`; `Unsent` also for that; `NoPermit` at
-    /// credit 0, with the socket kept; `Lost` when `stop` comes before the permits are back, and when the socket that
-    /// was authenticated is gone: a new one reads anonymously, and the session of the walk has `access = auth`.
+    /// `Report::Asked` waits for no new connection (`redials`). `Err` as `dial`; `Unsent` also for that, and when the
+    /// socket that was authenticated is gone: a new one reads anonymously, and the session of the walk has
+    /// `access = auth`; `NoPermit` at credit 0, with the socket kept; `Lost` when `stop` comes before the permits are back.
     async fn open(
         &mut self,
         s: Option<&Running>,
@@ -1798,7 +1878,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             return Ok(socket);
         }
         if self.nip42.may_be_in() {
-            return Err(Answer::Lost);
+            return Err(Answer::Unsent);
         }
         if s.is_some_and(|s| s.asked == Some(true)) && !self.redials() {
             return Err(Answer::Unsent);

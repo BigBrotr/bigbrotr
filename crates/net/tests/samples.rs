@@ -127,6 +127,7 @@ async fn to_samples(run: &mut Run, id: SessionId) -> (Vec<Report>, oneshot::Send
                 session,
                 window,
                 reply,
+                ..
             } => {
                 assert_eq!((session, window), (id, W));
                 // After its last piece: the lists of the piece came first.

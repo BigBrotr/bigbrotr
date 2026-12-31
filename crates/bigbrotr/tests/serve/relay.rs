@@ -305,6 +305,7 @@ impl Second {
                     probed_at: Some(now),
                     auth_required: Some(false),
                     broad_filters_refused: None,
+                    again_at: None,
                     history_filter: None,
                 };
                 self.db

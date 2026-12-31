@@ -5,7 +5,7 @@ use bigbrotr_core::path::Path;
 use bigbrotr_net::actor::OwnFault;
 use bigbrotr_net::socks::Proxy;
 
-use super::asks::{NOWHERE, next_report, runner_over, write_class};
+use super::asks::{NOWHERE, next_end, runner_over, write_class};
 use super::*;
 use crate::collect::stages::Wait;
 
@@ -31,7 +31,7 @@ async fn ends(
     let asks = read_actors(&runner.parts.actors)[&relay].asks();
     let local = audit.then(|| (Vec::new(), asks));
     let revisit = audit.then_some(Revisit {
-        audit,
+        what: Again::Audit,
         window: NOVEMBER,
         at: START_S,
         walks: None,
@@ -43,14 +43,10 @@ async fn ends(
         runner
             .launch(relay, range, class, local, charge, revisit)
             .await
+            .is_some()
     );
-    let end = loop {
-        if let Report::SessionEnd(e) = next_report(reports).await
-            && (e.relay, e.method) == (relay, method)
-        {
-            break e;
-        }
-    };
+    let of = |e: &SessionEnd| (e.relay, e.method) == (relay, method);
+    let end = next_end(reports, of).await;
     assert!(end.window.is_empty(), "{end:?}");
     let status = end.status;
     runner.ended(end, false).await;

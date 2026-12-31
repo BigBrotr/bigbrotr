@@ -15,7 +15,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Class, RelayId, SessionId, Window, clock, shell_word};
-use bigbrotr_net::actor::{Limits, LocalSet, Report, SessionEnd, Stored, Took};
+use bigbrotr_net::actor::{Limits, LocalSet, Next, Report, SessionEnd, Stored, Took};
 use bigbrotr_net::walk::PAGE_START as REQUEST;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::dedupe::known::known_ids;
@@ -563,6 +563,10 @@ impl Compare<'_> {
                     first = Instant::now();
                 }
                 Report::SessionEnd(end) => return Ok(Some(end)),
+                Report::Bodies { reply, .. } => {
+                    // It wants the lists alone.
+                    let _ = reply.send(Next::Listed);
+                }
                 report => probe::note(&mut self.refused, report),
             }
         }

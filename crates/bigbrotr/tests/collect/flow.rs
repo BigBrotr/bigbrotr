@@ -184,6 +184,7 @@ pub(super) async fn probed(db: &TempDb, urls: &[String], classes: &[Class]) -> V
             probed_at: Some(SystemTime::now()),
             auth_required: Some(false),
             broad_filters_refused: None,
+            again_at: None,
         };
         db.store()
             .write_probe(relay, SystemTime::now(), &probe)
@@ -507,8 +508,8 @@ async fn statuses(db: &TempDb, relay: u32) -> Vec<String> {
 // the history pool reads 0 once the relays are stopped and the store is idle. 14 paged replay relays on `FULL_AT` hold
 // 60 events of 2 days ago: 12 end `ok` and keep their idle history sockets, which hold the 12 places of the address for
 // 10 min, so the other 2 run with a dial that waits, and no row (docs/spec/collect.md#asked). On `RELAYS_AT`, with 5 other events: a NIP-77 relay that
-// announces them and serves none (`Hostile::AdvertisePopular`), whose session ends `ok` with `missing` after 3 failed
-// fetches of each (fewer than 10: no `violation`); a paged relay that writes 4 bytes a second (`Hostile::Slow`), whose
+// announces them and serves none (`Hostile::AdvertisePopular`), whose session has them as `missing` after 3 failed
+// fetches of each (fewer than 10: no `violation`), and ends `refused_size`, as no answer shows its set whole; a paged relay that writes 4 bytes a second (`Hostile::Slow`), whose
 // session is open when the test drops the servers; and a NIP-77 relay with 10 events of its own that refuses each
 // request by ids (`Refusal::RateLimitedIds`), so its session ends `refused` at its first body request.
 // Hostile: the refusal, the announced ids that are never served, the slow relay. Restricted: a full address. Race: the
@@ -622,7 +623,7 @@ async fn history_pool_returns_to_zero() {
             }
             let failed_fetch: u64 = db
                 .clickhouse()
-                .query("SELECT count() FROM sessions FINAL WHERE relay = ? AND method = 'neg' AND status = 'ok' AND missing > 0")
+                .query("SELECT count() FROM sessions FINAL WHERE relay = ? AND method = 'neg' AND status = 'refused_size' AND missing > 0")
                 .bind(advertise)
                 .fetch_one()
                 .await

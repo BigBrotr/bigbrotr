@@ -22,9 +22,7 @@ mod auth {
     use bigbrotr_core::verify::admit;
     use bigbrotr_core::{Access, Class, Event, Kind, KindPolicy, Level, Method, SessionId, Window};
     use bigbrotr_net::actor::status::Socket;
-    use bigbrotr_net::actor::{
-        LiveSub, OwnFault, Report, Retry, SessionEnd, SessionOpen, Stop, Stored,
-    };
+    use bigbrotr_net::actor::{LiveSub, OwnFault, Report, Retry, SessionEnd, SessionOpen, Stop};
     use bigbrotr_net::auth::{CHALLENGE_MAX, Identity, OK_WAIT, event};
     use bigbrotr_replay::fixtures::{
         SYNTHETIC_BASE, keys, received, signed, synthetic, synthetic_at,
@@ -35,7 +33,7 @@ mod auth {
     use tokio_tungstenite::tungstenite::Message;
 
     use super::common::actor::{
-        BASE_MS, Run, config, identity, replay, spawn_auth, spawn_history_auth,
+        BASE_MS, Run, answers, config, identity, replay, spawn_auth, spawn_history_auth,
         spawn_history_identity, spawn_listing, spawn_stored, turn, unix_s,
     };
     use super::common::log::Lines;
@@ -487,7 +485,7 @@ mod auth {
             let key = || Some(identity(signer(), Some(offset_s)));
             let (clock, offset) = tokio::sync::watch::channel(Some(offset_s));
             let live_key = Some(Identity::new(Arc::new(signer()), offset));
-            let mut run = spawn_stored(Some(tap.addr), Stored::default(), live_key, None);
+            let mut run = spawn_stored(Some(tap.addr), answers(), live_key, None);
             let first = opened(&mut run).await;
             let end = loop {
                 if let Report::SessionEnd(end) = run.next().await {
@@ -561,7 +559,7 @@ mod auth {
         let relay = Raw::bind().await;
         let (clock, offset) = tokio::sync::watch::channel(Some(61));
         let key = Some(Identity::new(Arc::new(signer()), offset));
-        let run = spawn_stored(Some(relay.addr), Stored::default(), key, None);
+        let run = spawn_stored(Some(relay.addr), answers(), key, None);
         let mut conn = challenged(&relay, "c").await;
         let req = hear(&mut conn).await;
         let sub = req.split('"').nth(3).unwrap();

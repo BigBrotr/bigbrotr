@@ -23,6 +23,7 @@ use tokio::task::JoinHandle;
 use super::super::Resolver;
 use super::super::flow::changed;
 use super::super::metrics::Verdict;
+use super::super::neg_tests::answers;
 use super::super::requests;
 use super::super::scheduler::samples::Known;
 use super::*;
@@ -80,6 +81,9 @@ fn end_with(
         gap_from_ms: None,
         cause: None,
         parked: false,
+        unclaimed: None,
+        cut: None,
+        read: None,
     })
 }
 
@@ -317,7 +321,8 @@ async fn sightings_of(db: &TempDb, e: &Event) -> u64 {
 // stretch, and is not `ok`, whoever writes its end: the runner (`Hub::cut_unproved`), or the stage once the runner
 // has ended (`Hub::ended`), as when collect stops between the failed read and the end of the walk. An end takes
 // the mark once; a session that the runner does not run gets none. Race: the stop of the runner comes between the
-// two. Source of truth: the window of a walk's row, "the stretch read and checked" (`bigbrotr_net::walk::Outcome`).
+// two. The same holds for the sets of a relay that refuses broad filters, which no session claims: they are read again.
+// Source of truth: the window of a walk's row, "the stretch read and checked" (`bigbrotr_net::walk::Outcome`).
 #[test]
 fn unread_check_covers_nothing_across_a_stop() {
     let (hub, _toward, _checks) = Hub::new();
@@ -357,6 +362,26 @@ fn unread_check_covers_nothing_across_a_stop() {
     assert_eq!(of_stage(3), (Status::Ok, 100, 500), "every stretch read");
     assert_eq!(of_stage(4), (Status::Ok, 100, 500), "not of the runner");
     assert!(hub.state().unproved.is_empty());
+
+    let (hub, _toward, _checks) = Hub::new();
+    let sets = |id| {
+        let mut e = walk(id);
+        (e.method, e.status) = (Method::Neg, Status::RefusedSize);
+        e.unclaimed = Some(e.window);
+        e.window.t_from = e.window.t_to;
+        e
+    };
+    for id in [5, 6] {
+        hub.run(SessionId(id));
+        hub.unproved(SessionId(id), 500);
+    }
+    let mut of_runner = sets(5);
+    hub.cut_unproved(&mut of_runner);
+    hub.close();
+    let of_stage = hub.ended(sets(6), false).expect("the stage writes it");
+    for e in [of_runner, of_stage] {
+        assert_eq!((e.status, e.unclaimed), (Status::Interrupted, None));
+    }
 }
 
 // Property: the board has of each relay the second of an event that it gave a reader with no login an hour ago or more, of a
@@ -591,6 +616,25 @@ async fn requests_for_stored_events_go_first() {
     }
 }
 
+// Property: the stage keeps the ids of a walk for its next spot check alone, so it keeps none of a walk of joined kinds, which
+// has no spot check: such a walk can bring the events of its kinds of years. Source of truth: the copies sent here.
+#[tokio::test]
+async fn a_walk_with_no_check_keeps_no_ids() {
+    for (note, kept) in [("", 3), (r#","joined":5"#, 0)] {
+        let (mut s, _chain, hub, _toward) = hub_stage(&Arc::default());
+        let (a, session, now) = (RelayId(1), SessionId(1), clock::now_ms());
+        hub.run(session);
+        let filter = format!(r#"{{"since":0,"kept":[[0,65535]],"revisit":true{note}}}"#);
+        assert!(s.take(open(1, a, Method::Req, &filter, now)).await.is_ok());
+        for e in &synthetic(3) {
+            assert!(s.take(copy(e, a, 1, Method::Req, now)).await.is_ok());
+        }
+        let open = &s.sessions[&session];
+        assert_eq!(open.found, 3);
+        assert_eq!(open.walked.as_ref().map_or(0, Vec::len), kept, "{note}");
+    }
+}
+
 // Property: a NIP-77 session that ends before its first request, as at each failed dial, leaves nothing in the hub: it gets
 // no final row that takes what the session proves. Source of truth: the fields of the hub.
 #[tokio::test]
@@ -708,6 +752,7 @@ async fn samples_of(s: &mut Stage, n: u64) -> Vec<EventId> {
     let samples = Report::Samples {
         session: SessionId(n),
         window: ALL,
+        saturated: Vec::new(),
         reply,
     };
     assert!(s.take(samples).await.is_ok());
@@ -869,22 +914,25 @@ async fn skipped_forged_id_not_held() {
     assert!(s.take(skipped_copy(&forged, r, 1, now)).await.is_ok());
     assert!(s.take(skipped_copy(&skipped, r, 1, now)).await.is_ok());
     assert!(
-        !read_map(&map).skipped(&kept.id),
+        read_map(&map).skipped(&kept.id).is_none(),
         "a forged id never enters"
     );
     assert!(read_map(&map).known_id(&kept.id).is_none());
-    assert!(read_map(&map).skipped(&skipped.id));
+    assert!(read_map(&map).skipped(&skipped.id).is_some());
 
     neg_session(&mut s, &hub, 8, d, false).await;
     let took = need_of(&mut s, 8, ALL, &[kept.id, skipped.id, late.id]).await;
     assert_eq!((took.taken, took.wanted), (true, 2), "S is present");
     assert!(s.take(skipped_copy(&late, r, 1, now)).await.is_ok());
-    assert!(read_map(&map).skipped(&late.id));
+    assert!(read_map(&map).skipped(&late.id).is_some());
     assert_eq!(
         bodies(&mut s, 8, None, false).await,
         Next::Ask(vec![kept.id])
     );
-    assert_eq!(bodies(&mut s, 8, Some(&[]), false).await, Next::Done);
+    assert!(matches!(
+        bodies(&mut s, 8, Some(&[]), false).await,
+        Next::Done(_)
+    ));
     assert!(samples_of(&mut s, 8).await.is_empty());
     let end = Report::SessionEnd(neg_end(8, d, Status::Ok));
     hands_over(&mut s, end).await;
@@ -1562,7 +1610,10 @@ async fn no_other_counts_dropped_and_needed_copies() {
     assert_eq!(of_a(), [0.75; 2], "the copy out of B's filter");
 
     // C asks nothing: the body is here.
-    assert_eq!(bodies(&mut s, 3, None, false).await, Next::Done);
+    assert!(matches!(
+        bodies(&mut s, 3, None, false).await,
+        Next::Done(_)
+    ));
     assert_eq!(of_a(), [0.5; 2], "the piece of C once the body came");
     let took = need_of(&mut s, 3, w(needed.created_at), &[needed.id]).await;
     assert_eq!((took.taken, took.wanted), (true, 0));
@@ -1996,7 +2047,7 @@ impl Actors {
         let id = relay(db, &url).await;
         let stored = actor::Stored {
             gap_from_ms,
-            ..actor::Stored::default()
+            ..answers()
         };
         self.handles.push(actor::spawn(
             id,
@@ -2374,7 +2425,10 @@ async fn need_split() {
     let mut want = vec![unknown, made_up];
     want.sort_unstable();
     assert_eq!(asked, want);
-    assert_eq!(bodies(&mut s, 3, Some(&[]), false).await, Next::Done);
+    assert!(matches!(
+        bodies(&mut s, 3, Some(&[]), false).await,
+        Next::Done(_)
+    ));
     // No `neg` sighting before the samples: the need sample asks the held ids.
     let need = samples_of(&mut s, 3).await;
     let mut held = vec![stored.id, fresh.id];

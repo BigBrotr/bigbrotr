@@ -116,6 +116,26 @@ impl Local {
         let lost = ids.iter().zip(have).take_while(|((_, a), (b, _))| a == b);
         ids.get(lost.count()).map(|(at, _)| *at)
     }
+
+    /// The ids of the second `at` that are not in `have`, as in `oldest_beside`.
+    pub(crate) fn beside_at<'a>(
+        &'a self,
+        at: u64,
+        have: &'a [(EventId, u64)],
+    ) -> impl Iterator<Item = &'a EventId> {
+        let from = have.partition_point(|(_, t)| *t < at);
+        let lost = have[from..].iter().take_while(move |(_, t)| *t == at);
+        let mut lost = lost.map(|(id, _)| id).peekable();
+        let second = Window {
+            t_from: at,
+            t_to: at.saturating_add(1),
+        };
+        let ids = self.0.get(self.within(second)).unwrap_or_default();
+        // Both have the order of the set.
+        ids.iter()
+            .map(|(_, id)| id)
+            .filter(move |id| lost.next_if_eq(id).is_none())
+    }
 }
 
 /// The client side of one reconciliation. Each relay frame gives one `Step`; every step but `Send` ends it.

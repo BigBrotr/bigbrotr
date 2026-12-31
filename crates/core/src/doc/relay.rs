@@ -379,6 +379,10 @@ pub struct RelayDoc {
     /// The most events that the relay gives in one answer, found from its answers to this installation; null when it cut
     /// none. `latest.nip11.limitation.max_limit` is what the relay declares.
     pub page: Option<u32>,
+    /// When this installation first saw that the relay leaves events out of its answers, in Unix milliseconds; null when no
+    /// answer showed it. Where such a relay leaves out 500 events in a row, up to a day of them can be missing here, and more
+    /// in what was read before this time.
+    pub leaves_out_ms: Option<i64>,
     /// The addresses that the relay map counts under this relay.
     pub aliases: Vec<String>,
     /// The URL that differs only in the scheme, when it is a relay of the registry that is not an alias.

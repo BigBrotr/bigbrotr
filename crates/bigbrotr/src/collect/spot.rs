@@ -12,7 +12,6 @@ use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
 use bigbrotr_core::policy::BELOW_SINCE;
-use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Partition;
 use bigbrotr_core::{EventId, Kind, RelayId, SessionId, Window};
 use bigbrotr_net::actor::{CheckedId, IdOutcome, Samples};
@@ -267,10 +266,15 @@ impl Claims {
         }
     }
 
-    /// For `Report::Samples`: the sample of the need ids whose body is known, at most 20 at random, and the have ids that
-    /// the sample of them is drawn from. The ids that the relay announced go with them: none of these is held elsewhere
-    /// only.
-    pub(super) fn samples(&mut self) -> (Sampled, Vec<(u64, EventId)>, Named) {
+    /// For `Report::Samples`: the sample of the need ids whose body is known, at most 20 at random, and the have ids in
+    /// `claimed`, the window that the session covers, that the sample of them is drawn from: the relay can hold one below it,
+    /// or one of its `saturated` seconds, where its set can be cut, so an audit does not say that it is gone. The ids that the
+    /// relay announced go with them: none of these is held elsewhere only.
+    pub(super) fn samples(
+        &mut self,
+        claimed: Window,
+        saturated: &[u64],
+    ) -> (Sampled, Vec<(u64, EventId)>, Named) {
         if std::mem::take(&mut self.twice) {
             let announced = Arc::make_mut(&mut self.announced);
             announced.sort_unstable_by_key(KnownId::id);
@@ -284,20 +288,28 @@ impl Claims {
             hash: self.hash.clone(),
         };
         // They stay: a session that goes on for this one can ask for its samples again.
-        (sampled, self.have.clone().ids(), named)
+        let mut have = self.have.clone().ids();
+        have.retain(|(at, _)| claimed.contains(*at) && !saturated.contains(at));
+        if let Some(audited) = &mut self.audited {
+            audited.have.retain(|(at, _)| !saturated.contains(at));
+        }
+        (sampled, have, named)
     }
 
-    /// The `neg` sightings that the end `status` of the session gives, and what an audit compared, once, with which it
-    /// gives up every list. `ok` comes only when every sample passed, and a relay gets no sighting of an id that it did
-    /// not serve to them.
-    pub(super) fn ends(&mut self, status: Status) -> (Vec<KnownId>, Option<Audited>) {
+    /// The `neg` sightings that the end of the session gives, and what an audit proves in `claimed`, the window that it
+    /// covers, once, with which it gives up every list; none of them when its samples did not all pass: `None`. A relay
+    /// gets no sighting of an id that it did not serve to them.
+    pub(super) fn ends(&mut self, claimed: Option<Window>) -> (Vec<KnownId>, Option<Audited>) {
         self.have = Haves::of(self.seed);
         (self.bodies, self.piece) = (Arc::default(), None);
         let mut announced = Arc::unwrap_or_clone(std::mem::take(&mut self.announced));
         let unserved = std::mem::take(&mut self.needs).unserved;
-        let audited = self.audited.take();
-        if status != Status::Ok || !self.asked {
+        let mut audited = self.audited.take();
+        let Some(claimed) = claimed.filter(|_| self.asked) else {
             return (Vec::new(), None);
+        };
+        if let Some(audited) = &mut audited {
+            audited.covers(claimed);
         }
         if !unserved.is_empty() {
             announced.retain(|k| !unserved.contains(&k.id()));
@@ -646,7 +658,6 @@ mod tests {
     use std::collections::HashSet;
 
     use bigbrotr_core::permit::{Pool, PoolKind};
-    use bigbrotr_core::session::Status;
     use bigbrotr_core::verify::admit;
     use bigbrotr_core::{
         Event, EventId, Kind, KindPolicy, Level, Method, Received, RelayId, SessionId, Window,
@@ -656,7 +667,7 @@ mod tests {
     use bigbrotr_store::dedupe::{KnownId, Recent};
 
     use super::{
-        Arc, Asked, AskedKinds, BuildHasher, CheckedId, Claims, IdOutcome, Known, Named,
+        Arc, Asked, AskedKinds, Audited, BuildHasher, CheckedId, Claims, IdOutcome, Known, Named,
         RandomState, Sampled, Stretch,
     };
     use crate::metrics::{SpotKind, SpotResult};
@@ -665,6 +676,13 @@ mod tests {
         let mut b = [0; 32];
         b[..4].copy_from_slice(&n.to_be_bytes());
         EventId(b)
+    }
+
+    fn every() -> Window {
+        Window {
+            t_from: 0,
+            t_to: u64::MAX,
+        }
     }
 
     fn ids(known: &[Known]) -> Vec<EventId> {
@@ -956,7 +974,7 @@ mod tests {
             let case = format!("{n} known: {served} served, {not} not, {no_answer} no answer");
             let mut c = claims(3, AskedKinds::default());
             c.need(held[..n].to_vec(), false);
-            let (sampled, ..) = c.samples();
+            let (sampled, ..) = c.samples(every(), &[]);
             let outcomes = [
                 (served, Served),
                 (not, NotServed),
@@ -998,7 +1016,7 @@ mod tests {
         let sealed = known(&(1..11).map(sealed).collect::<Vec<_>>());
         let mut c = claims(4, AskedKinds::default());
         c.need([&held[..31], &sealed[..]].concat(), false);
-        let (sampled, ..) = c.samples();
+        let (sampled, ..) = c.samples(every(), &[]);
         c.answered();
         let answer = |ids: &[EventId], not: usize| -> Vec<CheckedId> {
             let of = |(i, id): (usize, &EventId)| CheckedId {
@@ -1034,7 +1052,7 @@ mod tests {
         want.sort_unstable();
         failed.sort_unstable();
         assert_eq!(failed, want);
-        let sightings = c.ends(Status::Ok).0;
+        let sightings = c.ends(Some(every())).0;
         assert_eq!(sightings.len(), 38);
         assert!(sightings.iter().all(|k| !want.contains(&k.id())));
     }
@@ -1143,10 +1161,10 @@ mod tests {
             (of(None, &[(2, 6), (7, 9)]), vec![events[0].id]),
             (of(Some(&[4, 7]), &[]), vec![events[5].id]),
         ];
-        let every = cases
+        let cases = cases
             .iter()
-            .flat_map(|(kinds, kept)| Status::ALL.map(|status| (kinds, kept, status)));
-        for (kinds, kept, status) in every {
+            .flat_map(|(kinds, kept)| [true, false].map(|passed| (kinds, kept, passed)));
+        for (kinds, kept, passed) in cases {
             let mut c = claims(9, kinds.clone());
             for k in &held[..5] {
                 c.need(vec![*k], false);
@@ -1155,8 +1173,8 @@ mod tests {
                 c.have(k.created_at(), k.id());
             }
             c.asks(&[held[5].id()]);
-            let _ = c.samples();
-            let (s, have, named) = c.samples();
+            let _ = c.samples(every(), &[]);
+            let (s, have, named) = c.samples(every(), &[]);
             let all: Vec<_> = held.iter().map(|k| (k.created_at(), k.id())).collect();
             assert_eq!(have, all);
             let Named::Announced {
@@ -1181,17 +1199,31 @@ mod tests {
             for (mut got, mut want) in [(s.ids(SpotKind::Need), want_need), (have, kept.clone())] {
                 got.sort();
                 want.sort();
-                assert_eq!(got, want, "{status:?}");
+                assert_eq!(got, want, "{passed}");
             }
             assert!(s.ids(SpotKind::Elsewhere).is_empty());
-            let want = if status == Status::Ok {
-                &held[..5]
-            } else {
-                &[]
-            };
-            assert_eq!(c.ends(status).0, want, "{status:?}");
+            let want = if passed { &held[..5] } else { &[] };
+            assert_eq!(c.ends(passed.then(every)).0, want, "{passed}");
             assert_eq!(c.bytes(), 0);
-            assert!(c.ends(Status::Ok).0.is_empty(), "once");
+            assert!(c.ends(Some(every())).0.is_empty(), "once");
+        }
+        // An audit whose second piece is not shown whole proves and counts what it has in the first.
+        for (t_from, proves) in [
+            (100, vec![(150, id(1))]),
+            (50, vec![(60, id(2)), (150, id(1))]),
+        ] {
+            let mut c = claims(9, AskedKinds::default());
+            c.audited = Some(Audited::default());
+            for (piece, local, at, n) in [(100, 7, 150, 1), (50, 5, 60, 2)] {
+                c.audited.as_mut().unwrap().compares(piece, local);
+                c.have(at, id(n));
+            }
+            c.asked = true;
+            let claimed = Window { t_from, t_to: 200 };
+            let mut audited = c.ends(Some(claimed)).1.unwrap();
+            audited.have.sort_unstable();
+            assert_eq!(audited.have, proves);
+            assert_eq!(audited.compared, if t_from == 100 { 7 } else { 12 });
         }
         // A month with few have ids beside one with many: 20 of it are in the list that the sample is drawn from.
         let mut c = claims(9, AskedKinds::default());
@@ -1201,7 +1233,14 @@ mod tests {
             id[..8].copy_from_slice(&n.to_be_bytes());
             c.have(if n < 30 { oct } else { nov }, EventId(id));
         }
-        let have = c.samples().1;
+        // None below the window that the session covers.
+        let below = Window {
+            t_from: nov,
+            ..every()
+        };
+        let above = c.samples(below, &[]).1;
+        assert!(above.len() >= 20 && above.iter().all(|(at, _)| *at == nov));
+        let have = c.samples(every(), &[]).1;
         assert!(have.iter().filter(|(at, _)| *at == oct).count() >= 20);
         assert!((1_000..=1_040).contains(&have.len()));
         // Asked, and the runner stopped before anybody answered; or `provenance = "off"`, with no samples.
@@ -1209,9 +1248,9 @@ mod tests {
             let mut c = claims(9, AskedKinds::default());
             c.need(vec![held[0]], false);
             if asks {
-                let _ = c.samples();
+                let _ = c.samples(every(), &[]);
             }
-            assert!(c.ends(Status::Ok).0.is_empty());
+            assert!(c.ends(Some(every())).0.is_empty());
         }
     }
 }

@@ -43,6 +43,10 @@ connection, have a delay, and it is as right as the two clocks.
 - **How an event came to a relay.** Clients send to many relays and some relays copy from others. The order in which it
   arrived here is not the way that it took.
 
+- **A second that a relay does not give.** Some relays always close the connection at one event, and some hold more events in
+  one second than they send at once. BigBrotr then reads all around that second and counts it as not read: the
+  [coverage](coverage.md) of the relay has it as `saturated`. `./bigbrotr relay sync` asks the relay for it once more.
+
 ## What your own settings leave out
 
 - A kind at `skip` is not stored, and its number is "not known", not 0. A kind at `meta` is stored with no content and

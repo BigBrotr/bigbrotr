@@ -268,7 +268,7 @@ async fn one_bad_partition() {
         assert_eq!(relays.len(), 2);
         for relay in relays {
             let of = coverage.of(RelayId(relay), []);
-            let covered = of.covered(None);
+            let covered = of.covered(None, false);
             assert!(
                 covered.iter().all(|w| w.t_to <= NOV || w.t_from >= DEC),
                 "{relay}"
@@ -281,7 +281,8 @@ async fn one_bad_partition() {
                 t_from: NOV,
                 t_to: DEC,
             };
-            assert_eq!(of.recovered, [lost], "{what}: {relay}");
+            let owed = of.owed(u64::MAX, None, false).1;
+            assert_eq!(owed, [lost], "{what}: {relay}");
         }
         // The rows that ask the month again are no read of a relay.
         assert_eq!(

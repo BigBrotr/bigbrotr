@@ -53,6 +53,14 @@ const OCT_15: u64 = 1_697_328_000;
 /// A wait on the engines or the relay that passes this is a failure, never a pass.
 const DEADLINE: Duration = Duration::from_secs(60);
 
+/// The state of a relay that an earlier probe found to answer a question that names no id.
+pub(super) fn answers() -> actor::Stored {
+    actor::Stored {
+        broad_filters_refused: Some(false),
+        ..actor::Stored::default()
+    }
+}
+
 /// Every name is the loopback address of the replay relay.
 struct Loopback;
 
@@ -215,7 +223,7 @@ impl<'a> Harness<'a> {
         actor::spawn(
             relay,
             url,
-            actor::Stored::default(),
+            answers(),
             Shared {
                 guard: Guard::default(),
                 resolver: Arc::new(Loopback),
@@ -247,7 +255,7 @@ impl<'a> Harness<'a> {
     /// The written windows of the closed history sessions of `relay`, as the role reads them.
     pub(super) async fn covered(&self, relay: RelayId) -> Vec<bigbrotr_core::Window> {
         let coverage = self.store.coverage(SystemTime::now()).await.unwrap();
-        coverage.of(relay, []).covered(None)
+        coverage.of(relay, []).covered(None, false)
     }
 
     /// One NIP-77 session of `relay` on `window` with the bodies of its pieces, to its final row. Returns its status and
@@ -458,10 +466,12 @@ async fn unserved_id_covers_window() {
             covered,
             present: Vec::new(),
             revisited: None,
+            rest: None,
+            denied: None,
             broad_filters: false,
             probed_at: None,
             refused: Vec::new(),
-            recovered: Vec::new(),
+            owed: Vec::new(),
             range: Range::default(),
             walks_history: true,
             sync: None,

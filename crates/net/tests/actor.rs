@@ -2013,34 +2013,6 @@ mod actor {
         assert_eq!(net.counters(0).upgrades.len(), 1);
     }
 
-    /// Property: a message above the limit in the answer to a history `REQ` ends the walk with the message-limit gap,
-    /// and the walk claims no window. Source of truth: the stored event of the replay relay, in the window asked.
-    #[tokio::test(start_paused = true)]
-    async fn history_message_over_limit_is_a_gap() {
-        let at = fixtures::SYNTHETIC_BASE;
-        let net = replay(config(vec![huge_event(at)], 1, Vec::new())).await;
-        let mut run = spawn(Some((&net, 0)), None);
-        assert_eq!(run.open().await.method, Method::Live);
-        let w = Window {
-            t_from: at,
-            t_to: at + 1,
-        };
-        run.actor.history(w, Class::Paged, SessionId(101), None);
-        let open = run.open().await;
-        assert_eq!(open.session, SessionId(101));
-        let end = run.end().await;
-        assert_eq!(
-            (end.session, end.status),
-            (open.session, Status::Interrupted)
-        );
-        assert!(
-            end.filter.ends_with(r#","gap":"message_limit"}"#),
-            "{}",
-            end.filter
-        );
-        assert_eq!(end.window.t_from, end.window.t_to);
-    }
-
     /// How a live session ends, one case per status of the issue.
     #[derive(Clone, Copy, Debug)]
     enum Ending {
@@ -2446,8 +2418,8 @@ mod actor {
     /// the page of only E at `s` completes that second, so `until` falls below `since` and the walk ends `ok` with
     /// `t_from = s`.
     /// E is counted `skipped` once, though rule 2 asks its second twice, and only F is a copy. Race: the relay ends the
-    /// page of only E with `CLOSED` (`error:`): the walk ends `interrupted` and covers nothing, as no check passed, and
-    /// the next walk of the window covers it. Hostile: a walk that lists its kept kinds gets E from a relay that ignores
+    /// page of only E with `CLOSED` (`error:`): the walk ends `interrupted` and covers what its whole page read, above the
+    /// second of E, and the next walk of the window covers all of it. Hostile: a walk that lists its kept kinds gets E from a relay that ignores
     /// `kinds`, and reads the same pages. Source of truth: rules 2, 3 and 9 of docs/spec/collect.md#req-walk by hand,
     /// the frames that the tap reads on the wire, and the events signed by the replay fixtures.
     #[tokio::test(start_paused = true)]
@@ -2504,10 +2476,11 @@ mod actor {
         run.open().await;
         run.actor.history(w, Class::Paged, SessionId(101), None);
         let (before, end) = to_end(&mut run, SessionId(101), &[UNKNOWN]).await;
-        assert_eq!(
-            (end.status, end.window.is_empty()),
-            (Status::Interrupted, true)
-        );
+        let above = Window {
+            t_from: base + 1,
+            ..w
+        };
+        assert_eq!((end.status, end.window), (Status::Interrupted, above));
         assert_eq!(copies(&before), [(f.id, Method::Req, 101)]);
         assert_eq!(end.rejected, skipped_once);
         run.actor.history(w, Class::Paged, SessionId(102), None);

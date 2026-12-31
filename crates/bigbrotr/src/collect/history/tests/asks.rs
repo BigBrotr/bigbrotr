@@ -20,6 +20,7 @@ pub(super) async fn write_class_at(db: &TempDb, relay: RelayId, class: Class, at
         probed_at: Some(start),
         auth_required: Some(false),
         broad_filters_refused: Some(false),
+        again_at: None,
     };
     db.store().write_probe(relay, start, &probe).await.unwrap();
 }
@@ -176,6 +177,101 @@ async fn refused_window_asked_once() {
     );
 }
 
+/// The closed sessions of the history of `relay`, no revisit, in order of id: method, status, whether its set was cut, and
+/// the asked and the covered window.
+type Asked = (String, String, bool, (u64, u64), (u64, u64));
+
+async fn of_history(db: &TempDb, relay: RelayId) -> Vec<Asked> {
+    let rows: Vec<(String, String, bool, u64, u64, u64, u64)> = db
+        .clickhouse()
+        .query(
+            "SELECT toString(method), toString(status), JSONHas(filter, 'cut'), asked_from, asked_to + 1, t_from, t_to \
+             FROM sessions FINAL WHERE relay = ? AND method IN ('req', 'neg') AND status != 'open' \
+               AND NOT JSONExtractBool(filter, 'revisit') ORDER BY id",
+        )
+        .bind(relay.0)
+        .fetch_all()
+        .await
+        .unwrap();
+    let row = |(method, status, cut, since, until, from, to)| {
+        (method, status, cut, (since, until), (from, to))
+    };
+    rows.into_iter().map(row).collect()
+}
+
+// Property: a relay whose NIP-77 sets hold the newest events of a window alone, with no word of it, gives each month that has
+// events by pages: whole, after one set that was cut, and never again; the same when collect stops between the two months,
+// and when it starts once more after both. Every event of the relay has a sighting. Source of truth: the 30 events of
+// December and the 30 of October that the relay holds, of which a set has 5; `sessions FINAL` and `sightings`, read with SQL
+// of this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_month_of_cut_sets_is_read_by_pages_once() {
+    let db = TempDb::new().await;
+    let events: Vec<Event> = synthetic_at(30, START_S - 660)
+        .into_iter()
+        .chain(synthetic_at(30, OCT_15))
+        .collect();
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Nip77(Nip77 {
+            newest: 5,
+            ..Nip77::default()
+        })],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    write_class(&db, relay, Class::Nip77).await;
+    let on = |first_step| Wiring {
+        plan_net: true,
+        first_step,
+        ..Wiring::default()
+    };
+    let mut first_step = 0;
+    for month in [DEC_1, OCT_1] {
+        let mut role = Role::start_with(&db, &relays, OCT_1, on(first_step)).await;
+        role.until("the month covered by pages", || async {
+            let rows = of_history(&db, relay).await;
+            rows.iter().any(|(m, s, .., (from, to))| {
+                m == "req" && s == "ok" && *from <= month && month < *to
+            })
+        })
+        .await;
+        first_step = role.steps();
+        role.stop().await;
+    }
+    let rows = of_history(&db, relay).await;
+    for month in [DEC_1, OCT_1] {
+        let cut = rows
+            .iter()
+            .filter(|(.., is_cut, (from, to), _)| *is_cut && *from <= month && month < *to);
+        assert_eq!(cut.count(), 1, "{rows:?}");
+    }
+    let ok = rows.iter().filter(|(_, status, ..)| status == "ok");
+    let covered: Vec<(u64, u64)> = ok.map(|(.., covered)| *covered).collect();
+    assert!(holds(&covered, OCT_1, START_S - 660), "{rows:?}");
+    let sighted: BTreeSet<String> = db
+        .clickhouse()
+        .query("SELECT DISTINCT lower(hex(id)) FROM sightings WHERE relay = ?")
+        .bind(relay.0)
+        .fetch_all::<String>()
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(sighted, hex_ids(&events));
+
+    let mut role = Role::start_with(&db, &relays, OCT_1, on(first_step)).await;
+    steps_on(&mut role, 20).await;
+    role.stop().await;
+    assert_eq!(of_history(&db, relay).await, rows);
+}
+
 // scheduler::refused_size_window_goes_to_req. Property: on a relay without the broad-filters flag, a window that
 // NIP-77 refused even at 1 h is asked by paged `REQ`, which covers it, and history goes on below it by NIP-77. A
 // NIP-77 replay relay with `max_sync` 0 refuses every set that is not empty; it holds 10 events near the top of
@@ -226,15 +322,18 @@ async fn refused_size_window_goes_to_req() {
     let mut rows = rows(&db, relay).await;
     let top = rows[0].3;
     assert!(top >= SETTLED, "{rows:?}");
-    // Each later hour asks its last 48 h by NIP-77 again. It covers the empty part above the events when its visit ends
-    // there, and is refused, or ended by the stop of the role.
+    // Each later hour asks what is new and what an earlier one left, by NIP-77. It covers the empty part above the events, or
+    // is refused, or ended by the stop of the role; pages cover what a set was refused before, up to the same top.
+    let mut refused = BTreeSet::new();
     rows.retain(|(m, s, f, t)| {
         let revisit = *t > top;
+        refused.extend((s == "refused_size").then_some(*t));
         assert!(
             !revisit
+                || m == "req" && s == "ok" && f < t && refused.contains(t)
                 || m == "neg"
                     && match s.as_str() {
-                        "no_credit" => f < t && *f >= START_S - 660,
+                        "ok" | "no_credit" => f < t && *f >= START_S - 660,
                         s => f == t && (s == "refused_size" || s == "interrupted"),
                     },
             "{m} {s} {f} {t}"
@@ -764,7 +863,7 @@ pub(super) async fn runner_over(
     let actors: Actors = Arc::new(RwLock::new(
         relays
             .iter()
-            .map(|(id, url)| (*id, spawn(*id, url.clone(), actor::Stored::default(), true)))
+            .map(|(id, url)| (*id, spawn(*id, url.clone(), answers(), true)))
             .collect(),
     ));
     let board = Board::default();
@@ -1061,7 +1160,8 @@ pub(super) async fn covered_by(
     let start_ms = i64::try_from(START_S * 1000).unwrap();
     let started_ms = i64::try_from(started * 1000).unwrap();
     let mut epoch = testkit::epoch(n);
-    for (id, &(t_from, t_to)) in (1 << 40..).zip(covered) {
+    // No two epochs share an id, as no two sessions of a record do.
+    for (id, &(t_from, t_to)) in (n << 40..).zip(covered) {
         epoch.push_session(SessionRow {
             id: SessionId(id),
             relay,
@@ -1117,10 +1217,26 @@ pub(super) async fn next_report(reports: &mut mpsc::Receiver<Report>) -> Report 
     report
 }
 
+/// The end of the next session that `of` holds for. Its pieces name no id, so each is finished at once.
+pub(super) async fn next_end(
+    reports: &mut mpsc::Receiver<Report>,
+    of: impl Fn(&SessionEnd) -> bool,
+) -> SessionEnd {
+    loop {
+        match next_report(reports).await {
+            Report::Bodies { reply, .. } => {
+                let _ = reply.send(actor::Next::Done(None));
+            }
+            Report::SessionEnd(e) if of(&e) => break e,
+            _ => {}
+        }
+    }
+}
+
 /// The end of a session, as the stage gives it to the runner.
 fn to_runner(end: SessionEnd) -> Toward {
     Toward::End {
-        end,
+        end: Box::new(end),
         unserved: false,
     }
 }

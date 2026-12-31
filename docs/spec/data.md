@@ -393,7 +393,7 @@ CREATE TABLE bigbrotr.sessions (
   started DateTime64(3) CODEC(LZ4),                 -- arrival window, live
   ended   DateTime64(3) CODEC(LZ4),
   ins     UInt16 DEFAULT toUInt16(toDate(ended, 'UTC')) CODEC(LZ4), -- insert day of the row: that of the epoch that wrote it
-  found   UInt64 CODEC(LZ4),                        -- copies found; neg: of its samples and of the bodies that it asked
+  found   UInt64 CODEC(LZ4),                        -- copies found; neg: of its samples, of the bodies that it asked and of the questions whether its pieces are whole
   missing UInt64 CODEC(LZ4),                        -- neg: ids unserved by the relay (collect.md#nip77)
   remote_ids UInt64 CODEC(LZ4),                     -- neg: size of the relay's set for the finished pieces; 0 for req and live
   bytes    UInt64 CODEC(LZ4),                       -- bytes received in the session
@@ -426,12 +426,12 @@ SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory 
 | `open` | In progress (the row written at open) | not yet |
 | `ok` | `req`: the last page was empty. `neg`: complete, with `missing` at most 1% of its need ids, or `missing` below 10. `live`: closed cleanly | all of it |
 | `interrupted` | Socket dropped, crash, generic `CLOSED`; a live recovery, also at its `EOSE` ([collect.md#live](collect.md#live)) | up to the point reached; a live recovery: no |
-| `saturated` | More events in one second than the page limit, even split by kind | all except that second |
+| `saturated` | More events in one second than the page limit, even split by kind, or a second whose answer the relay always breaks off ([collect.md#broken-answer](collect.md#broken-answer)) | all except that second |
 | `refused_auth` | `CLOSED` with `auth-required` or `restricted` | no |
-| `refused_size` | Too many results for NIP-77 even at the smallest window | no |
+| `refused_size` | Too many results for NIP-77 even at the smallest window, a set that always breaks off there, or one that is not shown to be whole | no |
 | `refused_age` | NIP-77 refused for the age of the window | no |
 | `refused` | The host pause began (`CLOSED rate-limited:`, or a refusal that stopped the next request, [collect.md#backoff](collect.md#backoff)) | up to the point reached |
-| `violation` | Events outside the filter above 1% of a page, more than 1% bad ids or signatures, or unserved ids above 1% of the relay's set and at least 10 in a second `neg` session ([collect.md#nip77](collect.md#nip77)) | no |
+| `violation` | Events outside the filter above 1% of a page and at least 20, more than 1% bad ids or signatures, or unserved ids above 1% of the relay's set and at least 10 in a second `neg` session ([collect.md#nip77](collect.md#nip77)) | no |
 | `no_credit` | Stopped by the governor; a `neg` session also when its visit ended before its window ([collect.md#nip77](collect.md#nip77), "Pieces") | up to the point reached; `neg`: the stretch of its finished pieces when its visit ended, else no |
 | `inconsistent` | Two answers of the relay do not agree: a spot check got by id a sampled NIP-77 have id, or a sampled known id that a REQ walk did not return ([collect.md#spot-checks](collect.md#spot-checks)) | no |
 
@@ -1652,6 +1652,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   class          text CHECK (class IN ('nip77', 'paged', 'live')),  -- history class from the probe; NULL = not probed
   probed_at      timestamptz,
   page           integer,                -- the count at which the relay cut an answer (collect.md#page); NULL = no answer was cut since the last probe
+  leaves_out_at  timestamptz,            -- when an answer first showed that the relay leaves events out of its answers after it took their limit (collect.md#leaves-out); NULL = never seen; a probe keeps it
   depth_limit    bigint,                 -- created_at top of the deepest window the relay refuses (collect.md#spot-checks); NULL = none; a probe clears it
   auth_required  boolean,                -- the relay refused an anonymous read
   refused_until  timestamptz,            -- end of the host pause, written into every relay row of the host (collect.md#backoff)
@@ -1668,7 +1669,8 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   requests_day   integer NOT NULL DEFAULT 0,   -- REQ, COUNT, NEG-OPEN, requests by ids, all roles
   refusals_day   jsonb,                  -- refusals by answer, each once: the HTTP status, rate-limited, blocked, notice_rate, notice_limit, notice_slow
   spot_checks_day jsonb,                 -- spot checks by claim and result (collect.md#spot-checks)
-  broad_filters_refused boolean,         -- the probe flag of collect.md#class; NULL = not probed
+  broad_filters_refused boolean,         -- the probe flag of collect.md#class; NULL = no probe settled it
+  probe_again_at timestamptz,            -- when a probe that left the flag open is made again, before the week is over (collect.md#class); NULL = a week after probed_at
   history_filter text CHECK (history_filter IN ('kept', 'known', 'public', 'all')),  -- the kinds of the history requests that the relay took at its last probe (collect.md#class); NULL = not probed
   attempts       integer NOT NULL,
   next_attempt   timestamptz,

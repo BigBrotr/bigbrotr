@@ -5,7 +5,7 @@ use bigbrotr_core::clock;
 use bigbrotr_net::socks::Proxy;
 
 use super::asks::{
-    covered_by, next_report, runner_alone, runner_over, steps_on, whole_step, write_class,
+    covered_by, next_end, runner_alone, runner_over, steps_on, whole_step, write_class,
 };
 use super::relays::set_state;
 use super::*;
@@ -309,14 +309,10 @@ async fn cut_by_us(db: &TempDb, class: Class) -> (Runner, i64, SessionEnd) {
         runner
             .launch(relay, (window, window), of, local, charge, None)
             .await
+            .is_some()
     );
-    let end = loop {
-        if let Report::SessionEnd(e) = next_report(&mut reports).await
-            && (e.relay, e.method) == (relay, method)
-        {
-            break e;
-        }
-    };
+    let of = |e: &SessionEnd| (e.relay, e.method) == (relay, method);
+    let end = next_end(&mut reports, of).await;
     assert_eq!(
         (end.status, end.window.is_empty()),
         (Status::Interrupted, true)
@@ -468,13 +464,7 @@ async fn the_recent_window_comes_first() {
         whole_step(&mut runner).await;
     }
     assert_eq!(runs(&runner), [(true, Part::Every)]);
-    let end = loop {
-        if let Report::SessionEnd(e) = next_report(&mut reports).await
-            && e.method == Method::Neg
-        {
-            break e;
-        }
-    };
+    let end = next_end(&mut reports, |e| e.method == Method::Neg).await;
     runner.ended(end, false).await;
     whole_step(&mut runner).await;
     assert_eq!(runs(&runner), [(false, Part::Sync(id))]);

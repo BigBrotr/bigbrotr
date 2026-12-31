@@ -20,7 +20,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::{EventId, Kind, Window};
 use bigbrotr_net::dial::{Dns, Resolve};
-use bigbrotr_net::walk::{CheckResult, Fate, Filter, Outcome, Step, Walk};
+use bigbrotr_net::proof::Seen;
+use bigbrotr_net::walk::{CheckResult, Fate, Filter, Outcome, Rejects, Step, Walk};
 pub(crate) use bigbrotr_replay::tap;
 use proptest::collection;
 use proptest::prelude::*;
@@ -53,7 +54,7 @@ pub(crate) struct Ev {
 pub(crate) struct FakeRelay {
     /// Newest first; one second in id order, so a repeated request gets the same page.
     events: Vec<Ev>,
-    cut: usize,
+    pub(crate) cut: usize,
     /// Left out of every filter answer, still served by id: the relay that hides events from a walk.
     hidden: HashSet<EventId>,
     /// The kinds at `skip` of the walk: `drive` gives their events to `Walk::on_skipped`, as the actor gives a copy
@@ -110,13 +111,17 @@ impl FakeRelay {
     }
 }
 
+/// What a walk knows of a relay whose probe got an event of it: it answers questions without ids.
+pub(crate) const KNOWN: Seen = Seen {
+    largest: Some(0),
+    leaves_out: false,
+};
+
 /// A stop of the session at a step of the driver.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Stop {
     Silence,
     NoCredit,
-    /// The walk has no page left.
-    LastPage,
     /// `CLOSED` with this text.
     Closed(&'static str),
     /// The host is paused.
@@ -136,16 +141,24 @@ pub(crate) struct Run {
     pub(crate) checks: Vec<(Window, CheckResult)>,
 }
 
-/// Runs `walk` against `relay` to its end. A spot check asks every known id of its stretch, of an asked kind, outside
+/// Events of the answer to `asked` that fail admission, with the times that they state.
+pub(crate) fn rejects(asked: &Filter, stated: &[Option<u64>]) -> Rejects {
+    let mut rejects = Rejects::of(asked.since, asked.until);
+    stated.iter().for_each(|at| rejects.add(*at));
+    rejects
+}
+
+/// Runs `walk` against `relay`, one of `KNOWN`, to its end. A spot check asks every known id of its stretch, of an asked kind, outside
 /// its saturated seconds, that the walk did not return; it fails when the relay serves one by id. `stop` ends the
 /// session at that step. Panics past `MAX_REQUESTS`.
 pub(crate) fn drive(
-    mut walk: Walk,
+    walk: Walk,
     relay: &FakeRelay,
     kinds: Option<&[Kind]>,
     known: &[Ev],
     stop: Option<(usize, Stop)>,
 ) -> Run {
+    let mut walk = walk.knows(KNOWN);
     let mut ids = HashSet::new();
     // Every id that a page returned, of a kind at `skip` too.
     let mut returned = HashSet::new();
@@ -156,20 +169,16 @@ pub(crate) fn drive(
             && at == step
         {
             match stop {
-                Stop::Silence => walk.on_silence(),
+                Stop::Silence => walk.on_break(),
                 Stop::NoCredit => walk.on_no_credit(),
-                Stop::LastPage => walk.on_last_page(),
                 Stop::Closed(text) => walk.on_closed(Closed::parse(text)),
                 Stop::Refused => walk.on_refused(),
                 Stop::Violation => walk.on_violation(),
                 Stop::Rejected(n) => {
-                    assert!(
-                        matches!(walk.next(), Step::Request(_)),
-                        "no request at {at}"
-                    );
-                    for _ in 0..n {
-                        walk.on_rejected();
-                    }
+                    let Step::Request(asked) = walk.next() else {
+                        panic!("no request at {at}")
+                    };
+                    walk.on_rejected(rejects(&asked, &vec![None; n]));
                     walk.on_page(&[], true);
                 }
             }
@@ -289,6 +298,16 @@ pub(crate) fn relay_content() -> impl Strategy<Value = Vec<Ev>> {
 /// A page from 1 to 500, small in half the cases.
 pub(crate) fn page() -> impl Strategy<Value = usize> {
     prop_oneof![1..=20usize, 1..=500usize]
+}
+
+/// The `since` and the `until` of a frame that a tap reads; `None`: it has not both.
+pub(crate) fn times(text: &str) -> Option<(u64, u64)> {
+    let of = |key: &str| {
+        let digits = text.split_once(key)?.1;
+        let end = digits.find(|c: char| !c.is_ascii_digit())?;
+        digits[..end].parse().ok()
+    };
+    Some((of(r#""since":"#)?, of(r#""until":"#)?))
 }
 
 /// Every kind, or a part of the generated kinds.

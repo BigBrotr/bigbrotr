@@ -45,6 +45,39 @@ pub struct Probed {
     pub steps: Vec<Step>,
 }
 
+impl Probed {
+    /// The broad-filters flag as the probe measured it (docs/spec/collect.md#class): what step 4 found after an empty step 3;
+    /// `false` when step 3 brought an event or a `CLOSED`, so the relay made no claim that step 4 tests; `None` when the last
+    /// of the two that went out was lost, or step 4 had no id to ask.
+    pub fn broad_filters(&self) -> Option<bool> {
+        let mut flag = None;
+        for step in &self.steps {
+            match *step {
+                Step::History { end, events, .. } => {
+                    let answered = events > 0 || !matches!(end, End::Eose | End::Lost);
+                    flag = answered.then_some(false);
+                }
+                Step::Ids { end, served, .. } => {
+                    let answered = served > 0 || end == End::Eose;
+                    flag = answered.then_some(self.probe.broad_filters_refused);
+                }
+                Step::Live { .. } | Step::Nip77 { .. } => {}
+            }
+        }
+        flag
+    }
+
+    /// Whether the relay answered any step; one with no answer at all is silent.
+    pub fn answered(&self) -> bool {
+        self.steps.iter().any(|step| match *step {
+            Step::Live { end, .. } => end != End::Lost,
+            Step::Nip77 { done, .. } => done.is_some(),
+            Step::History { end, events, .. } => end != End::Lost || events > 0,
+            Step::Ids { end, served, .. } => end != End::Lost || served > 0,
+        })
+    }
+}
+
 /// One request of the probe that went out, and its answer. `ms`: from the send of the request to the end of its
 /// answer, on the monotonic clock of the actor; the waits for the dial, a permit and the host ceiling come before it.
 /// `asks`: how it went out. A step that a relay refused by its filter, or for AUTH, goes out again, as an entry more.

@@ -3,10 +3,13 @@
 
 use std::sync::atomic::AtomicBool;
 
-use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_core::Kind;
+use bigbrotr_core::policy::LiveLists;
+use bigbrotr_replay::fixtures::{self, synthetic_at};
 
 use super::super::newest_set;
 use super::asks::{live_gap, recoveries, rows, steps_on, walk_reqs, write_class};
+use super::relays::{discovered, live_sessions, set_state};
 use super::*;
 
 const HOUR_S: u64 = 3_600;
@@ -331,6 +334,389 @@ async fn paged_live_relay_no_walk() {
     }
 }
 
+/// A kind that no NIP names, so that no list has it before the record does.
+const UNLISTED: u16 = 39_123;
+
+fn of_kind(kind: u16, created_at: u64) -> Event {
+    let key = &fixtures::keys()[0];
+    fixtures::signed(key, created_at, Kind(kind), Vec::new(), String::new())
+}
+
+/// The lists of known kinds over a record that holds `kinds`.
+fn lists_of(kinds: &[u16]) -> Arc<LiveLists> {
+    let policy = KindPolicy::new(&[], Level::Full).unwrap();
+    let record = kinds.iter().copied().map(Kind);
+    Arc::new(LiveLists::of(&policy, record).unwrap())
+}
+
+/// A paged relay that holds `corpus`, cuts its answers at 500 events and has a live socket that asks `lists`, on the clock
+/// of the plan.
+async fn live_by_list(
+    db: &TempDb,
+    corpus: Vec<Event>,
+    lists: &watch::Sender<Arc<LiveLists>>,
+) -> (bigbrotr_replay::Handle, Vec<(RelayId, RelayUrl)>, Role) {
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus,
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let port = front(net.addr(0), |text| Up::Pass(lower_limit(text, 500))).await;
+    let url = canonical(&format!("ws://r0.replay.test:{port}")).unwrap();
+    let relays = vec![(db.store().relay_id(&url, "operator").await.unwrap(), url)];
+    write_class(db, relays[0].0, Class::Paged).await;
+    let first = lists.borrow().clone();
+    log(db, &first).await;
+    let mut role = Role::start_with(db, &relays, START_S - DAY_S, by_list(lists, 0)).await;
+    each_has(&mut role, db, &relays, 1).await;
+    (net, relays, role)
+}
+
+/// The rows of `lists`, which collect writes before a subscription names one.
+async fn log(db: &TempDb, lists: &LiveLists) {
+    let both = [&lists.known, &lists.public];
+    db.store().log_kind_lists(&both).await.unwrap();
+}
+
+fn by_list(lists: &watch::Sender<Arc<LiveLists>>, first_step: u64) -> Wiring {
+    Wiring {
+        plan_net: true,
+        step_s: HOUR_S,
+        policy: KindPolicy::new(&[], Level::Full).unwrap(),
+        lists: Some(lists.subscribe()),
+        first_step,
+        ..discovered(1)
+    }
+}
+
+/// The closed walks of the kinds that joined a list, as status, kinds, events and whether they claim or ask a window.
+async fn joined(db: &TempDb, relay: RelayId) -> Vec<(String, String, u64, bool)> {
+    let rows = db.clickhouse().query(
+        "SELECT toString(status), JSONExtractRaw(filter, 'kept'), found, \
+           t_from < t_to OR JSONHas(filter, 'until') FROM sessions FINAL \
+         WHERE relay = ? AND status != 'open' AND JSONHas(filter, 'joined') ORDER BY id",
+    );
+    rows.bind(relay.0).fetch_all().await.unwrap()
+}
+
+// Property: at a relay that live reads by a list of kinds, an event of a kind that the list does not name is asked within a
+// day, so it is in the record, and one that comes later within the next day. Source of truth: the two events that the relay got
+// while its live subscription, which does not match them, was open; `sightings`, read with SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kind_out_of_the_list_is_asked_each_day() {
+    let db = TempDb::new().await;
+    let (lists, _) = watch::channel(lists_of(&[]));
+    assert!(!lists.borrow().known.kinds().contains(&Kind(UNLISTED)));
+    let corpus = synthetic_at(20, START_S - 3_000);
+    let (net, relays, mut role) = live_by_list(&db, corpus, &lists).await;
+    let mut want = BTreeSet::new();
+    for day in 0..2 {
+        let at = role.plan_s(role.steps());
+        let event = of_kind(UNLISTED, at);
+        want.extend(hex_ids(std::slice::from_ref(&event)));
+        net.publish(0, event);
+        clock_at(&mut role, at + DAY_S + 6 * HOUR_S).await;
+        let got = sighted(&db, relays[0].0).await;
+        assert!(got.is_superset(&want), "day {day}: not asked");
+    }
+    role.stop().await;
+}
+
+// Property: when a kind joins the list, a relay whose live list lacked it is asked for the events of that kind from the start
+// of its history, also those that lie under more events than the daily walk reads; for the new kind alone, with no claim, and
+// after a restart no more. Source of truth: the event that the relay got while its live subscription, which does not match it, was
+// open, below 3,000 others of the same day; `sightings`, read with SQL; the request log of the relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kind_that_joins_the_list_is_asked_from_the_start() {
+    let db = TempDb::new().await;
+    let (lists, _) = watch::channel(lists_of(&[]));
+    let corpus = synthetic_at(20, START_S - 3_000);
+    let (net, relays, mut role) = live_by_list(&db, corpus, &lists).await;
+    let relay = relays[0].0;
+    let at = role.plan_s(role.steps());
+    let event = of_kind(UNLISTED, at);
+    let want = hex_ids(std::slice::from_ref(&event));
+    net.publish(0, event);
+    for e in synthetic_at(3_000, at + 600) {
+        net.publish(0, e);
+    }
+    clock_at(&mut role, at + DAY_S + 6 * HOUR_S).await;
+    let before = sighted(&db, relay).await.is_superset(&want);
+    assert!(!before, "the daily walk reads that far");
+    let list = lists_of(&[UNLISTED]);
+    log(&db, &list).await;
+    lists.send_replace(list);
+    // Its next live session has the new list.
+    set_state(&db, relay, "dormant").await;
+    role.until("the end of its live session", || async {
+        live_sessions(&db, relay)
+            .await
+            .iter()
+            .all(|(status, ..)| status != "open")
+    })
+    .await;
+    set_state(&db, relay, "active").await;
+    clock_at(&mut role, at + 3 * DAY_S).await;
+    let first_step = role.steps();
+    role.stop().await;
+    assert!(sighted(&db, relay).await.is_superset(&want), "not asked");
+    let walks = joined(&db, relay).await;
+    let walk = |n| {
+        (
+            "ok".to_owned(),
+            format!("[[{UNLISTED},{UNLISTED}]]"),
+            n,
+            false,
+        )
+    };
+    assert!(
+        !walks.is_empty() && walks.iter().all(|w| *w == walk(1)),
+        "{walks:?}"
+    );
+
+    let mut role =
+        Role::start_with(&db, &relays, START_S - DAY_S, by_list(&lists, first_step)).await;
+    steps_on(&mut role, 2 * 24).await;
+    role.stop().await;
+    assert_eq!(joined(&db, relay).await, walks);
+}
+
+// Property: a kind that joins the list is asked too at a relay whose live list lacked it and that has no live place any more:
+// its daily walks go on from where the last one stopped, so none of them reaches the event. And no request for the kind asks
+// below the configured `since`, although a session of an earlier configuration did. Source of truth: the event that the relay
+// got while its live subscription, which does not match it, was open, below 3,000 others; `sightings`, read with SQL; the
+// request log of the relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_joined_kind_is_asked_out_of_live_and_from_since() {
+    let db = TempDb::new().await;
+    let since = START_S - DAY_S;
+    let (lists, _) = watch::channel(lists_of(&[]));
+    let (net, relays, mut role) =
+        live_by_list(&db, synthetic_at(20, START_S - 3_000), &lists).await;
+    let relay = relays[0].0;
+    let at = role.plan_s(role.steps());
+    let event = of_kind(UNLISTED, at);
+    let want = hex_ids(std::slice::from_ref(&event));
+    net.publish(0, event);
+    for e in synthetic_at(3_000, at + 600) {
+        net.publish(0, e);
+    }
+    clock_at(&mut role, at + DAY_S + 6 * HOUR_S).await;
+    let first_step = role.steps();
+    role.stop().await;
+    asked_from_0(&db, relay, &lists).await;
+    let list = lists_of(&[UNLISTED]);
+    log(&db, &list).await;
+    lists.send_replace(list);
+    let wiring = Wiring {
+        follow: Sockets {
+            live: 0,
+            history: 20,
+        }
+        .follow(),
+        ..by_list(&lists, first_step)
+    };
+    let mut role = Role::start_with(&db, &relays, since, wiring).await;
+    steps_on(&mut role, 2 * 24).await;
+    role.stop().await;
+    assert!(sighted(&db, relay).await.is_superset(&want), "not asked");
+    let counters = net.counters(0);
+    let filters = counters.reqs.iter().flat_map(|r| &r.filters);
+    let asked: Vec<_> = filters
+        .filter(|f| f.kinds.as_ref().is_some_and(|k| k.len() == 1))
+        .map(|f| f.since)
+        .collect();
+    assert!(
+        !asked.is_empty() && asked.iter().all(|s| s.is_some_and(|s| s >= since)),
+        "{asked:?}"
+    );
+}
+
+// Property: a walk of joined kinds that its relay ends goes on below where it stopped, so each event of the kind comes,
+// however many walks they need, and no walk pays again for what an earlier one read. The relay gives 10 events a page and
+// ends each walk after 60 pages, before a spot check would be due, in turn by a `CLOSED` and by its socket; the kind has 1,500
+// events. Source of truth: the events that the relay got; `sightings`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cut_walk_of_a_joined_kind_goes_on() {
+    let db = TempDb::new().await;
+    let (lists, _) = watch::channel(lists_of(&[]));
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic_at(20, START_S - 3_000),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let pages = std::sync::atomic::AtomicU64::new(0);
+    let port = front(net.addr(0), move |text| {
+        if !text.contains(&format!(r#""kinds":[{UNLISTED}]"#)) {
+            return Up::Pass(lower_limit(text, 500));
+        }
+        match pages.fetch_add(1, Ordering::SeqCst) % 122 {
+            60 => closed(text, "error: too many requests"),
+            121 => Up::Close,
+            _ => Up::Pass(lower_limit(text, 10)),
+        }
+    })
+    .await;
+    let url = canonical(&format!("ws://r0.replay.test:{port}")).unwrap();
+    let relays = vec![(db.store().relay_id(&url, "operator").await.unwrap(), url)];
+    let relay = relays[0].0;
+    write_class(&db, relay, Class::Paged).await;
+    let first = lists.borrow().clone();
+    log(&db, &first).await;
+    let mut role = Role::start_with(&db, &relays, START_S - DAY_S, by_list(&lists, 0)).await;
+    each_has(&mut role, &db, &relays, 1).await;
+    let at = role.plan_s(role.steps());
+    // The kind is addressable: each event has an address of its own.
+    let key = &fixtures::keys()[0];
+    let event = |n: u64| {
+        let tags = vec![vec!["d".to_owned(), n.to_string()]];
+        fixtures::signed(key, at + n, Kind(UNLISTED), tags, String::new())
+    };
+    let events: Vec<Event> = (0..1_500).map(event).collect();
+    let want = hex_ids(&events);
+    for e in events {
+        net.publish(0, e);
+    }
+    for e in synthetic_at(3_000, at + 1_600) {
+        net.publish(0, e);
+    }
+    clock_at(&mut role, at + DAY_S + 6 * HOUR_S).await;
+    let first_step = role.steps();
+    role.stop().await;
+    let list = lists_of(&[UNLISTED]);
+    log(&db, &list).await;
+    lists.send_replace(list);
+    let mut role =
+        Role::start_with(&db, &relays, START_S - DAY_S, by_list(&lists, first_step)).await;
+    steps_on(&mut role, 5 * 24).await;
+    role.stop().await;
+    let got = sighted(&db, relay).await;
+    let walks = joined(&db, relay).await;
+    let missing = want.difference(&got).count();
+    assert_eq!(missing, 0, "of 1,500; walks: {walks:?}");
+}
+
+// Property: a walk of joined kinds that a kill cut is as if it had not been, also when the relay is asked further back since:
+// the event above the old start comes. Source of truth: the event that the relay got while its live subscription, which
+// does not match it, was open; `sightings`, read with SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_killed_walk_of_a_joined_kind_starts_again() {
+    let db = TempDb::new().await;
+    let (lists, _) = watch::channel(lists_of(&[]));
+    let (net, relays, mut role) =
+        live_by_list(&db, synthetic_at(20, START_S - 3_000), &lists).await;
+    let relay = relays[0].0;
+    let at = role.plan_s(role.steps());
+    let event = of_kind(UNLISTED, at);
+    let want = hex_ids(std::slice::from_ref(&event));
+    net.publish(0, event.clone());
+    for e in synthetic_at(3_000, at + 600) {
+        net.publish(0, e);
+    }
+    clock_at(&mut role, at + DAY_S + 6 * HOUR_S).await;
+    // Past the margin of a late row, so the old list counts no more.
+    let first_step = role.steps() + 3;
+    role.stop().await;
+    asked_from_0(&db, relay, &lists).await;
+    let list = lists_of(&[UNLISTED]);
+    log(&db, &list).await;
+    lists.send_replace(list);
+    let wiring = Wiring {
+        hold_from: vec![(relay, Trigger::Copy(event.id))],
+        ..by_list(&lists, first_step)
+    };
+    let mut role = Role::start_with(&db, &relays, START_S - DAY_S, wiring).await;
+    role.until("the open row of the walk", || async {
+        let open = "SELECT count() FROM sessions FINAL WHERE status = 'open' AND JSONHas(filter, 'joined')";
+        db.clickhouse().query(open).fetch_one::<u64>().await.unwrap() == 1
+    })
+    .await;
+    let first_step = role.steps();
+    role.kill().await;
+    assert!(!sighted(&db, relay).await.is_superset(&want));
+    db.writer().await.close_open_sessions().await.unwrap();
+
+    let since = START_S - 2 * DAY_S;
+    let mut role = Role::start_with(&db, &relays, since, by_list(&lists, first_step)).await;
+    steps_on(&mut role, 3 * 24).await;
+    role.stop().await;
+    let walks = joined(&db, relay).await;
+    let got = sighted(&db, relay).await;
+    assert!(got.is_superset(&want), "not asked: {walks:?}");
+}
+
+// Property: a whole walk of a joined kind says nothing of the time below its own start: when the relay is asked further back
+// again, where only a session with the old list ever read, the event of the kind there comes. Source of truth: the event that
+// the relay holds; `sightings`, read with SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_joined_kind_is_asked_below_the_start_of_a_whole_walk() {
+    let db = TempDb::new().await;
+    let (lists, _) = watch::channel(lists_of(&[]));
+    let event = of_kind(UNLISTED, START_S - 2 * DAY_S);
+    let want = hex_ids(std::slice::from_ref(&event));
+    let mut corpus = synthetic_at(20, START_S - 3_000);
+    corpus.push(event);
+    let (_net, relays, mut role) = live_by_list(&db, corpus, &lists).await;
+    let relay = relays[0].0;
+    steps_on(&mut role, 6).await;
+    let first_step = role.steps() + 3;
+    role.stop().await;
+    // An earlier configuration began two days lower, and its history read them with the old list.
+    let (from, to) = (START_S - 3 * DAY_S, START_S - DAY_S);
+    let earlier = format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+         SELECT 1000000, {}, 'anon', 'req', '{{\"since\":{from},\"until\":{},\"listed\":\"{}\",\"kept\":[[1,1]]}}', {from}, {to}, \
+           min(started), min(started) + 1, 'ok' FROM sessions",
+        relay.0,
+        to - 1,
+        lists.borrow().known.name()
+    );
+    db.clickhouse().query(&earlier).execute().await.unwrap();
+    let list = lists_of(&[UNLISTED]);
+    log(&db, &list).await;
+    lists.send_replace(list);
+    let mut role = Role::start_with(&db, &relays, to, by_list(&lists, first_step)).await;
+    steps_on(&mut role, 2 * 24).await;
+    let first_step = role.steps();
+    role.stop().await;
+    let whole = joined(&db, relay).await;
+    assert!(whole.iter().any(|(status, ..)| status == "ok"), "{whole:?}");
+
+    let mut role = Role::start_with(&db, &relays, from, by_list(&lists, first_step)).await;
+    steps_on(&mut role, 3 * 24).await;
+    role.stop().await;
+    let walks: Vec<(String, String)> = db
+        .clickhouse()
+        .query("SELECT toString(status), filter FROM sessions FINAL WHERE method = 'req' AND status != 'open' ORDER BY id")
+        .fetch_all()
+        .await
+        .unwrap();
+    let got = sighted(&db, relay).await;
+    assert!(got.is_superset(&want), "not asked: {walks:#?}");
+}
+
+/// A session of an earlier configuration asked `relay` from 0 with the list of `lists`.
+async fn asked_from_0(db: &TempDb, relay: RelayId, lists: &watch::Sender<Arc<LiveLists>>) {
+    let earlier = format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+         SELECT 1000000, {}, 'anon', 'req', '{{\"since\":0,\"until\":99,\"listed\":\"{}\"}}', 100, 100, \
+           min(started), min(started) + 1, 'interrupted' FROM sessions",
+        relay.0,
+        lists.borrow().known.name()
+    );
+    db.clickhouse().query(&earlier).execute().await.unwrap();
+}
+
 /// Waits until the plan clock of `role` is at `at`.
 async fn clock_at(role: &mut Role, at: u64) {
     let n = at
@@ -362,8 +748,7 @@ async fn daily(db: &TempDb, relay: RelayId) -> Vec<(u64, u64)> {
 // closes at page 120 of the walk, so the next session asks exactly the rest below the last check, that of page 100; a
 // clean stop of collect cuts this one at its page 120 too, and the role that starts again asks exactly the rest of it.
 // Every event has its sighting. The relay cuts its pages at 11 events. Source of truth: `sessions FINAL` and `sightings`,
-// read with SQL of these tests; docs/spec/collect.md#recent-walk ("What a revisit did not cover is asked next"); the
-// events published.
+// read with SQL of these tests; docs/spec/collect.md#owed; the events published.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_rest_is_asked_next() {
     let db = TempDb::new().await;
@@ -417,6 +802,7 @@ async fn the_rest_is_asked_next() {
         .collect();
     let early = (true, "interrupted");
     assert_eq!(status, [(false, "ok"), early, early, (true, "ok")]);
+    // The hour below the top of the history is owed as the rest: an event can have come there since.
     let from = rows[0].written.1 - HOUR_S;
     assert!(rows[1].asked.1 >= rows[0].written.1 + DAY_S);
     let mut reached = rows[1].asked.1;
@@ -428,6 +814,220 @@ async fn the_rest_is_asked_next() {
     }
     assert_eq!(reached, from);
     assert_eq!(sighted(&db, relay).await, hex_ids(&events));
+}
+
+/// What follows the walk that left a rest, before the relay answers again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Then {
+    /// The rest fails, then the walk of the next day covers nothing.
+    Fails,
+    /// The rest fails, then the relay refuses the walk of the next day.
+    Refuses,
+    /// The relay gets its first live place.
+    Live,
+    /// The sets of the relay are cut, so that its rest is asked by one that is refused.
+    CutSets,
+}
+
+/// How a relay with a rest answers its pages.
+const WHOLE: u64 = 0;
+const CLOSES_AT_120: u64 = 1;
+const CLOSES: u64 = 2;
+const REFUSES: u64 = 3;
+/// It closes at the pages of the first day alone, so not at the recovery of a live session.
+const CLOSES_BELOW: u64 = 4;
+
+/// A relay with no live place whose first daily walk its socket ends at page 120, then what `then` says, then a relay that
+/// answers: each event of the rest is asked and the time is covered, once `role` has started again or not in between.
+async fn rest_after(then: Then, restarts: bool) {
+    let db = TempDb::new().await;
+    let events = synthetic_at(2_600, START_S + 40_000);
+    let class = match then {
+        Then::CutSets => ReplayClass::Nip77(Nip77 {
+            newest: 5,
+            ..Nip77::default()
+        }),
+        _ => ReplayClass::Paged,
+    };
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 2,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged, class],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let (mode, pages) = (
+        Arc::new(AtomicU64::new(CLOSES_AT_120)),
+        Arc::new(AtomicU64::new(0)),
+    );
+    let (says, asked) = (Arc::clone(&mode), Arc::clone(&pages));
+    // The last piece that was compared, and whether a question after it came.
+    let piece = Mutex::new((u64::MAX, 0, false));
+    let port = front(net.addr(1), move |text| {
+        let number = |key: &str| {
+            let (_, after) = text.split_once(key)?;
+            after.split([',', '}']).next()?.parse::<u64>().ok()
+        };
+        let since = number(r#""since":"#).unwrap_or(0);
+        let until = number(r#""until":"#).unwrap_or(u64::MAX);
+        let mut piece = piece.lock().unwrap();
+        if text.starts_with(r#"["NEG-OPEN""#) {
+            *piece = (since, until, false);
+        }
+        let limit = number(r#""limit":"#);
+        // No page: live and a request by ids.
+        if !text.starts_with(r#"["REQ""#) || by_id(text) || limit.is_none_or(|l| l == 0) {
+            return Up::Pass(text.to_owned());
+        }
+        // The relay answers the questions after its sets.
+        let is_first = !std::mem::replace(&mut piece.2, true);
+        if piece.0 == since && (until < piece.1 || is_first) {
+            return Up::Pass(lower_limit(text, 21));
+        }
+        let n = asked.fetch_add(1, Ordering::SeqCst) + 1;
+        match says.load(Ordering::SeqCst) {
+            CLOSES => Up::Close,
+            CLOSES_BELOW if until < START_S + DAY_S => Up::Close,
+            CLOSES_AT_120 if n >= 120 => Up::Close,
+            REFUSES => closed(text, "restricted: not now"),
+            _ => Up::Pass(lower_limit(text, 21)),
+        }
+    })
+    .await;
+    // The first relay takes the one live place until it goes.
+    let mut relays = Vec::new();
+    for (host, port, class) in [
+        ("a", net.addr(0).port(), Class::Paged),
+        (
+            "b",
+            port,
+            if then == Then::CutSets {
+                Class::Nip77
+            } else {
+                Class::Paged
+            },
+        ),
+    ] {
+        let url = canonical(&format!("ws://{host}.replay.test:{port}")).unwrap();
+        let relay = db.store().relay_id(&url, "operator").await.unwrap();
+        write_class(&db, relay, class).await;
+        relays.push((relay, url));
+    }
+    let [taker, relay] = [0, 1].map(|i: usize| relays[i].0);
+    let wiring = |first_step| Wiring {
+        plan_net: true,
+        every: Duration::from_millis(50),
+        first_step,
+        ..discovered(1)
+    };
+    let mut role = Role::start_with(&db, &relays, START_S - HOUR_S, wiring(0)).await;
+    each_has(&mut role, &db, &relays[1..], 1).await;
+    role.skip(DAY_S / STEP_S + 1);
+    let covers = async |at: u64| {
+        let written = written(&db).await;
+        written.get(&relay.0).is_some_and(|w| holds(w, at, at + 1))
+    };
+    let last = START_S + 40_000 + 2_599;
+    role.until("a part of the first daily walk", || covers(last))
+        .await;
+    assert!(!covers(START_S + 40_000).await, "no rest");
+    let next = match then {
+        Then::Fails | Then::Refuses => CLOSES,
+        Then::Live => CLOSES_BELOW,
+        Then::CutSets => CLOSES_AT_120,
+    };
+    mode.store(next, Ordering::SeqCst);
+
+    let failed = async |status: &str| {
+        let rows = ended(&db, relay).await;
+        rows.iter()
+            .filter(|r| r.revisit && r.status == status && r.written.0 >= r.written.1)
+            .count()
+    };
+    match then {
+        Then::Fails | Then::Refuses => {
+            role.until("the rest asked in vain", || async {
+                failed("interrupted").await >= 1
+            })
+            .await;
+            let (says, status) = match then {
+                Then::Fails => (CLOSES, "interrupted"),
+                _ => (REFUSES, "refused_auth"),
+            };
+            mode.store(says, Ordering::SeqCst);
+            role.skip(DAY_S / STEP_S + 1);
+            let day = START_S + 2 * DAY_S;
+            role.until("the walk of the next day in vain", || async {
+                let rows = ended(&db, relay).await;
+                rows.iter()
+                    .any(|r| r.revisit && r.asked.1 >= day && r.status == status)
+            })
+            .await;
+        }
+        Then::Live => set_state(&db, taker, "dormant").await,
+        Then::CutSets => {
+            role.until("a set for the rest", || async {
+                failed("refused_size").await >= 3
+            })
+            .await;
+        }
+    }
+    if then == Then::Live {
+        role.until("the first live session", || async {
+            !live_sessions(&db, relay).await.is_empty()
+        })
+        .await;
+    }
+    if restarts {
+        let first_step = role.steps();
+        role.stop().await;
+        role = Role::start_with(&db, &relays, START_S - HOUR_S, wiring(first_step)).await;
+    }
+    mode.store(WHOLE, Ordering::SeqCst);
+    let lacks = async || {
+        hex_ids(&events)
+            .difference(&sighted(&db, relay).await)
+            .count()
+    };
+    role.until("every event of the rest", || async { lacks().await == 0 })
+        .await;
+    role.until("the time of the rest", || covers(START_S + 40_000))
+        .await;
+    role.stop().await;
+}
+
+// Property: what a revisit asked and no session covered is asked until one covers it, whatever comes after it, in one run
+// and with a start in between. Source of truth: the 2,600 events that the relay holds, of which the first walk read the
+// newest; `sightings` and `sessions FINAL`, read with SQL of these tests.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rest_outlives_a_failed_walk() {
+    for restarts in [false, true] {
+        rest_after(Then::Fails, restarts).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rest_outlives_a_refused_walk() {
+    for restarts in [false, true] {
+        rest_after(Then::Refuses, restarts).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rest_outlives_a_live_place() {
+    for restarts in [false, true] {
+        rest_after(Then::Live, restarts).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rest_outlives_cut_sets() {
+    for restarts in [false, true] {
+        rest_after(Then::CutSets, restarts).await;
+    }
 }
 
 // Property: a revisit that covers nothing stops no history of its relay. One relay closes the socket at each page of its
@@ -623,8 +1223,13 @@ async fn nip77_relay_asked_each_hour() {
 
 /// The revisits of `relay` that ended `ok`, oldest first.
 async fn ok_revisits(db: &TempDb, relay: RelayId) -> Vec<Ended> {
+    revisits(db, relay, "ok").await
+}
+
+/// The revisits of `relay` that ended `status`, oldest first.
+async fn revisits(db: &TempDb, relay: RelayId, status: &str) -> Vec<Ended> {
     let mut rows = ended(db, relay).await;
-    rows.retain(|r| r.revisit && r.status == "ok");
+    rows.retain(|r| r.revisit && r.status == status);
     rows
 }
 
@@ -775,6 +1380,7 @@ async fn relays_that_live_does_not_read() {
         probed_at: Some(start),
         auth_required: Some(false),
         broad_filters_refused: Some(true),
+        again_at: None,
     };
     db.store()
         .write_probe(relays[0].0, start, &flagged)
@@ -785,17 +1391,19 @@ async fn relays_that_live_does_not_read() {
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, START_S - HOUR_S, wiring).await;
+    // The relay that refuses broad filters refuses the question that shows whether its sets are whole.
+    let status = |i: usize| if i == 0 { "refused_size" } else { "ok" };
     role.until("four revisits of each relay", || async {
         let mut all = true;
-        for (relay, _) in &relays {
-            all &= ok_revisits(&db, *relay).await.len() >= 4;
+        for (i, (relay, _)) in relays.iter().enumerate() {
+            all &= revisits(&db, *relay, status(i)).await.len() >= 4;
         }
         all
     })
     .await;
     role.stop().await;
     for (i, (relay, _)) in relays.iter().enumerate() {
-        for r in ok_revisits(&db, *relay).await {
+        for r in revisits(&db, *relay, status(i)).await {
             assert_eq!(r.asked.0, r.asked.1 - 48 * HOUR_S, "relay {i}: {r:?}");
         }
     }
@@ -805,8 +1413,8 @@ async fn relays_that_live_does_not_read() {
 // key: an event of 30 h ago that live gets there has no other way to the anonymous reader for a day. Its twin, which
 // serves live to everyone, gets short windows in the same time, so the live events of this test are enough for them.
 // They are older than each window: the sets of the revisits stay empty. Source of truth: `AuthRead` of the replay relay,
-// which takes a `NEG-OPEN` without login and no `REQ`; `sessions FINAL`, read with SQL of these tests;
-// docs/spec/collect.md#hourly-window, the windows by hand.
+// which takes a `NEG-OPEN` without login and no `REQ`, so the question after each set is refused for the login; `sessions
+// FINAL`, read with SQL of these tests; docs/spec/collect.md#hourly-window, the windows by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_behind_a_login_shortens_no_window() {
     let db = TempDb::new().await;
@@ -851,7 +1459,7 @@ async fn live_behind_a_login_shortens_no_window() {
         async move {
             let short = ok_revisits(of, open).await;
             let short = short.iter().filter(|r| !is_whole(r)).count();
-            short >= 3 && ok_revisits(of, login).await.len() >= 6
+            short >= 3 && revisits(of, login, "refused_auth").await.len() >= 6
         }
     })
     .await;
@@ -864,7 +1472,7 @@ async fn live_behind_a_login_shortens_no_window() {
         .await
         .unwrap();
     assert!(behind > 0, "live read behind the login");
-    let rows = ok_revisits(&db, login).await;
+    let rows = revisits(&db, login, "refused_auth").await;
     assert!(rows.iter().all(is_whole), "{rows:?}");
 }
 
@@ -892,7 +1500,7 @@ async fn a_walk_behind_a_login_is_no_whole_revisit() {
             t_to: top,
         };
         let revisit = Revisit {
-            audit: false,
+            what: Again::Recent,
             window,
             at: top,
             walks: None,

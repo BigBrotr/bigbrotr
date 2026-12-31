@@ -32,7 +32,7 @@ use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Partition;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Access, Event, EventId, Method, RelayId, SessionId};
+use bigbrotr_core::{Access, Event, EventId, Method, RelayId, SessionId, Window};
 use bigbrotr_net::actor::{
     CheckedId, Fingerprints, IdOutcome, Judged, Missed, Next, Report, Retry, Samples, SessionEnd,
     SessionOpen, Sinks, Skipped, Took,
@@ -103,7 +103,7 @@ pub(super) type Read = Arc<dyn Fn(Vec<Key>, Vec<Key>) -> InFlight + Send + Sync>
 type InFlight = Pin<Box<dyn Future<Output = (HashSet<EventId>, Vec<Stored>)> + Send>>;
 
 /// The known read of the ids that a relay listed for a piece: those with a stored body. As `Read` else.
-pub(super) type Listed = Arc<dyn Fn(bigbrotr_core::Window, Vec<EventId>) -> Found + Send + Sync>;
+pub(super) type Listed = Arc<dyn Fn(Window, Vec<EventId>) -> Found + Send + Sync>;
 
 type Found = Pin<Box<dyn Future<Output = Vec<KnownId>> + Send>>;
 
@@ -138,7 +138,7 @@ pub(super) enum Toward {
     },
     /// The actor ended the session: the runner writes its final row (`Hub::end`).
     End {
-        end: SessionEnd,
+        end: Box<SessionEnd>,
         /// The relay did not serve too many of the ids that it listed, and had not done so since its last session
         /// without: this one ends `interrupted`, and the relay is asked again after a while
         /// (docs/spec/collect.md#nip77, "Unserved ids").
@@ -693,17 +693,15 @@ impl Hub {
         self.state().audited.remove(&session)
     }
 
-    /// Takes out of the end `e` of a session what `unproved` said of it: the session covers only what lies above that
-    /// top, so a NIP-77 session nothing, and is not `ok`. `false`: it said nothing.
+    /// Takes out of the end `e` of a session what `unproved` said of it: only what the session read above that top counts,
+    /// so of a NIP-77 session nothing, and it is not `ok`, nor `refused_size` for sets that it read. `false`: it said
+    /// nothing.
     pub(super) fn cut_unproved(&self, e: &mut SessionEnd) -> bool {
         let Some(top) = self.state().unproved.remove(&e.session) else {
             return false;
         };
-        if e.window.t_from < top {
-            e.window.t_from = top.min(e.window.t_to);
-            if e.status == Status::Ok {
-                e.status = Status::Interrupted;
-            }
+        if e.takes_back(top) && matches!(e.status, Status::Ok | Status::RefusedSize) {
+            e.status = Status::Interrupted;
         }
         true
     }
@@ -721,13 +719,14 @@ impl Hub {
                 s.sessions.insert(next);
                 s.queued.insert(next);
             }
-            match self.tx.send(Toward::End { end: e, unserved }) {
+            let end = Box::new(e);
+            match self.tx.send(Toward::End { end, unserved }) {
                 Ok(()) => return None,
                 Err(back) => {
                     let Toward::End { end, .. } = back.0 else {
                         return None;
                     };
-                    e = end;
+                    e = *end;
                 }
             }
         }
@@ -741,9 +740,8 @@ impl Hub {
 /// The end of a session that the runner takes no more, as it has ended. A NIP-77 one covers nothing: its actor can have got
 /// no ids for its samples, and nobody reads what an audit finds gone.
 fn interrupted(mut e: SessionEnd) -> SessionEnd {
-    if e.method == Method::Neg && (e.status == Status::Ok || !e.window.is_empty()) {
+    if e.method == Method::Neg && (e.takes_back(e.window.t_to) || e.status == Status::Ok) {
         e.status = Status::Interrupted;
-        e.window.t_from = e.window.t_to;
     }
     e
 }
@@ -1029,7 +1027,7 @@ pub(super) fn acknowledged(
 /// (`Stage::need`).
 struct NeedList {
     session: SessionId,
-    window: bigbrotr_core::Window,
+    window: Window,
     remote_ids: u64,
     local: u64,
     shared: Option<u64>,
@@ -1168,7 +1166,7 @@ impl Open {
     }
 
     /// What this session claims of `window` at a spot check.
-    fn stretch(&self, window: bigbrotr_core::Window, saturated: Vec<u64>, named: Named) -> Stretch {
+    fn stretch(&self, window: Window, saturated: Vec<u64>, named: Named) -> Stretch {
         Stretch {
             window,
             started: u64::try_from(self.started_ms / 1_000).unwrap_or(0),
@@ -1386,6 +1384,7 @@ impl Stage {
             Report::Samples {
                 session,
                 window,
+                saturated,
                 reply,
             } => {
                 // An actor opens each session before it reports on it; a dropped reply gives the actor no ids.
@@ -1393,12 +1392,12 @@ impl Stage {
                 if let Some(open) = self.sessions.get_mut(&session)
                     && let Some(claims) = open.claims.as_mut()
                 {
-                    let (sampled, have, named) = claims.samples();
+                    let (sampled, have, named) = claims.samples(window, &saturated);
                     let check = SpotCheck {
                         session,
                         relay: open.relay,
                         access: open.access,
-                        stretch: open.stretch(window, Vec::new(), named),
+                        stretch: open.stretch(window, saturated, named),
                         of_neg: Some(NegCheck {
                             sampled,
                             have,
@@ -1479,7 +1478,8 @@ impl Stage {
                     open.charge = hub.account().charge(of);
                     hub.begins(o.session);
                 }
-                if o.method == Method::Req && runner {
+                // The next spot check takes the ids out again, and a walk of joined kinds has none.
+                if o.method == Method::Req && runner && open.asked.note != Some(Note::Joined) {
                     open.walked = Some(Vec::new());
                 }
                 if o.method == Method::Neg {
@@ -1691,15 +1691,17 @@ impl Stage {
             claims.not_asked(&mut ids);
         }
         let twice = count(named - ids.len());
-        let (mut known, mut wait) = (Vec::new(), Vec::new());
+        let (mut known, mut wait, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
         {
             let map = read_map(&self.map);
             let found: HashMap<EventId, KnownId> = found.into_iter().map(|k| (k.id(), k)).collect();
             for id in ids {
                 match map.known_id(&id).or_else(|| found.get(&id).copied()) {
                     Some(k) => known.push(k),
-                    None if map.skipped(&id) => {}
-                    None => wait.push(id),
+                    None => match map.skipped(&id) {
+                        Some(created_at) => skipped.push(created_at),
+                        None => wait.push(id),
+                    },
                 }
             }
         }
@@ -1720,6 +1722,11 @@ impl Stage {
                 self.shares
                     .copy(open.relay, &k.id(), Method::Neg, None, now);
             }
+            let here: Vec<u64> = known
+                .iter()
+                .map(KnownId::created_at)
+                .chain(skipped)
+                .collect();
             claims.need(known, outside > 0);
             // The set of the relay in the piece counts each id once: not a known id outside the piece of its
             // `created_at`.
@@ -1728,9 +1735,11 @@ impl Stage {
                 .saturating_sub(twice)
                 .saturating_sub(outside);
             claims.tally.remote(remote);
-            claims.piece = Some(Piece::new(window, remote, wait, now));
+            let mut piece = Piece::new(window, remote, wait, now);
+            here.into_iter().for_each(|at| piece.here(at));
+            claims.piece = Some(piece);
             if let Some(audited) = &mut claims.audited {
-                audited.compared = audited.compared.saturating_add(local);
+                audited.compares(window.t_from, local);
                 shared.into_iter().for_each(|at| audited.holds(at));
             }
         }
@@ -1749,7 +1758,7 @@ impl Stage {
         let list = self.lists.pop_front()?;
         let left = {
             let map = read_map(&self.map);
-            let told = |id: &EventId| map.known_id(id).is_some() || map.skipped(id);
+            let told = |id: &EventId| map.known_id(id).is_some() || map.skipped(id).is_some();
             list.ids.iter().filter(|id| !told(id)).copied().collect()
         };
         self.listing = Some(self.tag());
@@ -1784,8 +1793,9 @@ impl Stage {
             return;
         };
         let Some(piece) = claims.piece.as_mut() else {
-            // It is done: the actor lost the answer that said so.
-            let _ = reply.send(Next::Done);
+            // It is done: the actor lost the answer that said so. With no word of its oldest id the question for the proof
+            // goes up to the top of the piece, which can cost its pages.
+            let _ = reply.send(Next::Done(None));
             return;
         };
         if let Some(Missed { missed, unsent }) = asked {
@@ -1809,11 +1819,11 @@ impl Stage {
             let map = read_map(&self.map);
             let flies = &self.flies;
             piece.next(
-                |id| match () {
-                    () if map.skipped(id) => Knows::Skipped,
-                    () if map.known_id(id).is_some() => Knows::Body,
-                    () if flies.contains_key(id) => Knows::Flies,
-                    () => Knows::Nothing,
+                |id| match map.skipped(id) {
+                    Some(created_at) => Knows::Skipped(created_at),
+                    None if map.known_id(id).is_some() => Knows::Body,
+                    None if flies.contains_key(id) => Knows::Flies,
+                    None => Knows::Nothing,
                 },
                 |id| {
                     if let Some(k) = map.known_id(&id) {
@@ -1823,14 +1833,15 @@ impl Stage {
                 },
             )
         };
+        known.iter().for_each(|k| piece.here(k.created_at()));
         let next = if !ids.is_empty() {
             Next::Ask(ids.clone())
         } else if !compared && piece.suspect() {
             Next::Again
         } else {
-            Next::Done
+            Next::Done(piece.oldest())
         };
-        let done = next == Next::Done;
+        let done = matches!(next, Next::Done(_));
         if reply.send(next).is_err() {
             piece.back();
         } else if done {
@@ -1857,7 +1868,7 @@ impl Stage {
     fn spot_check(
         &mut self,
         session: SessionId,
-        window: bigbrotr_core::Window,
+        window: Window,
         saturated: Vec<u64>,
     ) -> Option<SpotCheck> {
         let open = self.sessions.get_mut(&session)?;
@@ -1992,13 +2003,14 @@ impl Stage {
         let gone = of(SampleOutcome::NotServed, &targets.missed);
         let audited = open.claims.as_mut().and_then(|c| c.audited.as_mut());
         let is_gone = audited.is_some_and(|audited| audited.targets(&targets, came));
-        // The row of one that is back goes with an `ok` end alone: after another the next session asks them again.
+        // The row of one that is back goes with an end that proves it (`Proved::stands`): after another the next session asks
+        // them again.
         let (now, once_ok) = match back.is_empty() {
             true => (targets.to_ms, None),
             false => (None, targets.to_ms),
         };
         hub.proves(session, |p| {
-            p.asked_to_ms = once_ok;
+            p.asked_to_ms = once_ok.or(p.asked_to_ms);
             p.back.extend(back);
             p.gone.extend(gone);
             p.checked |= is_gone;
@@ -2088,7 +2100,7 @@ impl Stage {
         e.remote_ids = end.remote_ids;
         e.missing = end.missing;
         e.unserved = end.unserved;
-        let mut first = false;
+        let (mut first, mut passed) = (false, false);
         if e.status == Status::Ok {
             if end.too_many {
                 first = self.warned.insert((e.relay, open.asked.note));
@@ -2097,22 +2109,22 @@ impl Stage {
                     false => Status::Violation,
                 };
             } else {
+                passed = true;
                 if !e.window.is_empty() {
                     self.warned.remove(&(e.relay, open.asked.note));
                 }
-                if e.window.t_from > e.asked_from {
+                if e.window.is_empty() && e.asked_from < e.window.t_to {
+                    // Nothing shows that its set is whole, so it covers nothing; what the relay served and listed stays.
+                    e.status = Status::RefusedSize;
+                } else if e.window.t_from > e.asked_from {
                     e.status = Status::NoCredit;
                 }
             }
         }
-        if !matches!(e.status, Status::Ok | Status::NoCredit) {
-            e.window.t_from = e.window.t_to;
+        if !passed && e.status != Status::NoCredit {
+            e.takes_back(e.window.t_to);
         }
-        let proved = match e.window.is_empty() {
-            false => Status::Ok,
-            true => e.status,
-        };
-        let (ids, audited) = claims.ends(proved);
+        let (ids, audited) = claims.ends(passed.then_some(e.window));
         if !ids.is_empty() {
             open.handing = Some(Handing {
                 ids,
@@ -2690,9 +2702,10 @@ impl Stage {
         // Targets whose request did not go out.
         let _ = self.hub.as_ref().and_then(|h| h.take_targets(e.session));
         let proved = self.hub.as_ref().and_then(|h| h.take_proved(e.session));
-        let of_ok = proved.as_ref().filter(|_| e.status == Status::Ok);
-        let compared = of_ok.map_or(0, |p| p.compared);
-        let once_ok = of_ok.and_then(|p| p.asked_to_ms);
+        let stands = Proved::stands(e.method == Method::Neg, e.status);
+        let proved = proved.filter(|_| stands);
+        let compared = proved.as_ref().map_or(0, |p| p.compared);
+        let once_ok = proved.as_ref().and_then(|p| p.asked_to_ms);
         if let (Some(hub), Some(to_ms)) = (&self.hub, once_ok) {
             hub.targeted(e.session, e.relay, to_ms);
         }
@@ -2708,10 +2721,21 @@ impl Stage {
         let missing_known = self.hub.as_ref().map(|h| h.take_missing(e.session));
         // The runner has ended the session already (`Hub::end`), so the hub has no note of the call above.
         let asked = self.hub.as_ref().and_then(|h| h.take_targeted(e.session));
-        let filter = match asked.or(once_ok) {
-            Some(to_ms) => targets_to(&e.filter, to_ms),
-            None => e.filter,
+        // Here and nowhere before: the last verdict decides what the session read.
+        let window = |key: &str, w: Option<Window>| {
+            w.map(|w| format!(r#""{key}":[{},{}]"#, w.t_from, w.t_to))
         };
+        let notes = [
+            window("unclaimed", e.unclaimed),
+            window("cut", e.cut),
+            e.read.map(|read| format!(r#""read":{read}"#)),
+            // The targets of the deletion requests that came up to then were asked: a process that starts later asks the
+            // others (docs/spec/collect.md#sessions, the key `targets_to`).
+            asked
+                .or(once_ok)
+                .map(|to_ms| format!(r#""targets_to":{to_ms}"#)),
+        ];
+        let filter = noted(&e.filter, notes.into_iter().flatten());
         Some(SessionRow {
             id: e.session,
             relay: e.relay,
@@ -2772,12 +2796,12 @@ fn names_none(map: &Recent, e: &Event) -> bool {
     e.kind.0 == 5 && named("a").next().is_none() && !named("e").any(stored)
 }
 
-/// `filter` with the note that its session asked the targets of the deletion requests that came up to `to_ms`: a process that
-/// starts later asks the others (docs/spec/collect.md#sessions, the key `targets_to`).
-fn targets_to(filter: &str, to_ms: i64) -> String {
-    let members = filter.trim_end_matches('}');
-    let comma = if members.ends_with('{') { "" } else { "," };
-    format!(r#"{members}{comma}"targets_to":{to_ms}}}"#)
+/// `filter` with the members `notes`.
+fn noted(filter: &str, notes: impl Iterator<Item = String>) -> String {
+    let members = filter.strip_prefix('{').and_then(|f| f.strip_suffix('}'));
+    let members = members.filter(|m| !m.is_empty()).map(str::to_owned);
+    let members: Vec<String> = members.into_iter().chain(notes).collect();
+    format!("{{{}}}", members.join(","))
 }
 
 /// `ids` fly no more for one session.
@@ -2804,11 +2828,12 @@ pub(super) fn write_map(map: &SharedMap) -> RwLockWriteGuard<'_, Recent> {
 }
 
 /// What a session says in its `filter` that is no part of the history of its relay
-/// (docs/spec/collect.md#sessions, the keys `revisit` and `audit`).
+/// (docs/spec/collect.md#sessions, the keys `revisit`, `audit` and `joined`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Note {
     Revisit,
     Audit,
+    Joined,
 }
 
 /// The parts of a session's filter that an event matches or not (NIP-01): `since` and `until` both included, and
@@ -2854,6 +2879,7 @@ impl Asked {
             },
             note: match (is("audit"), is("revisit")) {
                 (true, _) => Some(Note::Audit),
+                (false, true) if f.contains_key("joined") => Some(Note::Joined),
                 (false, true) => Some(Note::Revisit),
                 (false, false) => None,
             },

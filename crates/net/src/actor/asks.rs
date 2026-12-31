@@ -23,6 +23,27 @@ impl HistoryAsks {
     pub fn kinds(&self) -> Option<Arc<[Kind]>> {
         self.kinds.asked()
     }
+
+    /// The list that the kinds come from; `None`: the policy alone says them.
+    pub fn list(&self) -> Option<&KindList> {
+        self.listed.as_ref()
+    }
+
+    /// The stored kinds of `list` that are not in `asked`, ascending, alone; `None`: there is none.
+    pub fn joined(list: &KindList, asked: &[Kind]) -> Option<Self> {
+        let new = stored(list).filter(|k| asked.binary_search(k).is_err());
+        let new: Arc<[Kind]> = new.collect();
+        (!new.is_empty()).then(|| Self {
+            kinds: Arc::new(Kinds::Kept(new)),
+            listed: Some(list.clone()),
+        })
+    }
+}
+
+/// A list has no ephemeral kind for a history request, which finds none of those.
+fn stored(list: &KindList) -> impl Iterator<Item = Kind> + '_ {
+    let kinds = list.kinds().iter().copied();
+    kinds.filter(|k| !EPHEMERAL.contains(&k.0))
 }
 
 /// The filter that the relay takes now, and the lists that it can name.
@@ -54,6 +75,11 @@ impl HistoryFilter {
         Arc::clone(&self.own)
     }
 
+    /// `Handle::known`.
+    pub(super) fn known(&self) -> Option<KindList> {
+        self.lists.as_ref().map(|l| l.borrow().known.clone())
+    }
+
     /// What the next session asks.
     pub(super) fn now(&self) -> HistoryAsks {
         self.of(*self.now.borrow())
@@ -68,8 +94,7 @@ impl HistoryFilter {
         }
     }
 
-    /// What `filter` asks. A list has no ephemeral kind here, as history finds none of those; with a policy that lists
-    /// nothing now, it is the filter of the policy.
+    /// What `filter` asks; with a policy that lists nothing now, it is the filter of the policy.
     pub(super) fn of(&self, filter: ReqFilter) -> HistoryAsks {
         let list = self.lists.as_ref().and_then(|lists| {
             let lists = lists.borrow();
@@ -85,13 +110,8 @@ impl HistoryFilter {
                 listed: None,
             };
         };
-        let stored = list
-            .kinds()
-            .iter()
-            .copied()
-            .filter(|k| !EPHEMERAL.contains(&k.0));
         HistoryAsks {
-            kinds: Arc::new(Kinds::Kept(stored.collect())),
+            kinds: Arc::new(Kinds::Kept(stored(&list).collect())),
             listed: Some(list),
         }
     }

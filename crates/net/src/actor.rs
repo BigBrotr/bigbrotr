@@ -57,7 +57,7 @@ use crate::neg::{self, ListPermit, ListRoom};
 use crate::probe::Probed;
 use crate::refused::{self, Answer};
 use crate::verify::Verify;
-use crate::walk::{Gap, PAGE_MAX, PAGE_START, page_max};
+use crate::walk::{Gap, PAGE_MAX, PAGE_START, Rejects, page_max};
 pub use asks::HistoryAsks;
 use asks::HistoryFilter;
 use history::{Check, History, Work};
@@ -209,7 +209,8 @@ pub struct SessionEnd {
     pub relay: RelayId,
     pub access: Access,
     pub method: Method,
-    /// The filter asked, with its notes; the asked window of a history session is here.
+    /// The filter asked, with its notes; the asked window of a history session is here. What the session read is not: that
+    /// is `window`, `unclaimed`, `cut` and `read`, and the row says it once every verdict is given.
     pub filter: String,
     /// The bottom of the window that a history session asked in the end, `since` of `filter`: a range of several months
     /// whose answer did not fit in one page or one list ends at the start of a month (docs/spec/collect.md#ranges).
@@ -219,6 +220,15 @@ pub struct SessionEnd {
     /// The written window: `[t_from, t_to)` covered on `created_at`, never the asked one. Empty for `live`, and
     /// empty for a `req` session that ran no spot check (docs/spec/collect.md#sessions, "Partial coverage, one rule").
     pub window: Window,
+    /// What the session read below `window` and does not claim: a page with nothing but events that fail admission
+    /// (docs/spec/collect.md#req-walk, rule 13), or sets of a relay that refuses the question that shows whether they are
+    /// whole (docs/spec/collect.md#set-proof). History asks it again after the next probe.
+    pub unclaimed: Option<Window>,
+    /// `neg`: the last piece, whose set is not shown to be whole (docs/spec/collect.md#set-proof): pages ask it.
+    pub cut: Option<Window>,
+    /// Of a walk of joined kinds, which claims no window: the second down to which it read
+    /// (docs/spec/collect.md#joined-kinds).
+    pub read: Option<u64>,
     /// When the session ran; for `live`, `[started_ms, ended_ms)` is exactly the time the actor read the socket.
     pub started_ms: i64,
     pub ended_ms: i64,
@@ -253,6 +263,16 @@ pub struct SessionEnd {
     /// `Handle::forget`. The next NIP-77 session of its kind, history or revisit, goes on from there
     /// (docs/spec/collect.md#nip77, "An open piece").
     pub parked: bool,
+}
+
+impl SessionEnd {
+    /// What it read below `top` does not count, claimed or not: it is asked again. `false`: it read nothing there.
+    pub fn takes_back(&mut self, top: u64) -> bool {
+        let read = (self.window, self.unclaimed);
+        self.window.t_from = self.window.t_from.max(top).min(self.window.t_to);
+        self.unclaimed = self.unclaimed.filter(|w| w.t_from >= top);
+        (self.window, self.unclaimed) != read
+    }
 }
 
 /// What a session cost: `SessionEnd::{messages, bytes, pages}`. Each message counts in one session only.
@@ -388,12 +408,14 @@ pub enum Report {
         saturated: Vec<u64>,
     },
     /// NIP-77, with `Shared::samples`: `session` finished the stretch `window` of its window, the reports of its pieces came
-    /// before, and it waits for the ids of its three samples on `reply` (docs/spec/collect.md#spot-checks). It asks
+    /// before, and it waits for the ids of its three samples on `reply` (docs/spec/collect.md#spot-checks); an id of its
+    /// `saturated` seconds proves nothing, as in a `Checkpoint`. It asks
     /// them by id, reports what came of them (`Checked`), then ends with their result. A `reply` dropped unanswered
     /// gives no ids: nothing to test, so the checks pass.
     Samples {
         session: SessionId,
         window: Window,
+        saturated: Vec<u64>,
         reply: oneshot::Sender<Samples>,
     },
     /// What came of each id of a spot check of `session` that collect gave (`Handle::check`, the reply of `Samples`, or
@@ -407,7 +429,7 @@ pub enum Report {
         reply: Option<oneshot::Sender<Judged>>,
     },
     /// What came of each target that collect gave `session` (`Handle::targets`), when their request went out: before the
-    /// end of the session.
+    /// next `Checkpoint` and before the end of the session.
     Targets {
         session: SessionId,
         ids: Vec<CheckedId>,
@@ -501,8 +523,11 @@ pub enum Next {
     /// The relay did not serve too many of them: the piece is compared again, and an id that the relay lists no more says
     /// nothing against it (docs/spec/collect.md#nip77, "Unserved ids").
     Again,
-    /// Each id of the piece has its body or was asked three times: the piece is finished.
-    Done,
+    /// Each id of the piece has its body or was asked three times: the piece is finished. With the `created_at` of its
+    /// oldest id that was here already.
+    Done(Option<u64>),
+    /// The caller wants the lists alone: the piece is finished, and nothing asks whether its set is whole.
+    Listed,
 }
 
 /// The verdict of collect on the need sample of a NIP-77 session (docs/spec/collect.md#nip77, "Unserved ids").
@@ -890,6 +915,26 @@ impl Handle {
         self.window(w, class, session, local, Some(Note::Present), None);
     }
 
+    /// A walk of `w` for `session` that asks `kinds` alone (`HistoryAsks::joined`), which it counts from `since`, Unix
+    /// milliseconds (docs/spec/collect.md#joined-kinds). It claims no window, and the row says so in its `filter`
+    /// (`joined`). `pages` as in `recent`.
+    pub fn joined(
+        &self,
+        w: Window,
+        session: SessionId,
+        (kinds, since): (HistoryAsks, i64),
+        pages: u64,
+    ) {
+        // As in `window`.
+        let _ = self.work.send(Work::Window {
+            w,
+            session,
+            kinds: Some(kinds),
+            note: Some(Note::Joined(since)),
+            pages: Some(pages),
+        });
+    }
+
     /// A window that the operator asks (`relay sync`, docs/spec/collect.md#relay-sync), for `session`: as `history`, and
     /// the row says so in its `filter` (`sync`).
     pub fn sync(&self, w: Window, class: Class, session: SessionId, local: Option<LocalSet>) {
@@ -929,6 +974,7 @@ impl Handle {
             Class::Paged | Class::Live => Work::Window {
                 w,
                 session,
+                kinds: None,
                 note,
                 pages,
             },
@@ -961,10 +1007,10 @@ impl Handle {
         let _ = self.checks.send(Check { session, ids });
     }
 
-    /// The targets of deletion requests that `session` asks once by id after its checks
-    /// (docs/spec/collect.md#spot-checks), named before the answer to one of its checks. What came of them is
-    /// `Report::Targets`; it tests no claim, so the session ends as without them. A session that ends before its request
-    /// can go out asks none.
+    /// The targets of deletion requests that `session` asks once by id (docs/spec/collect.md#spot-checks), named before the
+    /// answer to one of its checks: a walk asks them with that check, a NIP-77 session after its last one. What came of
+    /// them is `Report::Targets`; one that is served contradicts no claim. A session that ends before its request can go
+    /// out asks none.
     pub fn targets(&self, session: SessionId, ids: Vec<EventId>) {
         let _ = self.targets.send(Check { session, ids });
     }
@@ -1021,6 +1067,11 @@ impl Handle {
     /// id of another kind would read as one that the relay does not have.
     pub fn asks(&self) -> HistoryAsks {
         self.history.now()
+    }
+
+    /// The list of the known kinds as it is now; `None`: the policy alone says what live asks.
+    pub fn known(&self) -> Option<KindList> {
+        self.history.known()
     }
 
     /// What the next session of `present` asks, as `asks`.
@@ -1089,11 +1140,15 @@ pub struct Stored {
     /// What the relay refuses of what live asks, by its last probe or its last actor of this run: the actor opens no live
     /// socket until a probe takes it back (docs/spec/collect.md#no-live).
     pub no_live: Option<NoLive>,
+    /// `relay_status.broad_filters_refused`: `Status::broad_filters_refused` starts from it.
+    pub broad_filters_refused: Option<bool>,
     /// `relay_status.history_filter`: the filter that the relay took at its last probe.
     pub history_filter: Option<ReqFilter>,
     pub ladder: Ladder,
     /// `relay_status.page`: the walks ask no more until a probe forgets it.
     pub page: Option<u32>,
+    /// `relay_status.leaves_out_at`.
+    pub leaves_out_ms: Option<i64>,
     /// What the relay states in its NIP-11 document (`Handle::stated`).
     pub stated: Limitation,
 }
@@ -1155,13 +1210,11 @@ fn start<R: Resolve + Send + Sync + 'static>(
     let skips_stored = shared.policy.leaves_out();
     let mut first = status::Status::new(shared.clock.unix_ms());
     first.no_live = stored.no_live;
-    match stored.no_live {
-        Some(NoLive::AuthRequired) => first.auth_required = Some(true),
-        Some(NoLive::BroadFiltersRefused) => first.broad_filters_refused = Some(true),
-        Some(NoLive::Blocked) | None => {}
-    }
+    first.auth_required = (stored.no_live == Some(NoLive::AuthRequired)).then_some(true);
+    first.broad_filters_refused = stored.broad_filters_refused;
     first.attempts = stored.ladder.failures;
     first.page = stored.page;
+    first.leaves_out_ms = stored.leaves_out_ms;
     let status = Arc::new(watch::channel(first).0);
     let (clock, table) = (Arc::clone(&shared.clock), shared.table.clone());
     let limit_zero_ignored = Arc::new(AtomicBool::new(false));
@@ -1296,6 +1349,8 @@ enum Note {
     /// A window of the operator (`Handle::sync`), anywhere below the clock: it says nothing of where the history of the
     /// relay begins.
     Sync,
+    /// The kinds that joined a list (`Handle::joined`), a revisit too, with the clock at which their lists were read.
+    Joined(i64),
 }
 
 /// One session while it runs.
@@ -1332,6 +1387,10 @@ struct Running {
     cause: Option<String>,
     /// The saturated seconds of a walk inside its written window (docs/spec/collect.md#req-walk).
     saturated: Vec<Gap>,
+    /// `SessionEnd::unclaimed`, `SessionEnd::cut`, `SessionEnd::read`.
+    unclaimed: Option<Window>,
+    cut: Option<Window>,
+    read: Option<u64>,
     started_ms: i64,
     window: Window,
     fit: Fit,
@@ -1359,9 +1418,11 @@ struct Running {
     /// A history request that got an event ends as answered this long after its send: step 1 of the probe, whose
     /// answer has no end on a relay that sends live events and no `EOSE` (docs/spec/collect.md#class).
     within: Option<Duration>,
-    /// A body fetch: how many messages above the message limit its request reads past, one for each id asked. Such a
-    /// message holds an event that the record does not keep, and the other ids of the request come after it.
+    /// How many messages above the message limit the request reads past, one for each event that it asks: a body fetch and
+    /// a page. Such a message holds an event that the record does not keep, and the others of the answer come after it.
     past: usize,
+    /// A page of a walk: the events of its answer that the record does not keep. `None` outside a page.
+    lost: Option<Rejects>,
     /// A history session: it had its `Report::Asked`. `None` in every other session.
     asked: Option<bool>,
     span: Span,
@@ -1406,6 +1467,7 @@ impl Running {
             Some(Note::Audit) => members.push(r#""revisit":true,"audit":true"#.to_owned()),
             Some(Note::Present) => members.push(r#""present":true"#.to_owned()),
             Some(Note::Sync) => members.push(r#""sync":true"#.to_owned()),
+            Some(Note::Joined(at)) => members.push(format!(r#""revisit":true,"joined":{at}"#)),
             None => {}
         }
         if self.retry.is_some() {
@@ -1450,6 +1512,7 @@ impl Running {
         let (policy, fingerprints) = (Arc::clone(&self.policy), Arc::clone(&shared.fingerprints));
         let max_event_size = limits.max_event_size;
         let (skips, fetch) = (self.skips_stored, self.bad.is_some());
+        let states = fetch || self.lost.is_some();
         let (r, verdict, event) = shared
             .verify
             .run(move || {
@@ -1462,7 +1525,7 @@ impl Running {
                         .map(|p| p.event)
                         .filter(|e| fetch || e.kind.class() != Some(KindClass::Ephemeral)),
                     Err(Reject::Skipped { .. }) | Ok(_) => None,
-                    Err(_) if fetch => parse(&r.raw).ok().map(|p| p.event),
+                    Err(_) if states => parse(&r.raw).ok().map(|p| p.event),
                     Err(_) => None,
                 };
                 (r, verdict, event)
@@ -1484,6 +1547,9 @@ impl Running {
             }
             Err(reject) => reject,
         };
+        if let Some(lost) = &mut self.lost {
+            lost.add(event.as_ref().map(|e| e.created_at));
+        }
         let invalid = matches!(reject, Reject::BadId | Reject::BadSig);
         if let (Some(event), Some(bad)) = (event, &mut self.bad) {
             let pages = self.cost.pages;
@@ -1594,6 +1660,9 @@ impl<R> Ctx<R> {
             message_limit: false,
             cause: None,
             saturated: Vec::new(),
+            unclaimed: None,
+            cut: None,
+            read: None,
             started_ms: at,
             window: Window::EMPTY,
             fit: Fit::Cut,
@@ -1607,6 +1676,7 @@ impl<R> Ctx<R> {
             skip: None,
             bad: None,
             past: 0,
+            lost: None,
             sent: None,
             sent_ms: 0,
             within: None,
@@ -1661,6 +1731,9 @@ impl<R> Ctx<R> {
             asked_from: s.filter.since.unwrap_or(0),
             fit: s.fit,
             window: s.window,
+            unclaimed: s.unclaimed,
+            cut: s.cut,
+            read: s.read,
             started_ms: s.started_ms,
             // A session that got no frame ends at its start when the socket ends at an earlier last frame: it ran
             // for no time, never backwards.
@@ -1773,6 +1846,18 @@ impl<R> Ctx<R> {
     fn refuses(&self, why: Option<NoLive>) {
         self.note(|s| s.no_live = why);
         self.no_live.send_replace(why);
+    }
+
+    /// Whether the relay is known to answer a question that names no id, so that "nothing" is an answer of it.
+    fn answers(&self) -> bool {
+        self.status.borrow().broad_filters_refused == Some(false)
+    }
+
+    /// An event came to a question that names no id. A refusal that a probe found stands until the next one.
+    fn gave_event(&self) {
+        if self.status.borrow().broad_filters_refused.is_none() {
+            self.note(|s| s.broad_filters_refused = Some(false));
+        }
     }
 
     /// Changes the status snapshot in place; at a new UTC day its day counters start again first.

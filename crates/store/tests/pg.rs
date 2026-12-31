@@ -466,6 +466,7 @@ type ProbeColumns = (
     Option<bool>,
     Option<i64>,
     Option<String>,
+    Option<SystemTime>,
 );
 
 async fn probed(db: &TempDb, relay: RelayId) -> ProbeColumns {
@@ -473,7 +474,7 @@ async fn probed(db: &TempDb, relay: RelayId) -> ProbeColumns {
         .postgres()
         .query_one(
             "SELECT class, probed_at, page, auth_required, broad_filters_refused, depth_limit, \
-               history_filter \
+               history_filter, probe_again_at \
              FROM relay_status WHERE relay = $1",
             &[&key(relay)],
         )
@@ -487,10 +488,11 @@ async fn probed(db: &TempDb, relay: RelayId) -> ProbeColumns {
         row.get(4),
         row.get(5),
         row.get(6),
+        row.get(7),
     )
 }
 
-const PROBE_COLUMNS: [&str; 7] = [
+const PROBE_COLUMNS: [&str; 8] = [
     "class",
     "probed_at",
     "page",
@@ -498,6 +500,7 @@ const PROBE_COLUMNS: [&str; 7] = [
     "broad_filters_refused",
     "depth_limit",
     "history_filter",
+    "probe_again_at",
 ];
 
 fn without_probe(
@@ -554,6 +557,7 @@ async fn probe_fields_read_and_write() {
             probed_at: Some(UNIX_EPOCH - Duration::from_secs(2_208_988_800)),
             auth_required: Some(true),
             broad_filters_refused: Some(false),
+            again_at: None,
             history_filter: Some(ReqFilter::Public),
         }
     );
@@ -569,6 +573,7 @@ async fn probe_fields_read_and_write() {
         probed_at: Some(t(DAY_START + 1)),
         auth_required: Some(false),
         broad_filters_refused: Some(true),
+        again_at: Some(t(DAY_START + 3_601)),
         history_filter: Some(ReqFilter::Known),
     };
     let before = without_probe(status_row(&db, full).await);
@@ -585,8 +590,10 @@ async fn probe_fields_read_and_write() {
         Some(true),
         None,
         Some("known".to_owned()),
+        probe.again_at,
     );
     assert_eq!(probed(&db, full).await, written);
+    assert_eq!(collect.probes(&[full]).await.unwrap()[0].probe, probe);
 
     // Another connection counts connections on the same row while the probe is written again: no count is lost and
     // the probe fields are the written ones. The counts start again: their day is before the day of the counts.
@@ -656,6 +663,7 @@ async fn probe_fields_read_and_write() {
         probed_at: None,
         auth_required: None,
         broad_filters_refused: None,
+        again_at: None,
         history_filter: None,
     };
     collect
@@ -853,6 +861,7 @@ async fn reopens_after_terminate() {
         probed_at: Some(at),
         auth_required: Some(false),
         broad_filters_refused: None,
+        again_at: None,
         history_filter: None,
     };
     end_backends(&db).await;
@@ -971,6 +980,7 @@ async fn calls_in_flight_share_one_new_connection() {
                         probed_at: Some(t(DAY_START + u64::from(round * 32 + i))),
                         auth_required: Some(false),
                         broad_filters_refused: None,
+                        again_at: None,
                         history_filter: None,
                     };
                     store.write_probe(a, t(DAY_START), &probe).await.map(|()| 1)
@@ -1169,7 +1179,7 @@ async fn pipe(client: TcpStream, target: (String, u16), fault: Arc<Mutex<Fault>>
 /// connection, the requests and refusals of a role, and those of the tick of collect.
 const COUNT_CONNECTION: &[u8] = b"attempts, conns_full, day";
 const COUNT_ASKED: &[u8] = b"attempts, day, requests_day";
-const COUNT_TICK: &[u8] = b"history, open_found, day, requests_day";
+const COUNT_TICK: &[u8] = b"open_found, leaves_out_at, day, requests_day";
 
 /// `requests_day` and the `429` refusals of `refusals_day` of the row of `relay`, by SQL.
 async fn requests_refusals(db: &TempDb, relay: RelayId) -> (i32, i32) {

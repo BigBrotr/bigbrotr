@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::Event;
 use bigbrotr_core::url::canonical;
-use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_replay::{Hostile, Rate};
 use bigbrotr_store::migrations::{
     self, CLICKHOUSE, Files, MigrateDoc, Migration, Mode, Options, SchemaLock,
@@ -1223,8 +1223,9 @@ async fn held_at(net: &Arc<bigbrotr_replay::Handle>, page: usize) -> u16 {
 // cuts each page at 3 (`Hostile::PageCap`), so its walk has hundreds of pages; the listener in front of it (`held_at`)
 // passes no answer from the fourth page on, and the walk waits on that page when SIGTERM comes. Its first spot check
 // would come after 100 pages, so the stretch walked and checked is empty and the row covers nothing; the stretch of a
-// passed check is the rule of the actor (net `tests/session.rs`). Relay B, NIP-77, announces 20,000 events of its own
-// that it never serves (`Hostile::AdvertisePopular`): its session asks the bodies of its first piece.
+// passed check is the rule of the actor (net `tests/session.rs`). Relay B, NIP-77, announces 10,000 events of its own
+// that it never serves (`Hostile::AdvertisePopular`): one piece, whose bodies are asked in the first seconds, while A's page
+// can still come, and which need more requests than the minute has.
 // Hostile: A stops answering mid-walk, B never serves. Oracles: the request log of each replay relay; `sessions FINAL`,
 // and `batch`, read with SQL of this test; the rule of docs/spec/collect.md#sessions ("Partial coverage, one
 // rule": a check after each 100 pages sets the bottom of the checked stretch to the `until` of the next page + 1) and
@@ -1241,7 +1242,7 @@ async fn sigterm_closes_history_at_w() {
     .await;
     let a = Arc::new(a);
     let b = one_relay(
-        synthetic_at(20_000, now_s - 30_000),
+        synthetic_at(10_000, now_s - 30_000),
         Hostile::AdvertisePopular,
         bigbrotr_replay::Class::Nip77(bigbrotr_replay::Nip77::default()),
     )
@@ -1267,6 +1268,7 @@ async fn sigterm_closes_history_at_w() {
             probed_at: Some(SystemTime::now()),
             auth_required: Some(false),
             broad_filters_refused: Some(false),
+            again_at: None,
         };
         db.store()
             .write_probe(id, SystemTime::now(), &probe)
@@ -1655,7 +1657,8 @@ async fn postgres_tables(db: &TempDb) -> i64 {
 // `pg_locks`, `pg_tables` and `collect_stop` by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unmigrated_waits_then_starts() {
-    let net = replay(1, Vec::new(), Rate::off()).await;
+    // Its probe finds the event, so its live session may start (docs/spec/collect.md#live-proof).
+    let net = replay(1, synthetic(1), Rate::off()).await;
     // The user `collect` of the server, which the schema file makes: a new engine has it only after a first `migrate`.
     let _users = TempDb::new().await;
     let db = TempDb::unmigrated().await;

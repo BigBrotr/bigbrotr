@@ -281,7 +281,7 @@ async fn walked(
                 }
                 read_actors(&runner.parts.actors)[&relay].check(session, Vec::new());
             }
-            Report::SessionEnd(e) if runner.runs.contains_key(&e.session) => break e,
+            Report::SessionEnd(e) if runner.runs.contains_key(&e.session) => break Box::new(e),
             _ => {}
         }
     };

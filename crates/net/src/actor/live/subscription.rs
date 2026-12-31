@@ -48,6 +48,13 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 self.subscribe(c);
             }
         }
+        if c.live.unproven && self.ctx.answers() {
+            c.live.unproven = false;
+            // A brake of ours that stops the socket leaves the start to the 60 s restart.
+            if c.pauses.stopped_ms().is_none() {
+                self.restart(c).await;
+            }
+        }
         if self.restart_at(c).is_some_and(|r| r <= now) {
             self.restart(c).await;
         }
@@ -63,7 +70,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// (docs/spec/collect.md#live, rule 2). `None` while reading is stopped or no restart waits.
     pub(super) fn restart_at(&self, c: &Conn) -> Option<Duration> {
         let waits = c.live.next.is_some() && c.live.session.is_none() && c.live.unanswered == 0;
-        if !waits {
+        if !waits || c.live.unproven {
             return None;
         }
         c.pauses.may_start()
@@ -109,7 +116,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         }
     }
 
-    /// The 60 s restart: the next live session opens now on the same subscription, and the recovery asks the gap.
+    /// The 60 s restart, or the end of the wait for a relay that is not known to answer: the next live session opens now on
+    /// the same subscription, and the recovery asks the gap.
     pub(super) async fn restart(&mut self, c: &mut Conn) {
         if c.live.next.is_none() {
             return;
@@ -130,8 +138,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         c.live.next = Some(next);
     }
 
-    /// The live session that waits in `next`, if any, ends by `cause` before its start. Once a message counts in it, it
-    /// gets a row that covers nothing: copies carry its id.
+    /// The live session that waits in `next`, if any, ends by `cause` before its start. It gets a row that covers nothing
+    /// when a message counts in it, as copies carry its id, and when it waited for a relay that is not known to answer, as
+    /// no other row says the start of its gap.
     pub(super) async fn end_waiting(
         &mut self,
         c: &mut Conn,
@@ -139,14 +148,25 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         at: i64,
         cause: Cause,
     ) {
-        if c.live.next.as_ref().is_some_and(|next| next.cost.bytes > 0) {
+        let counts = c.live.next.as_ref().map(|next| next.cost.bytes > 0);
+        if counts.is_some_and(|counts| counts || c.live.unproven) {
             self.end_live(c, None, status, at, cause).await;
         }
         c.live.next = None;
     }
 
-    /// The live session starts at `at` by `how`; its open row goes to collect through `emit`.
+    /// The live session starts at `at` by `how`; its open row goes to collect through `emit`. On a relay that is not known
+    /// to answer it waits in `next`, and its gap is open from `at` on: no session reads that time
+    /// (docs/spec/collect.md#live-proof).
     pub(super) async fn open_live(&mut self, c: &mut Conn, how: &'static str, at: i64) {
+        if !self.ctx.answers() {
+            c.live.unproven = true;
+            self.gap_from_ms = self.gap_from_ms.or(Some(at));
+            if c.live.next.is_none() {
+                self.stage_next_live(c, at).await;
+            }
+            return;
+        }
         let mut live = self.next_live(c, at).await;
         live.start = Some(how);
         c.live.session = Some(self.announce(c, live).await);
@@ -286,7 +306,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let asks = c.live.asks;
         c.live.taken = true;
         self.taken = Some(asks);
-        self.ctx.note(|s| s.live_filter = Some(asks));
+        let list = c.live.listed.clone();
+        self.ctx
+            .note(|s| (s.live_filter, s.live_list) = (Some(asks), list));
     }
 
     /// The relay did not take the filter of the last live `REQ`: the next one has the next filter. Whether there is

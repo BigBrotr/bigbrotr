@@ -142,8 +142,9 @@ struct Said {
     present: Vec<Window>,
     /// The refused tops, each with its status and the newest start.
     refused: BTreeMap<(u8, u64), i64>,
-    recovered: Vec<Window>,
     revisited: Option<u64>,
+    /// What the revisits and the live recoveries owe.
+    owed: Vec<Window>,
     top: Option<u64>,
 }
 
@@ -153,9 +154,9 @@ impl From<History> for Said {
         Said {
             refused: h.refused.iter().map(of).collect(),
             top: h.top(),
-            covered: h.covered(None),
-            present: h.present(None),
-            recovered: h.recovered,
+            covered: h.covered(None, false),
+            present: h.present(None, false),
+            owed: h.owed(u64::MAX, None, false).1,
             revisited: h.revisited,
         }
     }
@@ -193,29 +194,73 @@ fn said(rows: &[Row], relay: u32) -> Said {
             .or_insert(r.started_ms);
         *newest = r.started_ms.max(*newest);
     }
-    let held = |w: &Window| {
-        covered
-            .iter()
-            .any(|c| c.t_from <= w.t_from && w.t_to <= c.t_to)
-    };
-    let mut recovered = recoveries(&rows)
-        .remove(&RelayId(relay))
-        .unwrap_or_default();
-    recovered.retain(|w| !held(w));
-    recovered.sort_by_key(|w| (w.t_from, w.t_to));
-    recovered.dedup();
     let first = asks
         .iter()
         .filter(|r| tells(r) && !r.filter.contains(r#""sync":true"#))
         .min_by_key(|r| (r.started_ms, r.id));
     Said {
         refused,
-        recovered,
-        revisited: revisits.iter().filter_map(covers).map(|w| w.t_to).max(),
+        revisited: revisits
+            .iter()
+            .filter(|r| r.t_from < r.t_to || r.filter.contains(r#""unclaimed":["#))
+            .map(|r| r.t_to)
+            .max(),
+        owed: owed(&rows),
         top: first.map(|r| r.t_to),
         covered,
         present: union(present.iter().filter_map(covers).collect()),
     }
+}
+
+/// The seconds that a revisit or a live recovery asked, and that neither it nor a session with a higher id claimed
+/// (docs/spec/collect.md#owed): each second against each of `rows`, the closed ones of one relay. An audit, a walk of joined
+/// kinds and a session of the present state owe nothing. A place that no session claims waits for the next probe.
+fn owed(rows: &[Row]) -> Vec<Window> {
+    let is = |r: &Row, note: &str| r.filter.contains(note);
+    let mut asked: Vec<(Window, u64)> = Vec::new();
+    let (mut claimed, mut waits) = (Vec::new(), Vec::new());
+    for r in rows {
+        let every = history(r) && !is(r, r#""present":true"#);
+        let revisit = every
+            && is(r, r#""revisit":true"#)
+            && !is(r, r#""audit":true"#)
+            && !is(r, r#""joined":"#);
+        if let Some(t_from) = since(&r.filter).filter(|_| revisit || recovers(r)) {
+            let t_to = r.t_to;
+            asked.push((Window { t_from, t_to }, r.id));
+        }
+        if every {
+            let (t_from, t_to) = (r.t_from, r.t_to);
+            claimed.push((Window { t_from, t_to }, r.id));
+            let filter: serde_json::Value = serde_json::from_str(&r.filter).unwrap_or_default();
+            if let Some([t_from, t_to]) = filter["unclaimed"].as_array().map(Vec::as_slice) {
+                let at = |v: &serde_json::Value| v.as_u64().unwrap();
+                let (t_from, t_to) = (at(t_from), at(t_to));
+                waits.push(Window { t_from, t_to });
+            }
+        }
+    }
+    let ends = asked.iter().chain(&claimed).map(|(w, _)| w).chain(&waits);
+    let bounds: BTreeSet<u64> = ends.flat_map(|w| [w.t_from, w.t_to]).collect();
+    let bounds: Vec<u64> = bounds.into_iter().collect();
+    let last = |of: &[(Window, u64)], s| {
+        let of = of.iter().filter(|(w, _)| w.contains(s));
+        of.map(|(_, id)| *id).max()
+    };
+    let parts = bounds.windows(2).filter(|p| {
+        last(&asked, p[0]) > last(&claimed, p[0]) && !waits.iter().any(|w| w.contains(p[0]))
+    });
+    let parts = parts.map(|p| Window {
+        t_from: p[0],
+        t_to: p[1],
+    });
+    union(parts.collect())
+}
+
+/// A live recovery is the `req` row whose `t_to` is above the second of its `started` (docs/spec/collect.md#live, "The
+/// session of a recovery").
+fn recovers(r: &Row) -> bool {
+    r.method == "req" && i128::from(r.t_to) > i128::from(r.started_ms.div_euclid(1000))
 }
 
 fn served(rows: &[Row], at_ms: i64) -> BTreeMap<RelayId, u64> {
@@ -236,35 +281,6 @@ fn since(filter: &str) -> Option<u64> {
     v.as_object()?.get("since")?.as_u64()
 }
 
-/// Per relay, the asked windows `[since, t_to)` of the closed live recoveries, by `t_to`, `since`, id: a live recovery
-/// is the `req` row whose `t_to` is above the second of its `started` (docs/spec/collect.md#live, "The session of a
-/// recovery"); a row with no `since` below its `t_to` gives none (docs/spec/collect.md#recovery-windows).
-fn recoveries(rows: &[Row]) -> BTreeMap<RelayId, Vec<Window>> {
-    let mut out: BTreeMap<RelayId, Vec<(u64, u64, u64)>> = BTreeMap::new();
-    for r in latest(rows) {
-        let recovery =
-            r.method == "req" && i128::from(r.t_to) > i128::from(r.started_ms.div_euclid(1000));
-        if !recovery || r.status == "open" {
-            continue;
-        }
-        if let Some(t_from) = since(&r.filter).filter(|s| *s < r.t_to) {
-            out.entry(RelayId(r.relay))
-                .or_default()
-                .push((r.t_to, t_from, r.id));
-        }
-    }
-    out.into_iter()
-        .map(|(relay, mut v)| {
-            v.sort_unstable();
-            let windows = v
-                .into_iter()
-                .map(|(t_to, t_from, _)| Window { t_from, t_to })
-                .collect();
-            (relay, windows)
-        })
-        .collect()
-}
-
 /// The coverage that `store` reads at `AT`.
 async fn coverage(store: &Store) -> Coverage {
     store.coverage(time(AT)).await.unwrap()
@@ -274,10 +290,25 @@ async fn coverage(store: &Store) -> Coverage {
 /// to `at_ms` and to 2 s after it. The later time is asked of a copy: an answer drops the sessions that have left its day,
 /// as the clock of collect goes forward, and the next step of a test asks `at_ms` again.
 fn agrees(coverage: &mut Coverage, rows: &[Row], at_ms: i64) {
+    holds(coverage, rows, at_ms);
+    for relay in rows.iter().map(|r| r.relay).collect::<BTreeSet<u32>>() {
+        let got = Said::from(coverage.of(RelayId(relay), []));
+        assert_eq!(got.owed, said(rows, relay).owed, "relay {relay}");
+    }
+}
+
+/// As `agrees`, for a coverage that got its sessions as they ended and not as they began: more can be owed, never less.
+fn holds(coverage: &mut Coverage, rows: &[Row], at_ms: i64) {
     let relays: BTreeSet<u32> = rows.iter().map(|r| r.relay).chain([9_999]).collect();
     for relay in relays {
         let got = Said::from(coverage.of(RelayId(relay), []));
-        assert_eq!(got, said(rows, relay), "relay {relay}");
+        let mut want = said(rows, relay);
+        for w in std::mem::take(&mut want.owed) {
+            let has = |o: &Window| o.t_from <= w.t_from && w.t_to <= o.t_to;
+            assert!(got.owed.iter().any(has), "relay {relay}: {w:?} of {got:?}");
+        }
+        let owed = Vec::new();
+        assert_eq!(Said { owed, ..got }, want, "relay {relay}");
     }
     assert_eq!(coverage.served(time(at_ms)), served(rows, at_ms));
     let after = at_ms + 2_000;
@@ -414,9 +445,8 @@ fn cases() -> Vec<Row> {
 // Property: per relay, the union of the written windows of the closed history sessions, apart from it that of those that
 // asked the present state of people alone (`"present":true`), which give the relay no top, the tops that `refused_age`,
 // `refused_auth` or `refused_size` ended, each with its newest start, but for a refusal whose window is asked again
-// with a key (`"retry":true`), the top of the first history session with an answer that is no window of the operator
-// (`"sync":true`), and the bytes of the sessions that
-// ended in the 24 h up to the read and to 2 s after it, equal the fold of the same rows: with open, empty-window and
+// with a key (`"retry":true`), what its revisits owe, the top of the first history session with an answer that is no window
+// of the operator (`"sync":true`), and the bytes of the sessions that ended in the 24 h up to the read and to 2 s after it, equal the fold of the same rows: with open, empty-window and
 // replaced rows, a live session that ended and one that runs, a `refused_auth` live recovery, a session that ended 24 h
 // and 1 s before the read, and odd values (two sums past `u64::MAX`, `t_from` above `t_to`, a `t_to` of `u64::MAX`, a
 // start before 1970, an end after the read, relay `u32::MAX`). Read as the user `collect`, with its real grants. Source
@@ -425,7 +455,19 @@ fn cases() -> Vec<Row> {
 #[tokio::test]
 async fn reads_sessions() {
     let db = TempDb::new().await;
-    let rows = cases();
+    let mut rows = cases();
+    // A revisit that claimed nothing and a session that claims what it asked, while the clock of the host went back by an
+    // hour. The higher id began later, so relay 7 owes nothing and relay 8 owes it all.
+    let revisit = |id: u64, relay: u32, ended_ms: i64| Row {
+        filter: r#"{"since":200,"until":299,"revisit":true}"#.to_owned(),
+        ..req(id, relay, 300, 300, ended_ms, "interrupted")
+    };
+    rows.extend([
+        revisit(36, 7, AT - 2 * H),
+        req(37, 7, 200, 300, AT - 3 * H, "ok"),
+        req(38, 8, 200, 300, AT - 2 * H, "ok"),
+        revisit(39, 8, AT - 3 * H),
+    ]);
     // No merge until the reads ran once: each replaced row is still a part of its own.
     db.clickhouse()
         .query("SYSTEM STOP MERGES sessions")
@@ -470,6 +512,11 @@ async fn reads_sessions() {
     assert_eq!(first.top, Some(1_000));
     let asked = said(&rows, 6);
     assert_eq!((asked.covered.len(), asked.top), (2, Some(800)));
+    let left = Window {
+        t_from: 200,
+        t_to: 300,
+    };
+    assert_eq!([7, 8].map(|r| said(&rows, r).owed), [vec![], vec![left]]);
     assert_eq!(served(&rows, AT)[&RelayId(2)], u64::MAX);
 
     // A merge changes no answer.
@@ -521,7 +568,7 @@ async fn reads_while_sessions_close() {
         let mut seen = Vec::new();
         loop {
             let mut got = coverage(&collect).await;
-            let n = got.of(RelayId(3), []).covered(None).len();
+            let n = got.of(RelayId(3), []).covered(None, false).len();
             let mut rows = opens.clone();
             rows.extend_from_slice(&finals[..n]);
             agrees(&mut got, &rows, AT);
@@ -621,7 +668,7 @@ mod ram {
     use proptest::test_runner::{Config, RngSeed, TestRunner};
 
     use super::chain_common::{CLOCK0, Run, known_copy, month_event, month_starts, permit};
-    use super::{agrees, rounds, stored, time};
+    use super::{agrees, holds, rounds, stored, time};
 
     const RELAYS: usize = 3;
     /// The months of the copies: one that is hot at `CLOCK0`, one that is cold and that the prunes remove.
@@ -769,8 +816,8 @@ mod ram {
     }
 
     // coverage::ram_equals_sessions. Property: the coverage in RAM, one read at the start and then the closed sessions
-    // that the chain gives with each acknowledgement, equals the read of `sessions FINAL` and the fold of its rows at
-    // each stop: random sessions of history, revisits, live recoveries and live sessions of three relays, which open
+    // that the chain gives with each acknowledgement, says what the read of `sessions FINAL` and the fold of its rows say at
+    // each stop, and owes no less: random sessions of history, revisits, live recoveries and live sessions of three relays, which open
     // and close in the same epoch or in a later one, some held in the chain by a cold row of their relay. A process
     // that ends while the chain is refused at the `sessions` insert or at its transaction had in RAM what the last
     // acknowledgement gave and nothing of the epoch in flight, also when its rows are in the record; the start repair
@@ -854,7 +901,7 @@ mod ram {
                     tokio::task::yield_now().await;
                 }
                 assert!(run.acked.try_recv().is_err(), "{at_step}");
-                agrees(&mut ram, &before, CLOCK0);
+                holds(&mut ram, &before, CLOCK0);
                 let now = run.clock.now();
                 run.crash().await;
                 super::chain_common::allow(&db, refused).await;
@@ -886,9 +933,9 @@ mod ram {
             }
             let rows = stored(&db).await;
             behind += usize::from(!run.cold.borrow().relays.is_empty());
-            agrees(&mut ram, &rows, CLOCK0);
-            let read = db.store().coverage(at).await.unwrap();
-            assert!(ram == read, "{at_step}");
+            holds(&mut ram, &rows, CLOCK0);
+            let mut read = db.store().coverage(at).await.unwrap();
+            agrees(&mut read, &rows, CLOCK0);
         }
         assert!(kills > 0 && prunes > 0);
         assert!(behind > 0, "no final row waited for a cold row");
@@ -964,7 +1011,7 @@ fn recovery_cases() -> Vec<Row> {
             t_from: u64::MAX,
             t_to: u64::MAX,
             filter: r#"{"since":5}"#.to_owned(),
-            ..rec(9, 2, 0, AT_S, "interrupted")
+            ..rec(9, 3, 0, AT_S, "interrupted")
         },
         // Started at the last ms of its second: `t_to` one above is a recovery, `t_to` on it is history.
         Row {
@@ -1024,7 +1071,7 @@ async fn optimize(db: &TempDb) {
         .unwrap();
 }
 
-// Property: per relay, the asked windows `[since, t_to)` of the closed live recoveries, each once, equal the
+// Property: per relay, what the closed live recoveries asked, `[since, t_to)`, and no later session claimed equals the
 // fold of the inserted rows: recoveries that ended `interrupted` and `refused_auth` are in; an open recovery, a history
 // `req` row with `t_from = t_to`, a `live` row and a `neg` row are out; a final row written twice gives one window;
 // the same id on two relays gives two; odd values (`t_to` at `u64::MAX`, a start at the first and at the last ms of
@@ -1041,24 +1088,19 @@ async fn reads_recoveries() {
     // The fold names each case, so the read cannot pass empty.
     let w = |t_from, t_to| Window { t_from, t_to };
     assert_eq!(
-        said(&rows, 1).recovered,
-        [
-            w(AT_S - 7_200, AT_S - 3_599),
-            w(AT_S - 900, AT_S - 299),
-            w(AT_S - 600, AT_S - 9),
-            w(AT_S - 100, AT_S - 9),
-        ]
+        said(&rows, 1).owed,
+        [w(AT_S - 7_200, AT_S - 3_599), w(AT_S - 900, AT_S - 9)]
     );
     assert_eq!(
-        said(&rows, 2).recovered,
+        said(&rows, 2).owed,
         [
             w(0, 1),
-            w(5, u64::MAX),
             w(1_795_999_000, 1_796_000_001),
             w(AT_S - 400, AT_S - 29),
         ]
     );
-    assert_eq!(said(&rows, u32::MAX).recovered, [w(AT_S - 60, AT_S)]);
+    assert_eq!(said(&rows, 3).owed, [w(5, u64::MAX)]);
+    assert_eq!(said(&rows, u32::MAX).owed, [w(AT_S - 60, AT_S)]);
 
     optimize(&db).await;
     check(db.store(), &rows).await;
@@ -1075,8 +1117,11 @@ async fn recovery_final_replaces_open() {
     let last = rec(1, 1, AT_S - 600, AT_S - 10, "interrupted");
     let open = opened(&last);
     insert_unmerged(&db, std::slice::from_ref(&open)).await;
-    let recovered = async |relay| coverage(&collect).await.of(RelayId(relay), []).recovered;
-    assert_eq!(recovered(1).await, []);
+    let owed = |coverage: &Coverage, relay| {
+        let of = coverage.of(RelayId(relay), []);
+        of.owed(u64::MAX, None, false).1
+    };
+    assert_eq!(owed(&coverage(&collect).await, 1), []);
     insert(db.clickhouse(), &last).await;
     let parts: u64 = db
         .clickhouse()
@@ -1089,11 +1134,14 @@ async fn recovery_final_replaces_open() {
         t_from: AT_S - 600,
         t_to: AT_S - 9,
     };
-    assert_eq!(recovered(1).await, [one]);
+    assert_eq!(owed(&coverage(&collect).await, 1), [one]);
 
     // Closed while read.
     let finals: Vec<Row> = (0..20)
-        .map(|i| rec(100 + i, 3, AT_S - 1_000 - i, AT_S - 100 + i, "interrupted"))
+        .map(|i| {
+            let until = AT_S - 1_000 * i - 500;
+            rec(100 + i, 3, until - 100, until, "interrupted")
+        })
         .collect();
     let mut rows = vec![open, last];
     rows.extend(finals.iter().map(opened));
@@ -1109,7 +1157,7 @@ async fn recovery_final_replaces_open() {
         let mut seen = Vec::new();
         loop {
             let mut got = coverage(&collect).await;
-            let n = got.of(RelayId(3), []).recovered.len();
+            let n = owed(&got, 3).len();
             let mut prefix = rows.clone();
             prefix.extend_from_slice(&finals[..n]);
             agrees(&mut got, &prefix, AT);
@@ -1175,7 +1223,8 @@ async fn recovery_bad_filter() {
     insert_unmerged(&db, &rows).await;
     let collect = db.store_as("collect").await;
     check(&collect, &rows).await;
-    let got = coverage(&collect).await.of(RelayId(1), []).recovered;
+    let got = coverage(&collect).await.of(RelayId(1), []);
+    let got = got.owed(u64::MAX, None, false).1;
     assert_eq!(
         got,
         [
@@ -1537,6 +1586,125 @@ fn written_row(
         compared: 0,
         missing_known: 0,
     }
+}
+
+// Property: what all sessions of a relay that named a list asked is the kinds that each of their lists has, from the lowest
+// second that one of them asked: the start of a live one, `since` of a request. A whole walk of the kinds that joined a list
+// leaves out the sessions that ended before the clock of its note and asked nothing below it, and keeps one that ended after
+// it; one that is not whole leaves nothing out. A list with no row names no kind; an open session and one with no list are
+// not in it. Source of truth: the kinds by hand; docs/spec/collect.md#joined-kinds.
+#[tokio::test]
+async fn kinds_that_every_list_has() {
+    use bigbrotr_store::kind_lists::Asked;
+    let db = TempDb::new().await;
+    let lists =
+        "INSERT INTO kind_lists VALUES ('a', [3, 1, 2]), ('b', [1, 3, 4]), ('c', [1, 4, 5])";
+    db.clickhouse().query(lists).execute().await.unwrap();
+    let live = |id, relay, list: &str, (from, to): (i64, i64)| Row {
+        method: "live",
+        filter: format!(r#"{{"limit":0,"listed":"{list}"}}"#),
+        started_ms: AT + from * H,
+        ..req(id, relay, 0, 0, AT + to * H, "interrupted")
+    };
+    let asked = |id, relay, notes: &str, to: i64, status| Row {
+        filter: format!(r#"{{"since":500,"until":599{notes}}}"#),
+        ..req(id, relay, 600, 600, AT + to * H, status)
+    };
+    let killed = |list: &str, at: i64| {
+        let at = AT + at * H;
+        format!(r#","listed":"{list}","revisit":true,"joined":{at}"#)
+    };
+    let joined = |list: &str, at, read: u64| format!(r#"{},"read":{read}"#, killed(list, at));
+    let rows = [
+        live(1, 1, "a", (0, 24)),
+        live(2, 1, "b", (24, 48)),
+        Row {
+            ended_ms: 0,
+            status: "open",
+            ..live(3, 1, "c", (48, 48))
+        },
+        asked(4, 1, "", 30, "ok"),
+        // Relay 2: the walk counts from hour 24, so the first list is out and the second one, which ended then, is in.
+        live(5, 2, "a", (0, 23)),
+        live(6, 2, "b", (0, 24)),
+        asked(7, 2, &joined("c", 24, 500), 26, "ok"),
+        // Relay 3: its walk got no answer.
+        live(8, 3, "a", (0, 24)),
+        asked(9, 3, &joined("b", 25, 600), 26, "interrupted"),
+        live(10, 4, "no row", (0, 24)),
+        asked(11, 5, "", 30, "ok"),
+        asked(12, 6, r#","listed":"a""#, 30, "ok"),
+        live(13, 6, "c", (24, 48)),
+        // Relay 8: the second walk of its joined kinds went on below the first one, and stopped too; a kill cut the third.
+        live(16, 8, "a", (0, 24)),
+        asked(17, 8, &joined("b", 24, 580), 25, "no_credit"),
+        asked(18, 8, &joined("b", 24, 550), 49, "interrupted"),
+        asked(19, 8, &killed("b", 24), 73, "interrupted"),
+        // Relay 9: a kill cut its only walk.
+        live(20, 9, "a", (0, 24)),
+        asked(21, 9, &killed("b", 25), 26, "interrupted"),
+        // Relay 11: its list was asked lower than its whole walk went.
+        live(25, 11, "a", (0, 23)),
+        Row {
+            filter: r#"{"since":300,"until":599,"listed":"a"}"#.to_owned(),
+            ..req(26, 11, 600, 600, AT + 23 * H, "ok")
+        },
+        asked(27, 11, &joined("c", 24, 500), 26, "ok"),
+        // Relay 10: as relay 2, but the last place that its walk came to gave nothing that the record keeps.
+        live(22, 10, "a", (0, 23)),
+        live(23, 10, "b", (0, 24)),
+        asked(24, 10, &joined("c", 24, 500), 26, "interrupted"),
+        // Relay 7: the events before the `EOSE` of its live `REQ`, whose filter has no `since`.
+        live(14, 7, "a", (2, 24)),
+        Row {
+            method: "req",
+            ..live(15, 7, "a", (2, 2))
+        },
+    ];
+    insert_unmerged(&db, &rows).await;
+    let start = u64::try_from(AT / 1_000).unwrap();
+    let of = |relay, kinds: &[u16], since| {
+        let kinds = kinds.iter().copied().map(Kind).collect();
+        let rest = [(3, (600, AT + 25 * H)), (8, (550, AT + 24 * H))];
+        let rest = rest.iter().find(|(of, _)| *of == relay).map(|r| r.1);
+        (RelayId(relay), Asked { kinds, since, rest })
+    };
+    let want = [
+        of(1, &[1, 3], start),
+        of(2, &[1, 4], 500),
+        of(3, &[1, 3], 500),
+        of(4, &[], start),
+        of(6, &[1], 500),
+        of(7, &[1, 2, 3], start + 2 * 3_600),
+        of(8, &[1, 3], 500),
+        of(9, &[1, 3], 500),
+        of(10, &[1, 4], 500),
+    ];
+    // Asked from 500 on, the walk of relay 11 went down to where its list is asked; asked from 0 on, it did not.
+    for (since, of_11) in [(500, of(11, &[1, 4, 5], 500)), (0, of(11, &[1], 300))] {
+        let want: HashMap<_, _> = want.iter().cloned().chain([of_11]).collect();
+        let got = db.store_as("collect").await.asked_kinds(since).await;
+        assert_eq!(got.unwrap(), want, "from {since}");
+    }
+}
+
+// Property: the read of the lists takes the memory of the lists and not of their square, for a relay with a new list and a
+// whole walk on each day, the bottom of which rises with the day (`since = "30d"`). Source of truth: 8,000 lists times 8,000
+// walks at 16 bytes a pair, 1 GB, against the limit.
+#[tokio::test]
+async fn a_list_of_each_day_is_read_in_the_memory_of_the_lists() {
+    let db = TempDb::new().await;
+    let days = "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+        SELECT number, 1, 'anon', if(number % 2 = 0, 'live', 'req') AS method, \
+          concat('{\"listed\":\"', toString(intDiv(number, 2)), '\"', \
+            if(method = 'req', concat(',\"since\":', bottom, ',\"read\":', bottom, ',\"joined\":', toString((at + 60) * 1000)), ''), '}'), \
+          500, 500, toDateTime64(at, 3), toDateTime64(at + 30 + number % 2 * 60, 3), 'ok' \
+        FROM (SELECT number, 1700000000 + intDiv(number, 2) * 3600 AS at, toString(500 + intDiv(number, 2)) AS bottom \
+          FROM numbers(16000))";
+    db.clickhouse().query(days).execute().await.unwrap();
+    let limited = db.store_limited("max_memory_usage = 300000000").await;
+    let got = limited.asked_kinds(500).await.unwrap();
+    assert_eq!(got.len(), 1);
 }
 
 // Property: the history ends of a relay since an instant are its closed `req` and `neg` sessions that ended at or
@@ -1952,6 +2120,8 @@ async fn history_received() {
         found: 54,
         missing: 0,
         bytes: 1_044,
+        unclaimed: None,
+        cut: None,
     };
     read.add(&again);
     assert_eq!(sums(&read), want, "it came twice");
@@ -1963,6 +2133,151 @@ async fn history_received() {
 
     optimize(&db).await;
     assert_eq!(sums(&coverage(&collect).await), want);
+}
+
+// Property: a relay whose revisits left more windows than it may keep loses none: the nearest are asked as one, with what
+// lies between them, and the order of the sessions does not matter for a second that is owed. Source of truth: the windows
+// asked, by hand: 200 of 10 s, 100 s apart, but the last two, 20 s apart. Hostile: a relay that cuts each session.
+#[test]
+fn no_rest_is_forgotten() {
+    let asked = |i: u64| {
+        let t_from = 1_000 + if i == 199 { 198 * 100 + 30 } else { i * 100 };
+        Window {
+            t_from,
+            t_to: t_from + 10,
+        }
+    };
+    let left = |order: Vec<u64>| {
+        let mut coverage = Coverage::default();
+        for i in order {
+            let w = asked(i);
+            coverage.add(&Closed {
+                id: SessionId(i),
+                relay: RelayId(1),
+                method: SessionMethod::Req,
+                status: Status::Interrupted,
+                revisit: true,
+                audit: false,
+                present: false,
+                sync: false,
+                retry: false,
+                since: Some(w.t_from),
+                window: Window {
+                    t_from: w.t_to,
+                    ..w
+                },
+                unclaimed: None,
+                cut: None,
+                started_ms: AT,
+                ended_ms: AT,
+                found: 0,
+                missing: 0,
+                bytes: 0,
+            });
+        }
+        let of = coverage.of(RelayId(1), []);
+        of.owed(u64::MAX, None, false).1
+    };
+    let up = left((0..200).collect());
+    for windows in [&up, &left((0..200).rev().collect())] {
+        assert!(windows.len() <= 64, "{}", windows.len());
+        for i in 0..200 {
+            let w = asked(i);
+            let held = |l: &Window| l.t_from <= w.t_from && w.t_to <= l.t_to;
+            assert!(windows.iter().any(held), "{w:?} is forgotten");
+        }
+    }
+    assert!(up.contains(&Window {
+        t_from: 1_000 + 198 * 100,
+        t_to: 1_000 + 198 * 100 + 40,
+    }));
+}
+
+// Property: over 2,000 runs of 1 to 9 sessions (revisits, audits, sessions of history and live recoveries that claim all, a
+// part or nothing of what they asked, while the clock of the host goes on, stands and goes back), what a relay owes is
+// exactly what each second says by itself, in the order of their ids; in the other order, and with one that comes twice, no
+// second is missing. Source of truth: `owed`.
+#[test]
+fn a_session_owes_what_no_later_one_claimed() {
+    let mut state = 7_u64;
+    let mut draw = |n: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) % n
+    };
+    for _ in 0..2_000 {
+        let rows: Vec<Row> = (1..=1 + draw(9))
+            .map(|id| {
+                let (kind, since) = (draw(4), 1_000 + draw(20));
+                let t_to = since + 1 + draw(10);
+                let note = match kind {
+                    0 | 1 => r#","revisit":true"#,
+                    2 => r#","revisit":true,"audit":true"#,
+                    _ => "",
+                };
+                // Of a recovery the top is above its start.
+                let started = if kind == 3 && draw(2) == 0 {
+                    t_to - 1
+                } else {
+                    2_000 + draw(4)
+                };
+                Row {
+                    filter: format!(r#"{{"since":{since},"until":{}{note}}}"#, t_to - 1),
+                    started_ms: i64::try_from(started * 1_000).unwrap(),
+                    ..req(
+                        id,
+                        1,
+                        since + draw(t_to - since + 1),
+                        t_to,
+                        AT,
+                        "interrupted",
+                    )
+                }
+            })
+            .collect();
+        let of = |rows: &[&Row]| {
+            let mut coverage = Coverage::default();
+            for r in rows {
+                coverage.add(&Closed {
+                    id: SessionId(r.id),
+                    relay: RelayId(1),
+                    method: SessionMethod::Req,
+                    status: Status::Interrupted,
+                    revisit: r.filter.contains(r#""revisit":true"#),
+                    audit: r.filter.contains(r#""audit":true"#),
+                    present: false,
+                    sync: false,
+                    retry: false,
+                    since: since(&r.filter),
+                    window: Window {
+                        t_from: r.t_from,
+                        t_to: r.t_to,
+                    },
+                    unclaimed: None,
+                    cut: None,
+                    started_ms: r.started_ms,
+                    ended_ms: r.ended_ms,
+                    found: 0,
+                    missing: 0,
+                    bytes: 0,
+                });
+            }
+            let of = coverage.of(RelayId(1), []);
+            of.owed(u64::MAX, None, false).1
+        };
+        let sorted: Vec<&Row> = rows.iter().collect();
+        let up: Vec<&Row> = rows.iter().chain(&rows[..1]).collect();
+        let down: Vec<&Row> = rows.iter().rev().chain(rows.last()).collect();
+        let want = owed(&rows);
+        assert_eq!(of(&sorted), want, "{rows:?}");
+        for any in [of(&up), of(&down)] {
+            for w in &want {
+                let holds = |l: &Window| l.t_from <= w.t_from && w.t_to <= l.t_to;
+                assert!(any.iter().any(holds), "{w:?} is not in {any:?}: {rows:?}");
+            }
+        }
+    }
 }
 
 // Property: a revisit, the row whose `filter` says `"revisit":true`, is told from a history session by that note alone.
@@ -2031,6 +2346,15 @@ async fn revisits_apart() {
         },
         // Relay 4: a refused range of two months.
         row(11, 4, "", (900, 90), hour(90), "refused_age"),
+        // A walk of the kinds that joined a list is no revisit of the recent window.
+        row(
+            14,
+            4,
+            r#","revisit":true,"joined":1"#,
+            (50, 1),
+            hour(1),
+            "ok",
+        ),
         // An audit of the running month took its newest piece alone (#2655): the seconds down to the last revisit are in
         // no session.
         row(
@@ -2073,7 +2397,7 @@ async fn revisits_apart() {
         let history = coverage.of(RelayId(relay), []);
         let tops: Vec<u64> = history.refused.iter().map(|r| r.top).collect();
         assert_eq!(tops, refused, "relay {relay}");
-        assert_eq!(history.covered(None), covered, "relay {relay}");
+        assert_eq!(history.covered(None, false), covered, "relay {relay}");
         assert_eq!(history.revisited, revisited, "relay {relay}");
         assert_eq!(history.top(), top, "relay {relay}");
     }
@@ -3551,13 +3875,86 @@ async fn lacking_window_is_asked_after_the_next_probe() {
     let history = history.of(RelayId(7), []);
     let w = |t_from, t_to| Window { t_from, t_to };
     let all = [w(100, 300), w(400, 500), w(600, 700)];
-    assert_eq!(history.covered(None), all);
-    assert_eq!(history.covered(Some(rows[0].started_ms)), all);
+    assert_eq!(history.covered(None, false), all);
+    assert_eq!(history.covered(Some(rows[0].started_ms), false), all);
     assert_eq!(
-        history.covered(Some(probe)),
+        history.covered(Some(probe), false),
         [w(100, 120), w(200, 300), w(400, 500), w(600, 700)]
     );
-    assert_eq!(history.covered(Some(AT)), [w(100, 120), w(200, 300)]);
+    assert_eq!(history.covered(Some(AT), false), [w(100, 120), w(200, 300)]);
+}
+
+// Property: a window that a session read and does not claim (`"unclaimed":[a,b]` of its `filter`) counts as asked until the
+// next probe of the relay, and for good while the relay refuses broad filters, whatever the session covers above it; a
+// session that covers a part of it covers it for good. The piece that a session could not show whole
+// (`"cut":[a,b]`) is a refused size with its top, and so is the older form, a session that ended `refused_size`; a range of
+// several months is none, and a note of another form says nothing. Restricted: read as the ClickHouse user `collect`. Source
+// of truth: the rows, and docs/spec/collect.md#set-proof and #req-walk, rule 13, by hand.
+#[tokio::test]
+async fn unclaimed_and_cut_windows() {
+    let db = TempDb::without_fsync().await;
+    let probe = AT - DAY;
+    let row = |id, filter: &str, t_from, t_to, ended_ms, status| Row {
+        method: "neg",
+        filter: filter.into(),
+        ..req(id, 7, t_from, t_to, ended_ms, status)
+    };
+    let old = AT - 2 * DAY;
+    for r in [
+        row(
+            1,
+            r#"{"since":100,"unclaimed":[100,200]}"#,
+            200,
+            200,
+            old,
+            "refused_size",
+        ),
+        // A walk: what it read above the place is covered.
+        row(
+            2,
+            r#"{"since":300,"unclaimed":[320,350]}"#,
+            350,
+            400,
+            old,
+            "interrupted",
+        ),
+        row(3, "", 330, 340, old, "ok"),
+        row(
+            4,
+            r#"{"since":500,"unclaimed":[500,600]}"#,
+            600,
+            600,
+            AT,
+            "refused_size",
+        ),
+        row(5, r#"{"since":700,"cut":[720,800]}"#, 800, 900, old, "ok"),
+        row(
+            6,
+            r#"{"since":1000,"unclaimed":[5],"cut":"x"}"#,
+            1_100,
+            1_200,
+            old,
+            "ok",
+        ),
+        row(7, r#"{"since":1300}"#, 1_400, 1_400, old, "refused_size"),
+    ] {
+        insert(db.clickhouse(), &r).await;
+    }
+    let history = coverage(&db.store_as("collect").await).await;
+    let history = history.of(RelayId(7), []);
+    let w = |t_from, t_to| Window { t_from, t_to };
+    let covered = [w(330, 340), w(350, 400), w(800, 900), w(1_100, 1_200)];
+    let (now, read) = (w(500, 600), [w(100, 200), w(320, 400)]);
+    let every = [&read[..], &[now], &covered[2..]].concat();
+    assert_eq!(history.covered(None, false), every);
+    assert_eq!(history.covered(Some(probe), true), every);
+    let since = [&covered[..2], &[now], &covered[2..]].concat();
+    assert_eq!(history.covered(Some(probe), false), since);
+    assert_eq!(history.covered(Some(AT), false), covered);
+    let mut refused: Vec<_> = history.refused.iter().map(|r| (r.top, r.status)).collect();
+    refused.sort_unstable_by_key(|(top, _)| *top);
+    let size = Status::RefusedSize;
+    assert_eq!(refused, [(800, size), (1_400, size)]);
 }
 
 // Property: what a relay sends live in a day is the mean of its closed live sessions of the 7 days before its last end. A

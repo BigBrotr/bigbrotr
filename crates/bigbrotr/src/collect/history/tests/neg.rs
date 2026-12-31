@@ -44,7 +44,7 @@ pub(super) async fn presence(db: &TempDb, url: &RelayUrl, id: &EventId) -> Strin
 // session or before it; a session that ends `inconsistent` or `violation` gives none (docs/spec/collect.md#nip77 and
 // #spot-checks). A, a relay of the registry with no actor, has a sighting of
 // each of 10 events of 2023-11 in one acknowledged epoch. Then three NIP-77 replay relays announce the 10: O serves
-// them, so its session ends `ok`; I (`Hostile::HideFromSet`) leaves out of its set the events with an even first byte,
+// them, so its session ends `ok`; I (`Hostile::HideFromSet`) leaves out of its set and its pages the events with an even first byte,
 // which the record holds as I's own sightings, and serves them by id, so its have sample ends it `inconsistent`; V
 // (`Hostile::AdvertisePopular`) serves none, so its need sample ends it `interrupted`, and the next one `violation`. Race: the final row of O and its
 // `neg` sightings go to the chain in that order, so one read that sees the row sees the sightings. Hostile: I and V.
@@ -58,7 +58,7 @@ async fn known_id_gets_neg_sighting() {
         relays: 1,
         rate: Rate::off(),
         hostile: vec![
-            Hostile::HideFromSet { broad_req: false },
+            Hostile::HideFromSet { broad_req: true },
             Hostile::AdvertisePopular,
         ],
         classes: Vec::new(),
@@ -1032,10 +1032,10 @@ async fn cut_session_covers_its_pieces() {
             ..Nip77::default()
         });
         let a = own.add(&db, &events, class, None).await;
-        // From the 7th question on nothing of the relay reaches the stage: a session or more has ended, and at 500 ids a
-        // request the month has more than half to go.
+        // Once 4 requests have their answer nothing of the relay reaches the stage: a session or more has ended, and at 500
+        // ids a request the month has more than half to go.
         let wiring = Wiring {
-            hold_from: vec![(a, Trigger::Bodies(7))],
+            hold_from: vec![(a, Trigger::Bodies(4))],
             ..a_piece_each(500, 0)
         };
         let mut role = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
@@ -1089,7 +1089,8 @@ async fn cut_session_covers_its_pieces() {
 // neg::closed_socket_keeps_the_window (docs/spec/collect.md#nip77, "An open piece"). Property: a relay that closes each
 // connection after 300 bodies, so the connections of its budget give fewer bodies than a piece has, comes to the end of
 // the window all the same. A session whose relay has no connection left covers nothing, and the next one goes on with
-// the ids that have no body yet: the relay sends no body twice, but the samples of a check, and names no more than half
+// the ids that have no body yet: the relay sends no body twice, but the samples of a check and what the questions after
+// each piece bring, the events of its oldest second, and names no more than half
 // again as many ids as it has. Source of truth: the 4,000 ids of the corpus, the served log of the relay, and the rows
 // of `sessions FINAL` and `samples`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1142,12 +1143,13 @@ async fn closed_socket_keeps_the_window() {
         }
     }
     let samples = samples::samples_of(&db, relay).await;
-    let sampled: BTreeSet<EventId> = samples.iter().map(|s| s.id).collect();
+    let mut again: BTreeSet<EventId> = samples.iter().map(|s| s.id).collect();
+    again.extend(shown(&net, &events));
     assert!(
-        twice.is_subset(&sampled),
-        "{} bodies asked twice, {} of them samples",
+        twice.is_subset(&again),
+        "{} bodies asked twice, {} of them samples or shown",
         twice.len(),
-        twice.intersection(&sampled).count()
+        twice.intersection(&again).count()
     );
 
     let rows = november(&db, relay).await;
@@ -1157,11 +1159,24 @@ async fn closed_socket_keeps_the_window() {
     );
 }
 
+/// The events that the questions after the sets of `net` bring (docs/spec/collect.md#set-proof): those of `events` in the
+/// second at which each ends.
+fn shown(net: &bigbrotr_replay::Handle, events: &[Event]) -> BTreeSet<EventId> {
+    let reqs = net.counters(0).reqs.into_iter().flat_map(|r| r.filters);
+    let ends: BTreeSet<u64> = reqs
+        .filter(|f| f.ids.is_none() && f.limit == Some(500))
+        .filter_map(|f| f.until)
+        .collect();
+    let at_an_end = events.iter().filter(|e| ends.contains(&e.created_at));
+    at_an_end.map(|e| e.id).collect()
+}
+
 // neg::bodies_of_one_connection_at_a_time (docs/spec/collect.md#nip77, "An open piece"). Property: a relay
 // that closes each connection after 100 bodies gets, after its first 6 connections of history, one at a time, and comes
 // to the end of its window all the same: no connection goes for nothing but the live one and one for each session, and no
-// body comes twice but the samples of a check. Source of truth: the 2,000 ids of the corpus, so 20 connections; the
-// connections and the bodies that the relay counted; the rows of `sessions FINAL` and `samples`.
+// body comes twice but the samples of a check and the events of the questions after a piece. Source of truth: the 2,000 ids
+// of the corpus, so 20 connections; the connections and the bodies that the relay counted; the rows of `sessions FINAL` and
+// `samples`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn bodies_of_one_connection_at_a_time() {
     const IDS: usize = 2_000;
@@ -1224,7 +1239,10 @@ async fn bodies_of_one_connection_at_a_time() {
             *n -= 1;
         }
     }
-    times.retain(|_, n| *n > 1);
+    let shown = shown(&net, &events);
+    let shown: BTreeSet<String> = shown.iter().map(|id| hex::encode(id.0)).collect();
+    // Two questions show a set whole.
+    times.retain(|id, n| *n > 1 + 2 * usize::from(shown.contains(id)));
     assert!(times.is_empty(), "asked again: {times:?}");
 }
 
@@ -1240,13 +1258,13 @@ fn named(role: &Role) -> usize {
 }
 
 // neg::a_second_is_one_piece (docs/spec/collect.md#nip77, "Pieces"). Property: one second has no smaller piece, so a
-// session takes it past the pace of its relay, and up to the 4,000 ids that a session always has memory for; a larger
-// one is walked by pages. Restricted: no memory for the lists of the sessions. Source of truth: the events of the one
-// second of each relay.
+// session takes it past the pace of its relay, and up to the 4,000 ids that a session always has memory for: it asks each
+// body by id. A larger one is walked by pages. Both claim the month and name the one second. Restricted: no memory for the
+// lists of the sessions. Source of truth: the events of the one second of each relay.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_second_is_one_piece() {
     let keys = fixtures::keys();
-    for (ids, paged) in [(3_000, false), (5_000, true)] {
+    for (ids, by_id) in [(3_000, true), (5_000, false)] {
         // Twenty kinds: the walk of a second with more than a page of events goes by kind.
         let events: Vec<Event> = (0..ids)
             .map(|i| {
@@ -1286,8 +1304,9 @@ async fn a_second_is_one_piece() {
         role.stop().await;
         let rows = november(&db, a).await;
         let refused = rows.iter().any(|r| r.status == "refused_size");
-        assert_eq!(refused, paged, "{rows:?}");
-        assert_eq!(lowest(&rows) == Some(NOV_1), !paged, "{rows:?}");
+        assert_eq!(refused, !by_id, "{rows:?}");
+        let asked: BTreeSet<EventId> = asked_by_id(&own.nets[0], 0).into_iter().flatten().collect();
+        assert_eq!(asked.len() == ids, by_id, "{} of {ids}", asked.len());
     }
 }
 
@@ -1305,7 +1324,7 @@ async fn a_stopped_session_goes_on() {
         let nip77 = ReplayClass::Nip77(Nip77::default());
         let a = own.add(&db, &events, nip77, None).await;
         let wiring = Wiring {
-            hold_from: vec![(a, Trigger::Bodies(2))],
+            hold_from: vec![(a, Trigger::Bodies(1))],
             visit: Duration::from_secs(900),
             ..a_piece_each(u64::MAX, 0)
         };
@@ -1417,6 +1436,57 @@ async fn unserved_by_two_hosts_is_no_violation() {
             "{order:?}"
         );
         assert_eq!(ends(&db, first).await.last(), Some(&ok), "{order:?}");
+    }
+}
+
+// Property: a session whose relay did not serve too many of the ids that it listed read nothing, also on a relay that refuses
+// broad filters, whose sets no session claims: its window is asked again, as on any other relay. Source of truth: the table
+// of docs/spec/collect.md#sessions (`violation` covers nothing, "the window after the others"); the 20 ids that it withholds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_set_with_unserved_ids_is_asked_again_where_no_set_is_claimed() {
+    for refuses in [false, true] {
+        let db = TempDb::new().await;
+        let events = synthetic(500);
+        let withhold = Hostile::Withhold {
+            ids: some_of(&events, 20, 20),
+        };
+        let mut own = own::Own::default();
+        let nip77 = ReplayClass::Nip77(Nip77::default());
+        let a = own.add(&db, &events, nip77, Some(withhold)).await;
+        let start = UNIX_EPOCH + Duration::from_secs(START_S);
+        let probe = bigbrotr_store::pg::Probe {
+            history_filter: None,
+            class: Some(Class::Nip77),
+            probed_at: Some(start),
+            auth_required: Some(false),
+            broad_filters_refused: Some(refuses),
+            again_at: None,
+        };
+        db.store().write_probe(a, start, &probe).await.unwrap();
+        let wiring = Wiring {
+            step_s: 600,
+            ..Wiring::default()
+        };
+        let mut role = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
+        role.until("the first session", || async {
+            !ends(&db, a).await.is_empty()
+        })
+        .await;
+        // Five hours of the plan: the wait is one.
+        super::asks::steps_on(&mut role, 30).await;
+        role.stop().await;
+        let rows: Vec<(String, String)> = db
+            .clickhouse()
+            .query(
+                "SELECT toString(status), filter FROM sessions FINAL \
+                 WHERE method = 'neg' AND status != 'open' AND asked_from < ? ORDER BY id",
+            )
+            .bind(DEC_1)
+            .fetch_all()
+            .await
+            .unwrap();
+        let again = rows.iter().any(|(status, _)| status == "violation");
+        assert!(again, "refuses {refuses}: asked once: {rows:#?}");
     }
 }
 

@@ -1538,6 +1538,71 @@ async fn present_state_covers_no_count() {
     assert!(found[0].iter().all(|rows| !rows.is_empty()), "{found:?}");
 }
 
+// Property: a walk of the kinds that joined a list of its relay (docs/spec/collect.md#joined-kinds) asks those few kinds
+// alone, so it changes no coverage, however it ends: the tables, the kinds that history does not ask at the cut and the relays
+// that covered a month are those of a twin record without such walks. Failing input: their rows with an `until`. Source of
+// truth: the twin.
+#[tokio::test]
+async fn joined_kinds_cover_no_count() {
+    let mut found = Vec::new();
+    for is_asked in [false, true] {
+        let rig = Rig::new().await;
+        config(&rig, T - DAY, 0, LEVELS).await;
+        rig.write(&[
+            on(D, 1, MARCH - 10 * DAY, &[1, 2]),
+            on(D, 2, MARCH + DAY, &[1, 2]),
+        ])
+        .await;
+        // Relay 2 was asked under a configuration that skipped kind 7.
+        let lacks = Walk {
+            note: r#""skipped":[[7,7],[20000,29999]]"#,
+            ..Walk::ok(2, (MARCH, APRIL))
+        };
+        walks(&rig, 1, &[lacks, Walk::ok(1, (MARCH, APRIL))]).await;
+        if is_asked {
+            let at = u64::try_from(D).unwrap() * DAY + 13 * HOUR;
+            for (i, status) in [
+                "ok",
+                "saturated",
+                "interrupted",
+                "no_credit",
+                "refused_auth",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let filter = format!(
+                    r#"{{"since":{MARCH},"listed":"aa","kept":[[39123,39123]],"revisit":true,"joined":1}}"#
+                );
+                rig.ch(&format!(
+                    "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, status) \
+                     VALUES ({}, 1, 'anon', 'req', '{filter}', {at}, {at}, {at}, {}, 1, '{status}')",
+                    10 + i,
+                    at + 10
+                ))
+                .await;
+            }
+        }
+        rig.run(D).await;
+        let mut of = Vec::new();
+        for read in [
+            "SELECT * FROM coverage_span FINAL ORDER BY ALL",
+            "SELECT * FROM coverage_month FINAL ORDER BY ALL",
+            "SELECT * FROM month_relays ORDER BY ALL",
+            "SELECT * FROM month_coverage ORDER BY ALL",
+        ] {
+            of.push(rig.read(read).await);
+        }
+        found.push(of);
+    }
+    let [without, with] = &found[..] else {
+        unreachable!()
+    };
+    let differ: Vec<_> = without.iter().zip(with).filter(|(a, b)| a != b).collect();
+    assert!(differ.is_empty(), "{differ:#?}");
+    assert!(without.iter().all(|rows| !rows.is_empty()), "{without:?}");
+}
+
 // Property: the row that a restore writes for a lost month sent no request, so of a relay with that row alone no month
 // says that it was read: not the denominators, not the table `collect_span`. Failing input: the end of the lost month,
 // which counted. Source of truth: the rows written here, docs/spec/statistics.md#coverage.

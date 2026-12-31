@@ -227,9 +227,9 @@ impl Recent {
     }
 
     /// The NIP-77 need split: a need id that is skipped is present, so it gets no `neg` sighting (it is no `KnownId`)
-    /// and waits for no body.
-    pub fn skipped(&self, id: &EventId) -> bool {
-        self.get(id).is_some_and(|e| e.skipped)
+    /// and waits for no body. Its `created_at`; `None`: the id is not skipped.
+    pub fn skipped(&self, id: &EventId) -> Option<u64> {
+        self.get(id).filter(|e| e.skipped).map(|e| e.created_at)
     }
 
     /// A copy whose body the known read found: a known copy. Its signature passed the full check, because the map had

@@ -263,7 +263,7 @@ async fn relay_page_blocks() {
         assert!(cell(row, "ran").contains(&second(&item["started_ms"])));
         let ended = match item["status"].as_str().unwrap() {
             "open" => "still running",
-            "saturated" => "the relay sent its most",
+            "saturated" => "all but one second",
             status => status,
         };
         assert!(row.iter().any(|(_, text)| text == ended), "{row:?}");
@@ -974,6 +974,12 @@ async fn relay_page_before_the_first_closed_day() {
         Some(from) => format!("The past of this relay: back to {}", created_month(from)),
     };
     assert!(history.contains(&says), "{says}: {history}");
+    assert!(!history.contains("leaves events out"), "{history}");
+    let seen = "UPDATE relay_status SET leaves_out_at = '2027-01-03 10:00+00' WHERE relay = 4";
+    crate::world::pg(&db, seen).await;
+    let history = words(within(&shown("?view=collection").await, "history"));
+    let says = "This relay leaves events out of its answers, seen since 2027-01-03";
+    assert!(history.contains(says), "{history}");
     let both = format!("/relays/compare?r={url}&r=wss://r1.example");
     let both = page(&asked(addr, &both, OPS).await);
     assert!(!both.iter().any(|t| t.get("id") == Some("health")));

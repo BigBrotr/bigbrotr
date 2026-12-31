@@ -739,7 +739,12 @@ async fn an_audit_waits_for_the_rows_of_the_one_above() {
         runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
         runner.parts.credit.set(64 << 20);
         let audits = |runner: &Runner| -> Vec<(SessionId, Window)> {
-            let audit = |r: &Run| r.revisit.as_ref().filter(|r| r.audit).map(|r| r.window);
+            let audit = |r: &Run| {
+                r.revisit
+                    .as_ref()
+                    .filter(|r| r.is_audit())
+                    .map(|r| r.window)
+            };
             let runs = runner.runs.iter();
             runs.filter_map(|(id, r)| Some((*id, audit(r)?))).collect()
         };
@@ -749,13 +754,7 @@ async fn an_audit_waits_for_the_rows_of_the_one_above() {
             panic!("one audit, got {first:?}")
         };
         assert_eq!(asked.t_from, DEC_1);
-        let mut end = loop {
-            if let Report::SessionEnd(e) = asks::next_report(&mut reports).await
-                && e.session == session
-            {
-                break e;
-            }
-        };
+        let mut end = asks::next_end(&mut reports, |e| e.session == session).await;
         assert_eq!((end.status, end.window), (Status::Ok, asked));
         end.window.t_from = DEC_1 + DAY_S;
 
@@ -1030,7 +1029,7 @@ async fn audits_leave_half_of_the_pool() {
             asks::whole_step(&mut runner).await;
             let of = |audit: bool| {
                 let runs = runner.runs.values();
-                runs.filter(|r| r.revisit.as_ref().is_some_and(|r| r.audit) == audit)
+                runs.filter(|r| r.revisit.as_ref().is_some_and(Revisit::is_audit) == audit)
                     .count()
             };
             assert_eq!((of(true), of(false)), (audits, history), "step {step}");

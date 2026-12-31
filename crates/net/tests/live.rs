@@ -29,7 +29,8 @@ mod live {
         Access, Class, Digest, Event, Kind, KindPolicy, Level, Method, SessionId, Sha256, Window,
     };
     use bigbrotr_net::actor::status::{NoLive, ReqFilter, Socket};
-    use bigbrotr_net::actor::{FirstAnswer, Ladder, Report, SessionOpen, Stop, Stored};
+    use bigbrotr_net::actor::{FirstAnswer, Ladder, Report, SessionEnd, SessionOpen, Stop, Stored};
+    use bigbrotr_net::addr::Clock;
     use bigbrotr_replay::{Filter, Hostile, fixtures};
     use futures_util::{SinkExt, StreamExt};
     use tokio::net::{TcpListener, TcpStream};
@@ -38,8 +39,8 @@ mod live {
     use tokio_tungstenite::tungstenite::Message;
 
     use crate::common::actor::{
-        BASE_MS, Run, config, identity, replay, spawn, spawn_admitting, spawn_at, spawn_listing,
-        spawn_stored, turn, unix_s,
+        BASE_MS, Run, answers, config, identity, replay, spawn, spawn_admitting, spawn_at,
+        spawn_listing, spawn_stored, turn, unix_s,
     };
     use crate::common::tap::{Play, Tap, Up};
 
@@ -710,7 +711,7 @@ mod live {
             let (tap, relay) = scripted(&net, Some(NO)).await;
             let (_tx, rx) = tokio::sync::watch::channel(lists(&[]));
             let live = listed.then_some(rx);
-            let run = spawn_stored(Some(tap.addr), Stored::default(), None, live.clone());
+            let run = spawn_stored(Some(tap.addr), answers(), None, live.clone());
             tokio::time::sleep(10 * DAY).await;
             assert_eq!(run.metrics.connections_opened.get(), 1);
             assert_eq!(relay.live().len(), if listed { 3 } else { 1 });
@@ -725,7 +726,7 @@ mod live {
             // The restart: no live request at all, also after a probe that is refused.
             let stored = Stored {
                 no_live: Some(NoLive::AuthRequired),
-                ..Stored::default()
+                ..answers()
             };
             let mut run = spawn_stored(Some(tap.addr), stored, None, live);
             assert_eq!(run.actor.status().no_live, Some(NoLive::AuthRequired));
@@ -756,6 +757,192 @@ mod live {
         }
     }
 
+    /// What the actor said within an hour of its clock.
+    async fn hour_of(run: &mut Run) -> Vec<Report> {
+        let hour = Instant::now() + Duration::from_secs(3_600);
+        drain(run, hour).await
+    }
+
+    /// The live sessions that opened within an hour of the clock of the actor and claim some time: not the row of a wait
+    /// that ends, which covers nothing.
+    async fn opened(run: &mut Run) -> Vec<SessionOpen> {
+        let mut opens = Vec::new();
+        for report in hour_of(run).await {
+            match report {
+                Report::SessionOpen(o) if o.method == Method::Live => opens.push(o),
+                Report::SessionEnd(e) if e.started_ms == e.ended_ms => {
+                    opens.retain(|o: &SessionOpen| o.session != e.session);
+                }
+                _ => {}
+            }
+        }
+        opens
+    }
+
+    /// Property: a live session claims no time before the relay is known to answer a question that names no id: a probe
+    /// found it, now or before. It starts at that instant, on the subscription that runs. No proof is a probe with no id to
+    /// ask after an empty answer, one whose question for the ids is lost, and none is left of an earlier one once a probe
+    /// finds the refusal, also when the next probe has no id to ask again. Source of truth: replay relays, one that serves
+    /// its events and one that answers each such question with an empty `EOSE` (`Hostile::EmptyAnswer`).
+    #[tokio::test(start_paused = true)]
+    async fn no_claim_before_the_proof() {
+        let events = fixtures::synthetic(3);
+        let id = vec![events[0].id];
+        let net = replay(config(events, 1, vec![Hostile::EmptyAnswer])).await;
+        let (serves, refuses) = (net.addr(0), net.addr(1));
+        let play = Play {
+            up: Box::new(|text| match text.contains(r#""ids""#) {
+                true => Up::Later(Vec::new()),
+                false => Up::Pass(text.to_owned()),
+            }),
+            ..Play::pass()
+        };
+        let tap = Tap::play(refuses, play).await;
+        let known = |refused| Stored {
+            broad_filters_refused: refused,
+            ..Stored::default()
+        };
+        let (none, some) = (Vec::new, || id.clone());
+        for (relay, before, probes, proven, live) in [
+            (serves, Some(false), vec![], true, true),
+            (serves, None, vec![], false, true),
+            (serves, None, vec![none()], true, true),
+            (refuses, None, vec![none()], false, true),
+            (tap.addr, None, vec![some()], false, true),
+            (refuses, None, vec![some()], false, false),
+            (refuses, Some(true), vec![none()], false, true),
+            (refuses, Some(false), vec![some(), none()], false, true),
+        ] {
+            let case = format!("{relay} {before:?} {probes:?}");
+            let mut run = spawn_stored(Some(relay), known(before), None, None);
+            let first = opened(&mut run).await;
+            assert_eq!(first.len(), usize::from(before == Some(false)), "{case}");
+            let at = run.clock.unix_ms();
+            let asked = !probes.is_empty();
+            for ids in probes {
+                run.actor.probe(ids).await.unwrap();
+            }
+            let opens = opened(&mut run).await;
+            assert_eq!(opens.len(), usize::from(asked && proven), "{case}");
+            assert!(opens.iter().all(|o| o.started_ms >= at), "{case}");
+            let s = run.actor.status();
+            assert_eq!(s.live_since_ms.is_some(), proven, "{case}");
+            assert_eq!(s.socket == Socket::Connected, live, "{case}");
+            run.stop(Stop::Clean).await;
+        }
+        // One subscription each: the start of the session asks no other.
+        assert_eq!(net.live_subscriptions(0), 0);
+        let live = |r: &&bigbrotr_replay::Req| r.sub.starts_with("live");
+        assert_eq!(net.counters(0).reqs.iter().filter(live).count(), 3);
+    }
+
+    /// Property: an event of the live subscription proves it too: its copy carries the id of the session, which starts
+    /// after it and never before. Source of truth: the event that the relay pushes.
+    #[tokio::test(start_paused = true)]
+    async fn an_event_is_a_proof() {
+        let net = replay(config(Vec::new(), 1, Vec::new())).await;
+        let mut run = spawn_stored(Some(net.addr(0)), Stored::default(), None, None);
+        assert!(opened(&mut run).await.is_empty());
+        let now = unix_s(run.clock.unix_ms());
+        net.publish(0, fixtures::synthetic_at(1, now).remove(0));
+        let (mut copy, mut open) = (None, None);
+        for report in hour_of(&mut run).await {
+            match report {
+                Report::Copy { copy: c, .. } if c.method() == Method::Live => {
+                    copy = Some((c.session(), c.recv_ms()));
+                }
+                Report::SessionOpen(o) if o.method == Method::Live => open = Some(o),
+                _ => {}
+            }
+        }
+        let (session, recv_ms) = copy.expect("the event is no live copy");
+        let open = open.expect("the event proves nothing");
+        assert_eq!(session, open.session);
+        assert!(open.started_ms >= recv_ms, "{open:?} {recv_ms}");
+    }
+
+    /// Property: the time in which live waits for the proof is a gap from its first second: the next recovery asks from
+    /// there, whether the socket ended in between, or collect stopped, or the relay answered an earlier recovery with an
+    /// empty `EOSE`, which says nothing. Source of truth: an event that the relay got while no socket of ours was there;
+    /// the rows, which are all that a restart knows; the `REQ`s that the relay read.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_is_a_gap() {
+        for stops in [false, true] {
+            let net = replay(config(Vec::new(), 1, Vec::new())).await;
+            // It answers a recovery with nothing while `hides`.
+            let hides = Arc::new(AtomicBool::new(true));
+            let hidden = Arc::clone(&hides);
+            let play = Play {
+                up: Box::new(move |text| match text.split('"').nth(3) {
+                    Some(sub) if sub.starts_with("gap") && hidden.load(Ordering::SeqCst) => {
+                        Up::Answer(format!(r#"["EOSE","{sub}"]"#))
+                    }
+                    _ => Up::Pass(text.to_owned()),
+                }),
+                ..Play::pass()
+            };
+            let tap = Tap::play(net.addr(0), play).await;
+            let relay = Some(tap.addr);
+            let mut run = spawn_stored(relay, Stored::default(), None, None);
+            let from = run.clock.unix_ms();
+            assert!(opened(&mut run).await.is_empty());
+            net.kill(0).await;
+            let ends = |r| match r {
+                Report::SessionEnd(e) => Some(e),
+                _ => None,
+            };
+            let rows = hour_of(&mut run).await.into_iter().filter_map(ends);
+            let rows: Vec<SessionEnd> = rows.collect();
+            let [row] = &rows[..] else {
+                panic!("{stops}: {rows:?}");
+            };
+            let gap = row.gap_from_ms.flatten().unwrap();
+            assert!((from..from + 1_000).contains(&gap), "{stops}: {row:?}");
+            assert!(
+                row.window.is_empty() && row.started_ms == row.ended_ms,
+                "{row:?}"
+            );
+            if stops {
+                let now = run.clock.unix_ms();
+                run.stop(Stop::Clean).await;
+                let stored = Stored {
+                    gap_from_ms: Some(gap),
+                    ..Stored::default()
+                };
+                run = spawn_stored(relay, stored, None, None);
+                run.clock.step(now - BASE_MS);
+            }
+            let missed = fixtures::synthetic_at(1, unix_s(gap)).remove(0);
+            net.publish(0, missed.clone());
+            net.restart(0).await.unwrap();
+            let (_, empty) = run.until_end().await;
+            assert_eq!(
+                (empty.method, empty.gap_from_ms),
+                (Method::Req, Some(Some(gap)))
+            );
+            hides.store(false, Ordering::SeqCst);
+            run.actor.probe(Vec::new()).await.unwrap();
+            let (before, end) = run.until_end().await;
+            let copies = before.iter().filter_map(|r| match r {
+                Report::Copy { copy, .. } => Some((copy.event().id, copy.method())),
+                _ => None,
+            });
+            assert_eq!(
+                copies.collect::<Vec<_>>(),
+                [(missed.id, Method::Req)],
+                "{stops}"
+            );
+            assert_eq!((end.method, end.gap_from_ms), (Method::Req, Some(None)));
+            let log = tap.log();
+            let gaps = log.iter().filter(|f| f.text.starts_with(r#"["REQ","gap"#));
+            let gaps: Vec<_> = gaps.map(|f| &f.text).collect();
+            let since = format!(r#""since":{}"#, unix_s(gap) - 120);
+            assert_eq!(gaps.len(), 2, "{stops}: {gaps:?}");
+            assert!(gaps.iter().all(|r| r.contains(&since)), "{gaps:?}");
+            assert!(run.actor.status().live_since_ms.is_some(), "{stops}");
+        }
+    }
+
     /// Property: where live asks the open filter alone, one `blocked:` to it waits for the next probe too, and the status
     /// says that and no login. A new start of the actor asks again at once, as one answer can be of the moment, and a
     /// probe that passes brings live back. Source of truth: the live `REQ`s that the relay got;
@@ -766,7 +953,7 @@ mod live {
         let (tap, relay) = scripted(&net, Some("blocked: not now")).await;
         for passes in [false, true] {
             relay.say(Some("blocked: not now"));
-            let mut run = spawn_stored(Some(tap.addr), Stored::default(), None, None);
+            let mut run = spawn_stored(Some(tap.addr), answers(), None, None);
             tokio::time::sleep(10 * DAY).await;
             assert_eq!(relay.live().len(), 1);
             let s = run.actor.status();
@@ -817,7 +1004,7 @@ mod live {
                 .count()
         };
         let key = || Some(identity(Signer::from_secret([3; 32]).unwrap(), None));
-        let mut run = spawn_stored(Some(tap.addr), Stored::default(), key(), None);
+        let mut run = spawn_stored(Some(tap.addr), answers(), key(), None);
         tokio::time::sleep(10 * DAY).await;
         assert_eq!(run.metrics.connections_opened.get(), 1);
         assert_eq!((sent("REQ"), auths()), (2, 1));
@@ -841,7 +1028,7 @@ mod live {
     #[tokio::test(start_paused = true)]
     async fn ladder_survives_restart() {
         let hour = Duration::from_secs(3_600);
-        let run = spawn_stored(None, Stored::default(), None, None);
+        let run = spawn_stored(None, answers(), None, None);
         tokio::time::sleep(2 * hour).await;
         let s = run.actor.status();
         assert_eq!(s.socket, Socket::Backoff);
@@ -854,7 +1041,7 @@ mod live {
                 failures: s.attempts,
                 next_attempt_ms: Some(BASE_MS + next_ms),
             },
-            ..Stored::default()
+            ..answers()
         };
         let start = Instant::now();
         let mut run = spawn_stored(None, stored(left), None, None);
@@ -894,7 +1081,7 @@ mod live {
         let net = replay(config(fixtures::synthetic(3), 1, Vec::new())).await;
         let (tap, relay) = scripted(&net, Some(NO)).await;
         let (_tx, rx) = tokio::sync::watch::channel(lists(&[]));
-        let mut run = spawn_stored(Some(tap.addr), Stored::default(), None, Some(rx));
+        let mut run = spawn_stored(Some(tap.addr), answers(), None, Some(rx));
         let refusal = loop {
             if let Report::Refused { refusal, .. } = run.next().await {
                 break refusal;
@@ -916,7 +1103,7 @@ mod live {
 
         relay.live();
         relay.say(Some(NO));
-        let mut run = spawn_stored(Some(tap.addr), Stored::default(), None, None);
+        let mut run = spawn_stored(Some(tap.addr), answers(), None, None);
         tokio::time::sleep(10 * DAY).await;
         assert_eq!(relay.live().len(), 1);
         assert_eq!(run.table.paused(&run.url), None);

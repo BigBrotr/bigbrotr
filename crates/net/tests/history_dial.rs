@@ -838,7 +838,8 @@ mod history_dial {
     /// connection and nothing else: the work is served, and it writes one row. So for a walk, a body fetch and a NIP-77
     /// session. The close comes while the actor has no work, and then the place of the socket is free at once, or it
     /// crosses the first request of the work, which the relay never reads. Hostile: a relay that closes the next
-    /// connection at its request too: the work ends there, with no third connection. Source of truth:
+    /// connection at its request too: the work ends there, with no third connection, but a NIP-77 session goes on
+    /// without the `COUNT` at which it closed. Source of truth:
     /// docs/spec/collect.md#limits ("History sockets"); the upgrades that the relay counts, the frames in the log of the
     /// tap, the events of the relay.
     #[tokio::test(start_paused = true)]
@@ -860,7 +861,8 @@ mod history_dial {
                 work.give(&s);
                 let end = ended(&mut s.run).await;
                 let lost = match work {
-                    Work::Walk | Work::Sync => Ended::Session(Status::Interrupted),
+                    Work::Walk => Ended::Session(Status::Interrupted),
+                    Work::Sync => work.served(),
                     Work::Fetch => Ended::Fetched {
                         missed: EVENTS,
                         unsent: 0,
@@ -873,7 +875,8 @@ mod history_dial {
                     if closes == 2 { lost } else { work.served() },
                     "{what}"
                 );
-                assert_eq!(s.upgrades(), 2, "{what}");
+                let third = matches!(work, Work::Sync) && closes == 2;
+                assert_eq!(s.upgrades(), 2 + usize::from(third), "{what}");
                 let rows = usize::from(!matches!(work, Work::Fetch)) * 2;
                 assert_eq!(s.run.asked, vec![SESSION; rows], "{what}");
                 let rest = s.run.stop(Stop::Clean).await;

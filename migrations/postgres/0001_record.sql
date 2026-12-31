@@ -127,6 +127,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   class          text CHECK (class IN ('nip77', 'paged', 'live')),  -- history class from the probe; NULL = not probed
   probed_at      timestamptz,
   page           integer,                -- the count at which the relay cut an answer (collect.md#req-walk, rule 4); NULL = no answer was cut since the last probe
+  leaves_out_at  timestamptz,            -- when an answer first showed that the relay leaves events out of its answers after it took their limit (collect.md#leaves-out); NULL = never seen; a probe keeps it
   depth_limit    bigint,                 -- created_at top of the deepest window the relay refuses (collect.md#spot-checks); NULL = none; a probe clears it
   auth_required  boolean,                -- the relay refused an anonymous read
   refused_until  timestamptz,            -- end of the host pause, written into every relay row of the host (collect.md#backoff)
@@ -143,7 +144,8 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   requests_day   integer NOT NULL DEFAULT 0,   -- REQ, COUNT, NEG-OPEN, requests by ids, all roles
   refusals_day   jsonb,                  -- refusals by answer: the HTTP status, rate-limited, blocked, notice_rate, notice_limit, notice_slow
   spot_checks_day jsonb,                 -- spot checks by claim and result (collect.md#spot-checks)
-  broad_filters_refused boolean,         -- the probe flag of collect.md#class; NULL = not probed
+  broad_filters_refused boolean,         -- the probe flag of collect.md#class; NULL = no probe settled it
+  probe_again_at timestamptz,            -- when a probe that left the flag open is made again, before the week is over (collect.md#class); NULL = a week after probed_at
   history_filter text CHECK (history_filter IN ('kept', 'known', 'public', 'all')),  -- the kinds of the history requests that the relay took at its last probe (collect.md#class); NULL = not probed
   attempts       integer NOT NULL,
   next_attempt   timestamptz,

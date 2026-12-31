@@ -128,7 +128,10 @@ pub(super) fn of_kinds(kinds: &[u16], at: u64) -> Vec<Event> {
 async fn failed_need_sample_asks_on() {
     let db = TempDb::new().await;
     let events = synthetic(25);
-    let (withheld, served) = events.split_at(6);
+    // The newest six: the relay shows the oldest one that it names when it is asked for the end of its set.
+    let mut by_time = events.clone();
+    by_time.sort_by_key(|e| e.created_at);
+    let (served, withheld) = by_time.split_at(19);
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus: events.clone(),
         relays: 0,
@@ -208,7 +211,8 @@ async fn failed_need_sample_asks_on() {
 // spot::have_sample_served_is_inconsistent. Property: a NIP-77 relay that serves by id an id it left out of its set
 // ends `inconsistent`: its session covers nothing, its held `neg` sightings are dropped, and the `req` sightings of the
 // bodies it served by id stay, those of its piece and those of the sample. H (`Hostile::HideFromSet`) holds 40 events of
-// 2023-11 and leaves those with an even first byte out of its NIP-77 set; the record holds 12 of those as `live`
+// 2023-11 and leaves those with an even first byte out of its NIP-77 set and of its broad answers, so the question after the
+// set finds nothing; the record holds 12 of those as `live`
 // sightings of H (H's local set: its have list, all of it sampled), half of the others from another relay (need ids
 // whose body is known), and none of the rest. Hostile: H hides events from its set and serves them by id. Oracles: the
 // request log of H, `sightings` and `sessions FINAL`, read with SQL of this test; docs/spec/collect.md#spot-checks ("What
@@ -221,7 +225,7 @@ async fn have_sample_served_is_inconsistent() {
         corpus: events.clone(),
         relays: 0,
         rate: Rate::off(),
-        hostile: vec![Hostile::HideFromSet { broad_req: false }],
+        hostile: vec![Hostile::HideFromSet { broad_req: true }],
         classes: Vec::new(),
         served_log: None,
     })
@@ -1195,7 +1199,7 @@ async fn class_row(db: &TempDb, relay: RelayId) -> (Option<String>, Option<i64>)
 // `paged` and 3 more from `paged` to `live`, where history asks it nothing; the tick writes the class into its row.
 // H hides from its set and its broad answers an event of each month from 2023-08 on, one of each 12 h around the
 // plan's clock among them, which the record holds as its `live` sightings and which it serves by id: every session
-// ends `inconsistent`. The first walk asks the newest window again, which failed as a `neg` session: no wait of a window
+// ends `inconsistent`. The first walk asks the recent window again, which failed as `neg` sessions: no wait of a window
 // holds for another method. Hostile: H, a relay that lies about ids in both methods. Oracles: `sessions FINAL` and
 // `relay_status`, read with SQL of this test; docs/spec/collect.md#spot-checks ("3 in a row"), #history-wait.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1258,7 +1262,7 @@ async fn three_in_a_row_move_down() {
     assert!(of("neg") >= 3 && of("req") >= 3, "{rows:?}");
     let first_walk = rows.iter().position(|(m, ..)| m == "req").unwrap();
     assert!(first_walk >= 3, "a walk before the third failure: {rows:?}");
-    assert_eq!([rows[0].2, rows[first_walk].2], [DEC_1; 2], "{rows:?}");
+    assert_eq!(rows[first_walk].2, rows[1].2, "{rows:?}");
     steps_on(&mut role, 20).await;
     assert_eq!(
         failed().await.len(),
@@ -1447,6 +1451,7 @@ async fn depth_limit_outlives_a_later_failure() {
         probed_at: Some(probed),
         auth_required: Some(false),
         broad_filters_refused: Some(false),
+        again_at: None,
     };
     db.store().write_probe(h, probed, &probe).await.unwrap();
     db.postgres()
@@ -2083,6 +2088,9 @@ fn end_of_november(c: &Checker, relay: RelayId) -> (Status, u64) {
         gap_from_ms: None,
         cause: None,
         parked: false,
+        unclaimed: None,
+        cut: None,
+        read: None,
     };
     c.hub.cut_unproved(&mut e);
     (e.status, e.window.t_from)

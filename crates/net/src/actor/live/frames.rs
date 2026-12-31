@@ -328,6 +328,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         if sub == c.live.sub && !c.live.taken {
             self.took(c);
         }
+        if sub == c.live.sub || sub == c.gap_sub {
+            self.ctx.gave_event();
+        }
         match sub {
             _ if sub == c.live.sub && c.live.session.is_some() => c.live.session.as_mut(),
             _ if sub == c.live.sub && c.live.unanswered > 0 => {
@@ -480,9 +483,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     s.cost.pages += 1;
                     // The recovery asked up to its request time: the gap that stays starts at the earliest time
                     // after it that no live session read. A subscription that still waits for its answer reads from
-                    // the request on once its session starts (`start_live`).
-                    self.gap_from_ms = c.gap_unread.take();
-                    c.live.reads_gap = c.gap_waits.take();
+                    // the request on once its session starts (`start_live`). "Nothing" of a relay that is not known to
+                    // answer ends no gap.
+                    if self.ctx.answers() {
+                        self.gap_from_ms = c.gap_unread.take();
+                        c.live.reads_gap = c.gap_waits.take();
+                    }
                     self.end(c, s, Status::Interrupted, at).await;
                     if req_close(c, sub).await.is_err() {
                         return Some(self.lost(c).await);
@@ -502,6 +508,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         }
         self.open_live(c, how, at).await;
         c.renew_at = Some(self.ctx.shared.clock.now() + RENEW);
+        if c.live.session.is_none() {
+            return;
+        }
         // This subscription was open at the relay from before the recovery request, so its session reads the time
         // from that request on: the gap that an answered recovery left at its request time ends, and a recovery that
         // still runs leaves none (only its `EOSE` reads `gap_unread`, so one that ended with no answer changes

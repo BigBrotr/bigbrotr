@@ -374,6 +374,7 @@ pub(crate) fn full_tick(relay: i32) -> Tick {
         no_live: Some(NoLive::AddressCap),
         history: Some(HistoryState::RefusedAuth),
         open_found: Some(json!({"4118022": 5})),
+        leaves_out_at: Some(t(DAY_START - 7200)),
     }
 }
 
