@@ -18,8 +18,7 @@ another lane does not hold a lane for it. Any other issue is READY only while ea
 holders of any kind. When one of its lanes is full for any other issue, a defect starts alone: no issue rides its place.
 A lane of cap 1 is one writer at a time: no place above the cap, and the diff of a PR holds it for a defect too.
 The accepted cost: the fix can overlap an open PR of another lane, which had 2 to 2,775 lines in the lane on 2026-12-22.
-A worker is one issue, or a bundle: the issues of one PR, or of one claim before its PR ("tools/tick --claim N M ...",
-one line "N M ..." in .git/loop.bundles). It holds one place in each lane and the union of the locks of its issues.
+A worker is one issue, or a bundle: the issues of one PR, or of one claim before its PR. It holds one place in each lane and the union of the locks of its issues.
 An issue whose title starts with "Study:" holds no lane and takes no worker slot: the planner runs it.
 "Replaces: #N" (a whole line of the body, by a trusted author; in a plan file the first line of the body, before
 **Goal.**; a Plan restructure writes it): while the issue with this line is open, the open issue N is no row of the
@@ -357,7 +356,7 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
     retired: the closed issues with a "Replaces:" line (number, body, author); stages: the open milestone titles (the
     next stage is the first after the start stage of these and of the issues); measured: issue number -> True when the
     study has a result (measured()), called only for a READY study that the stage holds; claimed: the bundles of
-    bundles_of(), each a list of issue numbers; through: in the phase build its stage "through" (None: no phase build);
+    issues of one claim, each a list of issue numbers; through: in the phase build its stage "through" (None: no phase build);
     subjects: issue number -> its large feature (tools/subjects.json), used in the phase build only.
     Each row's issue gets "early" (its place is at most the start stage), "next" (its place is the next stage) and
     "measured", "pr" (its lowest open PR) and "prs" (each open PR that closes it or says Refs); a FLIGHT issue "group"
@@ -757,9 +756,6 @@ def diff_keys(p, files, table_keys, close_issues, studies):
     held = touches(files, table_keys)
     shut = {c["number"] for c in p.get("closingIssuesReferences") or []}
     return [k for k in held if k.startswith("lock ")] if shut and shut <= set(studies) else held
-
-def bundles_of(path):  # the bundles that tools/tick --claim wrote: one line of issue numbers each
-    return [[int(n) for n in l.split() if n.isdigit()] for l in open(path).read().splitlines()] if os.path.exists(path) else []
 
 def pushed(heads):  # issue number -> its branch "N-slug", from the names of "git ls-remote --heads"
     out = {}
@@ -1500,10 +1496,6 @@ def self_test():
     assert diff_keys(plan_pr, ["src/core/a.rs"], tk, set(), set()) == ["lane core"]
     print("--- a pushed branch N-slug goes on the start line: an earlier implementer ended with no PR")
     assert pushed(["dev", "main", "21-wrong-sum", "kit/x", "21-other", "7-a"]) == {21: "21-wrong-sum", 7: "7-a"}
-    with tempfile.TemporaryDirectory() as tmp:
-        assert bundles_of(os.path.join(tmp, "loop.bundles")) == [], "no file: no bundle"
-        open(os.path.join(tmp, "loop.bundles"), "w").write("12 13 15\n7\n")
-        assert bundles_of(os.path.join(tmp, "loop.bundles")) == [[12, 13, 15], [7]], "the lines of tools/tick --claim"
     rows = plan(FIXTURE, {1}, "v0.1", pr, now, trusted={"o"}, touched={"lane core": "PR #32"})
     assert act(rows, prof={"workers": 5, "workers_raised": 6}, branches={21: "21-wrong-sum"})[0] == \
         "start   #18 (-), #21 (ops) branch=21-wrong-sum, #4+#16 (ui), #13+#14 (net)  <- workers 6, 3 in flight"
@@ -1859,7 +1851,7 @@ def self_test():
             if tool == "profile":
                 out = json.dumps(prof)
             elif tool == "git" and "--git-common-dir" in rest:
-                out = tmp  # no loop.bundles there
+                out = tmp
             elif tool == "gh":
                 out = ("o" if rest[:2] == ["api", "user"] else json.dumps(stones) if rest[0] == "api" and "milestones" in rest[1] else
                        json.dumps(wave) if rest[:2] == ["issue", "list"] and "open" in rest else
@@ -1953,8 +1945,7 @@ def main():
     subjects = subjects_of()
     rows = plan(issues, closed, titles[0], prs, now, closed_at, trusted, touched, prof.get("lane_cap"), retired,
                 stages=order(train, [m["title"] for m in milestones]), measured=lambda n: measured(timeline(n, opt.repo), trusted),
-                claimed=bundles_of(os.path.join(ROOT, subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=ROOT, capture_output=True,
-                                                                   text=True).stdout.strip() or ".git", "loop.bundles")), through=through, subjects=subjects)
+                through=through, subjects=subjects)
     if opt.locks:
         return print("\n".join(locks(rows) + ["%s: %s diff" % (k, " ".join(v)) for k, v in touched.items()]) or "no lane or lock is held")
     closes = {i["milestone"]["title"]: i for i in sorted(issues, key=lambda i: i["number"], reverse=True)

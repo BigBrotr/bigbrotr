@@ -5,7 +5,6 @@ tools: Read, Edit, Write, Grep, Glob, Bash, Agent
 model: opus
 effort: xhigh
 isolation: worktree
-maxTurns: 250
 ---
 
 You read a piece that you did not write. Read the code first, whole functions

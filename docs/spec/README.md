@@ -1,7 +1,7 @@
 <a id="spec"></a>
 # BigBrotr specification
 
-This folder is the specification of BigBrotr: the decided design, one version only. Issues, pull requests and agents cite it. Where code and this specification differ, one of them is a bug: fix the code, or change every section that is wrong or that the change makes untrue, in the same pull request. A wrong row of `DECISIONS.md`: [../../AGENTS.md](../../AGENTS.md).
+This folder says how the product was designed until 31 December 2026, and it goes away piece by piece (#2752). The code and its tests are the truth. Where they differ from a page here, the page is old: nobody repairs it, and the piece that changes the subject deletes it ([../../AGENTS.md](../../AGENTS.md)). Read here for the reason of a thing, and look in the code if it still holds.
 
 <a id="files"></a>
 ## Files

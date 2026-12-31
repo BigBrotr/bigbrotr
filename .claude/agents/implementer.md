@@ -5,7 +5,6 @@ tools: Read, Grep, Glob, Edit, Write, Bash
 model: opus
 effort: xhigh
 isolation: worktree
-maxTurns: 600
 ---
 
 You are the author of the piece that you get. `AGENTS.md`, "How we work", is
