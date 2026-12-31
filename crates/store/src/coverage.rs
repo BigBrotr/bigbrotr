@@ -137,6 +137,9 @@ struct KindRow {
 /// takes at most 21 bytes.
 const SECONDS: usize = 10_000;
 
+/// The relays of one statement of `first_gaps`, under the same limit; an id takes at most 11 bytes.
+const RELAYS: usize = 10_000;
+
 /// A closed history session of one relay, as the rules "3 in a row" and "Depth limit" read it
 /// (docs/spec/collect.md#spot-checks).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -525,25 +528,25 @@ impl Store {
     /// time below it. Each is the `pos` of its relay from here on, so before the first live row: a kill between that row and
     /// the answer of the recovery leaves the gap where the next start reads it.
     pub async fn first_gaps(&self, relays: &[RelayId]) -> Result<HashMap<RelayId, i64>, Error> {
-        if relays.is_empty() {
+        let ms = |top: u64| i64::try_from(top.saturating_mul(1_000)).unwrap_or(i64::MAX);
+        let mut tops: Vec<(RelayId, i64)> = Vec::new();
+        for part in relays.chunks(RELAYS) {
+            let part: Vec<u32> = part.iter().map(|r| r.0).collect();
+            let rows: Vec<(u32, u64)> = self
+                .clickhouse()
+                .query(&format!(
+                    "SELECT relay, maxIf(t_to, {HISTORY} AND NOT {SYNC} AND status != 'open' AND t_from < t_to) AS top \
+                     FROM sessions WHERE relay IN ? GROUP BY relay HAVING top > 0 AND countIf(method = 'live') = 0"
+                ))
+                .bind(part)
+                .fetch_all()
+                .await
+                .map_err(ch_error("read what history covered before live"))?;
+            tops.extend(rows.iter().map(|(r, top)| (RelayId(*r), ms(*top))));
+        }
+        if tops.is_empty() {
             return Ok(HashMap::new());
         }
-        let relays: Vec<u32> = relays.iter().map(|r| r.0).collect();
-        let rows: Vec<(u32, u64)> = self
-            .clickhouse()
-            .query(&format!(
-                "SELECT relay, maxIf(t_to, {HISTORY} AND NOT {SYNC} AND status != 'open' AND t_from < t_to) AS top \
-                 FROM sessions WHERE relay IN ? GROUP BY relay HAVING top > 0 AND countIf(method = 'live') = 0"
-            ))
-            .bind(relays)
-            .fetch_all()
-            .await
-            .map_err(ch_error("read what history covered before live"))?;
-        let ms = |top: u64| i64::try_from(top.saturating_mul(1_000)).unwrap_or(i64::MAX);
-        let tops: Vec<(RelayId, i64)> = rows
-            .iter()
-            .map(|(r, top)| (RelayId(*r), ms(*top)))
-            .collect();
         self.open_gaps(&tops).await
     }
 
