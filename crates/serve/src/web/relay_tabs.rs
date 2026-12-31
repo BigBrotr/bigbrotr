@@ -722,10 +722,11 @@ impl Session {
                 fmt::moment(ms, To::Second)
             }
         };
-        let window = if s.t_from == s.t_to {
-            Html::text("none")
-        } else {
-            fmt::said(&format!("{} to {}", bound(s.t_from), bound(s.t_to)))
+        let window = match s.t_from.zip(s.t_to) {
+            Some((from, to)) if from != to => {
+                fmt::said(&format!("{} to {}", bound(from), bound(to)))
+            }
+            _ => Html::text("none"),
         };
         let started = fmt::moment(s.started_ms, To::Second);
         let ran = match s.ended_ms {

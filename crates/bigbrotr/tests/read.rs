@@ -533,17 +533,28 @@ async fn terminal_output_is_inert() {
 }
 
 // Property: `relay show --json` of a relay whose share of the bodies that no other relay gave is above 25% lists the
-// alert `SeenOnNoOtherHigh` with the share, also with no live socket; with no share, or with exactly 25%, it lists
-// none. Source of truth: docs/spec/api.md#res-relay (`alerts`), docs/spec/flow.md#alerts, the rows written here.
+// alert `SeenOnNoOtherHigh` with the share and with no time of its start, which no row has, also with no live socket;
+// with no share, with exactly 25%, or for a relay that collect does not read, a blocked one or one that the file does not
+// name, whose last share stays in its row, it lists none. Source of
+// truth: docs/spec/api.md#res-relay (`alerts`), docs/spec/flow.md#alerts, the rows written here.
 #[tokio::test]
 async fn show_lists_seen_on_no_other() {
     let db = record::database().await;
     let now = record::now_ms();
-    let shares = [(1, "0.31"), (2, "NULL"), (3, "0.25")];
+    let shares = [
+        (1, "0.31"),
+        (2, "NULL"),
+        (3, "0.25"),
+        (4, "0.31"),
+        (5, "0.31"),
+    ];
     let relays = shares.map(|(id, _)| (id, format!("wss://r{id}.example")));
     let rows: Vec<R> = relays
         .iter()
-        .map(|(id, url)| R::active(*id, url, *id, "up"))
+        .map(|(id, url)| R {
+            state: if *id == 4 { "blocked" } else { "active" },
+            ..R::active(*id, url, *id, "up")
+        })
         .collect();
     record::registry(&db, &rows, now).await;
     for (id, share) in shares {
@@ -558,7 +569,9 @@ async fn show_lists_seen_on_no_other() {
             .await
             .unwrap();
     }
-    let listed: Vec<String> = (0..10).map(|n| format!("wss://l{n}.example.net")).collect();
+    let others = (0..6).map(|n| format!("wss://l{n}.example.net"));
+    let read = relays[..4].iter().map(|(_, url)| url.clone());
+    let listed: Vec<String> = read.chain(others).collect();
     let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
     let file = config(&db, "alerts", &listed, None);
     let env = env(&db, &file).await;
@@ -572,12 +585,16 @@ async fn show_lists_seen_on_no_other() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|a| (a["name"].clone(), a["value"].clone()))
+                .map(|a| [&a["name"], &a["value"], &a["since_ms"]].map(Clone::clone))
                 .collect::<Vec<_>>(),
         );
     }
-    let fires = ("SeenOnNoOtherHigh".into(), "seen on no other 31.0%".into());
-    assert_eq!(got, [vec![fires], vec![], vec![]]);
+    let fires = [
+        "SeenOnNoOtherHigh".into(),
+        "seen on no other 31.0%".into(),
+        Value::Null,
+    ];
+    assert_eq!(got, [vec![fires], vec![], vec![], vec![], vec![]]);
 }
 
 // Property: `relay add <url>` validates a replay relay in the CLI process: it becomes an `active` relay with a

@@ -661,8 +661,16 @@ impl Filter {
     }
 }
 
-/// `400 invalid-filter` with these fields.
-pub(crate) fn invalid(errors: Vec<ProblemField>) -> ReadError {
+/// The most refused fields that an answer names. A body of 64 KiB can have 13,000, and the answer has the name of each three
+/// times.
+const REFUSED: usize = 20;
+
+/// `400 invalid-filter` with the first of these fields and the number of the others.
+pub fn invalid(mut errors: Vec<ProblemField>) -> ReadError {
+    if let Some(more) = errors.len().checked_sub(REFUSED).filter(|n| *n > 0) {
+        errors.truncate(REFUSED);
+        errors.push(ProblemField::new("", format!("and {more} more")));
+    }
     ReadError::InvalidFilter { errors }
 }
 

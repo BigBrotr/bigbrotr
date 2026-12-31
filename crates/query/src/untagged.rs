@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use bigbrotr_core::doc::{KindRange, Sought, without_tags};
-use bigbrotr_core::policy::KindRuns;
+use bigbrotr_core::policy::{EPHEMERAL, KindRuns};
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_store::lookup::Limit;
 
@@ -17,7 +17,7 @@ use crate::{Budget, Filter, Party, Query, ReadError};
 pub struct Lacks {
     /// The kinds of which it can have lost a tag of a filter.
     untagged: Vec<KindRange>,
-    /// The kinds that a filter names and that are not stored in full here.
+    /// The kinds that a filter asks for and that are not stored in full here.
     in_part: BTreeSet<u16>,
 }
 
@@ -33,16 +33,18 @@ impl Lacks {
 
     /// In one line; `None`: the number is whole.
     pub fn why(&self) -> Option<String> {
-        let is_said = |kind: &u16| self.untagged.contains(&KindRange::One(*kind));
+        let is_said = |kind: &u16| {
+            self.untagged.iter().any(|said| match said {
+                KindRange::One(one) => one == kind,
+                KindRange::Range([from, to]) => (from..=to).contains(&kind),
+            })
+        };
         let in_part = self.in_part.iter().filter(|kind| !is_said(kind));
-        let in_part: Vec<String> = in_part.map(u16::to_string).collect();
-        let in_part = match in_part.as_slice() {
+        let in_part: KindRuns = in_part.copied().map(Kind).collect();
+        let in_part = match in_part.runs() {
             [] => None,
-            [kind] => Some(format!("kind {kind} is not stored in full here")),
-            kinds => Some(format!(
-                "kinds {} are not stored in full here",
-                kinds.join(", ")
-            )),
+            [[from, to]] if from == to => Some(format!("kind {from} is not stored in full here")),
+            _ => Some(format!("kinds {in_part} are not stored in full here")),
         };
         let why: Vec<String> = without_tags(&self.untagged)
             .into_iter()
@@ -53,8 +55,9 @@ impl Lacks {
 }
 
 impl Query {
-    /// What the number of a relay for `f` lacks, for `party`. The events that this installation signs are all here,
-    /// whatever the level of their kind.
+    /// What the number of a relay for `f` lacks, for `party`. A filter that names no kind asks for each one that `party`
+    /// gets, but the ephemeral ones, which no relay keeps. The events that this installation signs are all here, whatever
+    /// the level of their kind.
     pub async fn lacks_of_relay(
         &self,
         f: &Filter,
@@ -63,7 +66,11 @@ impl Query {
     ) -> Result<Lacks, ReadError> {
         let is_open = |kind: Kind| !(party.is_empty() && kind.is_restricted());
         let is_in_part = |kind: &u16| self.kinds.level(Kind(*kind)) != Level::Full;
-        let mut in_part: BTreeSet<u16> = f.kinds.iter().copied().filter(is_in_part).collect();
+        let is_asked = |kind: &u16| is_open(Kind(*kind)) && !EPHEMERAL.contains(kind);
+        let mut in_part: BTreeSet<u16> = match f.kinds.is_empty() {
+            true => (0..=u16::MAX).filter(is_asked).filter(is_in_part).collect(),
+            false => f.kinds.iter().copied().filter(is_in_part).collect(),
+        };
         if !in_part.is_empty() && self.is_of_own_keys(f).await? {
             in_part.clear();
         }

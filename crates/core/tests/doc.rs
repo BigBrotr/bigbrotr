@@ -843,7 +843,7 @@ fn no_value_absent_zero() {
         }
     }
     // Each `null` of a golden document: the document without its key fails the schema.
-    let mut with_null = BTreeSet::new();
+    let mut with_none = Vec::new();
     for name in V03_DOCUMENTS.into_iter().chain(v04_documents()) {
         let doc: Value = serde_json::from_str(&golden(name)).unwrap();
         let mut nulls = Vec::new();
@@ -858,12 +858,11 @@ fn no_value_absent_zero() {
             object.remove(key);
             assert!(!schema_errors(name, &without).is_empty(), "{name}{path}");
         }
-        if !nulls.is_empty() {
-            with_null.insert(name);
+        if nulls.is_empty() {
+            with_none.push(name);
         }
     }
-    assert!(!with_null.contains("sessions"));
-    assert!(with_null.len() > 18, "{with_null:?}");
+    assert_eq!(with_none, ["events", "kinds"]);
 
     // A key that a request asks for has three states: absent when it does not, `null` when there is no value, and the
     // value. Each stays what it is, and a 0 or an empty text in place of `null` is refused or is another answer.
@@ -1475,7 +1474,7 @@ fn a_wrong_value_is_shown() {
     assert!(!control.contains(['\u{1b}', '\u{202e}', '\n']), "{control}");
 }
 
-/// Property: the problem of `invalid-filter` lists each refused field in `errors`, each `field` cut at 256 characters,
+/// Property: the problem of `invalid-filter` lists refused fields in `errors`, each `field` cut at 256 characters,
 /// and a problem of another type has no `errors` key. Source of truth: the example and the echo rule of
 /// api.md#errors.
 #[test]
