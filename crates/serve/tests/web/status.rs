@@ -278,13 +278,24 @@ async fn from_the_first_minute() {
         ..hour
     };
     assert!(c.put_hour(&before).await.unwrap());
-    let (page, ..) = read(4_200_000, 1.8).await;
+    // and in this one live was late for one of its minutes
+    for delay_ms in [1_250, 48_000, 3_640] {
+        let minute = Hour {
+            delay_ms: Some(delay_ms),
+            ..hour
+        };
+        c.fill_hour(&minute).await.unwrap();
+    }
+    let (page, last, _) = read(4_200_000, 1.8).await;
     let block = within(&page, "collect-memory");
     assert!(
         block.iter().any(|tag| tag.name == "figure"),
         "{}",
         words(block)
     );
+    assert_eq!(last["delay_p95_ms"], json!(48_000));
+    let delay = words(within(&page, "live-delay"));
+    assert!(delay.contains("48"), "{delay}");
 }
 
 // Property: with the months of every relay done and the newest profiles and lists from before still coming, the page and

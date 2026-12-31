@@ -8,7 +8,7 @@ use bigbrotr_core::doc::{
     CollectionOf, CollectionRole, CollectionScope, DmWithoutAuth, Health, MissingWord,
     RelayCountsDoc, RelayItem, RelayScope, RelayState, RelaysBy, RelaysDoc,
 };
-use bigbrotr_core::{relay_state, shell_word};
+use bigbrotr_core::{clock, relay_state, shell_word};
 use bigbrotr_query::{ReadError, RelayFilter, Sort, missing};
 use serde::Deserialize;
 
@@ -23,7 +23,6 @@ use super::relay;
 use super::relay_cells as cells;
 use super::state;
 use crate::http::Problem;
-use crate::http::api::now_ms;
 use crate::http::api::relays::matching;
 use crate::http::params::{self, Params};
 
@@ -132,7 +131,7 @@ pub(super) async fn relays(
         &asked,
         &doc,
         health,
-        now_ms(),
+        clock::now_ms(),
     )))
 }
 

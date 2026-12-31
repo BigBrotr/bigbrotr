@@ -64,7 +64,7 @@ impl Admin {
     }
 
     /// Makes what a killed test of the pair `name` leaves: the pair, the companions with a table, and grants of the
-    /// shared user `reader` on each database.
+    /// shared user `reader` (`TempDb::real_user`) on each database.
     async fn leave(&self, name: &str) {
         self.pg(&format!("CREATE DATABASE {name}")).await;
         for database in ["", "_verify", "_seeds"].map(|s| format!("{name}{s}")) {
@@ -187,6 +187,7 @@ fn only_a_whole_name_has_a_pair() {
 #[tokio::test]
 async fn left_pairs_go() {
     let db = TempDb::unmigrated().await;
+    db.real_user("reader").await;
     let (a, b) = (Admin::of(&db).await, Admin::of(&db).await);
     let (left, gone, at_work, new) = (a.old_name(), a.old_name(), a.old_name(), a.new_name());
     let near = format!("{left}_keep");
@@ -249,6 +250,7 @@ async fn left_pairs_go() {
 #[tokio::test]
 async fn refused_leftover_fails_nothing() {
     let db = TempDb::unmigrated().await;
+    db.real_user("reader").await;
     let admin = Admin::of(&db).await;
     let (refused, other) = (admin.old_name(), admin.old_name());
     let both = [&*refused, &other];
@@ -453,7 +455,15 @@ async fn a_killed_test_gives_its_number_back() {
     let killed = Process::start("a_killed_test_gives_its_number_back").await;
     let (n, name) = (killed.n, killed.name.clone());
     let made = users(&ch, n).await;
-    let of = ["by_hand", "by_hand", "census", "collect", "reader"];
+    let of = [
+        "bb_reader",
+        "bb_reader_modes",
+        "by_hand",
+        "by_hand",
+        "census",
+        "collect",
+        "reader",
+    ];
     let names: Vec<&str> = made.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, of.map(|what| format!("{}{what}", prefix(n))));
     drop(killed);
@@ -466,7 +476,7 @@ async fn a_killed_test_gives_its_number_back() {
         .fetch_all()
         .await
         .unwrap();
-    assert_eq!(grants, ["canon_loader", "reader", "reader_public"]);
+    assert_eq!(grants, ["canon_loader"]);
     drop(next);
     remove_left(&name).await;
 }
@@ -564,6 +574,7 @@ async fn left_users_go() {
 #[tokio::test]
 async fn each_test_removes_leftovers() {
     let db = TempDb::unmigrated().await;
+    db.real_user("reader").await;
     let admin = Admin::of(&db).await;
     // This one is old for every process: under the lock none removes it before it is whole.
     let left = name_at(1_000_000_001);

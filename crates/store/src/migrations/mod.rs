@@ -17,21 +17,22 @@
 //! rows are not those of this build (`kinds`), and the `done` row of a heavy migration with nothing to rewrite
 //! (`rewrite`).
 
+pub mod access;
 mod cmd;
 mod fingerprint;
 mod kinds;
-mod limits;
+pub(crate) mod limits;
 mod lock;
 pub mod reader;
 pub mod rewrite;
 pub mod schema;
 pub mod secret;
 mod statistics;
-pub mod users;
 mod views;
 
 use std::time::Duration;
 
+use bigbrotr_core::clock;
 use bigbrotr_core::kinds::{LINES, Line, RESTRICTED};
 use serde::{Deserialize, Serialize};
 
@@ -441,9 +442,19 @@ enum On<'c> {
     Any,
 }
 
-/// Reads both ledgers and refuses before it applies anything: first a fingerprint that differs, then a newer
-/// schema (docs/spec/deploy.md#upgrade).
+/// `waiting`, for a program that reads or writes: refused on a ClickHouse with the rights of another build, after what makes
+/// the record another one.
 async fn pending<'a>(store: &Store, files: Files<'a>, on: On<'_>) -> Result<Pending<'a>, Error> {
+    let pending = waiting(store, files, on).await?;
+    match access::is_of_this_build(store.clickhouse()).await? {
+        Some(false) => Err(Error::OtherRights),
+        Some(true) | None => Ok(pending),
+    }
+}
+
+/// Reads both ledgers and refuses before it applies anything: first a fingerprint that differs, then a newer schema
+/// (docs/spec/deploy.md#upgrade).
+async fn waiting<'a>(store: &Store, files: Files<'a>, on: On<'_>) -> Result<Pending<'a>, Error> {
     // The mark before the ledgers: a reader holds no lock of `migrate`, and a `migrate` that ends between the two reads
     // wrote its ledger row before it took its mark away. So a read that finds no mark is followed by a ledger that has
     // the row, and a new database is never taken for one of another build.
@@ -507,10 +518,12 @@ fn check_known(files: Files<'_>, engine: Engine, rows: &[Row]) -> Result<(), Err
     }
 }
 
-/// Why this binary cannot use the record of the engines, as `migrate` and each role refuse it, or that ClickHouse waits
-/// for `migrate` (`Error::Behind`): then a read of its views can fail with an error that names no way on. For a command
-/// that says how an installation is or that changes its files, so a ClickHouse that does not answer in `NOW` and a ledger
-/// that cannot be read refuse nothing here. `clickhouse`: the URL of a user that reads its ledger.
+/// Why this binary cannot use the engines, as `migrate` and each role refuse them. The first of: a record of another build
+/// in either engine (`Error::of_another_record`); a ClickHouse that refuses the login or has the rights of another build;
+/// one that waits for `migrate` (`Error::Behind`), as a read of its views can fail with an error that names no way on. For
+/// a command that says how an installation is or that changes its files, so an engine that does not answer in `NOW`
+/// refuses nothing here, and no read that fails hides what another one found. `clickhouse`: the URL of a user that reads
+/// its ledger.
 pub async fn refused(c: &Coordination, clickhouse: Option<&str>) -> Option<Error> {
     let files = Files::BINARY;
     let checked = |engine, rows: &[Row]| {
@@ -528,29 +541,38 @@ pub async fn refused(c: &Coordination, clickhouse: Option<&str>) -> Option<Error
     let clickhouse = async {
         let ch = clickhouse_at(clickhouse?)?;
         let read = async {
-            tokio::try_join!(
+            tokio::join!(
                 clickhouse_open(&ch),
                 clickhouse_ledger(&ch),
+                access::is_of_this_build(&ch),
                 statistics::change(&ch, STATISTICS),
                 views::wait(&ch, VIEWS)
             )
         };
-        let ((open, tables), rows, change, waits) =
-            tokio::time::timeout(NOW, read).await.ok()?.ok()?;
-        let behind = || {
-            let what = "the views, the rights or the tables of the statistics in clickhouse are of another build, or \
-                        migrate stopped in them";
-            Error::Behind {
-                details: vec![what.to_owned()],
-            }
-        };
-        checked(Engine::ClickHouse, &rows)
-            .and_then(|()| check_half_built(files, &rows, &open, tables))
-            .err()
-            .or_else(|| (waits || change.is_some()).then(behind))
+        tokio::time::timeout(NOW, read).await.ok()
     };
-    let (clickhouse, postgres) = tokio::join!(clickhouse, postgres);
-    clickhouse.or(postgres)
+    let (postgres, clickhouse) = tokio::join!(postgres, clickhouse);
+    let Some((open, rows, rights, change, waits)) = clickhouse else {
+        return postgres;
+    };
+    let record = rows.and_then(|rows| {
+        checked(Engine::ClickHouse, &rows)?;
+        let (open, tables) = open?;
+        check_half_built(files, &rows, &open, tables)
+    });
+    let of_another_record = record.err().filter(Error::of_another_record).or(postgres);
+    of_another_record.or_else(|| match rights {
+        Ok(Some(false)) => Some(Error::OtherRights),
+        Err(e) if e.refuses_login() => Some(e),
+        _ if matches!(waits, Ok(true)) || matches!(change, Ok(Some(_))) => {
+            let what = "the views or the tables of the statistics in clickhouse are of another build, or \
+                        migrate stopped in them";
+            Some(Error::Behind {
+                details: vec![what.to_owned()],
+            })
+        }
+        _ => None,
+    })
 }
 
 /// The mark of the ClickHouse file that `migrate` applies now: the comment of the ledger table. ClickHouse has no
@@ -648,7 +670,6 @@ pub(crate) async fn apply(
     let of = |engine| todo.files.iter().any(|(e, _)| *e == engine);
     let mut target = Target {
         database: String::new(),
-        reads_threads: 0,
     };
     if of(Engine::ClickHouse) || todo.statistics.is_some() || todo.views.is_some() {
         let ch = store.clickhouse();
@@ -687,54 +708,28 @@ fn filled(sql: &str) -> String {
     sql.replace("{restricted_kinds}", &kinds)
 }
 
-/// A quarter of the cores, at least 1, from the CPU slots of `reads`, which are half of them: the slots of the
-/// anonymous reads (docs/spec/api.md#sql-limits) and those of the jobs (docs/spec/flow.md#jobs-limits).
-fn quarter_threads(reads: u64) -> u64 {
-    (reads / 2).max(1)
-}
-
-/// What a ClickHouse statement needs from the engine that runs it: the database of the engine URL, and the
-/// `max_concurrent_threads` of the workload `reads`, half the cores of the host (docs/spec/api.md#sql-limits).
+/// What a ClickHouse statement needs from the engine that runs it: the database of the engine URL.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub database: String,
-    pub reads_threads: u64,
 }
 
 impl Target {
-    /// The current database of `ch` and the cores of its host. The default of `max_threads` is `auto(<cores>)`: the
-    /// cores the server uses, its container limit included, whatever a profile or a session sets.
+    /// The current database of `ch`.
     pub async fn of(ch: &Client) -> Result<Target, Error> {
-        let (database, cores): (String, u64) = ch
-            .query(
-                "SELECT currentDatabase(), toUInt64(extract(default, '[0-9]+')) FROM system.settings \
-                 WHERE name = 'max_threads'",
-            )
-            .fetch_one()
-            .await
-            .map_err(ch_error("read the database name and the cores"))?;
-        Ok(Target {
-            database,
-            reads_threads: (cores / 2).max(1),
-        })
+        let database = ch.query("SELECT currentDatabase()").fetch_one().await;
+        let database = database.map_err(ch_error("read the database name"))?;
+        Ok(Target { database })
     }
 
     /// `statement` as this engine runs it. A file names no database for its own objects, but a name inside a string,
     /// such as the source query of a dictionary, is read in another session that has no current database: there
     /// the file writes `bigbrotr.`, and a test database puts its own name in its place. The views of the database
     /// `bigbrotr` are in the database `bb`; a test database D has no `bb` of its own, so its views are in D with the
-    /// prefix `bb_` (`bb.event` is `D.bb_event`, the database `bb` is D), and the drop of D removes them with their
-    /// grants. `{reads_threads:UInt64}` and `{quarter_threads:UInt64}` become the numbers, because the engine takes no
-    /// query parameter in `SETTINGS`.
+    /// prefix `bb_` (`bb.event` is `D.bb_event`, the database `bb` is D), and the drop of D removes them.
     pub fn statement(&self, statement: &str) -> String {
         let database = &self.database;
-        let text = filled(statement)
-            .replace("bigbrotr.", &format!("{database}."))
-            .replace("{reads_threads:UInt64}", &self.reads_threads.to_string())
-            .replace(
-                "{quarter_threads:UInt64}",
-                &quarter_threads(self.reads_threads).to_string(),
-            );
+        let text = filled(statement).replace("bigbrotr.", &format!("{database}."));
         if database == "bigbrotr" {
             return text;
         }
@@ -783,36 +778,6 @@ impl Target {
     }
 }
 
-/// The statements that replace an object which the reads in flight hold: the CPU resource and the workloads.
-const REPLACES: [&str; 2] = ["CREATE OR REPLACE RESOURCE", "CREATE OR REPLACE WORKLOAD"];
-
-/// Runs `sql`, a statement of a ClickHouse file as `Target::statement` gives it. The resource or a workload that the
-/// engine holds with this same definition stays as it is: also a replace that changes nothing and the reads in flight
-/// wait for each other, for seconds, and a read can end by its time limit (docs/spec/data.md#global-objects). The
-/// engine compares: `create_query` is the statement in its own formatting.
-async fn run_statement(store: &Store, sql: &str) -> Result<(), clickhouse::error::Error> {
-    let ch = store.clickhouse();
-    if REPLACES.iter().any(|r| code(sql).starts_with(r)) {
-        let held: u64 = ch
-            .query(
-                "SELECT count() FROM (SELECT create_query FROM system.resources \
-                 UNION ALL SELECT create_query FROM system.workloads) \
-                 WHERE create_query = replaceOne(formatQuerySingleLine(?), 'CREATE OR REPLACE ', 'CREATE ')",
-            )
-            .bind(sql)
-            .fetch_one()
-            .await?;
-        if held > 0 {
-            return Ok(());
-        }
-    }
-    ch.query_raw(sql)
-        // A user that the file creates takes the password of the engine URL (docs/spec/code.md#isolation).
-        .param("password", &store.ch_password)
-        .execute()
-        .await
-}
-
 /// A statement without its comment lines, trimmed.
 fn code(statement: &str) -> String {
     let lines: Vec<&str> = statement
@@ -833,7 +798,8 @@ async fn apply_clickhouse(store: &Store, m: &Migration, target: &Target) -> Resu
     set_mark(ch, &mark(m)).await?;
     // A heavy file: its schema part only; the rewrite waits for `--confirm` (`Migration::parts`).
     for (i, statement) in statements(m.parts().0).into_iter().enumerate() {
-        run_statement(store, &target.statement(statement))
+        ch.query_raw(&target.statement(statement))
+            .execute()
             .await
             .map_err(ch_error(format!(
                 "migrations/clickhouse/{} statement {}",
@@ -843,11 +809,12 @@ async fn apply_clickhouse(store: &Store, m: &Migration, target: &Target) -> Resu
     }
     ch.query_raw(
         "INSERT INTO schema_migrations (version, name, sha256, applied) \
-         VALUES ({version:UInt32}, {name:String}, {sha256:String}, now64(3))",
+         VALUES ({version:UInt32}, {name:String}, {sha256:String}, fromUnixTimestamp64Milli({applied:Int64}))",
     )
     .param("version", m.version)
     .param("name", m.name)
     .param("sha256", m.sha256())
+    .param("applied", clock::now_ms())
     .execute()
     .await
     .map_err(ch_error(format!(
@@ -872,8 +839,8 @@ async fn apply_postgres(store: &Store, m: &Migration) -> Result<(), Error> {
     let done = async {
         pg.batch_execute(m.parts().0).await?;
         pg.execute(
-            "INSERT INTO schema_migrations (version, name, sha256, applied) VALUES ($1, $2, $3, now())",
-            &[&version, &m.name, &m.sha256()],
+            "INSERT INTO schema_migrations (version, name, sha256, applied) VALUES ($1, $2, $3, $4)",
+            &[&version, &m.name, &m.sha256(), &clock::now()],
         )
         .await?;
         pg.batch_execute("COMMIT").await
@@ -1002,8 +969,7 @@ mod tests {
     }
 
     // Property: a statement names the objects of its engine: `bigbrotr.` the database of the URL, `bb` the views,
-    // which a test database keeps in itself with the prefix `bb_`, `{reads_threads:UInt64}` the number and
-    // `{quarter_threads:UInt64}` half of it; `{restricted_kinds}` the kinds of docs/spec/collect.md#restricted. A name that
+    // which a test database keeps in itself with the prefix `bb_`; `{restricted_kinds}` the kinds of docs/spec/collect.md#restricted. A name that
     // only holds the letters bb is left alone. Source of truth: the layout of docs/spec/data.md#conventions (databases
     // `bigbrotr` and `bb`), read by hand.
     #[test]
@@ -1011,29 +977,22 @@ mod tests {
         let sql = "CREATE DATABASE IF NOT EXISTS bb; GRANT SELECT ON bb.* TO reader; \
                    CREATE VIEW bb.event AS SELECT dictGet('bigbrotr.canon', 'c', 1) FROM bigbrotr.events \
                    JOIN bb.relay USING (x) SETTINGS profile_bb = 'bb_reader', bbx = abb, workload = 'bb'; \
-                   CREATE WORKLOAD reads SETTINGS max_concurrent_threads = {reads_threads:UInt64}; \
-                   CREATE WORKLOAD reads_public SETTINGS max_concurrent_threads = {quarter_threads:UInt64}; \
                    CREATE ROW POLICY OR REPLACE p ON bigbrotr.tags USING kind NOT IN ({restricted_kinds}) TO reader";
         let at = |database: &str| {
             super::Target {
                 database: database.to_owned(),
-                reads_threads: 14,
             }
             .statement(sql)
         };
         assert_eq!(
             at("bigbrotr"),
-            sql.replace("{reads_threads:UInt64}", "14")
-                .replace("{quarter_threads:UInt64}", "7")
-                .replace("{restricted_kinds}", "4, 78, 1059, 30078")
+            sql.replace("{restricted_kinds}", "4, 78, 1059, 30078")
         );
         assert_eq!(
             at("t_1_ab"),
             "CREATE DATABASE IF NOT EXISTS t_1_ab; GRANT SELECT ON t_1_ab.bb_* TO reader; \
              CREATE VIEW t_1_ab.bb_event AS SELECT dictGet('t_1_ab.canon', 'c', 1) FROM t_1_ab.events \
              JOIN t_1_ab.bb_relay USING (x) SETTINGS profile_bb = 'bb_reader', bbx = abb, workload = 't_1_ab'; \
-             CREATE WORKLOAD reads SETTINGS max_concurrent_threads = 14; \
-             CREATE WORKLOAD reads_public SETTINGS max_concurrent_threads = 7; \
              CREATE ROW POLICY OR REPLACE p ON t_1_ab.tags USING kind NOT IN (4, 78, 1059, 30078) TO reader"
         );
     }
@@ -1046,7 +1005,6 @@ mod tests {
         for database in ["bigbrotr", "t_1_ab"] {
             let target = super::Target {
                 database: database.to_owned(),
-                reads_threads: 14,
             };
             assert_eq!(
                 target.written(&target.statement(comment)),
@@ -1056,7 +1014,6 @@ mod tests {
         }
         let test = super::Target {
             database: "t_1_ab".to_owned(),
-            reads_threads: 14,
         };
         assert_eq!(test.views(), ("t_1_ab", "bb_"));
     }

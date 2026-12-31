@@ -1,7 +1,6 @@
 //! The loader of a secret file under the file rules of docs/spec/security.md#secrets: a regular file, owned by the uid
-//! that runs this process, mode 0400 or 0600, at most 4 KiB. The user step reads each `ch_<user>` through it; it is
-//! public so that each reader of a secret file in the binary uses the same rules. A refusal names the rule that the
-//! file breaks, never a byte of the file.
+//! that runs this process, mode 0400 or 0600, at most 4 KiB. Each reader of a secret file in the binary uses it, so the
+//! rules are the same for all. A refusal names the rule that the file breaks, never a byte of the file.
 
 use std::fmt;
 use std::fs::{Metadata, OpenOptions};

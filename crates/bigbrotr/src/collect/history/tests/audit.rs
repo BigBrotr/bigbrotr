@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use bigbrotr_core::doc::{Provenance, Source};
 use bigbrotr_core::sign::Signer;
-use bigbrotr_core::{Access, Kind};
+use bigbrotr_core::{Access, Kind, clock};
 use bigbrotr_jobs::stats::rebuild::{self as statistics, Removed};
 use bigbrotr_query::stats::{self, Range, RelayAsk};
 use bigbrotr_query::{Budget, Collect, Query, Relays};
@@ -207,7 +207,7 @@ async fn walk_gone_rows() {
         .collect();
     sightings_by_writer(&db, &known).await;
     // An earlier session of A did not find the first event, 5 minutes ago.
-    let said = crate::date::now_ms() - 300_000;
+    let said = clock::now_ms() - 300_000;
     let gone = format!(
         "INSERT INTO transitions (created_at, id, relay, at, state, session) \
          VALUES ({}, unhex('{}'), {}, fromUnixTimestamp64Milli(toInt64({said})), 'gone', 1)",

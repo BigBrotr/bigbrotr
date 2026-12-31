@@ -1783,7 +1783,7 @@ async fn missing_piece_of_a_quiet_month() {
 }
 
 // Property (restricted): the SQL users of the roles cannot back up: `collect` and `census` get ACCESS_DENIED from
-// ClickHouse at the named collection, before any write at the target. Source of truth: the grants that migrate gives,
+// ClickHouse at the named collection, before any write at the target. Source of truth: the grants of access.sql,
 // read by the engine.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn role_users_cannot_back_up() {
@@ -3251,6 +3251,7 @@ async fn backup_expiry_keeps_bases() {
     // The record writes its parts with no fsync: the property is what the pieces hold, not how durably the record is
     // written, and with fsync the inserts of each day waited for the disk (#1957).
     let (db, _, _) = setup_in(TempDb::without_fsync().await).await;
+    db.make_views().await;
     let target = target(&db).await;
     let t0 = start();
     let m_start = month(M).start_s();
@@ -3626,7 +3627,6 @@ pub(crate) async fn ranking_run(db: &TempDb, run: u32, converged: bool) {
 async fn ranking(db: &TempDb) -> [Vec<String>; 3] {
     let target = bigbrotr_store::migrations::Target {
         database: db.name().to_owned(),
-        reads_threads: 1,
     };
     let mut out = [const { Vec::new() }; 3];
     for (rows, from) in out.iter_mut().zip([

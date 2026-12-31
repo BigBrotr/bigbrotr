@@ -399,7 +399,8 @@ async fn installed(db: &TempDb, serve: &str) -> (Folder, Vec<(&'static str, Stri
         "secrets/serve_cookie_key",
         &format!("{}\n", SECRETS[1].repeat(8)),
     );
-    // The shared engine gives every user the password of its URL.
+    // The role logs in with this name, and the test engine gives every user the password of its URL.
+    db.real_user("reader_public").await;
     folder.write(
         "secrets/ch_reader_public",
         &format!("{}\n", db.clickhouse_password()),
@@ -882,6 +883,9 @@ async fn secrets_not_logged() {
         stderr.contains("ClickHouse refused the login of reader_public"),
         "{stderr}"
     );
+    // ClickHouse gets the password of the file at its next start, from what `config env` writes.
+    let fix = "bigbrotr config env && docker compose up -d";
+    assert!(stderr.contains(fix), "{stderr}");
     assert!(!stderr.contains(&password), "{stderr}");
 }
 

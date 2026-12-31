@@ -1,5 +1,6 @@
 //! The two halves of the dedupe map and the known read in the stage (docs/spec/collect.md#dedupe-map).
 
+use bigbrotr_core::clock;
 use bigbrotr_store::ops::prune::{self, History, Month};
 use bigbrotr_store::writer::UnsureBodies;
 
@@ -28,7 +29,7 @@ async fn record_with(bytes: u64, events: &[Event]) -> (Vec<String>, usize) {
     }
     let mut run = Run::start(&db, 8, None, Vec::new()).await;
     *write_map(&run.map) = Recent::new(bytes);
-    let now = now_ms();
+    let now = clock::now_ms();
     let mut relays = Vec::new();
     for name in ["a", "b", "c"] {
         relays.push(relay(&db, &format!("wss://{name}.example")).await);
@@ -400,7 +401,7 @@ async fn refetched_body_of_no_stored_id_writes_nothing() {
     let (mut s, mut chain, hub, _toward) = hub_stage(&map);
     hub.refetch(SessionId(3));
     let pruned = &synthetic(1)[0];
-    let body = copy(pruned, RelayId(1), 3, Method::Req, now_ms());
+    let body = copy(pruned, RelayId(1), 3, Method::Req, clock::now_ms());
     s.take(body).await.ok().unwrap();
     assert!(s.next_read(false).await.ok().unwrap().is_some());
     assert_eq!(ids_of(&s.asked), [pruned.id]);
@@ -421,7 +422,7 @@ async fn provenance_pruned_beside_a_running_role() {
     let mut run = Run::start(&db, 8, None, Vec::new()).await;
     let r = relay(&db, "wss://a.example").await;
     let e = &synthetic(1)[0];
-    let now = now_ms();
+    let now = clock::now_ms();
     run.send(open(1, r, Method::Req, "{}", now)).await;
     run.send(copy(e, r, 1, Method::Req, now)).await;
     let sightings = "SELECT count() FROM sightings";

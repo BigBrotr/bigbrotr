@@ -5,7 +5,7 @@
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::policy::BELOW_SINCE;
 use bigbrotr_core::sign::Signer;
-use bigbrotr_core::{Access, Kind};
+use bigbrotr_core::{Access, Kind, clock};
 use bigbrotr_net::actor::Fit;
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
 use bigbrotr_store::coverage::{Given, GivenBefore};
@@ -1501,7 +1501,7 @@ async fn depth_limit_outlives_a_later_failure() {
         });
     }
     let mut writer = db.writer().await;
-    let now = crate::date::now_ms();
+    let now = clock::now_ms();
     testkit::seal(&mut epoch, now, now);
     writer.commit(&epoch).await.unwrap();
     drop(writer);
@@ -1654,7 +1654,7 @@ async fn targets_wait_for_the_read_of_the_start() {
         (&request, r, 120),
     ];
     given_ago(&db, &copies).await;
-    let asked_ago = now_ms() - 240 * 60_000;
+    let asked_ago = clock::now_ms() - 240 * 60_000;
     let last = GivenBefore {
         asked: HashMap::from([(r, asked_ago)]),
         requests: HashMap::new(),
@@ -1668,11 +1668,11 @@ async fn targets_wait_for_the_read_of_the_start() {
         "nothing is known yet"
     );
 
-    checker.hub.requests_before(last, 81, (0, now_ms()));
+    checker.hub.requests_before(last, 81, (0, clock::now_ms()));
     let given = |e: &Event, minutes: i64| Given {
         created_at: e.created_at,
         id: e.id,
-        at_ms: now_ms() - minutes * 60_000,
+        at_ms: clock::now_ms() - minutes * 60_000,
     };
     checker.hub.gave(r, given(&repeated, 90), false);
     let due = checker.due(&check).await.unwrap();
@@ -1698,7 +1698,7 @@ async fn targets_wait_for_the_read_of_the_start() {
 async fn old_requests_leave_room_for_live_ones() {
     let db = crate::record::database().await;
     let r = registered(&db, "wss://r.example").await;
-    let now = now_ms();
+    let now = clock::now_ms();
     let hours_ago = |h: i64| u64::try_from(now / 1_000 - h * 3_600).unwrap();
     let targets: Vec<Event> = (0..20).map(|n| shown_at(NOV_1 + 60 * n)).collect();
     let requests: Vec<Event> = (0..)
@@ -1904,7 +1904,7 @@ async fn ids_of_each_month_from_its_pool() {
     sightings_by_writer_as(&db, &held, Method::Live).await;
 
     let mut c = checker(&db).await;
-    let now = crate::date::now_ms();
+    let now = clock::now_ms();
     let mut sample = async |relay, at: i64| {
         let mut check = november(relay, HashMap::new(), DEC_1);
         check.stretch.window.t_from = OCT_1;
@@ -2191,7 +2191,7 @@ async fn list_of_the_newest(class: ReplayClass, method: &str, kinds: &[u16], sta
         let reader = db.store_as(&db.reader().await).await;
         for (e, replaced) in [(old, true), (new, false)] {
             let id = Input::Hex(e.id);
-            let found = lookup::event(&reader, &id, None, crate::date::now_ms()).await;
+            let found = lookup::event(&reader, &id, None, clock::now_ms()).await;
             assert_eq!(found.unwrap().doc.marks.replaced, replaced);
         }
     }
@@ -2250,7 +2250,7 @@ pub(super) fn deletion(author: usize, at: u64, targets: &[&Event]) -> Event {
 
 /// The record holds each copy as `relay` gave it `minutes` ago.
 async fn given_ago(db: &TempDb, copies: &[(&Event, RelayId, i64)]) {
-    let now = crate::date::now_ms();
+    let now = clock::now_ms();
     let copies: Vec<_> = (copies.iter())
         .map(|&(e, r, minutes)| (e, r, now - minutes * 60_000))
         .collect();

@@ -283,6 +283,33 @@ async fn only_the_days_go_on_past_the_history_guard() {
     assert_eq!(rows, [1, 3, 4]);
 }
 
+// Property: `{sent_ms}` of a block is the time of its send, not that of its caller before the wait for the go-ahead. Source
+// of truth: the clock of the engine in a row that the test writes while the block waits.
+#[tokio::test]
+async fn a_block_has_the_time_of_its_send() {
+    let db = TempDb::new().await;
+    exec(
+        &db,
+        "CREATE TABLE blocks (who String, at Int64) ENGINE = MergeTree ORDER BY at",
+    )
+    .await;
+    let pg = collect(&db).await;
+    let url = db.postgres_url();
+    let job = Job {
+        postgres_url: &url,
+        ..job(&db)
+    };
+    let session = &Session::open(job).await.unwrap();
+    let block = "INSERT INTO blocks SELECT 'block', {sent_ms:Int64}";
+    let block = run::statement(job, session, block, &[], "block");
+    let marker = "INSERT INTO blocks SELECT 'while it waits', toUnixTimestamp64Milli(now64(3))";
+    let sent = held_then_started(&db, &pg, Bulk::Pause, marker, block).await;
+    sent.unwrap();
+    let read = "SELECT argMax(who, (at, who = 'block')) FROM blocks HAVING count() = 2";
+    let last: String = db.clickhouse().query(read).fetch_one().await.unwrap();
+    assert_eq!(last, "block");
+}
+
 // Property: with `bulk = pause` no block starts; the go-ahead starts the first one; a `pause` row written between two
 // blocks holds the second until the next go-ahead. A read (`rows`) and work that a caller begins after `may_start` wait
 // as a block does. Source of truth: the `governor` rows that the test writes, and `system.query_log` as the admin user:

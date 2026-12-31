@@ -211,7 +211,6 @@ mod monitor {
             }
             let names = Target {
                 database: self.db.name().to_owned(),
-                reads_threads: 1,
             };
             self.texts(&names.statement(sql)).await
         }

@@ -2,6 +2,7 @@
 //! it leaves to the next one, what its unserved ids make of its end, and the room of its pieces.
 
 use super::*;
+use bigbrotr_core::clock;
 
 const A: RelayId = RelayId(1);
 /// On the host of `A`.
@@ -165,7 +166,7 @@ async fn an_id_is_asked_by_one_session_first() {
     assert_eq!(of_b, ids(&events[..2]));
     known(&map, &events[..1]);
     assert_eq!(s.metrics.repeated_bytes.get(), 0);
-    let copy = copy(&events[0], B, 8, Method::Req, now_ms());
+    let copy = copy(&events[0], B, 8, Method::Req, clock::now_ms());
     assert!(s.take(copy).await.is_ok());
     assert_eq!(s.metrics.repeated_bytes.get(), 1);
     assert_eq!(bodies(&mut s, 8, Some(&[]), false).await, Next::Done);
@@ -217,7 +218,7 @@ async fn an_open_piece_outlives_a_pause() {
     let (end, unserved) = to_runner(&mut toward);
     assert_eq!((end.missing, end.remote_ids, unserved), (0, 0, false));
     hub.end(SessionId(7));
-    assert!(s.tick(now_ms()).await.is_ok());
+    assert!(s.tick(clock::now_ms()).await.is_ok());
     assert_eq!(s.board.all_waiting(), 2);
     let lists = hub.account().lists(Lists::Neg);
     assert!(lists >= 2 * memory::WAITING, "{lists}");
@@ -598,7 +599,7 @@ async fn live_waits_for_no_memory_of_history() {
         );
     }
     let event = &synthetic(1)[0];
-    let now = now_ms();
+    let now = clock::now_ms();
     assert!(s.take(open(50, B, Method::Live, "{}", now)).await.is_ok());
     assert!(s.take(copy(event, B, 50, Method::Live, now)).await.is_ok());
     let mut copies = 0;
@@ -803,7 +804,7 @@ async fn a_row_waits_for_the_copies_of_the_stopped_session() {
     assert!(need_of(&mut s, 7, ALL, &ids(&events)).await.taken);
     assert_eq!(asked(bodies(&mut s, 7, None, false).await), ids(&events));
     // The body comes, and the relay closes the socket behind it.
-    let body = copy(&events[0], A, 7, Method::Req, now_ms());
+    let body = copy(&events[0], A, 7, Method::Req, clock::now_ms());
     assert!(s.take(body).await.is_ok());
     let (reply, next) = oneshot::channel();
     drop(next);
@@ -832,7 +833,7 @@ async fn a_row_waits_for_the_copies_of_the_stopped_session() {
     assert_eq!((end.status, end.window), (Status::Ok, ALL));
     hub.end(SessionId(8));
     assert!(s.take(Report::SessionEnd(end)).await.is_ok());
-    assert!(s.advance(now_ms() + 10_000).await.is_ok());
+    assert!(s.advance(clock::now_ms() + 10_000).await.is_ok());
     let mut sent = Vec::new();
     while let Some(item) = chain.try_recv() {
         match item {
@@ -862,14 +863,14 @@ async fn an_end_after_the_runner_covers_nothing() {
             let map: SharedMap = Arc::default();
             let (mut s, mut chain, hub, _toward) = hub_stage(&map);
             hub.run(SessionId(8));
-            let session = open(8, A, Method::Neg, filter, now_ms());
+            let session = open(8, A, Method::Neg, filter, clock::now_ms());
             assert!(s.take(session).await.is_ok());
             known(&map, &events);
             assert!(need_of(&mut s, 8, ALL, &ids(&events)).await.taken);
             hub.close();
             let end = Report::SessionEnd(neg_end(8, A, status));
             hands_over(&mut s, end).await;
-            assert!(s.advance(now_ms() + 10_000).await.is_ok());
+            assert!(s.advance(clock::now_ms() + 10_000).await.is_ok());
             let mut rows = Vec::new();
             while let Some(item) = chain.try_recv() {
                 match item {
@@ -933,7 +934,7 @@ async fn an_audit_shares_no_piece() {
     let expired: Vec<EventId> = (10..22).map(made_up).collect();
     let revisit = |n| {
         let filter = r#"{"revisit":true}"#;
-        open(n, A, Method::Neg, filter, now_ms())
+        open(n, A, Method::Neg, filter, clock::now_ms())
     };
     hub.run(SessionId(1));
     assert!(s.take(revisit(1)).await.is_ok());
@@ -947,7 +948,7 @@ async fn an_audit_shares_no_piece() {
     for (n, status) in [(2, Status::Ok), (3, Status::Inconsistent)] {
         hub.run(SessionId(n));
         let filter = r#"{"revisit":true,"audit":true}"#;
-        let audit = open(n, A, Method::Neg, filter, now_ms());
+        let audit = open(n, A, Method::Neg, filter, clock::now_ms());
         assert!(s.take(audit).await.is_ok());
         let listed = [ids(&events), expired.clone()].concat();
         // Refused for its size, taken, and compared once more for the ids that did not come.
@@ -977,7 +978,7 @@ async fn an_audit_shares_no_piece() {
                 let first = asked(bodies(&mut s, n, None, false).await);
                 assert_eq!(first.len(), listed.len());
                 for e in &events {
-                    let body = copy(e, A, n, Method::Req, now_ms());
+                    let body = copy(e, A, n, Method::Req, clock::now_ms());
                     assert!(s.take(body).await.is_ok());
                 }
                 let mut next = Next::Ask(first);
@@ -1121,7 +1122,7 @@ async fn a_served_target_is_not_gone() {
     let n = 2;
     hub.run(SessionId(n));
     let filter = r#"{"revisit":true,"audit":true}"#;
-    let audit = open(n, A, Method::Neg, filter, now_ms());
+    let audit = open(n, A, Method::Neg, filter, clock::now_ms());
     assert!(s.take(audit).await.is_ok());
     let have = Report::Have {
         session: SessionId(n),
@@ -1152,7 +1153,7 @@ async fn a_served_target_is_not_gone() {
     let came = |i: u8, outcome| CheckedId {
         id: made_up(i),
         outcome,
-        asked_ms: now_ms(),
+        asked_ms: clock::now_ms(),
     };
     let targets = Report::Targets {
         session: SessionId(n),

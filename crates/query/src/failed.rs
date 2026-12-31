@@ -1,10 +1,8 @@
 //! What an answer says of a statistics table whose last run failed (docs/spec/statistics.md#failed): maintain writes the
 //! list into its status row at each tick, and every surface reads it there.
 
-use std::time::SystemTime;
-
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{DISCOVERY, FailedTable, FirstCount, Missing, MissingWord};
-use bigbrotr_core::unix_ms;
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus};
 
@@ -102,7 +100,7 @@ impl Query {
         match roles.await {
             Ok(Ok(roles)) => {
                 let maintain = roles.iter().find(|r| r.role == Role::Maintain);
-                Failures::of(maintain, unix_ms(SystemTime::now()))
+                Failures::of(maintain, clock::now_ms())
             }
             _ => Failures {
                 unknown: Some(MissingWord::NotRead),
@@ -131,7 +129,7 @@ impl Query {
             ..first
         };
         match failed {
-            Some(failed) => with(first, failed, unix_ms(SystemTime::now())),
+            Some(failed) => with(first, failed, clock::now_ms()),
             None => first,
         }
     }
@@ -157,6 +155,8 @@ fn with(first: FirstCount, failed: FailedTable, now_ms: i64) -> FirstCount {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+
+    use std::time::SystemTime;
 
     use bigbrotr_core::doc::{FailedWhy, Period};
     use bigbrotr_store::pg::rows::role_status::State;

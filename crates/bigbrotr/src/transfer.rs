@@ -4,8 +4,8 @@
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::path::Path;
-use std::time::SystemTime;
 
+use bigbrotr_core::clock;
 use bigbrotr_core::shell_word;
 use bigbrotr_core::sign::Signer;
 use bigbrotr_jobs::io::{self, IoCmd, Name, export, import, refetch};
@@ -65,7 +65,7 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
             disk_free_min: config.disk_free_min.of_store(),
             turns: None,
         };
-        let now_ms = bigbrotr_core::unix_ms(SystemTime::now());
+        let now_ms = clock::now_ms();
         match cmd {
             IoCmd::Export(cmd) => {
                 let version = bigbrotr_net::VERSION;
@@ -110,7 +110,7 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
                 let run = refetch::Run {
                     job,
                     policy: config.kinds.policy(),
-                    now: SystemTime::now(),
+                    now: clock::now(),
                 };
                 let work = Box::pin(cmd.run(run));
                 match interrupt::until(interrupt::ctrl_c(), work).await {

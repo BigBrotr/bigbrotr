@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::testkit::TempDb;
 
-use super::{Project, healthcheck, read, root, until};
+use super::{Project, read, root, until};
 
 /// The `test` of the PostgreSQL healthcheck of the dev compose.yaml, as Compose reads it.
 fn dev_health() -> Vec<String> {
@@ -30,6 +30,23 @@ fn dev_health() -> Vec<String> {
     );
     let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     serde_json::from_value(doc["services"]["postgres"]["healthcheck"]["test"].clone()).unwrap()
+}
+
+/// The `healthcheck:` line of the service `name` in a Compose text whose services are indented by two spaces.
+fn healthcheck<'a>(text: &'a str, name: &str) -> &'a str {
+    let service = text
+        .split(&format!("\n  {name}:"))
+        .nth(1)
+        .unwrap_or_else(|| panic!("no service {name}"));
+    // The lines of the service: up to the next line indented by less than four spaces.
+    let line = service
+        .lines()
+        .skip(1)
+        .take_while(|l| l.is_empty() || l.starts_with("    "))
+        .map(str::trim)
+        .find(|l| l.starts_with("healthcheck: {"))
+        .unwrap_or_else(|| panic!("{name} has no one-line healthcheck"));
+    &line[..=line.rfind('}').unwrap()]
 }
 
 /// The `test` of the PostgreSQL healthcheck of the release compose.yaml in docs/spec/deploy.md#compose-yaml.

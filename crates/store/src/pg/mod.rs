@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_core::{Class, EventId, RelayId, SessionId};
+use bigbrotr_core::{Class, EventId, RelayId, SessionId, clock};
 use tokio::sync::Mutex;
 use tokio_postgres::{Client, GenericClient, Row};
 
@@ -113,7 +113,7 @@ impl Store {
     /// (`host_id`), which `Epoch::push_check` refuses.
     pub async fn relay_host(&self, url: &RelayUrl, source: &str) -> Result<(RelayId, u32), Error> {
         let at = "enter a relay row";
-        let now = SystemTime::now();
+        let now = clock::now();
         let (mut slot, seen) = self.pg_tx.lock().await;
         // The transaction finds the row that a first run committed: after an end of its connection it runs again whole.
         let (id, host) = slot

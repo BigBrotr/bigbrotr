@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::clock;
 use bigbrotr_core::sign::{Signer, may_sign};
 use bigbrotr_core::url::{Network, canonical};
 use bigbrotr_net::auth::Identity;
@@ -48,7 +49,7 @@ impl Reach<'_> {
             return Ok(None);
         };
         let coordination = Coordination::connect(pg).await?;
-        let first = offset_of(&coordination.role_statuses().await?, SystemTime::now());
+        let first = offset_of(&coordination.role_statuses().await?, clock::now());
         let (offset, now) = watch::channel(first);
         let tally = tally.clone();
         tally.clock(first.filter(|s| !may_sign(Some(*s))));
@@ -57,7 +58,7 @@ impl Reach<'_> {
                 tokio::time::sleep(CLOCK_EVERY).await;
                 // A read that fails leaves the last offset.
                 if let Ok(rows) = coordination.role_statuses().await {
-                    let new = offset_of(&rows, SystemTime::now());
+                    let new = offset_of(&rows, clock::now());
                     tally.clock(new.filter(|s| !may_sign(Some(*s))));
                     offset.send_replace(new);
                 }

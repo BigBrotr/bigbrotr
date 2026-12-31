@@ -22,7 +22,7 @@ async fn ended<T: Send + 'static>(
     tokio::task::spawn_blocking(move || runtime.enable_all().build().unwrap().block_on(test)).await
 }
 
-// Property: the user collect that the migration creates can insert into events and cannot drop it.
+// Property: the user collect of a pair can insert into events and cannot drop it.
 // Source of truth: the grants of docs/spec/code.md#isolation (SELECT and INSERT, no DROP) and the ClickHouse access
 // error code 497, ACCESS_DENIED.
 #[tokio::test]
@@ -56,9 +56,9 @@ async fn collect_user_cannot_drop() {
     assert_eq!(rows, 1);
 }
 
-// Property: 16 pairs made at once all migrate; their removal leaves the shared users and every other database alone,
-// and leaves none of the 16. Source of truth: system.users, system.databases, pg_roles and pg_database, read
-// through a 17th pair that lives on.
+// Property: 16 pairs made at once all migrate; their removal leaves the role of PostgreSQL and every other database alone,
+// and leaves none of the 16. Source of truth: system.databases, pg_roles and pg_database, read through a 17th pair that
+// lives on.
 #[tokio::test]
 async fn parallel_databases() {
     let probe = TempDb::new().await;
@@ -86,13 +86,6 @@ async fn parallel_databases() {
     .await
     .unwrap();
 
-    let users: u64 = probe
-        .clickhouse()
-        .query("SELECT count() FROM system.users WHERE name = 'collect'")
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(users, 1, "the ClickHouse user collect");
     let roles: i64 = probe
         .postgres()
         .query_one(
@@ -403,147 +396,30 @@ async fn users(db: &TempDb, name: &str) -> Vec<String> {
     .await
 }
 
-// Property: the two readers of a test have what `reader` and `reader_public` have in the test database and nothing
-// more: the same grants, each on this database; the same roles; the same settings profiles, in their order; the same
-// login (storage, the kind of password, the hosts, the default roles). Each logs in with the password of the engine
-// URL, as the current user of its queries, and reads the record. Two calls at once give the same user. Source of truth:
-// system.grants, system.role_grants, system.settings_profile_elements and system.users for the shared users, which
-// migrate made in this database (docs/spec/api.md#sql-limits, docs/spec/code.md#isolation).
+// Property: two calls at once make one reader, which logs in with the password of the engine URL, as the current user of
+// its queries, and reads the record. What rights it has: `access::a_test_pair_has_these_rights` of the schema tests. Source
+// of truth: the engine.
 #[tokio::test]
-async fn reader_has_what_reader_has() {
+async fn a_reader_is_made_once() {
     let db = TempDb::new().await;
-    // Race: two calls at once.
-    let (user, again) = tokio::join!(db.reader(), db.reader());
-    assert_eq!(again, user);
-    has_what(&db, &user, "reader").await;
-    let (user, again) = tokio::join!(db.reader_public(), db.reader_public());
-    assert_eq!(again, user);
-    has_what(&db, &user, "reader_public").await;
-}
-
-/// Asserts that `user` has in the database of `db`, and only there, what the shared user `role` has in it, and reads
-/// the record with the password of the engine URL.
-async fn has_what(db: &TempDb, user: &str, role: &str) {
-    assert_eq!(user, db.own(role));
-
-    let grants = "SELECT toString(tuple(access_type, database, table, column, is_partial_revoke, grant_option)) \
-                  FROM system.grants WHERE user_name = ? ORDER BY 1";
-    let mine = access(db, grants, user).await;
-    let of_role: Vec<String> = db
-        .clickhouse()
-        .query(
-            "SELECT toString(tuple(access_type, database, table, column, is_partial_revoke, grant_option)) \
-             FROM system.grants WHERE user_name = ? AND database = ? ORDER BY 1",
-        )
-        .bind(role)
-        .bind(db.name())
-        .fetch_all()
-        .await
-        .unwrap();
-    assert!(!mine.is_empty());
-    assert_eq!(mine, of_role, "grants");
-    same_but_grants(db, user, role).await;
-
-    let reader = db.clickhouse_as(user);
-    let me: String = reader
-        .query("SELECT currentUser()")
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(me, user);
-    let events: u64 = reader
-        .query("SELECT count() FROM events")
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(events, 0);
-}
-
-/// Asserts that `user` has the roles, the settings profiles and the login of `shared`.
-async fn same_but_grants(db: &TempDb, user: &str, shared: &str) {
-    for (what, sql) in [
+    for (role, made) in [
+        ("reader", tokio::join!(db.reader(), db.reader())),
         (
-            "roles",
-            "SELECT toString(tuple(granted_role_name, granted_role_is_default, with_admin_option)) \
-             FROM system.role_grants WHERE user_name = ? ORDER BY 1",
-        ),
-        (
-            "profiles",
-            "SELECT toString(tuple(index, inherit_profile, setting_name, value, min, max, writability)) \
-             FROM system.settings_profile_elements WHERE user_name = ? ORDER BY index",
-        ),
-        (
-            "login",
-            "SELECT toString(tuple(storage, auth_type, valid_until, host_ip, host_names, host_names_regexp, \
-             host_names_like, default_roles_all, default_roles_list, default_roles_except, grantees_any, \
-             grantees_list, grantees_except, default_database)) FROM system.users WHERE name = ?",
+            "reader_public",
+            tokio::join!(db.reader_public(), db.reader_public()),
         ),
     ] {
-        let mine = access(db, sql, user).await;
-        assert_eq!(mine, access(db, sql, shared).await, "{user}: {what}");
-        assert_eq!(mine.is_empty(), what == "roles", "{user}: {what}");
-    }
-}
-
-// Property: the `collect` and the `census` of a migrated pair have on its database what `migrate` gives the shared user
-// of that name on a database, no grant on another one, and no system table that the shared user has not; the same
-// roles, profiles and login; and the shared users have no grant on that database, so no user holds more grants when
-// more tests run. A pair that the test migrates itself has the shared users, as an installation. Source of
-// truth: system.grants of the shared users on a pair that `migrate` alone made, and the system tables of `access`.
-#[tokio::test]
-async fn users_of_a_pair_have_what_the_roles_have() {
-    /// The database and the text of each grant of `user`.
-    async fn grants(db: &TempDb, user: &str) -> Vec<(String, String)> {
-        db.clickhouse()
-            .query(
-                "SELECT ifNull(database, ''), \
-                 toString(tuple(access_type, table, column, is_partial_revoke, grant_option)) AS grant \
-                 FROM system.grants WHERE user_name = ? ORDER BY grant",
-            )
-            .bind(user)
-            .fetch_all()
-            .await
-            .unwrap()
-    }
-    fn on<'a>(grants: &'a [(String, String)], database: &str) -> Vec<&'a str> {
-        let of = grants.iter().filter(|(d, _)| d == database);
-        of.map(|(_, grant)| grant.as_str()).collect()
-    }
-    let (db, alone) = tokio::join!(TempDb::new(), TempDb::unmigrated());
-    migrate(alone.store(), Mode::Apply).await.unwrap();
-    for role in ["collect", "census"] {
-        let user = db.user(role);
-        assert_eq!(user, db.own(role));
-        assert_eq!(alone.user(role), role);
-        let mine = grants(&db, &user).await;
-        let shared = grants(&db, role).await;
-        let (record, system) = (on(&mine, db.name()), on(&mine, "system"));
-        assert!(!record.is_empty(), "{role}");
-        assert_eq!(record, on(&shared, alone.name()), "{role}");
-        assert_eq!(on(&shared, db.name()), [""; 0], "{role}");
-        assert_eq!(mine.len(), record.len() + system.len(), "{user}: {mine:?}");
-        // The shared server can keep a grant on a system table that the file had before.
-        let of_role = on(&shared, "system");
-        assert!(system.iter().all(|g| of_role.contains(g)), "{system:?}");
-        // The census reads only what the proof of the disk reads (docs/spec/flow.md#one-sync).
-        let proof = ["asynchronous_metrics", "disks", "storage_policies"];
-        let of_proof = |g: &&str| proof.iter().any(|t| g.contains(&format!("'{t}'")));
-        let read = system.iter().filter(|g| of_proof(g)).count();
-        assert_eq!(read, proof.len(), "{role}: {system:?}");
-        assert_eq!(read == system.len(), role == "census", "{system:?}");
-        same_but_grants(&db, &user, role).await;
-        let me: String = db
-            .clickhouse_as(role)
-            .query("SELECT currentUser()")
-            .fetch_one()
-            .await
-            .unwrap();
-        assert_eq!(me, user);
+        let (user, again) = made;
+        assert_eq!([&user, &again], [&db.own(role); 2]);
+        let sql = "SELECT currentUser(), count() FROM events";
+        let read = db.clickhouse_as(&user).query(sql).fetch_one().await;
+        let (me, events): (String, u64) = read.unwrap();
+        assert_eq!((me, events), (user, 0));
     }
 }
 
 // Property: the drop of a pair leaves no database whose name starts with its name, in either engine, no user of the pair,
-// also none that the test made by hand, and no grant on one of them, also of a shared user; and the pair beside it stays
+// also none that the test made by hand, and no grant on one of them, also of another user; and the pair beside it stays
 // whole. The companions are those that `backup verify` leaves and that a killed `backup run` leaves. Source of truth:
 // the system tables of both engines, read through the pair beside it.
 #[tokio::test]
@@ -576,7 +452,7 @@ async fn drop_leaves_nothing_of_its_name() {
     for sql in [
         format!("CREATE DATABASE {companion}"),
         format!("CREATE TABLE {companion}.x (a UInt8) ENGINE = MergeTree ORDER BY a"),
-        format!("GRANT SELECT ON {companion}.* TO census"),
+        format!("GRANT SELECT ON {companion}.* TO canon_loader"),
     ] {
         db.clickhouse().query(&sql).execute().await.unwrap();
     }
@@ -602,9 +478,7 @@ async fn drop_leaves_nothing_of_its_name() {
         .chain(roles.map(|r| format!("grant on {name} to {}", db.own(r))))
         .chain([
             format!("grant on {name} to canon_loader"),
-            format!("grant on {name} to reader"),
-            format!("grant on {name} to reader_public"),
-            format!("grant on {name}_verify to census"),
+            format!("grant on {name}_verify to canon_loader"),
         ])
         .collect();
     made.sort();
@@ -718,18 +592,4 @@ async fn reader_leaves_no_user() {
         !users(&probe, "").await.contains(&user[0]),
         "after the panic"
     );
-}
-
-// Property: a reader is made only of a migrated pair. It takes the settings profiles that migrate makes for the whole
-// server, so on an unmigrated pair it would be made only where an earlier test had migrated, and on a fresh engine
-// its CREATE USER fails with code 180 (THERE_IS_NO_PROFILE). The call fails on every engine, says what to use, and
-// makes no user. Source of truth: system.users, read while the pair lives.
-#[tokio::test]
-async fn reader_needs_a_migrated_pair() {
-    let db = TempDb::unmigrated().await;
-    let asked = AssertUnwindSafe(db.reader()).catch_unwind().await;
-    let e = asked.unwrap_err();
-    let e = e.downcast_ref::<String>().map_or("", String::as_str);
-    assert!(e.contains("needs a migrated pair (TempDb::new)"), "{e}");
-    assert_eq!(users(&db, &db.own("")).await, [""; 0]);
 }

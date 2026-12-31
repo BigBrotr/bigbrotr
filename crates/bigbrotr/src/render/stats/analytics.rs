@@ -360,7 +360,8 @@ impl Paged for SelectiveAbsenceDoc {
         let cells = || self.authors.iter().flatten();
         let row = |i: &SelectiveAbsence| {
             let mut row = vec![inert_line(&i.month), i.kind.to_string()];
-            row.extend([i.expected, i.refused_or_never].map(|n| count(style, n)));
+            row.push(count(style, i.expected));
+            row.push(or_dash(i.refused_or_never, |n| count(style, n)));
             row.push(or_dash(i.removed, |n| count(style, n)));
             row.push(count(style, i.audited));
             row.push(or_dash(i.missing_share, |part| share(style, part)));
@@ -368,7 +369,7 @@ impl Paged for SelectiveAbsenceDoc {
             if !style.tty {
                 let limit = i.stated_limit.as_ref();
                 row.extend([
-                    i.authors_standing_out.to_string(),
+                    or_dash(i.authors_standing_out, |n| n.to_string()),
                     or_dash(limit, |l| l.payment_required.to_string()),
                     or_dash(limit, |l| l.restricted_writes.to_string()),
                     or_dash(limit, |l| l.min_pow_difficulty.to_string()),
@@ -378,14 +379,15 @@ impl Paged for SelectiveAbsenceDoc {
             // the word of a number that is not there has a line, as beside the largest numbers a cell has no room for it
             let label = |field: &str| why(&i.missing, field).map(MissingWord::label);
             row.extend(label("removed").map(|said| match label("missing_share") {
-                Some(_) => format!("removed and missing: {said}"),
+                Some(_) => format!("never served, removed and missing: {said}"),
                 None => format!("removed: {said}"),
             }));
             row.extend(i.stated_limit.as_ref().map(stated));
             let of = |c: &&AuthorCell| c.month == i.month && c.relay == i.relay && c.kind == i.kind;
             let shown: Vec<String> = cells().filter(of).take(AUTHORS).map(author).collect();
             let shown_number = u64::try_from(shown.len()).unwrap_or(u64::MAX);
-            let more = i.authors_standing_out.saturating_sub(shown_number);
+            let more = i.authors_standing_out.unwrap_or_default();
+            let more = more.saturating_sub(shown_number);
             row.extend(shown);
             row.extend((more > 0).then(|| format!("… {} more authors", thousands(more))));
             row

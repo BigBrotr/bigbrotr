@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use bigbrotr_core::time::unix_ms;
+use bigbrotr_core::clock;
 use clickhouse::error::{Error, Result};
 use clickhouse::query::{BytesCursor, RowCursor};
 use clickhouse::sql::Bind;
@@ -134,7 +134,7 @@ impl Refusals {
 
     fn wait(&self, part: &'static str) -> Waiting {
         let id = self.0.next.fetch_add(1, Ordering::Relaxed);
-        lock(&self.0.waiting).insert(id, (part, unix_ms(SystemTime::now())));
+        lock(&self.0.waiting).insert(id, (part, clock::now_ms()));
         Waiting {
             refusals: self.clone(),
             id,

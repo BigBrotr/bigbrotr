@@ -1,6 +1,6 @@
 //! `restore` from the service s3 of compose.yaml into a second database pair (docs/spec/deploy.md#restore). The pair
 //! of the backup is A, the empty pair is B. The truths: the rows written into A here, the manifests at the target,
-//! `count()` on B with SQL written here, `doctor` of B, and the login of a SQL user with the password of its secret file.
+//! `count()` on B with SQL written here, and `doctor` of B.
 
 use std::future::pending;
 use std::num::NonZeroU16;
@@ -84,66 +84,6 @@ impl Drop for Folder {
     }
 }
 
-/// The SQL user of the user step of a test, `TempDb::own("step")`, with its secret file in `secrets`, dropped when the
-/// test ends: SQL users are global on the shared engine, so no test sets the password of `collect`, `census` or
-/// `reader`.
-pub(crate) struct User {
-    name: String,
-    password: String,
-    ch: clickhouse::Client,
-}
-
-impl User {
-    pub(crate) fn new(b: &TempDb, secrets: &Folder) -> User {
-        let name = b.own("step");
-        let password = format!("pw{}", rand_hex());
-        // The file rules of docs/spec/security.md#secrets: `write` leaves mode 0666 less the umask.
-        let file = secrets.0.join(format!("ch_{name}"));
-        std::fs::write(&file, format!("{password}\n")).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        User {
-            name,
-            password,
-            ch: b.clickhouse().clone(),
-        }
-    }
-
-    /// The answer of `SELECT 1` as this user with `password`.
-    async fn logs_in(&self, password: &str) -> bool {
-        let url = std::env::var("BB_TEST_CLICKHOUSE")
-            .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
-        let host = url.rsplit_once('@').map_or(url.as_str(), |(_, h)| h);
-        let scheme = url.split_once("://").map_or("http", |(s, _)| s);
-        clickhouse::Client::default()
-            .with_url(format!("{scheme}://{host}"))
-            .with_user(&self.name)
-            .with_password(password)
-            .query("SELECT 1")
-            .fetch_one::<u8>()
-            .await
-            .is_ok()
-    }
-}
-
-impl Drop for User {
-    fn drop(&mut self) {
-        let (name, ch) = (self.name.clone(), self.ch.clone());
-        let _ = std::thread::spawn(move || {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(ch.query(&format!("DROP USER IF EXISTS `{name}`")).execute())
-        })
-        .join();
-    }
-}
-
-fn rand_hex() -> String {
-    use std::hash::{BuildHasher, RandomState};
-    format!("{:016x}", RandomState::new().hash_one(std::process::id()))
-}
-
 /// A, with a record of 20 signed events in each of 2024-11 and 2024-12, a `config_log` row with provenance `all`, a
 /// `prune_log` row `done`, an import with id 3, two `samples` rows, a run of the ranking and 3 random rows in each table
 /// of `RANDOM`: every record table holds rows.
@@ -224,18 +164,11 @@ fn want(m: &Manifest) -> Vec<(String, String, u64)> {
         .collect()
 }
 
-fn plan_of<'a>(
-    id: &'a str,
-    secrets: &'a Folder,
-    users: &'a [&'a str],
-    config_out: &'a Path,
-) -> Restore<'a> {
+fn plan_of<'a>(id: &'a str, config_out: &'a Path) -> Restore<'a> {
     Restore {
         id,
         from: None,
         confirm: Some(id),
-        secrets: &secrets.0,
-        users,
         config_out,
         lock_wait: Duration::from_secs(5),
         s3_tries: 12,
@@ -325,14 +258,9 @@ pub(crate) async fn through(
     target: &Target,
     id: &str,
 ) -> Result<RestoreDoc, Error> {
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(b, &secrets);
-    let users = [user.name.as_str()];
+    let out = Folder::new(&format!("{}_out", b.name()));
     let toml = out.0.join("bigbrotr.toml.restored");
-    restore::run(store, target, &plan_of(id, &secrets, &users, &toml)).await
+    restore::run(store, target, &plan_of(id, &toml)).await
 }
 
 /// The rows of every table of the PostgreSQL schema of `db`, by name.
@@ -455,18 +383,11 @@ async fn backup_of_other_schema_files_is_refused() {
             .unwrap();
 
         let b = TempDb::unmigrated().await;
-        let (secrets, out) = (
-            Folder::new(&format!("{}_secrets", b.name())),
-            Folder::new(&format!("{}_out", b.name())),
-        );
+        let out = Folder::new(&format!("{}_out", b.name()));
         let toml = out.0.join("bigbrotr.toml.restored");
-        let e = restore::run(
-            b.store(),
-            &target,
-            &plan_of(&backup.id, &secrets, &[], &toml),
-        )
-        .await
-        .unwrap_err();
+        let e = restore::run(b.store(), &target, &plan_of(&backup.id, &toml))
+            .await
+            .unwrap_err();
         let refused = matches!(&e, Error::RestoreRefused { reason, fix } if says(reason, fix) && of_its_build(fix));
         assert!(refused && e.exit_code() == 2, "{case}: restore: {e}");
         assert_eq!(objects(&b).await, (0, 0, 0), "{case}: restore wrote");
@@ -497,26 +418,17 @@ async fn backup_of_other_schema_files_is_refused() {
 
 // Property (test `backup_verify_restores_counts`, docs/spec/deploy.md#restore): a backup of A with rows in every record
 // table, whose settings are no more those of the schema files because maintain wrote `disk_free_min` into them,
-// restored into an empty B whose SQL user takes a new password from its secret file: each partition of each table holds
+// restored into an empty B: each partition of each table holds
 // the rows of the manifest, each PostgreSQL table the rows of its file, `job` beside them the mark of the restore and
 // the time that the next NIP-85 signing comes after (docs/spec/nip85.md#signing), `doctor` of B exits 0 with every
 // invariant 0 and no snapshot of the parts of A, whose block numbers are not those of B, `migrate` needs no backup
-// before the next migration, the user logs in with the new password only, and neither the document, its text nor the
-// query log of the server holds the password. The log is read once it holds the two statements that set the password:
-// ClickHouse adds the row of a statement after its answer, so a missing row would pass unseen (#1935). Source of truth:
-// the rows written into A, the manifest, count() on B, the login and the query log of the server.
+// before the next migration. Source of truth: the rows written into A, the manifest and count() on B.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backup_verify_restores_counts() {
     let a = seeded().await;
     let set = apply_engine_setting(a.store(), DiskFreeMin::Bytes(1)).await;
     assert!(set.unwrap().contains(&"sessions".to_owned()));
     let target = target(&a).await;
-    let since: u32 = a
-        .clickhouse()
-        .query("SELECT toUnixTimestamp(now())")
-        .fetch_one()
-        .await
-        .unwrap();
     let parts = bigbrotr_store::ops::compact::snapshot(a.store()).await;
     assert!(parts.unwrap() > 0);
     // The daily backup ran on the old host: the one of the new host is due at once.
@@ -556,14 +468,9 @@ async fn backup_verify_restores_counts() {
 
     let mut b = TempDb::unmigrated().await;
     b.sync_with(|| Ok(()));
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let users = [user.name.as_str()];
+    let out = Folder::new(&format!("{}_out", b.name()));
     let toml = out.0.join("bigbrotr.toml.restored");
-    let r = plan_of(&backup.id, &secrets, &users, &toml);
+    let r = plan_of(&backup.id, &toml);
     let doc = restore_into(&b, &target, &r).await;
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&b, &m).await, want(&m));
@@ -655,36 +562,11 @@ async fn backup_verify_restores_counts() {
     assert_eq!(planned.backup.result, BackupResult::Restored);
     assert_eq!(planned.backup.id.as_deref(), Some(backup.id.as_str()));
 
-    assert!(user.logs_in(&user.password).await);
-    assert!(!user.logs_in("bigbrotr").await);
     let json = serde_json::to_string(&doc).unwrap();
     assert!(
         json.starts_with("{\"format\":\"bigbrotr.restore/1\",\"ok\":true,"),
         "{json}"
     );
-    assert!(!json.contains(&user.password));
-    let set: Vec<String> = b
-        .query_log(
-            &format!(
-                "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-                 AND (startsWith(query, 'CREATE USER IF NOT EXISTS {0} ') OR startsWith(query, 'ALTER USER {0} '))",
-                user.name
-            ),
-            2,
-        )
-        .await;
-    assert_eq!(set.len(), 2, "the statements that set the password");
-    let leaks: u64 = b
-        .clickhouse()
-        .query(&format!(
-            "SELECT count() FROM system.query_log WHERE event_time >= toDateTime({since}) \
-             AND position(hex(query), '{}') > 0",
-            hex::encode_upper(&user.password)
-        ))
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(leaks, 0, "the query log holds the password");
     clean(&target).await;
 }
 
@@ -703,14 +585,9 @@ async fn an_alias_counts_with_its_relay() {
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let b = TempDb::unmigrated().await;
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let users = [user.name.as_str()];
+    let out = Folder::new(&format!("{}_out", b.name()));
     let toml = out.0.join("bigbrotr.toml.restored");
-    restore_into(&b, &target, &plan_of(&backup.id, &secrets, &users, &toml)).await;
+    restore_into(&b, &target, &plan_of(&backup.id, &toml)).await;
     let relays: Vec<(u32, u64)> = b
         .clickhouse()
         .query(
@@ -737,14 +614,9 @@ async fn refuses_non_empty() {
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let b = TempDb::with_views().await;
     canon_loader(&b).await;
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let users = [user.name.as_str()];
+    let out = Folder::new(&format!("{}_out", b.name()));
     let toml = out.0.join("bigbrotr.toml.restored");
-    let r = plan_of(&backup.id, &secrets, &users, &toml);
+    let r = plan_of(&backup.id, &toml);
     let mut t = Cases::default();
 
     t.case("the SQL user collect restores");
@@ -761,7 +633,6 @@ async fn refuses_non_empty() {
         .await
         .unwrap();
     t.eq(rows, 0);
-    t.ok(!user.logs_in(&user.password).await, "the user step ran");
 
     t.case("ClickHouse holds a row");
     b.clickhouse()
@@ -1050,14 +921,9 @@ async fn rows_written_during_the_backup() {
     let m = manifest(&target, &backup.id).await;
     assert_eq!(m.epoch.insert_day, Some(cut));
     let b = TempDb::unmigrated().await;
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let users = [user.name.as_str()];
+    let out = Folder::new(&format!("{}_out", b.name()));
     let toml = out.0.join("bigbrotr.toml.restored");
-    let r = plan_of(&backup.id, &secrets, &users, &toml);
+    let r = plan_of(&backup.id, &toml);
     let owner = format!("{}_own", b.name());
     let pg = b.postgres();
     pg.batch_execute(&format!(
@@ -1078,20 +944,6 @@ async fn rows_written_during_the_backup() {
 
     t.case("an event without sighting");
     t.eq(doc.orphans_removed, 1);
-    // How large the parts of this check are goes by its limit (`doctor::open_days_read_in_parts`).
-    let counts: Vec<(String, String)> = b
-        .query_log(
-            "SELECT Settings['max_memory_usage'], assumeNotNull(toString(least(8000000000, intDiv(( \
-                 SELECT toUInt64(value) FROM system.server_settings WHERE name = 'max_server_memory_usage'), 2)))) \
-             FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-               AND startsWith(query, 'SELECT toUInt16(bitAnd(') AND has(tables, concat(current_database, '.events'))",
-            1,
-        )
-        .await;
-    t.ok(!counts.is_empty(), "the events are read in no parts");
-    for (limit, half) in counts {
-        t.eq(limit, half);
-    }
     let planted = [&orphan, &later, &kept, &pruned].map(|e| hex::encode(e.id.0));
     for table in ["events", "transitions"] {
         let left: Vec<String> = b
@@ -1218,6 +1070,69 @@ async fn rows_written_during_the_backup() {
     clean(&target).await;
 }
 
+// Property: what a restore removes at its end takes no more memory than one job may, however many events one insert day has
+// in one second, as those of an import that had not ended. Of 600,000 those with no sighting go, and with them one of
+// another month; those with one stay, whatever the day of that sighting is. One read for the whole day needs 170 MB, and
+// a job has 100 MB here. Source of truth: the rows written here, and the memory that ClickHouse counts for each
+// statement and for each part that it writes again.
+#[tokio::test]
+async fn a_large_day_after_the_cut() {
+    const EVENTS: u64 = 600_000;
+    const LIMIT: u64 = 100_000_000;
+    let a = seeded().await;
+    let cut: i32 = a
+        .postgres()
+        .query_one("SELECT max(ins) FROM batch", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let before = rows_of(&a, "events").await;
+    for sql in [
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+             SELECT 1, SHA256('author'), if(number = 7, {NOV}, {DEC}), SHA256(toString(number)), 'lean', {cut} \
+             FROM numbers({EVENTS})"
+        ),
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT {DEC}, SHA256(toString(number)), 1, 'live', 0, now64(3), {cut} - 1 + number % 3, 1 \
+             FROM numbers({EVENTS}) WHERE number % 100000 != 7"
+        ),
+    ] {
+        a.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let target = target(&a).await;
+    let id = run(a.store(), &target, plan(start())).await.unwrap().id;
+    let b = TempDb::unmigrated().await;
+    let out = Folder::new(&format!("{}_out", b.name()));
+    let toml = out.0.join("bigbrotr.toml.restored");
+    let limit = format!("max_threads = 2, max_untracked_memory = 0, max_memory_usage = {LIMIT}");
+    let store = b.store_limited(&limit).await;
+    let doc = restore::run(&store, &target, &plan_of(&id, &toml))
+        .await
+        .unwrap();
+    assert_eq!(doc.orphans_removed, 6);
+    let left = b
+        .clickhouse()
+        .query("SELECT count() FROM events")
+        .fetch_one::<u64>()
+        .await;
+    assert_eq!(left.unwrap(), before + EVENTS - 6);
+    let memory = b
+        .query_log::<(String, u64)>(
+            "WITH ? AS db SELECT 'statement', memory_usage FROM system.query_log \
+             WHERE current_database = db AND type = 'QueryFinish' AND startsWith(query, 'DELETE FROM events') \
+             UNION ALL \
+             SELECT 'part', peak_memory_usage FROM system.part_log WHERE database = db AND event_type = 'MutatePart'",
+            2,
+        )
+        .await;
+    let of = |what: &str| memory.iter().filter(|(of, _)| of == what).count();
+    assert!(of("statement") > 1 && of("part") > 1, "{memory:?}");
+    assert!(memory.iter().all(|(_, bytes)| *bytes < LIMIT), "{memory:?}");
+    clean(&target).await;
+}
+
 // Property: `doctor --json` writes the start of the newest backup, the newest failed proof and the snapshot of the parts
 // as integers of milliseconds, each `null` or absent before there is one; `BACKUP.json` writes the insert day of the last
 // epoch as a date, `null` before the first epoch, and `restore` takes that backup and cuts at that day. A manifest whose
@@ -1297,24 +1212,15 @@ async fn times_and_days_of_the_vocabulary() {
 // Property: a restore that cannot write `bigbrotr.toml.restored` stops while the engines are empty, so the same command
 // runs again. A folder that is not there and a folder without the write right for this user are exit 2, a full disk is
 // exit 1; each error names the file and its fix, and both engines have no table. With a folder that takes the file the
-// same restore passes and the file is the one of the backup. Restricted: before that, a secret file `ch_<user>` that
-// every user of the host may read stops the restore after the schema and before any row: exit 2, and the fix says all
-// that the file needs (one line, the owner, mode 0600), never a byte of the password; with that mode the same restore
-// passes and the user logs in. Source of truth: the tables and rows of B read with SQL, the bytes that the backup was
-// given, the file rules of docs/spec/security.md#secrets, the login, and docs/spec/cli.md#exit-codes (1: a retry later
-// can succeed; 2: it needs a change).
+// same restore passes and the file is the one of the backup. Source of truth: the tables and rows of B read with SQL, the bytes that
+// the backup was given, and docs/spec/cli.md#exit-codes (1: a retry later can succeed; 2: it needs a change).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unwritable_config_stops_before_the_engines() {
     let a = seeded().await;
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let b = TempDb::unmigrated().await;
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let users = [user.name.as_str()];
+    let out = Folder::new(&format!("{}_out", b.name()));
     let mut t = Cases::default();
     let locked = out.0.join("locked");
     std::fs::create_dir(&locked).unwrap();
@@ -1326,7 +1232,7 @@ async fn unwritable_config_stops_before_the_engines() {
         (PathBuf::from("/dev/full"), 1, "free space"),
     ] {
         t.case(format!("the file of the configuration is {toml:?}"));
-        let r = plan_of(&backup.id, &secrets, &users, &toml);
+        let r = plan_of(&backup.id, &toml);
         let e = restore::run(b.store(), &target, &r).await.unwrap_err();
         assert_eq!(e.exit_code(), exit, "{toml:?}: {e}");
         assert!(e.to_string().contains(toml.to_str().unwrap()), "{e}");
@@ -1337,41 +1243,12 @@ async fn unwritable_config_stops_before_the_engines() {
         assert_eq!(tables(&b).await, (0, 0), "{toml:?}: restore wrote into B");
     }
     let toml = out.0.join("bigbrotr.toml.restored");
-    let r = plan_of(&backup.id, &secrets, &users, &toml);
+    let r = plan_of(&backup.id, &toml);
 
-    t.case("every user may read the secret file");
-    let file = secrets.0.join(format!("ch_{}", user.name));
-    let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap();
-    mode(0o644);
-    let e = restore::run(b.store(), &target, &r).await.unwrap_err();
-    t.eq(e.exit_code(), 2);
-    let Error::RestoreRefused { reason, fix } = &e else {
-        panic!("{e}")
-    };
-    t.ok(reason.contains(file.to_str().unwrap()), reason);
-    for word in [
-        "one line",
-        "owned by the user that runs bigbrotr",
-        "mode 0600",
-    ] {
-        t.ok(fix.contains(word), fix);
-    }
-    let shown = format!("{reason}{fix}").contains(&user.password);
-    t.ok(!shown, "the error holds the password");
-    let rows: u64 = b
-        .clickhouse()
-        .query("SELECT count() FROM events")
-        .fetch_one()
-        .await
-        .unwrap();
-    t.eq(rows, 0);
-
-    t.case("both files are right");
-    mode(0o600);
+    t.case("the folder takes the file");
     let doc = restore_into(&b, &target, &r).await;
     assert!(doc.ok, "{doc:?}");
     assert_eq!(std::fs::read(&toml).unwrap(), b"[collect]\n");
-    t.ok(user.logs_in(&user.password).await, "the user has no login");
     clean(&target).await;
 }
 
@@ -1417,14 +1294,9 @@ async fn lost_config_file_stops_no_restore() {
     assert_eq!(report.exit_code(), 3, "{report:?}");
 
     let b = TempDb::unmigrated().await;
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let users = [user.name.as_str()];
+    let out = Folder::new(&format!("{}_out", b.name()));
     let toml = out.0.join("bigbrotr.toml.restored");
-    let doc = restore_into(&b, &target, &plan_of(&backup.id, &secrets, &users, &toml)).await;
+    let doc = restore_into(&b, &target, &plan_of(&backup.id, &toml)).await;
     assert!(doc.ok, "{doc:?}");
     assert_eq!(doc.config, None);
     assert!(!toml.exists());
@@ -1444,16 +1316,13 @@ struct Cli {
 }
 
 /// The facts that the binary gives a command of an installation (`Facts`): the target of `BIGBROTR_BACKUP_URL`
-/// (`None`: `--from` names it) and its credentials file, the secret files and the SQL user of the test, and the path
-/// of `bigbrotr.toml.restored`.
-pub(crate) fn facts(url: Option<String>, out: &Folder, secrets: &Folder, user: &User) -> Facts {
+/// (`None`: `--from` names it) and its credentials file, and the path of `bigbrotr.toml.restored`.
+pub(crate) fn facts(url: Option<String>, out: &Folder) -> Facts {
     let credentials = out.0.join("backup_credentials");
     credentials_file(&credentials);
     Facts {
         backup_url: url,
         credentials,
-        secrets: secrets.0.clone(),
-        users: vec![user.name.clone()],
         restored: out.0.join("bigbrotr.toml.restored"),
         ..Facts::default()
     }
@@ -1541,12 +1410,8 @@ async fn restore_command_on_a_new_host() {
     assert_eq!(listed.items.len(), 1);
 
     let b = TempDb::unmigrated().await;
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let no_url = facts(None, &out, &secrets, &user);
+    let out = Folder::new(&format!("{}_out", b.name()));
+    let no_url = facts(None, &out);
     let s = b.store();
 
     let got = command(s, &["backup", "list", "--from", &url], &no_url)
@@ -1721,12 +1586,8 @@ async fn from_another_target_leaves_a_running_backup() {
     let first = run(a.store(), &target, plan(t0)).await.unwrap();
     let url = target_url(&a);
     let other = url.replacen("bigbrotr-test", "bigbrotr-other", 1);
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", a.name())),
-        Folder::new(&format!("{}_out", a.name())),
-    );
-    let user = User::new(&a, &secrets);
-    let host = facts(Some(url.clone()), &out, &secrets, &user);
+    let out = Folder::new(&format!("{}_out", a.name()));
+    let host = facts(Some(url.clone()), &out);
     // New rows in 2024-12, so the second backup writes a piece of events and reaches the pause.
     super::backup::insert(&a, DEC, 3, 500).await;
     let probed = AtomicBool::new(false);
@@ -1750,7 +1611,7 @@ async fn from_another_target_leaves_a_running_backup() {
             assert!(text.contains("another target"), "{args:?}: {text}");
         }
         // The other bucket does not exist: the reads fail or find nothing there, and that is all they may do.
-        let edited = facts(Some(other.clone()), &out, &secrets, &user);
+        let edited = facts(Some(other.clone()), &out);
         for args in [&["backup", "list"][..], &["doctor"]] {
             let _ = command(a.store(), args, &edited).await;
         }
@@ -1800,12 +1661,8 @@ async fn two_restores_at_once() {
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let m = manifest(&target, &backup.id).await;
     let b = TempDb::unmigrated().await;
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let f = facts(Some(target_url(&a)), &out, &secrets, &user);
+    let out = Folder::new(&format!("{}_out", b.name()));
+    let f = facts(Some(target_url(&a)), &out);
     let confirm = format!("--confirm={}", backup.id);
     let args = ["restore", backup.id.as_str(), confirm.as_str()];
     let (x, y) = tokio::join!(command(b.store(), &args, &f), command(b.store(), &args, &f));
@@ -1843,14 +1700,9 @@ async fn ledger_whole_while_restoring() {
     let of_b: Vec<(u32, String, String, i64)> =
         b.clickhouse().query(ledger).fetch_all().await.unwrap();
     assert_ne!(of_a, of_b, "A and B have one ledger before the restore");
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let users = [user.name.as_str()];
+    let out = Folder::new(&format!("{}_out", b.name()));
     let toml = out.0.join("bigbrotr.toml.restored");
-    let r = plan_of(&backup.id, &secrets, &users, &toml);
+    let r = plan_of(&backup.id, &toml);
 
     let done = AtomicBool::new(false);
     let restoring = async {
@@ -1916,12 +1768,8 @@ async fn dry_run_writes_nothing() {
     let backup = run(a.store(), &target, tagged).await.unwrap();
     let m = manifest(&target, &backup.id).await;
     let b = TempDb::unmigrated().await;
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let (url, no_url) = (target_url(&a), facts(None, &out, &secrets, &user));
+    let out = Folder::new(&format!("{}_out", b.name()));
+    let (url, no_url) = (target_url(&a), facts(None, &out));
     let dry = ["restore", "pre-0.3.0", "--dry-run", "--from", &url];
 
     let got = command(b.store(), &dry, &no_url).await.unwrap();
@@ -1962,7 +1810,7 @@ async fn dry_run_writes_nothing() {
     let missing = ["restore", "pre-0.2.0", "--dry-run", "--from", &url];
     let (code, text) = command(b.store(), &missing, &no_url).await.unwrap_err();
     assert_eq!(code, 4, "{text}");
-    let full = facts(Some(url.clone()), &out, &secrets, &user);
+    let full = facts(Some(url.clone()), &out);
     let (code, plan) = command(a.store(), &dry, &full).await.unwrap_err();
     let confirm = format!("--confirm={}", backup.id);
     let real = ["restore", "pre-0.3.0", &confirm, "--from", &url];
@@ -1987,14 +1835,9 @@ async fn stopped_restore_is_named() {
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let m = manifest(&target, &backup.id).await;
     let b = TempDb::unmigrated().await;
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let users = [user.name.as_str()];
+    let out = Folder::new(&format!("{}_out", b.name()));
     let toml = out.0.join("bigbrotr.toml.restored");
-    let r = plan_of(&backup.id, &secrets, &users, &toml);
+    let r = plan_of(&backup.id, &toml);
     let stop = async { while rows_of(&b, "sightings").await == 0 {} };
     let e = restore::run_until(b.store(), &target, &r, &mut |_| {}, stop)
         .await
@@ -2066,7 +1909,7 @@ async fn stopped_restore_is_named() {
 
     let c = TempDb::unmigrated().await;
     let toml = out.0.join("again.toml");
-    let doc = restore_into(&c, &target, &plan_of(&backup.id, &secrets, &users, &toml)).await;
+    let doc = restore_into(&c, &target, &plan_of(&backup.id, &toml)).await;
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&c, &m).await, want(&m));
     assert!(!pg_rows(&c).await.iter().any(|(t, _)| t == "restore_mark"));
@@ -2704,14 +2547,9 @@ async fn interrupted_restore_says_what_it_left() {
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let m = manifest(&target, &backup.id).await;
     let (b, c) = (TempDb::unmigrated().await, TempDb::unmigrated().await);
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let users = [user.name.as_str()];
+    let out = Folder::new(&format!("{}_out", b.name()));
     let toml = out.0.join("bigbrotr.toml.restored");
-    let r = plan_of(&backup.id, &secrets, &users, &toml);
+    let r = plan_of(&backup.id, &toml);
 
     // The stop comes with the plan, so the poll after it drops the restore.
     let (planned, stop) = tokio::sync::oneshot::channel();
@@ -2756,12 +2594,7 @@ async fn a_target_that_loses_a_request_ends_no_restore() {
     super::backup::insert(&a, DEC, 5, 0).await;
     let backup = run(a.store(), &bucket, plan(start())).await.unwrap();
     let b = TempDb::unmigrated().await;
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let users = [user.name.as_str()];
+    let out = Folder::new(&format!("{}_out", b.name()));
     let toml = out.0.join("bigbrotr.toml.restored");
     let own = OwnCollection::new(&a);
     let twice = [("GET", "/postgres/"), ("GET", "/postgres/")];
@@ -2771,7 +2604,7 @@ async fn a_target_that_loses_a_request_ends_no_restore() {
         let set = own.straight();
         tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(set));
     };
-    let r = plan_of(&backup.id, &secrets, &users, &toml);
+    let r = plan_of(&backup.id, &toml);
     let doc = restore::run_until(b.store(), &through, &r, &mut straight, pending())
         .await
         .unwrap();
@@ -2800,16 +2633,11 @@ async fn a_target_that_goes_away_ends_the_restore() {
     super::backup::insert(&a, DEC, 5, 0).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let b = TempDb::unmigrated().await;
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let users = [user.name.as_str()];
+    let out = Folder::new(&format!("{}_out", b.name()));
     let toml = out.0.join("bigbrotr.toml.restored");
     let r = Restore {
         s3_tries: 4,
-        ..plan_of(&backup.id, &secrets, &users, &toml)
+        ..plan_of(&backup.id, &toml)
     };
 
     // The plan comes after the write of the collection and before the first `RESTORE`.
@@ -2852,9 +2680,7 @@ async fn a_target_that_goes_away_ends_the_restore() {
         format!("backups/{}/BACKUP.json", m.id),
     ];
     let c = TempDb::unmigrated().await;
-    let user = User::new(&c, &secrets);
-    let users = [user.name.as_str()];
-    let r = plan_of(&backup.id, &secrets, &users, &toml);
+    let r = plan_of(&backup.id, &toml);
     let mut away = |_: &Plan| {
         let delete = async {
             for file in &gone {
@@ -2964,16 +2790,11 @@ async fn rank_publication_off() {
     let backup = run(a.store(), &target, taken).await.unwrap();
 
     let b = TempDb::unmigrated().await;
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let users = [user.name.as_str()];
+    let out = Folder::new(&format!("{}_out", b.name()));
     let toml = out.0.join("bigbrotr.toml.restored");
     let sql = "SELECT ceil(extract(epoch FROM clock_timestamp()))::bigint";
     let started: i64 = a.postgres().query_one(sql, &[]).await.unwrap().get(0);
-    let doc = restore_into(&b, &target, &plan_of(&backup.id, &secrets, &users, &toml)).await;
+    let doc = restore_into(&b, &target, &plan_of(&backup.id, &toml)).await;
     let after = before.replace(
         "enabled = true\n",
         &format!(

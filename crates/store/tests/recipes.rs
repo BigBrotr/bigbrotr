@@ -600,7 +600,6 @@ fn recipe(db: &TempDb, f: &Fixture, n: u32) -> String {
     let text = &page()[&n];
     let mut sql = Target {
         database: db.name().to_owned(),
-        reads_threads: 1,
     }
     .statement(text);
     for (example, value) in table(f, n) {

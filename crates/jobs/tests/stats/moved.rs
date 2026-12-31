@@ -312,6 +312,29 @@ async fn equals_a_rebuild() {
     assert_eq!(now, rebuilt(&rig, &SUMS, day).await);
 }
 
+// Property: a repair counts by the map that is loaded, also when a newer version is written and not loaded yet, as a kill
+// between the two leaves it. Here the newer one takes back the only change of the loaded one: a repair that read it would
+// find nothing to move. Source of truth: `rebuild::run`, which counts by the loaded map.
+#[tokio::test]
+async fn a_version_that_is_not_loaded_moves_nothing() {
+    let rig = rig().await;
+    registry(&rig).await;
+    rig.write(&drawn(30)).await;
+    rig.pg(&format!("UPDATE derived SET done_ins = {}", FIRST - 1))
+        .await;
+    only(&rig, &[&SUMS, &READ_BY_SUMS]).await;
+    let day = D + 2;
+    rig.run(day).await;
+    let before = seen(&rig, &SUMS).await;
+    map(&rig, &[(5, 1)], 1).await;
+    rig.ch("INSERT INTO relay_canon VALUES (5, 5, 2, now64(3), 'operator')")
+        .await;
+    repaired(&rig, day).await;
+    let now = seen(&rig, &SUMS).await;
+    assert_ne!(now, before);
+    assert_eq!(now, rebuilt(&rig, &SUMS, day).await);
+}
+
 // Property: so does every other table that counts relays, and a month that no changed address touches keeps its last
 // run. Source of truth: as above.
 #[tokio::test]

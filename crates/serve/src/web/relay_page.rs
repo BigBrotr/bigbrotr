@@ -14,7 +14,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::relay_state::NotAsked;
 use bigbrotr_core::time::Date;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{relay_lines, shell_word};
+use bigbrotr_core::{clock, relay_lines, shell_word};
 use bigbrotr_query::stats::{self, Range, RelayAsk, Since, When};
 use bigbrotr_query::{ReadError, missing};
 use serde::Deserialize;
@@ -29,7 +29,6 @@ use super::page::{Page, Place};
 use super::relay_cells as cells;
 use super::relay_facts::{self, Fact};
 use super::{about, events, fmt, go, question, relay, relay_tabs, state};
-use crate::http::api::now_ms;
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem, Relay, link};
 
@@ -148,7 +147,7 @@ pub(super) async fn relay(
     let list = relay_tabs::List::of(tab, &mut p);
     p.done()?;
     let address = Address::of(&params::pairs(query.as_deref().unwrap_or_default())?);
-    let now_ms = now_ms();
+    let now_ms = clock::now_ms();
     let of = Of {
         url: &url,
         visit: &visit,

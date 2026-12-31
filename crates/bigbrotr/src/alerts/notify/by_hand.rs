@@ -2,8 +2,9 @@
 //! shows on the day it is set and not at the first real alert. It asks no engine and writes no `alert_state`.
 
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
+use bigbrotr_core::clock;
 use bigbrotr_store::ops::Facts;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -14,7 +15,7 @@ use super::{
 };
 use crate::cli::{Failure, Global, Out, Style};
 use crate::config::{self, seeds::Seeds};
-use crate::date::{today, unix_ms};
+use crate::date;
 use crate::https::HttpsClient;
 use crate::key::shown;
 
@@ -95,13 +96,13 @@ fn test(global: &Global, out: &Out) -> Result<u8, Failure> {
         ));
     }
     // A file that maintain refuses still leaves the targets to try, under the name of the install folder.
-    let checked = config::check(&global.config, today(), Seeds::load());
+    let checked = config::check(&global.config, date::today(), Seeds::load());
     let config = checked
         .sound()
         .map(|(config, _)| config)
         .unwrap_or_default();
     let instance = crate::maintain::instance(&config, crate::env(crate::config::INSTANCE));
-    let post = NotifyDoc::test(&instance, unix_ms(SystemTime::now()));
+    let post = NotifyDoc::test(&instance, clock::now_ms());
     let client = web().map_err(|why| {
         Failure::internal("the TLS of the alert targets does not start".into(), why)
     })?;
