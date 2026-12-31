@@ -15,7 +15,7 @@ use bigbrotr_core::time::{Date, End};
 use bigbrotr_core::url::{RelayUrl, reference};
 use bigbrotr_query::filter::{DEFAULT_LIMIT, MAX_LIMIT};
 use bigbrotr_query::meta::MAX_BODY;
-use bigbrotr_query::{Cursor, Filter, ReadError};
+use bigbrotr_query::{Cursor, Filter, ReadError, invalid};
 use serde::de::value::{Error as WordError, StrDeserializer};
 use serde::de::{DeserializeOwned, IntoDeserializer};
 
@@ -72,7 +72,7 @@ impl<S: Send + Sync> FromRequest<S> for Asked {
             let errors = pairs.iter();
             let errors = errors.map(|(name, _)| ProblemField::new(name, reason.to_owned()));
             let errors = errors.collect();
-            return Err(ReadError::InvalidFilter { errors }.into());
+            return Err(invalid(errors).into());
         }
         // The front has read it, so it is in memory and under its limit.
         let body = to_bytes(body, MAX_BODY).await;
@@ -104,7 +104,7 @@ impl<S: Sync> FromRequestParts<S> for Counted {
                 ProblemField::new(name, "it is not a parameter of a count".to_owned())
             }));
         if !p.errors.is_empty() {
-            return Err(ReadError::InvalidFilter { errors: p.errors }.into());
+            return Err(invalid(p.errors).into());
         }
         let now_ms = clock::now_ms();
         let filter = Filter::of_parameters(&p.pairs, now_ms)?;
@@ -278,7 +278,7 @@ impl Params {
         if errors.is_empty() {
             Ok(())
         } else {
-            Err(ReadError::InvalidFilter { errors })
+            Err(invalid(errors))
         }
     }
 
@@ -326,10 +326,7 @@ pub fn part<T>(
     text: &str,
     read: impl FnOnce(&str) -> Result<T, String>,
 ) -> Result<T, Problem> {
-    read(text).map_err(|reason| {
-        let errors = vec![ProblemField::of(name, text, &reason)];
-        ReadError::InvalidFilter { errors }.into()
-    })
+    read(text).map_err(|reason| invalid(vec![ProblemField::of(name, text, &reason)]).into())
 }
 
 /// A word of a closed set, as the documents write it.
@@ -357,9 +354,7 @@ pub fn relay(text: &str) -> Result<RelayUrl, String> {
 
 /// `400 invalid-filter` on one parameter.
 pub(super) fn refused(field: &str, reason: &str) -> ReadError {
-    ReadError::InvalidFilter {
-        errors: vec![ProblemField::new(field, reason.to_owned())],
-    }
+    invalid(vec![ProblemField::new(field, reason.to_owned())])
 }
 
 /// The body of a request, whole. A length over the limit is refused before a byte of the body is read.

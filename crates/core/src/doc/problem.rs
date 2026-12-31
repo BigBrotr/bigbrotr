@@ -66,7 +66,7 @@ macro_rules! problem_types {
 
 problem_types! {
     InvalidFilter = "invalid-filter", 400,
-        "A parameter or a field of the filter is unknown, not in its form or over its limit; `errors` names each one.",
+        "A parameter or a field of the filter is unknown, not in its form or over its limit; `errors` names the first 20 of them.",
         "Fix the fields that `errors` shows.";
     CutNotKept = "cut-not-kept", 422,
         "This installation cannot answer the question at that cut: `as_of` is outside the days that it keeps, or the question keeps only its last state.",
@@ -284,7 +284,7 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "Sought")]
     pub what: Option<Sought>,
-    /// `invalid-filter`: one entry per refused field.
+    /// `invalid-filter`: one entry for each of the first 20 refused fields, and one with how many more there are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<ProblemField>,
     /// `query-too-broad`: the request budget.

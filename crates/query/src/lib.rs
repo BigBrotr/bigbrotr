@@ -92,7 +92,7 @@ pub use so_far::KindsSoFar;
 pub use untagged::Lacks;
 pub use wait::Wait;
 
-use filter::invalid;
+pub use filter::invalid;
 use kept::Kept;
 use party::{Part, Share};
 use search::Question;

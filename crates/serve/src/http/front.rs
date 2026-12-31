@@ -173,6 +173,7 @@ pub(super) async fn front(
         Ok(()) => take_body(request).await,
         Err(problem) => Err(problem),
     };
+    let _working = peer.as_ref().map(Peer::working);
     let response = match (taken, &caller) {
         (Err(problem), _) => problem.into_response(),
         (Ok(mut request), caller) => {

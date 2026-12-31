@@ -506,10 +506,11 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
         .alerts
         .iter()
         .map(|a| {
+            let since = a.since_ms.map(|at| format!(" since {} UTC", minute(at)));
             vec![format!(
-                "{} since {} UTC: {}",
+                "{}{}: {}",
                 inert_line(&a.name),
-                minute(a.since_ms),
+                since.unwrap_or_default(),
                 inert_line(&a.value)
             )]
         })
@@ -1143,7 +1144,9 @@ pub(crate) fn sessions(doc: &SessionsDoc, style: &Style, listing: &mut Listing) 
                 x.id.to_string(),
                 word(&x.method),
                 word(&x.access),
-                format!("{} → {}", created(x.t_from), created(x.t_to)),
+                or_dash(x.t_from.zip(x.t_to), |(from, to)| {
+                    format!("{} → {}", created(from), created(to))
+                }),
                 count(style, x.found),
                 count(style, x.missing),
                 word(&x.status),

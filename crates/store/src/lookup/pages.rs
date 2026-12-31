@@ -263,12 +263,14 @@ pub(super) async fn sessions(
         .iter()
         .take(limit)
         .map(|s| {
+            let method = word(&s.method, at)?;
+            let is_of_past = method != Method::Live;
             Ok(SessionItem {
                 id: s.id,
-                method: word(&s.method, at)?,
+                method,
                 access: word::<Access>(&s.access, at)?,
-                t_from: s.t_from,
-                t_to: s.t_to,
+                t_from: is_of_past.then_some(s.t_from),
+                t_to: is_of_past.then_some(s.t_to),
                 started_ms: s.started_ms,
                 ended_ms: s.ended_ms,
                 found: s.found,
