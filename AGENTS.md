@@ -2,14 +2,14 @@
 
 A self-hosted Nostr observatory and archive: one Rust binary `bigbrotr` (roles `collect`, `census`, `serve`, `maintain`), ClickHouse 26.8 (record), PostgreSQL 18 (coordination), Docker Compose on one host.
 
-The order of the work: #2640. How a piece goes: `docs/LOOP.md`. Paths, locks and later rows: `ROADMAP.md`. Decisions: `DECISIONS.md`. Proofs of a release: `docs/EXIT.md`. Specification: `docs/spec/`.
+The order of the work: #2640. How a piece goes, and who does what: `docs/LOOP.md`. Paths, locks and later rows: `ROADMAP.md`. Decisions: `DECISIONS.md`. Proofs of a release: `docs/EXIT.md`. Specification: `docs/spec/`.
 
 ## How we work
 
 **The aim is code that is right and as good as we can make it, now.** Not a small change, not a safe one: where another instruction asks for the smallest change, this page wins.
 
 1. **Free hands.** To make the piece right, change all that it needs: any file, crate, table, type, name, test or text. Write whole parts again. "It is there already", "it is outside my task" and "the change is large" are no reasons to stop. The result limits you, never the number of lines.
-2. **First understand.** Read the whole path in the code and measure. Say in five lines what is wrong, why, and the simplest form that cannot have this fault. A reason that stands only in a text does not count: look in the code.
+2. **First understand.** Read the whole path in the code and measure. Say in few lines what is wrong, why, and the simplest form that cannot have this fault. A reason that stands only in a text does not count: look in the code.
 3. **The best form at once.** Write what you would write if nothing stood there. No "for now", no patch over a patch. The old code, its tests and its texts go in the same change.
 4. **Not good? Write it again**, at once, by its cause, whole.
 5. **One author for one piece.** What others need exists once: look before you write it.
@@ -68,7 +68,7 @@ The yardsticks: Beck's four rules of simple design, "A Philosophy of Software De
 ## Hard rules
 
 - Never relax a criterion or weaken a test. A check looks wrong: say so in the pull request.
-- Never merge, tag or write a status by hand, run `tools/merge-train` (the lead's), push with `--no-verify`, or push to `main`.
+- Never merge, tag or write a status by hand, run `tools/merge-train` (the coordinator's), push with `--no-verify`, or push to `main`.
 - A command that is refused ends there: not in another form, not in pieces, not by another agent. Give the lead the exact command, and go on with what does not need it.
 - A core file (`PROTECTED` in `tools/profile`) is the owner's: a defect in it is one line to the lead.
 - The specification or a row of `DECISIONS.md` is wrong: change it in the same pull request, with the reason in the row. Only a row marked "(the owner)" and a choice that would make another product wait for the lead.

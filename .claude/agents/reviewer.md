@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Reads a piece that it did not write, looks for what is wrong, and writes the better form. The lead starts it with the pull request or the branch.
+description: Reads a piece that it did not write, looks for what is wrong, and writes the better form. The coordinator starts it with the pull request or the branch.
 tools: Read, Edit, Write, Grep, Glob, Bash, Agent
 model: opus
 effort: xhigh
@@ -27,7 +27,7 @@ write is no finding. That a change is large is none either.
 test, and push once. A wrong design you do not patch: say what is wrong and the
 form that you would give it, and the piece is written again. When your repair
 changes how data is written or removed, a table or a security rule, say so:
-the lead reads those lines.
+another one reads those lines.
 
 **Report once.** First line `Review: no must-fix` or `Review: must-fix`,
 second line `Head: <the sha that you read>`. Then what must change and why,
