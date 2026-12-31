@@ -790,7 +790,7 @@ mod live {
             }),
             ..Play::pass()
         };
-        let loses = Tap::play(refuses, play).await.addr;
+        let tap = Tap::play(refuses, play).await;
         let known = |refused| Stored {
             broad_filters_refused: refused,
             ..Stored::default()
@@ -801,7 +801,7 @@ mod live {
             (serves, None, vec![], false, true),
             (serves, None, vec![none()], true, true),
             (refuses, None, vec![none()], false, true),
-            (loses, None, vec![some()], false, true),
+            (tap.addr, None, vec![some()], false, true),
             (refuses, None, vec![some()], false, false),
             (refuses, Some(true), vec![none()], false, true),
             (refuses, Some(false), vec![some(), none()], false, true),
@@ -867,7 +867,6 @@ mod live {
             let from = run.clock.unix_ms();
             assert!(opened(&mut run).await.is_empty());
             net.kill(0).await;
-            let missed = fixtures::synthetic_at(1, unix_s(run.clock.unix_ms())).remove(0);
             let ends = |r| match r {
                 Report::SessionEnd(e) => Some(e),
                 _ => None,
@@ -879,38 +878,47 @@ mod live {
             };
             let gap = row.gap_from_ms.flatten().unwrap();
             assert!((from..from + 1_000).contains(&gap), "{stops}: {row:?}");
-            assert_eq!(
-                (row.window.t_from, row.started_ms),
-                (row.window.t_to, row.ended_ms)
+            assert!(
+                row.window.is_empty() && row.started_ms == row.ended_ms,
+                "{row:?}"
             );
             if stops {
+                let now = run.clock.unix_ms();
                 run.stop(Stop::Clean).await;
                 let stored = Stored {
                     gap_from_ms: Some(gap),
                     ..Stored::default()
                 };
                 run = spawn_stored(relay, stored, None, None);
+                run.clock.step(now - BASE_MS);
             }
+            let missed = fixtures::synthetic_at(1, unix_s(gap)).remove(0);
             net.publish(0, missed.clone());
             net.set_hostile(0, Some(Hostile::EmptyAnswer)).unwrap();
             net.restart(0).await.unwrap();
-            assert!(opened(&mut run).await.is_empty());
+            let (_, empty) = run.until_end().await;
+            assert_eq!(
+                (empty.method, empty.gap_from_ms),
+                (Method::Req, Some(Some(gap)))
+            );
             net.set_hostile(0, None).unwrap();
             run.actor.probe(Vec::new()).await.unwrap();
-            let copies = hour_of(&mut run).await.into_iter().filter_map(|r| match r {
+            let (before, end) = run.until_end().await;
+            let copies = before.iter().filter_map(|r| match r {
                 Report::Copy { copy, .. } => Some((copy.event().id, copy.method())),
                 _ => None,
             });
-            let copies: Vec<_> = copies.collect();
-            assert!(
-                copies.contains(&(missed.id, Method::Req)),
-                "{stops}: {copies:?}"
+            assert_eq!(
+                copies.collect::<Vec<_>>(),
+                [(missed.id, Method::Req)],
+                "{stops}"
             );
+            assert_eq!((end.method, end.gap_from_ms), (Method::Req, Some(None)));
             let reqs = net.counters(0).reqs;
             let gaps = reqs.iter().filter(|r| r.sub.starts_with("gap"));
             let gaps: Vec<_> = gaps.map(|r| r.filters[0].since).collect();
             assert_eq!(gaps, [Some(unix_s(gap) - 120); 2], "{stops}");
-            assert_eq!(run.actor.status().live_since_ms.is_some(), true, "{stops}");
+            assert!(run.actor.status().live_since_ms.is_some(), "{stops}");
         }
     }
 
