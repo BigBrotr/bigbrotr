@@ -235,15 +235,18 @@ class Session(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root)
         toml = "# written on 2026-12-%s\n# this machine: 28 cores · 75.8 GB RAM (%s GB available) · %s TB free on ./data (SSD)\n"
         env = "BIGBROTR_IDENTITY_NPUB=npub1%s\nBIGBROTR_GENERATED=0.1.0 toml:%s env:a0e6d46a secrets:%s\n"
+        compose = 'image: a@sha256:%s\nBIGBROTR_APPLIED: "%s"\nBIGBROTR_ROLES: "serve:%s clickhouse:%s postgres:%s"\n'
+        postgres = "9ff912443cfa4bf6"
         for name, toml_of, env_of, made in (("one", ("28", "48.6", "3.71"), ("zwn5", "56c2d7c0", "9ab6ca3b"), "56" * 32),
                                             ("two", ("29", "9.0", "3.70"), ("lgd9", "9aabeced", "4bc63c8d"), "9a" * 32)):
             (root / name / "secrets").mkdir(parents=True)
             for file, text in (("bigbrotr.toml", toml % toml_of), (".env", env % env_of), ("made", made + "  .env\n"),
-                               ("secrets/ch_admin", made), ("compose.yaml", "image: a@sha256:%s\n" % ("0" * 64))):
+                               ("secrets/ch_admin", made), ("compose.yaml", compose % ("0" * 64, made[:16], made, made[:16], postgres))):
                 (root / name / file).write_text(text)
         self.assertIsNone(session.same_folder(root / "one", root / "two"))
         for name, change in (("made", lambda f: f.chmod(0o600)), ("secrets/ch_admin", lambda f: f.write_text("short")),
-                             ("compose.yaml", lambda f: f.write_text("image: a@sha256:%s\n" % ("1" * 64))),
+                             ("compose.yaml", lambda f: f.write_text(f.read_text().replace("0" * 64, "1" * 64))),
+                             ("compose.yaml", lambda f: f.write_text(f.read_text().replace(postgres, "0" * 16))),
                              (".env", lambda f: f.write_text(f.read_text() + "MORE=1\n")), ("bigbrotr.toml", lambda f: f.unlink())):
             with self.subTest(name):
                 shutil.copytree(root / "two", root / "other")

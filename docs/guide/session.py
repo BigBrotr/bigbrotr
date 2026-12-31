@@ -43,6 +43,8 @@ ASKS = re.compile(r"\binit\b|/install \| sh")
 # What is of one run of init: the sum and the public half of a secret, the sum of a file with one of these, the day, and
 # what the host has free at that moment.
 OWN = re.compile(r"(?<!sha256:)\b[0-9a-f]{64}\b|\bnpub1[0-9a-z]+|(?<=toml[: ])[0-9a-f]{8}|(?<=secrets:)[0-9a-f]{8}"
+                 # The hash of the settings of ClickHouse, which hold its passwords; the files that it follows are compared.
+                 r"|(?<=BIGBROTR_APPLIED: \")[0-9a-f]{16}\b|(?<= clickhouse:)[0-9a-f]{16}\b"
                  r"|(?<= on )\d{4}-\d\d-\d\d|[\d.]+ GB available|[\d.]+ [GT]B free")
 # restore asks for the id of the backup that it names above the question.
 CONFIRM = re.compile(r"Type the backup id to confirm: $")
