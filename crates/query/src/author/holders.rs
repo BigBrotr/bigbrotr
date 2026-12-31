@@ -194,7 +194,7 @@ impl Author<'_> {
 }
 
 /// The kinds of the `restricted` set as SQL: no number of the two parts counts one (docs/spec/api.md#outbox-counted).
-fn restricted() -> String {
+pub(super) fn restricted() -> String {
     let kinds: Vec<String> = RESTRICTED.iter().map(|k| k.0.to_string()).collect();
     format!("({})", kinds.join(", "))
 }

@@ -578,11 +578,11 @@ async fn rebuild_during_a_request() {
                 false => (Ok(()), 0),
             };
             let got = page(&q, &json).await.map(|_| ());
-            // An asked id that is stored is looked up once. An address looks at `by_author` before and after the times of
-            // its versions, and the record itself answers where it was rebuilt; in the first state the look at
-            // `by_arrival` that follows says the rebuild at once.
+            // An asked id that is stored is looked up once. An address looks at `by_author` before the times of its
+            // versions, and at it and at `by_arrival` after them, and the record itself answers where it was rebuilt; in the
+            // first state its first look, after that of the walk by arrival, says the rebuild at once.
             let is_known = walks_arrival(&json) && state.contains("WHEN 1");
-            let of_address = if is_known { 1 } else { 2 };
+            let of_address = if is_known { 1 } else { 3 };
             let n = n + i64::from(json.contains("ids"));
             let n = n + i64::from(json.contains("coordinates")) * of_address;
             assert_eq!((got, looks(&db).await), (want, n), "{state}: {json}");
@@ -604,7 +604,7 @@ async fn rebuild_during_a_request() {
         ];
         assert_eq!(is_told, [!is_rebuilt; 2], "{state}");
         // its author has no relay list: once at `by_author` where that look says the rebuild already, else also after the
-        // miss, at `by_author` and at `by_arrival`
+        // read, at `by_author` and at `by_arrival`
         let of_list = if state.contains("WHEN 1") { 1 } else { 3 };
         assert_eq!(looks(&db).await, 5 + of_list, "{state}: a hit");
         let status = q

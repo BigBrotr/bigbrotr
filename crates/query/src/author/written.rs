@@ -43,7 +43,9 @@ impl Author<'_> {
     }
 
     /// The events per month, or why they are not known: of a key that has other kinds, without those of the one-time kinds.
-    /// `FINAL` goes through the rows in the order of the key and holds none of them, however many the author has.
+    /// The window goes through the rows in the order of the key, so a copy that no merge took yet stands behind its event, and
+    /// it holds none of them, however many the author has. `FINAL` would read the partition of the hidden events too, and
+    /// the cost would tell a visitor of them (docs/spec/api.md#restricted-cost).
     pub(super) async fn months(
         &self,
         one_time_key: bool,
@@ -54,7 +56,10 @@ impl Author<'_> {
             false => " AND kind NOT IN bigbrotr.one_time_kinds",
         };
         let sql = format!(
-            "SELECT {MONTH}, count() AS events FROM bigbrotr.by_author FINAL WHERE pk8 = {}{of} \
+            "SELECT {MONTH}, countIf(is_first) AS events FROM ( \
+               SELECT created_at, (created_at, kind, id8) != lagInFrame((created_at, kind, id8)) OVER ( \
+                 PARTITION BY pk8 ORDER BY created_at, kind, id8 ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS is_first \
+               FROM bigbrotr.by_author WHERE pk8 = {}{of}) \
              GROUP BY month ORDER BY month",
             self.pk8
         );

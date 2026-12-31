@@ -26,6 +26,7 @@ use clickhouse::Row;
 use serde::Deserialize;
 use tokio::sync::OnceCell;
 
+use crate::author::holders::restricted;
 use crate::author::written::Written;
 use crate::doors::{Rest, USE_SQL, refused};
 use crate::error::date;
@@ -78,12 +79,16 @@ struct Held {
 /// The kinds that a key has stored events of, each with the level of the newest one up to the last closed day.
 type StoredKinds = BTreeMap<u16, Option<Stored>>;
 
-/// The kinds of an author whose newest event is in one month.
+/// The kinds of an author whose newest event is in one month, `OF_MONTH` at most.
 type OfMonth = Vec<KindRow>;
 
 /// The months of one statement for the levels (start value): `events` is opened for each, so the time of the request ends
 /// between two statements with the levels of those before.
 const STEP: usize = 4;
+
+/// The kinds of one month in a statement for the levels: each takes at most 106 bytes of its text, which the engine takes up
+/// to 262,144 bytes long (`max_query_size`), and an author can sign events of every kind in one month.
+const OF_MONTH: usize = 500;
 
 /// The most events of an author whose marks are counted (start value): the count reads the tags of each, so of more of them
 /// it would only take the time of the parts that come after it.
@@ -200,6 +205,14 @@ impl Query {
 /// The `created_at`, the kind and the first eight bytes of the id of an event, in hex.
 type Oldest = (u64, u16, String);
 
+/// The oldest of the newest events that the outbox check counts and the one after it, where there is one.
+#[derive(Debug, Row, Deserialize)]
+struct Newest {
+    oldest: Vec<Oldest>,
+    /// Whether the author has events that this read did not look at.
+    has_more: bool,
+}
+
 /// The events of one kind of the author, as the daily job counted them.
 #[derive(Clone, Copy, Debug, Row, Deserialize)]
 struct KindRow {
@@ -211,12 +224,13 @@ struct KindRow {
     is_one_time: bool,
 }
 
-/// The kinds of `by_kind` by the month of their newest event, the newest month first.
+/// The kinds of `by_kind` by the month of their newest event, the newest month first, a month of many in pieces.
 fn newest_first(by_kind: &[KindRow]) -> Vec<OfMonth> {
     let mut kinds = by_kind.to_vec();
     kinds.sort_unstable_by_key(|k| Reverse(k.last));
     let months = kinds.chunk_by(|a, b| Partition::of(a.last) == Partition::of(b.last));
-    months.map(<[KindRow]>::to_vec).collect()
+    let pieces = months.flat_map(|month| month.chunks(OF_MONTH));
+    pieces.map(<[KindRow]>::to_vec).collect()
 }
 
 impl<'a> Author<'a> {
@@ -564,9 +578,9 @@ impl<'a> Author<'a> {
     /// The oldest of the newest `CHECKED_EVENTS` events that the check of the insert day `day` counts, or `None` when there
     /// are no more: of `events`, with those that arrived up to `day`, for `by_author` has the later ones too, and until
     /// its rebuild those of a prune. `kinds`: the events of the author by kind (`author_kind`), which end most authors
-    /// here. A kind with more than the bound is read in the order of the key, and its limit ends that read, with room for a
-    /// second row of each event until a merge; with more of them the check takes every event. The other kinds are read
-    /// together. The restricted kinds are no part of it, so what a reader without a token gets says nothing of them.
+    /// here. `by_author` has the order of the bound over all kinds, so its limit ends the read; where it can lack rows the
+    /// check takes every event. The restricted kinds are no part of it, so what a reader without a token gets says nothing
+    /// of them.
     async fn oldest_checked(
         &self,
         day: u16,
@@ -578,41 +592,38 @@ impl<'a> Author<'a> {
         let counts = |k: &&KindRow| {
             k.last >= from && k.kind != VANISH && !RESTRICTED.iter().any(|r| r.0 == k.kind)
         };
-        let kinds = kinds.iter().filter(counts);
-        let (many, few): (Vec<&KindRow>, Vec<_>) = kinds.partition(|k| k.events > bound);
-        if many.is_empty() && few.iter().map(|k| k.events).sum::<u64>() <= bound {
+        let events: u64 = kinds.iter().filter(counts).map(|k| k.events).sum();
+        if events <= bound || self.look().await?.complete().is_err() {
             return Ok(None);
         }
-        let mut parts: Vec<String> = many.iter().map(|k| format!("= {}", k.kind)).collect();
-        if !few.is_empty() {
-            let few: Vec<String> = few.iter().map(|k| k.kind.to_string()).collect();
-            parts.push(format!("IN ({})", few.join(", ")));
+        // room for some that do not count; where more of the newest do not, the next read takes more
+        let mut most = 2 * (bound + 1);
+        loop {
+            let sql = format!(
+                "WITH (SELECT groupArray((kind, created_at)) FROM ( \
+                         SELECT kind, created_at FROM bigbrotr.by_author \
+                         WHERE pk8 = {} AND created_at >= {from} AND created_at < {to} AND kind != {VANISH} \
+                           AND kind NOT IN {} \
+                         ORDER BY created_at DESC, kind DESC, id8 DESC LIMIT {most})) AS newest \
+                 SELECT groupArray((created_at, kind, id8)) AS oldest, length(newest) = {most} AS has_more FROM ( \
+                   SELECT created_at, kind, lower(hex(substring(id, 1, 8))) AS id8 FROM bigbrotr.events \
+                   WHERE (kind, pubkey, created_at) IN ( \
+                           SELECT k.1, toFixedString({}, 32), k.2 FROM (SELECT arrayJoin(newest) AS k)) \
+                     AND ins <= {day} \
+                   ORDER BY created_at DESC, kind DESC, id DESC LIMIT 1 BY created_at, kind, id LIMIT 2 OFFSET {})",
+                self.pk8,
+                restricted(),
+                self.key,
+                bound - 1
+            );
+            let read = self.q.read(&sql, "newest events of the author", self.rest);
+            let rows: Vec<Newest> = read.await?;
+            match rows.into_iter().next() {
+                Some(of) if of.oldest.len() > 1 => return Ok(of.oldest.into_iter().next()),
+                Some(of) if of.has_more => most *= 10,
+                _ => return Ok(None),
+            }
         }
-        // the order of the whole in each part, or a second with more events than its limit would lose the wrong ones
-        const ORDER: &str = "ORDER BY created_at DESC, kind DESC, id DESC";
-        let parts: Vec<String> = parts
-            .iter()
-            .map(|of| {
-                format!(
-                    "(SELECT created_at, kind, id FROM bigbrotr.events \
-                      WHERE kind {of} AND pubkey = {} AND created_at >= {from} AND created_at < {to} \
-                        AND ins <= {day} {ORDER} LIMIT {})",
-                    self.key,
-                    2 * (bound + 1)
-                )
-            })
-            .collect();
-        let sql = format!(
-            "SELECT created_at, kind, lower(hex(substring(id, 1, 8))) AS id8 FROM ({}) \
-             {ORDER} LIMIT 1 BY created_at, kind, id LIMIT 2 OFFSET {}",
-            parts.join(" UNION ALL "),
-            bound - 1
-        );
-        let rows: Vec<Oldest> = self
-            .q
-            .read(&sql, "newest events of the author", self.rest)
-            .await?;
-        Ok((rows.len() > 1).then(|| rows.into_iter().next()).flatten())
     }
 
     async fn checked(
@@ -623,14 +634,13 @@ impl<'a> Author<'a> {
     ) -> Result<Vec<DeclaredRelay>, LookupError> {
         let (from, kind, id) = oldest.map_or((0, 0, ""), |(from, kind, id)| (*from, *kind, id));
         let off_to = off.last().map_or(0, |(_, last)| *last);
-        let restricted: Vec<String> = RESTRICTED.iter().map(|k| k.0.to_string()).collect();
         let sql = include_str!("../sql/outbox.sql")
             .replace("{P}", &self.key)
             .replace("{T}", &day.to_string())
             .replace("{OFF_TO}", &off_to.to_string())
             .replace("{FROM}", &from.to_string())
             .replace("{OLDEST}", &format!("({from}, {kind}, unhex('{id}'))"))
-            .replace("{RESTRICTED}", &format!("({})", restricted.join(", ")));
+            .replace("{RESTRICTED}", &restricted());
         let rows: Vec<Checked> = self
             .q
             .read(&sql, "outbox check of the author", self.rest)

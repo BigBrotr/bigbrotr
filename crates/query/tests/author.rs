@@ -2758,3 +2758,75 @@ async fn a_key_with_many_versions() {
     assert_eq!(profile.versions.get(), 100_000);
     assert_eq!(doc.relay_list.unwrap().len(), 1);
 }
+
+// Property: an author with an event of nearly every kind has its page, with the level of each kind and the outbox check of
+// its newest events. Anybody can sign such events in one month, and the text of a statement ends at 262,144 bytes. Source of
+// truth: the events written here.
+#[tokio::test]
+async fn an_author_of_every_kind() {
+    const KINDS: usize = 45_000;
+    let db = database().await;
+    relays(&db, [1]).await;
+    notes(&db, A, (0xe1, 80), 0, 0).await;
+    // none of a relay list, and none of a restricted kind
+    let events = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, content, level, ins) \
+         SELECT 2000 + number AS k, unhex('{}'), {} + number, SHA256(toString(number)), 'x', 'full', {D} \
+         FROM numbers({KINDS}) WHERE k NOT IN (10002, 30078)",
+        hex::encode(A),
+        ago(3)
+    );
+    run(&db, &events).await;
+    sessions(&db, vec![walk(1, 1, (0, start(0) + DAY), D)]).await;
+    located(&db).await;
+    close(&db, D).await;
+    let doc = author(&query(&db).await, A).await;
+    assert_eq!(outbox(&doc), ["r1 0/1000"]);
+    let kinds = doc.kinds.unwrap();
+    let of_full = kinds.iter().filter(|k| k.level == Some(Stored::Full));
+    assert_eq!((kinds.len(), of_full.count()), (KINDS - 1, KINDS - 1));
+}
+
+// Property: a visitor's page of an author says nothing of the hidden events of that person: the document is the same, and
+// every statement reads the same rows, with none and with 20,000 of them, of a person with few events and of one with more
+// than the outbox check takes. The months count each event once, also where no merge took its copies yet. Source of truth:
+// the events written here, by month; `system.query_log`.
+#[tokio::test]
+async fn hidden_events_cost_a_visitor_nothing() {
+    let (few, many) = (A, [0xbb; 32]);
+    let db = database().await;
+    relays(&db, [1]).await;
+    run(&db, "SYSTEM STOP MERGES by_author").await;
+    event(&db, 1, few, 0, ago(40), TAGS).await;
+    event(&db, 2, few, 1, ago(3), TAGS).await;
+    event(&db, 3, few, 1, ago(3), TAGS).await;
+    notes(&db, many, (4, 80), 1_100, u64::MAX).await;
+    for _ in 0..2 {
+        located(&db).await;
+    }
+    close(&db, D).await;
+    let visitor = anonymous(&db).await;
+    let mut pages = Vec::new();
+    for hidden in [0, 20_000] {
+        let mut of_hidden = Vec::new();
+        for key in [few, many] {
+            let sql = format!(
+                "INSERT INTO by_author SELECT unhex('{}'), {} - number, 4, substring(SHA256(toString(number)), 1, 8) \
+                 FROM numbers({hidden})",
+                hex::encode(&key[..8]),
+                ago(3)
+            );
+            run(&db, &sql).await;
+            let reads = Reads::from_now(&db).await;
+            let mut doc = author(&visitor, key).await;
+            doc.as_of_ms = 0;
+            let sent = reads.of_visitor(&db).await.into_iter();
+            of_hidden.push((doc, sent.map(|r| r.rows).collect::<Vec<_>>()));
+        }
+        pages.push(of_hidden);
+    }
+    let months = pages[0][0].0.months.iter().flatten().map(|m| m.events);
+    assert_eq!(months.collect::<Vec<_>>(), [1, 2]);
+    assert!(pages[0][1].0.checked_from.is_some());
+    assert_eq!(pages[0], pages[1]);
+}

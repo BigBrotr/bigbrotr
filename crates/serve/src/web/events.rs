@@ -416,7 +416,7 @@ const FIELDS: [(&str, &str, &str, bool); 10] = [
     ("since", "Created from", "2026-11-01, 30d, seconds", false),
     ("until", "Created until", "2026-11-30, seconds", false),
     ("relay", "Seen on relay", "wss://…", false),
-    ("limit", "Rows per page", "50, max 500", false),
+    ("limit", "Rows per page", "25, max 500", false),
 ];
 
 /// The label of a field that a form has only while the filter has it.
