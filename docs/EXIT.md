@@ -8,7 +8,7 @@ A script judges the commit `COMMIT` (default: the head of `origin/dev`), from th
 
 **A proof that stops a role, kills an engine or changes the memory** runs on a stack of its own, never on the one of a run or of staging, and stops no other stack.
 
-Which of them come before `0.1.0` is the list of #2095. The rest come before `1.0.0`: the days (#2845), the whole load test (#1769) and the reviews (#944).
+Which of them come before `0.1.0` is the list of #2095. The rest come before `1.0.0`: the days (#2845), the load test (#1769) and the reviews (#944).
 
 <a id="release"></a>
 ## In a day and a night
@@ -19,12 +19,8 @@ Which of them come before `0.1.0` is the list of #2095. The rest come before `1.
 | Is the record right while it runs? | `run.sh 65m` on staging with every relay; `run.sh 12h` with `memory = "3GB"` and `--relays seeds:20`, over a night | [The run](#run) |
 | Does a closed session of history hold what a second reader finds? | `history.sh`, 1 h, in a run | 20 relays of 5 families by `REQ`: 0 ids missing. 5 relays by NIP-77, strfry and one other family: 0 missing but those that the session counted unserved, each id that only the record has explained, and at most 70 bytes for each id over the sessions with 10,000 ids or more |
 | Does the census find relays and tell a copy from a relay? | `census.sh`, 2 h, on staging with Tor on | 5,000 candidates validated. Each change of the registry has its row in `relay_state_log`, each address that was tested its row in `alias_tests`. An alias decision moves the counts of `relay_day` and changes no sighting. 5 Tor relays opened. `oom_kill` 0, no insert rejected |
-| Does it hold the load? | `load.sh`, 6 h, with `BB_CORPUS` naming a copy of the test corpus (there is no default: with none the harness ends with exit 2) | Rows 0 to 7 and the read load of [the load test](#load-test); the byte pools empty after rows 3, 5 and 7; `oom_kill` 0. In row 3 the statistics ran at least 360 s beside the load, with no gap over 120 s between two epochs |
-| | `load.sh scale`, 30 min | 5,000 relays with 2,500 live sockets for 20 min: row 0, the 1 × values of row 1, collector memory of the last 10 min at most 1.1 × the first |
-| | `load.sh small`, 2 h | At 3 GB with 20 relays: rows 0, 1, 3, 4 and 7, with the history of row 3 at 90% to 105% of `bandwidth`, and collector memory of the last 10 min at most 1.1 × the 10 before |
-| | `load.sh public`, 1 h | 1,000 anonymous addresses at their limit and 10,000 of one IPv6 /48, at 10 × live: live p95 at most 5 s, no read pause, each request over its budget refused with 422, 429 or 503 and none slower than its budget; the point reads of the operator p99 at most 200 ms and never `busy` |
-| | `load.sh serve`, 1 h | The read load with its point reads through `serve` |
-| Does an acknowledged epoch survive a crash? | `crash.sh`, 2 h | 20 cycles of the [crash drill](spec/code.md#crash-drill), each with unsynced bytes lost and an epoch acknowledged: every acknowledged epoch present, each of its events in the locators and in `by_arrival`, each statistics table equal to its rebuild, each invariant 0, and over the cycles a relay with a pinned time at a kill. Then the [power-cut test](spec/code.md#power-cut) |
+| Does it hold the load? | not built yet (#1769) | |
+| Does an acknowledged epoch survive when the power goes? | `crash.sh` | [The power-cut test](spec/code.md#power-cut): no cut loses a row of an acknowledged epoch, and each control loses some. By `kill -9` the tests of `collect` show it |
 | Does a restore bring everything back? | `restore.sh`, 45 min; `restore.sh FOLDER LENGTH` for the record of a run of staging | `backup verify --all` exits 0. On an empty host with new engine passwords the rows of each table and partition equal `BACKUP.json`, less the events that came back with no sighting ([data.md](spec/data.md#after-a-restore)), and no job and no derived table is lost. `doctor` exits 0, and collect fetches the gap from the history of the relays |
 | Does an export hold the record, and does an import bring it back? | `import.sh`, 2 h, from 22:20 UTC; `import.sh EXPORT EVENTS` for an export of staging with at least so many events | Two exports of one cut are equal, and an open day is refused. DuckDB reads each file with the rows and the columns that the manifest names. The import into an empty installation gives the same events, signatures, sightings and aliases, the registry rules of [data.md](spec/data.md#import), nothing else, and the rows of A01 to A08 ([api.md](spec/api.md#reference-analyses)), but A06 and A07, which are compared with DuckDB on the source alone: on the importing side only at size |
 | Does an upgrade keep the record, and does the way back work? | `upgrade.sh 12h`, over a night | The documented upgrade to the same build with one more migration, the rollback from the `pre-` backup and the upgrade again: each time `doctor` exits 0 and each scan view of `bb` has the rows of the backup, to its last insert day (not `relay_check_latest`, `relay_health_day` and `derived_state`, which no backup holds). The upgrade during a backup of a base: `migrate` exits 0, both ledgers are right, collect writes within 300 s, the next backup proves whole. A database of another schema file is refused: exit 2, nothing written, and the message says how to start again |
@@ -52,23 +48,6 @@ Which of them come before `0.1.0` is the list of #2095. The rest come before `1.
 
 Reported: refusals, session ends and flags per family, connections that reached nothing, the bytes of `sessions` a day.
 
-<a id="load-test"></a>
-### Load test
-
-Setup: [flow.md](spec/flow.md#load-test). The harness judges a run by `crates/replay/src/loadtest/pass.rs`, which holds each number of a cell in the same order (`pass_values_match_exit_md`), so a cell cites a limit of another document and does not repeat its number. `oom_kill` is 0 in every row ([code.md](spec/code.md#load-report)).
-
-| Row | Passes if |
-|---|---|
-| 0 | each copy a replay relay sent inside a live arrival window, and each event it holds inside an `ok` history window, has a sighting for that relay, but an id that a `neg` session counted unserved: 0 missing; per `ok` `neg` session the ids without a sighting at most its `missing`, each in its `unserved` when `missing` is at most the limit of that list ([data.md](spec/data.md#sessions)); no sighting of a pair never served or announced: 0 extra |
-| 1 | 1 ×: collector at most 1 core, ClickHouse 2; 10 ×: live p95 ≤ 5 s, chain ≤ 50% of the epoch, parts ≤ 100, 0 read pauses |
-| 2 | the whole collect path (sockets, admission, dedupe, chain) on the replay server: at least 3,858 events/s and 135,000 sightings/s (start values); 0 memory errors; the stage that gives way named |
-| 3 | 1 × live + unlimited history, 1 h: live p95 ≤ 5 s; credit settles within 5 min inside 25%; collector memory, last 10 min ≤ 1.1 × the first; history 18 to 21 MB/s; parts < 600; 0 delayed or rejected inserts |
-| 4 | ClickHouse stopped 60 s: each live session ends where reading stopped; resume under 30 s; no confirmed epoch lost |
-| 5 | hostile relays: others' live p95 changes under 10%, lag under 5 s; 0 sightings from false signatures or unserved announcements; broad-filter relay flagged, no `ok` session; the sessions of the relay that leaves ids out of its NIP-77 set, and of the relay that hides an event from its set and from broad `REQ` answers, `inconsistent`; the slow-reader relay's live sessions end at each pause and row 0 passes for it; no connection or request to the 429 host before 120 s; requests to the rate-limited host under its limit after the first refusal; the relay at 5,000 events/s has at most 3 live sessions ended by the pause limit in any hour, then its live subscription closed for the hour; no sample and no absence for kinds 4 and 1059; the relay that ignores `until` (`IgnoreUntil`) is not class `paged`; the 30-day relay (`DepthLimit`) keeps class `paged` with a depth limit |
-| 6 | `id_index` rebuild at 10 × live: live p95 ≤ 5 s |
-| 7 | 8 GiB volume: credit 0 within 2 ticks; the guard closes each live subscription, 0 rejected inserts; `prune --before` frees space; resume under 60 s, gaps return as `req` |
-| read | the writer is fed 300,000 sightings/s and 20,000 events/s with no socket, beside 128 clients of the lookup views and 32 of heavy scans as `reader`: chain p50 under the 2 s epoch; point reads p99 at most 200 ms, relays of an event at most 500 ms; while the scans run the writer holds 300,000 sightings/s and 20,000 events/s |
-
 <a id="days"></a>
 ## In days
 
@@ -81,7 +60,7 @@ Setup: [flow.md](spec/flow.md#load-test). The harness judges a run by `crates/re
 | Does the record of a week come back? | `restore.sh FOLDER 7d`, then `import.sh EXPORT` with at least 1,000,000,000 events ([flow.md](spec/flow.md#size-data-set)) | as above; A01 to A08 equal DuckDB on the export; the report of the import equals its manifest. Reported: time and peak disk |
 | Does an upgrade hold with a day of record? | `upgrade.sh 24h` (#2094) | as above |
 | How much does NIP-85 sign in a day? | `rank.sh change`, 4 days | reported: assertions, deletions and bytes of 3 runs in a row after the first run of the view |
-| Does it hold on the disks it is made for? | `disks.sh`, a day, on a host with two mirrored SATA SSDs and no other installation (#2085) | rows 0 to 4 of the load test and `crash.sh`; an event by its id with cold disks p95 at most 200 ms over 1,000 ids. Reported for the release notes: the restore of the 7-day backup, one `OPTIMIZE FINAL` of the largest month, the longest fsync of 4 KiB under a write of 34 GB |
+| Does it hold on the disks it is made for? | `disks.sh`, a day, on a host with two mirrored SATA SSDs and no other installation (#2085) | `crash.sh`; an event by its id with cold disks p95 at most 200 ms over 1,000 ids. Reported for the release notes: the restore of the 7-day backup, one `OPTIMIZE FINAL` of the largest month, the longest fsync of 4 KiB under a write of 34 GB |
 
 ## Before the schema freezes
 

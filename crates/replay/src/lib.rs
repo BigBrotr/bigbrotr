@@ -1,4 +1,4 @@
-//! Fake relays on real sockets, with hostile modes, for tests and the load test. Never in the binary or the image.
+//! Fake relays on real sockets, with hostile modes, for tests. Never in the binary or the image.
 //!
 //! `Server::spawn` starts one listener per relay on `127.0.0.1` (`Server::spawn_on`: on another loopback address);
 //! `Server::spawn_with_paths` also puts relays on one listener, each at its own path, below it, or on every other
@@ -9,7 +9,6 @@
 //! A relay also takes `EVENT` writes by the NIP-01 storage rules, and answers a request that is not an upgrade with
 //! its NIP-11 document (`Handle::set_nip11`) or 404 (`http`).
 //! A hostile relay (`Hostile`) plays one mode of the table of docs/spec/code.md#replay among the normal ones.
-//! `Server::spawn_history_on` gives each relay the events of one relay of a history store on disk (`store`).
 //! `Stall` is no relay: a proxy before an engine that holds a large request. Nor is `outage::Outage`: a proxy before a
 //! PostgreSQL that goes away and comes back. Nor is `tap::Tap`: a WebSocket tap before a relay, whose hooks see each
 //! text frame.
@@ -18,7 +17,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::AsFd;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -27,7 +26,7 @@ use bigbrotr_core::{Event, EventId, Kind, PubKey};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::handshake::server::Request;
@@ -37,13 +36,11 @@ pub mod fixtures;
 pub mod generate;
 mod hostile;
 mod http;
-pub mod loadtest;
 mod neg;
 pub mod outage;
 pub mod serve;
 mod served;
 mod stall;
-mod store;
 pub mod tap;
 mod wire;
 
@@ -53,8 +50,6 @@ pub use http::HttpRequest;
 use served::Method;
 pub use served::ServedLog;
 pub use stall::Stall;
-use store::Held;
-pub use store::{Built, History, Store};
 pub use wire::Filter;
 use wire::{FrameReader, Incoming};
 
@@ -161,8 +156,7 @@ pub struct Counters {
     pub upgrades: Vec<Instant>,
     /// The time of each `REQ`, `COUNT` and `NEG-OPEN` that parsed, the refused ones too.
     pub requests: Vec<Instant>,
-    /// Live events the relay did not send: a `Hostile::DropWhenUnread` connection had its buffer full, or the
-    /// `LiveBudget` of `Handle::feed` had no room.
+    /// Live events the relay did not send: a `Hostile::DropWhenUnread` connection had its buffer full.
     pub skipped: u64,
     /// The time of each live event that a `Hostile::DropWhenUnread` connection skipped: its buffer was full.
     pub dropped: Vec<Instant>,
@@ -176,77 +170,6 @@ pub struct Counters {
     pub events: Vec<Event>,
     /// The event of each `AUTH` that a client sent, the refused ones too.
     pub auths: Vec<Event>,
-}
-
-/// The bytes of live frames that relays hold unsent, over every connection that `Handle::feed` reaches with it: a
-/// copy that does not fit is skipped (`Counters::skipped`). The bytes are shared, so a connection of a busy relay
-/// holds as many as the others leave. A frame counts from the feed until its line is in the served log, or until
-/// its connection ends.
-#[derive(Clone, Debug)]
-pub struct LiveBudget(Arc<Unsent>);
-
-#[derive(Debug)]
-struct Unsent {
-    limit: usize,
-    bytes: AtomicUsize,
-    /// Woken each time `bytes` comes back to 0.
-    empty: Notify,
-}
-
-impl LiveBudget {
-    pub fn new(bytes: usize) -> LiveBudget {
-        LiveBudget(Arc::new(Unsent {
-            limit: bytes,
-            bytes: AtomicUsize::new(0),
-            empty: Notify::new(),
-        }))
-    }
-
-    /// The bytes held now. At 0, every copy fed so far was skipped, or has its line in the served log, or ended
-    /// with its connection.
-    pub fn unsent(&self) -> usize {
-        self.0.bytes.load(Ordering::SeqCst)
-    }
-
-    /// Returns when `unsent` is 0.
-    pub async fn drained(&self) {
-        loop {
-            let mut empty = std::pin::pin!(self.0.empty.notified());
-            // Waiting from here on: a frame that leaves after the read of `unsent` still wakes this.
-            empty.as_mut().enable();
-            if self.unsent() == 0 {
-                return;
-            }
-            empty.await;
-        }
-    }
-
-    /// Takes `bytes` of the budget; `None` when they do not fit.
-    fn reserve(&self, bytes: usize) -> Option<Reserved> {
-        let fits = |held: usize| held.checked_add(bytes).filter(|sum| *sum <= self.0.limit);
-        self.0
-            .bytes
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, fits)
-            .ok()?;
-        Some(Reserved {
-            of: Arc::clone(&self.0),
-            bytes,
-        })
-    }
-}
-
-/// The bytes of one frame in a `LiveBudget`; dropping it gives them back.
-struct Reserved {
-    of: Arc<Unsent>,
-    bytes: usize,
-}
-
-impl Drop for Reserved {
-    fn drop(&mut self) {
-        if self.of.bytes.fetch_sub(self.bytes, Ordering::SeqCst) == self.bytes {
-            self.of.empty.notify_waiters();
-        }
-    }
 }
 
 pub struct Server;
@@ -313,42 +236,12 @@ impl Server {
         Self::spawn_with_paths_on(Ipv4Addr::LOCALHOST, config, ports).await
     }
 
-    /// `spawn_on`, with relay `i` answering history from relay `first + i` of the store of `history`
-    /// (docs/spec/code.md#history-store): `REQ`, `COUNT` and `NEG-*` by the rules of a relay that holds the same
-    /// events in RAM, read off the lock of the relay; `EVENT` gets `blocked:`. Live pushes are as on any relay.
-    /// `InvalidInput`: a corpus or a hostile relay in `config`, or a relay past the end of the store.
-    pub async fn spawn_history_on(
-        ip: Ipv4Addr,
-        config: Config,
-        history: History,
-    ) -> io::Result<Handle> {
-        let what = if !config.corpus.is_empty() || !config.hostile.is_empty() {
-            Some(
-                "a server with a history store holds no corpus and plays no hostile mode"
-                    .to_owned(),
-            )
-        } else if history.first.saturating_add(config.relays) > history.store.relays() {
-            Some(format!(
-                "relays {} to {} are not all in a store of {} relays",
-                history.first,
-                history.first.saturating_add(config.relays),
-                history.store.relays()
-            ))
-        } else {
-            None
-        };
-        if let Some(what) = what {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, what));
-        }
-        Self::spawn_all(loopback(ip)?, config, Vec::new(), Some(history)).await
-    }
-
     /// The normal relays of `config` on the one listener `at`, any address of this host: relay `i` at the path `/r<i>`
     /// (docs/spec/code.md#replay-serve).
     pub async fn spawn_beside(at: SocketAddr, config: Config) -> io::Result<Handle> {
         let paths = (0..config.relays).map(|i| (At::Exact(format!("/r{i}")), i));
         let paths = vec![paths.collect()];
-        Self::spawn_all(at, config, paths, None).await
+        Self::spawn_all(at, config, paths).await
     }
 
     /// `spawn_on`, with the relays of each entry of `ports` on one listener, each at its paths (`Paths`), and the
@@ -361,16 +254,11 @@ impl Server {
         config: Config,
         ports: Vec<Paths>,
     ) -> io::Result<Handle> {
-        Self::spawn_all(loopback(ip)?, config, ports, None).await
+        Self::spawn_all(loopback(ip)?, config, ports).await
     }
 
     /// The listener of the first entry of `ports` binds `at`, each other one a free port of its address.
-    async fn spawn_all(
-        at: SocketAddr,
-        config: Config,
-        ports: Vec<Paths>,
-        history: Option<History>,
-    ) -> io::Result<Handle> {
+    async fn spawn_all(at: SocketAddr, config: Config, ports: Vec<Paths>) -> io::Result<Handle> {
         let free = SocketAddr::from((at.ip(), 0));
         let Config {
             corpus,
@@ -463,26 +351,14 @@ impl Server {
                 next_live: 0,
                 next_streamed: 0,
                 counters: Counters::default(),
-                history_at: None,
                 tasks: Vec::new(),
                 held: Vec::new(),
             }));
             listeners.push(ports);
         }
-        let held = (0..count)
-            .map(|i| {
-                history.as_ref().map(|h| Held {
-                    store: Arc::clone(&h.store),
-                    rank: h.first + i,
-                })
-            })
-            .collect();
         let shared = Arc::new(Shared {
             relays,
-            held,
             pushed: Mutex::new(Vec::new()),
-            keep_streamed: AtomicBool::new(true),
-            history_closed: AtomicBool::new(false),
             corpus,
             period: rate.period(),
             started: Instant::now(),
@@ -540,14 +416,11 @@ impl Handle {
         lock(&self.shared.relays[relay]).date = says;
     }
 
-    /// Stores the event on the relay, if new, and sends it to every open subscription of the relay that matches. A
-    /// relay with a history store only sends it: its store never changes.
+    /// Stores the event on the relay, if new, and sends it to every open subscription of the relay that matches.
     pub fn publish(&self, relay: usize, event: Event) {
         let mut r = lock(&self.shared.relays[relay]);
-        if self.shared.held[relay].is_none() {
-            r.store(&event);
-        }
-        r.push_live(&event, true, None);
+        r.store(&event);
+        r.push_live(&event, true);
         lock(&self.shared.pushed).push(Pushed {
             relay,
             id: event.id,
@@ -563,20 +436,6 @@ impl Handle {
         }
     }
 
-    /// Sends the event to every open subscription of the relay that matches, and keeps nothing: no stored copy and
-    /// no line of `pushed`. The load test feeds millions of copies this way, so neither grows with the run; its
-    /// relays answer a `REQ` for the past with nothing (docs/spec/code.md#load-test). The unsent frames count in
-    /// `budget`, and a copy that does not fit is skipped: the only bound of these copies, whatever the mode.
-    pub fn feed(&self, relay: usize, event: &Event, budget: &LiveBudget) {
-        lock(&self.shared.relays[relay]).push_live(event, true, Some(budget));
-    }
-
-    /// From now on the streamed events of `Flood` and `BadSigs` get no line of `pushed`: the load test streams
-    /// 15,000 of them a second for its row 5, and kept they would grow the harness by gigabytes.
-    pub fn forget_streamed(&self) {
-        self.shared.keep_streamed.store(false, Ordering::Relaxed);
-    }
-
     /// Every live push so far, in order.
     pub fn pushed(&self) -> Vec<Pushed> {
         lock(&self.shared.pushed).clone()
@@ -584,21 +443,6 @@ impl Handle {
 
     pub fn counters(&self, relay: usize) -> Counters {
         lock(&self.shared.relays[relay]).counters.clone()
-    }
-
-    /// The time of the first history request that the relay received: a `COUNT`, a `NEG-OPEN`, or a `REQ` with
-    /// `since` or `until` and a `limit` above 0 (docs/spec/code.md#load-row3); `None` before it. A live
-    /// subscription (`limit` 0), a fetch by `ids` and a NIP-11 GET are none.
-    pub fn history_started(&self, relay: usize) -> Option<Instant> {
-        lock(&self.shared.relays[relay]).history_at
-    }
-
-    /// From now on each relay with a history store refuses a new history request (as `history_started` names it)
-    /// with `CLOSED` or `NEG-ERR`, and still answers the `NEG-MSG` rounds of an open reconciliation and each fetch
-    /// by `ids`: the end of load test row 3, after which the sessions in flight end and the served log stops growing
-    /// (docs/spec/code.md#load-row3).
-    pub fn close_history(&self) {
-        self.shared.history_closed.store(true, Ordering::Relaxed);
     }
 
     /// The open subscriptions of the relay that ask live events only (every filter with `limit` 0), over its
@@ -739,9 +583,6 @@ impl Handle {
     pub fn set_hostile(&self, relay: usize, mode: Option<Hostile>) -> io::Result<()> {
         let mut r = lock(&self.shared.relays[relay]);
         let what = match &mode {
-            Some(_) if self.shared.held[relay].is_some() => {
-                Some(format!("relay {relay} answers from a history store"))
-            }
             Some(Hostile::BrokenAaaa) => Some("BrokenAaaa is only a mode at spawn".to_owned()),
             Some(m)
                 if r.path.is_some()
@@ -770,18 +611,6 @@ impl Handle {
         for conn in r.conns.values() {
             let _ = conn.tx.send(Out::Close);
         }
-    }
-}
-
-/// A message that asks history of a window: a `COUNT`, a `NEG-OPEN`, or a `REQ` of which a filter has `since` or
-/// `until` and a `limit` above 0 (docs/spec/code.md#load-row3).
-fn asks_history(msg: &wire::ClientMsg) -> bool {
-    match msg {
-        wire::ClientMsg::Count { .. } | wire::ClientMsg::NegOpen { .. } => true,
-        wire::ClientMsg::Req { filters, .. } => filters
-            .iter()
-            .any(|f| (f.since.is_some() || f.until.is_some()) && f.limit.is_some_and(|l| l > 0)),
-        _ => false,
     }
 }
 
@@ -954,13 +783,7 @@ impl Drop for Handle {
 
 struct Shared {
     relays: Vec<Mutex<Relay>>,
-    /// The history store of each relay that has one (`Server::spawn_history_on`); it never changes.
-    held: Vec<Option<Held>>,
     pushed: Mutex<Vec<Pushed>>,
-    /// The streamed events of `Flood` and `BadSigs` get a line of `pushed` (`Handle::forget_streamed`).
-    keep_streamed: AtomicBool,
-    /// `Handle::close_history`.
-    history_closed: AtomicBool,
     corpus: Vec<Event>,
     period: Option<Duration>,
     started: Instant,
@@ -991,8 +814,7 @@ struct Relay {
     /// The NIP-11 GETs that got a document.
     nip11_gets: u64,
     class: Class,
-    /// Sorted newest first, one copy per id. A deque: a new event goes in at the front, which takes constant time, so
-    /// a relay that is published hundreds of events a second over a whole load test row keeps up (row 7).
+    /// Sorted newest first, one copy per id. A deque: a new event goes in at the front, which takes constant time.
     stored: VecDeque<Event>,
     /// In the NIP-77 set beside `stored`, never served (`hostile::Holding`).
     announced: Vec<Event>,
@@ -1017,8 +839,6 @@ struct Relay {
     /// The number of the next event of `Hostile::Flood` or `Hostile::BadSigs`; a restart goes on from it.
     next_streamed: u64,
     counters: Counters,
-    /// The first history request the relay received (`asks_history`): load test row 3 starts its clock at it.
-    history_at: Option<Instant>,
     /// The accept loop, which owns the connection tasks, and the live pusher.
     tasks: Vec<JoinHandle<()>>,
     /// The ports of the own listeners while killed (`hold`).
@@ -1049,8 +869,6 @@ enum Out {
     Copies(Vec<u8>, Method, Vec<EventId>),
     /// A live copy: counted in `Conn::queued` until the writer takes it.
     Live(Vec<u8>, EventId),
-    /// A live copy of `Handle::feed`: its bytes stay reserved until its served-log line is written.
-    Fed(Vec<u8>, EventId, Reserved),
     Close,
 }
 
@@ -1096,21 +914,14 @@ fn replace_key(e: &Event) -> Option<(PubKey, Kind, &str)> {
 const DUPLICATE: &str = "duplicate: this relay holds this event or a newer version";
 
 impl Relay {
-    /// Keeps the time of the first history request (`asks_history`), refused or not.
-    fn note_history(&mut self, msg: &Result<wire::ClientMsg, wire::Refused>) {
-        if self.history_at.is_none() && msg.as_ref().is_ok_and(asks_history) {
-            self.history_at = Some(Instant::now());
-        }
-    }
-
     fn url(&self) -> String {
         let path = self.path.as_ref().map_or("", |(_, p)| p.as_str());
         format!("ws://{}{path}", self.addr)
     }
 
     /// Sends the event to every subscription that matches; an invalid event is no copy, so it has no served-log
-    /// line. With `budget`, a copy is sent only while its frame fits in it.
-    fn push_live(&mut self, event: &Event, valid: bool, budget: Option<&LiveBudget>) {
+    /// line.
+    fn push_live(&mut self, event: &Event, valid: bool) {
         for conn in self.conns.values() {
             let buffer = match conn.mode {
                 Some(Hostile::DropWhenUnread { buffer }) => buffer,
@@ -1126,14 +937,7 @@ impl Relay {
                 if !filters.iter().any(|f| view.shows(f, event, Access::Req)) {
                     continue;
                 }
-                if let Some(budget) = budget {
-                    let frame = wire::text_frame(&wire::event_msg(sub, event));
-                    match budget.reserve(frame.len()) {
-                        // An error means the connection is ending: the frame is dropped, and its bytes come back.
-                        Some(reserved) => drop(conn.tx.send(Out::Fed(frame, event.id, reserved))),
-                        None => self.counters.skipped += 1,
-                    }
-                } else if conn.queued.load(Ordering::Relaxed) >= buffer {
+                if conn.queued.load(Ordering::Relaxed) >= buffer {
                     self.counters.skipped += 1;
                     self.counters.dropped.push(Instant::now());
                 } else if valid {
@@ -1225,7 +1029,7 @@ impl Relay {
         };
         let _ = tx.send(Out::Frame(wire::text_frame(&ok)));
         if let Some(e) = fresh {
-            self.push_live(&e, true, None);
+            self.push_live(&e, true);
         }
     }
 
@@ -1261,7 +1065,6 @@ impl Relay {
     }
 
     fn on_msg(&mut self, conn: u64, msg: Result<wire::ClientMsg, wire::Refused>) {
-        self.note_history(&msg);
         let Some(mode) = self.conns.get(&conn).map(|c| c.mode.clone()) else {
             return;
         };
@@ -1537,7 +1340,7 @@ async fn live(shared: Arc<Shared>, relay: usize, period: Duration) {
         let mut r = lock(&shared.relays[relay]);
         let event = &shared.corpus[r.next_live % shared.corpus.len()];
         r.next_live = r.next_live.wrapping_add(1);
-        r.push_live(event, true, None);
+        r.push_live(event, true);
         lock(&shared.pushed).push(Pushed {
             relay,
             id: event.id,
@@ -1559,14 +1362,12 @@ async fn stream(shared: Arc<Shared>, relay: usize, period: Duration, per_s: u32,
         };
         // Signed outside the lock: a Flood relay signs thousands of events a second.
         let event = hostile::streamed(&keys, n, per_s, valid);
-        lock(&shared.relays[relay]).push_live(&event, valid, None);
-        if shared.keep_streamed.load(Ordering::Relaxed) {
-            lock(&shared.pushed).push(Pushed {
-                relay,
-                id: event.id,
-                at,
-            });
-        }
+        lock(&shared.relays[relay]).push_live(&event, valid);
+        lock(&shared.pushed).push(Pushed {
+            relay,
+            id: event.id,
+            at,
+        });
     }
 }
 
@@ -1576,14 +1377,9 @@ async fn stream(shared: Arc<Shared>, relay: usize, period: Duration, per_s: u32,
 async fn serve(shared: Arc<Shared>, to: To, mut tcp: TcpStream) {
     // Each message goes out at once: Nagle and a delayed ACK would hold small answers for 40 ms.
     let _ = tcp.set_nodelay(true);
-    let (Ok(local), Ok(peer)) = (tcp.local_addr(), tcp.peer_addr()) else {
+    let Ok(local) = tcp.local_addr() else {
         return;
     };
-    // Logs `close` when this task ends, however it ends.
-    let _logged = shared.served_log.as_ref().map(|log| {
-        log.connection(local, peer, served::Conn::Open);
-        Logged { log, local, peer }
-    });
     let (relay, port, routed) = match to {
         To::Relay(relay, port) => (relay, port, None),
         To::Paths(paths) => {
@@ -1720,29 +1516,12 @@ async fn serve(shared: Arc<Shared>, to: To, mut tcp: TcpStream) {
     let (read_side, mut wr) = ws.into_inner().into_inner();
     let (_, rd) = read_side.into_inner();
     let read = async {
-        // The connection log names a connection live once, at its first live subscription.
-        let mut logged_live = false;
         let mut frames = FrameReader::new(BufReader::new(rd));
         loop {
             match frames.next().await {
                 Ok(Incoming::Text(text)) => {
                     let msg = wire::parse_client(&text);
-                    match &shared.held[relay] {
-                        Some(held) => on_held(&shared, relay, id, held, msg).await,
-                        None => lock(&shared.relays[relay]).on_msg(id, msg),
-                    }
-                    let r = lock(&shared.relays[relay]);
-                    let live = r
-                        .conns
-                        .get(&id)
-                        .is_some_and(|c| c.subs.values().any(|f| live_only(f)));
-                    if live
-                        && !logged_live
-                        && let Some(log) = &shared.served_log
-                    {
-                        logged_live = true;
-                        log.connection(local, peer, served::Conn::Live);
-                    }
+                    lock(&shared.relays[relay]).on_msg(id, msg);
                 }
                 Ok(Incoming::Ping(payload)) => {
                     lock(&shared.relays[relay]).counters.pings += 1;
@@ -1772,20 +1551,16 @@ async fn serve(shared: Arc<Shared>, to: To, mut tcp: TcpStream) {
         // When a `Slow` relay may write its next bytes.
         let mut next = Instant::now();
         while let Some(out) = rx.recv().await {
-            // `_reserved` lives to the end of this turn of the loop: past the write and the served-log line.
-            let (bytes, copies, last, _reserved) = match out {
-                Out::Frame(bytes) => (bytes, None, false, None),
-                Out::Copies(bytes, method, ids) => (bytes, Some((method, ids)), false, None),
+            let (bytes, copies, last) = match out {
+                Out::Frame(bytes) => (bytes, None, false),
+                Out::Copies(bytes, method, ids) => (bytes, Some((method, ids)), false),
                 Out::Live(bytes, id) => {
                     queued.fetch_sub(1, Ordering::Relaxed);
-                    (bytes, Some((Method::Live, vec![id])), false, None)
-                }
-                Out::Fed(bytes, id, reserved) => {
-                    (bytes, Some((Method::Live, vec![id])), false, Some(reserved))
+                    (bytes, Some((Method::Live, vec![id])), false)
                 }
                 Out::Close => {
                     drop(counted.take());
-                    (wire::close_frame(), None, true, None)
+                    (wire::close_frame(), None, true)
                 }
             };
             let written = match slow {
@@ -1818,256 +1593,6 @@ async fn serve(shared: Arc<Shared>, to: To, mut tcp: TcpStream) {
         () = write => {}
     }
     lock(&shared.relays[relay]).conns.remove(&id);
-}
-
-/// The part of a message to a relay with a history store that reads the store.
-enum Read {
-    Req {
-        sub: String,
-        filters: Vec<Filter>,
-    },
-    Count {
-        sub: String,
-        filters: Vec<Filter>,
-    },
-    NegOpen {
-        sub: String,
-        filter: Filter,
-        msg: Vec<u8>,
-        limits: Nip77,
-    },
-    NegMsg {
-        sub: String,
-        msg: Vec<u8>,
-        session: neg::Session,
-    },
-}
-
-/// A NEG session after a message: its answer and the ids the answer announces.
-type Answered = (neg::Session, (Vec<u8>, Vec<EventId>));
-
-/// The answer of a `Read`, to send under the lock of the relay.
-enum Answer {
-    Req {
-        sub: String,
-        filters: Vec<Filter>,
-        events: io::Result<Vec<(EventId, Vec<u8>)>>,
-    },
-    Count {
-        sub: String,
-        count: io::Result<usize>,
-    },
-    Neg {
-        sub: String,
-        answer: Result<Answered, String>,
-    },
-}
-
-impl Read {
-    /// Runs on a blocking thread: the reads of the store hold no lock.
-    fn answer(self, held: &Held) -> Answer {
-        let store = &held.store;
-        match self {
-            Read::Req { sub, filters } => Answer::Req {
-                events: store.req(held.rank, &filters),
-                sub,
-                filters,
-            },
-            Read::Count { sub, filters } => Answer::Count {
-                count: store.count(held.rank, &filters),
-                sub,
-            },
-            Read::NegOpen {
-                sub,
-                filter,
-                msg,
-                limits,
-            } => Answer::Neg {
-                answer: store
-                    .neg_open(held.rank, &filter, limits)
-                    .and_then(|mut s| s.answer(&msg).map(|a| (s, a))),
-                sub,
-            },
-            Read::NegMsg {
-                sub,
-                msg,
-                mut session,
-            } => Answer::Neg {
-                answer: session.answer(&msg).map(|a| (session, a)),
-                sub,
-            },
-        }
-    }
-}
-
-const READ_ONLY: &str = "blocked: this relay serves a history store and takes no write";
-const HISTORY_CLOSED: &str = "blocked: the history of this relay is closed";
-
-/// One message to a relay with a history store (docs/spec/code.md#history-store): under the lock of the relay the
-/// counters and the parts that read no store, then the reads on a blocking thread with no lock held, so a cold read
-/// never holds a live push, then the answer under the lock. The connection reads its next message after this, so its
-/// answers keep the order of its messages.
-async fn on_held(
-    shared: &Arc<Shared>,
-    relay: usize,
-    conn: u64,
-    held: &Held,
-    msg: Result<wire::ClientMsg, wire::Refused>,
-) {
-    if shared.history_closed.load(Ordering::Relaxed)
-        && let Ok(m) = &msg
-        && asks_history(m)
-    {
-        lock(&shared.relays[relay]).refuse_history(conn, m);
-        return;
-    }
-    let read = lock(&shared.relays[relay]).before_read(conn, msg);
-    let Some(read) = read else {
-        return;
-    };
-    let held = held.clone();
-    // A panic of a read is a defect of the store code; the message then gets no answer.
-    let Ok(answer) = tokio::task::spawn_blocking(move || read.answer(&held)).await else {
-        return;
-    };
-    lock(&shared.relays[relay]).after_read(conn, answer);
-}
-
-impl Relay {
-    /// The answer of a closed history (`Handle::close_history`) to a history request. A refused `REQ` ends the open
-    /// subscription of its id, as any `REQ` replaces it.
-    fn refuse_history(&mut self, conn: u64, msg: &wire::ClientMsg) {
-        let Some(c) = self.conns.get_mut(&conn) else {
-            return;
-        };
-        let answer = match msg {
-            wire::ClientMsg::NegOpen { sub, .. } => {
-                c.negs.remove(sub);
-                wire::neg_err_msg(sub, HISTORY_CLOSED)
-            }
-            wire::ClientMsg::Req { sub, .. } => {
-                c.subs.remove(sub);
-                wire::closed_msg(sub, HISTORY_CLOSED)
-            }
-            wire::ClientMsg::Count { sub, .. } => wire::closed_msg(sub, HISTORY_CLOSED),
-            _ => return,
-        };
-        c.send_text(&answer);
-    }
-
-    /// The part of `on_held` under the lock before the reads: `None` when the message is answered here.
-    fn before_read(
-        &mut self,
-        conn: u64,
-        msg: Result<wire::ClientMsg, wire::Refused>,
-    ) -> Option<Read> {
-        self.note_history(&msg);
-        let read = match msg {
-            Ok(wire::ClientMsg::Req { sub, filters }) => {
-                self.refusal(None, &sub, false);
-                self.counters.reqs.push(Req {
-                    sub: sub.clone(),
-                    filters: filters.clone(),
-                });
-                // The `REQ` replaces an open subscription of its id from now on.
-                self.conns.get_mut(&conn)?.subs.remove(&sub);
-                Read::Req { sub, filters }
-            }
-            Ok(wire::ClientMsg::Count { sub, filters })
-                if matches!(self.class, Class::Nip77(Nip77 { count: true, .. })) =>
-            {
-                self.refusal(None, &sub, false);
-                Read::Count { sub, filters }
-            }
-            Ok(wire::ClientMsg::NegOpen { sub, filter, msg }) => {
-                let Class::Nip77(limits) = self.class else {
-                    self.on_msg(conn, Ok(wire::ClientMsg::NegOpen { sub, filter, msg }));
-                    return None;
-                };
-                self.refusal(None, &sub, true);
-                self.conns.get_mut(&conn)?.negs.remove(&sub);
-                Read::NegOpen {
-                    sub,
-                    filter,
-                    msg,
-                    limits,
-                }
-            }
-            Ok(wire::ClientMsg::NegMsg { sub, msg }) => {
-                let c = self.conns.get_mut(&conn)?;
-                let Some(session) = c.negs.remove(&sub) else {
-                    c.send_text(&wire::neg_err_msg(&sub, "closed: no open reconciliation"));
-                    return None;
-                };
-                Read::NegMsg { sub, msg, session }
-            }
-            Ok(wire::ClientMsg::Event { id, .. }) => {
-                let c = self.conns.get(&conn)?;
-                c.send_text(&wire::ok_msg(&id, false, READ_ONLY));
-                return None;
-            }
-            other => {
-                self.on_msg(conn, other);
-                return None;
-            }
-        };
-        Some(read)
-    }
-
-    /// The part of `on_held` under the lock after the reads. A read that failed answers `CLOSED` or `NEG-ERR`, never
-    /// a part of the events.
-    fn after_read(&mut self, conn: u64, answer: Answer) {
-        let Some(c) = self.conns.get_mut(&conn) else {
-            return;
-        };
-        let failed = |e: io::Error| format!("error: store: {e}");
-        match answer {
-            Answer::Req {
-                sub,
-                filters,
-                events: Ok(events),
-            } => {
-                let method = req_method(&filters);
-                for (id, json) in events {
-                    c.send_copies(&wire::event_json_msg(&sub, &json), method, vec![id]);
-                }
-                c.send_text(&wire::eose_msg(&sub));
-                self.counters.eoses += 1;
-                // Under the same lock as the answer, so every live push comes after the stored events and the `EOSE`.
-                c.subs.insert(sub, filters);
-            }
-            Answer::Req {
-                sub,
-                events: Err(e),
-                ..
-            } => c.send_text(&wire::closed_msg(&sub, &failed(e))),
-            Answer::Count { sub, count } => match count {
-                Ok(n) => c.send_text(&wire::count_msg(&sub, n)),
-                Err(e) => c.send_text(&wire::closed_msg(&sub, &failed(e))),
-            },
-            Answer::Neg { sub, answer } => match answer {
-                Ok((session, (out, ids))) => {
-                    c.send_copies(&wire::neg_msg(&sub, &out), Method::Neg, ids);
-                    c.negs.insert(sub, session);
-                }
-                Err(reason) => c.send_text(&wire::neg_err_msg(&sub, &reason)),
-            },
-        }
-    }
-}
-
-/// A connection in the connection log: dropping it logs its `close`.
-struct Logged<'a> {
-    log: &'a ServedLog,
-    local: SocketAddr,
-    peer: SocketAddr,
-}
-
-impl Drop for Logged<'_> {
-    fn drop(&mut self) {
-        self.log
-            .connection(self.local, self.peer, served::Conn::Close);
-    }
 }
 
 /// One connection that a `Hostile::LimitConn` limit let through; dropping it gives its place back.

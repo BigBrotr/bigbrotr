@@ -321,45 +321,6 @@ ledger_equal() {
   done
 }
 
-# harness KIND COMMAND...: run a harness of this checkout, which must be the commit under test with no change, and
-# print the path of the one report.json that it wrote (docs/spec/code.md#load-report). KIND names the folder of the
-# reports, and the log $ACC_WORK/$ACC_NAME-KIND.log.
-harness() {
-  need jq git
-  kind=$1; shift
-  s=$(sha) || exit 1
-  [ "$(git rev-parse HEAD)" = "$s" ] || acc_fail "this checkout is not at the commit under test $s: the harness builds what is checked out"
-  [ -z "$(git status --porcelain)" ] || acc_fail "this checkout has changes: the harness would not measure $s"
-  [ -x "$1" ] || acc_fail "$1 does not exist: not built, so not passed"
-  base=$(git rev-parse --path-format=absolute --git-common-dir)
-  case $kind in
-    crash-drill) base=$base/crash-drill ;;
-    *) base=$base/loadtest ;;
-  esac
-  mkdir -p "$ACC_WORK"
-  log="$ACC_WORK/$ACC_NAME-$kind.log"; mark="$ACC_WORK/$ACC_NAME-$kind.start"; : > "$mark"
-  "$@" > "$log" 2>&1 || { tail -n 20 "$log" >&2; acc_fail "$* failed ($log)"; }
-  f=$(find "$base" -mindepth 2 -maxdepth 2 -name report.json -newer "$mark")
-  [ "$(printf '%s\n' "$f" | grep -c .)" = 1 ] || acc_fail "$* wrote no report of its own in $base (found: ${f:-none})"
-  [ "$(jq -r '.commit // ""' "$f")" = "$s" ] || acc_fail "$f does not name the commit $s"
-  echo "$f"
-}
-
-# measure FILE ROW NAME [KEY VALUE ...]: the value of the one measure of a load report that matches; the pairs select
-# by step, during, path, parts or view.
-measure() {
-  f=$1; r=$2; n=$3; shift 3
-  sel=".row == \"$r\" and .name == \"$n\""
-  while [ $# -ge 2 ]; do
-    case $1 in step|parts) sel="$sel and .$1 == $2" ;; *) sel="$sel and (.$1 | tostring) == \"$2\"" ;; esac
-    shift 2
-  done
-  v=$(jq -r "[.measures[] | select($sel) | .value] | if length == 1 then .[0] | tostring else \"count=\" + (length | tostring) end" "$f") \
-    || acc_fail "$f is not a load test report"
-  case $v in count=*) acc_fail "$f: ${v#count=} measures match ($sel), want 1" ;; esac
-  echo "$v"
-}
-
 # check VALUE OP LIMIT TEXT: fail with TEXT unless VALUE is a number and VALUE OP LIMIT holds (OP: <= < >= > ==).
 check() {
   awk -v a="$1" -v b="$3" -v op="$2" 'BEGIN { if (a !~ /^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$/) exit 1

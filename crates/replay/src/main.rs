@@ -1,33 +1,23 @@
-//! `bigbrotr-replay`: the tools of the replay server: `loadtest` (docs/spec/code.md#load-test), `crash-drill`
-//! (docs/spec/code.md#crash-drill), `generate` (docs/spec/flow.md#event-generator) and `serve`
-//! (docs/spec/code.md#replay-serve). Never in the product image.
+//! `bigbrotr-replay`: events and relays for a trial of the product. Never in the product image.
 
 use std::process::ExitCode;
 
-use bigbrotr_replay::loadtest::{self, Cli};
-use bigbrotr_replay::serve;
+use bigbrotr_replay::{generate, serve};
 use clap::Parser;
+
+#[derive(Parser)]
+#[command(name = "bigbrotr-replay", version)]
+enum Cli {
+    /// N valid signed events with the shape of the test corpus, as zstd JSON lines.
+    Generate(generate::Args),
+    /// The signed events of a file as relays, until it is stopped.
+    Serve(serve::Args),
+}
 
 #[tokio::main]
 async fn main() -> ExitCode {
     match Cli::parse() {
-        Cli::Loadtest(args) => match loadtest::run(args).await {
-            Ok(_) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("bigbrotr-replay loadtest: {e}");
-                ExitCode::FAILURE
-            }
-        },
-        // A cycle that does not pass is exit 1 after the report: the tools/longrun job `crash` opens its issue.
-        Cli::CrashDrill(args) => match loadtest::crash::run(args).await {
-            Ok(true) => ExitCode::SUCCESS,
-            Ok(false) => ExitCode::FAILURE,
-            Err(e) => {
-                eprintln!("bigbrotr-replay crash-drill: {e}");
-                ExitCode::FAILURE
-            }
-        },
-        Cli::Generate(args) => match bigbrotr_replay::generate::run(&args) {
+        Cli::Generate(args) => match generate::run(&args) {
             Ok(bytes) => {
                 eprintln!(
                     "bigbrotr-replay generate: {} events, {bytes} bytes, {}",

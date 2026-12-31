@@ -311,7 +311,6 @@ WEIGHTS='
 --test author 262
 --test chain_1 257
 --test search 244
---test loadtest 242
 --test cli 240
 --lib 228
 --test chain_5 226

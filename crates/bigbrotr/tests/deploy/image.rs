@@ -684,7 +684,7 @@ fn image_holds_what_the_crates_embed() {
     ] {
         assert!(embedded.contains(Path::new(known)), "{known}: {embedded:?}");
     }
-    for file in ["Dockerfile", "tests/load/Dockerfile"] {
+    for file in ["Dockerfile"] {
         let dockerfile = read(file);
         let copied = copied(&dockerfile);
         let missing: Vec<&PathBuf> = embedded

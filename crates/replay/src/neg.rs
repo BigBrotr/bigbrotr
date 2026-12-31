@@ -1,20 +1,13 @@
 //! NIP-77 serving: one negentropy reconciliation per `NEG-OPEN`, by the `negentropy` crate, for set
 //! reconciliation only (docs/spec/code.md#replay). The messages around it are `wire`'s.
 
-use std::sync::{Arc, Mutex};
-
 use bigbrotr_core::EventId;
 use negentropy::{Id, Negentropy, NegentropyStorageVector};
 
-use crate::store::Run;
-use crate::{Nip77, lock};
+use crate::Nip77;
 
-/// The relay side of one open reconciliation: a set in RAM, or a run of a history store read at each use.
-pub(crate) enum Session {
-    Vector(Negentropy<'static, NegentropyStorageVector>),
-    /// With the first read of the run that failed.
-    Run(Negentropy<'static, Run>, Arc<Mutex<Option<String>>>),
-}
+/// The relay side of one open reconciliation.
+pub(crate) struct Session(Negentropy<'static, NegentropyStorageVector>);
 
 const TOO_MANY: &str = "blocked: too many query results";
 
@@ -34,35 +27,13 @@ impl Session {
         }
         set.seal().map_err(failed)?;
         Negentropy::owned(set, limits.frame_max)
-            .map(Self::Vector)
+            .map(Self)
             .map_err(failed)
     }
 
-    /// The set is a run of a history store, by the rules of `open`: the run holds no event at `created_at`
-    /// 2^64 - 1 (`Store::neg_open`).
-    pub(crate) fn run(run: Run, limits: Nip77) -> Result<Self, String> {
-        if run.len() > limits.max_sync {
-            return Err(TOO_MANY.to_owned());
-        }
-        let read = Arc::clone(&run.failed);
-        Negentropy::owned(run, limits.frame_max)
-            .map(|n| Self::Run(n, read))
-            .map_err(failed)
-    }
-
-    /// The answer to one client message, and the ids it announces: those in its `IdList` ranges. A read of the store
-    /// that failed in the answer makes it an error, whatever the crate returned.
+    /// The answer to one client message, and the ids it announces: those in its `IdList` ranges.
     pub(crate) fn answer(&mut self, query: &[u8]) -> Result<(Vec<u8>, Vec<EventId>), String> {
-        let out = match self {
-            Self::Vector(n) => n.reconcile(query),
-            Self::Run(n, read) => {
-                let out = n.reconcile(query);
-                if let Some(e) = lock(read).as_ref() {
-                    return Err(format!("error: store: {e}"));
-                }
-                out
-            }
-        };
+        let out = self.0.reconcile(query);
         let out = out.map_err(failed)?;
         let ids = announced(&out);
         Ok((out, ids))

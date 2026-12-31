@@ -91,9 +91,8 @@ fn probed(folder: &Path) -> Result<Disk, Unmeasured> {
 // Property: a disk is slow under 200 synced writes a second, their count over the sum of their times, and it is as slow
 // as an HDD only when it showed no sign of a faster one: 200 writes a second in its best half second, or 200
 // operations a second for other programs. Each limit is met on both sides. Source of truth: the rule of
-// docs/spec/deploy.md#host-probe by hand; an HDD of 7,200 turns a minute gives at most 120 writes a second; the pattern
-// of the HDD profile of tests/load/machine.yaml (docs/spec/flow.md#load-test): 6 writes at the speed of the host, then
-// one of 95 ms, about 72 a second.
+// docs/spec/deploy.md#host-probe by hand; an HDD of 7,200 turns a minute gives at most 120 writes a second; 6 writes
+// at the speed of the host, then one of 95 ms, is about 72 a second.
 #[test]
 fn names_a_slow_disk() {
     use DiskState::{Busy, Ok, TooSlow};

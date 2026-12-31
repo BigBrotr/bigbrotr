@@ -5,13 +5,12 @@
 #   sh tests/acceptance/disks.sh BACKUPS ID   BACKUPS a copy of the backup folder of the 7-day run, ID the backup that
 #                                              restore.sh proved (restore-backup.id in the folder of the run)
 #   ACC_WORK    a folder on the mirror; the data folder of Docker is on the mirror too
-#   BB_CORPUS   a copy of the test corpus, for the load test
-# 1. rows 0 to 4 of docs/EXIT.md#load-test, then crash.sh;
+# 1. crash.sh;
 # 2. a new installation with the record of that backup: an event by its id, with cold disks, p95 at most 200 ms over
 #    1,000 random ids: ClickHouse stopped and the page cache dropped before each 100;
 # 3. reported, for the release notes: the time of the restore, of one OPTIMIZE FINAL of the largest month, and the
 #    longest fsync of 4 KiB while 34 GB are written (docs/spec/flow.md#epoch, "Disk stall").
-# Tools: docker, docker compose, gh, git, jq, curl, sudo, fio, awk; cargo for the load test.
+# Tools: docker, docker compose, gh, git, jq, curl, sudo, fio, awk.
 set -eu
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
@@ -24,10 +23,9 @@ backups=$(cd "$1" && pwd); id=$2
 candidate
 mkdir -p "$ACC_WORK"
 root=$(docker info -f '{{.DockerRootDir}}')
-[ "$(sudo stat -c %d "$root")" = "$(stat -c %d "$ACC_WORK")" ] || acc_fail "the data folder of Docker, $root, is not on the file system of $ACC_WORK: the load test would run on another disk"
+[ "$(sudo stat -c %d "$root")" = "$(stat -c %d "$ACC_WORK")" ] || acc_fail "the data folder of Docker, $root, is not on the file system of $ACC_WORK: the engines would run on another disk"
 echo "$ACC_NAME: the disks of $ACC_WORK: $(df --output=source,fstype "$ACC_WORK" | tail -n 1); $(lsblk -dn -o NAME,MODEL,ROTA,SIZE | paste -sd ';' -)"
 
-sh tests/acceptance/load.sh disks
 sh tests/acceptance/crash.sh
 
 cleanup() { down_all; rm -f "$ACC_WORK/fio/bulk.0.0" "$ACC_WORK/fio/fsync4k.0.0"; }
