@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 
 use bigbrotr_core::clock;
+use bigbrotr_core::reading::Reason;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -333,6 +334,7 @@ fn forgetting(month: u32) -> [String; 4] {
     let (from, to) = partition_bounds(month);
     let instant = |s: u64| format!("fromUnixTimestamp64Milli({}, 'UTC')", s.min(LAST) * 1_000);
     let (from_at, to_at) = (instant(from), instant(to));
+    let lost = Reason::Lost.word();
     let live = format!("method = 'live' AND started_at < {to_at} AND ended_at > {from_at}");
     // The rows of one reading, not merged yet, must agree on `t_to`, so it follows from the time that was asked alone.
     let is_below = format!("(t_from < {from} AND t_to <= {to})");
@@ -341,7 +343,7 @@ fn forgetting(month: u32) -> [String; 4] {
             "ALTER TABLE readings UPDATE \
                reached = multiIf({is_below}, least(reached, {from}), t_to > {to}, {to}, t_to), \
                t_to = if({is_below}, {from}, t_to), \
-               reason = if(NOT {is_below} AND outcome = 'complete', 'lost', toString(reason)), \
+               reason = if(NOT {is_below} AND outcome = 'complete', '{lost}', toString(reason)), \
                outcome = if(NOT {is_below} AND outcome = 'complete', 'interrupted', toString(outcome)) \
              WHERE method != 'live' AND t_from < {to} AND t_to > {from} AND (t_to <= {to} OR reached < {to}) \
              SETTINGS mutations_sync = 2"
@@ -358,7 +360,7 @@ fn forgetting(month: u32) -> [String; 4] {
             "INSERT INTO readings SELECT * EXCEPT (part) REPLACE ( \
                part.1 AS started_at, part.2 AS ended_at, \
                if(part.3 = 'below', 'interrupted', toString(outcome)) AS outcome, \
-               if(part.3 = 'below', 'lost', toString(reason)) AS reason, \
+               if(part.3 = 'below', '{lost}', toString(reason)) AS reason, \
                if(part.3 = 'rest', 0, received) AS received, if(part.3 = 'rest', 0, bytes) AS bytes, \
                if(part.3 = 'rest', mapFilter((k, v) -> 0, rejected), rejected) AS rejected) \
              FROM (SELECT *, arrayJoin(arrayFilter(p -> p.1 < p.2, [ \

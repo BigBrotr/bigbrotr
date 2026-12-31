@@ -1,14 +1,16 @@
 //! The three rules together on made relays: live with gaps, the past, reading again, vanished and dropped events, and a
-//! kill between any two writes. The relay knows what is true.
+//! kill between any two writes. The relay knows what is true. A reading is judged stretch by stretch, as the actor does it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::thread;
 
-use bigbrotr_core::{Access, EventId, Kind, Window};
-use bigbrotr_net::reading::{EVENTS, Next, Question, Reading};
+use bigbrotr_core::{Access, EventId, Kind, KindRuns, Window};
+use bigbrotr_net::reading::{self, EVENTS, Fate, Question, Reading};
+use bigbrotr_store::presence::{Copy, Place};
+use bigbrotr_store::writer::PresenceChange;
 
-use super::changes::{Asked, Known, Missing};
 use super::due::{self, Now, Times, Why};
+use super::reading::{Asked, How, Next, Past, Read, Step};
 
 const HOUR: u64 = 3_600;
 const DAY: u64 = 86_400;
@@ -16,6 +18,8 @@ const START: u64 = 30 * DAY;
 const END: u64 = 75 * DAY;
 /// The seconds that each question takes.
 const ANSWER: u64 = 2;
+/// The events of the longest stretch, far fewer than in the actor, as these relays are small.
+const STRETCH: u64 = 1_000;
 
 struct Rng(u64);
 
@@ -29,7 +33,7 @@ impl Rng {
         (x.wrapping_mul(0xff51_afd7_ed55_8ccd) >> 11) % n
     }
 
-    fn of<T: Copy>(&mut self, these: &[T]) -> T {
+    fn of<T: std::marker::Copy>(&mut self, these: &[T]) -> T {
         these[usize::try_from(self.below(u64::try_from(these.len()).unwrap())).unwrap()]
     }
 
@@ -136,12 +140,12 @@ impl Relay {
         &self.events[from..to]
     }
 
-    fn event(&self, k: &Known) -> &Event {
+    fn event(&self, (at, id): Place) -> &Event {
         let second = Window {
-            t_from: k.created_at,
-            t_to: k.created_at + 1,
+            t_from: at,
+            t_to: at + 1,
         };
-        self.of(second).iter().find(|e| e.id == k.id).unwrap()
+        self.of(second).iter().find(|e| e.id == id).unwrap()
     }
 
     fn has(&self, e: &Event, t: u64) -> bool {
@@ -187,8 +191,11 @@ impl Relay {
 /// What is on the disk.
 #[derive(Default)]
 struct Record {
-    copies: HashMap<EventId, Known>,
-    readings: Vec<(Window, u64)>,
+    copies: BTreeMap<Place, Copy>,
+    /// Each reading as far as it got, by its start.
+    readings: BTreeMap<u64, Window>,
+    /// The seconds that the relay did not show whole.
+    named: HashSet<u64>,
     heard: Vec<(u64, u64)>,
 }
 
@@ -200,20 +207,42 @@ impl Record {
             .for_each(|(from, to)| times.heard(*from, *to));
         self.readings
             .iter()
-            .for_each(|(window, at)| times.read(*window, *at));
+            .for_each(|(at, window)| times.read(*window, *at));
         times
     }
 
-    fn got(&mut self, id: EventId, created_at: u64, t: u64) {
-        self.copies.entry(id).or_insert(Known {
+    fn got(&mut self, (created_at, id): Place, t: u64) {
+        self.copies.entry((created_at, id)).or_insert(Copy {
             created_at,
             id,
             kind: Kind(1),
             seq: 0,
-            noticed_at_ms: ms(t),
+            noticed_ms: ms(t),
             access: Access::Anon,
-            only_announced: false,
+            is_only_announced: false,
         });
+    }
+
+    fn changes(&mut self, c: &PresenceChange) {
+        let copy = self.copies.get_mut(&(c.created_at, c.id)).unwrap();
+        assert_eq!(c.seq, copy.seq + 1);
+        (copy.seq, copy.noticed_ms) = (c.seq, c.noticed_ms);
+    }
+
+    fn answer(&self, read: &Read) -> (Vec<Copy>, bool) {
+        const MOST: usize = 200;
+        match read {
+            Read::Under(below, from) => {
+                let all = self.copies.range((*from, EventId([0; 32]))..*below).rev();
+                let copies: Vec<Copy> = all.map(|(_, k)| *k).take(MOST).collect();
+                let is_cut = copies.len() == MOST;
+                (copies, is_cut)
+            }
+            Read::These(places) => {
+                let copies = places.iter().filter_map(|p| self.copies.get(p));
+                (copies.copied().collect(), false)
+            }
+        }
     }
 }
 
@@ -274,7 +303,7 @@ impl Run<'_> {
                 self.down = e.arrives + self.r.of(&[60, HOUR, 9 * HOUR]);
                 self.opened = self.down;
             } else if self.relay.has(e, e.arrives) {
-                self.record.got(e.id, e.created_at, e.arrives);
+                self.record.got((e.created_at, e.id), e.arrives);
             }
         }
         if self.opened < self.t {
@@ -298,59 +327,55 @@ impl Run<'_> {
     fn read(&mut self, window: Window) -> bool {
         let started = self.t;
         let mut reading = Reading::new(window, None, EVENTS, due::proof(self.trouble, self.t));
-        let mut came = HashMap::new();
-        let mut settled = Vec::new();
+        let mut past = Past::new(Asked {
+            window,
+            kinds: KindRuns::all(),
+            access: Access::Anon,
+            started_ms: ms(started),
+        });
+        let (mut settled, mut came, mut stretch) = (window.t_to, 0, 1);
         let mut ended = false;
         for _ in 0..300 {
             let q = match reading.next() {
-                Next::Ask(q) => q.clone(),
+                reading::Next::Ask(q) => q.clone(),
                 other => {
-                    ended = *other == Next::Done;
+                    ended = *other == reading::Next::Done;
                     break;
                 }
             };
             self.tally.questions += 1;
             let answer = self.relay.answer(&q, self.t, &mut self.r);
-            let events = answer.iter().flatten();
-            for e in events {
-                reading.event(e.id, e.created_at, Some(Kind(1)));
-                came.insert(e.id, (e.created_at, Kind(1)));
+            for e in answer.iter().flatten() {
+                if reading.event(e.id, e.created_at, Some(Kind(1))) == Fate::New {
+                    self.came(&mut past, e);
+                }
+                came += 1;
             }
-            match answer {
-                Some(_) => settled.extend(reading.answered()),
-                None => reading.broken(),
+            if answer.is_none() {
+                reading.broken();
+            } else if let Some(s) = reading.answered() {
+                settled = s.window.t_from;
+                if !s.is_read {
+                    past.is_unread(settled);
+                    self.tally.named += 1;
+                }
             }
             self.passes(ANSWER);
+            if came >= stretch {
+                if !self.judge_from(&mut past, settled, started) {
+                    return false;
+                }
+                (stretch, came) = ((2 * came).min(STRETCH), 0);
+            }
         }
-        if self.is_killed(started) {
+        if !self.judge_from(&mut past, settled, started) {
             return false;
         }
-        came.iter()
-            .for_each(|(id, (at, _))| self.record.got(*id, *at, self.t));
-
-        // One stretch from second named to second named.
-        let mut stretches: Vec<(Window, bool)> = Vec::new();
-        for s in settled {
-            match stretches.last_mut() {
-                Some((above, true)) if s.is_read => above.t_from = s.window.t_from,
-                _ => stretches.push((s.window, s.is_read)),
-            }
+        let step = past.ends();
+        if self.settles(&mut past, step, started).is_none() {
+            return false;
         }
-        for (window, is_read) in stretches {
-            if is_read && !self.compare(window, started, &came) {
-                return false;
-            }
-            self.tally.named += u64::from(!is_read);
-            if self.is_killed(started) {
-                return false;
-            }
-            self.record.readings.push((window, started));
-            self.times.read(window, started);
-            if is_read {
-                self.judge(window, started);
-            }
-        }
-        self.trouble = if reading.next() == &Next::Trouble {
+        self.trouble = if reading.next() == &reading::Next::Trouble {
             self.trouble.or(Some(self.t))
         } else {
             None
@@ -358,50 +383,80 @@ impl Run<'_> {
         ended || self.trouble.is_none()
     }
 
-    fn compare(
-        &mut self,
-        window: Window,
-        started: u64,
-        came: &HashMap<EventId, (u64, Kind)>,
-    ) -> bool {
-        let known = self.relay.of(window).iter();
-        let known = known.filter_map(|e| self.record.copies.get(&e.id).copied());
-        let known: Vec<Known> = known.collect();
-        let asked = Asked {
-            window,
-            kinds: None,
-            access: Access::Anon,
-            by_neg: false,
-            started_ms: ms(started),
+    fn came(&mut self, past: &mut Past, e: &Event) {
+        let place = (e.created_at, e.id);
+        let how = match self.record.copies.contains_key(&place) {
+            true => How::Served,
+            false => How::New,
         };
-        let mut missing = Missing::new(&asked, &known, came);
-        while let Some(ids) = missing.ask() {
+        past.came(place, Kind(1), how, ms(self.t));
+        self.record.got(place, self.t);
+    }
+
+    /// `false`: the relay is in trouble, or a kill came.
+    fn judge_from(&mut self, past: &mut Past, from: u64, started: u64) -> bool {
+        let mut given = None;
+        loop {
+            let step = past.judge(from, given.as_ref(), ms(self.t));
+            let ids = match self.settles(past, step, started) {
+                None => return false,
+                Some(ids) if ids.is_empty() => return true,
+                Some(ids) => ids,
+            };
             self.tally.questions += 1;
-            let given = self.relay.by_id(&ids, self.t, &mut self.r);
             let at = self.t;
+            let Some(gives) = self.relay.by_id(&ids, at, &mut self.r) else {
+                self.passes(ANSWER);
+                self.trouble = self.trouble.or(Some(at));
+                return false;
+            };
+            let relay = self.relay;
+            for e in relay.events.iter().filter(|e| gives.contains(&e.id)) {
+                self.came(past, e);
+            }
             self.passes(ANSWER);
-            match given {
-                Some(given) => missing.answered(&given),
-                None => {
-                    self.trouble = self.trouble.or(Some(at));
-                    return false;
+            given = Some(gives);
+        }
+    }
+
+    /// Writes what `step` says, and answers what it reads. The ids to ask then; `None`: a kill came.
+    fn settles(&mut self, past: &mut Past, mut step: Step, started: u64) -> Option<Vec<EventId>> {
+        loop {
+            for c in &step.there {
+                if self.is_killed(started) {
+                    return None;
+                }
+                self.record.changes(c);
+            }
+            if let Some((from, gone)) = step.judged {
+                for c in &gone {
+                    self.tally.changes += 1;
+                    let e = self.relay.event((c.created_at, c.id));
+                    self.tally.false_gone +=
+                        u64::from(self.relay.has(e, started) && self.relay.has(e, self.t));
+                    self.record.changes(c);
+                }
+                if self.is_killed(started) {
+                    return None;
+                }
+                let window = Window {
+                    t_from: from,
+                    t_to: past.asked().window.t_to,
+                };
+                self.record.readings.insert(started, window);
+                self.record.named.extend(past.found().unread);
+                self.times.read(window, started);
+                self.judge(window, started);
+            }
+            match step.next {
+                Next::Done => return Some(Vec::new()),
+                Next::Ask(ids) => return Some(ids),
+                Next::Read(read) => {
+                    let (known, is_cut) = self.record.answer(&read);
+                    step = past.known(&known, is_cut, ms(self.t));
                 }
             }
         }
-        let changes = missing.changes(ms(self.t));
-        if self.is_killed(started) {
-            return false;
-        }
-        for k in changes.copies {
-            self.tally.changes += 1;
-            if k.seq % 2 == 1 {
-                let e = self.relay.event(&k);
-                self.tally.false_gone +=
-                    u64::from(self.relay.has(e, started) && self.relay.has(e, self.t));
-            }
-            self.record.copies.insert(k.id, k);
-        }
-        true
     }
 
     /// What the relay had all through the reading is in the record, and there; what it lacked all the while is not there.
@@ -416,11 +471,11 @@ impl Run<'_> {
             let is_same = (self.relay.has(e, self.t) == had)
                 && !(started..self.t).contains(&e.away.0)
                 && !(started..self.t).contains(&e.away.1);
-            if !is_same {
+            if !is_same || self.record.named.contains(&e.created_at) {
                 continue;
             }
             self.tally.judged += 1;
-            match self.record.copies.get(&e.id) {
+            match self.record.copies.get(&(e.created_at, e.id)) {
                 Some(k) => self.tally.wrong_state += u64::from((k.seq % 2 == 0) != had),
                 None => self.tally.lacks += u64::from(had),
             }
@@ -429,10 +484,7 @@ impl Run<'_> {
 
     /// After a kill the disk alone speaks: what it says was read has to be true.
     fn judge_disk(&mut self, started: u64) {
-        let of_this = |(window, at): &(Window, u64)| (*at == started).then_some(*window);
-        let windows: Vec<Window> = self.record.readings.iter().filter_map(of_this).collect();
-        let is_long = |w: &&Window| w.t_to - w.t_from > 1;
-        for window in windows.iter().filter(is_long) {
+        if let Some(window) = self.record.readings.get(&started) {
             self.judge(*window, started);
         }
     }
@@ -457,14 +509,6 @@ impl Run<'_> {
                 self.passes(due::wait(since, self.t));
             }
         }
-        let named: HashSet<u64> = self
-            .record
-            .readings
-            .iter()
-            .map(|(w, _)| w)
-            .filter(|w| w.t_to - w.t_from == 1)
-            .map(|w| w.t_from)
-            .collect();
         for e in &self.relay.events {
             let age = e.arrives - e.created_at;
             let is_due = e.created_at + 2 * age + 3 * DAY < self.t && e.arrives < self.t;
@@ -472,8 +516,8 @@ impl Run<'_> {
                 e.away.0 > self.t && self.relay.has(e, self.t) && self.relay.sort != Sort::Drops;
             let lacks = is_due
                 && stayed
-                && !named.contains(&e.created_at)
-                && !self.record.copies.contains_key(&e.id);
+                && !self.record.named.contains(&e.created_at)
+                && !self.record.copies.contains_key(&(e.created_at, e.id));
             // A relay that is ill for days is behind by as long.
             self.tally.late +=
                 u64::from(lacks && self.relay.ill.iter().all(|(_, to)| *to + 5 * DAY < self.t));

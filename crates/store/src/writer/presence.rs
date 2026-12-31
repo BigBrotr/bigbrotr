@@ -39,7 +39,7 @@ pub struct Reading {
     pub bytes: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum What {
     /// What came from the start to the end; `None`: it goes on, or ended with the program as it should.
     Live(Option<Reason>),
@@ -54,8 +54,10 @@ pub enum What {
 }
 
 /// What a reading of the past found of the copies that were known, or announced.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Judged {
+    /// The seconds with more events than the relay shows, or than we compare: of these the reading says nothing.
+    pub unread: Vec<u64>,
     /// The known copies that it found again, or gone.
     pub compared: u64,
     /// Announced, asked for, and not served.
@@ -66,10 +68,16 @@ pub struct Judged {
 
 impl Reading {
     fn proves(&self, c: &PresenceChange) -> bool {
-        match self.of {
+        match &self.of {
             What::Live(_) => false,
-            What::Past { window, end, .. } => {
-                reading::proves(end.read(window), &self.kinds, c.created_at, c.kind)
+            What::Past {
+                window,
+                end,
+                judged,
+                ..
+            } => {
+                reading::proves(end.read(*window), &self.kinds, c.created_at, c.kind)
+                    && !judged.unread.contains(&c.created_at)
             }
         }
     }
@@ -200,6 +208,7 @@ pub(super) struct ReadingRow {
     t_from: u64,
     t_to: u64,
     reached: u64,
+    unread: Vec<u64>,
     ended_at: i64,
     outcome: i8,
     reason: String,
@@ -214,7 +223,7 @@ pub(super) struct ReadingRow {
 
 impl From<&Reading> for ReadingRow {
     fn from(r: &Reading) -> ReadingRow {
-        let (method, asked, reached, why, judged) = match r.of {
+        let (method, asked, reached, why, judged) = match r.of.clone() {
             What::Live(why) => (Method::Live, Window::EMPTY, 0, why, Judged::default()),
             What::Past {
                 by_neg,
@@ -241,6 +250,7 @@ impl From<&Reading> for ReadingRow {
             t_from: asked.t_from,
             t_to: asked.t_to,
             reached,
+            unread: judged.unread,
             ended_at: r.ended_ms,
             outcome: match why {
                 None => 1,

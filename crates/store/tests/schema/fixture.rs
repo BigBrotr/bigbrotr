@@ -72,7 +72,7 @@ const P3: &str = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3
 const P4: &str = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4";
 
 /// The addresses, each named by what happened there. One with `ws` is an alias of the relay with its name (relay map).
-pub(crate) const RELAYS: [(u32, &str); 22] = [
+pub(crate) const RELAYS: [(u32, &str); 23] = [
     (LIVE, "wss://live.example"),
     (MAIN, "wss://main.example"),
     (MAIN_ALIAS, "ws://main.example"),
@@ -95,6 +95,7 @@ pub(crate) const RELAYS: [(u32, &str); 22] = [
     (UNREAD, "wss://unread.example"),
     (ANNOUNCED_ALIAS, "ws://announced.example"),
     (LOGIN_ALIAS, "ws://login.example"),
+    (CROWDED, "wss://crowded.example"),
 ];
 /// The aliases, each with its canonical relay.
 const ALIASES: [(u32, u32); 4] = [
@@ -131,6 +132,8 @@ const UNSERVED_LATER: u32 = 14;
 /// Its alias gave E1 after a login; a reading of the relay with none did not find it.
 const LOGIN: u32 = 15;
 const LOGIN_ALIAS: u32 = 22;
+/// It was read, and does not show all that it has of the second of E1.
+const CROWDED: u32 = 23;
 /// An import says that it had E1; a reading of ours did not find it.
 const IMPORT_READ: u32 = 16;
 /// An import says that it had E1, and then lost it. Nobody here read it.
@@ -432,6 +435,7 @@ struct Reading {
     outcome: &'static str,
     reason: &'static str,
     unserved: u32,
+    unread: &'static [u64],
     /// What its row said before the end: when, and how far it was.
     before: (i64, u64),
 }
@@ -456,6 +460,7 @@ fn readings() -> Vec<Reading> {
         outcome: "complete",
         reason: "",
         unserved: 0,
+        unread: &[],
         before: (started_ms + (ended_ms - started_ms) / 2, TO),
     };
     let at = |relay, hour| whole(relay, h(hour, 0), h(hour + 1, 0));
@@ -519,6 +524,10 @@ fn readings() -> Vec<Reading> {
         neg(whole(UNSERVED, F1 + HOUR, F1 + 2 * HOUR)),
         neg(at(UNSERVED_LATER, 2)),
         at(LOGIN, 2),
+        Reading {
+            unread: &[C1 - 7, C1],
+            ..at(CROWDED, 2)
+        },
         at(IMPORT_READ, 1),
         live(HEARD, h(1, 0)),
     ]
@@ -639,7 +648,7 @@ fn statements() -> Vec<String> {
         };
         [before, r].map(|r| {
             format!(
-                "({}, {}, '{}', '{}', {}, {}, {}, {}, {}, '{}', '{}', {}, {})",
+                "({}, {}, '{}', '{}', {}, {}, {}, {}, {}, '{}', '{}', {}, {:?}, {})",
                 r.relay,
                 time(r.started_ms),
                 r.method,
@@ -652,13 +661,14 @@ fn statements() -> Vec<String> {
                 r.outcome,
                 r.reason,
                 r.unserved,
+                r.unread,
                 r.ended_ms / DAY
             )
         })
     });
     out.push(format!(
         "INSERT INTO readings (relay, started_at, method, access, kinds, t_from, t_to, reached, ended_at, outcome, reason, \
-           unserved, insert_day) VALUES {}",
+           unserved, unread, insert_day) VALUES {}",
         list(readings.collect())
     ));
     out.push(format!(

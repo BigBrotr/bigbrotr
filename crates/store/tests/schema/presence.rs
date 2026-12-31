@@ -22,6 +22,7 @@ type Case = (&'static str, i64, &'static [&'static str]);
 /// The whole answer for E1 after all that happened.
 const LAST: &[&str] = &[
     "announced announced - -",
+    "crowded unknown not_provable -",
     "cut unknown not_asked -",
     "early unknown not_asked -",
     "heard unknown not_asked -",
@@ -376,7 +377,7 @@ fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
                 "wss://live.example 3 2026-12-01",
             ]),
         ),
-        ("SELECT toString(count()) FROM bb.reading".to_owned(), lines(&["19"])),
+        ("SELECT toString(count()) FROM bb.reading".to_owned(), lines(&["20"])),
         (
             format!(
                 "SELECT concat(url, ' ', toString(relay_id), ' ', toString(method), ' ', toString(outcome), ' ', ifNull(reason, '-'), ' ', \

@@ -17,8 +17,6 @@
 mod admit;
 mod budget;
 #[cfg(test)]
-mod changes;
-#[cfg(test)]
 mod due;
 mod elsewhere;
 mod evidence;
@@ -30,6 +28,8 @@ mod memory;
 pub(crate) mod metrics;
 mod months;
 pub(crate) mod reach;
+#[cfg(test)]
+mod reading;
 mod refetch;
 mod relays;
 mod removals;

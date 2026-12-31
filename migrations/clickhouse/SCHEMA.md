@@ -1185,9 +1185,10 @@ SELECT method, outcome, reason, count() AS readings FROM bb.reading WHERE relay_
 | kinds | Array(Tuple(first UInt16, last UInt16)) | The kinds that were asked, as runs (first, last), both included. |
 | t_from | Nullable(UInt64) | req, neg: start of the created_at that was asked, included, Unix seconds. |
 | t_to | Nullable(UInt64) | req, neg: its end, excluded. |
-| reached | Nullable(UInt64) | req, neg: all from here up to t_to was read, and nothing below it. |
+| reached | Nullable(UInt64) | req, neg: all from here up to t_to was read but the seconds of unread, and nothing below it. |
+| unread | Array(UInt64) | Seconds with more events than the relay shows in an answer: of these the reading says nothing. |
 | outcome | Enum8('complete' = 1, 'interrupted' = 2, 'refused' = 3) | complete: it got to its end; refused: the relay said no. |
-| reason | Nullable(String) | Why it is not complete: a word of NIP-01 that the relay sent, or one of ours (connection-lost, no-answer, too-old, too-large, too-many, bad-events, turn-over, stopped, paused). |
+| reason | Nullable(String) | Why it is not complete: a word of NIP-01 that the relay sent, or one of ours (connection-lost, no-answer, too-old, too-large, bad-events, turn-over, stopped, paused). |
 | received | UInt64 | Events of the answers. |
 | compared | UInt64 | Copies known before that it judged: still there, or vanished. |
 | rejected | Map(String, UInt32) | Events that were not stored, by reason. |

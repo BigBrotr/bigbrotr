@@ -21,8 +21,6 @@ pub enum Reason {
     NoAnswer,
     /// Too many of its events are not valid, or not what was asked.
     BadEvents,
-    /// One second holds more events than the relay gives in an answer.
-    TooMany,
     /// We stopped: the turn of the relay was over, the program ended, or a limit of ours held reading back.
     TurnOver,
     Stopped,
@@ -40,7 +38,6 @@ impl Reason {
             Reason::ConnectionLost
             | Reason::NoAnswer
             | Reason::BadEvents
-            | Reason::TooMany
             | Reason::TurnOver
             | Reason::Stopped
             | Reason::Paused
@@ -59,7 +56,6 @@ impl Reason {
             Reason::ConnectionLost => "connection-lost",
             Reason::NoAnswer => "no-answer",
             Reason::BadEvents => "bad-events",
-            Reason::TooMany => "too-many",
             Reason::TurnOver => "turn-over",
             Reason::Stopped => "stopped",
             Reason::Paused => "paused",

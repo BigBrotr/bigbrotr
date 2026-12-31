@@ -218,7 +218,7 @@ async fn a_kill_at_each_write_leaves_nothing_that_is_not_true() {
 }
 
 // Property: a copy that vanished where the reading did not look is refused: below where it got to, at the edge of its
-// window, of a kind that it did not ask or that relays hide, and by one that heard live. What is there again needs no
+// window, in a second that the relay did not show whole, of a kind that it did not ask or that relays hide, and by one that heard live. What is there again needs no
 // proof. Source of truth: the cases by hand.
 #[test]
 fn only_a_reading_that_looked_says_that_a_copy_vanished() {
@@ -230,6 +230,13 @@ fn only_a_reading_that_looked_says_that_a_copy_vanished() {
         reached,
         reason: Reason::TurnOver,
     };
+    let unread = |second| {
+        let mut r = of(window(0, at + 1), End::Complete);
+        if let What::Past { judged, .. } = &mut r.of {
+            judged.unread = vec![second];
+        }
+        r
+    };
     let kind = |first: u16| Reading {
         kinds: [Kind(first)].into_iter().collect(),
         ..of(window(at, at + 1), End::Complete)
@@ -240,6 +247,8 @@ fn only_a_reading_that_looked_says_that_a_copy_vanished() {
         (of(window(0, at + 1), short(at)), true, "as far as it got"),
         (of(window(0, at + 1), short(at + 1)), false, "below that"),
         (of(window(0, at), End::Complete), false, "at the edge"),
+        (unread(at - 1), true, "beside a second not shown whole"),
+        (unread(at), false, "in that second"),
         (kind(e.kind.0), true, "its kind"),
         (kind(e.kind.0 + 1), false, "another kind"),
         (live(), false, "live"),

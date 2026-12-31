@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS readings (
   t_from     UInt64 CODEC(ZSTD(1)),
   t_to       UInt64 CODEC(ZSTD(1)),
   reached    UInt64 CODEC(ZSTD(1)),
+  unread     Array(UInt64) CODEC(ZSTD(1)),              -- seconds with more events than the relay shows: of these it says nothing
   ended_at   DateTime64(3) CODEC(ZSTD(1)),
   outcome    Enum8('complete' = 1, 'interrupted' = 2, 'refused' = 3) CODEC(ZSTD(1)),
   reason     LowCardinality(String) CODEC(ZSTD(1)),     -- why it is not complete; '' when it is

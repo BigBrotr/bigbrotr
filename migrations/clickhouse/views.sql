@@ -194,9 +194,10 @@ CREATE OR REPLACE VIEW bb.reading (
   kinds        Array(Tuple(first UInt16, last UInt16)) COMMENT 'The kinds that were asked, as runs (first, last), both included.',
   t_from       Nullable(UInt64)              COMMENT 'req, neg: start of the created_at that was asked, included, Unix seconds.',
   t_to         Nullable(UInt64)              COMMENT 'req, neg: its end, excluded.',
-  reached      Nullable(UInt64)              COMMENT 'req, neg: all from here up to t_to was read, and nothing below it.',
+  reached      Nullable(UInt64)              COMMENT 'req, neg: all from here up to t_to was read but the seconds of unread, and nothing below it.',
+  unread       Array(UInt64)                 COMMENT 'Seconds with more events than the relay shows in an answer: of these the reading says nothing.',
   outcome      Enum8('complete' = 1, 'interrupted' = 2, 'refused' = 3) COMMENT 'complete: it got to its end; refused: the relay said no.',
-  reason       Nullable(String)              COMMENT 'Why it is not complete: a word of NIP-01 that the relay sent, or one of ours (connection-lost, no-answer, too-old, too-large, too-many, bad-events, turn-over, stopped, paused).',
+  reason       Nullable(String)              COMMENT 'Why it is not complete: a word of NIP-01 that the relay sent, or one of ours (connection-lost, no-answer, too-old, too-large, bad-events, turn-over, stopped, paused).',
   received     UInt64                        COMMENT 'Events of the answers.',
   compared     UInt64                        COMMENT 'Copies known before that it judged: still there, or vanished.',
   rejected     Map(String, UInt32)           COMMENT 'Events that were not stored, by reason.',
@@ -207,7 +208,7 @@ CREATE OR REPLACE VIEW bb.reading (
 SELECT r.url AS url, s.relay AS relay_id, s.started_at AS started_at, s.ended_at AS ended_at, toString(s.method) AS method, toString(s.access) AS access,
        CAST(s.kinds, 'Array(Tuple(first UInt16, last UInt16))') AS kinds,
        if(s.method = 'live', NULL, s.t_from) AS t_from, if(s.method = 'live', NULL, s.t_to) AS t_to,
-       if(s.method = 'live', NULL, s.reached) AS reached, s.outcome AS outcome, nullIf(toString(s.reason), '') AS reason,
+       if(s.method = 'live', NULL, s.reached) AS reached, s.unread AS unread, s.outcome AS outcome, nullIf(toString(s.reason), '') AS reason,
        s.received AS received, s.compared AS compared, CAST(s.rejected, 'Map(String, UInt32)') AS rejected,
        s.unserved AS unserved, s.served_by_id AS served_by_id, s.bytes AS bytes
 FROM bigbrotr.readings AS s FINAL
@@ -2240,7 +2241,7 @@ WITH
   least(ca, if(event.8 = 0, ca, (toUInt64(event.8) + 1) * 86400), 4294967295) AS made,
   -- the readings that ended up to the instant and asked for its time and kind once it could be there
   looked AS (SELECT a.c AS c, started_at, reached <= ca AS is_read, outcome = 'refused' AS is_refused, has(g.held, relay) AS holds,
-                    is_read AND started_at > removal.4
+                    is_read AND NOT has(unread, ca) AND started_at > removal.4
                       -- a reading of a day that recorded no copies would not say that it found it
                       AND insert_day NOT IN (SELECT off FROM bigbrotr.off_days)
                       -- an id that it announced and did not serve has no row when the record did not hold it yet
