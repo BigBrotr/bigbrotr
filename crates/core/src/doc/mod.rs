@@ -99,11 +99,11 @@ pub use meta::{
     SearchSurface, Software, StatisticsState, Surfaces,
 };
 pub use page::{Cost, Costed, DEFAULT_LIMIT, Page, StatsPage};
+use presence::sum;
 pub use presence::{
     CountError, GoneByCause, Presence, PresenceCounts, UnknownByReason, WriteRelayCounts,
     WriteRelays,
 };
-use presence::sum;
 pub use problem::{
     AvailableDays, Budget, Estimate, Fits, Instead, ProblemDoc, ProblemField, ProblemFormat,
     ProblemType, Quota, Sought, quoted,
