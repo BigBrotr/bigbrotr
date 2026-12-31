@@ -155,46 +155,21 @@ async fn doctor(installation: &Installation) {
     eprintln!("{doc:#}");
 }
 
-/// Counts every statistic again from the record.
+/// A person counts each table of `core::questions` again from the record, and a reader sees the same.
 async fn counted_again(installation: &Installation) {
     let ch = installation.db.clickhouse();
-    let tables =
-        ch.query("SELECT DISTINCT toString(tbl) AS name FROM derived_state FINAL ORDER BY name");
-    let tables: Vec<String> = tables
-        .fetch_all()
-        .await
-        .unwrap_or_else(|e| panic!("the statistics: {e}"));
-    assert!(!tables.is_empty(), "no statistic was counted");
-    for table in &tables {
+    for count in COUNTS {
+        let table = count.table;
+        let sql = format!(
+            "SELECT toString(tuple(* EXCEPT events, sum(events))) AS row FROM bb_{table} GROUP BY ALL ORDER BY row"
+        );
         let rows = async || -> Vec<String> {
-            // Of a table that names what counts, what a reader sees.
-            let sql = if COUNTS.iter().any(|count| count.table == table) {
-                let columns = "* EXCEPT events, sum(events)";
-                format!(
-                    "SELECT toString(tuple({columns})) AS row FROM bb_{table} GROUP BY ALL ORDER BY row"
-                )
-            } else {
-                format!(
-                    "SELECT toString(tuple(*)) AS row FROM `{table}` ORDER BY row SETTINGS final = 1"
-                )
-            };
             let rows = ch.query(&sql).fetch_all().await;
             rows.unwrap_or_else(|e| panic!("{table}: {e}"))
         };
         let before = rows().await;
-        let ended = installation
-            .run("cli", &["rebuild", table, "--confirm", table])
-            .await;
-        eprintln!(
-            "rebuild {table}: {} {} rows {}",
-            ended.success,
-            before.len(),
-            ended.err.lines().next().unwrap_or_default()
-        );
-        let after = rows().await;
-        if before != after {
-            eprintln!("  before {before:?}\n  after {after:?}");
-        }
+        installation.runs("cli", &["rebuild", table]).await;
+        assert_eq!(rows().await, before, "{table}");
     }
 }
 
