@@ -1460,6 +1460,7 @@ async fn a_set_with_unserved_ids_is_asked_again_where_no_set_is_claimed() {
             probed_at: Some(start),
             auth_required: Some(false),
             broad_filters_refused: Some(refuses),
+            again_at: None,
         };
         db.store().write_probe(a, start, &probe).await.unwrap();
         let wiring = Wiring {

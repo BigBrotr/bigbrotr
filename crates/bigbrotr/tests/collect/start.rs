@@ -1267,6 +1267,7 @@ async fn sigterm_closes_history_at_w() {
             probed_at: Some(SystemTime::now()),
             auth_required: Some(false),
             broad_filters_refused: Some(false),
+            again_at: None,
         };
         db.store()
             .write_probe(id, SystemTime::now(), &probe)

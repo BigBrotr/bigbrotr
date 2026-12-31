@@ -75,8 +75,7 @@ use crate::render::screen::Screen;
 
 /// A relay is probed again this long after its last probe (docs/spec/collect.md#class).
 const AGAIN: Duration = Duration::from_secs(7 * 86_400);
-/// And this long after one that did not settle the broad filters (start value): step 4 had no id to ask, and by then the
-/// ids of a first start are on many relays, or step 3 or 4 was lost.
+/// And this long after one that left the broad filters open, when an early try can settle them (`row`; start value).
 const AGAIN_UNSETTLED: Duration = Duration::from_secs(3_600);
 /// The ids of `Popular` have a `created_at` at most this far before now: step 3 asked nothing newer
 /// (docs/spec/collect.md#class).
@@ -512,16 +511,16 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
             Some(relay)
                 if !(is_active && in_use(&store, global, &url).await.map_err(Fail::Store)?) =>
             {
+                let row = row(&probed, at, config.provenance, false);
                 store
-                    .write_probe(relay, at, &row(&probed, at))
+                    .write_probe(relay, at, &row)
                     .await
                     .map_err(Fail::Store)?;
-                Some(at)
+                next(&row)
             }
             _ => None,
         };
-        let next = written.map(|at| at + again(probed.broad_filters(), config.provenance));
-        let mut doc = document(&url, &probed, of, next);
+        let mut doc = document(&url, &probed, of, written);
         doc.next_probe_ms = doc.next_probe_ms.filter(|_| is_active);
         Ok(Ok(doc))
     });
@@ -707,22 +706,28 @@ pub(crate) async fn step_ids(
     Ok(ids)
 }
 
-/// The time from a probe with this broad-filters flag to the next one. With `provenance` off the record says of no relay
-/// what it gave, so step 4 never has an id.
-pub(crate) fn again(broad_filters_refused: Option<bool>, provenance: bool) -> Duration {
-    match broad_filters_refused {
-        None if provenance => AGAIN_UNSETTLED,
-        _ => AGAIN,
-    }
+/// When the probe after the one of this row is due; `None`: the relay was never probed.
+pub(crate) fn next(p: &Probe) -> Option<SystemTime> {
+    p.again_at.or_else(|| Some(p.probed_at? + AGAIN))
 }
 
-/// The fields of `relay_status` that the probe `p` gives at `at`.
-pub(crate) fn row(p: &Probed, at: SystemTime) -> Probe {
+/// The fields of `relay_status` that the probe `p` gives at `at`. One that left the broad filters open is made again
+/// early in two cases (docs/spec/collect.md#class). Step 4 had no id to ask: until there is one, by when the ids of a
+/// first start are on many relays; with `provenance` off there never is. Or a step was lost at a relay that answered
+/// another: once, so not after a probe that was `early` itself. A silent relay keeps the week.
+pub(crate) fn row(p: &Probed, at: SystemTime, provenance: bool, early: bool) -> Probe {
+    let no_id = matches!(p.steps.last(), Some(Step::History { end: End::Eose, .. }));
+    let again = match p.broad_filters() {
+        Some(_) => false,
+        None if no_id => provenance,
+        None => p.answered() && !early,
+    };
     Probe {
         class: Some(p.probe.class),
         probed_at: Some(at),
         auth_required: Some(p.probe.auth_required),
         broad_filters_refused: p.broad_filters(),
+        again_at: again.then(|| at + AGAIN_UNSETTLED),
         history_filter: Some(filter_column(p.probe.filter)),
     }
 }
@@ -2178,6 +2183,84 @@ pub(crate) mod tests {
         );
         assert_eq!(outcome(&no), ("/docs/problems#relay-refused".to_owned(), 1));
         assert_eq!(net.counters(0).upgrades.len(), 1);
+    }
+
+    // Property: a relay is probed again a week after its probe, and an hour after one that left the broad filters open
+    // where an early try can settle them: each hour while the installation has no id to ask, and once after an answer that
+    // was lost, however often it is lost again. A relay that answers nothing keeps the week. Source of truth:
+    // docs/spec/collect.md#class; the steps by hand.
+    #[test]
+    fn only_an_open_probe_is_made_again_early() {
+        const HOUR: u64 = 3_600;
+        const WEEK: u64 = 7 * 24 * HOUR;
+        let at = UNIX_EPOCH + Duration::from_secs(1_796_854_447);
+        let live = |end| Step::Live {
+            asks: OPEN,
+            end,
+            ms: 1,
+        };
+        let history = |end, events| Step::History {
+            asks: OPEN,
+            end,
+            events,
+            below: events,
+            above: 0,
+            created_at: None,
+            ms: 1,
+        };
+        let ids = |end, served| Step::Ids {
+            asked: 20,
+            end,
+            served,
+            ms: 1,
+        };
+        let closed = End::Closed {
+            access: false,
+            blocked: false,
+        };
+        let (eose, lost) = (End::Eose, End::Lost);
+        // The hours until the next probe: after a first one, after one that was early itself, and with `provenance` off.
+        for (steps, first, early, no_provenance) in [
+            (vec![live(eose), history(eose, 1)], WEEK, WEEK, WEEK),
+            (vec![live(eose), history(closed, 0)], WEEK, WEEK, WEEK),
+            (
+                vec![live(eose), history(eose, 0), ids(eose, 0)],
+                WEEK,
+                WEEK,
+                WEEK,
+            ),
+            (vec![live(eose), history(eose, 0)], HOUR, HOUR, WEEK),
+            (vec![live(eose), history(lost, 0)], HOUR, WEEK, HOUR),
+            (
+                vec![live(lost), history(eose, 0), ids(lost, 0)],
+                HOUR,
+                WEEK,
+                HOUR,
+            ),
+            (
+                vec![live(eose), history(eose, 0), ids(closed, 0)],
+                HOUR,
+                WEEK,
+                HOUR,
+            ),
+            (vec![live(lost), history(lost, 0)], WEEK, WEEK, WEEK),
+        ] {
+            let probed = Probed { steps, ..served() };
+            for (provenance, was_early, want) in [
+                (true, false, first),
+                (true, true, early),
+                (false, false, no_provenance),
+            ] {
+                let row = super::row(&probed, at, provenance, was_early);
+                let next = super::next(&row).unwrap().duration_since(at).unwrap();
+                assert_eq!(
+                    next.as_secs(),
+                    want,
+                    "{was_early} {provenance}: {:?}",
+                    probed.steps
+                );
+            }
+        }
     }
 
     /// The probe of a relay that serves everything.

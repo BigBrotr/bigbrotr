@@ -250,7 +250,7 @@ impl Store {
             .postgres_run(Again::Always, |pg| async move {
                 pg.query(
                     "SELECT relay, class, probed_at, page, auth_required, broad_filters_refused, depth_limit, \
-                       history_filter, socket, attempts, next_attempt, last_error, leaves_out_at \
+                       history_filter, socket, attempts, next_attempt, last_error, leaves_out_at, probe_again_at \
                      FROM relay_status WHERE relay = ANY($1) ORDER BY relay",
                     &[&keys],
                 )
@@ -273,6 +273,7 @@ impl Store {
                         probed_at: r.try_get(2).map_err(get)?,
                         auth_required: r.try_get(4).map_err(get)?,
                         broad_filters_refused: r.try_get(5).map_err(get)?,
+                        again_at: r.try_get(13).map_err(get)?,
                         history_filter: r.try_get(7).map_err(get)?,
                     },
                     page: r
@@ -311,12 +312,13 @@ impl Store {
         self.postgres_run(Again::Always, |pg| async move {
             pg.execute(
                 "INSERT INTO relay_status AS s (relay, at, socket, attempts, failed_run, class, probed_at, \
-                   auth_required, broad_filters_refused, history_filter, depth_limit) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL) \
+                   auth_required, broad_filters_refused, history_filter, probe_again_at, depth_limit) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL) \
                  ON CONFLICT (relay) DO UPDATE SET class = EXCLUDED.class, probed_at = EXCLUDED.probed_at, \
                    page = NULL, auth_required = EXCLUDED.auth_required, \
                    broad_filters_refused = EXCLUDED.broad_filters_refused, \
-                   history_filter = EXCLUDED.history_filter, depth_limit = NULL",
+                   history_filter = EXCLUDED.history_filter, probe_again_at = EXCLUDED.probe_again_at, \
+                   depth_limit = NULL",
                 &[
                     &new.relay,
                     &at,
@@ -328,6 +330,7 @@ impl Store {
                     &probe.auth_required,
                     &probe.broad_filters_refused,
                     &probe.history_filter.map(relay_status::ReqFilter::as_str),
+                    &probe.again_at,
                 ],
             )
             .await
@@ -661,6 +664,8 @@ pub struct Probe {
     pub probed_at: Option<SystemTime>,
     pub auth_required: Option<bool>,
     pub broad_filters_refused: Option<bool>,
+    /// When a probe that left the flag open is made again, before its week is over (`relay_status.probe_again_at`).
+    pub again_at: Option<SystemTime>,
     /// The kinds of the history requests that the relay took.
     pub history_filter: Option<relay_status::ReqFilter>,
 }

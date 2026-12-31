@@ -129,6 +129,7 @@ async fn a_deleted_event_that_a_relay_serves() {
         probed_at: Some(SystemTime::now()),
         auth_required: Some(false),
         broad_filters_refused: Some(false),
+        again_at: None,
     };
     let probed = db.store().write_probe(relay, SystemTime::now(), &probe);
     probed.await.unwrap();

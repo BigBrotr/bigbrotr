@@ -1483,8 +1483,8 @@ impl Runner {
             let p = probes.get(&relay);
             let probed_at = p.and_then(|p| p.probe.probed_at);
             let since = |d| probed_at.is_none_or(|at| now.duration_since(at).is_ok_and(|s| s >= d));
-            let refused = p.and_then(|p| p.probe.broad_filters_refused);
-            let old = since(probe::again(refused, self.setup.provenance));
+            let next = p.and_then(|p| probe::next(&p.probe));
+            let old = next.is_none_or(|at| at <= now);
             let class = p.and_then(|p| p.probe.class);
             // It can still serve pages, or have closed all of its history: the probe finds which.
             let first = self.logins.get(&relay);
@@ -1618,7 +1618,9 @@ impl Runner {
             return;
         };
         let now = self.now;
-        let probe = probe::row(&p, now);
+        let before = self.probes.get(&relay);
+        let early = before.is_some_and(|p| p.probe.again_at.is_some());
+        let probe = probe::row(&p, now, self.setup.provenance, early);
         if let Some(result) = broad_result(&p) {
             self.parts
                 .board

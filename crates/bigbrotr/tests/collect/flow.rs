@@ -184,6 +184,7 @@ pub(super) async fn probed(db: &TempDb, urls: &[String], classes: &[Class]) -> V
             probed_at: Some(SystemTime::now()),
             auth_required: Some(false),
             broad_filters_refused: None,
+            again_at: None,
         };
         db.store()
             .write_probe(relay, SystemTime::now(), &probe)

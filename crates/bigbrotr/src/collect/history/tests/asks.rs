@@ -20,6 +20,7 @@ pub(super) async fn write_class_at(db: &TempDb, relay: RelayId, class: Class, at
         probed_at: Some(start),
         auth_required: Some(false),
         broad_filters_refused: Some(false),
+        again_at: None,
     };
     db.store().write_probe(relay, start, &probe).await.unwrap();
 }

@@ -145,6 +145,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   refusals_day   jsonb,                  -- refusals by answer: the HTTP status, rate-limited, blocked, notice_rate, notice_limit, notice_slow
   spot_checks_day jsonb,                 -- spot checks by claim and result (collect.md#spot-checks)
   broad_filters_refused boolean,         -- the probe flag of collect.md#class; NULL = no probe settled it
+  probe_again_at timestamptz,            -- when a probe that left the flag open is made again, before the week is over (collect.md#class); NULL = a week after probed_at
   history_filter text CHECK (history_filter IN ('kept', 'known', 'public', 'all')),  -- the kinds of the history requests that the relay took at its last probe (collect.md#class); NULL = not probed
   attempts       integer NOT NULL,
   next_attempt   timestamptz,

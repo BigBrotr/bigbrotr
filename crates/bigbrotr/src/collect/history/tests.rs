@@ -1667,6 +1667,7 @@ async fn probe_writes_class() {
         probed_at: Some(start),
         auth_required: Some(false),
         broad_filters_refused: Some(false),
+        again_at: None,
     };
     db.store().write_probe(b, start, &nip77).await.unwrap();
     let start_s = i64::try_from(START_S).unwrap();
@@ -2073,6 +2074,7 @@ async fn down_relay_waits() {
             probed_at: Some(probed),
             auth_required: Some(false),
             broad_filters_refused: Some(false),
+            again_at: None,
         };
         db.store()
             .write_probe(*relay, probed, &probe)

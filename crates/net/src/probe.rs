@@ -66,6 +66,16 @@ impl Probed {
         }
         flag
     }
+
+    /// Whether the relay answered any step; one with no answer at all is silent.
+    pub fn answered(&self) -> bool {
+        self.steps.iter().any(|step| match *step {
+            Step::Live { end, .. } => end != End::Lost,
+            Step::Nip77 { done, .. } => done.is_some(),
+            Step::History { end, events, .. } => end != End::Lost || events > 0,
+            Step::Ids { end, served, .. } => end != End::Lost || served > 0,
+        })
+    }
 }
 
 /// One request of the probe that went out, and its answer. `ms`: from the send of the request to the end of its

@@ -28,6 +28,7 @@ async fn classed(db: &TempDb, relay: u32, class: Class) {
         probed_at: Some(at),
         auth_required: Some(false),
         broad_filters_refused: Some(false),
+        again_at: None,
     };
     db.store()
         .write_probe(RelayId(relay), at, &probe)

@@ -1451,6 +1451,7 @@ async fn depth_limit_outlives_a_later_failure() {
         probed_at: Some(probed),
         auth_required: Some(false),
         broad_filters_refused: Some(false),
+        again_at: None,
     };
     db.store().write_probe(h, probed, &probe).await.unwrap();
     db.postgres()

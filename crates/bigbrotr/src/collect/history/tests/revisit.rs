@@ -1380,6 +1380,7 @@ async fn relays_that_live_does_not_read() {
         probed_at: Some(start),
         auth_required: Some(false),
         broad_filters_refused: Some(true),
+        again_at: None,
     };
     db.store()
         .write_probe(relays[0].0, start, &flagged)

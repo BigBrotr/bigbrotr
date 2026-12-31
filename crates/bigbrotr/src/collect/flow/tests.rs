@@ -2243,6 +2243,7 @@ async fn status_rows_tick() {
         probed_at: Some(at),
         auth_required: Some(false),
         broad_filters_refused: Some(false),
+        again_at: None,
     };
     {
         let _rows = role.board.write().await;
