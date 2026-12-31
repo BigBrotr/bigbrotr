@@ -826,7 +826,7 @@ impl TempDb {
         let count = count.expect("a table of a question");
         let mut counts = Counts::read(&self.store, count).await.expect("what counts");
         let mut stands = counts.stands.take().unwrap_or_default();
-        let fill = stands.fills.len() as u64 + 1;
+        let fill = u64::try_from(stands.fills.len()).expect("a number") + 1;
         let sql = format!(
             "INSERT INTO {table} SELECT {fill}, * FROM ({rows}) AS t ({})",
             count.names()
