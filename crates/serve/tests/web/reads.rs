@@ -83,8 +83,9 @@ async fn no_chart_reads_raw_events() {
         ("/stats/arrival-spread", 10),
         ("/stats/spot-checks", 4),
         ("/stats/deletion-compliance", 7),
-        ("/stats/no-holder-left", 10),
-        ("/stats/selective-absence", 9),
+        // each document asks the levels of the periods: with no requests, or some without tags, it has no items
+        ("/stats/no-holder-left", 12),
+        ("/stats/selective-absence", 10),
         ("/stats/relay-reach", 4),
         ("/stats/relay-census", 6),
         ("/stats/relay-census?by=software", 3),
