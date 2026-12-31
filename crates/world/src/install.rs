@@ -7,11 +7,10 @@ use std::fs::Permissions;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_store::migrations::users::USERS;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
@@ -114,9 +113,10 @@ impl Drop for Host {
     }
 }
 
-/// The process of a role. It dies with this value.
+/// The process of a role, and what it said, also after its end. It dies with this value.
 struct Role {
     child: Child,
+    is_stopped: bool,
     log: Arc<Mutex<Vec<String>>>,
 }
 
@@ -147,13 +147,9 @@ impl Installation {
                 .and_then(|()| std::fs::set_permissions(&file, Permissions::from_mode(0o600)));
             written.unwrap_or_else(|e| panic!("{}: {e}", file.display()));
         };
-        let toml = |memory| {
-            let relays = &host.relays;
-            format!("[collect]\nrelays = {relays:?}\n[resources]\nmemory = \"{memory}\"\n")
-        };
-        write("bigbrotr.toml", &toml("8GB"));
-        // A migration sets the limits of a user of the shared engine: those of a small installation would hold for others.
-        write("migrate.toml", &toml("200GB"));
+        let relays = &host.relays;
+        let toml = format!("[collect]\nrelays = {relays:?}\n[resources]\nmemory = \"8GB\"\n");
+        write("bigbrotr.toml", &toml);
         // The census starts from the relays of the world, and finds no other: nothing here dials the network.
         write("seeds.txt", &seeds(&host.relays));
         let owner = std::fs::metadata(&folder).map(|m| (m.uid(), m.gid()));
@@ -165,10 +161,6 @@ impl Installation {
                 host.backups
             ),
         );
-        let password = format!("{}\n", db.clickhouse_password());
-        for user in USERS {
-            write(&format!("secrets/ch_{user}"), &password);
-        }
         write("secrets/pg_bigbrotr", "bigbrotr\n");
         write(
             "secrets/serve_tokens",
@@ -189,13 +181,6 @@ impl Installation {
             folder,
             host: Arc::clone(host),
         }
-    }
-
-    /// Runs `args`, which make the tables, and gives the databases users of their own.
-    pub(crate) async fn made_by(mut self, args: &[&str]) -> Result<Installation, String> {
-        self.run("migrate", args).await?;
-        self.db = Box::pin(self.db.with_own_users()).await;
-        Ok(self)
     }
 
     /// The binary with `args` as the role or the command `role`, with its own port to each engine.
@@ -227,10 +212,7 @@ impl Installation {
         };
         let (name, password) = (self.db.name(), self.db.clickhouse_password());
         let at = |file: &str| self.folder.join(file).display().to_string();
-        let config = match role {
-            "migrate" => at("migrate.toml"),
-            _ => self.file_of(role).unwrap_or_else(|| at("bigbrotr.toml")),
-        };
+        let config = self.file_of(role).unwrap_or_else(|| at("bigbrotr.toml"));
         let hosts = self.host.relays.iter().map(|url| {
             let rest = url.split("://").nth(1).unwrap_or(url);
             let name = rest.split([':', '/']).next().unwrap_or(rest);
@@ -320,7 +302,7 @@ impl Installation {
             // Maintain looks for counts every five minutes. With no collect nobody listens, and the time can jump there.
             if let Some(first) = first
                 && !is_counted
-                && !lock(&self.roles).contains_key("collect")
+                && !self.is_at_work("collect")
             {
                 self.host.clock.run(Moment(first));
             }
@@ -356,21 +338,52 @@ impl Installation {
                 }
             });
         }
-        lock(&self.roles).insert(role, Role { child, log });
+        let is_stopped = false;
+        lock(&self.roles).insert(
+            role,
+            Role {
+                child,
+                is_stopped,
+                log,
+            },
+        );
     }
 
-    /// Ends the role as Compose does, and waits for its end.
-    pub(crate) async fn stop(&self, role: &'static str) {
-        let Some(mut ending) = lock(&self.roles).remove(role) else {
-            return;
+    fn is_at_work(&self, role: &str) -> bool {
+        let roles = lock(&self.roles);
+        roles.get(role).is_some_and(|of| !of.is_stopped)
+    }
+
+    /// Ends the role as Compose does, and waits for its end. A role that had ended before, or that ends with another code
+    /// than 0, is an error.
+    pub(crate) async fn stop(&self, role: &'static str) -> Result<(), String> {
+        if !self.is_at_work(role) {
+            return Ok(());
+        }
+        let of_role = |what: fn(&mut Role) -> Option<ExitStatus>| {
+            lock(&self.roles).get_mut(role).and_then(what)
         };
-        let pid = ending.child.id().to_string();
+        let ended = |of: &mut Role| of.child.try_wait().ok().flatten();
+        if let Some(status) = of_role(ended) {
+            return Err(format!("{role} ended by itself: {status}"));
+        }
+        let pid = lock(&self.roles)[role].child.id().to_string();
         let sent = Command::new("kill").args(["-TERM", &pid]).status();
         assert!(sent.is_ok_and(|s| s.success()), "{role} takes no signal");
+        let mut status = None;
         until(&format!("the end of {role}"), async || {
-            ending.child.try_wait().ok().flatten().is_some()
+            status = of_role(ended);
+            status.is_some()
         })
         .await;
+        of_role(|of| {
+            of.is_stopped = true;
+            None
+        });
+        match status {
+            Some(status) if !status.success() => Err(format!("{role} ended with {status}")),
+            _ => Ok(()),
+        }
     }
 
     /// What a person needs to see of a story that failed: the end of each log, and the last statements.
@@ -468,7 +481,7 @@ fn product(program: &Path, folder: &Path) -> Command {
     command
 }
 
-/// The seed list of `relays` (docs/spec/census.md#seeds), each with the same share of a small network.
+/// The seed list of `relays`, each with the same share of a small network.
 fn seeds(relays: &[String]) -> String {
     let mut text = "# date: 2026-03-01\n# network_rate: 1000\n# relays_per_event: 2\n".to_owned();
     for (n, url) in relays.iter().enumerate() {

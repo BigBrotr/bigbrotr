@@ -46,6 +46,7 @@ services:
     configs:
       - {source: clickhouse-storage, target: /etc/clickhouse-server/config.d/storage.xml}
       - {source: clickhouse-canon, target: /etc/clickhouse-server/users.d/canon.xml}
+      - {source: clickhouse-access, target: /etc/clickhouse-server/config.d/access.xml}
     ulimits: {nofile: {soft: 262144, hard: 262144}}
     mem_limit: ${BB_LOAD_CH_MEM:-8g}
     healthcheck:
@@ -83,11 +84,6 @@ services:
     command: migrate
     environment:
       BIGBROTR_CLICKHOUSE_URL: http://bigbrotr:bigbrotr@127.0.0.1:${BB_LOAD_CH_PORT:?}/bigbrotr
-    # The user step of migrate sets the password of each SQL user from /run/secrets/ch_<user>
-    # (docs/spec/deploy.md#secrets). The harness writes the files (mode 0600) and runs migrate as their owner, the
-    # uid:gid of BB_LOAD_USER, so the file rules of docs/spec/security.md#secrets hold.
-    user: ${BB_LOAD_USER:?}
-    secrets: [ch_collect, ch_census, ch_reader, ch_reader_public]
     restart: "no"
     depends_on:
       clickhouse: {condition: service_healthy}
@@ -97,7 +93,6 @@ services:
     <<: *bigbrotr
     command: collect
     environment:
-      # The writer user that migrate creates, with the password of the URL of migrate.
       BIGBROTR_CLICKHOUSE_URL: http://collect:bigbrotr@127.0.0.1:${BB_LOAD_CH_PORT:?}/bigbrotr
     mem_limit: ${BB_LOAD_COLLECT_MEM:-6g}
     ulimits: {nofile: {soft: 65536, hard: 65536}}
@@ -111,14 +106,6 @@ volumes:
   clickhouse:
   postgres:
 
-# The secret files of the user step of migrate, which the harness writes for each run. Each holds the password of the
-# engine URLs of this file, so the step changes no login.
-secrets:
-  ch_collect: {file: "${BB_LOAD_DIR:-.}/secrets/ch_collect"}
-  ch_census: {file: "${BB_LOAD_DIR:-.}/secrets/ch_census"}
-  ch_reader: {file: "${BB_LOAD_DIR:-.}/secrets/ch_reader"}
-  ch_reader_public: {file: "${BB_LOAD_DIR:-.}/secrets/ch_reader_public"}
-
 # The storage policies of docs/spec/data.md#conventions, as in the compose.yaml of the development engines.
 configs:
   clickhouse-storage:
@@ -131,6 +118,8 @@ configs:
           </policies>
         </storage_configuration>
       </clickhouse>
+  # The users and their limits, which the harness makes with gates/access-file.
+  clickhouse-access: {file: "${BB_LOAD_DIR:-.}/access/access.xml"}
   # The user of the relay map, as the release makes it (crates/bigbrotr/src/deploy/clickhouse/users.xml): with no such
   # user each read of a sighting, of a presence or of a relay fails.
   clickhouse-canon:

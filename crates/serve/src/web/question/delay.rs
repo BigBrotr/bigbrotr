@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{Delay, DelayBounds, Late, Period, StatsDelayDoc};
+use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, DelayAsk, insert_day};
 
@@ -31,12 +32,13 @@ use crate::web::state;
 /// The rows of the table of the kinds; the document has them all.
 const ROWS: usize = 12;
 
-const HOW: [&str; 5] = [
+const HOW: [&str; 6] = [
     "Delay: the time from the date that the author wrote in the event (created_at) to its first live arrival here, by the \
      clock of this host. Live: a relay sent the event while this installation listened. An event that came from history or an \
      import alone has no delay.",
     "The document has whole seconds in steps that double, so a delay is known by its step: \u{201c}under 64 s\u{201d} is from 32 \
      to 64 s.",
+    "A month has a delay when live ran here from its first day: most of what comes live of an earlier month comes late.",
     "Before its date: the event arrived earlier than the time that its author wrote in it.",
     "Late: an hour or more. Sync: the relay sent many old events in the same minute. Backdated: history had already read \
      that time from another relay, and the event was not there. The others have no class.",
@@ -109,7 +111,7 @@ impl Asks for Delays {
         let whole = whole_of(&months, stats::delay(q, &ask, all(), budget)).await?;
         let counted = |doc: &StatsDelayDoc| {
             let items = doc.items.iter().flatten();
-            let items = items.filter(|item| item.kind == kind && item.events_live > 0);
+            let items = items.filter(|item| item.kind == kind && item.p50_s.is_some());
             items.map(|item| item.month.clone()).collect()
         };
         let as_of = &months.citation.cut.as_of;
@@ -158,11 +160,21 @@ impl Asks for Delays {
         let periods = periods(doc);
         let items = self.of_month(read);
         let kind = self.kinds.first();
-        let first = items.iter().find(|item| item.kind == kind);
+        let first = items.iter().copied().find(|item| item.kind == kind);
         let span = self.own.span(&doc.range, Period::Month);
-        let has_events = doc.items.iter().flatten().any(|item| item.kind == kind);
+        let of_kind = || doc.items.iter().flatten().filter(|item| item.kind == kind);
+        // the month of the answer, else the newest one that live heard in part, as the first of an installation
+        let mut in_part = first.into_iter().chain(of_kind().rev());
+        let in_part = in_part.find_map(|item| Some((month_said(&item.month), late_from(item)?)));
         let lead = format!("No live arrival of {}", self.of_things());
-        let nothing = if has_events {
+        let nothing = if let Some((month, day)) = in_part {
+            let lead = format!("No delay of {} of {month}", self.of_things());
+            let why = format!(
+                "No event came live here on the first day of the month; the next one came on {day}. What came live of the month \
+                 can be late, and does not say how fast its events arrive."
+            );
+            (lead, why)
+        } else if of_kind().next().is_some() {
             let why = "The events of these months came from history or an import alone.";
             (lead, why.to_owned())
         } else {
@@ -183,7 +195,12 @@ impl Asks for Delays {
             what: Some("list of the months"),
             ..self.question()
         };
-        question.chart = histogram(&items);
+        let heard: Vec<&Delay> = items
+            .iter()
+            .filter(|i| i.p50_s.is_some())
+            .copied()
+            .collect();
+        question.chart = histogram(&heard);
         question.under.extend(first.map(|item| {
             let kind = self.kinds.things(item.events);
             fmt::said(&format!(
@@ -221,11 +238,29 @@ pub(super) fn from_to(from: u64, to: u64) -> String {
     format!("{} to {} {unit}", of(from), of(to))
 }
 
+/// The first day with a live arrival, `29 December 2026`, of a month that live did not hear from its first day.
+fn late_from(item: &Delay) -> Option<String> {
+    let day = item.live_from.as_deref()?;
+    let is_part = item.events_live > 0 && item.p50_s.is_none();
+    let day = Date::parse_day(day).filter(|_| is_part)?;
+    Some(fmt::day_said(day.days()))
+}
+
+/// `step`, one of `item`, as `under`, or why the month has none.
+pub(super) fn of_month(item: &Delay, step: Option<DelayBounds>) -> Html {
+    match step {
+        Some(step) => under(step),
+        None => match late_from(item) {
+            Some(day) => state::unknown(&format!("live from {day}")),
+            // dated in a month that has not begun
+            None if item.events_live > 0 => state::unknown("not known"),
+            None => state::unknown("no live arrival"),
+        },
+    }
+}
+
 /// `under 64 s`: the end of the step.
-pub(super) fn under(bounds: Option<DelayBounds>) -> Html {
-    let Some(bounds) = bounds else {
-        return state::unknown("no live arrival");
-    };
+fn under(bounds: DelayBounds) -> Html {
     match bounds.to_s() {
         0 => Html::text("before its date"),
         to if to < 120 => fmt::said(&format!("under {to} s")),
@@ -362,14 +397,15 @@ impl Delays {
     }
 
     fn answer(&self, periods: &Periods<'_>, item: &Delay) -> Option<Answered> {
-        if item.events_live == 0 {
-            return None;
-        }
+        let half = item.p50_s?;
         // the value says the whole of it for a half that came before its date
-        let is_before = item.p50_s.is_some_and(|step| step.to_s() == 0);
-        let after = if is_before { "" } else { "after its date, " };
+        let after = if half.to_s() == 0 {
+            ""
+        } else {
+            "after its date, "
+        };
         let answer = Answer {
-            value: under(item.p50_s).into(),
+            value: under(half).into(),
             words: fmt::said(&format!(
                 "{after}half of {} of {}{} that came live had arrived here",
                 self.of_things(),
@@ -377,7 +413,7 @@ impl Delays {
                 periods.state_of(&item.month).words()
             )),
             change: None,
-            also: vec![(under(item.p95_s), "for 95 % of them".to_owned())],
+            also: vec![(of_month(item, item.p95_s), "for 95 % of them".to_owned())],
         };
         Some(answer.into())
     }
@@ -414,8 +450,8 @@ impl Delays {
                 let numbers = [
                     fmt::number(item.events),
                     fmt::number(item.events_live),
-                    under(item.p50_s),
-                    under(item.p95_s),
+                    of_month(item, item.p50_s),
+                    of_month(item, item.p95_s),
                 ];
                 let cells = [to(&item.month)].into_iter().chain(kind(item.kind));
                 let cells = cells.chain(numbers.map(Cell::from));
@@ -472,8 +508,8 @@ impl Delays {
             vec![
                 Cell::kind(context, item.kind),
                 Cell::counted(fmt::number(item.events_live), href),
-                under(item.p50_s).into(),
-                under(item.p95_s).into(),
+                of_month(item, item.p50_s).into(),
+                of_month(item, item.p95_s).into(),
             ]
         };
         let table = Table {

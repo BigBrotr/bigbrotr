@@ -1,19 +1,31 @@
-//! What holds at the end of every story, whatever it told. Each check gives what is wrong, one line for each find, and a
-//! story that plants a fault says which of these lines it expects. A command that is refused, a list that was not read and
-//! a check with nothing to look at are finds too: no check passes because it saw nothing.
+//! What holds at the end of a story, whatever it told. Each check gives what is wrong, one line for each find, and a
+//! story that plants a fault says which of these lines it expects. A command that is refused and a list that was not read
+//! are finds too. A table with no row proves nothing: the check prints its name.
 
 use std::collections::BTreeSet;
 use std::time::Instant;
 
+use bigbrotr_store::migrations::STATISTICS;
 use serde_json::Value;
 
 use crate::install::Installation;
 use crate::proxy::lock;
 use crate::truth::{self, Known};
-use crate::world::{Asked, World};
+use crate::world::{Asked, World, has};
 
 /// The indexes into the record, which `rebuild` makes again as it does a statistic.
 const INDEXES: [&str; 5] = ["by_arrival", "by_author", "by_time", "id_index", "tags"];
+
+/// What one story proves for all of them: each takes from ten seconds to a minute.
+#[derive(Clone, Copy)]
+pub enum AtTheEnd {
+    /// A new count of every statistic and index has the rows of the old one.
+    NewCount,
+    /// A restored backup answers every question of the story.
+    Restore,
+    /// An imported export has each event from each relay that had it.
+    Import,
+}
 
 pub(crate) async fn checks(world: &World) {
     let (of, asked) = (world.installation().await, world.asked());
@@ -21,11 +33,23 @@ pub(crate) async fn checks(world: &World) {
     check(world, "each surface gives the true answer", surfaces).await;
     check(world, "doctor finds nothing", doctor(of)).await;
     check(world, "a key stands once", keys(of)).await;
-    check(world, "a new count gives the same rows", counted_again(of)).await;
-    let restored = Box::pin(restored(world, of, &asked));
-    check(world, "a restored backup answers the same", restored).await;
-    let imported = Box::pin(imported(world, of));
-    check(world, "an imported export answers the same", imported).await;
+    let more = lock(&world.at_the_end).clone();
+    for one in more {
+        match one {
+            AtTheEnd::NewCount => {
+                check(world, "a new count gives the same rows", counted_again(of)).await;
+            }
+            AtTheEnd::Restore => {
+                let restored = Box::pin(restored(world, of, &asked));
+                check(world, "a restored backup answers the same", restored).await;
+            }
+            AtTheEnd::Import => {
+                let imported = Box::pin(imported(world, of));
+                check(world, "an imported export answers the same", imported).await;
+            }
+        }
+    }
+    check(world, "each role ends well", ended(of)).await;
 }
 
 /// Runs one check, says what it took, and keeps what it found.
@@ -77,11 +101,10 @@ async fn surfaces(world: &World, of: &Installation, asked: &[Asked]) -> Vec<Stri
         let path = page_of(own);
         match of.get(&path).await {
             Ok(page) => {
-                let page = shown(&page);
-                let missing = asked.says.split('\t').filter(|value| !page.contains(value));
-                found.extend(
-                    missing.map(|value| format!("the page {path} does not say {value:?}:\n{page}")),
-                );
+                let (rows, row) = (rows(&page), asked.says.page);
+                if !has(&rows, row) {
+                    found.push(format!("the page {path} has no row {row:?}:\n{rows}"));
+                }
             }
             Err(e) => found.push(e),
         }
@@ -122,17 +145,40 @@ fn page_of(path: &str) -> String {
     }
 }
 
-/// The text that a person sees of a page.
-fn shown(html: &str) -> String {
-    let mut text = String::new();
-    for part in html.split('<') {
-        text.push_str(part.split_once('>').map_or(part, |(_, text)| text));
-        text.push(' ');
-    }
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+/// The rows of the tables of a page as a person sees them, one a line, with a tab between two cells.
+fn rows(html: &str) -> String {
+    let cell = |html: &str| {
+        let parts = html.split('<');
+        let texts = parts.map(|part| part.split_once('>').map_or(part, |(_, text)| text));
+        let text = texts.collect::<Vec<_>>().join(" ").replace("&nbsp;", " ");
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let row = |html: &str| {
+        let html = html.split("</tr").next().unwrap_or(html);
+        let cells: Vec<String> = html.split("<td").skip(1).map(cell).collect();
+        cells.join("\t")
+    };
+    let rows: Vec<String> = html.split("<tr").skip(1).map(row).collect();
+    rows.join("\n")
 }
 
-/// Where the file `csv` has not the rows of `items`. Each column has the name of its field, and each text stands in quotes.
+/// The path of each value in `item`, as the file names its columns.
+fn paths(at: &str, item: &Value, found: &mut BTreeSet<String>) {
+    match item {
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                let dot = if at.is_empty() { "" } else { "." };
+                paths(&format!("{at}{dot}{name}"), value, found);
+            }
+        }
+        _ => {
+            found.insert(at.to_owned());
+        }
+    }
+}
+
+/// Where the file `csv` has not every field and row of `items`. Each column has the name of its field, and each text stands
+/// in quotes.
 fn file(csv: &str, items: &Value) -> Vec<String> {
     let mut lines = csv.split_terminator("\r\n");
     let Some(names) = lines.next() else {
@@ -155,12 +201,26 @@ fn file(csv: &str, items: &Value) -> Vec<String> {
             );
         cells.collect::<Vec<_>>().join(",")
     };
-    let rows: Vec<String> = items.as_array().into_iter().flatten().map(row).collect();
+    let items = items.as_array().into_iter().flatten();
+    let mut fields = BTreeSet::new();
+    items.clone().for_each(|item| paths("", item, &mut fields));
+    // An object that is null has the columns of its fields.
+    let is_column = |field: &String| {
+        let below = format!("{field}.");
+        names
+            .iter()
+            .any(|name| name == field || name.starts_with(&below))
+    };
+    let lost = fields.iter().filter(|field| !is_column(field));
+    let mut found: Vec<String> = lost
+        .map(|field| format!("the file has no column {field}"))
+        .collect();
+    let rows: Vec<String> = items.map(row).collect();
     let lines: Vec<&str> = lines.collect();
-    if lines == rows {
-        return Vec::new();
+    if lines != rows {
+        found.push(format!("the file has {lines:?}, the document {rows:?}"));
     }
-    vec![format!("the file has {lines:?}, the document {rows:?}")]
+    found
 }
 
 /// The checks of the product on its own record, and its alerts.
@@ -191,25 +251,37 @@ async fn doctor(of: &Installation) -> Vec<String> {
 }
 
 /// Every table with a key: its name, its key, and how its rows are read, for only some engines merge the rows of a key.
-/// Not the working tables of a count: a slice of it can hold a key that another one has too.
+/// Not the working tables of a count: a slice of it can hold a key that another one has too. It prints which have no row.
 async fn tables(of: &Installation) -> Vec<[String; 3]> {
-    let sql = "SELECT concat(name, '\\t', sorting_key, '\\t', if(engine = 'MergeTree', '', 'FINAL')) \
-               FROM system.tables WHERE database = currentDatabase() AND sorting_key != '' \
-               AND NOT match(name, '_(slice|part|next|whole)$') ORDER BY name";
+    let some = "FROM system.tables WHERE database = currentDatabase() AND sorting_key != '' \
+                AND NOT match(name, '_(slice|part|next|whole)$')";
+    let sql = format!(
+        "SELECT concat(name, '\\t', sorting_key, '\\t', if(engine = 'MergeTree', '', 'FINAL')) {some} ORDER BY name"
+    );
     let of_row = |row: String| {
         let cells: Vec<String> = row.split('\t').map(str::to_owned).collect();
         let cells: Result<[String; 3], _> = cells.try_into();
         cells.unwrap_or_else(|cells| panic!("not a name, a key and a way to read: {cells:?}"))
     };
-    let tables: Vec<[String; 3]> = of.rows(sql).await.into_iter().map(of_row).collect();
+    let tables: Vec<[String; 3]> = of.rows(&sql).await.into_iter().map(of_row).collect();
     assert!(!tables.is_empty(), "the installation has no table");
+    let empty = of
+        .rows(&format!(
+            "SELECT name {some} AND total_rows = 0 ORDER BY name"
+        ))
+        .await;
+    unproven("no row", &empty, tables.len());
     tables
 }
 
-/// The rows of a table, each as a text that shows it and a number that is of this row alone. The epoch of an arrival is
-/// not in it: the record has none, so a new count gives it another.
-const ROW: &str =
-    "concat(toValidUTF8(toString(tuple(* EXCEPT epoch)) AS row), ' ', toString(cityHash64(row)))";
+fn unproven(why: &str, tables: &[String], of: usize) {
+    let (none, names) = (tables.len(), tables.join(", "));
+    eprintln!("{none} of {of} tables have {why}: {names}");
+}
+
+/// The rows of a table, each as a text that shows it and a number that is of this row alone. Without what a new count makes
+/// itself: the epoch of an arrival, and when a deleted event was last looked up.
+const ROW: &str = "concat(toValidUTF8(toString(tuple(* EXCEPT (epoch, hit))) AS row), ' ', toString(cityHash64(row)))";
 
 /// A table that keeps one row of a key, by a merge or by who writes it, has no key twice.
 async fn keys(of: &Installation) -> Vec<String> {
@@ -238,6 +310,17 @@ async fn counted_again(of: &Installation) -> Vec<String> {
     if counted.is_empty() {
         found.push("no statistic was counted".to_owned());
     }
+    let statistics = STATISTICS
+        .lines()
+        .filter_map(|line| line.strip_prefix("CREATE TABLE IF NOT EXISTS "));
+    let statistics = statistics.filter_map(|line| line.split_whitespace().next());
+    let statistics: Vec<String> = statistics.map(str::to_owned).collect();
+    let never: Vec<String> = statistics
+        .iter()
+        .filter(|name| !counted.contains(*name))
+        .cloned()
+        .collect();
+    unproven("no count", &never, statistics.len());
     counted.extend(INDEXES.map(str::to_owned));
     let tables = tables(of).await;
     for name in &counted {
@@ -267,24 +350,22 @@ async fn counted_again(of: &Installation) -> Vec<String> {
 /// the story.
 async fn restored(world: &World, of: &Installation, asked: &[Asked]) -> Vec<String> {
     // Its own backup, or the check of one, holds the lock.
-    of.stop("maintain").await;
+    if let Err(e) = of.stop("maintain").await {
+        return vec![e];
+    }
     let backup = match of.doc("cli", &["backup", "run"]).await {
         Ok(backup) => backup,
         Err(e) => return vec![e],
     };
     let id = backup["id"].as_str().unwrap_or_default();
     let other = Installation::empty(&of.host).await;
-    let other = match other.made_by(&["restore", id, "--confirm", id]).await {
-        Ok(other) => other,
-        Err(e) => return vec![e],
-    };
-    for role in ["census", "collect", "serve"] {
-        of.stop(role).await;
+    if let Err(e) = other.run("cli", &["restore", id, "--confirm", id]).await {
+        return vec![e];
     }
+    let mut found = ended(of).await;
     // A backup has no index and no count: maintain makes them.
     other.start("maintain").await;
     world.counted(&other).await;
-    let mut found = Vec::new();
     for asked in asked {
         found.extend(world.wrong(&other, asked).await);
     }
@@ -299,21 +380,27 @@ async fn imported(world: &World, of: &Installation) -> Vec<String> {
         return vec![e];
     }
     let other = Installation::empty(&of.host).await;
-    let other = match other.made_by(&["migrate"]).await {
-        Ok(other) => other,
-        Err(e) => return vec![e],
-    };
-    if let Err(e) = other.run("cli", &["import", &folder]).await {
-        return vec![e];
+    for args in [vec!["migrate"], vec!["import", &folder]] {
+        if let Err(e) = other.run("cli", &args).await {
+            return vec![e];
+        }
     }
     let mut found = Vec::new();
     for post in world.script().posts() {
-        let asked = Asked {
-            args: ["event", &post.id, "--relays"].map(str::to_owned).to_vec(),
-            known: Known::RelaysOf(post.id.clone()),
-            says: "",
-        };
-        found.extend(world.wrong(&other, &asked).await);
+        let (args, who) = (
+            ["event", &post.id, "--relays"],
+            Known::RelaysOf(post.id.clone()),
+        );
+        found.extend(world.wrong_document(&other, &args, &who).await);
+    }
+    found
+}
+
+/// Ends every role that is still at work.
+async fn ended(of: &Installation) -> Vec<String> {
+    let mut found = Vec::new();
+    for role in ["census", "collect", "maintain", "serve"] {
+        found.extend(of.stop(role).await.err());
     }
     found
 }

@@ -847,8 +847,8 @@ fn the_product_has_one_clock() {
     );
 }
 
-/// What is true in a story follows from its script alone (docs/spec/code.md#world): neither file names a crate of ours or
-/// a statement, so a mistake of the product cannot be in the truth too.
+/// What is true in a story of the test world follows from its script alone: neither file names a crate of ours or a
+/// statement, so a mistake of the product cannot be in the truth too.
 #[test]
 fn the_truth_knows_nothing_of_the_product() {
     for file in ["script.rs", "truth.rs"] {

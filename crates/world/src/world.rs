@@ -10,6 +10,7 @@ use bigbrotr_replay::{Config, Handle, Rate, Server};
 use secp256k1::Keypair;
 use tokio::sync::OnceCell;
 
+use crate::close::AtTheEnd;
 use crate::install::{Host, Installation, until};
 use crate::proxy::{Shared, lock};
 use crate::script::{Away, DAY_MS, DAY_ONE_MS, Got, Moment, Post, Script, sign};
@@ -37,6 +38,7 @@ pub struct World {
     /// What is wrong, as the questions and the checks found it.
     found: Mutex<Vec<String>>,
     planted: Mutex<Vec<Planted>>,
+    pub(crate) at_the_end: Mutex<Vec<AtTheEnd>>,
 }
 
 /// A fault that the story put into the installation.
@@ -46,12 +48,36 @@ struct Planted {
     finds: String,
 }
 
+/// One row of an answer as a person expects it, in the terminal and on the page: cells that stand side by side, a tab
+/// between two. `*` is a cell that nobody can know before.
+#[derive(Clone, Copy)]
+pub struct Says {
+    pub line: &'static str,
+    pub page: &'static str,
+}
+
+/// `text` has a line with the cells of `row` side by side. A cell that tells more after a comma or a dot begins with its
+/// own.
+pub(crate) fn has(text: &str, row: &str) -> bool {
+    let row: Vec<&str> = row.split('\t').collect();
+    let is = |(cell, own): (&&str, &&str)| {
+        let more = cell.strip_prefix(own);
+        *own == "*"
+            || more.is_some_and(|m| m.is_empty() || m.starts_with(", ") || m.starts_with(" · "))
+    };
+    text.lines().any(|line| {
+        let cells: Vec<&str> = line.split('\t').collect();
+        let mut runs = cells.windows(row.len());
+        runs.any(|run| run.iter().zip(&row).all(is))
+    })
+}
+
 /// A question of the story: the arguments of the command, what the script knows, and the words of a person.
 #[derive(Clone)]
 pub(crate) struct Asked {
     pub(crate) args: Vec<String>,
     pub(crate) known: Known,
-    pub(crate) says: &'static str,
+    pub(crate) says: Says,
 }
 
 impl Asked {
@@ -89,6 +115,7 @@ impl World {
             asked: Mutex::default(),
             found: Mutex::default(),
             planted: Mutex::default(),
+            at_the_end: Mutex::default(),
         }
     }
 
@@ -133,8 +160,8 @@ impl World {
                 let (address, seen) = (RELAYS_AT.to_string(), Arc::clone(&self.seen));
                 let host = Host::new(&self.program, urls.clone(), address, at, seen);
                 let made = Installation::empty(&Arc::new(host)).await;
-                let made = made.made_by(&["migrate"]).await;
-                let made = made.unwrap_or_else(|e| panic!("{e}"));
+                let migrated = made.run("cli", &["migrate"]).await;
+                migrated.unwrap_or_else(|e| panic!("{e}"));
                 made.start("collect").await;
                 made.start("serve").await;
                 for relay in 0..urls.len() {
@@ -187,8 +214,10 @@ impl World {
     /// Plays the time up to `to`: each relay goes and comes back at its moment.
     async fn go(&self, to: Moment) {
         let installation = self.installation().await;
-        installation.stop("maintain").await;
-        installation.stop("census").await;
+        for role in ["maintain", "census"] {
+            let ended = installation.stop(role).await;
+            ended.unwrap_or_else(|e| panic!("{e}"));
+        }
         if let Some(since) = lock(&self.runs).take() {
             let ran = i64::try_from(since.elapsed().as_millis()).unwrap_or(i64::MAX);
             lock(&self.now).0 += ran;
@@ -278,9 +307,9 @@ impl World {
     }
 
     /// The product answers `args` in the terminal and in its document. The document says what the script knows, and the
-    /// terminal has `says`: values that a person worked out, a tab between two, against a mistake that the oracle and the
-    /// product share. At the end of the story the question is asked again, in every other way.
-    pub async fn asks<const N: usize>(&self, args: [&str; N], known: Known, says: &'static str) {
+    /// terminal `says` a row that a person worked out, against a mistake that the oracle and the product share. At the end
+    /// of the story the question is asked again, in every other way.
+    pub async fn asks<const N: usize>(&self, args: [&str; N], known: Known, says: Says) {
         let asked = Asked {
             args: args.map(str::to_owned).to_vec(),
             known,
@@ -313,6 +342,11 @@ impl World {
         lock(&self.planted).push(Planted { what, finds });
     }
 
+    /// The story proves `checks` too, beside what every story does at its end.
+    pub fn at_the_end(&self, checks: &[AtTheEnd]) {
+        lock(&self.at_the_end).extend(checks);
+    }
+
     /// Nothing was found, or each fault that the story planted was.
     pub(crate) fn is_right(&self) {
         let (found, planted) = (lock(&self.found).join("\n"), lock(&self.planted));
@@ -329,20 +363,40 @@ impl World {
         }
     }
 
-    /// Asks `of` one installation, and holds the answer against the script: where it is wrong.
+    /// Asks `of` one installation in both ways, and gives where the answer is wrong.
     pub(crate) async fn wrong(&self, of: &Installation, asked: &Asked) -> Vec<String> {
         let args = asked.args();
-        let command = format!("bigbrotr {}", args.join(" "));
-        let (text, doc) = tokio::join!(of.run("read", &args), of.doc("read", &args));
-        let (text, doc) = match (text, doc) {
-            (Ok(text), Ok(doc)) => (text, doc),
-            (text, doc) => return [text.err(), doc.err()].into_iter().flatten().collect(),
-        };
-        let wrong = truth::wrong(&self.truth().of(&asked.known), &doc);
-        let mut found: Vec<String> = wrong.iter().map(|w| format!("{command}: {w}")).collect();
-        let missing = asked.says.split('\t').filter(|value| !text.contains(value));
-        found.extend(missing.map(|value| format!("{command} does not say {value:?}:\n{text}")));
+        let (text, mut found) = tokio::join!(
+            of.run("read", &args),
+            self.wrong_document(of, &args, &asked.known)
+        );
+        match text {
+            Ok(text) if has(&text, asked.says.line) => {}
+            Ok(text) => found.push(format!(
+                "bigbrotr {} has no line {:?}:\n{text}",
+                args.join(" "),
+                asked.says.line
+            )),
+            Err(e) => found.push(e),
+        }
         found
+    }
+
+    /// Where the document of `args` does not say what the script knows.
+    pub(crate) async fn wrong_document(
+        &self,
+        of: &Installation,
+        args: &[&str],
+        known: &Known,
+    ) -> Vec<String> {
+        let wrong = match of.doc("read", args).await {
+            Ok(doc) => truth::wrong(&self.truth().of(known), &doc),
+            Err(e) => return vec![e],
+        };
+        let said = wrong
+            .iter()
+            .map(|w| format!("bigbrotr {}: {w}", args.join(" ")));
+        said.collect()
     }
 
     /// What a person needs to see of a story that failed.

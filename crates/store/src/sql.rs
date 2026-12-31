@@ -411,9 +411,7 @@ fn statement_error(e: clickhouse::error::Error) -> Error {
         {
             Error::SqlRefused {
                 reason: format!("ClickHouse refused the login of {USER}: {text}"),
-                fix: format!(
-                    "bigbrotr migrate: it sets the password of {USER} from the secret file ch_{USER}"
-                ),
+                fix: crate::ops::APPLY.to_owned(),
             }
         }
         clickhouse::error::Error::BadResponse(text) => {

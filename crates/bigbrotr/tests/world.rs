@@ -1,6 +1,6 @@
-//! The stories of the test world (docs/spec/code.md#world): what a user reads after what happened to the relays.
+//! The stories of the test world: what a user reads after what happened to the relays.
 
-use bigbrotr_world::{Known, Post, World, story};
+use bigbrotr_world::{AtTheEnd, Known, Post, Says, World, story};
 
 const BIGBROTR: &str = env!("CARGO_BIN_EXE_bigbrotr");
 
@@ -15,13 +15,43 @@ async fn a_relay_that_comes_back_gives_what_it_got_meanwhile() {
         b.away("day 1 12:10", "day 1 12:40");
         a.gets(&missed, "day 1 12:20").await;
         b.gets(&missed, "day 1 12:20").await;
+        let request = ann.deletes(&first, "day 1 12:50");
+        a.gets(&request, "day 1 12:50").await;
+        b.gets(&request, "day 1 12:50").await;
         w.until("day 2 01:00").await;
-        asks_who_has(w, &missed, "2026-03-01 12:20:00.000").await;
-        asks_who_has(w, &first, "2026-03-01 12:00:01.500").await;
+        let live = Says {
+            line: "served\t—\tlive 2026-03-01 12:20:00.000",
+            page: "served\t2026-03-01 12:20\tlive 2026-03-01 12:20:00.000 UTC",
+        };
+        asks_who_has(w, &missed, live).await;
+        let later = Says {
+            line: "served\t—\tlive 2026-03-01 12:00:01.500",
+            page: "served\t2026-03-01 12:00\tlive 2026-03-01 12:00:01.500 UTC",
+        };
+        asks_who_has(w, &first, later).await;
+        let again = Says {
+            line: "served\t—\tlive 2026-03-01 12:50:00.000",
+            page: "served\t2026-03-01 12:50\tlive 2026-03-01 12:50:00.000 UTC",
+        };
+        asks_who_has(w, &request, again).await;
         let sessions = ["relay", "show", &b.url(), "--sessions"];
-        w.asks(sessions, Known::Heard(b.index), "2026-03-01 12:40")
-            .await;
-        asks_events_by_day(w, "2026-03-01\t2").await;
+        let since = Says {
+            line: "2026-03-01 12:40\t*\tlive\tanon\t*\t1\t0\topen\topen",
+            page: "still running\tlive\tanon\tnone\tsince 2026-03-01 12:40:00\t1\t0",
+        };
+        w.asks(sessions, Known::Heard(b.index), since).await;
+        let deleted = Says {
+            line: "2026-03-01 11:59:00\t1\t*\tfirst",
+            page: "2026-03-01 11:59:00\t1 short text note\tfirst · deletion requested",
+        };
+        asks_what_wrote(w, &first.by, deleted).await;
+        // The page adds the kinds of a day: two notes and the request.
+        let notes = Says {
+            line: "2026-03-01\t1\tshort text note\t2",
+            page: "2026-03-01\t3",
+        };
+        asks_events_by_day(w, notes).await;
+        w.at_the_end(&[AtTheEnd::NewCount, AtTheEnd::Restore, AtTheEnd::Import]);
     })
     .await;
 }
@@ -43,12 +73,33 @@ async fn the_checks_find_nine_planted_faults() {
         a.gets(&deleted, "day 1 12:03").await;
         a.gets(&request, "day 1 12:04").await;
         w.until("day 2 01:00").await;
-        asks_who_has(w, &cut, "2026-03-01 12:00:00.000").await;
-        asks_who_has(w, &early, "2026-03-01 12:01:00.000").await;
-        asks_who_has(w, &hidden, "2026-03-01 12:02:00.000").await;
-        let of_ann = format!(r#"{{"authors":["{}"]}}"#, deleted.by);
-        w.asks(["query", &of_ann], Known::PostsOf(deleted.by.clone()), "its author asks").await;
-        asks_events_by_day(w, "2026-03-01\t4").await;
+        // Some of the faults are in the counts.
+        w.at_the_end(&[AtTheEnd::NewCount]);
+        let at_noon = Says {
+            line: "served\t—\tlive 2026-03-01 12:00:00.000",
+            page: "served\t2026-03-01 12:00\tlive 2026-03-01 12:00:00.000 UTC",
+        };
+        asks_who_has(w, &cut, at_noon).await;
+        let a_minute_later = Says {
+            line: "served\t—\tlive 2026-03-01 12:01:00.000",
+            page: "served\t2026-03-01 12:01\tlive 2026-03-01 12:01:00.000 UTC",
+        };
+        asks_who_has(w, &early, a_minute_later).await;
+        let two_minutes_later = Says {
+            line: "served\t—\tlive 2026-03-01 12:02:00.000",
+            page: "served\t2026-03-01 12:02\tlive 2026-03-01 12:02:00.000 UTC",
+        };
+        asks_who_has(w, &hidden, two_minutes_later).await;
+        let marked = Says {
+            line: "2026-03-01 11:59:00\t1\t*\tits author asks to delete it",
+            page: "2026-03-01 11:59:00\t1 short text note\tits author asks to delete it · deletion requested",
+        };
+        asks_what_wrote(w, &deleted.by, marked).await;
+        let notes = Says {
+            line: "2026-03-01\t1\tshort text note\t4",
+            page: "2026-03-01\t5",
+        };
+        asks_events_by_day(w, notes).await;
 
         let id = |post: &Post| format!("unhex('{}')", post.id);
         let gone = |table, what: String| format!("DELETE FROM {table} WHERE {what}");
@@ -118,11 +169,17 @@ async fn the_checks_find_nine_planted_faults() {
     .await;
 }
 
-async fn asks_who_has(w: &World, post: &Post, says: &'static str) {
+async fn asks_who_has(w: &World, post: &Post, says: Says) {
     let who = Known::RelaysOf(post.id.clone());
     w.asks(["event", &post.id, "--relays"], who, says).await;
 }
 
-async fn asks_events_by_day(w: &World, says: &'static str) {
+async fn asks_what_wrote(w: &World, author: &str, says: Says) {
+    let filter = format!(r#"{{"authors":["{author}"]}}"#);
+    w.asks(["query", &filter], Known::PostsOf(author.to_owned()), says)
+        .await;
+}
+
+async fn asks_events_by_day(w: &World, says: Says) {
     w.asks(["stats", "events"], Known::EventsByDay, says).await;
 }

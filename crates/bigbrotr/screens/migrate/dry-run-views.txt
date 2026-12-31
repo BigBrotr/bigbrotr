@@ -1,4 +1,5 @@
 $ bigbrotr migrate --dry-run
-  ch views  online  no row changes
+  ch views   online  no row changes
+  ch access  online  ClickHouse starts again
 config  new keys: none · removed keys: none
 at start: online migrations

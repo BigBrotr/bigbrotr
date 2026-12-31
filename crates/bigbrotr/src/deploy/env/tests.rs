@@ -20,7 +20,11 @@ fn plan_of_file(text: String, env: &str, machine: u64) -> Result<Plan, Refusal> 
         env: DotEnv::parse(env).ok().unwrap(),
         toml: Toml::of(&checked).unwrap(),
         made: Vec::new(),
-        admin: String::new(),
+        passwords: ["admin"]
+            .into_iter()
+            .chain(USERS)
+            .map(|user| (user, String::new()))
+            .collect(),
         npub: None,
         notify: false,
         heartbeat: false,
@@ -347,4 +351,24 @@ fn engine_settings_follow_the_machine() {
         "{}",
         refused.what
     );
+}
+
+/// Property: ClickHouse gets the limits of the reads and of the jobs for the part of the memory and the cores that it has
+/// here, 21 of 28. Source of truth: the part of `memory = "11GB"` in docs/spec/deploy.md#compose, 6,954,299,809 B, and
+/// the rules of docs/spec/flow.md#reader-limits and #jobs-limits by hand.
+#[test]
+fn clickhouse_has_the_limits_of_its_part() {
+    let files = planned("memory = \"11GB\"", 28).ok().unwrap();
+    let access = files.iter().find(|file| file.path.ends_with("/access.xml"));
+    let access = access.unwrap();
+    assert_eq!(access.mode, 0o600);
+    for limit in [
+        "PROFILE bb_reader SETTINGS readonly = 2, max_execution_time = 600 MIN 1 MAX 3600, max_memory_usage = 1738574952 \
+         CONST, max_memory_usage_for_user = 3477149904 CONST, max_threads = 10 MIN 1 MAX 10,",
+        "PROFILE bb_jobs SETTINGS max_memory_usage = 2318099936,",
+        "WORKLOAD reads IN all SETTINGS priority = 1, max_concurrent_threads = 10;",
+        "WORKLOAD jobs IN all SETTINGS priority = 2, max_concurrent_threads = 5;",
+    ] {
+        assert!(access.text.contains(limit), "{limit}: {}", access.text);
+    }
 }

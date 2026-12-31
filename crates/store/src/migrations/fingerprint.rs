@@ -76,7 +76,9 @@ pub(super) fn quoted(sql: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::migrations::{CLICKHOUSE, STATISTICS, Target, VIEWS, statements};
+    use crate::migrations::access::ACCESS;
+    use crate::migrations::limits::Limits;
+    use crate::migrations::{CLICKHOUSE, Machine, STATISTICS, Target, VIEWS, statements};
     use crate::testkit::TempDb;
 
     fn line(sql: &str) -> String {
@@ -161,10 +163,15 @@ mod tests {
             line(&form.unwrap_or_else(|e| panic!("{e}: {sql}")))
         };
         let target = Target::of(db.store().clickhouse()).await.unwrap();
-        let all = [CLICKHOUSE[0].sql, STATISTICS, VIEWS]
+        let limits = Limits::of(Machine {
+            clickhouse_share: 2_388_560_138,
+            cores: 4,
+        });
+        let access = limits.fill(ACCESS);
+        let all = [CLICKHOUSE[0].sql, STATISTICS, VIEWS, &access]
             .map(statements)
             .concat();
-        assert!(all.len() > 250, "{}", all.len());
+        assert!(all.len() > 200, "{}", all.len());
         for statement in all {
             let statement = &target.statement(statement);
             let left = without_the_rest(statement);

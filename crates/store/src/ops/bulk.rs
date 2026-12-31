@@ -165,7 +165,6 @@ impl Store {
     pub fn job_views(&self, sql: &str) -> Result<String, Error> {
         let target = Target {
             database: self.job_database()?.to_owned(),
-            reads_threads: 1,
         };
         Ok(target.statement(sql))
     }

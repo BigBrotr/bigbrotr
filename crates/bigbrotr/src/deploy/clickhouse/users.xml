@@ -1,6 +1,6 @@
 <clickhouse>
   <profiles>
-    <!-- Every user starts from it, those that migrate makes too: one row of query_log for each query, at its end or its
+    <!-- Every user starts from it, those of access.xml too: one row of query_log for each query, at its end or its
          error, with the first 2,000 bytes of its text. -->
     <default>
       <log_queries_min_type>QUERY_FINISH</log_queries_min_type>

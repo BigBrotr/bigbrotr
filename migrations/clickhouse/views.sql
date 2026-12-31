@@ -1,18 +1,11 @@
--- All of ClickHouse that keeps no row (docs/spec/data.md#views-file): the dictionary of the relay map, the SQL users with
--- their grants and row policies, the limits of the readers, the workloads, and the views. migrate runs this file whole,
--- after the tables, on an installation that has it with other statements, so a change here keeps every row. What an earlier
--- content of this file made and this one does not name goes away then: the views, the row policies, and the rights of the
--- users.
+-- All of ClickHouse that keeps no row (docs/spec/data.md#views-file): the dictionary of the relay map and the views.
+-- migrate runs this file whole, after the tables, on an installation that has it with other statements, so a change here
+-- keeps every row. A view that an earlier content of this file made and this one does not name goes away then. Who reads
+-- what stands in access.sql.
 -- migrate puts the name of its database in place of every bigbrotr. of a statement, so the source query of the dictionary
 -- reads the table of its own database. The views go to bb, which in a test database D is D itself with the prefix bb_
--- (D.bb_event), so that the drop of D removes them and their grants.
--- {password:String} is the password of the engine URL, which only a user that is new takes; the user step of migrate then
--- sets the one of each secret file ch_<user>. {reads_threads:UInt64} is half the cores of the ClickHouse host, {quarter_threads:UInt64} half of
--- that: migrate writes both into the text, because the engine takes no query parameter in a SETTINGS clause.
--- Each statement is safe to run again. The users, the settings profiles, the resource and the workloads belong to the
--- whole server, and every test database runs this file on the shared engines: each of their statements gives its
--- object the definition of this file on a server that has another one, and takes nothing from another database
--- (docs/spec/data.md#global-objects, docs/spec/code.md#isolation).
+-- (D.bb_event), so that the drop of D removes them.
+-- Each statement is safe to run again.
 
 -- The loaded map: an address without a row is its own canonical relay. The source user canon_loader is defined in
 -- deploy/clickhouse/users.d, never here. OR REPLACE, as for a view: a dictionary holds no row of the record, and a
@@ -48,287 +41,9 @@ FROM bigbrotr.absence_pairs
 WHERE class != 'out'
   AND (served OR declared AND (author, relay) IN (SELECT author, relay FROM lists WHERE others > 0 AND there * 5 >= others * 4));
 
--- The writer users. A grant names the database of the engine URL or one system table, never system.* or *.*.
-
--- The writer user of collect (docs/spec/code.md#isolation). Users are global and every test database migrates
--- at once, so the user is created only when missing, and one setting of it is set here. Its password is the one of the
--- engine URL that migrate connects with, a development value until init writes the secret files (v0.3).
-CREATE USER IF NOT EXISTS collect IDENTIFIED WITH sha256_password BY {password:String};
-
--- Else each read opens files of every part (docs/spec/api.md#part-statistics). MODIFY keeps the setting of the text index,
--- which maintain sets on this user (docs/spec/config.md#search).
-ALTER USER collect MODIFY SETTINGS use_statistics = 0;
-
--- SELECT and INSERT on the tables of this database only: no DROP, no ALTER, never *.*.
-GRANT SELECT, INSERT ON * TO collect;
-
--- census is the one executor of relay state: collect keeps its database-wide grant, checks
--- included, but never inserts a relay_state_log row (docs/spec/code.md#roles).
-REVOKE INSERT ON relay_state_log FROM collect;
-
--- Their views alone write these three.
-REVOKE INSERT ON collect_span FROM collect;
-REVOKE INSERT ON session_span FROM collect;
-REVOKE INSERT ON check_day FROM collect;
-
--- collect inserts into no table of the questions either: maintain fills them, and migrate fills kinds.
-REVOKE INSERT ON kinds FROM collect;
-REVOKE INSERT ON headline_log FROM collect;
-REVOKE INSERT ON deletion_log FROM collect;
-REVOKE INSERT ON seen_day FROM collect;
-REVOKE INSERT ON facet_month FROM collect;
-REVOKE INSERT ON facet_day FROM collect;
-REVOKE INSERT ON cited_day FROM collect;
-REVOKE INSERT ON author_volume_month FROM collect;
-REVOKE INSERT ON author_month_work FROM collect;
-REVOKE INSERT ON author_cohort FROM collect;
-REVOKE INSERT ON author_dist FROM collect;
-REVOKE INSERT ON holder_month FROM collect;
-REVOKE INSERT ON holder_groups FROM collect;
-REVOKE INSERT ON relay_list_stats FROM collect;
-REVOKE INSERT ON relay_first FROM collect;
-REVOKE INSERT ON restricted_served FROM collect;
-REVOKE INSERT ON relay_census_day FROM collect;
-REVOKE INSERT ON relay_reach FROM collect;
-
--- The disks: their volume, which doctor and the governor read (crates/store/src/disk.rs, docs/spec/flow.md#disk), and
--- with the uptime of the kernel in system.asynchronous_metrics whether a role sees the disk that ClickHouse writes
--- (docs/spec/flow.md#one-sync). The three tables hold no row of any database.
-
-GRANT SELECT ON system.disks TO collect;
-GRANT SELECT ON system.storage_policies TO collect;
-GRANT SELECT ON system.asynchronous_metrics TO collect;
-
--- The signals of each governor tick (docs/spec/flow.md#governor): system.parts (P and the "auto" disk thresholds),
--- system.metrics (M) and system.events (the delayed and rejected inserts). system.parts shows only the parts of
--- tables the user may read, and the other two hold server counters, no row of any database.
-
-GRANT SELECT ON system.parts TO collect;
-GRANT SELECT ON system.metrics TO collect;
-GRANT SELECT ON system.events TO collect;
-
--- Whether an insert with a chain query id still runs, which doctor reads in the collect service
--- (docs/spec/data.md#writer-stopped, docs/spec/cli.md#doctor). The column query_id only: user, query and KILL QUERY
--- stay refused (ACCESS_DENIED), and no other user gets it, because a chain id ends in the token of chain_token.
-
-GRANT SELECT(query_id) ON system.processes TO collect;
-
--- The parts that the engine set aside: doctor in the collect service counts the broken parts of the record tables
--- (docs/spec/cli.md#doctor, docs/spec/data.md#write-chain). system.detached_parts shows only the parts of tables the
--- user may read, and holds no query and no error text.
-
-GRANT SELECT ON system.detached_parts TO collect;
-
--- Whether the relay map is loaded, and the error of its load: doctor in the collect service names a map that failed
--- (docs/spec/data.md#map-load). These columns only. system.dictionaries shows a dictionary only to a user with a right on
--- it, and the smallest one gives no value of the map and no reload.
-
-GRANT SELECT(database, name, status, last_exception) ON system.dictionaries TO collect;
-GRANT SHOW DICTIONARIES ON bigbrotr.canon TO collect;
-
--- What the server started with, which maintain compares with the files of the installation (docs/spec/config.md#reload):
--- one macro of the release. system.macros holds no other value of it, and no row of any database.
-
-GRANT SELECT ON system.macros TO collect;
-
--- The error counts of the governor tick: an insert that ClickHouse refuses for free disk (code 243,
--- NOT_ENOUGH_SPACE) leaves RejectedInserts as it was, and only system.errors counts it by its code
--- (docs/spec/flow.md#governor, #1936). The columns name, value and remote only: last_error_message,
--- last_error_format_string, last_error_trace and query_id can hold the text or the id of a query of another user, so
--- they stay refused (ACCESS_DENIED), and no other user gets the grant (docs/spec/security.md, "A reader cannot hold a
--- query id of the writer").
-
-GRANT SELECT(name, value, remote) ON system.errors TO collect;
-
--- The writer user of census (docs/spec/code.md#roles). Users are global and every test database migrates at once,
--- so the user is created only when missing, and one setting of it is set here; the user step of migrate sets its password from
--- the secret file ch_census (docs/spec/deploy.md#secrets).
-CREATE USER IF NOT EXISTS census IDENTIFIED WITH sha256_password BY {password:String};
-ALTER USER census MODIFY SETTINGS use_statistics = 0;  -- as collect
-
--- census reads the database and inserts only into its own tables and the copies; never into events, sightings,
--- sessions, transitions or samples. Each grant names a table of this database only, never *.*.
-GRANT SELECT ON * TO census;
-GRANT INSERT ON rounds TO census;
-GRANT INSERT ON checks TO census;
-GRANT INSERT ON relay_latest TO census;
-GRANT INSERT ON relays TO census;
-GRANT INSERT ON hosts TO census;
-GRANT INSERT ON relay_state_log TO census;
-GRANT INSERT ON docs TO census;
-GRANT INSERT ON certs TO census;
-GRANT INSERT ON ip_info TO census;
-GRANT INSERT ON alias_tests TO census;
-
--- As for collect: the disk that ClickHouse writes, for its one sync (docs/spec/flow.md#one-sync).
-
-GRANT SELECT ON system.disks TO census;
-GRANT SELECT ON system.storage_policies TO census;
-GRANT SELECT ON system.asynchronous_metrics TO census;
-
--- The read-only SQL surface: the database bb, the CPU workloads, the users reader and reader_public with their
--- settings profiles, and the views (docs/spec/api.md#sql-limits, docs/spec/data.md#views, docs/spec/data.md#presence).
+-- The read-only SQL surface (docs/spec/data.md#views, docs/spec/data.md#presence).
 
 CREATE DATABASE IF NOT EXISTS bb;
-
--- The CPU share of every read: reads take at most half the cores, and the anonymous ones at most half of those. While
--- both wait for a slot, the operator takes two turns and the anonymous reads one. Never a lower priority for them: a
--- priority is strict, and one long scan of the operator would end each anonymous read by its time.
--- The writers have no workload: a query with none is not scheduled, so a writer never waits for a CPU slot.
--- Replaced, so a server with other values takes these: the engine has no ALTER WORKLOAD, and a replaced workload keeps
--- its children. migrate skips each one that the server holds like this: a replace and the reads in flight wait for each
--- other (docs/spec/data.md#global-objects).
-CREATE OR REPLACE RESOURCE cpu (MASTER THREAD, WORKER THREAD);
-CREATE OR REPLACE WORKLOAD all;
-CREATE OR REPLACE WORKLOAD reads IN all SETTINGS priority = 1, max_concurrent_threads = {reads_threads:UInt64};
-CREATE OR REPLACE WORKLOAD reads_operator IN reads SETTINGS priority = 0;
-CREATE OR REPLACE WORKLOAD reads_public IN reads SETTINGS weight = 0.5, max_concurrent_threads = {quarter_threads:UInt64};
-
--- The jobs of maintain and of an operator: at most a quarter of the cores, after the reads.
-CREATE OR REPLACE WORKLOAD jobs IN all SETTINGS priority = 2, max_concurrent_threads = {quarter_threads:UInt64};
-
--- The limits of one statement of a job: its SELECT and INSERT ... SELECT name this profile, and no user has it
--- (docs/spec/flow.md#jobs-limits). Above its memory the statement fails alone, so the writer keeps its own.
-CREATE SETTINGS PROFILE IF NOT EXISTS bb_jobs;
-ALTER SETTINGS PROFILE bb_jobs SETTINGS
-    max_memory_usage = 5333333333,                     -- start values, for a share of 16 GB
-    max_bytes_before_external_group_by = 2666666666,
-    max_bytes_before_external_sort = 2666666666,
-    workload = 'jobs';
-
--- readonly = 2 lets a query set every setting that has no constraint: each setting that would pass a limit is CONST
--- (docs/spec/api.md#sql-limits). A profile is created empty when it is missing and then set whole, so a server with
--- an older one takes these values and keeps the id that reader names; CREATE ... OR REPLACE would give it a new id,
--- and reader would have no profile.
-
-CREATE SETTINGS PROFILE IF NOT EXISTS bb_reader;
-ALTER SETTINGS PROFILE bb_reader SETTINGS
-    readonly = 2,                              -- SELECT; SET only inside these constraints
-    max_execution_time = 600 MIN 1 MAX 3600,   -- a session may raise it, up to one hour; 0 (no limit) is refused
-    max_memory_usage = 4000000000 CONST,
-    max_threads = 4 MIN 1 MAX 4,
-    max_concurrent_queries_for_user = 16 CONST,  -- the operator's slots (start value)
-    use_concurrency_control = 1 CONST,         -- 0 takes the query out of the CPU workload
-    max_result_bytes = 1000000000 CONST,
-    use_statistics = 0,                        -- else each statement reads files of every part of a table with a new part
-    workload = 'reads_operator' CONST;
-
--- A query of reader that reaches a limit fails with an error, never with a short answer that looks complete
--- (docs/spec/api.md#overflow). readonly = 2 lets reader set every limit that has no constraint (max_result_rows,
--- max_rows_to_read, ...), so each of the 11 overflow modes of ClickHouse 26.8 is 'throw' with CONST: a SETTINGS
--- clause, a SET or an HTTP parameter with 'break' (or 'any') is refused, and 'throw' itself is accepted.
-
-CREATE SETTINGS PROFILE IF NOT EXISTS bb_reader_modes;
-ALTER SETTINGS PROFILE bb_reader_modes SETTINGS
-    read_overflow_mode = 'throw' CONST,
-    read_overflow_mode_leaf = 'throw' CONST,
-    timeout_overflow_mode = 'throw' CONST,
-    timeout_overflow_mode_leaf = 'throw' CONST,
-    result_overflow_mode = 'throw' CONST,
-    sort_overflow_mode = 'throw' CONST,
-    group_by_overflow_mode = 'throw' CONST,
-    distinct_overflow_mode = 'throw' CONST,
-    set_overflow_mode = 'throw' CONST,
-    join_overflow_mode = 'throw' CONST,
-    transfer_overflow_mode = 'throw' CONST;
-
--- The CREATE names the password only, and leaves a reader that is already there as it is: no statement of this file sets
--- the password of a user that is there, so `status` logs in also after a run that stopped half way. The ALTER is the one
--- statement that sets the profile list, whole.
-CREATE USER IF NOT EXISTS reader IDENTIFIED WITH sha256_password BY {password:String};
-ALTER USER reader SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes';
-
--- The raw tables, the views, and the relay map that every view applies (docs/spec/data.md#canonical). Never *.*.
-GRANT SELECT ON bigbrotr.* TO reader;
-GRANT SELECT ON bb.* TO reader;
-GRANT dictGet ON bigbrotr.canon TO reader;
-
--- The anonymous reader: serve reads as it for every request with no token, and sends no setting. The whole budget is
--- here, so the engine refuses a read over it whatever serve estimated. readonly = 1 refuses every setting of a query,
--- also one with no CONST.
-CREATE SETTINGS PROFILE IF NOT EXISTS bb_public;
-ALTER SETTINGS PROFILE bb_public SETTINGS
-    readonly = 1,                              -- SELECT only; no query may change a setting
-    max_rows_to_read = 20000000 CONST,         -- the anonymous budget (start values)
-    max_execution_time = 5 CONST,
-    max_memory_usage = 1000000000 CONST,
-    max_threads = 2 CONST,
-    max_concurrent_queries_for_user = 8,       -- the anonymous slots (start value)
-    max_result_bytes = 100000000 CONST,
-    read_overflow_mode = 'throw' CONST,        -- the 11 modes of bb_reader_modes
-    read_overflow_mode_leaf = 'throw' CONST,
-    timeout_overflow_mode = 'throw' CONST,
-    timeout_overflow_mode_leaf = 'throw' CONST,
-    result_overflow_mode = 'throw' CONST,
-    sort_overflow_mode = 'throw' CONST,
-    group_by_overflow_mode = 'throw' CONST,
-    distinct_overflow_mode = 'throw' CONST,
-    set_overflow_mode = 'throw' CONST,
-    join_overflow_mode = 'throw' CONST,
-    transfer_overflow_mode = 'throw' CONST,
-    use_skip_indexes = 1 CONST,                -- a search that skips the text index gives wrong rows
-    use_skip_indexes_if_final = 1 CONST,
-    use_skip_indexes_if_final_exact_mode = 1 CONST,   -- 0 finds a marked event by the content it no longer keeps
-    use_query_condition_cache = 0 CONST,       -- else the rows of a search are not counted from the index alone
-    http_wait_end_of_query = 1 CONST,          -- else a client that does not read holds a CPU slot of the others
-    cancel_http_readonly_queries_on_client_close = 1 CONST,   -- a query ends with its client
-    read_in_order_use_buffering = 0 CONST,     -- as `bb.feed`: a page of the newest rows stops near its last row
-    use_statistics = 0 CONST,                  -- as bb_reader
-    max_block_size = 1024 CONST,
-    max_bytes_before_remerge_sort = 16000000 CONST,   -- blocks of 1,024 rows: else a sort holds each match of a word
-    memory_usage_overcommit_max_wait_microseconds = 0 CONST,   -- a wait for memory keeps a CPU slot: refuse at once
-    workload = 'reads_public' CONST;
-CREATE USER IF NOT EXISTS reader_public IDENTIFIED WITH sha256_password BY {password:String};
-ALTER USER reader_public SETTINGS PROFILE 'bb_public';
-
--- The events of the restricted kinds are not for a reader without a token (docs/spec/security.md#public-mode). The engine
--- adds the condition to each read of this user, also through a view, so no route can forget it. A user with no policy
--- reads every row. {restricted_kinds} is the list of the binary, the one of docs/spec/collect.md#restricted. A granted
--- table with a kind beside an id or an author belongs here: the test schema::public::policy_on_each_table reads the columns.
-CREATE ROW POLICY OR REPLACE restricted ON
-    bigbrotr.events, bigbrotr.sightings, bigbrotr.by_time, bigbrotr.by_arrival, bigbrotr.current, bigbrotr.list_span,
-    bigbrotr.selective_absence_author
-  USING kind NOT IN ({restricted_kinds}) TO reader_public;
-
--- The tables whose key starts with an id or a person: the hidden rows are a partition, so that the rows of a read do not
--- tell that the id is there, or how many this person has (docs/spec/api.md#restricted-cost).
-CREATE ROW POLICY OR REPLACE restricted ON
-    bigbrotr.id_index, bigbrotr.tags, bigbrotr.by_author, bigbrotr.author_relay, bigbrotr.author_kind
-  USING restricted = 0 TO reader_public;
-
--- What an answer to an anonymous request reads, by name: the tables and views of the statements of the core, and what
--- stands behind such a view (docs/spec/security.md#public-mode). A view with parameters goes into a statement as its
--- text, so only what stands behind it is here. Every other table is closed: those that a job makes beside a table
--- (`<table>_next`, `<table>_slice`, `<table>_part`) too, where no policy holds, because a policy goes by the name of its
--- table. The test schema::public::the_grants_are_what_an_answer_reads compares the list with the statements.
-GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.sightings, SELECT ON bigbrotr.sessions,
-    SELECT ON bigbrotr.retention, SELECT ON bigbrotr.transitions, SELECT ON bigbrotr.relays,
-    SELECT ON bigbrotr.collect_span, SELECT ON bigbrotr.config_log, SELECT ON bigbrotr.id_index,
-    SELECT ON bigbrotr.tags, SELECT ON bigbrotr.by_time, SELECT ON bigbrotr.by_author, SELECT ON bigbrotr.by_arrival,
-    SELECT ON bigbrotr.relay_canon, SELECT ON bigbrotr.prune_log, SELECT ON bigbrotr.imports,
-    SELECT ON bigbrotr.derived_state, SELECT ON bigbrotr.relay_state_log, SELECT ON bigbrotr.rounds,
-    SELECT ON bigbrotr.checks, SELECT ON bigbrotr.docs, SELECT ON bigbrotr.certs, SELECT ON bigbrotr.ip_info,
-    SELECT ON bigbrotr.relay_latest, SELECT ON bigbrotr.relay_health_day, SELECT ON bigbrotr.kind_day,
-    SELECT ON bigbrotr.relay_day, SELECT ON bigbrotr.relay_kind_month, SELECT ON bigbrotr.relay_span,
-    SELECT ON bigbrotr.relay_lag, SELECT ON bigbrotr.replication, SELECT ON bigbrotr.author_kind, SELECT ON bigbrotr.coverage_span,
-    SELECT ON bigbrotr.coverage_month, SELECT ON bigbrotr.active_authors, SELECT ON bigbrotr.current,
-    SELECT ON bigbrotr.deletion, SELECT ON bigbrotr.list_span, SELECT ON bigbrotr.write_relay_span,
-    SELECT ON bigbrotr.author_relay, SELECT ON bigbrotr.relay_declared, SELECT ON bigbrotr.overlap,
-    SELECT ON bigbrotr.seen_only_here, SELECT ON bigbrotr.replication_month, SELECT ON bigbrotr.delay_first,
-    SELECT ON bigbrotr.kinds, SELECT ON bigbrotr.headline_log, SELECT ON bigbrotr.deletion_log, SELECT ON bigbrotr.seen_day,
-    SELECT ON bigbrotr.cited_day, SELECT ON bigbrotr.author_volume_month, SELECT ON bigbrotr.author_cohort,
-    SELECT ON bigbrotr.author_dist, SELECT ON bigbrotr.relay_reach, SELECT ON bigbrotr.arrival_spread,
-    SELECT ON bigbrotr.id_checks, SELECT ON bigbrotr.deletion_compliance, SELECT ON bigbrotr.no_holder_left,
-    SELECT ON bigbrotr.selective_absence, SELECT ON bigbrotr.selective_absence_author,
-    SELECT ON bigbrotr.author_counts, SELECT ON bigbrotr.rank_runs, SELECT ON bigbrotr.rank,
-    SELECT ON bigbrotr.relay_list, SELECT ON bigbrotr.one_time_kinds, SELECT ON bb.event,
-    SELECT ON bigbrotr.nip11_facts, SELECT ON bb.session, SELECT ON bigbrotr.stored_facts,
-    SELECT ON bigbrotr.session_span, SELECT ON bigbrotr.relay_list_stats, SELECT ON bigbrotr.relay_removal_month,
-    SELECT ON bigbrotr.relay_first, SELECT ON bigbrotr.restricted_served, SELECT ON bigbrotr.check_day,
-    SELECT ON bigbrotr.zap_month, SELECT ON bigbrotr.zap_signer_month, SELECT ON bigbrotr.relay_census_day,
-    SELECT ON bigbrotr.holder_month, SELECT ON bigbrotr.hosts
-  TO reader_public;
-GRANT dictGet ON bigbrotr.canon TO reader_public;
 
 -- Scan views. Each merges with FINAL per partition, so its memory is bounded by the largest month
 -- (docs/spec/data.md#exact-counts). A filter on a hex column reads every row the view covers: give a kind and a
@@ -1605,18 +1320,20 @@ CREATE OR REPLACE VIEW bb.delay_summary (
   kind        UInt16           COMMENT 'Event kind; 1059 is left out: NIP-59 sets its created_at in the past.',
   events      UInt64           COMMENT 'Distinct events seen of the month and kind.',
   events_live UInt64           COMMENT 'Of them, those with a live arrival: the denominator of the two buckets.',
-  p50_from_s  Nullable(UInt64) COMMENT 'Start of the bucket that holds the median delay (nearest rank), included, seconds; NULL for an arrival before created_at, and with no live arrival.',
-  p50_to_s    Nullable(UInt64) COMMENT 'End of that bucket, excluded; 0 for an arrival before created_at, NULL with no live arrival.',
+  p50_from_s  Nullable(UInt64) COMMENT 'Start of the bucket that holds the median delay (nearest rank), included, seconds; NULL for an arrival before created_at, and with p50_to_s.',
+  p50_to_s    Nullable(UInt64) COMMENT 'End of that bucket, excluded; 0 for an arrival before created_at. NULL with no live arrival, and in a month on whose first day no event of any kind arrived live: this installation did not hear the whole month.',
   p95_from_s  Nullable(UInt64) COMMENT 'Start of the bucket that holds the 95th percentile, as p50_from_s.',
   p95_to_s    Nullable(UInt64) COMMENT 'End of that bucket, as p50_to_s.',
   as_of       Nullable(Date)   COMMENT 'The last insert day in both counts, UTC.'
 ) AS
 WITH (SELECT if(uniqExact(tbl) = 2, min(done), 0)   -- the days that both tables hold
       FROM (SELECT tbl, max(done_ins) AS done FROM bigbrotr.derived_state FINAL
-            WHERE tbl IN ('kind_day', 'delay_first') GROUP BY tbl)) AS done
+            WHERE tbl IN ('kind_day', 'delay_first') GROUP BY tbl)) AS done,
+     (SELECT groupUniqArray(ins) FROM bigbrotr.delay_first WHERE n > 0 AND ins <= done) AS live_days,
+     d.live > 0 AND has(live_days, toUInt16(k.month)) AS is_heard
 SELECT k.month AS month, k.kind AS kind, k.events AS events, d.live AS events_live,
-       d.p50.1 AS p50_from_s, if(d.live = 0, NULL, d.p50.2) AS p50_to_s,
-       d.p95.1 AS p95_from_s, if(d.live = 0, NULL, d.p95.2) AS p95_to_s,
+       if(is_heard, d.p50.1, NULL) AS p50_from_s, if(is_heard, d.p50.2, NULL) AS p50_to_s,
+       if(is_heard, d.p95.1, NULL) AS p95_from_s, if(is_heard, d.p95.2, NULL) AS p95_to_s,
        toDate(nullIf(done, 0)) AS as_of
 FROM (SELECT toStartOfMonth(day) AS month, kind, sum(n) AS events
       FROM bigbrotr.kind_day FINAL WHERE ins <= done AND kind != 1059
@@ -1778,16 +1495,17 @@ CREATE OR REPLACE VIEW bb.selective_absence (
   relay            String            COMMENT 'The canonical relay, by the relay map of the run.',
   kind             UInt16            COMMENT 'Event kind.',
   expected         UInt64            COMMENT 'Events that the relay was expected to hold: the denominator of missing_share.',
-  refused_or_never UInt64            COMMENT 'Expected events that it never served.',
+  refused_or_never Nullable(UInt64)  COMMENT 'Expected events that it never served; NULL when none was refused and none audited: then nothing says that none is missing.',
   removed          Nullable(UInt64)  COMMENT 'Expected events that it served before and an audit found gone, with no known cause; NULL when none of them was audited.',
   audited          UInt64            COMMENT 'Expected events inside an audit of the relay: the denominator of removed.',
-  missing_share    Nullable(Float64) COMMENT 'refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and when none was refused and none audited.',
+  missing_share    Nullable(Float64) COMMENT 'refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and with refused_or_never.',
   as_of            Nullable(Date)    COMMENT 'The insert day of the run that counted the month, UTC.'
 ) AS
 SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month,
-       r.url AS relay, t.kind AS kind, sum(t.expected) AS expected, sum(t.refused_or_never) AS refused_or_never,
+       r.url AS relay, t.kind AS kind, sum(t.expected) AS expected,
+       if(isNull(removed) AND sum(t.refused_or_never) = 0, NULL, sum(t.refused_or_never)) AS refused_or_never,
        if(audited = 0 AND expected > 0, NULL, sum(t.removed)) AS removed, sum(t.audited) AS audited,
-       if(isNull(removed) AND refused_or_never = 0, NULL, (refused_or_never + ifNull(removed, 0)) / nullIf(expected, 0)) AS missing_share,
+       (refused_or_never + ifNull(removed, 0)) / nullIf(expected, 0) AS missing_share,
        toDate(any(t.as_of)) AS as_of
 FROM bigbrotr.selective_absence AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
@@ -1802,17 +1520,18 @@ CREATE OR REPLACE VIEW bb.selective_absence_author (
   kind             UInt16            COMMENT 'Event kind.',
   expected         UInt64            COMMENT 'Events of the author that the relay was expected to hold: 20 or more.',
   days             UInt16            COMMENT 'Distinct created_at days of the expected events: 5 or more.',
-  refused_or_never UInt64            COMMENT 'Expected events that it never served.',
+  refused_or_never Nullable(UInt64)  COMMENT 'Expected events that it never served; NULL when none was refused and none audited: then nothing says that none is missing.',
   removed          Nullable(UInt64)  COMMENT 'Expected events that it served before and an audit found gone, with no known cause; NULL when none of them was audited.',
   audited          UInt64            COMMENT 'Expected events inside an audit of the relay: the denominator of removed.',
-  missing_share    Nullable(Float64) COMMENT 'refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and when none was refused and none audited.',
+  missing_share    Nullable(Float64) COMMENT 'refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and with refused_or_never.',
   as_of            Nullable(Date)    COMMENT 'The insert day of the run that counted the month, UTC.'
 ) AS
 -- one row per key, never summed: the days of two slices do not add
 SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month,
        r.url AS relay, lower(hex(t.author)) AS author, t.kind AS kind, t.expected AS expected, t.days AS days,
-       t.refused_or_never AS refused_or_never, if(t.audited = 0, NULL, t.removed) AS removed, t.audited AS audited,
-       if(t.audited = 0 AND t.refused_or_never = 0, NULL, (t.refused_or_never + t.removed) / nullIf(t.expected, 0)) AS missing_share,
+       if(isNull(removed) AND t.refused_or_never = 0, NULL, t.refused_or_never) AS refused_or_never,
+       if(t.audited = 0, NULL, t.removed) AS removed, t.audited AS audited,
+       (refused_or_never + ifNull(removed, 0)) / nullIf(t.expected, 0) AS missing_share,
        toDate(t.as_of) AS as_of
 FROM bigbrotr.selective_absence_author AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay

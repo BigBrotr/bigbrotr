@@ -365,14 +365,11 @@ fn unsighted(days: Days) -> String {
 }
 
 /// The bodies of `events_without_sighting` from the insert day `from` on, for `restore`, which removes them: the filters of
-/// the parts that fit the memory limit of the check (`parts`). A restore has no checked configuration file yet, so the share
-/// is the limit that the server has now.
+/// the parts (`parts`) that fit the memory of a statement of `ch`, which has the limits of a job.
 pub(in crate::ops) async fn unsighted_from(ch: &Client, from: Day) -> Result<Vec<String>, Error> {
-    let share =
-        "SELECT toUInt64(value) FROM system.server_settings WHERE name = 'max_server_memory_usage'";
-    let share = ch.query(share).fetch_one::<u64>().await;
-    let share = share.map_err(ch_error("read the memory limit of ClickHouse"))?;
-    let limits = Limits::full(memory(Some(share).filter(|share| *share > 0)));
+    let memory = ch.query("SELECT toUInt64(getSetting('max_memory_usage'))");
+    let memory = memory.fetch_one().await;
+    let limits = Limits::full(memory.map_err(ch_error("read the memory limit of a job"))?);
     let days = Days {
         after: Some(from - 1),
         to: None,
