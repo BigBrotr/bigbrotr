@@ -8,8 +8,8 @@ use bigbrotr_core::{EventId, PubKey};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Form, Lock, Month, POINTERS, Plan, Run, SAMPLES, Stop, delete_marked, freed, npub, parts, room,
-    window,
+    Beside, Form, Lock, Month, POINTERS, Plan, Run, SAMPLES, Stop, delete_marked, freed, npub,
+    parts, room, window,
 };
 use crate::locator::Locator;
 use crate::locator::{Incomplete, Look};
@@ -349,7 +349,8 @@ impl Rows {
         let mut removed = 0;
         for (p, filter) in self.left(store).await? {
             room::check(store, self.table.as_str(), p, None).await?;
-            removed += delete_marked(store, lock, self.table, filter, self.key).await?;
+            removed +=
+                delete_marked(store, lock, self.table, filter, self.key, Beside::Nobody).await?;
         }
         Ok(removed)
     }
@@ -480,6 +481,15 @@ pub(super) async fn any(store: &Store, table: &str, filter: &str) -> Result<bool
         .fetch_one()
         .await
         .map_err(ch_error(format!("read the rows to remove from {table}")))
+}
+
+/// Looks that a delete of the rows of `table` that `filter` finds is made: the engine can say so when it is not
+/// (`Error::NotDeleted`).
+pub(super) async fn gone(store: &Store, table: &'static str, filter: &str) -> Result<(), Error> {
+    if any(store, table, filter).await? {
+        return Err(Error::NotDeleted { table });
+    }
+    Ok(())
 }
 
 /// The partition of `events` and `POINTERS` that holds a `created_at` (docs/spec/data.md#partitions), as SQL.

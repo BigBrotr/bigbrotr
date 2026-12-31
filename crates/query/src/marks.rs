@@ -214,7 +214,7 @@ impl Query {
             look.map_err(LookupError::Store)
         };
         let before = look().await?;
-        let reads = async {
+        let reads = rest.extra(async |rest| -> Result<_, LookupError> {
             let times: Vec<u64> = self.read(&times(event), "times of a request", rest).await?;
             if times.len() > TIMES {
                 return Ok(Err(MissingWord::OverBudget));
@@ -225,12 +225,10 @@ impl Query {
             let sql = deletion(event, &times);
             let rows: Vec<Row> = self.read(&sql, "request to delete", rest).await?;
             Ok(Ok(request(&rows, "deletion")))
-        };
-        let found = match reads.await {
-            Err(e) if LookupError::limit(&e).is_some() => return Ok(Err(MissingWord::OverBudget)),
-            Err(e) => return Err(e),
-            Ok(Err(word)) => return Ok(Err(word)),
-            Ok(Ok(found)) => found,
+        });
+        let found = match reads.await?.flatten() {
+            Err(word) => return Ok(Err(word)),
+            Ok(found) => found,
         };
         if found.is_none() && before.proves_miss(&look().await?).is_err() {
             return Ok(Err(MissingWord::NotMeasured));

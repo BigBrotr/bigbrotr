@@ -194,6 +194,9 @@ pub enum Error {
         table: &'static str,
         form: &'static str,
     },
+    /// ClickHouse said that a delete of rows of `table` is done, and rows of it are still there: the table came from a
+    /// restore, and the engine did not load it since.
+    NotDeleted { table: &'static str },
     /// `migrate` waited `waited_s` for the schema lock, and these sessions still held it: it deleted its announcement
     /// and applied nothing (docs/spec/deploy.md#upgrade).
     SchemaHeld { waited_s: u64, holders: Vec<String> },
@@ -343,6 +346,10 @@ impl fmt::Display for Error {
                 f,
                 "clickhouse: a query with the {form} id of {table} still runs and was not stopped"
             ),
+            Error::NotDeleted { table } => write!(
+                f,
+                "ClickHouse says that the rows of {table} are deleted, and they are still there; the prune is not done"
+            ),
             Error::SchemaHeld { waited_s, holders } => write!(
                 f,
                 "the schema lock is still held after {waited_s} s by: {}; the announcement is deleted, nothing was \
@@ -418,6 +425,7 @@ impl std::error::Error for Error {
             | Error::PruneIndexIncomplete { .. }
             | Error::CollectNotStopped { .. }
             | Error::ChainHeld { .. }
+            | Error::NotDeleted { .. }
             | Error::SchemaHeld { .. }
             | Error::MigrateRefused { .. }
             | Error::NoOkFinalRow { .. }

@@ -1,4 +1,4 @@
-//! Step 1 of the alias test by the census (docs/spec/census.md#alias-test, #alias-retest; docs/spec/collect.md#one-walk)
+//! The made-up path of the alias test by the census (docs/spec/census.md#alias-test, #alias-retest; docs/spec/collect.md#one-walk)
 //! on replay relays and the engines of compose.yaml: one database per test, the census user, the relays on loopback
 //! reached by names of a fixed resolver, the time of the census on a clock that the test moves. The checks are SQL on
 //! `endpoint` and `relay_status` and replay counters read here, never values read from the census.
@@ -145,6 +145,17 @@ async fn pair(db: &TempDb, name: &str, port: u16) -> [RelayId; 2] {
     ]
 }
 
+/// The next test of each relay's own address is a month away: the made-up paths that a pass asks are of the endpoints.
+async fn addresses_are_tested(db: &TempDb) {
+    db.postgres()
+        .execute(
+            "UPDATE relay SET alias_at = $1, recheck_at = $2 WHERE state = 'active'",
+            &[&at(T0), &at(T0 + 30 * DAY)],
+        )
+        .await
+        .unwrap();
+}
+
 /// The columns of an `endpoint` row after its key: `catch_all`, `catch_all_at` in Unix ms, `random_access`,
 /// `random_event`, the bytes of `random_doc_norm`.
 type Row = (
@@ -246,14 +257,14 @@ fn random_below(path: &str, parent: &str) -> bool {
         })
 }
 
-// Property: each endpoint is asked for one random path `/bb-<16 hex>`: a replay `CatchAll` relay that
+// Property: each endpoint is asked for one made-up path `/bb-<16 hex>`: a replay `CatchAll` relay that
 // answers `EOSE` with an event gives `catch_all = true` with access `""` and an event; an `AUTH` challenge and `EOSE`
 // gives access `auth`, with the `doc_norm` of the document it gives there, and a challenge with `CLOSED
 // auth-required:` the access `auth-required`; HTTP 404 (a listener that
 // routes by path) and HTTP 403 give `false`; HTTP 429, HTTP 502, `CLOSED rate-limited:`, a silent upgrade and a failed
 // connection (no address) give no row. Each refused answer (403, 429, rate-limited) pauses its host in PostgreSQL, the
 // 429 for at least its 120 s. A test with no result is made again 1 day later, not a minute before; a result is not.
-// Source of truth: the step 1 row of docs/spec/census.md#alias-test, the 1 day of docs/spec/census.md#alias-retest,
+// Source of truth: "The made-up path" of docs/spec/census.md#alias-test, the 1 day of docs/spec/census.md#alias-retest,
 // the columns of `endpoint` in docs/spec/data.md#postgresql, docs/spec/collect.md#backoff; the rows read with SQL and
 // the requests that the replay relays counted.
 #[tokio::test]
@@ -319,6 +330,7 @@ async fn step1_reading() {
         ids.insert(*name, pair(&db, name, *port).await);
     }
     ids.insert("gone.test", pair(&db, "gone.test", 7).await);
+    addresses_are_tested(&db).await;
     let clock = Manual::new(T0);
     let net = dialer(&db, &clock, hosts).await;
     let tester = Tester::new(&net);
@@ -418,7 +430,13 @@ async fn step1_reading() {
 #[tokio::test]
 async fn round_scope() {
     let db = TempDb::new().await;
-    let net = Server::spawn(config(6, Vec::new())).await.unwrap();
+    // With events of its own a relay shows at once that a made-up path reaches it: three tests stay in one budget.
+    let net = Server::spawn(Config {
+        corpus: fixtures::synthetic(100),
+        ..config(6, Vec::new())
+    })
+    .await
+    .unwrap();
     let names = [
         "one.test",
         "two.test",
@@ -452,6 +470,7 @@ async fn round_scope() {
     for (i, name) in names.into_iter().enumerate().skip(2) {
         pair(&db, name, port(i)).await;
     }
+    addresses_are_tested(&db).await;
     put_endpoint(&db, "old.test", port(2), Some(false), Some(T0 - 31 * DAY)).await;
     put_endpoint(&db, "fresh.test", port(3), Some(true), Some(T0 - 29 * DAY)).await;
     put_endpoint(&db, "shrink.test", port(4), Some(true), Some(T0 - 29 * DAY)).await;
@@ -464,21 +483,16 @@ async fn round_scope() {
     let counts = || (0..6).map(|i| probes(&net, i).len()).collect::<Vec<_>>();
 
     pass_at(&tester, (&store, &lock), &clock, T0).await;
-    assert_eq!(counts(), [2, 2, 1, 0, 0, 1]);
-    // The third test of `two.test` has no room in the part of the hour that is not of the live sockets.
-    pass_at(&tester, (&store, &lock), &clock, T0 + 60 * MIN).await;
     assert_eq!(counts(), [2, 3, 1, 0, 0, 1]);
     let two = probes(&net, 1);
     assert!(two.iter().any(|p| random_below(p, "")), "{two:?}");
     assert!(two.iter().any(|p| random_below(p, "/v1")), "{two:?}");
-    let tested_at = |at: i64| Some((Some(true), Some(at), Some(String::new()), Some(false), None));
+    assert!(two.iter().any(|p| random_below(p, "/w")), "{two:?}");
+    let tested_at = |at: i64| Some((Some(true), Some(at), Some(String::new()), Some(true), None));
     let tested = tested_at(T0);
     assert_eq!(endpoint(&db, "two.test", port(1), "").await, tested);
     assert_eq!(endpoint(&db, "two.test", port(1), "/v1").await, tested);
-    assert_eq!(
-        endpoint(&db, "two.test", port(1), "/w").await,
-        tested_at(T0 + 60 * MIN)
-    );
+    assert_eq!(endpoint(&db, "two.test", port(1), "/w").await, tested);
     assert_eq!(endpoint(&db, "one.test", port(0), "").await, tested);
     assert_eq!(endpoint(&db, "long.test", port(0), "").await, tested);
     assert_eq!(endpoint(&db, "long.test", port(0), &long).await, None);
@@ -510,14 +524,8 @@ async fn round_scope() {
         .unwrap();
     pass_at(&tester, (&store, &lock), &clock, T0 + 2 * DAY).await;
     assert_eq!(counts(), [2, 3, 1, 1, 0, 1]);
-    let fresh = Some((
-        Some(true),
-        Some(T0 + 2 * DAY),
-        Some(String::new()),
-        Some(false),
-        None,
-    ));
-    assert_eq!(endpoint(&db, "fresh.test", port(3), "").await, fresh);
+    let again = tested_at(T0 + 2 * DAY);
+    assert_eq!(endpoint(&db, "fresh.test", port(3), "").await, again);
     assert_eq!(endpoint(&db, "shrink.test", port(4), "").await, untouched);
 }
 

@@ -3343,6 +3343,61 @@ async fn cited_page_of_large_events() {
     assert_eq!(ids, [9, 5, 5]);
 }
 
+// Property: a list whose events do not fit the budget has every row with its numbers: the first events are looked up, a row
+// after them says that nobody knows whether its event is stored, and `missing` says why. Source of truth: the rows written
+// by hand: the first 25 ids lie beside each other in the index, and each of the others in a place of its own;
+// docs/spec/api.md#extras.
+#[tokio::test]
+async fn cited_events_are_an_extra_of_the_list() {
+    let db = world().await;
+    for sql in [
+        "INSERT INTO id_index (id8, created_at, kind, pk4) \
+         SELECT substring(SHA256(toString(number)), 1, 8), 1795824000, 1, unhex('aaaaaaaa') FROM numbers(100000)"
+            .to_owned(),
+        format!(
+            "INSERT INTO cited_day (ins, ref, target, authors, ranked, run, replies, quotes, reactions, reposts, zaps) \
+             SELECT {D}, 'quote', if(number < 25, unhex(leftPad(hex(number), 64, '0')), SHA256(concat('x', toString(number)))), \
+             100 - number, 0, 0, 0, 100 - number, 0, 0, 0 FROM numbers(50)"
+        ),
+    ] {
+        run(&db, &sql).await;
+    }
+    let q = query(&db).await;
+    let ask = CitedAsk {
+        reference: Reference::Quote,
+        ..CitedAsk::default()
+    };
+    let read = async |budget| doc_of(stats::cited(&q, &ask, WHOLE, budget).await);
+    let (whole, inside) = (read(ANSWER).await, read(common::budget(4_000)).await);
+    let mut want = whole.clone();
+    for item in &mut want["items"].as_array_mut().unwrap()[25..] {
+        assert_eq!(item["stored"], false);
+        item["stored"] = Value::Null;
+    }
+    want["missing"]["items.event"] = json!("over_budget");
+    assert_eq!(inside, want);
+
+    // While the index is built again it proves no miss: the list stands, and says of no event that it is not stored.
+    let begun = "INSERT INTO derived (tbl, done_ins, state, since, updated) \
+                 VALUES ('id_index', 0, 'rebuilding', now(), now())";
+    db.postgres().execute(begun, &[]).await.unwrap();
+    let rebuilt = read(ANSWER).await;
+    for item in want["items"].as_array_mut().unwrap() {
+        item["stored"] = Value::Null;
+    }
+    want["missing"]["items.event"] = json!("not_measured");
+    assert_eq!(rebuilt, want);
+    let only = CitedAsk {
+        only: Some(Only::Stored),
+        ..ask
+    };
+    let refused = stats::cited(&q, &only, WHOLE, ANSWER).await.unwrap_err();
+    assert!(
+        matches!(refused, ReadError::IndexIncomplete(_)),
+        "{refused}"
+    );
+}
+
 // Property: an empty answer says why it is empty: `[]` when nothing exists, null with `not_collected` when none of the
 // kinds asked for is stored, collect does not run or it does not read the relay asked for, and with `not_recorded` when
 // the numbers come from sightings that the installation did not record. A list with rows is never null. Source of truth: docs/spec/api.md#res-stats, "An

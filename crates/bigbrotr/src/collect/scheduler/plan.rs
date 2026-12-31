@@ -309,7 +309,7 @@ fn present(relay: &Relay, inputs: &Inputs) -> Option<Window> {
 }
 
 /// The `active` path relays of `registry` whose history the reference of their endpoint walks
-/// (docs/spec/collect.md#one-walk): step 1 of the alias test found the host catch-all below their parent path, and they
+/// (docs/spec/collect.md#one-walk): a made-up path of the alias test found the host catch-all below their parent path, and they
 /// had no test of their own yet. One that a test left `active` is no copy, and walks. The reference is that of the alias
 /// test (`alias::Registry`).
 pub(crate) fn walked_by_reference(registry: &[RelayEndpoint]) -> HashSet<RelayId> {
@@ -1135,7 +1135,7 @@ mod tests {
         w(month_start(end - 1), end)
     }
 
-    /// A relay of the registry at `path` of `wss://<host>.test:<port>`, with the `endpoint` row that step 1 left for
+    /// A relay of the registry at `path` of `wss://<host>.test:<port>`, with the `endpoint` row that a made-up path left for
     /// its parent path, `None` with no row. The key is written by hand: `parent` is `path` without its last segment.
     fn registered(
         id: u32,
