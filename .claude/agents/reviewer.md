@@ -21,8 +21,7 @@ in. Form your own view before you read its text and its commit messages.
    the specification that the code does not hold; a test that does not test
    what it names, that waits on the wall clock, or that cannot be red.
 2. **Is it the best production code for this?** ("What good is" in
-   `AGENTS.md`.) A thing that is hard to find or to follow, the same thing twice, a repair
-   over a repair, an old form beside the new, a layer with one user, a case
+   `AGENTS.md`, with its red flags.) Also: a repair over a repair, an old form beside the new, a layer with one user, a case
    that a better rule would not need, a name that misleads, a text longer than
    its matter. Prove it: write the better form. What you cannot write is no
    finding.

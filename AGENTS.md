@@ -18,18 +18,16 @@ The product keeps no trace of the way it was made: only what it needs, in the be
 
 ### What good is
 
-The best production code that can be written for this project. All of these hold together; none is bought with another:
+The best production code that can be written for this project. All of these hold together; when two pull apart, right comes first, then clear, then the rest. After each one, its red flags: a finding names the flag and shows the better form.
 
-- **Right**: it does what it promises, also at the edge, after a kill and with a hostile input, and a test shows it.
-- **Simple**: the plainest design that solves the whole problem. No layer, state, option or case that the problem does not have.
-- **Short**: nothing stands there that could go. Short comes from a better design, never from tight code or from a check that is left out.
-- **Clear**: a stranger finds the place in one try and understands it in one read. Names say what things are.
-- **In order**: one thing has one place, parts meet at few and narrow points, and the next change touches one place.
-- **Efficient**: no read, write, wait or copy that the answer does not need, and a cost that holds when the data grows.
-- **Sturdy**: every queue, wait and piece of memory has a bound, an error is handled where something can be done about it, and a failure shows where it is and what to do.
-- **Even**: the same kind of thing has the same form everywhere.
-
-When two pull apart: right first, then clear, then the rest. A finding shows a red flag and the better form: one decision known to two modules, a layer with one user, a function that only passes on, a special case that a better rule would not need, a state kept twice, a vague name, a `bool` whose meaning the call does not show, a cost that grows with the whole record.
+- **Right**: it does what it promises, also at the edge, after a kill and with a hostile input, and a test shows it. *An error dropped; a wrong state that a type could forbid.*
+- **Simple**: the plainest design that solves the whole problem. *A layer, state or option with one user; a special case that a better rule would not need.*
+- **Short**: nothing stands there that could go. Short comes from a better design, never from tight code or from a check that is left out. *The same knowledge in two places; code that nothing reaches.*
+- **Clear**: a stranger finds the place in one try and understands it in one read. *A vague name; a function that must be read together with another one.*
+- **In order**: one thing has one place, parts meet at few and narrow points, and the next change touches one place. *One decision known to two modules; a function that only passes on.*
+- **Efficient**: no read, write, wait or copy that the answer does not need. *A read for each row; a cost that grows with the whole record.*
+- **Sturdy**: an error is handled where something can be done about it, and a failure shows where it is and what to do. *A queue, a wait, a retry or memory without a bound.*
+- **Even**: the same kind of thing has the same form everywhere. *Two forms for one thing; a `bool` whose meaning the call does not show.*
 
 The yardsticks: Beck's four rules of simple design, "A Philosophy of Software Design" (Ousterhout), Google's guide for code review, the Rust API Guidelines, ISO/IEC 25010; for tests Beck's Test Desiderata. Not taken from "Clean Code": functions of a few lines as a goal, a comment as a failure. A function is as long as its one idea.
 
