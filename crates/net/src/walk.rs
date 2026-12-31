@@ -1,5 +1,6 @@
 //! The paged REQ walk of one history window (docs/spec/collect.md#req-walk), a pure state machine: it names each next
-//! request from the pages received and ends with the window that the session may write. The actor sends what `next`
+//! request from the pages received and ends with the window that the session may write; what a page proves is `proof`. The
+//! actor sends what `next`
 //! names and feeds back what the relay answered; silence timing, permits and the request ceiling (rules 6 to 8) stay
 //! in the actor. NIP-67 `EOSE` hints are not read (rule 11).
 
@@ -12,15 +13,12 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Partition;
 use bigbrotr_core::{EventId, Kind, Window};
 
+use crate::proof::{Asked, Came, FEW, Proof, Seen, proves};
+
 /// The first page of a relay that has cut no answer yet (docs/spec/collect.md#req-walk, rule 4).
 pub const PAGE_START: usize = 500;
 /// The most that a page grows to (docs/spec/config.md#resources, `page_max`).
 pub const PAGE_MAX: usize = 5_000;
-/// The least count that the next walks keep as the cut of a relay: in a window of a few events, an old event that comes
-/// between two requests gives equal counts too. A walk finds a smaller cut again in two answers.
-const CUT_MIN: usize = 20;
-/// What a walk asks below a second in doubt before the credit stops it (docs/spec/collect.md#req-walk, rule 7).
-pub(crate) const LOOK: usize = 20;
 /// The least that a request reserves for each event it can get, and what a page reserves at a relay that has brought none
 /// yet (docs/spec/flow.md#permits, item 3).
 pub const EVENT_BYTES_START: usize = 2_500;
@@ -35,6 +33,9 @@ pub fn page_max(cap: u64, most: usize) -> usize {
 /// (docs/spec/collect.md#spot-checks, start values).
 pub const CHECK_EVERY: u32 = 100;
 pub const CHECK_EVENTS: usize = 50_000;
+/// The most questions by kind for one second that a page left in doubt (start value): with one for each kind of it a stranger
+/// would hold a walk for half an hour with 500 events of 500 kinds.
+const KINDS: usize = 20;
 
 /// One NIP-01 filter. `since` and `until` are both included; `kinds: None` asks every kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,8 +100,8 @@ pub struct Outcome {
     pub whole: bool,
     /// The gaps inside `window`, newest first.
     pub saturated: Vec<Gap>,
-    /// The place below `window` at which the walk ended, as a page of it had nothing but events that fail admission: the same
-    /// request gets the same page. No session claims it, and the next walk goes on below it (rule 13).
+    /// The place below `window` where nothing that came says what the relay has. No session claims it; history goes on below it,
+    /// and asks it once more after the next probe.
     pub unclaimed: Option<Window>,
     /// Events outside the asked filter, counted and dropped (rule 9).
     pub out_of_filter: usize,
@@ -109,44 +110,8 @@ pub struct Outcome {
     /// The count at which the relay cut an answer of this walk; the size of the last full page, when an answer to a
     /// larger one did not come.
     pub cut: Option<usize>,
-    /// Of a walk that stopped before the end of its window: what the next one has to know (`Walk::goes_on`).
-    pub seam: Option<Seam>,
-}
-
-/// The second at which a walk stopped, and what its last whole page got of it. Rule 2 asks each such second
-/// twice, so walks that get one page each would ask the last second of a window without end if the next one knew nothing
-/// of the page before.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Seam {
-    second: u64,
-    kinds: Option<Vec<Kind>>,
-    ids: Ids,
-    /// The size of that page, when it was short.
-    short: Option<usize>,
-    /// `Walk::given`: a larger answer shows that no later one was cut at fewer events.
-    given: Option<usize>,
-}
-
-/// The ids of one second, of any number, in 40 bytes: how many they are, and the XOR of them, which no order changes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Ids {
-    count: usize,
-    xor: [u8; 32],
-}
-
-impl Ids {
-    fn of(ids: &HashSet<EventId>) -> Self {
-        let mut xor = [0; 32];
-        for id in ids {
-            for (sum, byte) in xor.iter_mut().zip(id.0) {
-                *sum ^= byte;
-            }
-        }
-        Self {
-            count: ids.len(),
-            xor,
-        }
-    }
+    /// What this walk saw too of the relay.
+    pub seen: Seen,
 }
 
 pub struct Walk {
@@ -166,25 +131,18 @@ pub struct Walk {
     /// The largest page that came full, and the largest `limit` that got its `EOSE`.
     full: usize,
     answered: usize,
-    /// The most events of one answer, also in the walks before; `None`: the cut of the relay is known.
-    given: Option<usize>,
-    /// The last page was full of ids already seen: only a larger one gets on.
+    /// The events of the last page, when they were fewer than asked and more came below them.
+    short: Option<usize>,
+    seen: Seen,
+    /// The last page was full of the second that it asked: a larger one asks it again.
     still: bool,
     /// A page above every one that got its `EOSE` went out and got none: the relay can be one that takes no such `limit`
     /// (rule 4).
     refused: bool,
     mode: Mode,
     acc: Acc,
-    /// The ids of the boundary second, the `until` of the request out: asked twice, so they are not new.
-    seen: HashSet<EventId>,
-    /// `Seam::ids` of the top second of the window, for the first page: no news of that second, but copies of this session.
-    before: Option<Ids>,
-    seam: Option<Seam>,
-    /// The request out, or the next one, looks below a second in doubt (`on_no_credit`): the most events that it asks.
-    looks: Option<usize>,
-    /// A short page; a next page with new ids shows that there was more, and one of the same size that the relay cut both
-    /// (rule 4).
-    short: Option<Short>,
+    /// The ids of the second that the request out asks again: they are not new.
+    given: HashSet<EventId>,
     /// `[checked, to)` is read and its last spot check passed.
     checked: u64,
     pages_since_check: u32,
@@ -195,41 +153,36 @@ pub struct Walk {
 }
 
 enum Mode {
-    Walk { until: u64 },
+    /// The next page, but for its `from` and its `limit` (`Walk::question`).
+    Walk(Asked),
     Split(Split),
-    Check { stretch: Window, after: After },
+    Check {
+        stretch: Window,
+        after: After,
+    },
     End(Status),
 }
 
 /// What the walk does once the spot check of its stretch passes.
 #[derive(Clone, Copy)]
 enum After {
-    /// The next request, at this `until`.
-    Walk(u64),
+    Walk(Asked),
     /// The end of the window: `ok`, or `saturated` with gaps.
     End,
     /// The end with this status: something stopped the walk between two checks (`stop`).
     Stop(Status),
 }
 
-/// The requests of one saturated second: one per kind present, then, with a kinds list, its other kinds together.
+/// The questions for one second that its page left in doubt: one for each kind present, then, with a kinds list, its other kinds
+/// together, and `KINDS` at most.
 struct Split {
     second: u64,
     ask: Vec<Kind>,
     queue: VecDeque<Vec<Kind>>,
+    asked: usize,
     filled: Vec<Kind>,
-    /// Kinds not asked remain: a walk over every kind.
+    /// Kinds not asked remain, as in a walk over every kind.
     open: bool,
-    /// The count at which an answer is a full one, and what is left of it when only that count is in doubt
-    /// (`Walk::in_doubt`): more events than that in the answers show that the relay cut the page.
-    page: usize,
-    left: Option<usize>,
-}
-
-struct Short {
-    count: usize,
-    /// The second that rule 2 took as complete from this page, with the kinds of the page.
-    complete: Option<(u64, BTreeSet<Kind>)>,
 }
 
 /// One page as it arrives, until its `EOSE`.
@@ -240,32 +193,48 @@ struct Acc {
     /// Of `out`, those inside the window of the request: only their kind was not asked.
     other_kinds: usize,
     new: usize,
-    /// The page is the one at which the walk before stopped: the same ids of one second and no other.
-    again: bool,
-    newest: u64,
     oldest: Option<u64>,
     at_oldest: HashSet<EventId>,
     kinds_at_oldest: BTreeSet<Kind>,
-    /// `Rejects::least`.
-    rejected: Option<u64>,
+    rejects: Rejects,
 }
 
 /// The events of one page that the record does not keep.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Rejects {
+    /// The time that the page asks.
+    window: Window,
     count: usize,
-    /// The least `created_at` that they state, which nothing proves; `None` when one of them states none.
+    /// The least `created_at` inside it that one of them states.
     least: Option<u64>,
 }
 
 impl Rejects {
+    pub fn of(since: u64, until: u64) -> Self {
+        let window = Window {
+            t_from: since,
+            t_to: until.saturating_add(1),
+        };
+        Self {
+            window,
+            ..Self::default()
+        }
+    }
+
     /// One more, with the `created_at` that it states; `None` for a message above the limit and for one that is no event.
     pub fn add(&mut self, stated: Option<u64>) {
-        self.least = match self.count {
-            0 => stated,
-            _ => self.least.zip(stated).map(|(a, b)| a.min(b)),
-        };
         self.count += 1;
+        let inside = stated.filter(|at| self.window.contains(*at));
+        self.least = self.least.into_iter().chain(inside).min();
+    }
+
+    /// `came` with them.
+    pub fn and(&self, came: Came) -> Came {
+        Came {
+            events: came.events + self.count,
+            oldest: came.oldest.into_iter().chain(self.least).min(),
+            ..came
+        }
     }
 }
 
@@ -284,7 +253,14 @@ impl Walk {
                 stretch: window,
                 after: After::End,
             },
-            Some(until) => Mode::Walk { until },
+            Some(until) => Mode::Walk(Asked {
+                from: window.t_from,
+                until,
+                limit: page,
+                usual: page.min(PAGE_START),
+                held: false,
+                above: None,
+            }),
             None => Mode::End(Status::Ok),
         };
         Self {
@@ -299,16 +275,13 @@ impl Walk {
             cut: None,
             full: 0,
             answered: 0,
-            given: None,
+            short: None,
+            seen: Seen::default(),
             still: false,
             refused: false,
             mode,
             acc: Acc::default(),
-            seen: HashSet::new(),
-            before: None,
-            seam: None,
-            looks: None,
-            short: None,
+            given: HashSet::new(),
             checked: window.t_to,
             pages_since_check: 0,
             events_since_check: 0,
@@ -321,36 +294,19 @@ impl Walk {
     /// The walk asks twice as much after each full page, up to `most`, until the relay cuts an answer (rule 4).
     pub fn up_to(mut self, most: usize) -> Self {
         self.most = most.max(self.page);
-        // A page above the first one follows a full page of half its size.
-        let before = if self.page > PAGE_START {
-            self.page / 2
-        } else {
-            0
-        };
-        self.given = Some(before);
+        self
+    }
+
+    /// What the relay was seen to do before this walk.
+    pub fn knows(mut self, seen: Seen) -> Self {
+        self.seen = seen;
         self
     }
 
     /// The first page asks at most `events`, as more did not fit in what a page reserves; the next ones grow as any other.
-    /// Never one event alone: that can be the one at which the walk before stopped.
+    /// Never one event alone: an answer with it is a full one, and proves nothing of its second.
     pub fn starts_at(mut self, events: usize) -> Self {
         self.page = self.page.min(events.max(2));
-        self
-    }
-
-    /// The walk goes on at the second where one before it, for the same kinds, stopped (`Outcome::seam`),
-    /// as if it were the same walk. The seam of another second changes nothing.
-    pub fn goes_on(mut self, seam: &Seam) -> Self {
-        if self.window.t_to.checked_sub(1) == Some(seam.second) && self.kinds == seam.kinds {
-            self.before = Some(seam.ids);
-            self.given = self.given.map(|given| given.max(seam.given.unwrap_or(0)));
-            self.begun = true;
-            let short = seam.short.filter(|count| *count < self.page);
-            self.short = short.map(|count| Short {
-                count,
-                complete: None,
-            });
-        }
         self
     }
 
@@ -364,11 +320,11 @@ impl Walk {
     /// What the actor does next. The same until the next input.
     pub fn next(&self) -> Step {
         match &self.mode {
-            Mode::Walk { until } => Step::Request(Filter {
+            Mode::Walk(asked) => Step::Request(Filter {
                 since: self.window.t_from,
-                until: *until,
+                until: asked.until,
                 kinds: self.kinds.clone(),
-                limit: self.limit(),
+                limit: self.page,
             }),
             Mode::Split(s) => Step::Request(Filter {
                 since: s.second,
@@ -387,17 +343,6 @@ impl Walk {
             },
             Mode::End(status) => Step::Done(self.outcome(*status)),
         }
-    }
-
-    /// What the next page of the walk asks.
-    fn limit(&self) -> usize {
-        self.looks.map_or(self.page, |most| self.page.min(most))
-    }
-
-    /// The next request looks below a second in doubt: it goes out past the credit with room for `LOOK` events, or not at
-    /// all.
-    pub fn looks(&self) -> bool {
-        self.looks.is_some()
     }
 
     /// Events of the request out, in the order received; `eose`: this call ends the page (rule 3: only `EOSE` does).
@@ -430,14 +375,9 @@ impl Walk {
         self.read(&asked, id, created_at, None)
     }
 
-    /// The events of the request out that failed admission: the relay sent them, so they count toward the page (a full
-    /// page stays full). They move no boundary: they say no more than where a page without any other event got to
-    /// (`unclaimed`).
+    /// The events of the request out that failed admission. The relay sent them, so they count in its answer.
     pub fn on_rejected(&mut self, rejects: Rejects) {
-        if matches!(self.mode, Mode::Walk { .. } | Mode::Split(_)) {
-            self.acc.received += rejects.count;
-            self.acc.rejected = rejects.least;
-        }
+        self.acc.rejects = rejects;
     }
 
     /// One event of the request `asked` into the page; `kind` is `None` for an event of a kind at `skip`. An event of
@@ -446,7 +386,7 @@ impl Walk {
     /// (docs/spec/collect.md#levels; docs/spec/collect.md#req-walk, rule 9).
     fn read(&mut self, asked: &Filter, id: EventId, created_at: u64, kind: Option<Kind>) -> Fate {
         let boundary = match self.mode {
-            Mode::Walk { until } => Some(until),
+            Mode::Walk(asked) => Some(asked.until),
             _ => None,
         };
         let in_time = (asked.since..=asked.until).contains(&created_at);
@@ -468,7 +408,7 @@ impl Walk {
             }
             return Fate::Out;
         }
-        let fate = if boundary != Some(created_at) || !self.seen.contains(&id) {
+        let fate = if boundary != Some(created_at) || !self.given.contains(&id) {
             a.new += 1;
             Fate::New
         } else {
@@ -485,7 +425,6 @@ impl Walk {
             a.kinds_at_oldest
                 .extend(kind.filter(|k| k.class() != Some(KindClass::Ephemeral)));
         }
-        a.newest = a.newest.max(created_at);
         fate
     }
 
@@ -496,7 +435,7 @@ impl Walk {
                 CheckResult::Passed => {
                     self.checked = stretch.t_from;
                     match after {
-                        After::Walk(until) => Mode::Walk { until },
+                        After::Walk(asked) => Mode::Walk(asked),
                         After::End => Mode::End(self.finished()),
                         After::Stop(status) => Mode::End(status),
                     }
@@ -540,7 +479,7 @@ impl Walk {
     /// The history pool has no room now for the page that `next` names: the page halves, down to the first one, and grows
     /// again after a full page. `false`: the walk needs that page and waits for the room.
     pub fn on_no_room(&mut self) -> bool {
-        let walks = matches!(self.mode, Mode::Walk { .. });
+        let walks = matches!(self.mode, Mode::Walk(_));
         let halves = walks && self.page > PAGE_START && !self.still;
         if halves {
             self.page = (self.page / 2).max(PAGE_START);
@@ -548,26 +487,11 @@ impl Walk {
         halves
     }
 
-    /// The governor removed the credit, or the monthly cap: the next page cannot go out, or the answer of the request out
-    /// is cut, and what came of it counts in no page. A stretch walked since the last spot check gets its check first,
-    /// which goes out at credit 0 from what is left of the reservation of the last page
-    /// (docs/spec/collect.md#spot-checks); the walk then ends `no_credit` with it.
-    ///
-    /// With a second in doubt above the next request, that request becomes a small one (`looks`), after the check of what is
-    /// read above that second: its answer says whether the relay has more below. When it cannot go out either, a second
-    /// call stops the walk above that second.
+    /// The next page or a check cannot go out, for the credit, the monthly cap or the quarter of its host, or the answer of
+    /// the request out is cut by it, and what came of it counts in no page (docs/spec/collect.md#req-walk, rule 7). A check
+    /// of what the whole pages read goes out at credit 0 from what is left of the reservation of the last page
+    /// (docs/spec/collect.md#spot-checks).
     pub fn on_no_credit(&mut self) {
-        if let Mode::Walk { until } = self.mode
-            && self.looks.is_none()
-            && self.doubt().is_some()
-        {
-            self.looks = Some(LOOK);
-            let read = self.read_from(until + 1);
-            if read < self.checked {
-                self.check(read, After::Walk(until));
-            }
-            return;
-        }
         self.stop(Status::NoCredit);
     }
 
@@ -584,29 +508,6 @@ impl Walk {
         };
     }
 
-    /// The walk has no page left of the quarter of its host (docs/spec/collect.md#recent-walk). Nothing lies below a last
-    /// second in doubt, so the walk names that second and ends; elsewhere it stops as with no credit.
-    pub fn on_last_page(&mut self) {
-        match mem::replace(&mut self.mode, Mode::End(Status::NoCredit)) {
-            Mode::Split(split) if split.left.is_some() => {
-                self.name(split);
-                self.advance(None);
-            }
-            mode => {
-                self.mode = mode;
-                // No page is left to look with.
-                self.looks = Some(LOOK);
-                self.on_no_credit();
-            }
-        }
-    }
-
-    /// At credit 0 the reservation does not cover the answer of a check: the stretch stays unproved, and the walk ends
-    /// `no_credit` at its last passed check (docs/spec/collect.md#req-walk, rule 7).
-    pub fn on_spent(&mut self) {
-        self.stop(Status::NoCredit);
-    }
-
     /// Invalid ids or signatures above 1% of the copies (docs/spec/collect.md#verification): the session covers
     /// nothing.
     pub fn on_violation(&mut self) {
@@ -614,223 +515,158 @@ impl Walk {
     }
 
     fn no_page(&mut self) {
-        let asks = matches!(self.mode, Mode::Walk { .. } | Mode::Split(_));
+        let asks = matches!(self.mode, Mode::Walk(_) | Mode::Split(_));
         self.refused = asks && self.page > self.answered.max(PAGE_START);
     }
 
     /// Something stops the walk: what its whole pages read since the last spot check gets its check first, whatever the
-    /// cause, and the walk ends with `status`. A check that does not come proves nothing of its stretch.
+    /// cause, and the walk ends with `status`. A check that does not come proves nothing of its stretch. A second that is asked
+    /// again for its events stays with the next walk; for want of credit it is named instead, as each walk can have the credit
+    /// of one page, and would come no further.
     fn stop(&mut self, status: Status) {
-        let walked = match &self.mode {
-            Mode::End(_) => return,
-            Mode::Check { after, .. } => {
-                let end = match after {
-                    // The credit says nothing of the relay, so what stopped the walk before is the word.
-                    After::Stop(first) if status == Status::NoCredit => *first,
-                    _ => status,
-                };
-                self.mode = Mode::End(end);
+        let is_spent = status == Status::NoCredit;
+        let read = match mem::replace(&mut self.mode, Mode::End(status)) {
+            Mode::End(status) => {
+                self.mode = Mode::End(status);
                 return;
             }
-            // Every second above the one that the next request asks is read: rule 2 asks the `until` second again, and
-            // a split asks its second kind by kind.
-            Mode::Walk { until } => until.saturating_add(1),
+            Mode::Check { after, .. } => {
+                // The credit says nothing of the relay, so what stopped the walk before is the word.
+                if let After::Stop(first) = after
+                    && is_spent
+                {
+                    self.mode = Mode::End(first);
+                }
+                return;
+            }
+            Mode::Walk(asked) if is_spent && self.still => {
+                self.name(asked.until, Vec::new());
+                asked.until
+            }
+            Mode::Walk(asked) => asked.until.saturating_add(1),
+            Mode::Split(split) if is_spent => {
+                self.name(split.second, split.filled);
+                split.second
+            }
             Mode::Split(split) => split.second.saturating_add(1),
         };
-        if let Mode::Walk { until } = self.mode
-            && !self.seen.is_empty()
-        {
-            self.seam = Some(Seam {
-                second: until,
-                kinds: self.kinds.clone(),
-                ids: Ids::of(&self.seen),
-                short: self.short.as_ref().map(|short| short.count),
-                given: self.given,
-            });
-        }
-        let read = self.read_from(walked);
-        if status.covers_nothing() || read >= self.checked {
-            self.mode = Mode::End(status);
-        } else {
+        if !status.covers_nothing() && read < self.checked {
             self.check(read, After::Stop(status));
         }
     }
 
     fn end_page(&mut self) {
         let mut acc = mem::take(&mut self.acc);
-        if let Some(before) = self.before.take()
-            && let Mode::Walk { until } = self.mode
-            && acc.oldest == Some(until)
-            && Ids::of(&acc.at_oldest) == before
-        {
-            acc.new = 0;
-            acc.again = true;
-        }
-        let asked = self.limit();
-        self.answered = self.answered.max(asked);
-        let looked = self.looks.take().is_some();
+        let rejects = mem::take(&mut acc.rejects);
+        self.answered = self.answered.max(self.page);
+        let came = rejects.and(Came {
+            ended: true,
+            events: acc.received,
+            oldest: acc.oldest,
+            unnamed: false,
+        });
         self.pages_since_check = self.pages_since_check.saturating_add(1);
-        self.events_since_check = self.events_since_check.saturating_add(acc.received);
+        self.events_since_check = self.events_since_check.saturating_add(came.events);
         self.out_of_filter += acc.out;
-        if acc.out > acc.received / 100 {
-            // The split of a second is our question and not the filter of the session: a relay that ignores `kinds`
-            // cannot answer it.
-            let by_kind = acc.out - acc.other_kinds <= acc.received / 100;
-            match mem::replace(&mut self.mode, Mode::End(Status::Violation)) {
-                Mode::Split(split) if by_kind => {
-                    let below = split.second.checked_sub(1);
-                    self.name(split);
-                    self.advance(below);
-                }
-                _ => {}
+        let is_forged = |out: usize| out >= FEW && out > came.events / 100;
+        match mem::replace(&mut self.mode, Mode::End(Status::Violation)) {
+            Mode::Walk(asked) if !is_forged(acc.out) => self.walk_page(asked, acc, &came),
+            // The split of a second is our question and not the filter of the session: a relay that ignores `kinds` cannot
+            // answer it.
+            Mode::Split(split) if is_forged(acc.out) && !is_forged(acc.out - acc.other_kinds) => {
+                self.end_split(split);
             }
-            return;
-        }
-        if acc.received > 0 && acc.oldest.is_none() {
-            return self.nothing_to_take(&acc);
-        }
-        match mem::replace(&mut self.mode, Mode::End(Status::Interrupted)) {
-            // The relay can have read so few events and left them all out of its answer: that says nothing of what it has
-            // below them. The usual page tells (rule 3).
-            Mode::Walk { until } if acc.received == 0 && asked < self.usual() => {
-                self.page = self.page.max(self.usual());
-                self.looks = looked.then_some(self.usual());
-                self.mode = Mode::Walk { until };
-            }
-            Mode::Walk { until } => self.walk_page(until, acc),
-            Mode::Split(split) => self.split_page(split, &acc),
-            other => self.mode = other,
+            Mode::Split(split) if !is_forged(acc.out) => self.split_page(split, &acc, &came),
+            _ => {}
         }
     }
 
-    /// Events came, and none has a trusted `created_at` inside the request: events that failed admission, or of a kind at
-    /// `skip` outside the window. The page is not empty, so it does not end the window, and the same request gets it again. So
-    /// the walk ends with what it read above, and names the place down to where these events say that the page got; with no
-    /// word of that, all that is left of the window (rule 13). In a split the second is the place, and a gap as any other.
-    fn nothing_to_take(&mut self, acc: &Acc) {
-        match mem::replace(&mut self.mode, Mode::End(Status::Interrupted)) {
-            Mode::Split(mut split) => {
-                let below = split.second.checked_sub(1);
-                // The kinds of this request and those that no request asked yet are on no page.
-                split.filled.append(&mut split.ask);
-                split.filled.extend(split.queue.drain(..).flatten());
-                self.name(split);
-                self.advance(below);
-            }
-            mode => {
-                let until = match mode {
-                    Mode::Walk { until } => until,
-                    _ => return,
-                };
-                let least = (acc.rejected).filter(|at| (self.window.t_from..=until).contains(at));
-                self.unclaimed = Some(Window {
-                    t_from: least.unwrap_or(self.window.t_from),
-                    // With a second in doubt above it, which only a page below could settle.
-                    t_to: self.read_from(until.saturating_add(1)),
-                });
-                self.mode = Mode::Walk { until };
-                self.stop(Status::Interrupted);
-            }
-        }
-    }
-
-    /// The least page whose empty answer ends a walk: the first one of a relay that has cut none, or the cut.
-    fn usual(&self) -> usize {
-        self.first.min(PAGE_START).min(self.most)
-    }
-
-    fn walk_page(&mut self, until: u64, acc: Acc) {
-        self.given = self.given.map(|given| given.max(acc.received));
-        let before = self.short.take();
-        let same = before.as_ref().is_some_and(|s| s.count == acc.received)
-            || acc.again && self.can_be_cut(acc.received);
-        if acc.new > 0
-            && let Some(short) = &before
-        {
-            if let Some((second, kinds)) = &short.complete {
-                // The cut shows that the page of that second was full: it is a saturated second. The walk asks it
-                // and then asks again below it, so this page counts only as the measure.
-                self.cuts(short.count);
-                self.seen.clear();
-                self.outgrows(*second);
-                return self.saturated(*second, kinds);
-            }
-            // Two counts that differ show no cut: the relay leaves events out of its answers, or got one since. One cut
-            // is enough: below it a relay of the first sort would lower the page again and again.
-            if same && self.cut.is_none() {
-                self.cuts(short.count);
-            }
-        }
-        let Some(oldest) = acc.oldest else {
-            // An empty page, as `end_page` stops a walk at a page with no event inside the request: the end of the
-            // walk, once its spot check passes (rule 3).
-            if let Some(short) = &before
-                && let Some((second, kinds)) = &short.complete
-                && self.in_doubt(short.count)
-            {
-                return self.split(*second, kinds, short.count, Some(short.count));
-            }
-            return self.advance(None);
+    fn walk_page(&mut self, asked: Asked, acc: Acc, came: &Came) {
+        let asked = Asked {
+            from: self.window.t_from,
+            limit: self.page,
+            usual: self.first.min(PAGE_START).min(self.most),
+            ..asked
         };
-        let full = acc.received >= self.page;
-        if full {
-            self.full = self.full.max(acc.received);
+        let proof = proves(&asked, self.seen, came);
+        self.seen.learns(&asked, came);
+        if came.events >= self.page {
+            self.full = self.full.max(came.events);
         }
-        if full || (self.begun && acc.new > 0) {
-            self.outgrows(oldest);
+        self.measures(came.events, acc.new > 0);
+        let is_full = came.events >= self.page;
+        if is_full || (self.begun && acc.new > 0) {
+            self.outgrows(came.oldest.unwrap_or(asked.until));
         }
         self.begun |= acc.new > 0;
-        let grows = full && self.page < self.most;
-        self.still = grows && acc.new == 0;
-        // The full page before was of this second alone, and a larger one brought the same events.
-        let again = acc.new == 0 && self.full > 0 && acc.received >= self.full;
-        if full && !grows && oldest == acc.newest {
-            self.seen.clear();
-            return self.saturated(oldest, &acc.kinds_at_oldest);
-        }
+        let grows = is_full && self.page < self.most;
         if grows {
             // From a smaller first page (`starts_at`) it comes to the usual one, and not past it.
-            let usual = if self.page < self.first {
+            let most = if self.page < self.first {
                 self.first
             } else {
                 self.most
             };
-            self.page = self.page.saturating_mul(2).min(usual).min(self.most);
-        } else if again && self.full >= self.first.min(PAGE_START) {
-            // Asked for more than the full page before, the relay gave the same events: it cut both there, in this
-            // second.
-            self.cuts(acc.received);
-            self.seen.clear();
-            return self.saturated(oldest, &acc.kinds_at_oldest);
-        } else if acc.new == 0 {
-            // A short page of ids already seen, all at `until`: that second is complete (rule 2), unless the next
-            // page shows a cut.
-            self.seen.clear();
-            let count = acc.received;
-            // A page under the usual first one is full by its own size: that is a doubt, as two short pages are, and no cut.
-            let same = same || again;
-            if same && until <= self.window.t_from && self.in_doubt(count) {
-                return self.split(until, &acc.kinds_at_oldest, count, Some(count));
+            self.page = self.page.saturating_mul(2).min(most).min(self.most);
+        }
+        self.still = false;
+        let next = asked.next(proof, came);
+        match proof {
+            Proof::Nothing => {
+                self.page = self.page.max(asked.usual);
+                self.mode = Mode::Walk(asked);
             }
-            // A cut can have made it only when the page before was short with the same count.
-            self.short = same.then_some(Short {
-                count,
-                complete: Some((until, acc.kinds_at_oldest)),
-            });
-            return self.advance(until.checked_sub(1));
+            Proof::Unclaimed | Proof::SetIsCut => {
+                self.unclaimed = Some(Window {
+                    t_from: self.window.t_from,
+                    t_to: asked.until.saturating_add(1),
+                });
+                self.mode = Mode::Walk(asked);
+                self.stop(Status::Interrupted);
+            }
+            Proof::InDoubt if grows => {
+                self.still = true;
+                self.given.extend(acc.at_oldest);
+                self.mode = Mode::Walk(asked);
+            }
+            // More of a full page's second comes only by kind; one that was not full gave what it gives.
+            Proof::InDoubt if is_full => {
+                let mut split = Split {
+                    second: asked.until,
+                    ask: Vec::new(),
+                    queue: VecDeque::new(),
+                    asked: 0,
+                    filled: Vec::new(),
+                    open: false,
+                };
+                split.divide(self.kinds.as_deref(), &acc.kinds_at_oldest);
+                self.split_next(split);
+            }
+            Proof::InDoubt => {
+                self.name(asked.until, Vec::new());
+                self.goes_on(next);
+            }
+            Proof::Above(second) => {
+                self.given.clear();
+                if acc.oldest == Some(second) {
+                    self.given = acc.at_oldest;
+                }
+                self.goes_on(next);
+            }
+            Proof::Second | Proof::All => self.goes_on(next),
         }
-        if !full {
-            self.short = Some(Short {
-                count: acc.received,
-                complete: None,
-            });
+    }
+
+    /// Two answers in a row with as many events, fewer than asked, and new ones in the second: the relay cuts there. Two counts
+    /// that differ show no cut, as the relay leaves events out, or got one since (rule 4).
+    fn measures(&mut self, events: usize, has_new: bool) {
+        let is_full = events >= self.page;
+        if has_new && events >= FEW && self.short == Some(events) {
+            self.most = self.most.min(events);
+            self.page = self.page.min(self.most);
+            self.cut = Some(self.most);
         }
-        // Rule 2: the oldest second is asked again, and its ids seen so far are not new.
-        if oldest != until {
-            self.seen.clear();
-        }
-        self.seen.extend(acc.at_oldest);
-        self.advance(Some(oldest));
+        self.short = Some(events).filter(|_| !is_full);
     }
 
     /// The events of the window do not fit in one page (rule 12), which reached `oldest`: a range of several months
@@ -843,103 +679,82 @@ impl Walk {
         }
     }
 
-    /// The relay cut an answer at `count` events: no request of the walk asks more.
-    fn cuts(&mut self, count: usize) {
-        self.most = self.most.min(count);
-        self.page = self.page.min(self.most);
-        self.cut = Some(self.most);
-    }
-
-    /// The last second of the window with events gave `count` of them twice and nothing else, and no answer of the relay
-    /// had more: it can be a cut that no later page shows.
-    fn in_doubt(&self, count: usize) -> bool {
-        count >= CUT_MIN && self.can_be_cut(count)
-    }
-
-    /// The relay can have cut an answer of `count` events: its cut is not known, and it gave no larger one.
-    fn can_be_cut(&self, count: usize) -> bool {
-        self.cut.is_none() && self.given.is_some_and(|given| given <= count)
-    }
-
-    /// The second that rule 2 took as complete, while the relay can have cut it: only a page below shows that.
-    fn doubt(&self) -> Option<u64> {
-        let short = self.short.as_ref().filter(|s| self.can_be_cut(s.count))?;
-        short.complete.as_ref().map(|(second, _)| *second)
-    }
-
-    /// A full page inside `second` with `present` kinds: the second is asked kind by kind.
-    fn saturated(&mut self, second: u64, present: &BTreeSet<Kind>) {
-        self.split(second, present, self.page, None);
-    }
-
-    fn split(&mut self, second: u64, present: &BTreeSet<Kind>, page: usize, left: Option<usize>) {
-        let mut split = Split {
-            second,
-            ask: Vec::new(),
-            queue: VecDeque::new(),
-            filled: Vec::new(),
-            open: false,
-            page,
-            left,
+    fn split_page(&mut self, mut split: Split, acc: &Acc, came: &Came) {
+        let asked = Asked {
+            from: split.second,
+            until: split.second,
+            limit: self.page,
+            usual: self.page,
+            held: false,
+            above: None,
         };
-        split.full(self.kinds.as_deref(), present);
-        // In doubt the kinds present answer first: that others remain shows only when these bring more.
-        split.open &= left.is_none() || present.is_empty();
-        self.split_next(split);
-    }
-
-    fn split_page(&mut self, mut split: Split, acc: &Acc) {
-        if let Some(left) = split.left {
-            split.left = left.checked_sub(acc.received);
-            split.open |= split.left.is_none() && self.kinds.is_none();
-        }
-        if acc.received >= split.page {
+        if !matches!(proves(&asked, self.seen, came), Proof::Second | Proof::All) {
             let ask = mem::take(&mut split.ask);
-            split.full(Some(&ask), &acc.kinds_at_oldest);
+            split.divide(Some(&ask), &acc.kinds_at_oldest);
         }
         self.split_next(split);
     }
 
     fn split_next(&mut self, mut split: Split) {
-        if let Some(ask) = split.queue.pop_front() {
-            split.ask = ask;
-            self.mode = Mode::Split(split);
-            return;
+        match split.queue.pop_front() {
+            Some(ask) if split.asked < KINDS => {
+                split.asked += 1;
+                split.ask = ask;
+                self.mode = Mode::Split(split);
+            }
+            left => {
+                split.open |= left.is_some();
+                self.end_split(split);
+            }
         }
-        let below = split.second.checked_sub(1);
+    }
+
+    /// Nothing more is asked of the second of `split`.
+    fn end_split(&mut self, mut split: Split) {
+        split.filled.append(&mut split.ask);
+        split.filled.extend(split.queue.drain(..).flatten());
         if split.open || !split.filled.is_empty() {
-            self.name(split);
+            self.name(split.second, split.filled);
         }
-        self.advance(below);
+        self.goes_on(split.second.checked_sub(1).map(|until| Asked {
+            from: self.window.t_from,
+            until,
+            limit: self.page,
+            usual: self.page,
+            held: false,
+            above: None,
+        }));
     }
 
-    /// The start of what a walk that got down to `walked` has read: a second in `doubt` is not read.
-    fn read_from(&self, walked: u64) -> u64 {
-        self.doubt()
-            .map_or(walked, |second| walked.max(second.saturating_add(1)))
+    /// `second` is a gap; `kinds` are those of it that are known to lack events.
+    fn name(&mut self, second: u64, mut kinds: Vec<Kind>) {
+        kinds.sort_unstable();
+        self.gaps.push(Gap { second, kinds });
     }
 
-    /// The second of `split` is a gap.
-    fn name(&mut self, mut split: Split) {
-        split.filled.sort_unstable();
-        self.gaps.push(Gap {
-            second: split.second,
-            kinds: split.filled,
-        });
+    /// The spot check of what is read from `t_from` on and not checked yet.
+    fn check(&mut self, t_from: u64, after: After) {
+        self.pages_since_check = 0;
+        self.events_since_check = 0;
+        self.mode = Mode::Check {
+            stretch: Window {
+                t_from,
+                t_to: self.checked,
+            },
+            after,
+        };
     }
 
-    /// The walk goes on at `until`, or ends at `None` or at an `until` below `since`; a spot check comes first at the
-    /// end and every `CHECK_EVERY` pages or `CHECK_EVENTS` events.
-    fn advance(&mut self, until: Option<u64>) {
-        let until = until.filter(|u| *u >= self.window.t_from);
-        // [read, checked) is read now, but for the gaps. At the end of the window no page follows that could show a
-        // cut, so no second is in doubt there: the next walk would come to the same end.
-        let read = until.map_or(self.window.t_from, |u| self.read_from(u + 1));
+    /// The walk goes on with `next`, or ends when it lies below the window; a spot check comes first at the end and every
+    /// `CHECK_EVERY` pages or `CHECK_EVENTS` events.
+    fn goes_on(&mut self, next: Option<Asked>) {
+        let next = next.filter(|asked| asked.until >= self.window.t_from);
+        let read = next.map_or(self.window.t_from, |asked| asked.until.saturating_add(1));
         let due = self.pages_since_check >= CHECK_EVERY || self.events_since_check >= CHECK_EVENTS;
-        match until {
-            Some(until) if !due || read >= self.checked => self.mode = Mode::Walk { until },
+        match next {
+            Some(asked) if !due || read >= self.checked => self.mode = Mode::Walk(asked),
             _ if read >= self.checked => self.mode = Mode::End(self.finished()),
-            resume => self.check(read, resume.map_or(After::End, After::Walk)),
+            next => self.check(read, next.map_or(After::End, After::Walk)),
         }
     }
 
@@ -957,7 +772,6 @@ impl Walk {
                 self.full.max(PAGE_START),
                 Some(self.full).filter(|full| *full > 0),
             ),
-            Some(cut) if cut < CUT_MIN => (self.first, None),
             Some(cut) => (cut, Some(cut)),
             // A first page that was smaller (`starts_at`) says nothing of what the relay gives.
             None => (self.page.max(self.first.min(PAGE_START)), None),
@@ -986,35 +800,30 @@ impl Walk {
             out_of_filter: self.out_of_filter,
             page,
             cut,
-            seam: self.seam.clone(),
+            seen: self.seen,
         }
     }
 }
 
 impl Split {
-    /// `ask` (`None`: every kind) came back as a full page of this second; `present`: the kinds asked of its events,
-    /// never a kind at `skip` (`Walk::on_skipped`) or an ephemeral kind (`Walk::read`).
-    fn full(&mut self, ask: Option<&[Kind]>, present: &BTreeSet<Kind>) {
-        if let Some(ask) = ask
-            && (ask.len() == 1 || present.is_empty())
-        {
-            // One kind fills a page alone. Or no kind asked was on the page, only events of a kind at `skip` from a
-            // relay that ignores `kinds`: asking again gets the same page, so each kind asked stays a gap.
-            self.filled.extend_from_slice(ask);
-            return;
-        }
-        self.queue.extend(present.iter().map(|k| vec![*k]));
+    /// The answer to `ask` (`None`: every kind) leaves the second in doubt, with the kinds `present`, never one at `skip`
+    /// (`Walk::on_skipped`) or an ephemeral one (`Walk::read`): each is asked alone.
+    fn divide(&mut self, ask: Option<&[Kind]>, present: &BTreeSet<Kind>) {
         match ask {
-            None => self.open = true,
+            // One kind alone; or none asked was in the answer, and the same question gets the same one.
+            Some(ask) if ask.len() == 1 || present.is_empty() => {
+                self.filled.extend_from_slice(ask);
+                return;
+            }
             Some(ask) => {
-                let rest: Vec<Kind> = ask
-                    .iter()
-                    .filter(|k| !present.contains(k))
-                    .copied()
-                    .collect();
-                if !rest.is_empty() {
-                    self.queue.push_back(rest);
-                }
+                let others = ask.iter().filter(|k| !present.contains(k));
+                let others: Vec<Kind> = others.copied().collect();
+                self.queue.extend(present.iter().map(|k| vec![*k]));
+                self.queue.extend(Some(others).filter(|k| !k.is_empty()));
+            }
+            None => {
+                self.queue.extend(present.iter().map(|k| vec![*k]));
+                self.open = true;
             }
         }
     }

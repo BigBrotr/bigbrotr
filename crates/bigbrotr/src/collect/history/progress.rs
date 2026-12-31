@@ -185,7 +185,7 @@ mod tests {
             broad_filters: false,
             probed_at: None,
             refused: Vec::new(),
-            recovered: Vec::new(),
+            owed: Vec::new(),
             range: Range::default(),
             walks_history: true,
             sync: None,
@@ -223,7 +223,7 @@ mod tests {
             t_to: DEC,
         }];
         let mut restarted = open.clone();
-        restarted.recovered = vec![Window {
+        restarted.owed = vec![Window {
             t_from: NOW - 3_600,
             t_to: NOW - 3_540,
         }];
@@ -267,7 +267,7 @@ mod tests {
 
         // A restart an hour ago: each live connection has a minute to ask again.
         let after_a_restart = |r: &plan::Relay| plan::Relay {
-            recovered: vec![Window {
+            owed: vec![Window {
                 t_from: NOW - 3_600,
                 t_to: NOW - 3_540,
             }],

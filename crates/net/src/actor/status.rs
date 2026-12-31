@@ -186,6 +186,8 @@ pub struct Status {
     /// The count at which the relay cut a page (docs/spec/collect.md#req-walk, rule 4); `None`: it cut none since its
     /// last probe.
     pub page: Option<u32>,
+    /// When the relay was first seen to leave events out of its answers (`Seen::leaves_out`).
+    pub leaves_out_ms: Option<i64>,
     /// The relay ignores `limit:0` (`Ctx::limit_zero_ignored`): each live `REQ` to it asks from now, so live misses the
     /// events that come late (docs/spec/collect.md#live), and the daily walk brings them (#recent-walk).
     pub limit_zero_ignored: bool,
@@ -234,6 +236,7 @@ impl Status {
             auth_required: None,
             no_live: None,
             page: None,
+            leaves_out_ms: None,
             limit_zero_ignored: false,
             live_since_ms: None,
             live_filter: None,

@@ -77,7 +77,7 @@ fn end(net: &[Made], places: usize, bandwidth: u64, every: u64, again: bool) -> 
             broad_filters: false,
             probed_at: None,
             refused: Vec::new(),
-            recovered: Vec::new(),
+            owed: Vec::new(),
             range: Range::default(),
             walks_history: true,
             sync: None,

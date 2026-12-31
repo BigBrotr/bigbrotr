@@ -809,8 +809,9 @@ impl Runner {
 
     /// Takes what an acknowledged epoch tells. Before the read of the coverage its sessions are in the record that this
     /// read takes, and one that comes twice changes nothing.
-    fn acknowledged(&mut self, acked: Acked) {
+    fn acknowledged(&mut self, mut acked: Acked) {
         self.parts.shares.read(&acked.unsure);
+        acked.closed.sort_unstable_by_key(|s| s.started_ms);
         for s in acked.closed {
             self.sent.remove(&s.id);
             if let Some(coverage) = &mut self.coverage {
@@ -1740,7 +1741,8 @@ impl Runner {
             {
                 asked.insert(relay);
             }
-            let sent = self.sent.values().filter(|s| s.relay == relay);
+            let mut sent: Vec<_> = self.sent.values().filter(|s| s.relay == relay).collect();
+            sent.sort_unstable_by_key(|s| s.started_ms);
             let of = self
                 .coverage
                 .as_ref()
@@ -1762,10 +1764,8 @@ impl Runner {
             let closed = class == Class::Nip77 && self.logins.contains_key(&relay);
             let sync = syncs.get(&relay).copied();
             let sync = sync.filter(|(id, _)| !(closed && self.syncs.is_refused(*id, clock)));
-            // The rest of the revisits: history asks what is older than the recent window.
             let recent = plan::newest(class, clock).saturating_sub(revisit::RECENT_S);
-            let (rest, old) = of.left(recent, probed_at);
-            let recovered = [&of.recovered, old].concat();
+            let (rest, owed) = of.owed(recent, probed_at, broad_filters);
             relays.push(plan::Relay {
                 id: relay,
                 class,
@@ -1780,7 +1780,7 @@ impl Runner {
                 broad_filters,
                 probed_at,
                 refused: of.refused,
-                recovered,
+                owed,
                 range: self.ranges.of(relay),
                 walks_history: !self.walked.contains(&relay),
                 sync,
@@ -2450,7 +2450,7 @@ impl Runner {
     /// A revisit of `relay` did not ask `[t_from, t_to)` of its window (`Coverage::leave`).
     fn leave(&mut self, relay: RelayId, t_from: u64, t_to: u64) {
         if let Some(coverage) = &mut self.coverage {
-            coverage.leave(relay, Window { t_from, t_to });
+            coverage.leave(relay, Window { t_from, t_to }, unix_ms(self.now));
         }
     }
 
@@ -2627,15 +2627,6 @@ impl Runner {
                 missing: e.missing,
             };
             self.sent.insert(session, sent);
-        }
-        // Where no live socket brings what a cut set lacks, pages ask it (docs/spec/collect.md#set-proof).
-        let is_cut = e.cut.is_some() || e.status == Status::RefusedSize;
-        if run.class == Class::Nip77
-            && is_cut
-            && matches!(&run.revisit, Some(r) if r.what == Again::Recent)
-            && !self.live_brings(run.relay, run.of)
-        {
-            self.leave(run.relay, e.asked_from, e.window.t_to);
         }
         tracing::debug!(
             relay_id = run.relay.0,

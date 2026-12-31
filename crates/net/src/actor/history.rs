@@ -40,10 +40,9 @@ use crate::bandwidth::Take;
 use crate::dial::{DialError, Resolve, Socket};
 use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
+use crate::proof::Seen;
 use crate::refused;
-use crate::walk::{
-    CheckResult, EVENT_BYTES_START, Fate, LOOK, PAGE_START, Rejects, Seam, Step, Walk,
-};
+use crate::walk::{CheckResult, EVENT_BYTES_START, Fate, PAGE_START, Rejects, Step, Walk};
 
 /// The history socket closes after this long without work (docs/spec/collect.md#limits).
 const IDLE: Duration = Duration::from_secs(600);
@@ -134,8 +133,8 @@ pub(super) struct History<R> {
     /// The events of the page that credit 0 cut last, with the one that did not fit, until a page comes whole: the next walk
     /// starts with a page of so many (docs/spec/collect.md#page).
     came: Option<usize>,
-    /// Where the last walk of history stopped, and the last revisit, with its access (`Walk::goes_on`).
-    seams: [Option<(Access, Seam)>; 2],
+    /// The events of the largest answer to a question without ids.
+    largest: Option<usize>,
     /// The time that the relay took for the answer that is read now, without our own waits (`read`).
     waited: Duration,
 }
@@ -353,7 +352,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             unheard: None,
             event_bytes: EVENT_BYTES_START,
             came: None,
-            seams: [None, None],
+            largest: None,
             waited: Duration::ZERO,
         }
     }
@@ -614,7 +613,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Some(Note::Present) => self.ctx.history.present(),
             _ => self.ctx.history.now(),
         });
-        // A walk of a few kinds claims no window, so it needs no spot check, and its seam is of no use to another walk.
+        // A walk of a few kinds claims no window, so it needs no spot check.
         let claims = !matches!(note, Some(Note::Joined(_)));
         let kinds = asks.kinds();
         let mut s = self
@@ -634,13 +633,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             false => usize::MAX,
         };
         walk = walk.starts_at(self.came.unwrap_or(usize::MAX).min(fits));
-        let revisit = usize::from(most.is_some());
-        if let Some((access, seam)) = &self.seams[revisit]
-            && *access == s.access
-            && claims
-        {
-            walk = walk.goes_on(seam);
-        }
+        walk = walk.knows(self.seen());
         if most.is_none() {
             walk = walk.by_month();
         }
@@ -660,47 +653,37 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     }
                     let cut = most.is_some_and(|pages| s.cost.pages >= pages);
                     if cut {
-                        walk.on_last_page();
+                        walk.on_no_credit();
                         cuts = true;
                         continue;
                     }
-                    let looks = walk.looks();
-                    if looks {
-                        // On the socket that is open, and with a permit that comes at once: no walk is held open for it.
-                        let events = filter.limit.min(LOOK);
-                        let bytes = events.saturating_mul(EVENT_BYTES_START);
-                        if self.socket.is_none() || !self.past_credit(bytes, &mut reserve) {
+                    if self.ctx.pool.credit().get() == 0 {
+                        walk.on_no_credit();
+                        continue;
+                    }
+                    drop(reserve.take());
+                    let need = self.page_bytes(filter.limit);
+                    // A larger page does not wait: its room never comes under a low credit, and the walks beside it take each
+                    // part of the room that comes free.
+                    if !self.fits(need) && walk.on_no_room() {
+                        continue;
+                    }
+                    match self.reserve(need).await {
+                        Ok(permit) => reserve = Some(permit),
+                        // The credit fell to 0 while the page waited for room.
+                        Err(Answer::NoPermit) => {
                             walk.on_no_credit();
                             continue;
                         }
-                    } else {
-                        if self.ctx.pool.credit().get() == 0 {
-                            walk.on_no_credit();
+                        // `stop`.
+                        Err(_) => {
+                            walk.on_silence();
                             continue;
-                        }
-                        drop(reserve.take());
-                        let need = self.page_bytes(filter.limit);
-                        // A larger page does not wait: its room never comes under a low credit, and the walks beside it
-                        // take each part of the room that comes free.
-                        if !self.fits(need) && walk.on_no_room() {
-                            continue;
-                        }
-                        match self.reserve(need).await {
-                            Ok(permit) => reserve = Some(permit),
-                            // The credit fell to 0 while the page waited for room.
-                            Err(Answer::NoPermit) => {
-                                walk.on_no_credit();
-                                continue;
-                            }
-                            // `stop`.
-                            Err(_) => {
-                                walk.on_silence();
-                                continue;
-                            }
                         }
                     }
                     let (before, mut events) = (s.cost.bytes, 0);
-                    (s.past, s.lost) = (filter.limit, Some(Rejects::default()));
+                    s.past = filter.limit;
+                    s.lost = Some(Rejects::of(filter.since, filter.until));
                     let answer = self
                         .ask(
                             |sub| ClientMsg::ReqPage { sub, filter },
@@ -747,10 +730,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         // next walk asks that and the event that did not fit, with a reservation of their size, so it gets
                         // below that event.
                         Answer::Budget => {
-                            if !looks {
-                                self.measured(events + 1, bytes);
-                                self.came = Some(events + 1);
-                            }
+                            self.measured(events + 1, bytes);
+                            self.came = Some(events + 1);
                             walk.on_no_credit();
                         }
                         // The reservation did not come back after the dial.
@@ -796,10 +777,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 self.ctx.note(|s| s.page = Some(cut));
             }
         }
-        if let Some(seam) = outcome.seam.filter(|_| claims) {
-            self.seams[revisit] = Some((s.access, seam));
-        }
         if claims {
+            self.saw(outcome.seen);
             (s.window, s.unclaimed) = (outcome.window, outcome.unclaimed);
         } else {
             // Also past a place that keeps nothing: the next one goes on from there.
@@ -817,6 +796,27 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             s,
             status: outcome.status,
             ended,
+        }
+    }
+
+    /// What the relay was seen to do with questions without ids. One that a probe or a live event proved is known to answer.
+    fn seen(&self) -> Seen {
+        let is_proven = self.ctx.proven.load(Ordering::Relaxed);
+        Seen {
+            largest: self.largest.or(is_proven.then_some(0)),
+            leaves_out: self.ctx.status.borrow().leaves_out_ms.is_some(),
+        }
+    }
+
+    /// After an answer to one, or a walk. The live part reads `proven` at its next turn.
+    fn saw(&mut self, seen: Seen) {
+        self.largest = seen.largest;
+        if seen.largest.is_some() {
+            self.ctx.proven.store(true, Ordering::Relaxed);
+        }
+        if seen.leaves_out && self.ctx.status.borrow().leaves_out_ms.is_none() {
+            let now = self.ctx.shared.clock.unix_ms();
+            self.ctx.note(|s| s.leaves_out_ms = Some(now));
         }
     }
 
@@ -934,7 +934,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Answer::Refused { .. } | Answer::Paused => walk.on_refused(),
             // At credit 0 the answer does not fit its permit, or the check could not go out (`can_check`): the stretch stays
             // unproved.
-            Answer::Budget | Answer::NoPermit => walk.on_spent(),
+            Answer::Budget | Answer::NoPermit => walk.on_no_credit(),
         }
     }
 

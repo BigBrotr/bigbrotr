@@ -408,12 +408,14 @@ pub enum Report {
         saturated: Vec<u64>,
     },
     /// NIP-77, with `Shared::samples`: `session` finished the stretch `window` of its window, the reports of its pieces came
-    /// before, and it waits for the ids of its three samples on `reply` (docs/spec/collect.md#spot-checks). It asks
+    /// before, and it waits for the ids of its three samples on `reply` (docs/spec/collect.md#spot-checks); an id of its
+    /// `saturated` seconds proves nothing, as in a `Checkpoint`. It asks
     /// them by id, reports what came of them (`Checked`), then ends with their result. A `reply` dropped unanswered
     /// gives no ids: nothing to test, so the checks pass.
     Samples {
         session: SessionId,
         window: Window,
+        saturated: Vec<u64>,
         reply: oneshot::Sender<Samples>,
     },
     /// What came of each id of a spot check of `session` that collect gave (`Handle::check`, the reply of `Samples`, or
@@ -1146,6 +1148,8 @@ pub struct Stored {
     pub ladder: Ladder,
     /// `relay_status.page`: the walks ask no more until a probe forgets it.
     pub page: Option<u32>,
+    /// `relay_status.leaves_out_at`.
+    pub leaves_out_ms: Option<i64>,
     /// What the relay states in its NIP-11 document (`Handle::stated`).
     pub stated: Limitation,
 }
@@ -1214,6 +1218,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
     }
     first.attempts = stored.ladder.failures;
     first.page = stored.page;
+    first.leaves_out_ms = stored.leaves_out_ms;
     let status = Arc::new(watch::channel(first).0);
     let (clock, table) = (Arc::clone(&shared.clock), shared.table.clone());
     let limit_zero_ignored = Arc::new(AtomicBool::new(false));

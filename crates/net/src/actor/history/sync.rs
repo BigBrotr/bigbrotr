@@ -46,8 +46,9 @@ use crate::addr::Table;
 use crate::dial::{Resolve, Socket};
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::neg::{self, Client, ListPermit, Local, NegError, Step};
+use crate::proof::{Asked, Came, Proof, proves};
 use crate::refused;
-use crate::walk::{EVENT_BYTES_START, Fate, PAGE_START};
+use crate::walk::{EVENT_BYTES_START, Fate, Gap, PAGE_START, Rejects};
 
 /// A piece of at most this many seconds that the relay still refuses for its size ends the session `refused_size`;
 /// a cut by count makes no piece shorter.
@@ -62,10 +63,6 @@ const NEED_ATTEMPTS: usize = 3;
 /// The reservation of the answers of the three samples: one event of the p95 size per id
 /// (docs/spec/collect.md#spot-checks, docs/spec/flow.md#permits, item 3).
 const SAMPLE_BYTES: usize = 3 * SAMPLE_MAX * EVENT_BYTES_START;
-
-/// The events that the question after a piece asks first (start value): a relay whose set is whole answers with the one of
-/// its oldest second, so an answer with as many is no proof (docs/spec/collect.md#set-proof).
-const SHOWN: usize = 20;
 
 /// A piece has as many ids without a body as the relay serves in this time (start value).
 const PIECE_TIME: Duration = Duration::from_secs(120);
@@ -302,26 +299,24 @@ struct Open {
     time: Duration,
 }
 
-/// What shows that the set of the open piece is whole (docs/spec/collect.md#set-proof).
+/// What the set of the open piece names, as the questions that follow it read it (docs/spec/collect.md#proof).
 #[derive(Clone, Debug, Default)]
-struct Proof {
+struct Names {
     /// The first 8 bytes of each id that the set names: its need ids, and those that both sides hold of the second `shared`.
     /// No key hides them from the relay, as it writes the answer that they are read against.
-    names: Vec<u64>,
-    /// The oldest `created_at` that is known of an id of the set.
+    ids: Vec<u64>,
+    /// The oldest `created_at` that is known of one of them.
     oldest: Option<u64>,
-    /// Every body came, and the caller wants the proof: the question goes up to `oldest`.
+    /// Every body came, and the caller wants the proof.
     due: bool,
-    /// The relay answered the question with a pause of its host.
-    refused: bool,
 }
 
-impl Proof {
+impl Names {
     /// The set of the piece names the ids `need` too, and those of `set` in the second `shared`, but for the ids `have`.
-    fn names(&mut self, need: &[EventId], have: &[(EventId, u64)], set: &Set, shared: Option<u64>) {
-        self.names.extend(need.iter().map(name));
+    fn adds(&mut self, need: &[EventId], have: &[(EventId, u64)], set: &Set, shared: Option<u64>) {
+        self.ids.extend(need.iter().map(name));
         if let Some(at) = shared {
-            self.names.extend(set.ids.beside_at(at, have).map(name));
+            self.ids.extend(set.ids.beside_at(at, have).map(name));
             self.saw([at]);
         }
     }
@@ -350,11 +345,13 @@ pub(super) struct Course {
     stretch: Window,
     open: Option<Open>,
     /// Of the open piece.
-    proof: Proof,
+    names: Names,
     /// The relay refuses broad filters, so nothing shows whether its sets are whole: they are read, and not claimed.
     unclaimed: bool,
-    /// The piece whose set is not shown whole: the session ends at it.
-    unshown: Option<Window>,
+    /// The piece that the session ends at and does not claim: `Proof::SetIsCut` or `Proof::Unclaimed`.
+    ends: Option<(Proof, Window)>,
+    /// The seconds of its pieces that stayed in doubt (`Proof::InDoubt`).
+    saturated: Vec<Gap>,
     sized: Sized,
     /// The largest set that the relay serves: strfry's `maxSyncEvents`, until a `NEG-ERR` names a lower one.
     cap: u64,
@@ -386,9 +383,10 @@ impl Course {
                 t_to: w.t_to,
             },
             open: None,
-            proof: Proof::default(),
+            names: Names::default(),
             unclaimed: false,
-            unshown: None,
+            ends: None,
+            saturated: Vec::new(),
             sized: Sized::new(room, limits.piece_first),
             cap: u64::try_from(limits.neg_set_max).unwrap_or(u64::MAX),
             counts: true,
@@ -666,7 +664,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let answers = std::mem::take(&mut self.samples).permit;
         let ended = match (ended, answers) {
             // Also of a piece that it does not claim: a relay that lists what it does not serve ends `violation`.
-            (Ok(()), Some(answers)) if !c.stretch.is_empty() || c.unshown.is_some() => {
+            (Ok(()), Some(answers)) if !c.stretch.is_empty() || c.ends.is_some() => {
                 self.spot(&mut c, &mut s, answers).await
             }
             (ended, _) => ended.map(|()| Status::Ok),
@@ -674,12 +672,18 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let status = match ended {
             Ok(status) => {
                 if status == Status::Ok {
-                    // A range of several months says nothing of its newest one, which is asked next.
-                    s.cut = c.unshown.filter(|w| !w.spans_months());
                     if !c.stretch.is_empty() {
                         s.window = c.claimed();
                         s.unclaimed = c.unclaimed.then_some(c.stretch);
                     }
+                    match c.ends {
+                        // A range of several months says nothing of its newest one, which is asked next.
+                        Some((Proof::SetIsCut, w)) => s.cut = Some(w).filter(|w| !w.spans_months()),
+                        Some((_, w)) => s.unclaimed = Some(w),
+                        None => {}
+                    }
+                    let of = |g: &Gap| s.window.contains(g.second);
+                    s.saturated = c.saturated.extract_if(.., |g| of(g)).collect();
                 }
                 status
             }
@@ -736,23 +740,22 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             let before = c.stretch;
             if c.open.is_some() {
                 b.r.asked = s.asked;
-                let whole = match self.piece_bodies(c, set, s, &mut b).await {
-                    Ok(()) => self.is_whole(c, s, &mut b).await,
+                let shows = match self.piece_bodies(c, set, s, &mut b).await {
+                    Ok(()) => self.proof(c, s, &mut b).await,
                     Err(status) => Err(status),
                 };
                 // One subscription at a time on the socket.
                 self.unsubscribe(&b.sub).await;
                 b.sub = self.sub();
-                match whole {
-                    Ok(true) => {}
+                match shows {
                     // What the session finished above it is covered.
-                    Ok(false) => {
-                        c.unshown = c.open.take().map(|open| open.w);
+                    Ok(proof @ (Proof::SetIsCut | Proof::Unclaimed)) => {
+                        c.ends = c.open.take().map(|open| (proof, open.w));
                         break Ok(());
                     }
+                    Ok(_) => c.finished(),
                     Err(status) => break Err(status),
                 }
-                c.finished();
             } else {
                 match self.piece(c, set, s).await {
                     Ok(()) => {}
@@ -790,7 +793,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     ) -> Result<(), Status> {
         self.set_max(self.ctx.shared.limits.message_max);
         let mut asked: Option<Missed> = None;
-        while let Some(open) = c.open.filter(|_| !c.proof.due) {
+        while let Some(open) = c.open.filter(|_| !c.names.due) {
             let (reply, next) = oneshot::channel();
             let bodies = Report::Bodies {
                 session: s.id,
@@ -807,8 +810,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     continue;
                 }
                 Next::Done(oldest) => {
-                    c.proof.saw(oldest);
-                    c.proof.due = true;
+                    c.names.saw(oldest);
+                    c.names.due = true;
                     break;
                 }
                 Next::Listed => break,
@@ -820,7 +823,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             s.asked = b.r.asked;
             // A relay can name an id outside the piece of its `created_at`.
             let inside = b.came.iter().copied().filter(|at| open.w.contains(*at));
-            c.proof.saw(inside);
+            c.names.saw(inside);
             let left = came.of.missed.len() + came.of.unsent.len();
             let served = n.saturating_sub(u64::try_from(left).unwrap_or(u64::MAX));
             if let Some(open) = c.open.as_mut() {
@@ -849,37 +852,46 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         Ok(())
     }
 
-    /// Whether the set of the open piece is whole, once every body came: the relay is asked what it has from the oldest second
-    /// that the set is known to name down, `SHOWN` events, then as many as a walk asks (docs/spec/collect.md#set-proof).
-    /// `false`: pages ask the piece. `Err`: another end of the session; the next one asks again.
-    async fn is_whole(
+    /// What the relay has in the open piece from the oldest second that its set is known to name down, once every body came:
+    /// the questions of a walk. The last proof is that of the piece: `SetIsCut` and `Unclaimed` do not claim it. `Err`:
+    /// another end of the session; the next one asks again.
+    async fn proof(
         &mut self,
         c: &mut Course,
         s: &mut Running,
         b: &mut Bodies,
-    ) -> Result<bool, Status> {
-        let Some(open) = c.open.filter(|_| c.proof.due && !c.unclaimed) else {
-            return Ok(true);
+    ) -> Result<Proof, Status> {
+        let Some(open) = c.open.filter(|_| c.names.due && !c.unclaimed) else {
+            return Ok(Proof::All);
         };
-        // With no time known the question goes up to the top of the piece.
-        let until = c.proof.oldest.unwrap_or(open.w.t_to - 1);
-        // A relay that takes its `limit` first and then leaves events out can leave out all of so few as `SHOWN`: the
-        // usual page asks again, as a walk does.
+        c.saturated.retain(|g| !open.w.contains(g.second));
+        let mut seen = self.seen();
         let usual = self.ctx.page.load(Ordering::Relaxed).min(PAGE_START);
-        for limit in [SHOWN, usual] {
+        let mut asked = Asked {
+            from: open.w.t_from,
+            // With no time known the questions begin at the top of the piece.
+            until: c.names.oldest.unwrap_or(open.w.t_to - 1),
+            limit: usual,
+            usual,
+            held: !c.names.ids.is_empty(),
+            above: None,
+        };
+        loop {
             self.may_ask()?;
-            let reserve = self.reserve(limit.saturating_mul(EVENT_BYTES_START)).await;
+            let reserve = self.reserve(usual.saturating_mul(EVENT_BYTES_START)).await;
             let mut reserve = Some(reserve.map_err(|answer| unsent(&answer))?);
             let filter = Filter {
                 kinds: s.kinds.asked(),
-                since: Some(open.w.t_from),
-                until: Some(until),
-                limit: u32::try_from(limit).ok(),
+                since: Some(asked.from),
+                until: Some(asked.until),
+                limit: u32::try_from(usual).ok(),
             };
-            let names = &c.proof.names;
-            // `foreign`: those that say nothing of the set.
-            let (mut came, mut foreign, mut named) = (0, 0, true);
-            b.r.past = limit;
+            let mut came = Came {
+                ended: true,
+                ..Came::default()
+            };
+            b.r.past = usual;
+            b.r.lost = Some(Rejects::of(asked.from, asked.until));
             let answer = self
                 .ask(
                     |sub| ClientMsg::Req { sub, filter },
@@ -887,46 +899,48 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     &mut b.r,
                     &mut reserve,
                     |copy| {
-                        came += 1;
-                        let (id, at) = match copy {
-                            Ok(copy) => (copy.event().id, copy.event().created_at),
-                            Err(Reject::Skipped { id, created_at }) => (id, created_at),
-                            // What collect would not keep is no event that the set lacks.
+                        let (id, at, kept) = match copy {
+                            Ok(copy) => (copy.event().id, copy.event().created_at, true),
+                            Err(Reject::Skipped { id, created_at }) => (id, created_at, false),
+                            // `Running::lost` has it.
                             Err(_) => return Fate::Out,
                         };
-                        let known = names.contains(&name(&id));
-                        named &= known || !open.w.contains(at);
-                        match (open.w.t_from..=until).contains(&at) {
-                            // The session has it already.
-                            true if known => Fate::Seen,
-                            true => Fate::New,
-                            false => {
-                                foreign += 1;
-                                Fate::Out
-                            }
+                        let known = c.names.ids.contains(&name(&id));
+                        came.events += 1;
+                        came.unnamed |= kept && !known && open.w.contains(at);
+                        if !(asked.from..=asked.until).contains(&at) {
+                            return Fate::Out;
                         }
+                        came.oldest = came.oldest.into_iter().chain([at]).min();
+                        // The session has it already.
+                        if known { Fate::Seen } else { Fate::New }
                     },
                 )
                 .await;
+            b.r.past = 0;
+            let came = b.r.lost.take().unwrap_or_default().and(came);
             s.asked = b.r.asked;
-            // Those above the message limit, which `ask` read past.
-            came += limit - b.r.past;
-            let whole = match answer {
-                // An empty answer beside a set that names ids is none to this question.
-                Answer::Eose => came < SHOWN && named && (came > foreign || names.is_empty()),
-                Answer::Closed(_) => false,
-                // A rate is refused in the same words: the next session asks once more.
-                Answer::Refused { .. } if std::mem::replace(&mut c.proof.refused, true) => false,
-                Answer::Lost if !self.stopping() && self.ctx.own.fault().is_none() => false,
+            match answer {
+                Answer::Eose => {}
+                Answer::Closed(text) => return Err(Closed::parse(&text).status()),
                 Answer::Violation => return Err(Status::Violation),
                 Answer::Budget => return Err(Status::NoCredit),
                 other => return Err(unsent(&other)),
-            };
-            if !whole {
-                return Ok(false);
+            }
+            let proof = proves(&asked, seen, &came);
+            seen.learns(&asked, &came);
+            self.saw(seen);
+            if proof == Proof::InDoubt {
+                c.saturated.push(Gap {
+                    second: asked.until,
+                    kinds: Vec::new(),
+                });
+            }
+            match asked.next(proof, &came) {
+                Some(next) => asked = next,
+                None => return Ok(proof),
             }
         }
-        Ok(true)
     }
 
     /// The open piece compared again: collect gets the need list as that of the piece. It is not compared a third time,
@@ -952,7 +966,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     ..
                 } => {
                     let sizes = set.beside(w, remote_ids, &have);
-                    c.proof.names(&need, &have, set, sizes.shared);
+                    c.names.adds(&need, &have, set, sizes.shared);
                     self.need(s.id, (w, sizes), need, u64::MAX, room).await?;
                 }
                 Reconciled::End(status) => return Err(status),
@@ -1107,8 +1121,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     ) -> Result<(), Status> {
         let remote_ids = sizes.remote;
         let named = u64::try_from(need.len()).unwrap_or(u64::MAX);
-        let mut proof = Proof::default();
-        proof.names(&need, &have, set, sizes.shared);
+        let mut names = Names::default();
+        names.adds(&need, &have, set, sizes.shared);
         let piece = Report::Piece {
             session: s.id,
             window: p.w,
@@ -1141,7 +1155,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             c.todo.cut(p.newest(length));
             return Ok(());
         }
-        c.proof = proof;
+        c.names = names;
         if !have.is_empty() {
             let list = Report::Have {
                 session: s.id,
@@ -1668,6 +1682,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 let samples = Report::Samples {
                     session,
                     window: c.claimed(),
+                    saturated: c.saturated.iter().map(|g| g.second).collect(),
                     reply,
                 };
                 self.ctx.report(samples).await;

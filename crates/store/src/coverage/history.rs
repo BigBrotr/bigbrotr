@@ -16,9 +16,9 @@ use crate::{Error, Store, ch_error};
 /// The bytes served count the sessions that ended in this span (docs/spec/collect.md#scheduler, rule 3).
 const SERVED_MS: i64 = 86_400_000;
 
-/// The most windows that a relay's `History::left` has (start value): past them the two that are nearest become one, so
-/// what lies between them is asked twice.
-const LEFT_MAX: usize = 64;
+/// The most windows that `Debts` has (start value): past them the two that are nearest become one, so what lies between
+/// them is asked twice.
+const DEBTS_MAX: usize = 64;
 
 /// A closed session, as the coverage of its relay reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,14 +133,19 @@ struct Lacking {
     unclaimed: bool,
 }
 
+impl Lacking {
+    /// History does not ask it before the next probe.
+    fn waits(&self, probed_at: Option<i64>, refuses: bool) -> bool {
+        (refuses && self.unclaimed) || probed_at.is_none_or(|p| self.started_ms >= p)
+    }
+}
+
 impl Windows {
     /// What history does not ask again (`History::covered`).
     fn covered(&self, probed_at: Option<i64>, refuses: bool) -> Vec<Window> {
         let mut covered = self.whole.clone();
-        for l in &self.lacking {
-            if (refuses && l.unclaimed) || probed_at.is_none_or(|p| l.started_ms >= p) {
-                cover(&mut covered, l.window);
-            }
+        for l in self.lacking.iter().filter(|l| l.waits(probed_at, refuses)) {
+            cover(&mut covered, l.window);
         }
         covered
     }
@@ -174,6 +179,56 @@ impl Windows {
     }
 }
 
+/// What sessions asked, less what each claimed itself and what sessions that began after it claimed: never less what an
+/// earlier one claimed, as a relay can have got an event there since (docs/spec/collect.md#owed). A session that comes
+/// before one that began earlier can leave a second here that is paid; it takes none away. Sorted, no two that overlap, at
+/// most `DEBTS_MAX`; each with the start of its session, Unix milliseconds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Debts(Vec<(Window, i64)>);
+
+impl Debts {
+    /// A session that started at `started_ms` asked `w`.
+    fn owes(&mut self, w: Window, started_ms: i64) {
+        self.pays(w, started_ms);
+        let windows: Vec<Window> = self.0.iter().map(|(w, _)| *w).collect();
+        // The seconds that a session that began later owes are its own.
+        let more = gaps(&[w], &windows).into_iter().map(|w| (w, started_ms));
+        self.0.extend(more);
+        self.0.sort_unstable_by_key(|(w, _)| key(w));
+        while self.0.len() > DEBTS_MAX {
+            let between = |i: &usize| self.0[i + 1].0.t_from - self.0[*i].0.t_to;
+            let Some(nearest) = (0..self.0.len() - 1).min_by_key(between) else {
+                return;
+            };
+            let (above, later_ms) = self.0.remove(nearest + 1);
+            let (below, ms) = &mut self.0[nearest];
+            (below.t_to, *ms) = (above.t_to, later_ms.max(*ms));
+        }
+    }
+
+    /// A session that started at `started_ms` claims `w`.
+    fn pays(&mut self, w: Window, started_ms: i64) {
+        let debts = std::mem::take(&mut self.0).into_iter();
+        self.0 = debts
+            .flat_map(|(debt, ms)| {
+                match ms <= started_ms {
+                    true => gaps(&[debt], &[w]),
+                    false => vec![debt],
+                }
+                .into_iter()
+                .map(move |w| (w, ms))
+            })
+            .collect();
+    }
+
+    /// Sorted, no two that touch, without `named`, which is sorted so too.
+    fn less(&self, named: &[Window]) -> Vec<Window> {
+        let mut owed = Vec::new();
+        self.0.iter().for_each(|(w, _)| cover(&mut owed, *w));
+        gaps(&owed, named)
+    }
+}
+
 /// What the closed sessions of one relay say of its history.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct History {
@@ -183,15 +238,13 @@ pub struct History {
     present: Windows,
     /// By `status` and `top`.
     pub refused: Vec<Refused>,
-    /// The asked windows of its live recoveries that `every` does not hold whole yet: history asks them
-    /// (docs/spec/collect.md#recovery-windows). Sorted, each once.
-    pub recovered: Vec<Window>,
+    /// What its live recoveries asked, as each asks one page: history asks it (docs/spec/collect.md#recovery-windows).
+    recovered: Debts,
     /// The highest top down from which a revisit read, but no audit: it covered a window there, or does not claim it
     /// (`Closed::unclaimed`).
     pub revisited: Option<u64>,
-    /// What its revisits asked and no session covered (docs/spec/collect.md#recent-walk, "The rest"), but those that the
-    /// relay refused or whose set was cut: sorted, no two that touch, at most `LEFT_MAX`.
-    left: Vec<Window>,
+    /// What its revisits asked (docs/spec/collect.md#recent-walk, "The rest"), but no audit.
+    revisits: Debts,
     /// The last revisit that it refused.
     denied: Option<Refused>,
     /// Its first history session with an answer (`Closed::tells`) that the operator did not ask: the start, the id and
@@ -220,25 +273,35 @@ impl History {
         self.present.covered(probed_at, refuses)
     }
 
-    /// What its revisits asked and no session covered (docs/spec/collect.md#recent-walk, "The rest"): the newest window with
-    /// a second at `recent` or later, which the revisits ask, with the status by which the relay refused it since its last
-    /// probe at `probed_at`, Unix milliseconds; and the ones below `recent`, which history asks.
-    pub fn left(
+    /// What its sessions owe (`Debts`), without the places that no session claims, which wait for the next probe, by
+    /// `probed_at` and `refuses` as in `covered`: the newest window with a second at `recent` or later that a revisit asked,
+    /// which the revisits ask, with the status by which the relay refused it since that probe; and what history asks, sorted,
+    /// no two that touch: those of the revisits below `recent`, and those of the live recoveries.
+    pub fn owed(
         &self,
         recent: u64,
         probed_at: Option<i64>,
-    ) -> (Option<(Window, Option<Status>)>, &[Window]) {
-        let (old, new) = (self.left).split_at(self.left.partition_point(|w| w.t_to <= recent));
+        refuses: bool,
+    ) -> (Option<(Window, Option<Status>)>, Vec<Window>) {
+        let mut named = Vec::new();
+        let waits = |l: &&Lacking| l.unclaimed && l.waits(probed_at, refuses);
+        let places = self.every.lacking.iter().filter(waits);
+        places.for_each(|l| cover(&mut named, l.window));
+        let mut old = self.revisits.less(&named);
+        let new = old.split_off(old.partition_point(|w| w.t_to <= recent));
         let rest = new.last().map(|rest| {
             let holds = |r: &Refused| {
                 r.top >= rest.t_to && probed_at.is_none_or(|probed| r.started_ms >= probed)
             };
             (*rest, self.denied.filter(holds).map(|r| r.status))
         });
+        for w in self.recovered.less(&named) {
+            cover(&mut old, w);
+        }
         (rest, old)
     }
 
-    /// Takes one session more. The order of the sessions changes nothing, and neither does a session that comes twice.
+    /// Takes one session more. The order of the sessions changes nothing but what is owed (`Debts`).
     fn add(&mut self, s: &Closed) {
         if s.present {
             if s.history() {
@@ -253,39 +316,39 @@ impl History {
                 let read = !s.window.is_empty() || s.unclaimed.is_some();
                 let top = (read && !s.audit).then_some(s.window.t_to);
                 self.revisited = self.revisited.max(top);
-                self.leaves(s);
+                if !s.audit {
+                    let asked = Window {
+                        t_from: s.since.unwrap_or(s.window.t_to),
+                        t_to: s.window.t_to,
+                    };
+                    self.denies(s, asked.t_to);
+                    self.revisits.owes(asked, s.started_ms);
+                }
             } else {
                 let begins = s.tells() && !s.sync;
                 let first = begins.then_some((s.started_ms, s.id, s.window.t_to));
                 self.first = self.first.into_iter().chain(first).min();
                 self.refuse(s);
             }
+            for debts in [&mut self.revisits, &mut self.recovered] {
+                debts.pays(s.window, s.started_ms);
+            }
         }
-        self.keep_left();
-        if let Some(w) = s.recovery()
-            && let Err(at) = (self.recovered).binary_search_by_key(&key(&w), key)
-        {
-            self.recovered.insert(at, w);
+        if let Some(asked) = s.recovery() {
+            self.recovered.owes(asked, s.started_ms);
         }
-        let whole = &self.every.whole;
-        self.recovered.retain(|w| !holds(whole, w));
     }
 
-    /// The revisit `s` leaves what it asked, but for what the relay refused.
-    fn leaves(&mut self, s: &Closed) {
-        let asked = Window {
-            t_from: s.since.unwrap_or(s.window.t_to),
-            t_to: s.window.t_to,
-        };
+    /// The relay refused what the revisit `s` asked up to `top`, or its set was cut there.
+    fn denies(&mut self, s: &Closed, top: u64) {
         let is_refused = matches!(
             s.status,
             Status::RefusedAge | Status::RefusedAuth | Status::RefusedSize
         );
         let (status, top) = match s.cut {
-            _ if s.audit => return,
             Some(cut) => (Status::RefusedSize, cut.t_to),
-            None if is_refused => (s.status, asked.t_to),
-            None => return cover(&mut self.left, asked),
+            None if is_refused => (s.status, top),
+            None => return,
         };
         let refused = Refused {
             status,
@@ -294,21 +357,6 @@ impl History {
         };
         let at = |r: &Refused| (r.started_ms, r.top, u8::from(r.status));
         self.denied = self.denied.into_iter().chain([refused]).max_by_key(at);
-    }
-
-    /// `left` loses what a session covered since.
-    fn keep_left(&mut self) {
-        if self.left.is_empty() {
-            return;
-        }
-        self.left = gaps(&self.left, &self.every.covered(None, true));
-        while self.left.len() > LEFT_MAX {
-            let between = |i: &usize| self.left[i + 1].t_from - self.left[*i].t_to;
-            let Some(nearest) = (0..self.left.len() - 1).min_by_key(between) else {
-                return;
-            };
-            self.left[nearest].t_to = self.left.remove(nearest + 1).t_to;
-        }
     }
 
     /// A refused range of several months says nothing of the months: history asks the newest of them alone, and that
@@ -449,19 +497,15 @@ impl Coverage {
         self.add_since(s, i64::MIN);
     }
 
-    /// A revisit of `relay` was to ask `w` and did not (docs/spec/collect.md#recent-walk, "The rest"). No row says so: after
-    /// a restart the revisits ask it only as far as the recent window goes.
-    pub fn leave(&mut self, relay: RelayId, w: Window) {
+    /// A revisit of `relay` that starts after `at_ms` was to ask `w` and does not (docs/spec/collect.md#recent-walk, "The
+    /// rest"). No row says so: after a restart the revisits ask it only as far as the recent window goes.
+    pub fn leave(&mut self, relay: RelayId, w: Window, at_ms: i64) {
         let of = self.relays.entry(relay).or_default();
-        cover(&mut of.left, w);
-        of.keep_left();
+        of.revisits.owes(w, at_ms);
     }
 
     /// `add`, with what a session that ended at `oldest_ms` or later gave in the last 24 h alone.
     fn add_since(&mut self, s: &Closed, oldest_ms: i64) {
-        if s.method != SessionMethod::Live {
-            self.relays.entry(s.relay).or_default().add(s);
-        }
         let of_range = s.receives() && !s.present && !s.sync;
         let events = if of_range { s.found } else { 0 };
         let ended = Ended {
@@ -473,6 +517,9 @@ impl Coverage {
         // A session that comes twice is one of the last 24 h.
         let twice =
             s.ended_ms >= oldest_ms && self.ended.insert((s.ended_ms, s.id), ended).is_some();
+        if s.method != SessionMethod::Live && !twice {
+            self.relays.entry(s.relay).or_default().add(s);
+        }
         if s.receives() && !twice {
             let sum = match of_range {
                 true => self.events.entry(s.relay).or_default(),
@@ -660,7 +707,8 @@ impl Store {
                    JSONExtract(filter, 'unclaimed', 'Array(UInt64)') AS unclaimed, \
                    JSONExtract(filter, 'cut', 'Array(UInt64)') AS cut, t_from, t_to, toUnixTimestamp64Milli(started) AS started_ms, \
                    toUnixTimestamp64Milli(ended) AS ended_ms, found, bytes, missing \
-                 FROM sessions FINAL WHERE status != 'open' AND (method != 'live' OR ended_ms >= ?)"
+                 FROM sessions FINAL WHERE status != 'open' AND (method != 'live' OR ended_ms >= ?) \
+                 ORDER BY toYYYYMM(started, 'UTC'), relay, started, id"
             ))
             .bind(oldest_ms)
             .fetch::<Row>();
