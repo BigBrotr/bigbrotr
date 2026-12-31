@@ -103,7 +103,7 @@ pub use presence::{
     CountError, GoneByCause, Presence, PresenceCounts, UnknownByReason, WriteRelayCounts,
     WriteRelays,
 };
-use presence::{add_up, sum};
+use presence::sum;
 pub use problem::{
     AvailableDays, Budget, Estimate, Fits, Instead, ProblemDoc, ProblemField, ProblemFormat,
     ProblemType, Quota, Sought, quoted,
