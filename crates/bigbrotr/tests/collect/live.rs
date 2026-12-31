@@ -209,7 +209,6 @@ async fn an_empty_relay_is_no_fault() {
     let gap = |r: &bigbrotr_replay::Req| r.sub.starts_with("gap").then(|| r.filters[0].since)?;
     let gaps = || -> Vec<u64> { net.counters(0).reqs.iter().filter_map(gap).collect() };
 
-    let first = now_ms();
     for start in 0..2 {
         let before = now_ms();
         let c = Collect::spawn(&env, &[], std::process::Stdio::null());
@@ -241,10 +240,7 @@ async fn an_empty_relay_is_no_fault() {
         } else {
             wait_until("the recovery asks", &c, || async { gaps().len() == 1 }).await;
             let pos = live_pos(&db, &ids).await[0];
-            assert!(
-                pos.is_some_and(|at| (first..before).contains(&at)),
-                "{pos:?}"
-            );
+            assert!(pos.is_some_and(|at| at < before), "{pos:?} {before}");
             let at = u64::try_from(now_ms()).unwrap() / 1_000;
             let key = &fixtures::keys()[0];
             net.publish(
@@ -263,6 +259,14 @@ async fn an_empty_relay_is_no_fault() {
         let (status, log) = c.term().await;
         assert_eq!(status.code(), Some(0), "log:\n{log}");
         assert_doctor_zero(&db);
+        if start == 0 {
+            let pos = live_pos(&db, &ids).await[0];
+            let first = before..now_ms();
+            assert!(
+                pos.is_some_and(|at| first.contains(&at)),
+                "{pos:?} {first:?}"
+            );
+        }
     }
     let one = format!("{live} AND status = 'ok' AND found = 1");
     assert_eq!((count(&db, live).await, count(&db, &one).await), (1, 1));
