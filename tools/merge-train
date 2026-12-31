@@ -113,8 +113,9 @@ critical issue), "since" (its last review comment or commit, else its creation: 
    call that fails here: no baseline.
    A train whose tree passed before (.git/green-trees) is not gated again. When dev with all the PRs of the train has
    the tree of a full run that was started before (train/try-*), they merge at once: the train would run the same
-   tests on the same files. Else the oldest PR that has such a run alone does. That run counts only as a run of the
-   train does, and only with no flaky test (passed_run). The other PRs are in the next train. The gate line logs the
+   tests on the same files. Else the oldest PR that has such a run alone does. That run counts as a run of the
+   train does (passed_run). Its flaky tests have their issues from the run
+   itself (ci.yml), and the gate line has their number. The other PRs are in the next train. The gate line logs the
    seconds, "N tests" when the gate prints them (a hosted run: the sum of its shares), the hosted run, "K flaky" when
    the gate counts flaky tests (a test that failed and passed its one retry: tools/gate; the hosted run opens the
    issue of each, ci.yml), and at its end "S test-s", the test seconds of the gate (tools/gate, the test time; a
@@ -409,15 +410,15 @@ def full_runs():
                    "--jq", '[.workflow_runs[] | select(.head_branch | startswith("train/")) | [.id, .head_commit.tree_id]]') or []
 
 def passed_run(runs, tree):
-    """The run of `runs` (full_runs) that is the gate of this tree: (its number, its tests, its test seconds), or None. As
-    with a run of the train: each share and checks ran and are green (train_green), as GitHub gives success also to a run
-    that skipped them. And no test was flaky: a run on train/try-* opens no issue of a flaky test, the train does."""
+    """The run of `runs` (full_runs) that is the gate of this tree: (its number, its tests, its test seconds, its flaky
+    tests), or None. As with a run of the train: each share and checks ran and are green (train_green), as GitHub gives
+    success also to a run that skipped them; a test that passed its one retry leaves it green."""
     for number, _ in [r for r in runs if r[1] == tree]:
         jobs = (gh_json("run", "view", str(number), "--json", "jobs") or {}).get("jobs")
         if train_green(jobs):
-            counts = share_counts(number)  # one line for each of these jobs: with one missing, a flaky test could be in it
-            if len(counts) == sum(j["name"].split()[0] in TRAIN_JOBS for j in jobs) and not any(flaky for _, _, flaky in counts):
-                return number, sum(int(n) for n, _, _ in counts), sum(int(t or 0) for _, t, _ in counts)
+            counts = share_counts(number)  # one line for each of these jobs: with one missing, its tests are not known
+            if len(counts) == sum(j["name"].split()[0] in TRAIN_JOBS for j in jobs):
+                return number, sum(int(n) for n, _, _ in counts), sum(int(t or 0) for _, t, _ in counts), sum(int(f or 0) for _, _, f in counts)
     return None
 
 def hosted_red(issues, trusted):
@@ -1022,7 +1023,7 @@ def build(repo, cars, drop, base, far=False, runs=()):
                 passed = len(lay(some, quiet=True)) == len(some) and passed_run(runs, git("rev-parse", "HEAD^{tree}", cwd=wt))
                 if passed:
                     log(repo, "tried: the full run of %s had the tree of dev with it" % " ".join(c["name"] for c in some))
-                    log(repo, "gate: green in 0s, %d tests (train of %d), run %d, %d test-s" % (passed[1], len(some), passed[0], passed[2]))
+                    log(repo, "gate: green in 0s, %d tests (train of %d), run %d%s, %d test-s" % (passed[1], len(some), passed[0], ", %d flaky" % passed[3] if passed[3] else "", passed[2]))
                     return some, head(), 0
             kept = lay(cars)
             ok, text, secs = gate(repo, wt, "train of %d" % len(kept), far=far) if kept else (True, "", 0)
@@ -1679,11 +1680,11 @@ def self_test():
             os.environ["FAKE_DEV"] = json.dumps({"trees": old, "jobs": {number: jobs, 901: []}, "logs": {number: [["gate/%s success for abc in 3s, %d tests%s" % (n, k, more) for n, k, more in (
                                                     ("tests 1/2", 4, ", 24 test-s"), ("tests 2/2", 3, ", 18 test-s" + flaky), ("checks", 0, ""))][:lines]]}})
         ended(900)
-        assert full_runs() == old and passed_run(old, old[1][1]) == (900, 7, 42) and passed_run(old, "no tree") is None
+        assert full_runs() == old and passed_run(old, old[1][1]) == (900, 7, 42, 0) and passed_run(old, "no tree") is None
         ended(900, shares="skipped")
         assert passed_run(old, old[1][1]) is None, "a green run that skipped its shares is no gate"
         ended(900, flaky=", 1 flaky")
-        assert passed_run(old, old[1][1]) is None, "a flaky test: the train runs and opens its issue"
+        assert passed_run(old, old[1][1]) == (900, 7, 42, 1), "a flaky test leaves a run green, and is counted"
         ended(900, lines=1)
         assert passed_run(old, old[1][1]) is None, "the log lacks a share"
         os.environ["FAKE_DEV"] = json.dumps({"trees": None})
@@ -1696,16 +1697,18 @@ def self_test():
         assert train(work, [g[0], g[2]], local=True, far=True, runs=old) == 0 and runs(calls()[before:]) == 1, "dev moved: the old trees prove nothing"
         there = git("ls-tree", "--name-only", "origin/dev", cwd=work).split()
         assert "merged: g1 g3;" in open(loop).read() and {"g1.txt", "g2.txt", "g3.txt"} <= set(there), "the train of two has both: %s" % there
-        print("--- 10c. a try of the whole batch has the tree of dev plus its PRs: they merge together with no run; with a flaky test, or one PR less, the train runs")
+        print("--- 10c. a try of the whole batch has the tree of dev plus its PRs: they merge together with no run, also with a flaky test; with one PR less, the train runs")
         branches(("ten1", "ten1.txt"), ("ten2", "ten2.txt"))
         j = [{"name": b, "head": "origin/" + b, "title": b} for b in ("ten1", "ten2")]
         one = git("commit-tree", tree("ten1"), "-p", "origin/dev", "-m", "ten1", cwd=work)
         old[:] = [[901, tree("ten1")], [900, git("merge-tree", "--write-tree", one, "origin/ten2", cwd=work)]]
-        for why, cars, flaky, count in (("one PR less", j[1:], "", 1), ("flaky", j, ", 1 flaky", 1), ("the batch", j, "", 0)):
+        for why, cars, flaky, count in (("one PR less", j[1:], "", 1), ("flaky", j, ", 1 flaky", 0), ("the batch", j, "", 0)):
             ended(900, flaky=flaky)
             before, dev = len(calls()), git("rev-parse", "origin/dev", cwd=work)
             assert train(work, cars, local=True, far=True, runs=old) == 0 and runs(calls()[before:]) == count, (why, calls()[before:])
-            if count:  # it merged by a run of its own: dev goes back, for the next case
+            if why == "flaky":
+                assert "gate: green in 0s, 7 tests (train of 2), run 900, 1 flaky, 42 test-s\nmerged: ten1 ten2;" in open(loop).read()
+            if why != "the batch":  # it merged: dev goes back, for the next case
                 git("push", "--quiet", "--force", "origin", dev + ":refs/heads/dev", cwd=work)
                 git("fetch", "--quiet", "origin", cwd=work)
         text = open(loop).read().split("train: ten1 ten2")[-1]
@@ -1863,7 +1866,7 @@ def self_test():
         assert "!" + on_train in when("long") and "!" + on_train in when("fuzz-targets"), "no long job and no fuzz on a train branch"
         assert when("report") == "failure() && github.ref == 'refs/heads/dev'", "a reporter issue of a failed job only for dev"
         filed = job("tests").split("- name: One issue per flaky test\n")[1]
-        assert "github.ref == 'refs/heads/dev' || " + on_train in filed.split("\n")[0] and "&& !startsWith(github.ref, 'refs/heads/train/try-')" in filed.split("\n")[0] and "continue-on-error: true" in filed and "flaky: $test" in filed, "each share files its flaky tests, for dev and a train, not for a try"
+        assert "github.ref == 'refs/heads/dev' || " + on_train in filed.split("\n")[0] and "train/try-" not in filed.split("\n")[0] and "continue-on-error: true" in filed and "flaky: $test" in filed, "each share files its flaky tests, for dev, a train and a try"
         assert all("failed_%s: ${{ steps.failed.outputs.failed_%s }}" % (n, n) in job("tests") for n in re.search(r"part: \[(.*)\]", job("tests")).group(1).split(", ")), "each share gives its failed tests to the job report"
         assert not re.search(r"^  gate:", yml, re.M), "no job sums the others: it would wait for a runner"
         limits = lambda name, deep: [int(n) for n in re.findall(r"^ {%d}timeout-minutes: (\d+)" % deep, job(name), re.M)]  # 4: the job, 8: its steps

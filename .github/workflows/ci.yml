@@ -233,12 +233,13 @@ jobs:
         run: |
           { echo "failed_${{ matrix.part }}<<END_OF_FAILED"; [ ! -f .git/gate-tests.log ] || tools/gate failed || true; echo END_OF_FAILED; } >> "$GITHUB_OUTPUT"
       # A flaky test (failed, then passed on the one retry): on dev and on a branch train/*, also in a green run: the gates
-      # of the merges are where most tests run, and a test that is flaky there is flaky on dev. Not for a try
-      # (train/try-*) or a run by hand on another branch: its tests may be flaky by its own change. In the share, not in a job of its own: about 1 train in
+      # of the merges are where most tests run, and a test that is flaky there is flaky on dev. For a try
+      # (train/try-*) too: when it is green its pull requests land with no other run, so no later run names the test. The
+      # issue names the branch, and the change of that branch can be the cause. Not for a run by hand on another branch. In the share, not in a job of its own: about 1 train in
       # 4 has a flaky test, and that job would wait for a runner before the train could merge. An outage of GitHub here
       # makes no share red. Also after a red share. No log: the gate ended before its tests.
       - name: One issue per flaky test
-        if: ${{ !cancelled() && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/train/')) && !startsWith(github.ref, 'refs/heads/train/try-') }}
+        if: ${{ !cancelled() && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/train/')) }}
         continue-on-error: true
         timeout-minutes: 2
         env:
