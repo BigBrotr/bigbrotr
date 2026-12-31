@@ -137,6 +137,9 @@ struct KindRow {
 /// takes at most 21 bytes.
 const SECONDS: usize = 10_000;
 
+/// The relays of one statement of `first_gaps`, under the same limit; an id takes at most 11 bytes.
+const RELAYS: usize = 10_000;
+
 /// A closed history session of one relay, as the rules "3 in a row" and "Depth limit" read it
 /// (docs/spec/collect.md#spot-checks).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -517,6 +520,34 @@ impl Store {
             }
         }
         Ok(removed)
+    }
+
+    /// The start of the gap of each of `relays` that no live session ever read, in Unix milliseconds: the top of the newest
+    /// window that a session of its history or a revisit covered, as from there on nobody asked it
+    /// (docs/spec/collect.md#first-live), or its `pos` when that is earlier. A window of the operator says nothing of the
+    /// time below it. Each is the `pos` of its relay from here on, so before the first live row: a kill between that row and
+    /// the answer of the recovery leaves the gap where the next start reads it.
+    pub async fn first_gaps(&self, relays: &[RelayId]) -> Result<HashMap<RelayId, i64>, Error> {
+        let ms = |top: u64| i64::try_from(top.saturating_mul(1_000)).unwrap_or(i64::MAX);
+        let mut tops: Vec<(RelayId, i64)> = Vec::new();
+        for part in relays.chunks(RELAYS) {
+            let part: Vec<u32> = part.iter().map(|r| r.0).collect();
+            let rows: Vec<(u32, u64)> = self
+                .clickhouse()
+                .query(&format!(
+                    "SELECT relay, maxIf(t_to, {HISTORY} AND NOT {SYNC} AND status != 'open' AND t_from < t_to) AS top \
+                     FROM sessions WHERE relay IN ? GROUP BY relay HAVING top > 0 AND countIf(method = 'live') = 0"
+                ))
+                .bind(part)
+                .fetch_all()
+                .await
+                .map_err(ch_error("read what history covered before live"))?;
+            tops.extend(rows.iter().map(|(r, top)| (RelayId(*r), ms(*top))));
+        }
+        if tops.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.open_gaps(&tops).await
     }
 
     /// Per relay, its newest closed revisit of the recent window that ended at or after `since`: no audit. One whose

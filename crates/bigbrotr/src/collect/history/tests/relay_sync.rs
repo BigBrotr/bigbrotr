@@ -323,6 +323,15 @@ async fn cut_by_us(db: &TempDb, class: Class) -> (Runner, i64, SessionEnd) {
     (runner, id, end)
 }
 
+/// The record has the row of each session of `runner` that ended.
+fn stored(runner: &mut Runner) {
+    let closed = runner.sent.values().cloned().collect();
+    runner.acknowledged(Acked {
+        closed,
+        ..Acked::default()
+    });
+}
+
 // Property: a session that a fault of this installation cut leaves the row of its window `running`, whether it had covered
 // a part of the window or nothing; what it covered is not asked again. Source of truth: docs/spec/collect.md#relay-sync,
 // "Its end": a fault of this installation does not end the row, and the next session goes on below what is covered.
@@ -346,6 +355,7 @@ async fn a_fault_of_this_installation_ends_no_row() {
         };
         assert_eq!(runner.syncs.turns(), [(relay, (id, left))].into());
         runner.syncs.fail(|_| true);
+        stored(&mut runner);
         runner.end_syncs().await;
         for a in read_actors(&runner.parts.actors).values() {
             a.stop(Stop::Removed);
@@ -369,6 +379,7 @@ async fn a_refused_range_of_months_waits_for_no_probe() {
         assert!(runner.syncs.is_refused(id, crate::date::unix_s(runner.now)));
         assert_eq!(runner.logins.contains_key(&relay), waits, "from {from}");
         runner.syncs.fail(|_| true);
+        stored(&mut runner);
         runner.end_syncs().await;
         for a in read_actors(&runner.parts.actors).values() {
             a.stop(Stop::Removed);
@@ -381,7 +392,7 @@ async fn a_refused_range_of_months_waits_for_no_probe() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_window_of_the_operator_is_no_audit() {
     let db = TempDb::new().await;
-    let (mut runner, id, mut end) = cut_by_us(&db, Class::Nip77).await;
+    let (mut runner, _, mut end) = cut_by_us(&db, Class::Nip77).await;
     let relay = end.relay;
     runner.audits = Some(AuditPlan {
         of_relay: HashMap::new(),
@@ -394,9 +405,31 @@ async fn a_window_of_the_operator_is_no_audit() {
         t_to: DEC_1,
     };
     runner.ended(end, false).await;
-    assert_eq!(state(&db, id).await, "done");
     let plan = runner.audits.take().unwrap();
     assert!(!plan.of_relay.contains_key(&relay));
+    for a in read_actors(&runner.parts.actors).values() {
+        a.stop(Stop::Removed);
+    }
+}
+
+// Property: a window says `done` once the record has the row of its last session, and `running` until then: a kill in
+// between loses that row, and the next start of collect asks the window again. Source of truth: the order of the two
+// writes, held here by the test: the end of the session, then its acknowledged epoch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_window_is_done_when_the_record_has_it() {
+    let db = TempDb::new().await;
+    let (mut runner, id, mut end) = cut_by_us(&db, Class::Nip77).await;
+    end.status = Status::Ok;
+    end.window = Window {
+        t_from: NOV_1,
+        t_to: DEC_1,
+    };
+    runner.ended(end, false).await;
+    runner.end_syncs().await;
+    assert_eq!(state(&db, id).await, "running");
+    stored(&mut runner);
+    runner.end_syncs().await;
+    assert_eq!(state(&db, id).await, "done");
     for a in read_actors(&runner.parts.actors).values() {
         a.stop(Stop::Removed);
     }
