@@ -119,8 +119,8 @@ proptest! {
     }
 
     /// Rule 7: walks that the credit stops after one whole page each, each from where the one before stopped, end: each covers
-    /// one second at least, and every event of the window came or its second is named. The bound of the walks is one for each
-    /// second with events, the first one, and the last one.
+    /// one second at least, and every event of the window came or its second is named. The bound of the walks is two for
+    /// each second with events, the time above it and that second, and the last one.
     #[test]
     fn one_page_a_walk_gets_on(events in relay_content(), page in 2..=500usize, w in window()) {
         let seconds: BTreeSet<u64> = events.iter().map(|e| e.created_at).collect();
@@ -148,7 +148,7 @@ proptest! {
             left.t_to = end.window.t_from;
             seen = end.seen;
             walks += 1;
-            prop_assert!(walks <= seconds.len() + 2);
+            prop_assert!(walks <= 2 * seconds.len() + 1);
         }
         for e in events.iter().filter(|e| asked(e, w, None)) {
             prop_assert!(ids.contains(&e.id) || gaps.contains(&e.created_at), "lost {:?}", e);

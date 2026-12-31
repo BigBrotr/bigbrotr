@@ -396,7 +396,7 @@ mod tests {
 
     use super::super::range::{End, Range, Ranges};
     use super::{
-        Inputs, Months, Part, Refused, Relay, Start, Ways, how_far, left, next, state,
+        Inputs, Months, Part, Refused, Relay, Start, Ways, gaps, how_far, left, next, state,
         walked_by_reference,
     };
 
