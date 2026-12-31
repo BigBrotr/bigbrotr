@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use bigbrotr_core::clock;
 use bigbrotr_core::doc::ProblemType;
+use bigbrotr_core::questions::COUNTS;
 use bigbrotr_core::time::Partition;
 use bigbrotr_jobs::stats::monthly;
 use bigbrotr_jobs::stats::rebuild::{self as statistics, Leaving, Said};
@@ -444,10 +445,6 @@ impl Run<'_> {
                 "a prune removed months of the record meanwhile: every month is read again\n"
                     .to_owned()
             }
-            Said::Crossed => {
-                "a job of maintain wrote over this request at the same moment: every month is counted again\n"
-                    .to_owned()
-            }
         });
         match said {
             Said::Begins { .. } => progress.stage = Stage::Began,
@@ -457,7 +454,7 @@ impl Run<'_> {
                 month: label(month),
                 took_s: seconds(millis(took)),
             }),
-            Said::Again | Said::Crossed => progress.months.clear(),
+            Said::Again => progress.months.clear(),
             Said::Waits | Said::MapLoaded { .. } => {}
         }
     }
@@ -586,6 +583,10 @@ fn stopped(table: Table, progress: &Progress, drops: bool) -> String {
         (Stage::Began, Table::Monthly(_)) => (
             months.as_str(),
             "those have their new rows, and the other months their old ones",
+        ),
+        (Stage::Began, _) if COUNTS.iter().any(|count| count.table == name) => (
+            months.as_str(),
+            "maintain counts the rest of them, and the numbers of before answer until it is done",
         ),
         (Stage::Began, _) => (
             months.as_str(),

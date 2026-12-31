@@ -2,6 +2,8 @@
 //! end, and says of it in `derived` what the status, the doctor and the pages of the other tables read there. It goes with
 //! the day job.
 
+use std::time::Instant;
+
 use bigbrotr_core::clock;
 use bigbrotr_core::questions::{COUNTS, Count};
 use bigbrotr_store::counted::Counts;
@@ -15,7 +17,7 @@ use super::failed::{self, Piece};
 use super::rebuild::{Ended, Leaving, Said, Tell};
 use super::run::{Job, Session};
 use crate::Error;
-use crate::count::{self, Before, Counter};
+use crate::count::{self, Counter};
 
 /// The count of the table `name`; `None`: an old job counts it.
 pub(super) fn of(name: &str) -> Option<&'static Count> {
@@ -110,38 +112,38 @@ async fn say(job: Job<'_>, session: &Session, count: &Count) -> Result<(), Error
     Ok(())
 }
 
-/// Counts all of `count` again, as `rebuild::asked` does it for the other tables; the numbers of the removed months `drop`
-/// go, and until the end the table has none.
+/// Counts all of `count` again, as `rebuild::asked` does it for the other tables, without the numbers of the removed months
+/// `drop`. The request stands before the first piece: where this run ends early, maintain does the rest of it.
 pub(super) async fn asked(
     job: Job<'_>,
+    session: &Session,
     count: &'static Count,
     drop: &[u32],
     closed: Day,
     tell: Tell<'_>,
 ) -> Result<Option<(Ended, u64)>, Error> {
-    let (session, counter) = (Session::open(job).await?, counter(job, closed)?);
+    let counter = counter(job, closed)?;
     let today = Day::try_from(clock::now_ms().div_euclid(86_400_000));
     tell(Said::Begins {
         epoch: today.unwrap_or(closed),
         day: closed,
         months: None,
     });
+    Counts::ask(job.store, count, drop).await?;
     statistics::forget(job.store, count.table, drop).await?;
-    let before = if drop.is_empty() {
-        Before::Stands
-    } else {
-        Before::Goes
-    };
-    let hears = |did, took| {
-        if let count::Piece::Month(month) = did {
-            tell(Said::Month { month, took });
+    loop {
+        let start = Instant::now();
+        match counter.piece(count).await? {
+            count::Piece::Nothing => break,
+            count::Piece::Month(month) => tell(Said::Month {
+                month,
+                took: start.elapsed(),
+            }),
+            _ => {}
         }
-    };
-    while counter.all(count, before, hears).await? == count::Piece::Nothing {
-        tell(Said::Crossed);
     }
-    failed::settle_all(&session, count.table).await?;
-    say(job, &session, count).await?;
+    failed::settle_all(session, count.table).await?;
+    say(job, session, count).await?;
     tell(Said::Ended);
     let stands = Counts::read(job.store, count).await?.stands;
     Ok(stands.map(|stands| {

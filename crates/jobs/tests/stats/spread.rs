@@ -5,10 +5,10 @@ use std::time::{Duration, UNIX_EPOCH};
 use bigbrotr_core::Level;
 use bigbrotr_core::doc::CountOfAll;
 use bigbrotr_core::questions::{COUNTS, Count, Source};
-use bigbrotr_jobs::count::{Before, Counter, Piece};
+use bigbrotr_jobs::count::{Counter, Piece};
 use bigbrotr_store::Store;
 use bigbrotr_store::canon::{self, Daily};
-use bigbrotr_store::counted;
+use bigbrotr_store::counted::{self, Counts};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::Turns;
 use bigbrotr_store::ops::prune::{self, Action, KindList};
@@ -219,10 +219,7 @@ async fn an_event_counts_once_by_its_relays_and_its_time() {
     assert_eq!(rig.read(ROWS).await, expected);
     assert_eq!(rig.read(&direct(D)).await, expected);
 
-    counter(store, D)
-        .again(count(), Before::Stands)
-        .await
-        .unwrap();
+    Counts::ask(store, count(), &[]).await.unwrap();
     let first = counter(store, D).piece(count()).await.unwrap();
     assert_eq!(first, months[0]);
     let on_its_way = CountOfAll {
@@ -265,7 +262,7 @@ async fn removals_during_a_long_count() {
         turns: Some(&turns),
         ..counter(store, D + 1)
     };
-    counting.again(count(), Before::Stands).await.unwrap();
+    Counts::ask(store, count(), &[]).await.unwrap();
     let removals = async {
         for kind in [6, 7, 16] {
             let _turn = turns.take().await;
@@ -284,10 +281,7 @@ async fn removals_during_a_long_count() {
     write(9).await;
     assert_eq!(bring(counter(store, D + 9)).await, [Piece::Days]);
     assert_eq!(rig.read(ROWS).await, before);
-    counter(store, D + 9)
-        .again(count(), Before::Stands)
-        .await
-        .unwrap();
+    Counts::ask(store, count(), &[]).await.unwrap();
     bring(counter(store, D + 9)).await;
     assert_eq!(rig.read(ROWS).await, before);
 
@@ -319,34 +313,40 @@ async fn prune_kind(rig: &Rig, kind: u16) {
     pruned.unwrap();
 }
 
-// Property: who asks for a count of all in the middle of a piece gets it: the piece says nothing of what counts, and the
-// numbers that the request took away do not stand again. Source of truth: the rows before, without those of the kind that
-// left the record and that only the numbers of before still had.
+// Property: a request for a count of all stands until a count has answered it. It comes in the middle of a piece, whose
+// writer then says what counts by what it had read before, and a second request comes behind it: the removed month that it
+// takes away is gone for good, and what other removals took still counts. Until the end the numbers of before stand. Source
+// of truth: the rows before, without those of that month.
 #[tokio::test]
-async fn a_request_in_the_middle_of_a_piece_is_done() {
+async fn a_request_stands_until_it_is_answered() {
     let rig = uncounted().await;
-    for kind in [6, 7] {
-        live(&rig, kind, kind.into(), NOON, &on(2, 5)).await;
+    for (n, kind, at) in [(1, 1, NOON - 45 * DAY), (6, 6, NOON), (7, 7, NOON)] {
+        live(&rig, kind, n, at, &on(2, 5)).await;
     }
     let store = rig.db.store();
     bring(counter(store, D)).await;
     rig.checkpoint("arrival_spread", D, "ok").await;
     let before = rig.read(ROWS).await;
     prune_kind(&rig, 6).await;
+    prune_before(&rig, "2026-11").await;
 
     let turns = Turns::default();
     let counting = Counter {
         turns: Some(&turns),
         ..counter(store, D)
     };
-    counting.again(count(), Before::Stands).await.unwrap();
+    Counts::ask(store, count(), &[]).await.unwrap();
     let request = async {
         loop {
             // With the turn held no statement of a piece runs: a row that nothing names is of one that is half done.
             let _turn = turns.take().await;
             let half = "SELECT count() FROM arrival_spread WHERE fill NOT IN (SELECT arrayJoin(fills) FROM counted FINAL)";
             if rig.read(half).await != ["0"] {
-                return counting.again(count(), Before::Goes).await.unwrap();
+                let mut read = Counts::read(store, count()).await.unwrap();
+                Counts::ask(store, count(), &[202_610]).await.unwrap();
+                Counts::ask(store, count(), &[]).await.unwrap();
+                read.write(store, count()).await.unwrap();
+                return assert_eq!(rig.read(ROWS).await, before);
             }
         }
     };

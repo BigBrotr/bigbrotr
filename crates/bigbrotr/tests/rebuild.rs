@@ -996,11 +996,11 @@ async fn statistics_interrupted_then_again() {
     assert_ne!(after, before);
 }
 
-// Property: a job of maintain that is in the middle of its write when a person asks for a table to be counted again can
-// write over that request. The command says so and asks once more, so the numbers are of a count that began after it.
-// Source of truth: the numbers of the statements before, and the row of the other writer, written here.
+// Property: a person who asks for a table to be counted again gets numbers of after the request, whatever a job of maintain
+// says at that moment of what counts. Until then the numbers of before stand. Source of truth: the numbers of the statements
+// before, and the row of the other writer, written here.
 #[tokio::test]
-async fn a_request_that_another_job_wrote_over_is_made_again() {
+async fn a_request_holds_while_another_job_writes() {
     let (db, _collect) = observed().await;
     count_asks(&db, "now()", "'may_start'").await;
     let args = ["rebuild", "arrival_spread"];
@@ -1019,16 +1019,15 @@ async fn a_request_that_another_job_wrote_over_is_made_again() {
     asked_again(&db, 3).await;
     record::ch(
         &db,
-        "INSERT INTO counted (table, state, at) SELECT table, state, at + 1 FROM counted FINAL WHERE state = 'coming'",
+        "INSERT INTO counted SELECT * REPLACE (at + 1 AS at) FROM counted FINAL WHERE state != 'asked'",
     )
     .await;
+    assert_eq!(rows(&db, stand).await, before);
     record::pg(&db, &governor("now()", "'may_start'")).await;
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let text = String::from_utf8(out.stdout).unwrap();
-    let said = "a job of maintain wrote over this request at the same moment: every month is counted again\n";
-    let (_, again) = text.split_once(said).unwrap_or_else(|| panic!("{text}"));
-    assert_eq!(again.matches("\tok\t").count(), 3, "{text}");
+    assert_eq!(text.matches("\tok\t").count(), 3, "{text}");
     assert!(before.is_disjoint(&rows(&db, stand).await));
 }
 

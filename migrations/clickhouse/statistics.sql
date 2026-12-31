@@ -577,17 +577,20 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 
 -- What of the tables of core::questions counts (crates/jobs/src/count.rs). A statement writes its number into each of its
 -- rows, and a row counts once a row of this table names that number: this insert, of one block, is the one moment in which
--- a number changes for a reader. A statement that failed or was killed is never named.
+-- a number changes for a reader. A statement that failed or was killed is never named. A person writes the third row, and no
+-- piece of a count does, so nothing writes over a request.
 CREATE TABLE IF NOT EXISTS counted (
   table    LowCardinality(String)            COMMENT 'The table.',
-  state    Enum8('stands' = 1, 'coming' = 2) COMMENT 'stands: what every reader sees. coming: all counted again, of which a part is done; it has no fills when none is on its way.',
+  state    Enum8('stands' = 1, 'coming' = 2, 'asked' = 3) COMMENT 'stands: what every reader sees. coming: all counted again, of which a part is done; it has no fills when none is on its way. asked: the newest request of a person to count all again.',
   at       DateTime64(3)                     COMMENT 'When this was written; the newest row holds.',
   day      Date                              COMMENT 'The last closed day of which the table has all; of a coming one that of its months.',
   month    Nullable(UInt32)                  COMMENT 'Of a coming one: its last month of created_at that is done, as a partition value.',
   map      UInt32                            COMMENT 'The version of the relay map by which two addresses are one relay.',
   rule     UInt64                            COMMENT 'The first 8 bytes of the fingerprint of what counts: the statement, and the views that it reads.',
   fills    Array(UInt64)                     COMMENT 'The numbers of the statements whose rows count.',
-  rows     UInt64                            COMMENT 'How many rows they wrote. With fewer in the table a part was lost, and all is counted again.'
+  rows     UInt64                            COMMENT 'How many rows they wrote. With fewer in the table a part was lost, and all is counted again.',
+  asked    UInt64                            COMMENT 'The number of the request, and of the one that the numbers answer; 0: nobody asked yet.',
+  drops    Array(UInt32)                     COMMENT 'Of a request: the removed months, as partition values, whose numbers a person took away for good.'
 ) ENGINE = ReplacingMergeTree(at) ORDER BY (table, state)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';

@@ -7,7 +7,7 @@
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bigbrotr_core::clock;
 use bigbrotr_core::questions::Count;
@@ -52,15 +52,6 @@ pub enum Piece {
     Nothing,
 }
 
-/// What becomes of the numbers of now when all is counted again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Before {
-    /// They count until the end, and what a removal took from the record comes from them.
-    Stands,
-    /// Nothing counts until the end.
-    Goes,
-}
-
 /// Whether `count` has something to do with the closed day `closed`.
 pub async fn is_due(store: &Store, count: &Count, closed: u16) -> Result<bool, Error> {
     let counts = Counts::read(store, count).await?;
@@ -79,28 +70,30 @@ enum Next {
 }
 
 /// The days first, by the map that the table is of, so no page waits for a count of all. All is counted again when nothing
-/// stands, by another rule, and by another relay map when that changes a number: no stranger brings more than one of these
-/// in `canon::RELOAD_AGE`.
+/// stands, by another rule, when a person asks, and by another relay map when that changes a number: no stranger brings more
+/// than one of these in `canon::RELOAD_AGE`.
 fn next(count: &Count, counts: &Counts, closed: u16, map: u32) -> Next {
     let rule = counted::rule(count);
     let of_this_rule =
         |counted: &Option<Counted>| counted.clone().filter(|counted| counted.rule == rule);
+    let answers = |counted: &Counted| counted.asked == counts.asked.number;
     let (stands, coming) = (of_this_rule(&counts.stands), of_this_rule(&counts.coming));
-    match (stands, coming) {
+    match (stands, coming.filter(answers)) {
         (Some(stands), _) if stands.day < closed => Next::Days(stands),
         (_, Some(coming)) => Next::All(coming),
-        (Some(stands), None) if stands.map == map => Next::Nothing,
-        (Some(stands), None) => Next::Map(stands),
-        (None, None) => Next::All(from_nothing(count, closed, map)),
+        (Some(stands), None) if answers(&stands) && stands.map == map => Next::Nothing,
+        (Some(stands), None) if answers(&stands) => Next::Map(stands),
+        _ => Next::All(from_nothing(count, counts, closed, map)),
     }
 }
 
-/// A count of all with no month done.
-fn from_nothing(count: &Count, closed: u16, map: u32) -> Counted {
+/// A count of all with no month done, for the newest request.
+fn from_nothing(count: &Count, counts: &Counts, closed: u16, map: u32) -> Counted {
     Counted {
         day: closed,
         map,
         rule: counted::rule(count),
+        asked: counts.asked.number,
         ..Counted::default()
     }
 }
@@ -116,7 +109,7 @@ impl Counter<'_> {
             Next::Nothing => return Ok(Piece::Nothing),
             Next::Map(stands) => {
                 if self.moves(count, stands.map, map).await? {
-                    counts.coming = Some(from_nothing(count, self.closed, map));
+                    counts.coming = Some(from_nothing(count, &counts, self.closed, map));
                 } else {
                     counts.stands = Some(Counted { map, ..stands });
                 }
@@ -138,12 +131,15 @@ impl Counter<'_> {
                 };
                 if days.0 <= days.1 {
                     self.fill(count, &mut coming, days, range).await?;
-                    let taken = if counts.stands.is_some() {
-                        counted::taken_from_rows(count)
-                    } else {
-                        counted::taken_from_copies(count)
-                    };
-                    self.keep(count, &mut coming, days, month, &taken).await?;
+                    let is_dropped = |month| counts.asked.drops.contains(&month);
+                    if !month.is_some_and(is_dropped) {
+                        let taken = if counts.stands.is_some() {
+                            counted::taken_from_rows(count)
+                        } else {
+                            counted::taken_from_copies(count)
+                        };
+                        self.keep(count, &mut coming, days, month, &taken).await?;
+                    }
                 }
                 coming.month = month;
                 if let Some(month) = month {
@@ -157,8 +153,8 @@ impl Counter<'_> {
             }
         };
         // A removal says what it takes before it takes the first row, and a statement reads the parts that it opened to
-        // their end: so on the same ground all that was read was whole. Between this look and the write stands no lock:
-        // what another one writes in that moment is lost, so a piece of it is counted again, and `all` asks once more.
+        // their end: so on the same ground all that was read was whole. Between this look and the write stands no lock: a
+        // piece that another one names in that moment is lost, and counted again. A request has a row of its own.
         if counted::ground(self.store, count).await? != ground {
             return Ok(Piece::Again);
         }
@@ -169,42 +165,6 @@ impl Counter<'_> {
             counted::sweep(self.store, count, counted::number(yesterday, 0)).await?;
         }
         Ok(did)
-    }
-
-    /// Asks for a count of all and does it to its end. `tell` hears of each piece, with its time. `Nothing`: another writer
-    /// wrote over the request, so the numbers are of a count that began before it.
-    pub async fn all(
-        &self,
-        count: &Count,
-        before: Before,
-        tell: impl Fn(Piece, Duration),
-    ) -> Result<Piece, Error> {
-        let begins = |counted: Option<Counted>| counted?.fills.first().copied();
-        let known = Counts::read(self.store, count).await?;
-        let known = [known.stands, known.coming].map(begins);
-        self.again(count, before).await?;
-        loop {
-            let start = Instant::now();
-            let did = self.piece(count).await?;
-            tell(did, start.elapsed());
-            if matches!(did, Piece::All | Piece::Nothing) {
-                break;
-            }
-        }
-        let stands = begins(Counts::read(self.store, count).await?.stands);
-        let is_known = stands.is_some() && known.contains(&stands);
-        Ok(if is_known { Piece::Nothing } else { Piece::All })
-    }
-
-    /// Asks for a count of all, which the next pieces do.
-    pub async fn again(&self, count: &Count, before: Before) -> Result<(), Error> {
-        let mut counts = Counts::read(self.store, count).await?;
-        let map = counted::map(self.store).await?;
-        counts.coming = Some(from_nothing(count, self.closed, map));
-        if before == Before::Goes {
-            counts.stands = None;
-        }
-        Ok(counts.write(self.store, count).await?)
     }
 
     /// Whether the relay map `map` changes a number that is by the map `from`.

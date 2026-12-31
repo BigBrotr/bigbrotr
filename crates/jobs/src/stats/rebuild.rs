@@ -101,8 +101,6 @@ pub enum Said {
     Ended,
     /// A prune action removed months while the run read the record: it reads every month again.
     Again,
-    /// Another writer of the table wrote over the request: it is made again, and every month is read again.
-    Crossed,
 }
 
 /// Who hears what a run says.
@@ -456,9 +454,12 @@ pub async fn asked(
         bigbrotr_store::ops::unmigrated(job.store).await?;
         load_map(job, now, tell).await?;
         let session = Session::open(job).await?;
+        if !session.try_lock(&lock_of(name)).await? {
+            return Ok(None);
+        }
         let closed = last_closed(job.store, &session, now).await?;
         let closed = closed.ok_or(Error::NoClosedDay)?;
-        return counts::asked(job, count, drop, closed, tell).await;
+        return counts::asked(job, &session, count, drop, closed, tell).await;
     }
     let ran = told(job, &[name], Removed::Drop(drop), now, k.into(), Some(tell)).await?;
     let Some(mut report) = ran else {

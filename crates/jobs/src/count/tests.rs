@@ -40,8 +40,8 @@ fn a_range_is_cut_down_to_one_event() {
 }
 
 // Property: what a count does next, in each state that a run, a kill or a change of the relay map leaves. The new days go
-// first; a count of all goes on with its own map; another map is looked at last; nothing that stands and another rule begin one. Source of
-// truth: the states written here.
+// first; a count of all goes on with its own map; another map is looked at last. Nothing that stands, another rule and a
+// request that no count answers begin one, also when another one is half done. Source of truth: the states written here.
 #[test]
 fn the_days_go_before_a_count_of_all() {
     let count = COUNTS[0];
@@ -73,5 +73,21 @@ fn the_days_go_before_a_count_of_all() {
         Next::All(half.clone())
     );
     assert_eq!(does(Some(of(10, 1)), None, 2), Next::Map(of(10, 1)));
-    assert_eq!(does(Some(old(of(10, 2))), Some(old(half)), 2), new);
+    assert_eq!(does(Some(old(of(10, 2))), Some(old(half.clone())), 2), new);
+
+    let asked = |of: Counted| Counted { asked: 7, ..of };
+    let does = |stands: Counted, coming: Option<Counted>| {
+        let mut counts = Counts::default();
+        counts.asked.number = 7;
+        (counts.stands, counts.coming) = (Some(stands), coming);
+        next(count, &counts, 10, 2)
+    };
+    let new = Next::All(asked(of(10, 2)));
+    assert_eq!(does(of(10, 2), None), new);
+    assert_eq!(does(of(10, 2), Some(half.clone())), new);
+    assert_eq!(does(of(9, 2), None), Next::Days(of(9, 2)));
+    let half = asked(half);
+    assert_eq!(does(of(10, 2), Some(half.clone())), Next::All(half));
+    assert_eq!(does(asked(of(10, 2)), None), Next::Nothing);
+    assert_eq!(does(asked(of(10, 1)), None), Next::Map(asked(of(10, 1))));
 }

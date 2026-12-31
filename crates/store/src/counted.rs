@@ -2,6 +2,10 @@
 //! statement that wrote it, its fill, and counts once the table `counted` names that number. That row of `counted` is the
 //! one record of how far a table is, so nothing else can say something other than the rows.
 
+use std::collections::BTreeSet;
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
+
 use bigbrotr_core::clock;
 use bigbrotr_core::doc::CountOfAll;
 use bigbrotr_core::questions::{COUNTS, Count, Source};
@@ -76,6 +80,8 @@ pub struct Counted {
     pub rule: u64,
     pub fills: Vec<u64>,
     pub rows: u64,
+    /// The number of the request that this count of all answers (`Asked`).
+    pub asked: u64,
 }
 
 impl Counted {
@@ -96,11 +102,22 @@ pub struct Counts {
     pub stands: Option<Counted>,
     /// A count of all on its way; `None`: there is none, or a part of its rows is lost.
     pub coming: Option<Counted>,
-    /// When the newest of the two was written, Unix ms.
+    pub asked: Asked,
+    /// When the newest of the three was written, Unix ms.
     at: i64,
 }
 
-#[derive(clickhouse::Row, Serialize, Deserialize)]
+/// The newest request of a person for a count of all. No piece writes it, so nothing writes over it: it stands until a count
+/// has answered it, whoever does that.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Asked {
+    /// 0: nobody asked yet.
+    pub number: u64,
+    /// The removed months, as partition values, whose numbers no count has any more.
+    pub drops: BTreeSet<u32>,
+}
+
+#[derive(Default, clickhouse::Row, Serialize, Deserialize)]
 struct Row {
     table: String,
     state: i8,
@@ -111,10 +128,13 @@ struct Row {
     rule: u64,
     fills: Vec<u64>,
     rows: u64,
+    asked: u64,
+    drops: Vec<u32>,
 }
 
 const STANDS: i8 = 1;
 const COMING: i8 = 2;
+const ASKED: i8 = 3;
 
 const RANDOM_BITS: u32 = 47;
 
@@ -134,13 +154,20 @@ pub fn rule(count: &Count) -> u64 {
 
 impl Counts {
     pub async fn read(store: &Store, count: &Count) -> Result<Counts, Error> {
-        let sql = "SELECT table, state, at, day, month, map, rule, fills, rows FROM counted FINAL \
+        let sql = "SELECT table, state, at, day, month, map, rule, fills, rows, asked, drops FROM counted FINAL \
                    WHERE table = ?";
         let rows = store.clickhouse().query(sql).bind(count.table).fetch_all();
         let rows: Vec<Row> = rows.await.map_err(ch_error("read what counts"))?;
         let mut counts = Counts::default();
         for row in rows {
             counts.at = counts.at.max(row.at);
+            if row.state == ASKED {
+                counts.asked = Asked {
+                    number: row.asked,
+                    drops: row.drops.into_iter().collect(),
+                };
+                continue;
+            }
             let here = rows_of(store, count, &row.fills).await?;
             if row.day == 0 || here != row.rows {
                 continue;
@@ -152,6 +179,7 @@ impl Counts {
                 rule: row.rule,
                 fills: row.fills,
                 rows: row.rows,
+                asked: row.asked,
             });
             match row.state {
                 STANDS => counts.stands = counted,
@@ -161,10 +189,31 @@ impl Counts {
         Ok(counts)
     }
 
-    /// Writes both as they are now, in one block: a reader sees the numbers before it or those after it.
+    /// Asks for a count of all, without the numbers of the removed months `drops`: they are gone for good, also when a
+    /// later request comes before a count has answered this one.
+    pub async fn ask(store: &Store, count: &Count, drops: &[u32]) -> Result<(), Error> {
+        let mut counts = Counts::read(store, count).await?;
+        counts.asked.drops.extend(drops);
+        let asked = Row {
+            table: count.table.to_owned(),
+            state: ASKED,
+            at: counts.next_at(),
+            asked: number(clock::now_ms(), RandomState::new().hash_one(drops)),
+            drops: counts.asked.drops.into_iter().collect(),
+            ..Row::default()
+        };
+        let sent = store.clickhouse().insert("counted", &[&asked], &[]).await;
+        sent.map_err(ch_error(format!("ask for a count of {}", count.table)))
+    }
+
+    /// The time of a new row: behind the last one also when the clock was set back since.
+    fn next_at(&self) -> i64 {
+        clock::now_ms().max(self.at + 1)
+    }
+
+    /// Writes what stands and what comes, in one block: a reader sees the numbers before it or those after it.
     pub async fn write(&mut self, store: &Store, count: &Count) -> Result<(), Error> {
-        // Behind the last row also when the clock was set back since.
-        self.at = clock::now_ms().max(self.at + 1);
+        self.at = self.next_at();
         let row = |state, counted: &Option<Counted>| {
             let of = counted.clone().unwrap_or_default();
             Row {
@@ -177,6 +226,8 @@ impl Counts {
                 rule: of.rule,
                 fills: of.fills,
                 rows: of.rows,
+                asked: of.asked,
+                drops: Vec::new(),
             }
         };
         let (stands, coming) = (row(STANDS, &self.stands), row(COMING, &self.coming));
