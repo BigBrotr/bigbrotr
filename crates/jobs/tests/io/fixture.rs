@@ -1073,31 +1073,39 @@ pub(crate) fn files(root: &Path) -> Vec<String> {
 /// The rows of `sql` in DuckDB, started in the folder `dir` as its reader starts it, after `views.sql`: one line per
 /// row, the cells joined by a comma, in the order in which DuckDB gives them.
 pub(crate) fn duckdb(dir: &Path, sql: &str) -> Vec<String> {
-    let out = Command::new("duckdb")
+    answers(dir, &[sql.to_owned()]).remove(0)
+}
+
+/// The rows of each of `sqls`, as `duckdb` gives them, from one start: each start makes the views again, half a second.
+pub(crate) fn answers(dir: &Path, sqls: &[String]) -> Vec<Vec<String>> {
+    const END: &str = "end_of_an_answer";
+    let mut duckdb = Command::new("duckdb");
+    duckdb
         .current_dir(dir)
-        .args([
-            "-no-agent",
-            "-csv",
-            "-noheader",
-            "-init",
-            "views.sql",
-            "-c",
-            "SET TimeZone = 'UTC'",
-            "-c",
-            sql,
-        ])
-        .output()
-        .expect("duckdb is missing");
+        .args(["-no-agent", "-csv", "-noheader", "-init", "views.sql"])
+        .args(["-c", "SET TimeZone = 'UTC'"]);
+    let end = format!("SELECT '{END}'");
+    for sql in sqls {
+        duckdb.args(["-c", sql, "-c", &end]);
+    }
+    let out = duckdb.output().expect("duckdb is missing");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success() && !err.contains("Error"),
-        "{sql}: {err}"
+        "{sqls:?}: {err}"
     );
-    String::from_utf8(out.stdout)
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
-        .collect()
+    let text = String::from_utf8(out.stdout).unwrap();
+    let mut answers = vec![Vec::new()];
+    for line in text.lines() {
+        if line == END {
+            answers.push(Vec::new());
+        } else {
+            answers.last_mut().unwrap().push(line.to_owned());
+        }
+    }
+    assert_eq!(answers.pop(), Some(Vec::new()), "{sqls:?}");
+    assert_eq!(answers.len(), sqls.len(), "{sqls:?}");
+    answers
 }
 
 /// The rows of `sql`, whose order says nothing, sorted.

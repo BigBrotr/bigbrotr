@@ -38,6 +38,8 @@ bigbrotr-query.workspace = true
 bigbrotr-replay.workspace = true
 # TempDb (docs/spec/code.md#integration).
 bigbrotr-store = { workspace = true, features = ["testkit"] }
+# The exports of one record at once.
+futures-util.workspace = true
 # The event check of another implementation, for the signed events of an export.
 nostr.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

@@ -24,14 +24,16 @@ use bigbrotr_store::ops::rebuild::{self, Step};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::{Error as StoreError, Store};
 use clap::Parser;
+use futures_util::future::join_all;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 
 use crate::fixture::{
     self, CUT, CUT_END, Dir, EVENT_LINE, Installation, NOON, NOV, NPUB, OCT, OLD, SECRET, SPANS,
-    Seen, Stored, TODAY, close_day, command, day, duckdb, exec, export, export_beside, export_of,
-    files, observatory, put_events, put_sightings, rows, sorted, stored, sums_hold,
+    Seen, Stored, TODAY, beside_collect, close_day, command, day, duckdb, exec, export,
+    export_beside, export_of, files, observatory, put_events, put_sightings, rows, sorted, stored,
+    sums_hold,
 };
 use crate::import;
 use crate::rig::{B, DAY, Ev, ONE, Rig, T, after as end_of};
@@ -75,8 +77,10 @@ fn valid(folder: &Path) {
 
 /// The events of a folder by id, from the files.
 fn ids(folder: &Path) -> Vec<String> {
-    rows(folder, "SELECT id FROM read_parquet('events/**/*.parquet')")
+    rows(folder, IDS)
 }
+
+const IDS: &str = "SELECT id FROM read_parquet('events/**/*.parquet')";
 
 /// The rows of a file of sightings, one line each.
 const SEEN_LINE: &str = "concat_ws('|', id, url, relay, method, access, coalesce(CAST(import_id AS VARCHAR), '-'), \
@@ -928,7 +932,8 @@ async fn refusals() {
 
 // Property: a filter selects the events of its kinds in its window, both ends included, and of a relay under each of
 // its URLs; the sightings follow it, the sessions that overlap it too, and the manifest names it. A filter that no row
-// meets gives a complete folder whose views read and hold nothing. Source of truth: the fixture.
+// meets gives a complete folder whose views read and hold nothing. The exports run at once, beside a collect. Source of
+// truth: the fixture.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn filters() {
     let db = fixture::record().await;
@@ -1003,9 +1008,10 @@ async fn filters() {
             "1,2,3,4",
         ),
     ];
-    for (name, cmd, holds, sessions) in cases {
-        let relay = cmd.relay.clone();
-        let (manifest, said) = export(&db, cmd).await.unwrap();
+    let exports = cases.iter().map(|(_, cmd, ..)| export(&db, cmd.clone()));
+    let done = beside_collect(&db, join_all(exports)).await;
+    for ((name, cmd, holds, sessions), done) in cases.into_iter().zip(done) {
+        let (manifest, said) = done.unwrap();
         let manifest = manifest.unwrap();
         let folder = dir.join(name);
         valid(&folder);
@@ -1035,40 +1041,7 @@ async fn filters() {
             "secret" => assert_eq!(manifest.filter.relay.as_deref(), Some(SECRET)),
             _ => {}
         }
-        assert_eq!(
-            ids(&folder),
-            sorted(held.iter().map(|(_, e)| e.id()).collect()),
-            "{name}"
-        );
-        let of_relay = |s: &Seen| match relay.as_deref() {
-            None => true,
-            Some(SECRET) => s.relay == 3,
-            Some(_) => [1, 2].contains(&s.relay),
-        };
-        let seen: Vec<String> = held
-            .iter()
-            .flat_map(|(n, e)| {
-                fixture::sightings(*n, e)
-                    .into_iter()
-                    .filter(of_relay)
-                    .map(move |s| seen_line(e, &s))
-            })
-            .collect();
-        let read = format!("SELECT {SEEN_LINE} FROM read_parquet('sightings/**/*.parquet')");
-        assert_eq!(rows(&folder, &read), sorted(seen), "{name}");
-        assert_eq!(
-            duckdb(
-                &folder,
-                "SELECT coalesce(string_agg(id, ',' ORDER BY id), '-') FROM bb.session"
-            ),
-            [if sessions.contains(',') {
-                format!("\"{sessions}\"")
-            } else {
-                sessions.to_owned()
-            }],
-            "{name}"
-        );
-        for (view, empty) in [
+        let views = [
             ("bb.event", held.is_empty()),
             ("bb.sighting", held.is_empty()),
             ("bb.relay", false),
@@ -1088,12 +1061,46 @@ async fn filters() {
             ("bb.author_day", held.is_empty()),
             ("bb.active_authors", held.is_empty()),
             ("bb.author_relay", held.is_empty()),
-        ] {
-            assert_eq!(
-                duckdb(&folder, &format!("SELECT count(*) = 0 FROM {view}")),
-                [empty.to_string()],
-                "{name} {view}"
-            );
+        ];
+        let mut asked = vec![
+            IDS.to_owned(),
+            format!("SELECT {SEEN_LINE} FROM read_parquet('sightings/**/*.parquet')"),
+            "SELECT coalesce(string_agg(id, ',' ORDER BY id), '-') FROM bb.session".to_owned(),
+        ];
+        asked.extend(views.map(|(view, _)| format!("SELECT count(*) = 0 FROM {view}")));
+        let mut answers = fixture::answers(&folder, &asked).into_iter();
+        let mut answer = || answers.next().unwrap();
+        assert_eq!(
+            sorted(answer()),
+            sorted(held.iter().map(|(_, e)| e.id()).collect()),
+            "{name}"
+        );
+        let of_relay = |s: &Seen| match cmd.relay.as_deref() {
+            None => true,
+            Some(SECRET) => s.relay == 3,
+            Some(_) => [1, 2].contains(&s.relay),
+        };
+        let seen: Vec<String> = held
+            .iter()
+            .flat_map(|(n, e)| {
+                fixture::sightings(*n, e)
+                    .into_iter()
+                    .filter(of_relay)
+                    .map(move |s| seen_line(e, &s))
+            })
+            .collect();
+        assert_eq!(sorted(answer()), sorted(seen), "{name}");
+        assert_eq!(
+            answer(),
+            [if sessions.contains(',') {
+                format!("\"{sessions}\"")
+            } else {
+                sessions.to_owned()
+            }],
+            "{name}"
+        );
+        for (view, empty) in views {
+            assert_eq!(answer(), [empty.to_string()], "{name} {view}");
         }
     }
 }
@@ -3114,17 +3121,37 @@ fn secret_of_the_path() -> &'static str {
     SECRET.rsplit_once('/').unwrap().1
 }
 
-/// Every file of a folder as text, by its path: a Parquet file as one JSON line per row.
+/// Every file of a folder as text, by its path: a Parquet file as one JSON line per row. One start of DuckDB reads them
+/// all, each line after the path of its file.
 fn texts(folder: &Path) -> Vec<(String, String)> {
     let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
-    files(folder)
+    let files = files(folder);
+    let parquet = files.iter().filter(|path| path.ends_with(".parquet"));
+    let rows: Vec<String> = parquet
+        .map(|path| format!("SELECT '{path} ' || to_json(t) FROM '{path}' AS t"))
+        .collect();
+    let sql = format!(
+        "COPY ({}) TO '/dev/stdout' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t')",
+        rows.join(" UNION ALL ")
+    );
+    let mut lines: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for line in duckdb(folder, &sql) {
+        let (path, row) = line.split_once(' ').unwrap();
+        lines
+            .entry(path.to_owned())
+            .or_default()
+            .push(row.to_owned());
+    }
+    files
         .into_iter()
         .map(|path| {
-            let sql = format!("COPY (SELECT to_json(t) FROM '{path}' AS t) TO '/dev/stdout' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t')");
             let content = match path.rsplit_once('.').map(|(_, end)| end) {
-                Some("parquet") => duckdb(folder, &sql).join("\n"),
+                Some("parquet") => lines.remove(&path).unwrap_or_default().join("\n"),
                 Some("zst") => {
-                    let out = Command::new("zstd").arg("-dc").arg(folder.join(&path)).output();
+                    let out = Command::new("zstd")
+                        .arg("-dc")
+                        .arg(folder.join(&path))
+                        .output();
                     text(out.unwrap().stdout)
                 }
                 _ => text(std::fs::read(folder.join(&path)).unwrap()),
@@ -3151,13 +3178,21 @@ async fn public_leaves_out() {
         ..command(&dir.join(out))
     };
     let inbox = format!("{SECRET}/inbox");
-    for (out, relay, form, replaced) in [
+    let publics = [
         ("one", Some(SECRET), Form::Parquet, 2),
         ("lines", Some(inbox.as_str()), Form::Jsonl, 2),
         // with the alias
         ("all", None, Form::Parquet, 3),
-    ] {
-        let (manifest, said) = export(&db, of(out, relay, form)).await.unwrap();
+    ];
+    let whole = ExportCmd {
+        public: false,
+        ..of("whole", None, Form::Parquet)
+    };
+    let cmds = publics.map(|(out, relay, form, _)| of(out, relay, form));
+    let exports = cmds.into_iter().chain([whole]).map(|cmd| export(&db, cmd));
+    let mut done = beside_collect(&db, join_all(exports)).await.into_iter();
+    for (out, relay, _, replaced) in publics {
+        let (manifest, said) = done.next().unwrap().unwrap();
         let manifest = manifest.unwrap();
         let folder = dir.join(out);
         valid(&folder);
@@ -3201,11 +3236,7 @@ async fn public_leaves_out() {
         );
         assert_eq!(named, BTreeSet::new(), "{out}");
     }
-    let whole = ExportCmd {
-        public: false,
-        ..of("whole", None, Form::Parquet)
-    };
-    export(&db, whole).await.unwrap();
+    done.next().unwrap().unwrap();
     let [whole, all] = ["whole", "all"].map(|out| dir.join(out));
     let named: BTreeSet<String> = texts(&whole)
         .into_iter()
@@ -3236,22 +3267,26 @@ async fn public_leaves_out() {
     );
 
     // The search of the public folders proves a column only when the record has the path in it.
-    for (table, urls, words, _) in TEXTS {
-        for column in [urls, words].iter().flat_map(|l| l.split(' ')) {
-            if column.is_empty() {
-                continue;
-            }
-            let count = format!(
-                "SELECT count(*) > 0 FROM '{table}/**/*.parquet' WHERE contains(lower({column}), '{token}')"
-            );
-            let [there, here] = [&whole, &all].map(|folder| duckdb(folder, &count));
-            assert_eq!(
-                (there, here),
-                (vec!["true".to_owned()], vec!["false".to_owned()]),
-                "{table}.{column}"
-            );
-        }
-    }
+    let columns: Vec<(&str, &str)> = (TEXTS.iter())
+        .flat_map(|(table, urls, words, _)| {
+            let columns = [*urls, *words].into_iter().flat_map(|l| l.split(' '));
+            columns.map(|column| (*table, column))
+        })
+        .filter(|(_, column)| !column.is_empty())
+        .collect();
+    let found = columns.iter().map(|(table, column)| {
+        format!(
+            "SELECT '{table}.{column}', count(*) > 0 FROM '{table}/**/*.parquet' \
+             WHERE contains(lower({column}), '{token}')"
+        )
+    });
+    let found = found.collect::<Vec<_>>().join(" UNION ALL ");
+    let each = |is_there: bool| {
+        let each = columns.iter();
+        sorted(each.map(|(t, c)| format!("{t}.{c},{is_there}")).collect())
+    };
+    assert_eq!(rows(&whole, &found), each(true));
+    assert_eq!(rows(&all, &found), each(false));
 
     // DuckDB quotes a cell that holds `…`
     let rows = |folder: &Path, sql: &str| -> Vec<String> {
@@ -3325,7 +3360,7 @@ async fn public_leaves_out() {
         "SELECT count(*) FROM bb.sighting WHERE id = '{first}' AND relay = 'wss://a.example' AND method = 'req'"
     );
     assert_eq!(duckdb(&all, &on_a), ["1"]);
-    for (view, key, count) in [
+    let counts = [
         ("bb.relay_day('')", "relay, day", "events"),
         ("bb.relay_kind_month('')", "relay, month, kind", "events"),
         ("bb.relay_lag", "relay, month, from_ms, to_ms", "events"),
@@ -3338,23 +3373,23 @@ async fn public_leaves_out() {
             "unexplained",
         ),
         ("bb.relay_removal_month", "relay, month", "audited"),
-    ] {
-        let secret = |folder: &Path, url: &str, times: u8| {
-            rows(
-                folder,
-                &format!("SELECT {key}, {times} * {count} FROM {view} WHERE relay = '{url}'"),
-            )
-        };
-        let counts = secret(&all, HIDDEN, 1);
-        assert!(!counts.is_empty());
-        assert_eq!(
-            counts,
-            secret(&whole, SECRET, 2)
-                .iter()
-                .map(|l| l.replace(SECRET, HIDDEN))
-                .collect::<Vec<_>>(),
-            "{view}"
-        );
+    ];
+    let secret = |folder: &Path, url: &str, times: u8| {
+        let asked = counts.map(|(view, key, count)| {
+            format!("SELECT {key}, {times} * {count} FROM {view} WHERE relay = '{url}'")
+        });
+        fixture::answers(folder, &asked)
+    };
+    let shown = |rows: Vec<String>| {
+        let shown = rows
+            .iter()
+            .map(|l| l.replace('"', "").replace(SECRET, HIDDEN));
+        sorted(shown.collect())
+    };
+    let of_whole = secret(&whole, SECRET, 2);
+    for (((view, ..), all), whole) in counts.iter().zip(secret(&all, HIDDEN, 1)).zip(of_whole) {
+        assert!(!all.is_empty());
+        assert_eq!(shown(all), shown(whole), "{view}");
     }
 }
 

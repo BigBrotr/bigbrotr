@@ -323,6 +323,7 @@ dependencies = [
  "bigbrotr-store",
  "clap",
  "clickhouse",
+ "futures-util",
  "hex",
  "nostr",
  "schemars",
