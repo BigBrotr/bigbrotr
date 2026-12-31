@@ -298,7 +298,8 @@ async fn a_refusal_is_no_proof() {
         let live = "SELECT count() FROM sessions FINAL WHERE method = 'live' AND ended > started";
         assert_eq!(count(&db, live).await, 0, "start {start}");
         db.postgres_now(
-            "UPDATE relay_status SET broad_filters_refused = true, probed_at = now() - interval '8 days'",
+            "UPDATE relay_status SET broad_filters_refused = true, probed_at = now() - interval '8 days', \
+             probe_again_at = NULL",
         );
     }
 }
