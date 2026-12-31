@@ -66,26 +66,18 @@ impl Query {
         let mut keys: Vec<[u8; 32]> = keys.collect();
         keys.sort_unstable();
         keys.dedup();
-        let rest = rest.half();
-        let read = async {
-            let mut of = HashMap::new();
+        let mut of = HashMap::new();
+        let read = rest.extra(async |rest| {
             for keys in keys.chunks(TERMS.into()) {
                 of.extend(self.names_of(keys, rest).await?);
             }
-            let word = if of.len() == keys.len() {
-                None
-            } else {
-                self.nameless(rest).await?
-            };
-            Ok(Names { of, word })
-        };
-        match rest.within(read).await {
-            Err(e) if e.limit().is_some() => Ok(Names {
-                of: HashMap::new(),
-                word: Some(MissingWord::OverBudget),
-            }),
-            read => read,
-        }
+            match of.len() == keys.len() {
+                true => Ok(None),
+                false => self.nameless(rest).await,
+            }
+        });
+        let word = read.await?.unwrap_or_else(Some);
+        Ok(Names { of, word })
     }
 
     /// Why nobody can say that a key without a name declares none.

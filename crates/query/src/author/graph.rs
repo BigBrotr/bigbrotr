@@ -129,7 +129,10 @@ impl Author<'_> {
                 let of_run = ranked.as_ref().map(|(_, counted)| *counted);
                 let from = of_run.zip(run.map(|run| run.started_ms));
                 let counts = self.counts(cut, run.is_some(), from, doc.events.is_some(), periods);
-                self.fitting(counts).await.map_err(&failed)?
+                self.rest
+                    .extra(async |_| counts.await)
+                    .await
+                    .map_err(&failed)?
             }
             None => Err(MissingWord::NotYet),
         };
@@ -137,7 +140,8 @@ impl Author<'_> {
             _ if doc.one_time_key => Err(MissingWord::NotMeasured),
             Some(day) => {
                 let change = self.follows_change(day, periods);
-                let change = self.fitting(change).await.map_err(&failed)?;
+                let change = self.rest.extra(async |_| change.await);
+                let change = change.await.map_err(&failed)?;
                 change.flatten()
             }
             None => Err(MissingWord::NotYet),
@@ -160,19 +164,6 @@ impl Author<'_> {
             follows_change: follows_change.ok(),
             missing,
         })
-    }
-
-    /// A part of the document, or its word when its read passes the budget of the request: a part that grows with the
-    /// followers of the key takes no other part with it.
-    async fn fitting<T>(
-        &self,
-        read: impl Future<Output = Result<T, LookupError>>,
-    ) -> Result<Result<T, MissingWord>, LookupError> {
-        match self.rest.within(read).await {
-            Ok(part) => Ok(Ok(part)),
-            Err(e) if e.limit().is_some() => Ok(Err(MissingWord::OverBudget)),
-            Err(e) => Err(e),
-        }
     }
 
     /// The key in `run`, with the counts that the run took at its cut; none: it is not in the graph.

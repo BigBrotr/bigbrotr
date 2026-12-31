@@ -559,7 +559,7 @@ const OFF_DAYS: &str = "SELECT toUInt16(arrayJoin(range(intDiv(greatest(start, 0
 
 /// The bodies that have a sighting by their insert day and their month, as a filter of `events`: collect writes none on
 /// a day of `OFF_DAYS`, and `prune --provenance` removed those of its months (docs/spec/data.md#write-chain). The ones
-/// that `prune --import` kept with none all the same are in `prune_kept` (`prune::kept`).
+/// that a prune left with none all the same are in `prune_kept` (`prune::kept`).
 fn sighted() -> String {
     format!(
         "ins NOT IN ({OFF_DAYS}) AND _partition_id NOT IN ( \
