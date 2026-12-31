@@ -41,11 +41,11 @@ async fn winners(db: &TempDb, rows: &[Ev]) {
     }
 }
 
-/// Whether `e` has the version that `current` says: the newest of `known`, or one that is newer than all of them.
-fn stands(e: &Ev, known: &[Ev]) -> bool {
+/// Whether no version of `all` replaces `e`.
+fn stands(e: &Ev, all: &[Ev]) -> bool {
     let d = |e: &Ev| e.tags.iter().find(|t| t[0] == "d").cloned();
     !matches!(e.kind, 0 | 30023)
-        || !known.iter().any(|k| {
+        || !all.iter().any(|k| {
             (k.kind, k.pubkey, d(k)) == (e.kind, e.pubkey, d(e))
                 && (k.created_at, Reverse(&k.id)) > (e.created_at, Reverse(&e.id))
         })
@@ -185,7 +185,8 @@ async fn one_set() {
         ),
         (&one, Vec::new()),
     ];
-    assert!(cases[1].1.len() > 4 && cases[0].1.len() < rows.len() - 10);
+    // one profile for each of the four authors
+    assert!(cases[1].1.len() == 4 && cases[0].1.len() < rows.len() - 10);
     for q in [query(&db).await, anonymous(&db).await] {
         for (json, want) in &cases {
             assert_eq!(&pages(&q, json, 7).await, want, "{json}");

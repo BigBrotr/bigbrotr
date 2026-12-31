@@ -785,7 +785,10 @@ async fn a_list_is_cut_by_the_length_of_its_text() {
         (
             30_023,
             hex_of(2, n % 7),
-            format!("{}{n}", "k".repeat(n as usize % 296)),
+            format!(
+                "{n}{}",
+                &"k".repeat(295)[usize::try_from(n % 296).unwrap()..]
+            ),
         )
     });
     let authors = (0..2_000).map(|n| (0, hex_of(3, n), String::new()));

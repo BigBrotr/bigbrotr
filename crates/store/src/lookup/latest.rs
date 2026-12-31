@@ -38,7 +38,7 @@ pub fn at_once(of: &[Coordinate]) -> usize {
     let fits = |c: &&Coordinate| {
         // the key in `current` and in `events`; of an address also its hash and its rows in `tags` and `by_arrival`
         text += match c.kind.class() {
-            Some(KindClass::Addressable) => 440 + 2 * is_text("value", &c.d, 0).len(),
+            Some(KindClass::Addressable) => 410 + 2 * is_text("value", &c.d, 0).len(),
             _ => 200,
         };
         text <= 250_000

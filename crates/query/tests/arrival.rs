@@ -1485,8 +1485,8 @@ async fn a_page_over_many_months() {
 }
 
 // Property: a page of the tail takes the same statements whatever its events are, so that it follows what arrives: the
-// rows, the bodies, and for those that have versions the last closed day and the current ones, where addresses take a look
-// at how many events their authors have. It has up to 500 events of any number of
+// rows, the bodies, and for those that have versions the last closed day, beside the current versions of the page in one
+// read of the store, which is not counted here. It has up to 500 events of any number of
 // epochs, or as many as its bytes hold, and no event comes twice. Source of truth: `system.query_log`, as admin, and the
 // epochs written here.
 #[tokio::test]
@@ -1501,8 +1501,7 @@ async fn a_page_of_the_tail_has_few_statements() {
         (1, 1, 1, 1, 1, 2),
         (1, 20, 5, 1, 1, 2),
         (1, 1, 1_200, 1, 3, 2),
-        (0, 1, 97, 1, 1, 4),
-        (30_023, 1, 1_200, 1, 3, 5),
+        (30_023, 1, 1_200, 1, 3, 3),
         (1, 1, 600, 10_000, 7, 2),
     ] {
         let what = format!("{epochs} epochs with {n} of kind {kind}, {bytes} bytes each");

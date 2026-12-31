@@ -997,8 +997,8 @@ async fn limits_run() {
         }
     }
 
-    // A budget that holds the marks of one part but not of 16: each of their 2 reads has an estimate first, beside the 2 of
-    // the bodies.
+    // A budget that holds the marks of one part but not of 16: each of their 2 reads has an estimate first, beside the last
+    // closed day and the 2 of the bodies.
     let f = filter(&format!(
         r#"{{"coordinates": [{}], "limit": 500}}"#,
         list.join(", ")
@@ -1009,7 +1009,11 @@ async fn limits_run() {
     let sent = sent.all_so_far(&db).await;
     let estimates = sent.iter().filter(|r| r.sql.starts_with("EXPLAIN"));
     let estimates = estimates.count();
-    assert_eq!((sent.len() - estimates, estimates), (2 + 2, 2), "{sent:?}");
+    assert_eq!(
+        (sent.len() - estimates, estimates),
+        (1 + 2 + 2, 2),
+        "{sent:?}"
+    );
 }
 
 /// `n` bodies of kind 1 by A1, one a second from T0, and their locators.
