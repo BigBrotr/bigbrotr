@@ -4,7 +4,7 @@
 //! through the dial guard with the addresses of the engines refused, and through the per-relay and per-host budget
 //! of `net::addr`, as the actors of collect. Before the probe every check of the census runs on the relay once
 //! (`census::by_hand`), and a relay whose `open` failed gets no probe: no second connection to a relay that is down.
-//! The ids of step 4 (`step_ids`) and the row of a result (`row`) are those of the probe of collect too.
+//! The ids of step 4 (`StepIds`) and the row of a result (`row`) are those of the probe of collect too.
 //!
 //! The budget of new connections that collect, the census and the CLI share (docs/spec/collect.md#limits): before its
 //! first dial the command reads the pause of the host and the budgets of the relay and of its host, then counts that
@@ -15,6 +15,7 @@
 //! the row of the relay unless a collect uses it (`in_use`). No `checks` row: a check counts for the health of a relay
 //! only in a round of the census.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::net::IpAddr;
@@ -78,7 +79,7 @@ const AGAIN: Duration = Duration::from_secs(7 * 86_400);
 /// And this long after one whose step 4 had no id to ask (start value): by then the ids of a first start are on many
 /// relays.
 const AGAIN_NO_IDS: Duration = Duration::from_secs(3_600);
-/// Step 4 asks the newest known id with `created_at` at most this far before now: step 3 asked nothing newer
+/// The ids of `Popular` have a `created_at` at most this far before now: step 3 asked nothing newer
 /// (docs/spec/collect.md#class).
 const BEFORE_S: u64 = 3_600;
 /// The ids of `Popular` (start value): five samples, so that a relay cannot know the ones that it is asked.
@@ -87,6 +88,8 @@ const POPULAR: usize = 100;
 const POPULAR_FIRST: Duration = Duration::from_secs(5);
 /// The longest one (start value).
 const POPULAR_KEPT: Duration = Duration::from_secs(3_600);
+/// One read of the ids that the relays gave holds for this long (start value).
+const GIVEN_KEPT: Duration = Duration::from_secs(300);
 
 /// The probe gives up after this long with no class (exit 1). A silent relay ends each step at its open timeout (10 s)
 /// and silence (30 s), 160 s for four steps. A relay that keeps a step alive with bytes and never ends it, or a NIP-77
@@ -462,9 +465,8 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
             return Ok(Err((NoClass::Interrupted, counts.is_some())));
         };
         let seed = RandomState::new().hash_one(url.as_str());
-        let ids = step_ids((&store, &Popular::default()), relay, now, seed)
-            .await
-            .map_err(Fail::Store)?;
+        let ids = StepIds::default().of(&store, relay, now, seed).await;
+        let ids = ids.map_err(Fail::Store)?;
         let policy = config.kinds.policy();
         let kinds = store.record_kinds().await.map_err(Fail::Store)?;
         let roles = budget.role_statuses().await.map_err(Fail::Store)?;
@@ -648,7 +650,7 @@ async fn in_use(store: &Store, global: &Global, url: &RelayUrl) -> Result<bool, 
 
 /// The most replicated ids of the last 24 h, for every relay that gave nothing here (docs/spec/collect.md#class, step 4).
 #[derive(Default)]
-pub(crate) struct Popular(tokio::sync::Mutex<Option<PopularRead>>);
+struct Popular(tokio::sync::Mutex<Option<PopularRead>>);
 
 struct PopularRead {
     ids: Vec<samples::Known>,
@@ -687,22 +689,51 @@ impl Popular {
     }
 }
 
-/// The ids that step 4 of a probe of `relay` at `now` asks (docs/spec/collect.md#class): the newest id that the relay
-/// gave here with `created_at` at or below `now` - 1 h; of a relay that gave none, or of one that the registry does
-/// not hold (`None`), those of `popular`. `seed` must be one that the relay cannot guess.
-pub(crate) async fn step_ids(
-    (store, popular): (&Store, &Popular),
-    relay: Option<RelayId>,
-    now: SystemTime,
-    seed: u64,
-) -> Result<Vec<EventId>, Error> {
-    let until = unix_s(now).saturating_sub(BEFORE_S);
-    if let Some(relay) = relay
-        && let Some(id) = store.newest_id(relay, until).await?
-    {
-        return Ok(vec![id]);
+/// The ids that step 4 of a probe asks (docs/spec/collect.md#class), for every relay.
+#[derive(Default)]
+pub(crate) struct StepIds {
+    popular: Popular,
+    given: tokio::sync::Mutex<Option<GivenRead>>,
+}
+
+/// An id that each relay gave here, as `Store::given_ids` read it at `at`.
+struct GivenRead {
+    ids: HashMap<RelayId, Option<EventId>>,
+    at: SystemTime,
+}
+
+impl StepIds {
+    /// Those for `relay` at `now`: the ones of `popular`, and before them one that the relay gave here, when it gave any (a
+    /// `relay` of `None` is not in the registry). Never that one alone: the relay can have deleted it since, and an id that it
+    /// does not serve would then pass for "it holds nothing". One read is for all relays and holds for `GIVEN_KEPT`: at a
+    /// start every relay can wait for its probe. `seed` must be one that the relay cannot guess.
+    pub(crate) async fn of(
+        &self,
+        store: &Store,
+        relay: Option<RelayId>,
+        now: SystemTime,
+        seed: u64,
+    ) -> Result<Vec<EventId>, Error> {
+        let mut ids = self.popular.sample(store, now, seed).await?;
+        let Some(relay) = relay else {
+            return Ok(ids);
+        };
+        let mut read = self.given.lock().await;
+        // A clock that was set back makes it old too.
+        let holds = |r: &&GivenRead| now.duration_since(r.at).is_ok_and(|s| s < GIVEN_KEPT);
+        if read.as_ref().filter(holds).is_none() {
+            let given = store.given_ids().await?;
+            *read = Some(GivenRead {
+                ids: given,
+                at: now,
+            });
+        }
+        if let Some(id) = read.as_ref().and_then(|r| *r.ids.get(&relay)?) {
+            ids.retain(|other| *other != id);
+            ids.insert(0, id);
+        }
+        Ok(ids)
     }
-    popular.sample(store, now, seed).await
 }
 
 /// The time from a probe with this broad-filters flag to the next one. With `provenance` off the record says of no relay
@@ -1644,8 +1675,8 @@ pub(crate) mod tests {
     use tokio::time::Instant;
 
     use super::{
-        Asking, CanaryDoc, Checked, DEADLINE, Host, NoClass, POPULAR, Popular, ProbeDoc, Sent,
-        admitted, document, guarded, probe, step_ids, without_class,
+        Asking, CanaryDoc, Checked, DEADLINE, Host, NoClass, POPULAR, ProbeDoc, Sent, StepIds,
+        admitted, document, guarded, probe, without_class,
     };
     use crate::cli::Style;
     use crate::collect::history::tests::sightings_by_writer;
@@ -1999,10 +2030,10 @@ pub(crate) mod tests {
     }
 
     // Property: a relay that gave this installation only replaceable and addressable events, and that answers every broad
-    // filter with an empty EOSE and serves by id, is flagged `broad filters refused`: step 4 asks the newest event that it
-    // gave, whatever its kind, and not an id of another relay, which it does not hold. Not flagged, it would get live
+    // filter with an empty EOSE and serves by id, is flagged `broad filters refused`: step 4 asks an event that it
+    // gave, whatever its kind, before the ids of other relays, which it does not hold. Not flagged, it would get live
     // sessions and walks that claim what it never sent. Source of truth: the replay mode `EmptyAnswer`, the ids of its
-    // corpus and docs/spec/collect.md#class, step 4 ("the newest known id of that relay").
+    // corpus and docs/spec/collect.md#class, step 4 ("an id that the relay gave here").
     #[tokio::test]
     async fn broad_filters_refused_with_versions_only() {
         let db = TempDb::new().await;
@@ -2022,14 +2053,9 @@ pub(crate) mod tests {
         let copies: Vec<(&Event, RelayId)> = of_own.chain(of_other).collect();
         sightings_by_writer(&db, &copies).await;
         let store = db.store_as("collect").await;
-        let ids = step_ids(
-            (&store, &Popular::default()),
-            Some(relays[0]),
-            SystemTime::now(),
-            7,
-        )
-        .await
-        .unwrap();
+        let step = StepIds::default();
+        let ids = step.of(&store, Some(relays[0]), SystemTime::now(), 7);
+        let ids = ids.await.unwrap();
         let newest = versions[3].id;
 
         let hostile = Some(Hostile::EmptyAnswer);
@@ -2039,7 +2065,7 @@ pub(crate) mod tests {
             (got.class, got.broad_filters_refused),
             (Some(Class::Live), Some(true))
         );
-        assert_eq!(ids, [newest]);
+        assert_eq!(ids[0], newest);
     }
 
     // Property: the relays that gave nothing here are asked 20 of the 100 most replicated ids of the last day, others for each
@@ -2056,14 +2082,10 @@ pub(crate) mod tests {
             of.push(db.store().relay_id(&url, "operator").await.unwrap());
         }
         let store = db.store_as("collect").await;
-        let popular = Popular::default();
+        let ids = StepIds::default();
         let start = SystemTime::now();
         let at = |s: u64| start + Duration::from_secs(s);
-        let ask = async |s: u64, seed: u64| {
-            step_ids((&store, &popular), None, at(s), seed)
-                .await
-                .unwrap()
-        };
+        let ask = async |s: u64, seed: u64| ids.of(&store, None, at(s), seed).await.unwrap();
         for s in [0, 5, 10] {
             assert_eq!(ask(s, 1).await, []);
         }

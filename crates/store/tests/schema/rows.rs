@@ -358,6 +358,7 @@ pub(crate) fn full_tick(relay: i32) -> Tick {
         live_rate: Some(12.5),
         live_event_at: Some(t(DAY_START - 2)),
         live_filter: Some(ReqFilter::Known),
+        given_at: Some(1_796_767_200),
         bucket: Some(0.5),
         read_pause_ms: Some(250),
         credit_bytes: Some(1 << 20),
