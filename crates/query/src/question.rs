@@ -2,7 +2,9 @@
 //! statement of the question, which says what it counted by: with another name the answer begins again. It knows no question
 //! by its name.
 
-use bigbrotr_core::doc::{Answer, AnswerFormat, ProblemField, RelayMap, Source, WhyNone, slug};
+use bigbrotr_core::doc::{
+    Answer, AnswerFormat, CountOfAll, ProblemField, RelayMap, Source, WhyNone, slug,
+};
 use bigbrotr_core::questions::{After, Asked, Question, Table, month_of};
 use bigbrotr_core::time::{Date, Partition};
 use bigbrotr_core::{clock, csv};
@@ -240,6 +242,21 @@ struct Beside {
     removed: Vec<u32>,
 }
 
+/// What an answer is made of, beside its rows.
+struct Read {
+    /// `None`: nothing is counted.
+    stands: Option<Stands>,
+    /// The last day of the answer; today where nothing is counted.
+    as_of: Date,
+    beside: Beside,
+    /// The months of the request without provenance, as `YYYY-MM`.
+    not_recorded: Vec<String>,
+    /// This installation stores one of the kinds.
+    is_collected: bool,
+    counting: Option<CountOfAll>,
+    source: Source,
+}
+
 /// All of an answer but its rows, and what they are of; `None`: nothing is counted.
 async fn begin(
     door: &Door<'_>,
@@ -250,23 +267,41 @@ async fn begin(
          FROM (SELECT toUInt16(toDate(max(at), 'UTC')) AS map_of FROM bigbrotr.relay_canon WHERE version = {map:UInt32}) \
          CROSS JOIN (SELECT toUInt16(toDate(min(at), 'UTC')) AS began FROM bigbrotr.config_log) \
          CROSS JOIN bigbrotr.removed_whole";
-    let table = ("table", question.count.table.to_owned());
+    let table = [("table", question.count.table.to_owned())];
     let stands = format!("SELECT day, map, rule, {NAME} AS name FROM {STANDS}");
-    let stands = door.rows("what counts", &stands, std::slice::from_ref(&table));
-    let stands: Option<Stands> = stands.await?.pop();
+    let stands: Option<Stands> = door.rows("what counts", &stands, &table).await?.pop();
     let as_of = match &stands {
         Some(stands) => day_of(asked, Date::from_days(stands.day.into()))?,
         None => Date::from_days(clock::now_ms().div_euclid(DAY_MS)),
     };
     let map = stands.as_ref().map_or(0, |stands| stands.map);
-    let beside = door.rows(
-        "what stands beside the numbers",
-        BESIDE,
-        &[("map", map.to_string())],
-    );
-    let beside: Beside = beside.await?.pop().unwrap_or_default();
+    let map = [("map", map.to_string())];
+    let beside = door.rows("what stands beside the numbers", BESIDE, &map);
+    let read = Read {
+        as_of,
+        beside: beside.await?.pop().unwrap_or_default(),
+        not_recorded: door.not_recorded(asked.months(as_of), as_of).await?,
+        is_collected: door.collects(&asked.kinds),
+        counting: door.counting(question.count.table).await?,
+        source: door.source().clone(),
+        stands,
+    };
+    frame(question, asked, read)
+}
+
+fn frame(
+    question: &Question,
+    asked: &Asked,
+    read: Read,
+) -> Result<(Answer, Option<Counted>), ReadError> {
+    let Read {
+        stands,
+        as_of,
+        beside,
+        not_recorded,
+        ..
+    } = read;
     let (since, until) = asked.months(as_of);
-    let not_recorded = door.not_recorded((since, until), as_of).await?;
     let is_counted = stands.is_some();
     let removed = std::iter::successors(Some(since), |month| Some(month.next_month()))
         .take_while(|month| *month <= until)
@@ -276,16 +311,19 @@ async fn begin(
         question: question.name.to_owned(),
         as_of: is_counted.then(|| as_of.to_string()),
         counted_to: is_counted.then(|| counted_to(question, as_of).to_string()),
-        relay_map: (beside.map_of > 0).then(|| RelayMap {
-            version: map,
-            of: Date::from_days(beside.map_of.into()).to_string(),
-        }),
+        relay_map: stands
+            .as_ref()
+            .filter(|_| beside.map_of > 0)
+            .map(|stands| RelayMap {
+                version: stands.map,
+                of: Date::from_days(beside.map_of.into()).to_string(),
+            }),
         rule: stands.as_ref().map(rule),
         since: month_of(since),
         until: month_of(until),
         kinds: asked.kinds.clone(),
         rows: Vec::new(),
-        why_none: Some(if !door.collects(&asked.kinds) {
+        why_none: Some(if !read.is_collected {
             WhyNone::NotCollected
         } else if beside.began == 0 {
             WhyNone::NotCountedYet { first_day: None }
@@ -294,8 +332,8 @@ async fn begin(
             why_none(is_counted, as_of, Date::from_days(first), &not_recorded)
         }),
         months_removed: removed.map(month_of).collect(),
-        counting: door.counting(question.count.table).await?,
-        cite: (stands.as_ref()).map(|stands| cite(door.source(), question, asked, as_of, stands)),
+        counting: read.counting,
+        cite: (stands.as_ref()).map(|stands| cite(&read.source, question, asked, as_of, stands)),
         next: None,
         months_not_recorded: not_recorded,
     };
@@ -308,7 +346,7 @@ async fn begin(
         return Err(wrong("cursor", why.to_owned()));
     }
     let mut params = params(question, asked, as_of, &answer.months_not_recorded);
-    params.push(table);
+    params.push(("table", question.count.table.to_owned()));
     let counted = Counted {
         name: stands.name,
         as_of,
@@ -414,3 +452,6 @@ fn number_of(question: &Question, asked: &Asked, (since, until): (Date, Date), n
     let head = hash.as_bytes().iter().take(8);
     head.fold(0, |n, byte| n << 8 | u64::from(*byte))
 }
+
+#[cfg(test)]
+mod tests;

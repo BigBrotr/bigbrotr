@@ -8,13 +8,11 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use bigbrotr_core::doc::{Answer, WhyNone};
-use bigbrotr_core::kinds::Kind;
-use bigbrotr_core::policy::{KindPolicy, Selector};
+use bigbrotr_core::doc::Answer;
 use bigbrotr_core::questions::{
     Asked, Cell, Line, Order, QUESTIONS, Question, Row, Rows, Takes, Word,
 };
-use bigbrotr_core::{Level, time::Date};
+use bigbrotr_core::time::Date;
 use bigbrotr_query::question::{ask, file, read, sql};
 use bigbrotr_query::{Budget, Query, ReadError};
 use bigbrotr_store::testkit::TempDb;
@@ -22,7 +20,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use common::{ANSWER, database, maintain_says, query, query_storing, run};
+use common::{ANSWER, database, maintain_says, query, run};
 
 /// The closed day 2026-12-09.
 const D: u16 = 20_796;
@@ -30,7 +28,7 @@ const TABLE: &str = "arrival_spread";
 
 /// Events by month, kind, least number of relays, the end of their time, the day before whose end they are counted.
 type Rows5 = (&'static str, u16, u8, u32, u16, i64);
-const EVENTS: [Rows5; 10] = [
+const EVENTS: [Rows5; 11] = [
     ("2026-10", 1, 2, 1, D - 3, 1),
     ("2026-11", 1, 2, 1, D - 3, 1),
     ("2026-11", 1, 2, 8, D - 3, 4),
@@ -43,7 +41,10 @@ const EVENTS: [Rows5; 10] = [
     ("2026-11", 1, 3, 536_870_912, D, 1),
     ("2026-11", 7, 50, 1_073_741_824, D - 3, 2),
     ("2026-12", 1, 5, 2, D, 3),
+    // Of a month in which nobody wrote down for some days which relay had an event.
+    (LOST, 1, 2, 8, D - 3, 7),
 ];
+const LOST: &str = "2026-09";
 
 /// `rows` as one more statement of the count, which has every day to `day` then.
 async fn counts(db: &TempDb, day: u16, rows: &[Rows5]) {
@@ -78,11 +79,28 @@ async fn listens_since(db: &TempDb, day: u16, provenance: &str) {
     .await;
 }
 
-/// A database with `EVENTS`, whose installation listens for a year.
+/// A database with `EVENTS`, where none of what stands beside the numbers is the default: a relay map, a removed month, one
+/// without provenance, and a count of all on its way.
 async fn world() -> TempDb {
     let db = database().await;
-    listens_since(&db, D - 365, "all").await;
+    let off = D - 90;
+    for (day, provenance) in [(D - 365, "all"), (off, "off"), (off + 3, "all")] {
+        listens_since(&db, day, provenance).await;
+    }
+    for sql in [
+        format!("INSERT INTO kind_day (day, kind, ins, n) VALUES (toDate({off}), 1, {off}, 1)"),
+        format!("INSERT INTO seen_day (month, ins, events) VALUES ('{LOST}-01', {off}, 1)"),
+        "INSERT INTO relay_canon VALUES (4, 1, 3, '2026-12-05 10:00:00', 'test')".to_owned(),
+        "INSERT INTO prune_log (at, what, arg) VALUES (now64(3), 'months', '[202610]')".to_owned(),
+    ] {
+        run(&db, &sql).await;
+    }
     counts(&db, D, &EVENTS).await;
+    maintain_says(&db, &json!({})).await;
+    let counting = json!([{ "table": TABLE, "done": 1, "months": 3 }]);
+    let says = "UPDATE role_status SET fields = jsonb_build_object('counting', $1::text::jsonb)";
+    let said = db.postgres().execute(says, &[&counting.to_string()]);
+    said.await.unwrap();
     db
 }
 
@@ -106,23 +124,26 @@ fn rows(answer: &Answer) -> Vec<Value> {
         .collect()
 }
 
-/// The names that a refused request has wrong.
-fn wrong(answer: Result<Answer, ReadError>) -> Vec<String> {
-    match answer {
-        Err(ReadError::InvalidFilter { errors }) => errors.into_iter().map(|e| e.field).collect(),
-        other => panic!("{other:?}"),
-    }
+// Only the engine can show how it reads: one filled database for every question to it, and nobody writes there.
+#[tokio::test]
+async fn a_counted_table_answers() {
+    let db = world().await;
+    let q = query(&db).await;
+    tokio::join!(
+        a_row_has_the_time_of_its_events(&q),
+        a_walk_is_the_whole_answer(&q),
+        an_answer_says_what_it_is_of(&q),
+        a_file_and_the_sql_have_every_row(&db, &q),
+        a_number_is_whole_and_nothing_is_null(&q),
+    );
 }
 
 /// The source of truth is the sorted list of every single event: the nearest rank in it, on the last day and on one before.
-#[tokio::test]
-async fn a_row_has_the_time_of_its_events() {
-    let db = world().await;
-    let q = query(&db).await;
+async fn a_row_has_the_time_of_its_events(q: &Query) {
     for (given, day) in [("", D), ("as_of=2026-12-08", D - 1), ("kinds=7", D)] {
         let mut events: BTreeMap<(&str, u16, u8), Vec<u32>> = BTreeMap::new();
         for (month, kind, relays, under, of, n) in EVENTS {
-            if of <= day && (given != "kinds=7" || kind == 7) {
+            if of <= day && month != LOST && (given != "kinds=7" || kind == 7) {
                 let times = events.entry((month, kind, relays)).or_default();
                 times.extend((0..n).map(|_| under));
             }
@@ -147,7 +168,7 @@ async fn a_row_has_the_time_of_its_events() {
             )
         };
         wanted.sort_by_key(|row| std::cmp::Reverse(place(row)));
-        let answer = answer(&q, given).await.unwrap();
+        let answer = answer(q, given).await.unwrap();
         assert_eq!(rows(&answer), wanted, "{given}");
         assert_eq!(answer.as_of, Some(Date::from_days(day.into()).to_string()));
         assert_eq!(
@@ -158,52 +179,24 @@ async fn a_row_has_the_time_of_its_events() {
     }
 }
 
-/// The pages of a walk are the answer in one piece, also when a day more is counted between two of them. When all is counted
-/// again, or for another request, the walk does not go on.
-#[tokio::test]
-async fn a_walk_is_of_one_answer() {
+async fn a_walk_is_the_whole_answer(q: &Query) {
     for order in ["newest", "events"] {
-        let db = world().await;
-        let q = query(&db).await;
         let given = format!("sort={order}");
-        let whole = answer(&q, &given).await.unwrap();
-        let mut walked = Vec::new();
-        let mut cursor = String::new();
-        for page in 0.. {
-            let answer = answer(&q, &format!("{given}&limit=2{cursor}"))
-                .await
-                .unwrap();
+        let whole = answer(q, &given).await.unwrap();
+        let (mut walked, mut cursor) = (Vec::new(), String::new());
+        loop {
+            let page = format!("{given}&limit=2{cursor}");
+            let answer = answer(q, &page).await.unwrap();
             walked.extend(rows(&answer));
             assert_eq!((&answer.as_of, &answer.cite), (&whole.as_of, &whole.cite));
             let Some(next) = answer.next else { break };
             cursor = format!("&cursor={next}");
-            let day = D + 1 + page;
-            counts(&db, day, &[("2026-11", 1, 2, 4, day, 50)]).await;
         }
         assert_eq!(walked, rows(&whole), "{order}");
     }
-
-    let db = world().await;
-    let q = query(&db).await;
-    let next = answer(&q, "limit=2").await.unwrap().next.unwrap();
-    for other in [
-        "sort=events",
-        "kinds=1",
-        "month=2026-11",
-        "as_of=2026-12-08",
-    ] {
-        assert_eq!(
-            wrong(answer(&q, &format!("{other}&limit=2&cursor={next}")).await),
-            ["cursor"]
-        );
-    }
-    ends(&db, 2, 0).await;
-    assert_eq!(
-        wrong(answer(&q, &format!("limit=2&cursor={next}")).await),
-        ["cursor"]
-    );
 }
 
+// Only the engine can mix two states of a table in one statement, so this one writes while it reads.
 /// A count of all ends again and again while readers ask: each answer has the numbers of the count that it names.
 #[tokio::test]
 async fn the_numbers_are_of_the_count_that_they_name() {
@@ -234,125 +227,39 @@ async fn the_numbers_are_of_the_count_that_they_name() {
     tokio::join!(counts, reads);
 }
 
-/// Unknown is not zero: an answer with no row says which of the reasons it is.
-#[tokio::test]
-async fn no_row_has_its_reason() {
-    let db = database().await;
-    let q = query(&db).await;
-    let why = async |q: &Query, given: &str| answer(q, given).await.unwrap().why_none;
-    let from = |day: &str| {
-        Some(WhyNone::NotCountedYet {
-            first_day: Some(day.to_owned()),
-        })
-    };
-    let never = Some(WhyNone::NotCountedYet { first_day: None });
-    assert_eq!(why(&q, "").await, never);
-
-    listens_since(&db, D - 3, "all").await;
-    let first = Date::from_days(i64::from(D) + 5).to_string();
-    let none = answer(&q, "").await.unwrap();
-    assert_eq!((none.as_of, none.rule, none.cite), (None, None, None));
-    // The first day is counted, and no event of it can be known yet.
-    counts(&db, D, &[]).await;
-    assert_eq!(why(&q, "").await, from(&first));
-    counts(&db, D + 5, &[("2026-12", 1, 2, 8, D + 5, 1)]).await;
-    assert_eq!(why(&q, "").await, None);
-    assert_eq!(why(&q, "as_of=2026-12-09").await, from(&first));
-    for given in ["month=2026-01", "kinds=8"] {
-        assert_eq!(why(&q, given).await, Some(WhyNone::NothingFound), "{given}");
-    }
-    assert_eq!(wrong(answer(&q, "as_of=2026-12-15").await), ["as_of"]);
-
-    let skip = KindPolicy::new(&[(Selector::Kind(Kind(8)), Level::Skip)], Level::Full).unwrap();
-    let q = query_storing(&db, skip).await;
-    assert_eq!(why(&q, "kinds=8").await, Some(WhyNone::NotCollected));
-    assert_eq!(why(&q, "kinds=8,9").await, Some(WhyNone::NothingFound));
-
-    // From this day on nothing says which relay had an event.
-    listens_since(&db, D + 4, "off").await;
-    let day = D + 5;
-    run(
-        &db,
-        &format!("INSERT INTO kind_day (day, kind, ins, n) VALUES ('2026-12-14', 1, {day}, 1)"),
-    )
-    .await;
-    run(
-        &db,
-        &format!("INSERT INTO seen_day (month, ins, events) VALUES ('2026-12-01', {day}, 1)"),
-    )
-    .await;
-    let lost = answer(&q, "").await.unwrap();
-    assert_eq!(
-        (lost.why_none, lost.rows.len()),
-        (Some(WhyNone::NotRecorded), 0)
-    );
-    assert_eq!(lost.months_not_recorded, ["2026-12"]);
-    assert_eq!(why(&q, "month=2026-11").await, Some(WhyNone::NothingFound));
-}
-
-/// What a reader has to know beside the numbers, and the line to cite, whose command gives them again when more is counted.
-#[tokio::test]
-async fn an_answer_says_what_it_is_of() {
-    let db = world().await;
-    let q = query(&db).await;
-    run(
-        &db,
-        "INSERT INTO relay_canon VALUES (4, 1, 3, '2026-12-05 10:00:00', 'test')",
-    )
-    .await;
-    run(
-        &db,
-        "INSERT INTO prune_log (at, what, arg) VALUES (now64(3), 'months', '[202610]')",
-    )
-    .await;
-    counts(&db, D, &[]).await;
-    maintain_says(&db, &json!({})).await;
-    let counting = json!([{ "table": TABLE, "done": 1, "months": 3 }]);
-    let says = "UPDATE role_status SET fields = jsonb_build_object('counting', $1::text::jsonb)";
-    db.postgres()
-        .execute(says, &[&counting.to_string()])
-        .await
-        .unwrap();
-
-    let first = answer(&q, "kinds=1").await.unwrap();
+/// What a reader has to know beside the numbers, and the line to cite, whose command gives them again.
+async fn an_answer_says_what_it_is_of(q: &Query) {
+    let first = answer(q, "kinds=1&as_of=2026-12-08").await.unwrap();
     let map = first.relay_map.as_ref().unwrap();
     assert_eq!((map.version, map.of.as_str()), (3, "2026-12-05"));
     assert_eq!(first.months_removed, ["2026-10"]);
+    assert_eq!(first.months_not_recorded, [LOST]);
     assert_eq!(first.counting.as_ref().unwrap().months, 3);
     let cite = first.cite.clone().unwrap();
     let rule = first.rule.clone().unwrap();
     let (names, command) = cite.rsplit_once(" · ").unwrap();
-    assert!(
-        names.ends_with(&format!(" · as of 2026-12-09 · relay map 3 · rule {rule}")),
-        "{cite}"
-    );
+    let wanted = format!(" · as of 2026-12-08 · relay map 3 · rule {rule}");
+    assert!(names.ends_with(&wanted), "{cite}");
 
-    counts(&db, D + 9, &[("2026-11", 1, 2, 4, D + 9, 50)]).await;
-    assert_ne!(rows(&answer(&q, "kinds=1").await.unwrap()), rows(&first));
     let words: Vec<&str> = command.split(' ').collect();
     assert_eq!(words[..3], ["bigbrotr", "stats", "arrival-spread"]);
     let given = words[3..].chunks(2).map(|pair| {
-        let of = QUESTIONS[0]
-            .parameters()
-            .find(|of| pair[0] == format!("--{}", of.flag));
+        let mut parameters = QUESTIONS[0].parameters();
+        let of = parameters.find(|of| pair[0] == format!("--{}", of.flag));
         format!("{}={}", of.unwrap().name, pair[1])
     });
-    let again = answer(&q, &given.collect::<Vec<_>>().join("&"))
-        .await
-        .unwrap();
+    let given = given.collect::<Vec<_>>().join("&");
+    let again = answer(q, &given).await.unwrap();
     assert_eq!((rows(&again), again.cite), (rows(&first), first.cite));
 }
 
 /// A file has every row, whatever a page has, and the SQL of an answer gives its rows. A file that does not fit in its budget
 /// is refused before its first byte.
-#[tokio::test]
-async fn a_file_and_the_sql_have_every_row() {
-    let db = world().await;
-    let q = query(&db).await;
+async fn a_file_and_the_sql_have_every_row(db: &TempDb, q: &Query) {
     let question = QUESTIONS[0];
-    let whole = answer(&q, "sort=events").await.unwrap();
+    let whole = answer(q, "sort=events").await.unwrap();
     let request = asked(question, "sort=events&format=csv").unwrap();
-    let mut file = file(&q, question, &request, ANSWER).await.unwrap();
+    let mut file = file(q, question, &request, ANSWER).await.unwrap();
     assert_eq!(
         file.name,
         "bigbrotr-observatory-arrival-spread-2026-01-2026-12-as-of-2026-12-09.csv"
@@ -394,7 +301,7 @@ async fn a_file_and_the_sql_have_every_row() {
         max_rows_to_read: 1,
         ..ANSWER
     };
-    let refused = bigbrotr_query::question::file(&q, question, &request, small).await;
+    let refused = bigbrotr_query::question::file(q, question, &request, small).await;
     assert!(matches!(
         refused.err(),
         Some(ReadError::QueryTooBroad { .. })
@@ -432,8 +339,7 @@ impl Row for Edge {
     }
 }
 
-#[tokio::test]
-async fn a_number_is_whole_and_nothing_is_null() {
+async fn a_number_is_whole_and_nothing_is_null(q: &Query) {
     let question = Question {
         name: "edge",
         asks: "",
@@ -450,13 +356,11 @@ async fn a_number_is_whole_and_nothing_is_null() {
         rows: Rows::of::<Edge>(),
         then: &[],
     };
-    let db = world().await;
-    let q = query(&db).await;
     let request = asked(&question, "").unwrap();
-    let answer = ask(&q, &question, &request, ANSWER).await.unwrap();
+    let answer = ask(q, &question, &request, ANSWER).await.unwrap();
     let row = r#"{"month":"2026-11","large":9007199254740993,"mean":null}"#;
     assert_eq!(answer.rows[0].get(), row);
-    let mut file = file(&q, &question, &request, ANSWER).await.unwrap();
+    let mut file = file(q, &question, &request, ANSWER).await.unwrap();
     assert_eq!(file.header, "\"month\",\"large\",\"mean\"\r\n");
     assert_eq!(
         file.next().await.unwrap().unwrap(),

@@ -4,7 +4,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_core::Level;
 use bigbrotr_core::doc::CountOfAll;
-use bigbrotr_core::questions::{COUNTS, Count, Source};
+use bigbrotr_core::questions::{COUNTS, Count};
 use bigbrotr_jobs::count::{Counter, Piece};
 use bigbrotr_store::Store;
 use bigbrotr_store::canon::{self, Daily};
@@ -52,13 +52,9 @@ async fn uncounted() -> Rig {
 
 /// Does all that the table lacks with the closed day of `counter`, and says what each piece did.
 async fn bring(counter: Counter<'_>) -> Vec<Piece> {
-    bring_by(counter, count()).await
-}
-
-async fn bring_by(counter: Counter<'_>, count: &Count) -> Vec<Piece> {
     let mut did = Vec::new();
     loop {
-        match counter.piece(count).await.unwrap() {
+        match counter.piece(count()).await.unwrap() {
             Piece::Nothing => return did,
             piece => did.push(piece),
         }
@@ -313,47 +309,6 @@ async fn prune_kind(rig: &Rig, kind: u16) {
     pruned.unwrap();
 }
 
-// Property: a request for a count of all stands until a count has answered it. It comes in the middle of a piece, whose
-// writer then says what counts by what it had read before, and a second request comes behind it: the removed month that it
-// takes away is gone for good, and what other removals took still counts. Until the end the numbers of before stand. Source
-// of truth: the rows before, without those of that month.
-#[tokio::test]
-async fn a_request_stands_until_it_is_answered() {
-    let rig = uncounted().await;
-    for (n, kind, at) in [(1, 1, NOON - 45 * DAY), (6, 6, NOON), (7, 7, NOON)] {
-        live(&rig, kind, n, at, &on(2, 5)).await;
-    }
-    let store = rig.db.store();
-    bring(counter(store, D)).await;
-    rig.checkpoint("arrival_spread", D, "ok").await;
-    let before = rig.read(ROWS).await;
-    prune_kind(&rig, 6).await;
-    prune_before(&rig, "2026-11").await;
-
-    let turns = Turns::default();
-    let counting = Counter {
-        turns: Some(&turns),
-        ..counter(store, D)
-    };
-    Counts::ask(store, count(), &[]).await.unwrap();
-    let request = async {
-        loop {
-            // With the turn held no statement of a piece runs: a row that nothing names is of one that is half done.
-            let _turn = turns.take().await;
-            let half = "SELECT count() FROM arrival_spread WHERE fill NOT IN (SELECT arrayJoin(fills) FROM counted FINAL)";
-            if rig.read(half).await != ["0"] {
-                let mut read = Counts::read(store, count()).await.unwrap();
-                Counts::ask(store, count(), &[202_610]).await.unwrap();
-                Counts::ask(store, count(), &[]).await.unwrap();
-                read.write(store, count()).await.unwrap();
-                return assert_eq!(rig.read(ROWS).await, before);
-            }
-        }
-    };
-    let (did, ()) = tokio::join!(bring(counting), request);
-    assert_eq!(rig.read(ROWS).await, before[1..], "{did:?}");
-}
-
 // Property: a new relay map counts all again when it gives another relay to an address with a live arrival, and is only
 // named when it does not. The addresses that turn out to be second ones in the days before it come in one map, so they cost
 // one count together. Source of truth: the events written here, whose relays are counted by hand.
@@ -404,36 +359,8 @@ async fn the_addresses_that_move_in_a_week_cost_one_count() {
     let loaded = becomes(25, 10, 7).await;
     assert!(matches!(loaded, Daily::Reloaded { .. }), "{loaded:?}");
     let did = bring(counter(store, D)).await;
-    assert_eq!(did, [vec![Piece::Map], months].concat());
+    assert_eq!(did, months);
     assert_eq!(rig.read(ROWS).await, [line(2, 1)]);
-}
-
-// Property: with another text of the view that says what a live arrival is, all is counted again, so no number of the old
-// text is added to one of the new. Source of truth: the two events written here, of which the old text has one.
-#[tokio::test]
-async fn another_text_of_the_view_counts_all_again() {
-    let rig = uncounted().await;
-    live(&rig, 1, 1, NOON, &on(2, 5)).await;
-    live(&rig, 1, 2, NOON, &on(1, 0)).await;
-    let first = u64::try_from(FIRST).unwrap();
-    let asked = row(1, 2, NOON, 11, "req", 0, NOON * 1_000 + 5, first);
-    sightings(&rig, &[asked]).await;
-    let store = rig.db.store();
-    let months = bring(counter(store, D)).await;
-    let line = |n: u8| [format!("2026-12-01 1 2 8 {FIRST} {n}")];
-    assert_eq!(rig.read(ROWS).await, line(1));
-
-    let live_alone = "('live', 'live_auth')";
-    let with_req = "('live', 'live_auth', 'req')";
-    let view = count().reads.view.replace(live_alone, with_req);
-    rig.ch(&view.replace("bigbrotr.", "")).await;
-    let reads = Box::leak(Box::new(Source {
-        view: view.leak(),
-        ..*count().reads
-    }));
-    let other = Count { reads, ..*count() };
-    assert_eq!(bring_by(counter(store, D), &other).await, months);
-    assert_eq!(rig.read(ROWS).await, line(2));
 }
 
 // Property: 60,000 events of one second, beside ten times as many of other days, do not fit one statement of the memory

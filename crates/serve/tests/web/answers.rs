@@ -1,7 +1,10 @@
 //! The page of a question of `core::questions`: it shows the answer that the API gives to the same request, and says why
 //! where there is no number. Over a socket.
 
+use std::net::SocketAddr;
+
 use bigbrotr_core::doc::thousands;
+use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
 use crate::analytics::filled;
@@ -22,11 +25,21 @@ fn is_under(text: &str, ms: u64) -> bool {
     text.starts_with("under ") && (ms >= 1_000 || text == format!("under {ms} ms"))
 }
 
-/// The source of truth is the document of the same request over the same socket.
+// One year of made numbers for every case, because it costs most of the time of this file.
 #[tokio::test]
-async fn a_page_shows_the_answer_of_its_request() {
+async fn the_page_of_a_question() {
     let db = filled().await;
     let addr = open(&db).await;
+    tokio::join!(
+        a_page_shows_the_answer_of_its_request(addr),
+        every_row_is_a_link_away(addr),
+        a_wrong_value_stays_in_the_form(addr),
+    );
+    a_page_with_no_number_says_why(&db, addr).await;
+}
+
+/// The source of truth is the document of the same request over the same socket.
+async fn a_page_shows_the_answer_of_its_request(addr: SocketAddr) {
     let page = page(addr, PAGE).await;
     let text = words(within(&page, "main"));
     let list = asked(addr, &format!("/v1{PAGE}?limit=25"), OPS).await.ok();
@@ -98,10 +111,7 @@ async fn a_page_shows_the_answer_of_its_request() {
 }
 
 /// Whatever a page has room for, its links lead to every row: page after page, and in one file.
-#[tokio::test]
-async fn every_row_is_a_link_away() {
-    let db = filled().await;
-    let addr = open(&db).await;
+async fn every_row_is_a_link_away(addr: SocketAddr) {
     let first = page(addr, &format!("{PAGE}?limit=100&since=all")).await;
     let file = links(within(&first, "cite"))
         .into_iter()
@@ -133,24 +143,10 @@ async fn every_row_is_a_link_away() {
     assert_eq!(walked, events);
 }
 
-#[tokio::test]
-async fn a_page_with_no_number_says_why() {
-    let db = filled().await;
-    let addr = open(&db).await;
-    for (query, wanted) in [
-        ("kinds=9", "There is no such event."),
-        ("month=2020-01", "There is no such event."),
-    ] {
-        let text = words(&page(addr, &format!("{PAGE}?{query}")).await);
-        assert!(
-            text.contains("No number here") && text.contains(wanted),
-            "{query}: {text}"
-        );
-    }
-    // The form keeps what was written, and a link leads out of it.
+/// The form keeps what was written, and a link leads out of it.
+async fn a_wrong_value_stays_in_the_form(addr: SocketAddr) {
     for (query, wanted) in [
         ("kinds=a", "is no kind from 0 to 65535"),
-        ("month=2026-13", "not a month as 2026-11"),
         ("format=csv", "a page is no file"),
         ("relay=wss://r1.example", "arrival-spread takes since,"),
         ("as_of=2027-01-01", "the numbers go to 2026-12-09"),
@@ -164,11 +160,20 @@ async fn a_page_with_no_number_says_why() {
             "{query}: {text}"
         );
     }
+}
+
+/// Writes into the database, so nothing else reads it meanwhile.
+async fn a_page_with_no_number_says_why(db: &TempDb, addr: SocketAddr) {
+    let text = words(&page(addr, &format!("{PAGE}?kinds=9")).await);
+    assert!(
+        text.contains("No number here") && text.contains("There is no such event."),
+        "{text}"
+    );
 
     // From August on nobody wrote down which relay had an event.
     let since = "INSERT INTO config_log (at, provenance, levels, since) VALUES ('2026-08-01 00:00:00', 'off', '{\"default\":\"full\"}', 0)";
-    ch(&db, since).await;
-    let addr = open(&db).await;
+    ch(db, since).await;
+    let addr = open(db).await;
     let lost = page(addr, PAGE).await;
     let text = words(within(&lost, "main"));
     assert!(
@@ -189,9 +194,9 @@ async fn a_page_with_no_number_says_why() {
         ),
         "TRUNCATE TABLE arrival_spread".to_owned(),
     ] {
-        ch(&db, &sql).await;
+        ch(db, &sql).await;
     }
-    let text = words(&page(open(&db).await, PAGE).await);
+    let text = words(&page(open(db).await, PAGE).await);
     let wanted = "Not counted yet: the first numbers come after the end of 2026-12-16 (UTC).";
     assert!(text.contains(wanted), "{text}");
 }

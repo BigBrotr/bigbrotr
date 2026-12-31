@@ -44,7 +44,7 @@ pub enum Piece {
     Month(u32),
     /// A count of all is in the place of the numbers before it.
     All,
-    /// The numbers are by the newest relay map too, or a count of all is asked for that makes them so.
+    /// The newest relay map changes no number, so the numbers are by it too.
     Map,
     /// A removal took a part of what the piece read, or another writer said meanwhile what counts: it is counted again.
     Again,
@@ -54,47 +54,149 @@ pub enum Piece {
 
 /// Whether `count` has something to do with the closed day `closed`.
 pub async fn is_due(store: &Store, count: &Count, closed: u16) -> Result<bool, Error> {
-    let counts = Counts::read(store, count).await?;
-    let map = counted::map(store).await?;
-    Ok(next(count, &counts, closed, map) != Next::Nothing)
+    let (counts, now) = read(store, count, closed).await?;
+    Ok(next(&counts, &now) != Next::Nothing)
 }
 
-/// What a count has to do now.
+/// By what the numbers have to be now.
+#[derive(Debug)]
+struct Now {
+    /// The last closed day.
+    closed: u16,
+    /// The newest relay map.
+    map: u32,
+    /// `counted::rule`.
+    rule: u64,
+    /// The months of `created_at` of a count of all, in their order.
+    months: Vec<u32>,
+}
+
+async fn read(store: &Store, count: &Count, closed: u16) -> Result<(Counts, Now), Error> {
+    let counts = Counts::read(store, count).await?;
+    let now = Now {
+        closed,
+        map: counted::map(store).await?,
+        rule: counted::rule(count),
+        months: counted::months(store, count.reads).await?,
+    };
+    Ok((counts, now))
+}
+
+/// What a count has to do.
 #[derive(Debug, PartialEq, Eq)]
 enum Next {
-    Days(Counted),
-    All(Counted),
-    /// To look whether the newest relay map changes the numbers.
+    /// To look whether the newest relay map changes a number of what counts.
     Map(Counted),
+    Work(Work),
     Nothing,
+}
+
+/// A piece, as a value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Work {
+    /// What counts after it, but for the numbers of its statements.
+    to: Counted,
+    /// The first and the last closed day on which the events count; the first one 0: all to the last one. None, where the
+    /// first is after the last.
+    days: (u16, u16),
+    /// Of `created_at`; `None`: any.
+    month: Option<u32>,
+    /// Where the numbers stand of what a removal took from the record after it had counted; `None`: none are missed.
+    taken: Option<Taken>,
+    piece: Piece,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Taken {
+    /// In the rows that count now.
+    Rows,
+    /// In the copies that the removals wrote, for no row counts now.
+    Copies,
 }
 
 /// The days first, by the map that the table is of, so no page waits for a count of all. All is counted again when nothing
 /// stands, by another rule, when a person asks, and by another relay map when that changes a number: no stranger brings more
 /// than one of these in `canon::RELOAD_AGE`.
-fn next(count: &Count, counts: &Counts, closed: u16, map: u32) -> Next {
-    let rule = counted::rule(count);
+fn next(counts: &Counts, now: &Now) -> Next {
     let of_this_rule =
-        |counted: &Option<Counted>| counted.clone().filter(|counted| counted.rule == rule);
+        |counted: &Option<Counted>| counted.clone().filter(|counted| counted.rule == now.rule);
     let answers = |counted: &Counted| counted.asked == counts.asked.number;
-    let (stands, coming) = (of_this_rule(&counts.stands), of_this_rule(&counts.coming));
-    match (stands, coming.filter(answers)) {
-        (Some(stands), _) if stands.day < closed => Next::Days(stands),
-        (_, Some(coming)) => Next::All(coming),
-        (Some(stands), None) if answers(&stands) && stands.map == map => Next::Nothing,
+    let coming = of_this_rule(&counts.coming).filter(answers);
+    match (of_this_rule(&counts.stands), coming) {
+        (Some(stands), _) if stands.day < now.closed => Next::Work(Work {
+            days: (stands.day + 1, now.closed),
+            to: Counted {
+                day: now.closed,
+                ..stands
+            },
+            month: None,
+            taken: None,
+            piece: Piece::Days,
+        }),
+        (_, Some(coming)) => Next::Work(month_of_all(coming, counts, now)),
+        (Some(stands), None) if answers(&stands) && stands.map == now.map => Next::Nothing,
         (Some(stands), None) if answers(&stands) => Next::Map(stands),
-        _ => Next::All(from_nothing(count, counts, closed, map)),
+        _ => Next::Work(all_again(counts, now)),
     }
 }
 
-/// A count of all with no month done, for the newest request.
-fn from_nothing(count: &Count, counts: &Counts, closed: u16, map: u32) -> Counted {
-    Counted {
-        day: closed,
-        map,
-        rule: counted::rule(count),
+/// The first month of a new count of all.
+fn all_again(counts: &Counts, now: &Now) -> Work {
+    let nothing = Counted {
+        day: now.closed,
+        map: now.map,
+        rule: now.rule,
         asked: counts.asked.number,
         ..Counted::default()
+    };
+    month_of_all(nothing, counts, now)
+}
+
+/// The month after those that `coming` has, or after the last one the days that closed meanwhile.
+fn month_of_all(coming: Counted, counts: &Counts, now: &Now) -> Work {
+    let is_open = |month: &u32| coming.month.is_none_or(|done| *month > done);
+    let month = now.months.iter().copied().find(is_open);
+    let taken = match counts.stands {
+        _ if month.is_some_and(|month| counts.asked.drops.contains(&month)) => None,
+        Some(_) => Some(Taken::Rows),
+        None => Some(Taken::Copies),
+    };
+    let (days, day, piece) = match month {
+        Some(month) => ((0, coming.day), coming.day, Piece::Month(month)),
+        None => ((coming.day + 1, now.closed), now.closed, Piece::All),
+    };
+    Work {
+        to: Counted {
+            day,
+            month,
+            ..coming
+        },
+        days,
+        month,
+        taken,
+        piece,
+    }
+}
+
+/// The numbers `stands` when the newest relay map changes none of them.
+fn same_by(map: u32, stands: Counted) -> Work {
+    Work {
+        to: Counted { map, ..stands },
+        days: (1, 0),
+        month: None,
+        taken: None,
+        piece: Piece::Map,
+    }
+}
+
+impl Work {
+    /// Says in `counts` that this piece is done.
+    fn done(self, counts: &mut Counts) {
+        match self.piece {
+            Piece::Month(_) => counts.coming = Some(self.to),
+            Piece::All => (counts.stands, counts.coming) = (Some(self.to), None),
+            _ => counts.stands = Some(self.to),
+        }
     }
 }
 
@@ -103,68 +205,34 @@ impl Counter<'_> {
     pub async fn piece(&self, count: &Count) -> Result<Piece, Error> {
         // Before all that the piece reads.
         let ground = counted::ground(self.store, count).await?;
-        let mut counts = Counts::read(self.store, count).await?;
-        let map = counted::map(self.store).await?;
-        let did = match next(count, &counts, self.closed, map) {
+        let (mut counts, now) = read(self.store, count, self.closed).await?;
+        let mut work = match next(&counts, &now) {
             Next::Nothing => return Ok(Piece::Nothing),
-            Next::Map(stands) => {
-                if self.moves(count, stands.map, map).await? {
-                    counts.coming = Some(from_nothing(count, &counts, self.closed, map));
-                } else {
-                    counts.stands = Some(Counted { map, ..stands });
-                }
-                Piece::Map
+            Next::Work(work) => work,
+            Next::Map(stands) if self.moves(count, stands.map, now.map).await? => {
+                all_again(&counts, &now)
             }
-            Next::Days(mut stands) => {
-                let days = (stands.day + 1, self.closed);
-                self.fill(count, &mut stands, days, Range::ALL).await?;
-                stands.day = self.closed;
-                counts.stands = Some(stands);
-                Piece::Days
-            }
-            Next::All(mut coming) => {
-                let month = counted::next_month(self.store, count.reads, coming.month).await?;
-                // After its last month the days that closed meanwhile.
-                let (days, range) = match month {
-                    Some(month) => ((0, coming.day), Range::of_month(month)?),
-                    None => ((coming.day + 1, self.closed), Range::ALL),
-                };
-                if days.0 <= days.1 {
-                    self.fill(count, &mut coming, days, range).await?;
-                    let is_dropped = |month| counts.asked.drops.contains(&month);
-                    if !month.is_some_and(is_dropped) {
-                        let taken = if counts.stands.is_some() {
-                            counted::taken_from_rows(count)
-                        } else {
-                            counted::taken_from_copies(count)
-                        };
-                        self.keep(count, &mut coming, days, month, &taken).await?;
-                    }
-                }
-                coming.month = month;
-                if let Some(month) = month {
-                    counts.coming = Some(coming);
-                    Piece::Month(month)
-                } else {
-                    coming.day = self.closed;
-                    (counts.stands, counts.coming) = (Some(coming), None);
-                    Piece::All
-                }
-            }
+            Next::Map(stands) => same_by(now.map, stands),
         };
+        if work.days.0 <= work.days.1 {
+            self.fill(count, &mut work).await?;
+            self.keep(count, &mut work).await?;
+        }
         // A removal says what it takes before it takes the first row, and a statement reads the parts that it opened to
         // their end: so on the same ground all that was read was whole. Between this look and the write stands no lock: a
         // piece that another one names in that moment is lost, and counted again. A request has a row of its own.
         if counted::ground(self.store, count).await? != ground {
             return Ok(Piece::Again);
         }
+        let piece = work.piece;
+        work.done(&mut counts);
         counts.write(self.store, count).await?;
-        if matches!(did, Piece::Days | Piece::All) {
+        if matches!(piece, Piece::Days | Piece::All) {
             // A reader that began before can still read what counted then.
             let yesterday = clock::now_ms() - DAY_MS;
             counted::sweep(self.store, count, counted::number(yesterday, 0)).await?;
         }
-        Ok(did)
+        Ok(piece)
     }
 
     /// Whether the relay map `map` changes a number that is by the map `from`.
@@ -176,37 +244,28 @@ impl Counter<'_> {
         Ok(row.is_some())
     }
 
-    /// Adds what counted on the days `first` to `last` before a removal took it from the record, of one month of `created_at`
-    /// or of all, by the statement `taken`.
-    async fn keep(
-        &self,
-        count: &Count,
-        to: &mut Counted,
-        (first, last): (u16, u16),
-        month: Option<u32>,
-        taken: &str,
-    ) -> Result<(), Error> {
-        let fill = counted::number(clock::now_ms(), RandomState::new().hash_one(month));
-        let taken = self.store.job_query(taken, count.table)?;
-        let taken = taken.param("fill", fill).param("month", month);
+    /// Adds to `work` what counted before a removal took it from the record.
+    async fn keep(&self, count: &Count, work: &mut Work) -> Result<(), Error> {
+        let taken = match work.taken {
+            None => return Ok(()),
+            Some(Taken::Rows) => counted::taken_from_rows(count),
+            Some(Taken::Copies) => counted::taken_from_copies(count),
+        };
+        let fill = counted::number(clock::now_ms(), RandomState::new().hash_one(work.month));
+        let taken = self.store.job_query(&taken, count.table)?;
+        let taken = taken.param("fill", fill).param("month", work.month);
         let taken = taken
-            .param("first", came(count, first))
-            .param("last", came(count, last));
+            .param("first", came(count, work.days.0))
+            .param("last", came(count, work.days.1));
         self.send(count, taken, Bulk::MayStart).await?;
-        self.add(count, to, vec![fill]).await
+        self.add(count, &mut work.to, vec![fill]).await
     }
 
-    /// Counts the events of `range` on the days `first` to `last`, or on every day to `last` with a `first` of 0, and adds
-    /// the numbers of the statements to `to`. A statement that has not enough memory is cut in two, down to one event: that
-    /// has no more rows than there are addresses, so one that does not fit is an error of this host and no work of a
-    /// stranger.
-    async fn fill(
-        &self,
-        count: &Count,
-        to: &mut Counted,
-        (first, last): (u16, u16),
-        range: Range,
-    ) -> Result<(), Error> {
+    /// Counts the events of `work`. A statement that has not enough memory is cut in two, down to one event: that has no more
+    /// rows than there are addresses, so one that does not fit is an error of this host and no work of a stranger.
+    async fn fill(&self, count: &Count, work: &mut Work) -> Result<(), Error> {
+        let (first, last) = work.days;
+        let range = work.month.map_or(Ok(Range::ALL), Range::of_month)?;
         // The new days go on past the history guard. A count of all ends there, so that it holds up no job that frees the
         // disk.
         let needs = if first > 0 {
@@ -219,7 +278,7 @@ impl Counter<'_> {
             let query = |sql| -> Result<Query, Error> {
                 let query = self.store.job_query(sql, count.table)?;
                 let query = query
-                    .param("map", to.map)
+                    .param("map", work.to.map)
                     .param("first", came(count, first));
                 Ok(range.of(query.param("last", came(count, last))))
             };
@@ -245,7 +304,7 @@ impl Counter<'_> {
                 Err(e) => return Err(e),
             }
         }
-        self.add(count, to, fills).await
+        self.add(count, &mut work.to, fills).await
     }
 
     async fn add(&self, count: &Count, to: &mut Counted, fills: Vec<u64>) -> Result<(), Error> {

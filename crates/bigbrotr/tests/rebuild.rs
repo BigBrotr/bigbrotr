@@ -996,25 +996,29 @@ async fn statistics_interrupted_then_again() {
     assert_ne!(after, before);
 }
 
-// Property: a person who asks for a table to be counted again gets numbers of after the request, whatever a job of maintain
-// says at that moment of what counts. Until then the numbers of before stand. Source of truth: the numbers of the statements
-// before, and the row of the other writer, written here.
+// Property: a person who asks for a table to be counted again without its removed months gets numbers of after the request,
+// whatever a job of maintain says at that moment of what counts, and until then the numbers of before stand. Source of truth:
+// the numbers of the statements before, the months of the events, and the rows of the other writer, written here.
 #[tokio::test]
 async fn a_request_holds_while_another_job_writes() {
-    let (db, _collect) = observed().await;
+    let (db, collect) = observed().await;
     count_asks(&db, "now()", "'may_start'").await;
-    let args = ["rebuild", "arrival_spread"];
-    let out = bigbrotr(db.name(), &config(&db, None), &args);
+    let run = |args: &[&str]| bigbrotr(db.name(), &config(&db, None), args);
+    let out = run(&["rebuild", "arrival_spread"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let stand = "SELECT toString(arrayJoin(fills)) FROM counted FINAL WHERE state = 'stands'";
+    let months = "SELECT DISTINCT toString(month) FROM bb_arrival_spread";
     let before = rows(&db, stand).await;
-    assert_eq!(
-        before.len(),
-        6,
-        "a count and a copy for each month: {before:?}"
-    );
+    assert!(rows(&db, months).await.contains("2024-11-01"));
+    let _collect = prune_2024(&db, collect).await;
 
     record::pg(&db, &governor("now()", "'pause'")).await;
+    let args = [
+        "rebuild",
+        "arrival_spread",
+        "--drop-removed",
+        "--confirm=arrival_spread",
+    ];
     let child = spawned(&db, &args);
     asked_again(&db, 3).await;
     record::ch(
@@ -1026,9 +1030,9 @@ async fn a_request_holds_while_another_job_writes() {
     record::pg(&db, &governor("now()", "'may_start'")).await;
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    let text = String::from_utf8(out.stdout).unwrap();
-    assert_eq!(text.matches("\tok\t").count(), 3, "{text}");
     assert!(before.is_disjoint(&rows(&db, stand).await));
+    let left = BTreeSet::from(["2025-01-01".to_owned()]);
+    assert_eq!(rows(&db, months).await, left);
 }
 
 /// `observed` with a whole `relay_day`, after `prune --before 2025-01`: the months 2024-11 and 2024-12 are gone from the

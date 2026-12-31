@@ -270,47 +270,38 @@ pub async fn sweep(store: &Store, count: &Count, before: u64) -> Result<(), Erro
     Ok(())
 }
 
-/// The months of `created_at` of a source as `month`, partition values: those of which it has rows, and those from which a
-/// removal took them.
-const MONTHS: &str = "SELECT DISTINCT month FROM ( \
-                        SELECT toUInt32(partition) AS month FROM system.parts \
-                        WHERE database = currentDatabase() AND table = ? AND active \
-                        UNION ALL SELECT arrayJoin(months) FROM removed_whole)";
-
-/// The first month of `source` after `after`.
-pub async fn next_month(
-    store: &Store,
-    source: &Source,
-    after: Option<u32>,
-) -> Result<Option<u32>, Error> {
-    let sql = format!("SELECT month FROM ({MONTHS}) WHERE month > ? OR ? ORDER BY month LIMIT 1");
-    let query = store.clickhouse().query(&sql).bind(source.table);
-    let month = query.bind(after.unwrap_or(0)).bind(after.is_none());
-    month
-        .fetch_optional()
+/// The months of `created_at` of a count of all, partition values in their order: those of which `source` has rows, and those
+/// that a removal took.
+pub async fn months(store: &Store, source: &Source) -> Result<Vec<u32>, Error> {
+    let sql = "SELECT DISTINCT month FROM ( \
+                 SELECT toUInt32(partition) AS month FROM system.parts \
+                 WHERE database = currentDatabase() AND table = ? AND active \
+                 UNION ALL SELECT arrayJoin(months) FROM removed_whole) \
+               ORDER BY month";
+    let months = store.clickhouse().query(sql).bind(source.table).fetch_all();
+    months
         .await
         .map_err(ch_error("read the months of the record"))
 }
 
 /// The counts of all that are on their way, with the months that they have.
 pub async fn counting(store: &Store) -> Result<Vec<CountOfAll>, Error> {
-    let failed = || ch_error("read what is counted from the whole record");
     let sql = "SELECT table, month FROM counted FINAL WHERE state = 'coming' AND day > toDate(0) ORDER BY table";
     let coming = store.clickhouse().query(sql).fetch_all();
-    let coming: Vec<(String, Option<u32>)> = coming.await.map_err(failed())?;
+    let coming: Vec<(String, Option<u32>)> = coming
+        .await
+        .map_err(ch_error("read what is counted from the whole record"))?;
     let mut counting = Vec::new();
-    for (table, month) in coming {
+    for (table, done) in coming {
         let Some(count) = COUNTS.iter().find(|count| count.table == table) else {
             continue;
         };
-        let sql = format!("SELECT countIf(month <= ? AND ?), count() FROM ({MONTHS})");
-        let query = store.clickhouse().query(&sql).bind(month.unwrap_or(0));
-        let query = query.bind(month.is_some()).bind(count.reads.table);
-        let (done, months) = query.fetch_one().await.map_err(failed())?;
+        let months = months(store, count.reads).await?;
+        let done = months.iter().filter(|month| Some(**month) <= done).count();
         counting.push(CountOfAll {
             table,
-            done,
-            months,
+            done: u64::try_from(done).unwrap_or(u64::MAX),
+            months: u64::try_from(months.len()).unwrap_or(u64::MAX),
         });
     }
     Ok(counting)
@@ -319,7 +310,8 @@ pub async fn counting(store: &Store) -> Result<Vec<CountOfAll>, Error> {
 /// What a piece of `count` begins from, as one number: all that removals took whole so far, and when it was last written what
 /// counts. Another number means that the piece read what is not there any more, or would write over what it did not read.
 pub async fn ground(store: &Store, count: &Count) -> Result<u64, Error> {
-    let sql = "SELECT cityHash64(arraySort(months), arraySort(kinds), (SELECT max(at) FROM counted WHERE table = ?)) \
+    let sql = "SELECT cityHash64(arraySort(months), arraySort(kinds), \
+                                  assumeNotNull((SELECT max(at) FROM counted WHERE table = ?))) \
                FROM removed_whole";
     let ground = (store.clickhouse().query(sql).bind(count.table)).fetch_one();
     ground
