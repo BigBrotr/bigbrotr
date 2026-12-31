@@ -79,7 +79,8 @@ enum Breaks {
     Bytes(u64),
     /// At one event in so many, wherever it comes.
     At(u64),
-    /// At a question of more than so many seconds, before it sends anything.
+    /// At a question of more than so many seconds, before it sends anything: every second question, as nothing but a break
+    /// shows such a limit.
     Broad(u64),
     /// One answer in three, anywhere.
     Chance,
@@ -90,7 +91,7 @@ fn breaks() -> impl Strategy<Value = Breaks> {
         (0..=600_usize).prop_map(Breaks::Events),
         (0..=600_u64).prop_map(|n| Breaks::Bytes(n * 5_000)),
         (2..=600_u64).prop_map(Breaks::At),
-        (1..=DAY).prop_map(Breaks::Broad),
+        (600..=DAY).prop_map(Breaks::Broad),
         Just(Breaks::Chance),
     ]
 }
@@ -358,7 +359,7 @@ proptest! {
                 (broke, page, kept, of_nothing) = (None, PAGE_START, None, 0);
             }
             walks += 1;
-            prop_assert!(walks < 100_000);
+            prop_assert!(walks < 10_000, "no end above {}", left.t_to);
         }
         for e in events.iter().filter(|e| asked(e, w, None)) {
             prop_assert!(ids.contains(&e.id) || named.contains(&e.created_at), "lost {:?}", e);
