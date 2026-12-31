@@ -45,6 +45,10 @@ use crate::walk::{CheckResult, EVENT_BYTES_START, Fate, PAGE_START, Seam, Step, 
 
 /// The history socket closes after this long without work (docs/spec/collect.md#limits).
 const IDLE: Duration = Duration::from_secs(600);
+/// The most time that a relay takes for one answer, without our own waits (start value): each event of it starts the 30 s
+/// of silence again, so one that sends live events and no `EOSE` would hold a place of history for as long as it likes
+/// (docs/spec/collect.md#req-walk, rule 8).
+const ANSWER_TIME: Duration = Duration::from_secs(600);
 /// The frame limit of a relay until the probe measures it (#583): the strfry frame, the largest the spec allows.
 const FRAME_START: usize = 500_000;
 
@@ -128,6 +132,8 @@ pub(super) struct History<R> {
     came: Option<usize>,
     /// Where the credit stopped the last walk of history, and the last revisit, with its access (`Walk::goes_on`).
     seams: [Option<(Access, Seam)>; 2],
+    /// The time that the relay took for the answer that is read now, without our own waits (`read`).
+    waited: Duration,
 }
 
 /// One request of the history socket (`History::send`).
@@ -338,6 +344,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             event_bytes: EVENT_BYTES_START,
             came: None,
             seams: [None, None],
+            waited: Duration::ZERO,
         }
     }
 
@@ -1336,6 +1343,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         let clock = self.ctx.shared.clock.clone();
         let mut deadline = self.deadline();
+        self.waited = Duration::ZERO;
         // A frame of `sub` came: a `NOTICE` after it is no refusal of this request.
         let mut answered = false;
         let over = |s: &Running| s.until().is_some_and(|end| clock.now() >= end);
@@ -1367,6 +1375,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         return Answer::Eose;
                     }
                     answered = true;
+                    if self.waited > ANSWER_TIME {
+                        self.ctx.silence();
+                        return Answer::Lost;
+                    }
                     let r = Received {
                         relay: self.ctx.relay,
                         session: s.id,
@@ -1604,14 +1616,19 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let (text, at) = loop {
             let wait = deadline.saturating_sub(clock.now());
             let starved = socket.ws.get_ref().starved();
+            let from = clock.now();
             let frame = tokio::select! {
                 biased;
                 () = stop_signal(&mut self.stopped) => return Read::Stopped,
                 f = socket.ws.next() => Some(f),
                 () = clock.sleep(wait) => None,
             };
+            let ours = starving(socket, starved);
+            if !ours {
+                self.waited += clock.now().saturating_sub(from);
+            }
             // A wait for the budget is not silence: the silence clock starts again after it.
-            if frame.is_none() && starving(socket, starved) {
+            if frame.is_none() && ours {
                 *deadline = clock.now() + silent;
                 continue;
             }

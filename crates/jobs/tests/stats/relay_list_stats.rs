@@ -42,10 +42,15 @@ SELECT * FROM (
   GROUP BY key)
 ORDER BY c, key";
 
+/// The key of an author below 8, far from the others: each can be in a part of its own.
+fn key(author: u8) -> String {
+    hex32(author << 5, 1)
+}
+
 fn list(author: u8, at: u64, urls: &[(&str, &str)]) -> Ev {
     let id = hex32(author, at % 1_000_000);
     urls.iter().fold(
-        Ev::new(10_002, &hex32(author, 1), at, &id, D),
+        Ev::new(10_002, &key(author), at, &id, D),
         |list, (url, marker)| match *marker {
             "" => list.tag(&["r", url]),
             marker => list.tag(&["r", url, marker]),
@@ -56,7 +61,7 @@ fn list(author: u8, at: u64, urls: &[(&str, &str)]) -> Ev {
 fn note(author: u8, kind: u16, at: u64) -> Ev {
     Ev::new(
         kind,
-        &hex32(author, 1),
+        &key(author),
         at,
         &hex32(author, 1_000_000 + at % 1_000_000),
         D,
@@ -155,6 +160,17 @@ async fn relay_list_stats_equals_direct() {
     assert_eq!(rows, rig.read(DIRECT).await);
     let as_of = "SELECT DISTINCT as_of FROM relay_list_stats";
     assert_eq!(rig.read(as_of).await, [D.to_string()]);
+
+    // From 8 parts on each author is in one of its own.
+    let spans: Vec<String> = rig.read("SELECT count() FROM write_relay_span").await;
+    let parts = spans[0].parse::<usize>().unwrap().div_ceil(4);
+    assert!(parts >= 8, "{parts}");
+    rig.checkpoint("relay_list_stats", D - 1, "ok").await;
+    let report = rig.run_k(D, 4).await;
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(rig.read(ROWS).await, expected);
+    let sent = sent(&rig, "relay_list_stats", 5 + 5 * parts).await;
+    assert_eq!(sent.len(), 5 + 5 * parts);
 }
 
 // Property: of three authors that were active in the last ended month two are `listed` and one is `not_listed`; an author
@@ -215,31 +231,52 @@ async fn swapped_whole() {
     assert_eq!(rig.read(ROWS).await, all);
 }
 
-// Property: the pairs of an author and a relay can be more than the memory of a statement holds, as when each of many lists
-// names every relay: the class `relay` goes in parts of the relays, and each relay has its row once with every author.
-// Source of truth: the lists written here, and `system.query_log`.
+// Property: neither many authors nor lists that each name every relay stop the table: where a class does not fit, it goes in
+// parts of the authors, and each relay has every author once. The record holds lists that a newer one replaced, as each
+// real one does: beside them the engine took the lists that stand for few, and held them all in the join, so no part of the
+// relays was smaller. Source of truth: the lists written here, a run with no limit, and `system.query_log`.
 #[tokio::test]
-async fn lists_of_every_relay_are_cut() {
-    let rig = crate::delays::rig(&["relay_list_stats"], D).await;
-    rig.ch("INSERT INTO relays (id, url, network) SELECT 100 + number, concat('wss://m', toString(number), '.io'), 'clearnet' \
-            FROM numbers(4000)")
+async fn lists_that_do_not_fit_are_cut() {
+    for (authors, relays) in [(200_000, 4), (200, 4_000)] {
+        let rig = crate::delays::rig(&["relay_list_stats"], D).await;
+        rig.ch(&format!(
+            "INSERT INTO relays (id, url, network) SELECT 100 + number, concat('wss://m', toString(number), '.io'), \
+             'clearnet' FROM numbers({relays})"
+        ))
         .await;
-    rig.ch(&format!(
-        "INSERT INTO write_relay_span (pubkey, url, marker, t_from, list, t_to, tags_known, ins) \
-         SELECT unhex(hex(SHA256(toString(number)))) AS author, concat('wss://m', toString(relay), '.io'), \
-                if(number % 4 = 0, 'read', ''), {T}, author, 18446744073709551615, 1, {D} \
-         FROM numbers(200) ARRAY JOIN range(4000) AS relay"
-    ))
-    .await;
-    rig.write(&[note(1, 1, T)]).await;
-    let store = limited(&rig, &memory(90 << 20)).await;
-    let report = day::run(rig.job_on(&store), after(D), ONE).await;
-    let failed = report.unwrap().unwrap().failed;
-    assert!(failed.is_empty(), "{failed:?}");
-    let sums = "SELECT count(), uniqExact(key), min(authors), max(authors), sum(declarations), min(write_authors), \
-                       min(read_authors) FROM relay_list_stats WHERE class = 'relay'";
-    assert_eq!(rig.read(sums).await, ["4000 4000 200 200 800000 150 200"]);
-    let sent = sent(&rig, "relay_list_stats", 5).await;
-    assert!(sent.iter().all(|sent| sent.whole_or_cut()), "{sent:?}");
-    assert!(sent.iter().any(|sent| sent.code != 0), "{sent:?}");
+        for (from, to, urls) in [
+            (T.to_string(), "18446744073709551615".to_owned(), relays),
+            (format!("{T} - 1 - number"), format!("{T} - number"), 1),
+        ] {
+            rig.ch(&format!(
+                "INSERT INTO write_relay_span (pubkey, url, marker, t_from, list, t_to, tags_known, ins) \
+                 SELECT SHA256(toString(number)) AS author, concat('wss://m', toString(relay), '.io'), \
+                        if(number % 4 = 0, 'read', ''), {from}, author, {to}, 1, {D} \
+                 FROM numbers({authors}) ARRAY JOIN range({urls}) AS relay"
+            ))
+            .await;
+        }
+        rig.write(&[note(1, 1, T)]).await;
+        let mut made = Vec::new();
+        for limit in [0, 90 << 20] {
+            rig.checkpoint("relay_list_stats", D - 1, "ok").await;
+            let store = limited(&rig, &memory(limit)).await;
+            let report = day::run(rig.job_on(&store), after(D), ONE).await;
+            let failed = report.unwrap().unwrap().failed;
+            assert!(failed.is_empty(), "{authors}: {failed:?}");
+            made.push(rig.read(ROWS).await);
+        }
+        assert_eq!(made[0], made[1]);
+        let sums = "SELECT count(), uniqExact(key), min(authors), max(authors), sum(declarations), min(write_authors), \
+                           min(read_authors) FROM relay_list_stats WHERE class = 'relay'";
+        let all = format!(
+            "{relays} {relays} {authors} {authors} 800000 {} {authors}",
+            authors / 4 * 3
+        );
+        assert_eq!(rig.read(sums).await, [all]);
+        let sent = sent(&rig, "relay_list_stats", 11).await;
+        assert!(sent[..5].iter().all(|sent| sent.code == 0), "{sent:?}");
+        assert!(sent.iter().all(|sent| sent.whole_or_cut()), "{sent:?}");
+        assert!(sent.iter().any(|sent| sent.code != 0), "{sent:?}");
+    }
 }

@@ -19,6 +19,7 @@ pub mod refused;
 pub mod site;
 pub mod socks;
 pub mod ssl;
+pub mod stream;
 pub mod validate;
 pub mod verify;
 pub mod walk;

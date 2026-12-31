@@ -11,6 +11,7 @@ use std::fmt;
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -37,6 +38,7 @@ use crate::addr::{Kind, SocketSlot, Table};
 use crate::limit::{self, Limit};
 use crate::records::{self, Records};
 use crate::socks;
+use crate::stream::Stream;
 
 /// The open timeout on clearnet: lookup, TCP, TLS and the upgrade together.
 pub const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -73,6 +75,8 @@ pub struct Guard {
     tor: Option<socks::Route>,
     /// The archive relay of this installation, which it never reads (docs/spec/config.md#serve, `url`).
     own: Option<RelayUrl>,
+    /// What every connection of this guard and of its clones read (`crate::stream::Stream`).
+    received: Arc<AtomicU64>,
 }
 
 impl Default for Guard {
@@ -104,6 +108,7 @@ impl Guard {
             own: None,
             agent: HeaderValue::from_static(crate::USER_AGENT),
             tor: None,
+            received: Arc::default(),
         }
     }
 
@@ -162,6 +167,19 @@ impl Guard {
     #[must_use]
     pub fn with_own(self, own: Option<RelayUrl>) -> Self {
         Guard { own, ..self }
+    }
+
+    /// Adds to `received` each byte that its connections read, the TLS handshake with it.
+    #[must_use]
+    pub fn counts(self, received: Arc<AtomicU64>) -> Self {
+        Guard { received, ..self }
+    }
+
+    fn counted(&self, tcp: TcpStream) -> Stream {
+        Stream {
+            tcp,
+            received: Arc::clone(&self.received),
+        }
     }
 
     /// Whether `url` is the archive relay of this installation.
@@ -404,7 +422,7 @@ impl DialError {
 }
 
 /// The WebSocket of a relay socket.
-pub type Ws = WebSocketStream<Limit<MaybeTlsStream<TcpStream>>>;
+pub type Ws = WebSocketStream<Limit<MaybeTlsStream<Stream>>>;
 
 /// An upgraded relay socket and the checked address it connected to.
 #[derive(Debug)]
@@ -777,7 +795,7 @@ pub async fn dial(
 /// A connection that the guard let through: TCP to a checked address and, for `wss`, TLS done. The upgrade of `dial`
 /// or the GET of `fetch` goes over it.
 pub(crate) struct Reached {
-    pub(crate) stream: MaybeTlsStream<TcpStream>,
+    pub(crate) stream: MaybeTlsStream<Stream>,
     tls_end: Option<Instant>,
     pub(crate) wire: Wire,
 }
@@ -815,7 +833,8 @@ pub(crate) async fn reach(
     let (tcp, wire) = match (url.network(), &guard.tor) {
         (Network::Clearnet, _) => direct(url, guard, resolver, table, kind, timeout).await?,
         (Network::Tor, Some(route)) if !guard.is_own(url) => {
-            proxied(url, route, table, kind, timeout).await?
+            let (tcp, wire) = proxied(url, route, table, kind, timeout).await?;
+            (guard.counted(tcp), wire)
         }
         _ => return Err(Failed::new(DialError::NotApplicable, Phases::default())),
     };
@@ -861,7 +880,7 @@ pub(crate) async fn direct(
     table: &Table,
     kind: Kind,
     timeout: Duration,
-) -> Result<(TcpStream, Wire), Box<Failed>> {
+) -> Result<(Stream, Wire), Box<Failed>> {
     let start = Instant::now();
     let resolved = tokio::time::timeout(timeout, guard.resolve(url, resolver))
         .await
@@ -909,7 +928,7 @@ pub(crate) async fn direct(
                 at_ms,
                 local,
             };
-            Ok((won.stream, wire))
+            Ok((guard.counted(won.stream), wire))
         }
         Err(lost) => {
             table.raced(url, lost.outcomes);
@@ -1057,11 +1076,7 @@ pub(crate) async fn tcp(addr: SocketAddr) -> io::Result<TcpStream> {
 
 /// The TLS handshake of a `wss` dial with the client of the guard: SNI and the certificate check use the host of the
 /// URL (step 4), or its address when the host is an IP literal.
-async fn tls(
-    url: &RelayUrl,
-    guard: &Guard,
-    tcp: TcpStream,
-) -> Result<TlsStream<TcpStream>, DialError> {
+async fn tls(url: &RelayUrl, guard: &Guard, tcp: Stream) -> Result<TlsStream<Stream>, DialError> {
     let config = guard.tls.clone()?;
     TlsConnector::from(config)
         .connect(server_name(url)?, tcp)
@@ -1085,7 +1100,7 @@ pub(crate) fn server_name(url: &RelayUrl) -> Result<ServerName<'static>, DialErr
 async fn upgrade(
     url: &RelayUrl,
     agent: &HeaderValue,
-    stream: MaybeTlsStream<TcpStream>,
+    stream: MaybeTlsStream<Stream>,
     message_max: usize,
     reserve: Option<u64>,
 ) -> Result<(Ws, Option<String>), Box<Failed>> {

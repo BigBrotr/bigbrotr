@@ -5,14 +5,15 @@
 //! that can all have come back: a filter that names it gets them from the table alone.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use bigbrotr_core::doc::EventBody;
 use bigbrotr_core::{EventId, PubKey};
+use bigbrotr_store::lookup::{Keys, d_of, latest};
 use bigbrotr_store::pg::rows::own_events::{Stored, Wanted};
 
 use super::marks::Versioned;
-use super::{Item, Reads};
+use super::{Item, Reads, join, unhex};
 use crate::cursor::Key;
 use crate::filter::{Filter, MAX_LIMIT, MAX_VALUES};
 use crate::live::signed;
@@ -329,12 +330,42 @@ impl Reads<'_> {
         let mut found = Vec::new();
         loop {
             let (read, end) = self.own_part(f, owned, page, MAX_LIMIT).await?;
-            found.extend(self.not_replaced(f, read, Own::version).await?);
+            found.extend(self.not_replaced(f, read).await?);
             if end.is_none() || found.len() > most {
                 return Ok(found);
             }
             page = end;
         }
+    }
+
+    /// `own` without the versions that a later one of the record has replaced, whether `f` takes that one or not. The keys of
+    /// an installation are few and their addresses many, so the versions of the keys are read whole.
+    async fn not_replaced(&mut self, f: &Filter, mut own: Vec<Own>) -> Result<Vec<Own>, ReadError> {
+        let versions = || own.iter().filter_map(Own::version);
+        let kinds: BTreeSet<u16> = versions().map(|v| v.kind).collect();
+        let pubkeys: BTreeSet<[u8; 32]> = versions().filter_map(|v| bytes(v.pubkey)).collect();
+        if kinds.is_empty() {
+            return Ok(own);
+        }
+        let key = format!(
+            "kind IN ({}) AND pubkey IN ({})",
+            join(kinds),
+            join(pubkeys.iter().map(|key| unhex(key)))
+        );
+        let asked = Keys {
+            closed: &key,
+            stored: &key,
+            d: &d_of(""),
+        };
+        let day = self.last_day(f).await?;
+        let sql = [format!(
+            "SELECT kind, lower(hex(pubkey)), lower(hex(BLAKE3(d))), w.1, lower(hex(bitNot(w.2))) FROM ({})",
+            latest(day, &asked)
+        )];
+        self.expect(&sql, f, u64::MAX).await?;
+        let winners = self.winners(f, &sql).await?;
+        own.retain(|own| own.version().is_none_or(|v| !v.is_replaced(&winners)));
+        Ok(own)
     }
 
     /// All of them, without their bytes.
@@ -347,7 +378,7 @@ impl Reads<'_> {
                 ..own
             }));
             if end.is_none() {
-                return self.not_replaced(f, all, Own::version).await;
+                return self.not_replaced(f, all).await;
             }
             page = end;
         }

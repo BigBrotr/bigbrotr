@@ -41,11 +41,11 @@ async fn winners(db: &TempDb, rows: &[Ev]) {
     }
 }
 
-/// Whether `e` has the version that `current` says: the newest of `known`, or one that is newer than all of them.
-fn stands(e: &Ev, known: &[Ev]) -> bool {
+/// Whether no version of `all` replaces `e`.
+fn stands(e: &Ev, all: &[Ev]) -> bool {
     let d = |e: &Ev| e.tags.iter().find(|t| t[0] == "d").cloned();
     !matches!(e.kind, 0 | 30023)
-        || !known.iter().any(|k| {
+        || !all.iter().any(|k| {
             (k.kind, k.pubkey, d(k)) == (e.kind, e.pubkey, d(e))
                 && (k.created_at, Reverse(&k.id)) > (e.created_at, Reverse(&e.id))
         })
@@ -128,9 +128,9 @@ async fn long_list_of_a_walk() {
 }
 
 // Property: the pages of a filter to their end, its count and its set of ids are one list, for the operator and for a
-// reader without a token: the events that are stored full, each once, of a kind with versions the winner of `current`
-// and what is newer than it (a version of today, which `current` does not know yet), also for a filter that names a
-// replaced version by its id. Source of truth: the rows of the fixture, filtered here by NIP-01.
+// reader without a token: the events that are stored full, each once, of a kind with versions the newest one alone, whether
+// `current` knows it or it came today, also for a filter that names a replaced version by its id. Source of truth: the rows
+// of the fixture, filtered here by NIP-01.
 #[tokio::test]
 async fn one_set() {
     let db = fixture().await;
@@ -140,9 +140,10 @@ async fn one_set() {
     // `current` was written before the last five versions came
     let known: Vec<Ev> = rows[..55].to_vec();
     winners(&db, &known).await;
+    let all = rows.clone();
     rows.sort_by(|a, b| (b.created_at, &a.id).cmp(&(a.created_at, &b.id)));
     let served = |of: &dyn Fn(&Ev) -> bool| -> Vec<String> {
-        let is_served = |e: &&Ev| e.level == "full" && stands(e, &known) && of(e);
+        let is_served = |e: &&Ev| e.level == "full" && stands(e, &all) && of(e);
         rows.iter()
             .filter(is_served)
             .map(|e| e.id.clone())
@@ -153,7 +154,7 @@ async fn one_set() {
         e.tags.iter().any(is)
     };
     let until = T0 + 12;
-    let replaced = rows.iter().find(|e| !stands(e, &known)).unwrap();
+    let replaced = rows.iter().find(|e| !stands(e, &all)).unwrap();
     let one = format!(r#"{{"ids": ["{}"]}}"#, replaced.id);
     let few = format!(r#"{{"ids": ["{}", "{}", "{TWIN1}"]}}"#, id_of(6), id_of(8));
     let by = format!(r#"{{"authors": ["{A1}", "{A2}"], "kinds": [0, 1, 30023]}}"#);
@@ -184,7 +185,8 @@ async fn one_set() {
         ),
         (&one, Vec::new()),
     ];
-    assert!(cases[1].1.len() > 4 && cases[0].1.len() < rows.len() - 10);
+    // one profile for each of the four authors
+    assert!(cases[1].1.len() == 4 && cases[0].1.len() < rows.len() - 10);
     for q in [query(&db).await, anonymous(&db).await] {
         for (json, want) in &cases {
             assert_eq!(&pages(&q, json, 7).await, want, "{json}");

@@ -1384,6 +1384,47 @@ mod fetch {
         }
     }
 
+    /// Hostile: a relay gives one of 13 ids and the others too large, and answers the request of the 12 ids left with a bad
+    /// signature for each. The repeat is the first copy that says so, so it counts, and the tenth is past the rule. Source
+    /// of truth: the bound of the rule (more than 1% and at least 10), and the bodies written here.
+    #[tokio::test(start_paused = true)]
+    async fn another_reject_frees_no_forged_body() {
+        let corpus = fixtures::synthetic(13);
+        let body = |e: &Event| String::from_utf8(e.to_json()).unwrap();
+        let (mut large, mut forged) = (corpus.clone(), corpus.clone());
+        let max = usize::try_from(limits().max_event_size).unwrap();
+        for (l, f) in large.iter_mut().zip(&mut forged).skip(1) {
+            l.content = "a".repeat(max);
+            f.sig[0] ^= 1;
+        }
+        let large: Vec<String> = large.iter().map(body).collect();
+        let forged: Vec<String> = forged[1..].iter().map(body).collect();
+        let net = replay(config(Vec::new(), 1, Vec::new())).await;
+        let nth = AtomicUsize::new(0);
+        let play = Play {
+            up: Box::new(move |text| {
+                if !text.contains(r#""ids":"#) {
+                    return Up::Pass(text.to_owned());
+                }
+                let sub = text.split('"').nth(3).unwrap();
+                let first = nth.fetch_add(1, Ordering::SeqCst) == 0;
+                let events = if first { &large } else { &forged };
+                let events = events.iter().map(|e| format!(r#"["EVENT","{sub}",{e}]"#));
+                let answer = events.chain([format!(r#"["EOSE","{sub}"]"#)]);
+                Up::Later(answer.map(|t| (Duration::ZERO, t)).collect())
+            }),
+            ..Play::pass()
+        };
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_at(Some(tap.addr), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        run.actor.fetch(ids(&corpus), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        assert_eq!(copies, [corpus[0].id]);
+        assert_eq!(got.rejected.get("bad_sig"), Some(&10), "{:?}", got.rejected);
+        assert!(got.violation);
+    }
+
     /// Property: the 1% rule counts over the copies of one fetch, but the first copy of a bad body in each repeat
     /// (docs/spec/collect.md#verification): 10 bad signatures in 1,000 copies are 1%, not more, and the fetch ends
     /// with no `violation`; 10 in 999 are more than 1%, and it reports `violation`. In the first case the relay sends

@@ -8,13 +8,13 @@ use super::*;
 
 // probe::broad_filters_refused. Property: a relay that answers every broad filter with an empty `EOSE` and serves by
 // id gets the flag `broad filters refused`, and with it no live subscription and no walk, both when this installation
-// holds an id that the relay gave and on a fresh database for that relay, where the ids of the last 24 h that other
-// relays gave are asked. K has one known id of 2023-11. F gave nothing; X gave 5 events of 2 h before the plan's first
-// instant, one of a day after it, so younger than now − 1 h, and one of a restricted kind: F is asked the 5 alone.
+// holds an id that the relay gave and on a fresh database for that relay. X gave 5 events of 2 h before the plan's first
+// instant, one of a day after it, so younger than now − 1 h, and one of a restricted kind. F gave nothing and is asked the
+// 5 alone; K gave one event of 2023-11 and is asked that one and the 5, as it can have deleted its own.
 // Hostile: both relays claim to be empty (`Hostile::EmptyAnswer`, as nostr-rs-relay with `limit_scrapers`). Oracles:
 // the flag and the sessions by SQL; the requests and the live subscriptions that each replay relay counted;
-// docs/spec/collect.md#class (step 4: the newest known id, else at most 20 ids held elsewhere of the last 24 h, at most
-// now − 1 h).
+// docs/spec/collect.md#class (step 4: an id that the relay gave, and at most 20 ids held elsewhere of the last 24 h, at
+// most now − 1 h).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn broad_filters_refused() {
     let db = TempDb::new().await;
@@ -82,7 +82,8 @@ async fn broad_filters_refused() {
     role.stop().await;
 
     let recent: BTreeSet<EventId> = recent.iter().map(|e| e.id).collect();
-    assert_eq!(asked_by_id(&net, 0), [BTreeSet::from([known[0].id])]);
+    let own = recent.iter().copied().chain([known[0].id]).collect();
+    assert_eq!(asked_by_id(&net, 0), [own]);
     assert_eq!(asked_by_id(&net, 1), [recent]);
     let history: u64 = db
         .clickhouse()

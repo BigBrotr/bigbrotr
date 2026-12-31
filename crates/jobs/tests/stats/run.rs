@@ -888,7 +888,8 @@ async fn failed_slice_leaves_no_row() {
     assert_eq!(first.code, 241);
     assert!(first.rows > 0, "no block before the failure");
     let of = |what: &str| format!("blocks[.]{what}_slice");
-    for (what, n) in [("create", 2), ("empty", 2), ("add", 3)] {
+    // The smallest piece is asked before the first cut, and no row of it is added.
+    for (what, n) in [("create", 2), ("empty", 3), ("add", 3)] {
         assert_eq!(sent(&rig, &of(what), n).await.len(), n, "{what}");
     }
 
@@ -926,6 +927,49 @@ async fn failed_slice_leaves_no_row() {
     assert_eq!(rig.read(slices).await, of_other);
     let after = sent(&rig, "blocks", before + 1).await;
     assert_eq!((after.len(), after[before].code), (before + 1, 241));
+}
+
+// Property: a statement whose memory does not follow its part ends after the second try, that of the smallest piece, with the
+// refusal of the engine, and no row is added. Source of truth: `system.query_log`, and the statement written here, which
+// holds two million numbers for one event as for all.
+#[tokio::test]
+async fn what_no_cut_makes_smaller_ends_at_once() {
+    const FIXED: &str = "INSERT INTO blocks_slice \
+        SELECT created_at, id, (SELECT uniqExact(number) FROM numbers(2000000)) FROM events \
+        WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})";
+    let rig = Rig::new().await;
+    for sql in [
+        "CREATE TABLE blocks (created_at UInt64, id FixedString(32), n UInt64) \
+         ENGINE = MergeTree ORDER BY (created_at, id)"
+            .to_owned(),
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins) \
+             SELECT 1, toFixedString('a', 32), {T} + number % 7200, SHA256(toString(number)), 1, 'full', {D} \
+             FROM numbers(20000)"
+        ),
+    ] {
+        rig.ch(&sql).await;
+    }
+    let store = limited(&rig, "max_memory_usage = 20000000").await;
+    let job = rig.job_on(&store);
+    let fill = Sliced {
+        target: Target::Working("blocks"),
+        sql: FIXED,
+        params: &[],
+        tables: &[("events", 1)],
+        days: (20_796, 20_796),
+    };
+    let session = Session::open(job).await.unwrap();
+    let error = sliced(job, &session, fill, Slice::new(T, T + 7_199))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("MEMORY_LIMIT"), "{error}");
+    for kind in ["blocks", "blocks[.]smallest"] {
+        let codes = sent(&rig, kind, 1).await;
+        let codes: Vec<i32> = codes.iter().map(|sent| sent.code).collect();
+        assert_eq!(codes, [241], "{kind}");
+    }
+    assert_eq!(rig.read("SELECT count() FROM blocks").await, ["0"]);
 }
 
 // Property: any other error is sent once and nothing after it, and the step is `failed`: here a value that the table
