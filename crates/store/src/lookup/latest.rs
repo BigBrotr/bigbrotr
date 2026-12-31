@@ -60,27 +60,27 @@ pub struct Asked<'a> {
 ///
 /// The engine knows the insert days of each part of `events`, so the parts up to `day` are not opened. A version arrived at
 /// most `LATE_S` before its insert day, so its arrival matters only for a `created_at` near the end of that day or after it.
-/// One of an import can have arrived long before: it competes until its own day is closed.
+/// One that arrived long before it was stored, by an import or by a start after a crash that stored its body again, can
+/// compete until its insert day is closed.
 pub fn latest(day: u16, of: &Asked<'_>) -> String {
     let Asked { closed, stored, d } = of;
     let since = format!(
         "FROM bigbrotr.events WHERE {stored} AND ins > {day} AND {}",
         versioned("kind")
     );
-    let sure = |of: &str| format!("(toUInt64({of}ins) + 1) * 86400 - {LATE_S}");
-    let (sure, sure_of) = (sure(""), sure("e."));
+    let ahead = format!("{since} AND created_at > (toUInt64(ins) + 1) * 86400 - {LATE_S}");
     format!(
         "SELECT kind, pubkey, d, max(w) AS w FROM (\
            SELECT kind, pubkey, d, w FROM bigbrotr.current WHERE {closed} \
            UNION ALL \
-           SELECT e.kind, e.pubkey, e.d, (e.created_at, bitNot(e.id)) \
-           FROM (SELECT kind, pubkey, {d} AS d, created_at, id, ins {since}) AS e \
-           LEFT JOIN (\
-             SELECT created_at, id, toUnixTimestamp64Milli(min(first_seen)) AS ms FROM bigbrotr.sightings \
-             WHERE (created_at, id) IN (SELECT created_at, id {since} AND created_at > {sure}) \
-             GROUP BY created_at, id) AS a ON a.created_at = e.created_at AND a.id = e.id \
-           WHERE e.created_at <= {sure_of} \
-              OR e.created_at <= intDiv(if(a.ms = 0, (toInt64(e.ins) + 1) * {DAY_MS}, a.ms) + {FUTURE_MS}, 1000)) \
+           SELECT kind, pubkey, {d} AS d, (created_at, bitNot(id)) {since} AND (created_at, id) NOT IN (\
+             SELECT created_at, id FROM (\
+               SELECT created_at, id, NULL AS seen, (toInt64(ins) + 1) * {DAY_MS} AS stored {ahead} \
+               UNION ALL \
+               SELECT created_at, id, toUnixTimestamp64Milli(first_seen), NULL FROM bigbrotr.sightings \
+               WHERE (created_at, id) IN (SELECT created_at, id {ahead})) \
+             GROUP BY created_at, id \
+             HAVING created_at > intDiv(coalesce(min(seen), min(stored)) + {FUTURE_MS}, 1000))) \
          GROUP BY kind, pubkey, d"
     )
 }

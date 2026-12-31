@@ -279,11 +279,11 @@ async fn whole_days_from_the_statistics() {
     let doc = q.count(&of_days, None, small).await.unwrap();
     assert_eq!((doc.count, doc.basis), (Some(45), CountBasis::Statistics));
     assert_eq!(doc.plan, "kind_day");
-    assert_eq!(doc.complete_to.as_deref(), Some("2026-11-28"));
-    assert_eq!(doc.cut.unwrap().as_of, "2026-11-28");
+    assert_eq!(doc.complete_to.as_deref(), Some("2026-11-30"));
+    assert_eq!(doc.cut.unwrap().as_of, "2026-11-30");
     let cite = doc.cite.unwrap();
     assert!(
-        cite.contains(" · count 2026-11-01.., kinds 1 · as of insert day 2026-11-28 · "),
+        cite.contains(" · count 2026-11-01.., kinds 1 · as of insert day 2026-11-30 · "),
         "{cite}"
     );
     let (nov, dec) = (Some("2026-11-01".to_owned()), Some("2026-12-02".to_owned()));
@@ -548,7 +548,7 @@ async fn days_that_are_not_of_now() {
         let days = q.count_days(&f, ANSWER).await.unwrap();
         assert_eq!(days, of_now.then_some(truth), "{why}");
         let doc = q.count(&f, None, budget(5_000)).await.unwrap();
-        let last = (!of_now).then(|| "2026-11-28".to_owned());
+        let last = (!of_now).then(|| "2026-11-30".to_owned());
         let n = if of_now { truth } else { 5_000 };
         assert_eq!((doc.count, doc.complete_to), (Some(n), last), "{why}");
         assert_eq!(doc.cut.is_none(), of_now, "{why}");
@@ -712,7 +712,7 @@ async fn a_record_of_imports_alone() {
         let days = q.count_days(&f, ANSWER).await.unwrap();
         assert_eq!(days, of_now.then_some(3_000), "{why}");
         let doc = q.count(&f, None, budget(1_000)).await.unwrap();
-        let last = (!of_now).then(|| "2026-11-28".to_owned());
+        let last = (!of_now).then(|| "2026-11-30".to_owned());
         assert_eq!((doc.count, doc.complete_to), (Some(3_000), last), "{why}");
         assert_eq!(doc.cut.is_none(), of_now, "{why}");
     };
