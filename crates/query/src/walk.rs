@@ -36,7 +36,7 @@ use bigbrotr_core::time::Partition;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, Kind};
 use bigbrotr_store::locator::{Locator, Look};
-use bigbrotr_store::lookup::{Limit, Version, at_once};
+use bigbrotr_store::lookup::{AT_ONCE, Limit, Version, at_once};
 use serde::Deserialize;
 
 use self::estimate::{Cost, of_keys};
@@ -1205,13 +1205,13 @@ impl<'q> Reads<'q> {
         Ok(())
     }
 
-    /// The last closed insert day of the table `current`, 0 before the first one, read once for a request: a later day only
-    /// spares rows.
+    /// The last closed insert day of the table `current`, read once for a request; 0 before the first one, and while the
+    /// table is not whole, as after the engine lost a part of it: then every version is read.
     async fn last_day(&mut self, f: &Filter) -> Result<u16, ReadError> {
         if let Some(day) = self.day {
             return Ok(day);
         }
-        let sql = "SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'current'";
+        let sql = "SELECT max(if(state = 'ok', done_ins, 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'current'";
         let day = self.read::<u16>(sql, f).await?.first().copied();
         self.day = day;
         Ok(day.unwrap_or(0))
@@ -1825,8 +1825,9 @@ impl<'q> Reads<'q> {
         Ok(current)
     }
 
-    /// The current version of each of `of`, in their order, its whole id as `idp` of its key range: the read of
-    /// `store::lookup`.
+    /// The current version of each of `of`, in their order, its whole id as `idp` of its key range: a read of
+    /// `store::lookup`. That of an address is `versions`, as at every other door of one: a removal by id leaves its row in the
+    /// table `current` until the next rebuild, and the answer would show that something was there.
     async fn current(
         &mut self,
         f: &Filter,
@@ -1836,11 +1837,15 @@ impl<'q> Reads<'q> {
         if of.is_empty() {
             return Ok(current);
         }
-        let day = self.last_day(f).await?;
+        let day = match self.is_served {
+            true => Some(self.last_day(f).await?),
+            false => None,
+        };
         let mut others = of;
         while !others.is_empty() {
+            let n = day.map_or(AT_ONCE.min(others.len()), |_| at_once(others));
             let part;
-            (part, others) = others.split_at(at_once(others));
+            (part, others) = others.split_at(n);
             // the engine takes 0 for no limit
             let room = (self.budget.max_rows_to_read - self.kept.0).saturating_sub(self.spent);
             if room == 0 {
@@ -1851,7 +1856,13 @@ impl<'q> Reads<'q> {
                 max_time: self.remaining(f)?,
             });
             // on the heap: every read of the walk holds this one
-            let read = Box::pin(self.q.door(rest).current(day, part)).await;
+            let door = self.q.door(rest);
+            let read = match day {
+                Some(day) => Box::pin(door.current(day, part)).await,
+                None => Box::pin(door.versions(part)).await.map(|(versions, read)| {
+                    (versions.into_iter().map(|of| of.current).collect(), read)
+                }),
+            };
             let (versions, read) = read.map_err(|e| {
                 let of = Some(self.rows(self.spent));
                 match e.limit() {

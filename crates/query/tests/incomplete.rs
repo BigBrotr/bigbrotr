@@ -578,8 +578,13 @@ async fn rebuild_during_a_request() {
                 false => (Ok(()), 0),
             };
             let got = page(&q, &json).await.map(|_| ());
-            // An asked id that is stored is looked up once; the profile of an author needs no locator.
+            // An asked id that is stored is looked up once. An address looks at `by_author` before the times of its
+            // versions, and at it and at `by_arrival` after them, and the record itself answers where it was rebuilt; in the
+            // first state its first look, after that of the walk by arrival, says the rebuild at once.
+            let is_known = walks_arrival(&json) && state.contains("WHEN 1");
+            let of_address = if is_known { 1 } else { 3 };
             let n = n + i64::from(json.contains("ids"));
+            let n = n + i64::from(json.contains("coordinates")) * of_address;
             assert_eq!((got, looks(&db).await), (want, n), "{state}: {json}");
         }
         let gone = format!(r#"{{"ids": ["{MISSING}"], "sort": "arrived_ms"}}"#);

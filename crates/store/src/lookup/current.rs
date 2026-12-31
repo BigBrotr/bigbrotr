@@ -1,6 +1,6 @@
 //! The current version of a coordinate by the rule of docs/spec/data.md#current-state, read from the record. Every reader
-//! that asks for one with the number of the versions gets it here: an address, the profile and the lists of an author.
-//! `latest` has the same version for those that do not count.
+//! that asks for an address gets it here: a filter with `coordinates`, the profile and the lists of an author. `latest` has
+//! the current version of many for what a relay serves.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -15,6 +15,9 @@ use super::{Door, Limit, LookupError, Reads};
 use crate::ch_error;
 use crate::locator::{Locator, Look};
 
+/// The most coordinates of one read of all their versions: each takes up to 700 bytes of the text of a statement, which the
+/// engine takes up to 262,144 bytes long (`max_query_size`).
+pub const AT_ONCE: usize = 200;
 /// The rows of `events` for each address that cost less than the question whether `tags` has fewer (start value): a granule
 /// in four parts.
 const FEW: u64 = 1_024;
@@ -187,7 +190,7 @@ fn newest(
 }
 
 impl Door<'_> {
-    /// The versions of each of `of`, a few, in their order, and the rows that the engine read for them.
+    /// The versions of each of `of`, at most `AT_ONCE`, in their order, and the rows that the engine read for them.
     pub async fn versions(self, of: &[Coordinate]) -> Result<(Vec<Versions>, u64), LookupError> {
         self.within(async { Reads::of(self).await?.versions(of, None).await })
             .await

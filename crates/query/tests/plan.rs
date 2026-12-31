@@ -12,17 +12,18 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::EventsDoc;
 use bigbrotr_core::nip19::{Coordinate, Input};
-use bigbrotr_core::{EventId, Kind, PubKey};
+use bigbrotr_core::{Digest, EventId, Kind, PubKey, Sha256};
 use bigbrotr_query::{Budget, Cursor, Filter, Newest, Query, ReadError, plan};
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::testkit::{self, TempDb};
 use common::fixture::{A2, A3, A4, Ev, TWIN1, fixture, id_of, insert_events, tag};
 use common::whole::Whole as _;
 use common::{
-    A1, ALL, ANSWER, INS, Reads, T0, bodies, budget, by, counted, database, direct, filter, ids_of,
-    next_of, now, query, query_on, rebuild, rows, run, too_broad, with_limit,
+    A1, ALL, ANSWER, INS, Reads, T0, bodies, budget, by, counted, database, direct, done, filter,
+    ids_of, next_of, now, query, query_on, rebuild, rows, run, too_broad, with_limit,
 };
 use futures_util::future::join_all;
+use serde_json::json;
 
 /// The author of the 1,000 addresses of `limits_run`.
 const A5: &str = "5555555555555555555555555555555555555555555555555555555555555555";
@@ -650,6 +651,40 @@ async fn every_door_has_one_current_version() {
     assert_eq!(profile.versions.get(), 2);
 }
 
+// Property: an address whose newest version was removed by its id has the one before it, and one whose only version was
+// removed is `not_found`, as an address that never had one, although the table `current` names the removed ones until its next
+// rebuild. Source of truth: the bodies written here, and docs/spec/data.md#stays-removed (a removed event leaves no answer).
+#[tokio::test]
+async fn a_removed_version_is_not_the_current_one() {
+    let db = database().await;
+    let day = u64::try_from(INS).unwrap() * 86_400;
+    bodies(
+        &db,
+        "kept",
+        1,
+        ["0", &format!("unhex('{A1}')"), &day.to_string(), "[]"],
+    )
+    .await;
+    for author in [A1, A2] {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO current SELECT 0, unhex('{author}'), '', ({day} + 5, bitNot(SHA256('removed {author}'))), 2"
+            ),
+        )
+        .await;
+    }
+    done(&db, "current", INS, "ok").await;
+    rebuild(&db, &ALL).await;
+    let addresses = [A1, A2, A3].map(|author| format!("0:{author}:"));
+    let f = filter(&json!({ "coordinates": addresses }).to_string());
+    let q = query(&db).await;
+    let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
+    let kept = hex::encode(Sha256::digest("kept0"));
+    assert_eq!(ids_of(&page), [kept]);
+    assert_eq!(page.not_found.as_deref(), Some(&addresses[1..]));
+}
+
 // Property: each page item has the fields of its level, `as_of_ms` and `plan` are on every page, and the boundary
 // cases of a page answer without an error: `limit` 0, no match, an unknown relay (404), the shapes that this build
 // does not read (`422` or `400` naming the field, before any read), a cursor of another filter (`400`), and a cursor
@@ -950,22 +985,21 @@ async fn limits_run() {
     // The address reads ran under the budget, on the path of `coordinates` and on the path of `ids` with `coordinates`:
     // each statement has the time left of the budget as its time limit (over the 600 s that the profile of the reader sets
     // by itself), and a row limit, that of the budget or what the versions may take of it. Their number does not follow the
-    // number of coordinates: the current versions of 1,000 addresses are read in two statements, as many as the text of one
-    // has room for, and once more for the 10 whose newest one is from the future, so 3 reads for each of 12 requests (for
-    // each of the two filters page 1 and page 2 in `walk`, twice, and the count; and the page and the count of the ids),
-    // after one of the last closed day. A page has 2 reads
+    // number of coordinates: the versions of 1,000 addresses are read 200 at a time, and once more for the 10 whose newest
+    // one is from the future, each time with their arrivals, so 12 reads for each of 12 requests (for each of the two
+    // filters page 1 and page 2 in `walk`, twice, and the count; and the page and the count of the ids). A page has 2 reads
     // of its bodies and 2 of the marks of its 500 items, a count 2 of the bodies. These need no estimate: one granule of
     // 8,192 rows and three of 1,024 for each item are 5.6 M rows in one part and 90 M in 16, which the row limit of the
     // budget holds.
     let reader = db.reader().await;
     let of_address = "startsWith(log_comment, 'query address ')";
     let of_ids = "startsWith(log_comment, 'query id_index ')";
-    let of_versions = "(query LIKE '%maxIf(v, is_sure)%' OR query LIKE '%WITH since AS (%') \
-                       AND query NOT LIKE '%query_log%' AND query_kind = 'Select'";
+    let of_versions = "(query LIKE '%PARTITION BY kind, pubkey, address%' OR query LIKE '%min(first_seen)%') \
+                       AND query NOT LIKE '%query_log%'";
     for (cond, n, is_all) in [
-        (of_address, 8 * 5 + 2 * 3, true),
+        (of_address, 8 * 4 + 2 * 2, true),
         (of_ids, 2, false),
-        (of_versions, 12 * 3, true),
+        (of_versions, 12 * 12, true),
     ] {
         let log: Vec<(String, String, String)> = db
             .query_log(
@@ -997,8 +1031,8 @@ async fn limits_run() {
         }
     }
 
-    // A budget that holds the marks of one part but not of 16: each of their 2 reads has an estimate first, beside the last
-    // closed day and the 2 of the bodies.
+    // A budget that holds the marks of one part but not of 16: each of their 2 reads has an estimate first, beside the 2 of
+    // the bodies.
     let f = filter(&format!(
         r#"{{"coordinates": [{}], "limit": 500}}"#,
         list.join(", ")
@@ -1009,11 +1043,7 @@ async fn limits_run() {
     let sent = sent.all_so_far(&db).await;
     let estimates = sent.iter().filter(|r| r.sql.starts_with("EXPLAIN"));
     let estimates = estimates.count();
-    assert_eq!(
-        (sent.len() - estimates, estimates),
-        (1 + 2 + 2, 2),
-        "{sent:?}"
-    );
+    assert_eq!((sent.len() - estimates, estimates), (2 + 2, 2), "{sent:?}");
 }
 
 /// `n` bodies of kind 1 by A1, one a second from T0, and their locators.
@@ -1193,8 +1223,8 @@ async fn budget_refuses_before_running() {
     // estimated every time, and `events` in key order first, for the hour and four halves. A count: the whole range, 1970 to
     // `until`, by each path, then by the best one, with its halves for the `since` that fits: 31 down to one second of
     // `by_time`, whose granule never does, and 23 to the last granule of `events`, of 226 rows, and the look for an event in
-    // it. An address read the last closed day, and ended at the versions, which the engine refused (below). The page of `ids`
-    // with `coordinates` read the `id_index` rows and the body of its id before that; then the page inside the budget: the estimate of the range of `by_time`, its batch,
+    // it. The page of `ids` with `coordinates` read the `id_index` rows and the body of its id, and ended at the versions,
+    // which the engine refused as it did for the pages of the address (below); then the page inside the budget: the estimate of the range of `by_time`, its batch,
     // then the bodies and their marks. A read by a few keys has no estimate
     let mut expected = vec!["query by_time estimate"; 1 + 13];
     expected.extend(["query by_time estimate"; 1 + 31]);
@@ -1209,12 +1239,10 @@ async fn budget_refuses_before_running() {
     expected.extend(paths);
     expected.extend([paths[0]; 1 + 23]);
     expected.push("query events_key read");
-    expected.extend(["query address read"; 4]);
     expected.extend([
         "query id_index estimate",
         "query id_index read",
         "query id_index estimate",
-        "query id_index read",
         "query id_index read",
         "query by_time estimate",
         "query by_time read",

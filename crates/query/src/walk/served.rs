@@ -374,9 +374,8 @@ impl Reads<'_> {
         for sql in &costs {
             rows.push(self.estimated(sql, f).await?);
         }
-        let is_held = rows
-            .get(1)
-            .is_none_or(|rows| rows.is_some_and(|n| n <= SET));
+        // the winners and the versions since: the engine holds both
+        let is_held = rows[1..].iter().all(|n| n.is_some_and(|n| n <= SET));
         let Some(cost) = sum(&rows).filter(|n| is_held && self.has_room(*n)) else {
             return Ok(None);
         };

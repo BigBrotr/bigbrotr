@@ -51,7 +51,7 @@ pub(crate) use candidates::DOCUMENT as CANDIDATES;
 pub use candidates::{Candidate, Candidates};
 pub use check::by_hand as checks_by_hand;
 pub use collection::{Collections, Part};
-pub use current::{Version, Versions, WHOLE_TEXT, is_text, text_hash};
+pub use current::{AT_ONCE, Version, Versions, WHOLE_TEXT, is_text, text_hash};
 pub use cursor::RelayPlace;
 pub use door::{Door, Limit, Limits};
 pub use event::{Found, Head, Plan, Seen};

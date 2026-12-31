@@ -297,6 +297,29 @@ async fn one_version_of_each_author() {
     );
 }
 
+// Property: a client gets the current version of each author also while the table of them lacks rows, as after the engine set a
+// broken part aside: its state is not `ok` until the rebuild. Source of truth: the versions written here.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_table_that_lost_rows_hides_nobody() {
+    let versions = versions();
+    let db = world(&versions).await;
+    run(&db, "TRUNCATE TABLE current").await;
+    done(&db, "current", CLOSED, "rebuilding").await;
+    let authors: Vec<String> = (1..=10).map(author).collect();
+    let mut client = Client::open(start(common::app(&db).await).await).await;
+    for kind in KINDS {
+        let of_kind = current(&versions).into_iter().filter(|v| v.kind == kind);
+        let want: Vec<String> = of_kind.map(|v| v.id).collect();
+        for filter in [
+            json!({ "authors": authors, "kinds": [kind] }),
+            json!({ "kinds": [kind] }),
+        ] {
+            let (got, _) = client.req(std::slice::from_ref(&filter)).await;
+            assert_eq!(got, want, "{filter}");
+        }
+    }
+}
+
 // Property: while an epoch is open, the version that it stores is the current one, or the author has none in the answer; the
 // one that it replaces is never given for it. Source of truth: docs/spec/flow.md#epoch (a body is stored before its row in
 // a locator, and that before the acknowledgement), the rows written here.
