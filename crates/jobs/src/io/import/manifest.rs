@@ -39,21 +39,6 @@ struct Stated {
 #[derive(Deserialize)]
 struct Table {
     rows: u64,
-    #[serde(default)]
-    columns: Option<Vec<Column>>,
-}
-
-#[derive(Deserialize)]
-struct Column {
-    name: String,
-}
-
-impl Table {
-    /// It states its columns, and `name` is none of them.
-    fn lacks(&self, name: &str) -> bool {
-        let columns = self.columns.as_ref();
-        columns.is_some_and(|columns| columns.iter().all(|column| column.name != name))
-    }
 }
 
 #[derive(Deserialize)]
@@ -85,8 +70,6 @@ pub(super) struct Manifest {
     pub(super) files: Vec<FileEntry>,
     /// The rows that it states for a table.
     pub(super) tables: BTreeMap<String, u64>,
-    /// An older version wrote the sightings, with no `created_at` of their events: no import takes them.
-    pub(super) undated: bool,
     /// The installation, or the person, that made the folder.
     pub(super) source: Option<Source>,
     /// The version and the commit that wrote the folder: `0.4.0 (3f9c2ab)`.
@@ -128,7 +111,10 @@ impl Manifest {
             ))
         })?;
         if stated.format != FORMAT {
-            return Err(wrong(&format!("is no {FORMAT} manifest")));
+            return Err(wrong(&match other_version(&stated.format) {
+                Some(other) => format!("is of {other}, and this version reads {FORMAT} alone"),
+                None => format!("is no {FORMAT} manifest"),
+            }));
         }
         // Some of these numbers nothing proves, and an import adds them up.
         let mut numbers = stated
@@ -166,13 +152,10 @@ impl Manifest {
         };
         let npub = source.as_ref().and_then(|of| of.named.npub.as_deref());
         let signed = signature(root, &bytes, npub).map_err(|why| refused(root, &why))?;
-        let sightings = stated.tables.get("sightings");
-        let undated = sightings.is_some_and(|table| table.rows > 0 && table.lacks("created_at"));
         let tables = stated.tables.into_iter();
         Ok(Manifest {
             files: stated.files,
             tables: tables.map(|(name, table)| (name, table.rows)).collect(),
-            undated,
             source,
             written_by,
             as_of,
@@ -206,6 +189,14 @@ impl Manifest {
         });
         placeholder_of(name.unwrap_or(UNNAMED))
     }
+}
+
+/// `format` when it is another version of the format of a folder.
+pub(in crate::io) fn other_version(format: &str) -> Option<&str> {
+    let (name, _) = FORMAT.rsplit_once('/')?;
+    let version = format.strip_prefix(name)?.strip_prefix('/')?;
+    let is_number = (1..=9).contains(&version.len()) && version.bytes().all(|b| b.is_ascii_digit());
+    is_number.then_some(format)
 }
 
 pub(super) fn refused(root: &Path, why: &str) -> Error {

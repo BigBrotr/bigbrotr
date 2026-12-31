@@ -1,30 +1,27 @@
--- One row per event and insert day x of {d1} to {d2} on which a pair of the event is new, one slice {a} to {b} of
--- created_at (docs/spec/statistics.md#day-job), from day_pairs. A pair of a removed month that came again moves no
--- count of an event. lives: the pairs with a local live arrival, each with its first one, the insert day of it and its
--- address. The first live arrival fa is that of the first insert day with one: it and its address are the same by every
--- relay map, where the relay of fl is not.
+-- When the events first came that a relay gave on the insert days {d1} to {d2}: one row for each event and day x of them
+-- on which a relay had it for the first time, with the earliest time up to that day, one slice {a} to {b} of created_at
+-- (docs/spec/statistics.md#day-job) with the ids {i} to {j}. A copy that comes later moves no time of an earlier day. The
+-- pseudo relay of an import gave nothing. {every}: every event up to {d2}, as a rebuild reads them.
 INSERT INTO day_events_slice
-WITH arraySort(arrayFilter(t -> t.3 <= x, lives)) AS lv,
-     arraySort(t -> (t.3, t.1, t.4), lv) AS la
-SELECT created_at, id, kind, x,
-       toUInt32(arrayCount(m -> m < x, mis)) AS k_before,
-       toUInt32(arrayCount(m -> m <= x, mis)) AS k_after,
-       arrayMin(arrayFilter((f, m) -> m <= x, firsts, mis)) AS fs,
-       if(empty(lv), NULL, lv[1].1) AS fl,
-       if(empty(lv), 0, lv[1].2) AS fl_relay,
-       pubkey,
-       arrayMap(t -> t.2, arraySort(arrayFilter(t -> t.3 = x, lives))) AS lr,
-       if(empty(la), NULL, la[1].1) AS fa,
-       if(empty(la), 0, la[1].4) AS fa_address
+SELECT created_at, id, x, arrayMin(arrayFilter((time, day) -> day <= x, times, days)) AS fs
 FROM (
-  -- an array for each number: the engine adds a tuple to an array row by row
-  SELECT created_at, id, any(kind) AS kind, any(pubkey) AS pubkey, groupArray(mi) AS mis, groupArray(p.fs) AS firsts,
-         groupArrayIf((assumeNotNull(p.fl), relay, ll, fl_address), ll > 0) AS lives
-  FROM day_pairs AS p
-  WHERE readded = 0
-    AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-  GROUP BY created_at, id
-)
-ARRAY JOIN arrayDistinct(arrayFilter(m -> m BETWEEN {d1:UInt16} AND {d2:UInt16}, mis)) AS x
--- each part of day_pairs has a block of arrays of its own, and the table can have many small parts
-SETTINGS optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 250000
+  SELECT created_at, id, groupArray(noticed_at) AS times, groupArray(insert_day) AS days
+  FROM presence_changes
+  WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+    AND seq = 0 AND insert_day <= {d2:UInt16}
+    -- 8 bytes of an id, as in day_known.sql: an event more has no row on the days. The hours let the engine open only the
+    -- granules that the days touch
+    AND ({every:Bool} OR (
+      intDiv(created_at, 3600) IN (
+        SELECT intDiv(created_at, 3600) FROM presence_changes
+        WHERE seq = 0 AND insert_day BETWEEN {d1:UInt16} AND {d2:UInt16}
+          AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}))
+      AND reinterpretAsUInt64(id) IN (
+        SELECT reinterpretAsUInt64(id) FROM presence_changes
+        WHERE seq = 0 AND insert_day BETWEEN {d1:UInt16} AND {d2:UInt16}
+          AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}))))
+    AND relay NOT IN (SELECT id FROM relays WHERE network = 'import')
+  GROUP BY created_at, id)
+ARRAY JOIN arrayDistinct(arrayFilter(day -> day BETWEEN {d1:UInt16} AND {d2:UInt16}, days)) AS x
+-- a read in order holds a block of each part of the table, and a fill can meet very many: so the blocks are small
+SETTINGS optimize_aggregation_in_order = 1, max_block_size = 1024, aggregation_in_order_max_block_bytes = 100000

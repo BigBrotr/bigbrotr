@@ -1,9 +1,9 @@
-  -- the ids of the relay of the filter, once for a sighting that entered in the window and once for one before
+  -- the ids of the relay of the filter, once for a copy that entered in the window and once for one before
   seen AS (
-    SELECT id, ins >= {first_ins:UInt16} AS late FROM sightings
+    SELECT id, insert_day >= {first_ins:UInt16} AS late FROM presence_changes
     WHERE relay IN (SELECT id FROM relays
                     WHERE dictGetOrDefault('canon', 'canonical', toUInt64(id), id) = {relay:UInt32})
-      AND created_at BETWEEN {from:UInt64} AND {to:UInt64} AND ins <= {as_of:UInt16}),
+      AND created_at BETWEEN {from:UInt64} AND {to:UInt64} AND insert_day <= {as_of:UInt16}),
   own AS (
     SELECT e.kind AS k1, e.pubkey AS k2, e.created_at AS k3, e.id AS k4, e.*
     FROM events AS e FINAL

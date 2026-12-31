@@ -24,7 +24,7 @@ const QUERIES: [(&str, &str); 3] = [
     ),
     (
         "What was asked of each relay URL, and how it ended:",
-        include_str!("sql/readme_sessions.sql"),
+        include_str!("sql/readme_readings.sql"),
     ),
 ];
 
@@ -138,17 +138,17 @@ pub(super) fn readme(manifest: &Manifest, form: Form, site: &str) -> String {
          - Filter: {filter} · {window}\n\
          - Cut: {cut}\n\
          - Seen by: {seen}\n\
-         - Licence: {licence} for the observations of this installation (its sightings, sessions and checks). The \
+         - Licence: {licence} for the observations of this installation (its copies, readings and checks). The \
          events belong to their authors.\n\n\
          ## What is in it\n\n\
          {held}\n\
-         The files of the events and the sightings are `.{end}` files, one folder per month of `created_at`. \
+         The files of the events and the changes are `.{end}` files, one folder per month of `created_at`. \
          `SCHEMA.md` says what each column is, `MANIFEST.json` holds every fact of this page and more, and \
          `sha256sum -c SHA256SUMS` checks the files.\n\n\
          ## Open it\n\n\
          Start DuckDB (https://duckdb.org) in this folder: `duckdb -init views.sql`. The views `bb.*` are those of the \
          installation, so a query runs on both. Only the parameter of a view has another sign: \
-         `FROM bb.relay_day(relay := 'wss://relay.example')` here, and `=` in place of `:=` there.\n\
+         `FROM bb.presence_changes_of(id := '…')` here, and `=` in place of `:=` there.\n\
          {queries}{joined}\n\
          ## What it cannot say\n\n\
          {limits}\n\
@@ -171,7 +171,7 @@ fn seen(manifest: &Manifest) -> String {
         sources,
     }) = &manifest.evidence
     else {
-        return "this installation: every sighting is its own".to_owned();
+        return "this installation: every change is its own".to_owned();
     };
     // A foreign manifest gave the name, so nothing in it may end the code.
     let source =
@@ -184,9 +184,9 @@ fn seen(manifest: &Manifest) -> String {
     format!(
         "this installation {}, {}; imported, so others state it: {}, {}{sources}",
         counted(own.events, "event"),
-        counted(own.sightings, "sighting"),
+        counted(own.changes, "change"),
         counted(imported.events, "more event"),
-        counted(imported.sightings, "sighting"),
+        counted(imported.changes, "change"),
     )
 }
 
@@ -200,7 +200,7 @@ fn joined(manifest: &Manifest) -> String {
         "\n## Read it with the folder before it\n\n\
          This folder holds only what entered after insert day {after}. The folder that it goes on from has a \
          `MANIFEST.json` with the SHA-256 `{base}`. Name both in DuckDB, and the ones before that one, and the views read \
-         them as one, with the marks and the statistics of the newest cut:\n\n\
+         them as one, with the marks of the newest cut:\n\n\
          ```sql\nSET VARIABLE folders = ['../the-folder-before', '.'];\n```\n"
     )
 }
@@ -244,7 +244,7 @@ fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
     if form == Form::Jsonl {
         limits.push(
             "A line of `events/` is a signed event, so the events below the level `full` are not in this folder; their \
-             sightings are."
+             copies are."
                 .to_owned(),
         );
     }
@@ -287,19 +287,21 @@ fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
         }));
     }
     limits.extend(manifest.coverage.as_ref().map(|coverage| {
-        let sessions = coverage.sessions;
+        let of = coverage.readings;
         let ended = format!(
-            "The coverage: {} ended ok and {} in another way.",
-            counted(sessions.ok, "session"),
-            thousands(sessions.other)
+            "The coverage: {} got to the end, {} were interrupted and {} refused.",
+            counted(of.complete, "reading"),
+            thousands(of.interrupted),
+            thousands(of.refused)
         );
         match &coverage.months {
             Some([first, last]) => format!(
-                "{ended} The ok ones cover `created_at` from {first} to {last}, each its own window of its own relay \
-                 (`bb.session`): only in such a window does \"not here\" mean \"the relay did not serve it\"."
+                "{ended} Those of the past got through `created_at` from {first} to {last}, each its own stretch of its \
+                 own relay (`bb.reading`): only in such a stretch does \"not here\" mean \"the relay did not serve it\"."
             ),
             None => format!(
-                "{ended} None of the ok ones covers a time, so the folder can say \"seen\" and never \"not seen\"."
+                "{ended} None of them got through a time of the past, so the folder can say \"seen\" and never \"not \
+                 seen\"."
             ),
         }
     }));

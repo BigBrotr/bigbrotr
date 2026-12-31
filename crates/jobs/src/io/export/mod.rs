@@ -7,7 +7,6 @@ mod readme;
 mod removed;
 mod requests;
 mod rows;
-mod stats;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -35,7 +34,7 @@ use self::requests::Session;
 use self::rows::{REQUESTS, Rows, SOURCES, Select, Source};
 use super::folder::{
     self, Brought, Coverage, Cut, Evidence, FORMAT, Filter, Folder, Form, GRAPH, LeftOut, MANIFEST,
-    Manifest, Period, Removed, Seen, Sessions, Software, TableFiles, extension, month_of,
+    Manifest, Period, Readings, Removed, Seen, Software, TableFiles, extension, month_of,
 };
 use super::text::{TEXT, counted, labelled, size, stop};
 use super::time;
@@ -59,10 +58,10 @@ pub struct ExportCmd {
     /// Only events of this month of created_at (UTC), such as 2027-05
     #[arg(long, value_name = "YYYY-MM", conflicts_with_all = ["since", "until"])]
     pub month: Option<String>,
-    /// Only the events and the sightings of one relay
+    /// Only the events and the copies of one relay
     #[arg(long, value_name = "URL")]
     pub relay: Option<String>,
-    /// parquet holds every row; jsonl only the events that verify, and the sightings
+    /// parquet holds every row; jsonl only the events that verify, and their copies
     #[arg(long, value_enum, default_value_t)]
     pub format: Form,
     /// Only the rows that entered after the cut of this manifest
@@ -130,7 +129,7 @@ pub enum Done {
     Plan(Box<PlanDoc>),
 }
 
-/// The document of an export that ended, `bigbrotr.export/1`: the manifest of the folder, and `stop`.
+/// The document of an export that ended, `bigbrotr.export/2`: the manifest of the folder, and `stop`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct FolderDoc {
     #[serde(flatten)]
@@ -250,7 +249,6 @@ impl ExportCmd {
                 ),
             });
         }
-        let epochs = stats::epochs(job).await?;
         let in_folder = self.graph || filter == Filter::default();
         let graph = Graph::at(job, select.as_of, self.public, run.ranks, in_folder).await?;
         let months = months(job).await?;
@@ -307,14 +305,7 @@ impl ExportCmd {
         };
         let asked = work.asked.clone();
         let done = async {
-            // First, because a rebuild of a table that begins before its last file stops the export.
-            let (rows, files) = work.stats(&epochs).await?;
-            said(Said::Table {
-                name: STATS,
-                rows,
-                files,
-            });
-            // Next, for the same reason: the statistics job of the next day changes the follow lists.
+            // First: the job of the next insert day changes the follow lists, and that stops the export.
             for (source, select) in graph.sources() {
                 let whole = vec![(source.table.name.to_owned(), select.clone())];
                 let (rows, files) = work.table(source, whole).await?;
@@ -327,7 +318,7 @@ impl ExportCmd {
             graph.is_unchanged(job).await?;
             // Before the files, because the last look at the prunes is after the last table: a prune that begins after it
             // takes nothing from the folder.
-            let [.., events, asking, sightings] = &SOURCES;
+            let [.., events, asking, changes] = &SOURCES;
             let mut left_out = BTreeMap::new();
             if self.format == Form::Jsonl {
                 let selects = work.selects(events, &months);
@@ -349,7 +340,7 @@ impl ExportCmd {
                     }
                 }
                 let (rows, files) = work.table(source, selects).await?;
-                if source.table.name == sightings.table.name {
+                if source.table.name == changes.table.name {
                     // What the manifest says of these files, before the last look too. A mark of an event can go down
                     // while they are written, so `removed` is not the one of the plan.
                     evidence = work.evidence(&months).await?;
@@ -633,31 +624,6 @@ struct Work<'s> {
 }
 
 impl Work<'_> {
-    /// Writes the statistics files, and gives their rows and files. `epochs`: the rebuilds of their tables at the plan.
-    async fn stats(&mut self, epochs: &[(String, u32)]) -> Result<(u64, u64), Stop> {
-        let as_of = self.select.as_of;
-        let select = stats::select(
-            as_of,
-            self.select.public,
-            &stats::shares(self.job, as_of).await?,
-        );
-        let mut total = (0, 0);
-        for source in &stats::SOURCES {
-            let whole = vec![(source.table.name.to_owned(), select.clone())];
-            let (rows, files) = self.table(source, whole).await?;
-            self.no_prune().await?;
-            total = (total.0 + rows, total.1 + files);
-        }
-        let now = stats::epochs(self.job).await?;
-        match now.iter().find(|table| !epochs.contains(table)) {
-            None => Ok(total),
-            Some((table, _)) => Err(Stop::Text(format!(
-                "the statistics table {table} was built again while export ran, so its files could hold a part of two \
-                 versions"
-            ))),
-        }
-    }
-
     /// Writes the files of a table, the rows of each of `selects` into its folder, and gives its rows and files. A table
     /// with no row has one file with no row, so its columns are in the folder and each view reads. The caller looks at the
     /// prunes after it, also when a month that went gave no file.
@@ -730,7 +696,7 @@ impl Work<'_> {
         let mut part = self
             .folder
             .file(format!("{folder}/part-{n:04}.{}", extension(form)))?;
-        let kind = format!("export.{}", source.label());
+        let kind = format!("export.{}", source.table.name);
         let written = match form {
             Form::Parquet => {
                 write(self.job, select, &sql, &params, &kind, "Parquet", &mut part).await?
@@ -756,7 +722,6 @@ impl Work<'_> {
         // The level of an event can change at any time, by `prune --marked` or a refetch: a file of the full ones holds
         // those of the time of its write.
         if written != rows && !source.is_full_only(self.form) {
-            // A prune of `samples` months alone writes no row of `prune_log`.
             return Err(Stop::Text(format!(
                 "{folder} had {rows} rows when its files were planned and {written} when they were written: the \
                  record lost rows meanwhile (prune)"
@@ -769,9 +734,8 @@ impl Work<'_> {
         Ok(written)
     }
 
-    /// Stops the export once an action of `prune_log` began after its plan, whatever the action takes: `sightings` are
-    /// read long after the `events` of the same month, a mark follows a request of any month, and `samples` go by the
-    /// month of `asked_at`.
+    /// Stops the export once an action of `prune_log` began after its plan, whatever the action takes: the copies are read
+    /// long after the `events` of the same month, and a mark follows a request of any month.
     async fn no_prune(&self) -> Result<(), Stop> {
         match cut::prunes(self.job, self.last_prune).await?.1 {
             None => Ok(()),
@@ -781,20 +745,20 @@ impl Work<'_> {
         }
     }
 
-    /// The sightings of the folder by who saw them; `None` when no import brought one.
+    /// The changes of the folder by who noticed them; `None` when no import brought one.
     async fn evidence(&self, months: &Months) -> Result<Option<Evidence>, Stop> {
         if self.imports.is_empty() {
             return Ok(None);
         }
-        let [.., sightings] = &SOURCES;
+        let [.., changes] = &SOURCES;
         let (mut own, mut imported) = (Seen::default(), Seen::default());
         // An event is in one month.
-        for (_, select) in self.selects(sightings, months) {
-            for (here, events, of_own, of_imports) in sightings.seen(self.job, &select).await? {
+        for (_, select) in self.selects(changes, months) {
+            for (here, events, of_own, of_imports) in changes.seen(self.job, &select).await? {
                 let of = if here { &mut own } else { &mut imported };
                 of.events += events;
-                own.sightings += of_own;
-                imported.sightings += of_imports;
+                own.changes += of_own;
+                imported.changes += of_imports;
             }
         }
         let numbers: Vec<u16> = self.imports.iter().copied().collect();
@@ -897,14 +861,18 @@ fn base(path: &Path) -> Result<Base, Error> {
         fix: "give the MANIFEST.json of a complete export folder".to_owned(),
     };
     let bytes = fs::read(path).map_err(|e| refused(e.to_string()))?;
-    let manifest: Manifest =
+    let stated: Value =
         serde_json::from_slice(&bytes).map_err(|e| refused(format!("not a manifest: {e}")))?;
-    if manifest.format != FORMAT {
-        return Err(refused(format!(
-            "its format is {:?}, not {FORMAT}",
-            manifest.format
-        )));
+    // Before its other keys: those of another version differ.
+    match stated.get("format").and_then(Value::as_str) {
+        Some(FORMAT) => {}
+        other => {
+            let other = other.map_or_else(|| "missing".to_owned(), |text| format!("{text:?}"));
+            return Err(refused(format!("its format is {other}, not {FORMAT}")));
+        }
     }
+    let manifest: Manifest =
+        serde_json::from_value(stated).map_err(|e| refused(format!("not a manifest: {e}")))?;
     let day = time::day(&manifest.cut.as_of)
         .and_then(|day| u16::try_from(day).ok())
         .ok_or_else(|| refused(format!("its cut {:?} is not a day", manifest.cut.as_of)))?;
@@ -947,7 +915,7 @@ async fn relay(job: Job<'_>, text: &str, public: bool) -> Result<(u32, String), 
     })
 }
 
-/// The relay URLs with a secret path that the files of `select` name, the statistics files among them.
+/// The relay URLs with a secret path that the files of `select` name.
 async fn secret_paths(job: Job<'_>, select: &Select) -> Result<u64, Error> {
     let params = [
         ("as_of", select.as_of.into()),
@@ -1011,12 +979,16 @@ async fn periods(job: Job<'_>, as_of: u16) -> Result<Vec<Period>, Stop> {
     Ok(periods)
 }
 
-/// What the sessions of the folder say: how they ended, and the months that the ok ones cover.
+/// What the readings of the folder say: how they ended, and the months that those of the past got through.
 async fn coverage(job: Job<'_>, select: &Select) -> Result<Coverage, Stop> {
-    let [_, sessions, ..] = &SOURCES;
-    let (ok, other, first, last) = sessions.covered(job, select).await?;
+    let [_, readings, ..] = &SOURCES;
+    let (complete, interrupted, refused, first, last) = readings.covered(job, select).await?;
     Ok(Coverage {
-        sessions: Sessions { ok, other },
+        readings: Readings {
+            complete,
+            interrupted,
+            refused,
+        },
         months: first
             .zip(last)
             .map(|(first, last)| [time::month_at(first), time::month_at(last)]),
@@ -1034,9 +1006,6 @@ async fn vantage(job: Job<'_>, as_of: u16) -> Result<Option<String>, Stop> {
     .await?;
     Ok(cells.into_iter().next().filter(|cell| !cell.is_empty()))
 }
-
-/// The statistics files as one line of the plan and of the end.
-const STATS: &str = "stats";
 
 /// The rows of the filter that entered after the cut.
 async fn entered_after(job: Job<'_>, select: &Select, form: Form) -> Result<u64, Error> {
@@ -1091,8 +1060,8 @@ async fn without_graph(
 }
 
 /// Per table the most rows of its files and the bytes of the record that hold as many, by the months of the filter: a
-/// row of one month can have many times the bytes of a row of another. The statistics files as one; not the requests
-/// outside the filter, which no index counts.
+/// row of one month can have many times the bytes of a row of another. Not the requests outside the filter, which no
+/// index counts.
 async fn at_most(
     job: Job<'_>,
     select: &Select,
@@ -1103,13 +1072,7 @@ async fn at_most(
     let of = async |source: &Source, select: &Select, id: Option<&str>| {
         most_of(job, source, select, form, months, id).await
     };
-    let mut counts = (0, 0);
-    let whole = stats::select(select.as_of, select.public, &[]);
-    for source in &stats::SOURCES {
-        let (rows, bytes) = of(source, &whole, None).await?;
-        counts = (counts.0 + rows, counts.1 + bytes);
-    }
-    let mut tables = vec![(STATS, counts.0, counts.1)];
+    let mut tables = Vec::new();
     for (source, select) in graph.sources() {
         let (rows, bytes) = of(source, select, None).await?;
         tables.push((source.table.name, rows, bytes));
@@ -1140,7 +1103,7 @@ impl fmt::Display for Said<'_> {
             Said::Table { name, rows, files } => {
                 writeln!(
                     f,
-                    "{name:<9} {} · {}",
+                    "{name:<16} {} · {}",
                     counted(*rows, "row"),
                     counted(*files, "file")
                 )

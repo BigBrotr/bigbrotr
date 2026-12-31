@@ -6,9 +6,9 @@ use bigbrotr_core::Access;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::policy::Removed;
 use bigbrotr_core::verify::{self, Admitted, Reject, admit};
-use bigbrotr_core::{Event, KindPolicy, Level, Method, Received, RelayId, SessionId, parse};
+use bigbrotr_core::{Event, EventId, Kind, KindPolicy, Level, Method, Received, RelayId, parse};
 use bigbrotr_store::ops::prune::Poorer;
-use bigbrotr_store::writer::{Block, ImportSighting};
+use bigbrotr_store::writer::{Block, PresenceChange};
 
 use super::Stop;
 use super::report::Tally;
@@ -44,7 +44,7 @@ impl Row {
         }
     }
 
-    /// Gives the body to `block`, and the event for its sighting.
+    /// Gives the body to `block`, and the event for its copy.
     pub(super) fn push(&self, block: &mut Block, tally: &mut Tally) -> &Event {
         tally.admitted += 1;
         match self {
@@ -62,23 +62,22 @@ impl Row {
     }
 }
 
-/// The sighting of an event on the placeholder relay of its source.
-pub(super) fn placeholder_sighting(
-    id: [u8; 32],
-    created_at: u64,
-    kind: u16,
+/// Gives `block` a copy of an event on `relay`, the placeholder relay of its source.
+pub(super) fn push_placeholder(
+    block: &mut Block,
+    (id, created_at, kind): (EventId, u64, Kind),
     relay: RelayId,
-    first_seen_ms: i64,
-) -> ImportSighting {
-    ImportSighting {
-        id: bigbrotr_core::EventId(id),
+    noticed_ms: i64,
+) {
+    let appeared = PresenceChange {
         created_at,
-        kind: bigbrotr_core::Kind(kind),
-        relay,
+        id,
+        kind,
+        seq: 0,
         method: Method::Import,
-        access: Access::Anon,
-        first_seen_ms,
-    }
+        noticed_ms,
+    };
+    block.push_change(appeared, relay, Access::Anon);
 }
 
 impl Admission {
@@ -107,7 +106,6 @@ impl Admission {
         };
         let received = Received {
             relay: RelayId(0),
-            session: SessionId(0),
             method: Method::Import,
             access: Access::Anon,
             raw: raw.to_vec().into(),

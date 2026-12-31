@@ -11,7 +11,7 @@ WITH signed AS (
     AND readded = 0 AND kind NOT IN one_time_kinds AND NOT has({restricted:Array(UInt16)}, kind)
 ),
 counts AS (
-  SELECT substring(pubkey, 1, 32) AS key, fi, min(created_at) AS first, countIf(hasAny(facets, [('note', 'note'), ('note', 'quote')])) AS posts,
+  SELECT substring(pubkey, 1, 32) AS key, fi, min(created_at) AS first, countIf(has(facets, ('note', 'post'))) AS posts,
          countIf(has(facets, ('note', 'reply'))) AS replies, 0 AS reactions, 0 AS reports,
          countIf(kind = 1984 AND level != 'meta') AS sent
   FROM signed GROUP BY key, fi

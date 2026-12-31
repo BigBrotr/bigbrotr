@@ -26,8 +26,8 @@ CREATE OR REPLACE MACRO folder.path(file, name) AS
 CREATE OR REPLACE VIEW folder.manifest AS
 WITH hashed AS (SELECT b.filename, sha256(b.content) AS sha256 FROM read_blob(folder.files('MANIFEST.jso[n]')) AS b)
 SELECT regexp_replace(m.filename, '(^|[/\\]+)MANIFEST\.json$', '') AS path, m.created_ms,
-       CASE WHEN m.format IS DISTINCT FROM 'bigbrotr.export/1'
-            THEN error(concat(m.filename, ' has the format ', m.format, ', and these views read bigbrotr.export/1'))
+       CASE WHEN m.format IS DISTINCT FROM 'bigbrotr.export/2'
+            THEN error(concat(m.filename, ' has the format ', m.format, ', and these views read bigbrotr.export/2'))
             WHEN count(*) OVER (PARTITION BY m.filename) > 1
             THEN error(concat('the variable folders names the folder of ', m.filename, ' in two ways'))
             WHEN NOT folder.one() AND m.cut.base_sha256 NOT IN (SELECT h.sha256 FROM hashed AS h)

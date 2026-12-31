@@ -3,7 +3,7 @@
 //!
 //! A step of a table: `place::next` makes `<table>_next`, then `statement` fills it (its SQL file names
 //! `<table>_next`), or `sliced` for each slice of a fill that one statement could not hold (its SQL file names
-//! `<table>_slice`), then `settled` puts its rows on the disk and `place::attach`, `replace_partition` or `exchange` puts
+//! `<table>_slice`), then `settled` puts its rows on the disk and `place::attach` or `exchange` puts
 //! it in place. The caller holds the job lock of the table meanwhile: two steps of one table would fill the same
 //! `<table>_next`.
 
@@ -27,10 +27,10 @@ use crate::stats::sql;
 
 pub use session::Session;
 pub(crate) use session::{pg_failed, set_position};
-pub(crate) use sliced::{Cut, Keys, Statement, in_one, in_parts};
+pub(in crate::stats) use sliced::halves;
+pub(crate) use sliced::{Cut, Keys, Statement, in_parts};
 pub use sliced::{Sliced, each_sliced, sliced};
 pub(super) use sliced::{copied, pieces};
-pub(in crate::stats) use sliced::{halves, is_over_memory};
 pub use slices::{Cell, Counted, Counts, Slice, count, slices};
 
 /// Short beside the 10 s between two `governor` rows, so a waiting job starts soon after the go-ahead.
@@ -59,18 +59,12 @@ pub struct InTurns<'s> {
     pub days: bool,
 }
 
-/// The bounds of a run of a job. A number alone is `k`, with the start values of the others.
+/// The bounds of a run of a job. A number alone is `k`, with the start value of the other.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     // docs/spec/statistics.md#slices.
     /// The most rows of a slice.
     pub k: u64,
-    // docs/spec/statistics.md#day-tags.
-    /// A facet keeps this many values of free text, those with the most keys; the uses of the others count together.
-    pub most_values: u64,
-    /// `cited_day` keeps so many events of an insert day for each kind of reference: ten times what a reader sees, so an
-    /// author more or less moves no event over the edge that is shown (docs/spec/statistics.md#cited-day).
-    pub most_cited: u64,
     /// One pass of the day job takes the insert days that wait together, up to this many rows; at least one day
     /// (docs/spec/statistics.md#day-job).
     pub pass: u64,
@@ -80,8 +74,6 @@ impl From<u64> for Limits {
     fn from(k: u64) -> Limits {
         Limits {
             k,
-            most_values: 1_000,
-            most_cited: 1_000,
             pass: k.saturating_mul(32),
         }
     }
@@ -189,9 +181,8 @@ pub async fn may_start<'s>(job: Job<'s>) -> Result<Option<Turn<'s>>, Error> {
     }
 }
 
-/// The prune actions that remove a month whole from `events`, and those that remove one from `sightings`.
+/// The prune actions that remove a month whole from `events`.
 pub(crate) const FROM_EVENTS: &[&str] = &["months", "keep"];
-pub(crate) const FROM_SIGHTINGS: &[&str] = &["months", "keep", "provenance"];
 
 /// The months, as partition values, that the prune actions `what` removed whole, each with the first action that did. A
 /// `running` action marks its months already (docs/spec/data.md#small-record).

@@ -19,25 +19,22 @@ WITH
     WHERE {every:Bool} AND kind IN {kinds:Array(UInt16)} AND events.ins <= {d2:UInt16}
       AND pubkey BETWEEN unhex({p:String}) AND unhex({q:String})
     GROUP BY kind, pubkey, created_at, id),
-  -- the versions whose arrival can refuse them: one with an early sighting, and one that its insert day refuses
+  -- the versions whose arrival can refuse them: one with an early copy, and one that its insert day refuses
   doubtful AS (
     SELECT created_at, id, fi FROM stored
     WHERE (created_at, id) IN (SELECT created_at, id FROM list_early_part)
        OR created_at > toUInt64(toUnixTimestamp(day_end)) + 86400),
-  -- as in day_new: each pair on its first insert day, only the pairs known by the first insert day of the version, and
-  -- the end of that day when none is new on it
+  -- as in day_events: the earliest time up to the first insert day of the version, and the end of that day when no
+  -- relay had it for the first time on it
   arrived AS (
-    SELECT p.created_at AS created_at, p.id AS id, min(p.fs) AS fs
+    SELECT p.created_at AS created_at, p.id AS id, min(p.noticed_at) AS fs
     FROM (
-      SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r,
-             min(ins) AS mi, argMin(first_seen, (ins, first_seen)) AS fs
-      FROM sightings
-      WHERE {every:Bool} AND kind IN {kinds:Array(UInt16)} AND (created_at, id) IN (SELECT created_at, id FROM doubtful)
-        AND relay NOT IN (SELECT id FROM relays WHERE network = 'import')
-      GROUP BY created_at, id, r) AS p
+      SELECT created_at, id, noticed_at, insert_day FROM presence_changes
+      WHERE {every:Bool} AND seq = 0 AND kind IN {kinds:Array(UInt16)} AND (created_at, id) IN (SELECT created_at, id FROM doubtful)
+        AND relay NOT IN (SELECT id FROM relays WHERE network = 'import')) AS p
     INNER JOIN doubtful AS s ON s.created_at = p.created_at AND s.id = p.id
-    WHERE p.mi <= s.fi
-    GROUP BY p.created_at, p.id HAVING max(p.mi) = any(s.fi)),
+    WHERE p.insert_day <= s.fi
+    GROUP BY p.created_at, p.id HAVING max(p.insert_day) = any(s.fi)),
   versions AS (
     SELECT kind, pubkey, created_at, id, min(day) AS fi, argMin(is_known, day) AS known
     FROM (

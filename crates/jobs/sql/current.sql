@@ -1,5 +1,5 @@
 -- The winning version of each replaceable and addressable event (docs/spec/statistics.md#current), from day_new with
--- its arrival, so from day_events and day_pairs too, of one slice {a} to {b} of created_at with the ids {i} to {j}: the
+-- its arrival, so from day_events too, of one slice {a} to {b} of created_at with the ids {i} to {j}: the
 -- highest created_at, then the lowest id. A version dated more than 86,400 s after its arrival does not compete. The
 -- table takes the higher of two winners of one key, and adds up the versions: the rows of a day go in place once
 -- (docs/spec/statistics.md#sum-once). A version of a removed month can be the winner, the newest one that the removal

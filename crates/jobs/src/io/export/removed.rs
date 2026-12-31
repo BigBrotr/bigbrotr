@@ -38,7 +38,7 @@ fn of(past: Vec<Past>, select: &Select) -> Vec<Removed> {
         let (none, no_kind) = (Months::new(), None::<u16>);
         let (gone, by, months, kind, before, to) = match took {
             Took::Months(of) => (Gone::Events, By::Month, named(of), no_kind, None, None),
-            Took::Provenance(of) => (Gone::Sightings, By::Month, named(of), no_kind, None, None),
+            Took::Provenance(of) => (Gone::Copies, By::Month, named(of), no_kind, None, None),
             Took::Kind { kind, before } if asked(kind, before) => {
                 (Gone::Events, By::Kind, none, Some(kind), before, None)
             }
@@ -78,7 +78,7 @@ fn of(past: Vec<Past>, select: &Select) -> Vec<Removed> {
         .collect()
 }
 
-/// `the events of kind 4 before 2025-01, with their sightings`: what went, for a person.
+/// `the events of kind 4 before 2025-01, with their copies`: what went, for a person.
 pub(super) fn words(of: &Removed) -> String {
     let kinds = named_kinds(of.kinds.as_deref().unwrap_or_default());
     let before = of
@@ -94,8 +94,8 @@ pub(super) fn words(of: &Removed) -> String {
         By::Mark => "that were deleted, expired or vanished".to_owned(),
     };
     match (of.gone, of.to.as_deref()) {
-        (Gone::Events, _) => format!("the events {whose}, with their sightings"),
-        (Gone::Sightings, _) => format!("the sightings of the events {whose}"),
+        (Gone::Events, _) => format!("the events {whose}, with their copies"),
+        (Gone::Copies, _) => format!("the copies of the events {whose}"),
         (Gone::Content, Some("meta")) => {
             format!("the content, signature and tags of the events {whose}")
         }
@@ -169,20 +169,20 @@ mod tests {
             .collect();
         let expected = [
             (
-                "the events of before 2020, 2024-11 → 2025-01, 2025-03, with their sightings",
+                "the events of before 2020, 2024-11 → 2025-01, 2025-03, with their copies",
                 2,
             ),
             (
-                "the events of kind 4 before 2025-01, with their sightings",
+                "the events of kind 4 before 2025-01, with their copies",
                 4,
             ),
-            ("the events of some authors, with their sightings", 8),
-            ("the events named one by one, with their sightings", 10),
+            ("the events of some authors, with their copies", 8),
+            ("the events named one by one, with their copies", 10),
             (
-                "the events that only an undone import had brought, with their sightings",
+                "the events that only an undone import had brought, with their copies",
                 11,
             ),
-            ("the sightings of the events of 2025-05", 3),
+            ("the copies of the events of 2025-05", 3),
             ("the content of the events of kinds 4, 1059", 6),
             ("the content, signature and tags of the events of kind 7", 7),
             (
@@ -204,8 +204,8 @@ mod tests {
         assert_eq!(
             of_january[..2],
             [
-                "the events of 2025-01, with their sightings",
-                "the events of some authors, with their sightings",
+                "the events of 2025-01, with their copies",
+                "the events of some authors, with their copies",
             ]
         );
         assert!(of_january.iter().all(|text| !text.contains("kind 4")));

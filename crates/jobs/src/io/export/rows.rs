@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use bigbrotr_store::coverage::ASKED;
 use clickhouse::{Row, RowOwned, RowRead};
 use serde::Deserialize;
 use serde_json::Value;
@@ -35,19 +34,9 @@ pub(super) struct Source {
 }
 
 /// The sources, in the order of `TABLES`.
-pub(super) const SOURCES: [Source; 9] = {
+pub(super) const SOURCES: [Source; 6] = {
     use Key::{Bytes, Number};
-    let [
-        relays,
-        sessions,
-        transitions,
-        retention,
-        samples,
-        checks,
-        events,
-        asked,
-        sightings,
-    ] = &TABLES;
+    let [relays, readings, checks, events, asked, changes] = &TABLES;
     [
         Source {
             table: relays,
@@ -57,30 +46,9 @@ pub(super) const SOURCES: [Source; 9] = {
             twice: false,
         },
         Source {
-            table: sessions,
-            rows: include_str!("sql/sessions.sql"),
-            key: &[Number("UInt32"), Number("Int8"), Number("UInt64")],
-            cut: None,
-            twice: false,
-        },
-        Source {
-            table: transitions,
-            rows: include_str!("sql/transitions.sql"),
-            key: &[Number("UInt64"), Bytes, Number("UInt32"), Number("Int64")],
-            cut: None,
-            twice: false,
-        },
-        Source {
-            table: retention,
-            rows: include_str!("sql/retention.sql"),
-            key: &[Number("UInt32"), Number("Int64"), Number("UInt64")],
-            cut: None,
-            twice: false,
-        },
-        Source {
-            table: samples,
-            rows: include_str!("sql/samples.sql"),
-            key: &[Number("UInt32"), Number("UInt64"), Bytes],
+            table: readings,
+            rows: include_str!("sql/readings.sql"),
+            key: &[Number("UInt32"), Number("Int64"), Number("Int8")],
             cut: None,
             twice: false,
         },
@@ -112,12 +80,14 @@ pub(super) const SOURCES: [Source; 9] = {
             twice: false,
         },
         Source {
-            table: sightings,
-            rows: include_str!("sql/sightings.sql"),
+            table: changes,
+            rows: include_str!("sql/presence_changes.sql"),
             key: &[
                 Number("UInt64"),
                 Bytes,
                 Number("UInt32"),
+                Number("UInt16"),
+                Number("Int8"),
                 Number("Int8"),
                 Number("UInt16"),
             ],
@@ -196,14 +166,8 @@ impl Source {
         match self.table.name {
             REQUESTS => "events",
             "follows" | "follow_span" => "list_span",
-            _ => self.label(),
+            name => name,
         }
-    }
-
-    /// The name of its files, with no folder: in the statements that read the rows, their log and their errors.
-    pub(super) fn label(&self) -> &'static str {
-        let name = self.table.name;
-        name.rsplit_once('/').map_or(name, |(_, last)| last)
     }
 
     /// `select` in parts that a statement can read in the memory of a job: the events of one relay in spans of
@@ -247,7 +211,7 @@ impl Source {
             .fill(&sql, select, form, "1")
             .replace("{{first}}", &self.texts("min"))
             .replace("{{last}}", &self.texts("max"));
-        let kind = format!("export.{}.files", self.label());
+        let kind = format!("export.{}.files", self.table.name);
         let (mut files, mut before) = (Vec::<Rows>::new(), 0_u64);
         loop {
             let after = files
@@ -317,8 +281,8 @@ impl Source {
         )
     }
 
-    /// Of `sightings`: the events that a sighting of this installation names (`true`) and the others, each with their
-    /// count and with the own and the imported sightings of them.
+    /// Of `presence_changes`: the events of which this installation noticed a change itself (`true`) and the others, each
+    /// with their count and with the own and the imported changes of them.
     pub(super) async fn seen(
         &self,
         job: Job<'_>,
@@ -326,7 +290,7 @@ impl Source {
     ) -> Result<Vec<(bool, u64, u64, u64)>, Error> {
         let sql = self.fill(include_str!("sql/seen.sql"), select, Form::Parquet, "1");
         let params = self.params(select, None);
-        run::rows(job, &sql, &params, "export.sightings.seen").await
+        run::rows(job, &sql, &params, "export.presence_changes.seen").await
     }
 
     /// The rows of `select` by the count of the engine.
@@ -342,7 +306,7 @@ impl Source {
             "SELECT count() FROM (\n{{rows}}\n) WHERE {{only}}"
         };
         let sql = self.fill(sql, select, form, "1");
-        let kind = format!("export.{}.count", self.label());
+        let kind = format!("export.{}.count", self.table.name);
         let mut rows = 0;
         for span in self.spans(job, select).await? {
             let n: Vec<u64> = run::rows(job, &sql, &self.params(&span, None), &kind).await?;
@@ -359,7 +323,7 @@ impl Source {
     ) -> Result<Vec<(String, u64)>, Error> {
         let sql = include_str!("sql/levels.sql").replace("{{rows}}", self.cut.unwrap_or(self.rows));
         let sql = self.fill(&sql, select, Form::Parquet, "1");
-        let kind = format!("export.{}.levels", self.label());
+        let kind = format!("export.{}.levels", self.table.name);
         let mut levels = Vec::new();
         for span in self.spans(job, select).await? {
             let params = self.params(&span, None);
@@ -368,18 +332,19 @@ impl Source {
         Ok(levels)
     }
 
-    /// Of the sessions of `select`: the ok ones, the others, and the first and the last second that an ok one covers.
+    /// Of the readings of `select`: the complete, the interrupted and the refused ones, and the first and the last second of
+    /// `created_at` that one of the past got through.
     pub(super) async fn covered(
         &self,
         job: Job<'_>,
         select: &Select,
-    ) -> Result<(u64, u64, Option<u64>, Option<u64>), Error> {
+    ) -> Result<(u64, u64, u64, Option<u64>, Option<u64>), Error> {
         let sql = self.fill(include_str!("sql/covered.sql"), select, Form::Parquet, "1");
         let found = run::rows(
             job,
             &sql,
             &self.params(select, None),
-            "export.sessions.covered",
+            "export.readings.covered",
         )
         .await?;
         Ok(found.into_iter().next().unwrap_or_default())
@@ -403,7 +368,7 @@ impl Source {
             job,
             &sql,
             &self.params(select, None),
-            &format!("export.{}.estimate", self.label()),
+            &format!("export.{}.estimate", self.table.name),
         )
         .await?;
         Ok(reads
@@ -459,7 +424,6 @@ impl Source {
         let once = if self.twice { "LIMIT 1 BY {{key}}" } else { "" };
         sql.replace("{{rows}}", self.rows)
             .replace("{{own}}", own.trim_end())
-            .replace("{{asked}}", ASKED)
             .replace("{{urls}}", include_str!("sql/urls.sql").trim_end())
             .replace("{{texts}}", include_str!("sql/texts.sql").trim_end())
             .replace("{{entered}}", entered)

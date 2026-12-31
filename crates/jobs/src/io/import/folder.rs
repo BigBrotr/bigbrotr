@@ -14,7 +14,7 @@ use bigbrotr_core::verify::Reject;
 use bigbrotr_core::{Access, EventId, Kind, Level, Method};
 use bigbrotr_store::client::{Query, RowStream};
 use bigbrotr_store::ops::prune::Poorer;
-use bigbrotr_store::writer::{Block, ImportSighting};
+use bigbrotr_store::writer::{Block, PresenceChange};
 use clickhouse::insert_formatted::InsertFormatted;
 use clickhouse::{RowOwned, RowRead};
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,7 @@ use super::parquet;
 use super::registry::{Address, Entered};
 use super::rejects::Rejects;
 use super::report::{NotRead, Tally};
-use super::table::{CHECKS, EVENTS, Footer, PLACES, RELAYS, SIGHTINGS, Shape, Table, URLS};
+use super::table::{CHANGES, CHECKS, EVENTS, Footer, PLACES, RELAYS, Shape, Table, URLS};
 use crate::io::folder::{FileEntry, MANIFEST, sha256};
 use crate::io::text::size;
 use crate::io::{Error, Stop, time};
@@ -52,10 +52,8 @@ const READ: [(&str, &Table); 5] = [
     ("checks", &CHECKS),
     ("events", &EVENTS),
     ("requests", &EVENTS),
-    ("sightings", &SIGHTINGS),
+    ("presence_changes", &CHANGES),
 ];
-/// The start of the names of the statistics files.
-const STATISTICS: &str = "stats/";
 
 /// A folder that is as its manifest says.
 pub(super) struct Source {
@@ -235,16 +233,12 @@ impl Source {
             if rows == 0 || taken || name.is_empty() {
                 continue;
             }
-            if name.starts_with(STATISTICS) {
-                not_read.statistics = true;
-            } else {
-                *not_read.rows.entry(name).or_default() += rows;
-            }
+            *not_read.rows.entry(name).or_default() += rows;
         }
         not_read
     }
 
-    /// The addresses of the folder, one per registry URL: those of its table of relays, else those that its sightings
+    /// The addresses of the folder, one per registry URL: those of its table of relays, else those that its changes
     /// name.
     pub(super) async fn addresses(&self, job: Job<'_>) -> Result<Vec<Address>, Stop> {
         let mut addresses = Vec::new();
@@ -258,11 +252,11 @@ impl Source {
             return Ok(addresses);
         }
         let mut urls = BTreeSet::new();
-        for file in self.files("sightings") {
+        for file in self.files("presence_changes") {
             let sql = format!("SELECT DISTINCT url FROM rows LIMIT {}", URLS_MAX + 1);
             let loaded = self.load(job, file, &URLS, "import.urls").await?;
             urls.extend(loaded.rows::<String>(&sql).await?);
-            bounded("sightings/", urls.len())?;
+            bounded("presence_changes/", urls.len())?;
         }
         Ok(urls.into_iter().map(Address::of_url).collect())
     }
@@ -516,7 +510,7 @@ impl EventRow {
     }
 }
 
-/// An event of the record with no sighting of the run or of collect.
+/// An event of the record with no copy of the run or of collect.
 #[derive(clickhouse::Row, Deserialize)]
 pub(super) struct Unseen {
     pub(super) key: [u8; 32],
@@ -524,11 +518,11 @@ pub(super) struct Unseen {
     pub(super) kind: u16,
 }
 
-/// The rows of a file of sightings by what its block cannot say.
+/// The rows of a file of changes by what its block cannot say.
 #[derive(Default)]
 pub(super) struct Rows {
     pub(super) read: u64,
-    /// Those that name no sighting that the record can hold, by the reason.
+    /// Those that name nothing that the record can hold, by the reason.
     pub(super) left_out: BTreeMap<&'static str, u64>,
     /// Those of a URL whose secret path a public folder replaced.
     pub(super) replaced: u64,
@@ -606,8 +600,8 @@ impl Source {
         Ok((block, tally))
     }
 
-    /// The sightings of a file, each on the relay that `relays` gives for its address.
-    pub(super) async fn sightings(
+    /// The changes of a file, each on the relay that `relays` gives for its address.
+    pub(super) async fn changes(
         &self,
         job: Job<'_>,
         file: &FileEntry,
@@ -616,81 +610,84 @@ impl Source {
         rejects: &mut Rejects,
     ) -> Result<(Block, Rows), Stop> {
         #[derive(clickhouse::Row, Deserialize)]
-        struct Seen {
+        struct Change {
             n: u64,
             whole: bool,
             key: [u8; 32],
             created_at: u64,
             kind: u16,
             url: String,
-            method: String,
             access: String,
-            first_seen_ms: i64,
+            noticed_ms: i64,
+            seq: Option<u16>,
+            second_hand: bool,
             stored: bool,
         }
         let sql = format!(
-            "SELECT n, whole, key, created_at, kind, url, method, access, first_seen_ms, {STORED} AS stored \
+            "SELECT n, whole, key, created_at, kind, url, access, noticed_ms, seq, second_hand, {STORED} AS stored \
              FROM rows AS r ORDER BY n"
         );
-        let loaded = self.load(job, file, &SIGHTINGS, "import.sightings").await?;
-        let mut rows = loaded.cursor::<Seen>(&sql)?;
+        let loaded = self.load(job, file, &CHANGES, "import.changes").await?;
+        let mut rows = loaded.cursor::<Change>(&sql)?;
         let (mut block, mut counts) = (Block::default(), Rows::default());
-        while let Some(s) = rows.next().await.map_err(|e| loaded.failed(e))? {
+        while let Some(c) = rows.next().await.map_err(|e| loaded.failed(e))? {
             // Before the row goes to the rejects, as with the events.
             if counts.read >= file.rows.unwrap_or_default() {
                 return Err(more(file));
             }
             counts.read += 1;
-            let method = match s.method.as_str() {
-                "live" => Some(Method::Live),
-                "req" => Some(Method::Req),
-                "neg" => Some(Method::Neg),
-                "import" => Some(Method::Import),
-                _ => None,
-            };
-            let access = match s.access.as_str() {
+            let access = match c.access.as_str() {
                 "anon" => Some(Access::Anon),
                 "auth" => Some(Access::Auth),
                 _ => None,
             };
             // First what is wrong in the row itself, then what the folder and this installation do not have for it.
             let wrong = [
-                (!s.whole, "bad_field"),
-                (method.is_none(), "unknown_method"),
+                (!c.whole || c.seq.is_none(), "bad_field"),
                 (access.is_none(), "unknown_access"),
-                (!(0..self.end_ms).contains(&s.first_seen_ms), "bad_time"),
+                (!(0..self.end_ms).contains(&c.noticed_ms), "bad_time"),
             ];
             if let Some((_, why)) = wrong.into_iter().find(|(is, _)| *is) {
                 *counts.left_out.entry(why).or_default() += 1;
-                rejects.row(&file.path, s.n, why, None)?;
+                rejects.row(&file.path, c.n, why, None)?;
                 continue;
             }
-            if s.url.ends_with(HIDDEN_PATH) {
+            let (Some(seq), Some(access)) = (c.seq, access) else {
+                continue;
+            };
+            if c.url.ends_with(HIDDEN_PATH) {
                 counts.replaced += 1;
                 continue;
             }
-            match (relays.id(&s.url), method, access) {
-                (Ok(relay), Some(method), Some(access)) if s.stored => {
-                    counts.on_placeholder += u64::from(s.url == placeholder);
-                    block.push_sighting(ImportSighting {
-                        id: EventId(s.key),
-                        created_at: s.created_at,
-                        kind: Kind(s.kind),
-                        relay,
-                        method,
-                        access,
-                        first_seen_ms: s.first_seen_ms,
-                    });
+            // The source counted its own changes of a copy and those of each of its imports apart, and here they are of
+            // one run: with the two in one count, the word of a third party could say that a copy vanished which the
+            // source itself saw later. That the copy appeared is true whoever says it.
+            if c.second_hand && seq > 0 {
+                *counts.left_out.entry("second_hand").or_default() += 1;
+                continue;
+            }
+            match relays.id(&c.url) {
+                Err(why) => *counts.left_out.entry(why).or_default() += 1,
+                Ok(_) if !c.stored => *counts.left_out.entry("no_event").or_default() += 1,
+                Ok(relay) => {
+                    counts.on_placeholder += u64::from(c.url == placeholder);
+                    let change = PresenceChange {
+                        created_at: c.created_at,
+                        id: EventId(c.key),
+                        kind: Kind(c.kind),
+                        seq,
+                        method: Method::Import,
+                        noticed_ms: c.noticed_ms,
+                    };
+                    block.push_change(change, relay, access);
                 }
-                (Err(why), ..) => *counts.left_out.entry(why).or_default() += 1,
-                _ => *counts.left_out.entry("no_event").or_default() += 1,
             }
         }
         whole(file, counts.read)?;
         Ok((block, counts))
     }
 
-    /// The events of a file that the record holds with no sighting of the run `run` or of collect. One of another import
+    /// The events of a file that the record holds with no copy of the run `run` or of collect. One of another import
     /// says nothing of this run, and goes with that import.
     pub(super) async fn unseen(
         &self,
@@ -700,8 +697,8 @@ impl Source {
     ) -> Result<Vec<Unseen>, Stop> {
         let sql = format!(
             "SELECT key, created_at, kind FROM rows AS r WHERE whole AND {STORED} \
-               AND (r.created_at, r.key) NOT IN (SELECT created_at, id FROM sightings \
-                 WHERE created_at BETWEEN {SPAN} AND src IN (0, {run}) AND id IN (SELECT key FROM rows WHERE whole))"
+               AND (r.created_at, r.key) NOT IN (SELECT created_at, id FROM presence_changes \
+                 WHERE created_at BETWEEN {SPAN} AND import_id IN (0, {run}) AND id IN (SELECT key FROM rows WHERE whole))"
         );
         let loaded = self.load(job, file, &PLACES, "import.unseen").await?;
         loaded.rows(&sql).await
@@ -808,8 +805,8 @@ mod tests {
     fn table_of_a_file() {
         for (path, table) in [
             ("events/month=2026-09/part-0000.parquet", "events"),
-            ("sessions/part-0000.parquet", "sessions"),
-            ("stats/kind_day/part-0000.parquet", "stats/kind_day"),
+            ("readings/part-0000.parquet", "readings"),
+            ("checks/part-0000.parquet", "checks"),
             ("README.md", ""),
         ] {
             assert_eq!(table_of(path), table);

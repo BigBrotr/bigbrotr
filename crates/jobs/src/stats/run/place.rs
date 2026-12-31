@@ -21,7 +21,6 @@ use bigbrotr_store::ops::prune::author;
 
 use super::{Session, failed, open};
 use crate::Error;
-use crate::stats::sql;
 
 /// Every statement that can remove a partition or a table passes the engine's drop limits
 /// (docs/spec/data.md#drop-limits).
@@ -151,35 +150,6 @@ pub async fn attach(store: &Store, next: Settled, day: Day) -> Result<(), Error>
     Ok(())
 }
 
-/// The run of a month of a monthly table (`PARTITION BY month`): the rows of the month in `<table>_next` replace those of
-/// the table. `partition` is the id of the month, the value of the column `month`: `YYYYMM`, or `YYYYMMDD` for a `Date`.
-/// With no such row the month of the table is dropped: the engine refuses to replace a partition from an empty one
-/// (docs/spec/statistics.md#month-replace).
-pub async fn replace_partition(
-    store: &Store,
-    next: Settled,
-    partition: u32,
-    day: Day,
-) -> Result<(), Error> {
-    let table = next.table;
-    without_removed(store, table, day).await?;
-    let kind = format!("{table}.month");
-    let sql = format!("SELECT 1 FROM {table}_next WHERE _partition_id = {{id:String}} LIMIT 1");
-    let new = open(store, &sql, &[("id", partition.to_string().into())], &kind)?
-        .fetch_optional::<u8>()
-        .await
-        .map_err(failed(&kind))?;
-    let change = if new.is_some() {
-        format!("REPLACE PARTITION ID '{partition}' FROM {table}_next")
-    } else {
-        format!("DROP PARTITION ID '{partition}'")
-    };
-    let sql = format!("ALTER TABLE {table} {change} {NO_DROP_LIMIT}");
-    run(store, &sql, table, "replace").await?;
-    author::take_out(store, table, table, day).await?;
-    Ok(())
-}
-
 /// The step of a whole table: a new copy of the table takes the parts of `<table>_next` and becomes the table, and the old
 /// one is dropped. Not `<table>_next` itself: its inserts are not synced, and beside the part that `settle` left it has
 /// those that the merge replaced, which a power loss can break and a start would take for lost rows. The exchange is on the
@@ -246,43 +216,6 @@ pub(crate) async fn drop_partitions(
         .collect();
     let sql = format!("ALTER TABLE {table} {} {NO_DROP_LIMIT}", drops.join(", "));
     run(store, &sql, table, "drop_partitions").await
-}
-
-/// The dictionary of `canon_was`, and the file that makes it.
-pub(in crate::stats) const CANON_WAS: &str = "canon_was";
-
-/// Makes the relay map of the version `version` a dictionary beside the loaded one.
-pub(in crate::stats) async fn canon_was(store: &Store, version: i32) -> Result<(), Error> {
-    let database: String = open(store, "SELECT currentDatabase()", &[], CANON_WAS)?
-        .fetch_one()
-        .await
-        .map_err(failed(CANON_WAS))?;
-    let create = sql::load(CANON_WAS)?
-        .replace("{{database}}", &format!("`{database}`"))
-        .replace("{{version}}", &version.to_string());
-    run(store, &create, CANON_WAS, "create").await
-}
-
-/// Sets `<table>_next` aside as `<table>_<name>`.
-pub(in crate::stats) async fn aside(store: &Store, next: Next, name: &str) -> Result<(), Error> {
-    let table = next.table;
-    drop_aside(store, table, name).await?;
-    let rename = format!("RENAME TABLE {table}_next TO {table}_{name}");
-    run(store, &rename, table, &format!("set_{name}")).await
-}
-
-/// Drops `name`, a table or the dictionary that a job made for itself.
-pub(in crate::stats) async fn drop_left(
-    store: &Store,
-    session: &Session,
-    name: &str,
-) -> Result<(), Error> {
-    let drop = match name.strip_suffix("_slice") {
-        Some(table) => return drop_slice(store, session, table).await,
-        None if name == CANON_WAS => format!("DROP DICTIONARY IF EXISTS {CANON_WAS}"),
-        None => format!("DROP TABLE IF EXISTS {name} {NO_DROP_LIMIT}"),
-    };
-    run(store, &drop, name, "drop_left").await
 }
 
 async fn drop_aside(store: &Store, table: &str, name: &str) -> Result<(), Error> {

@@ -1,4 +1,4 @@
-//! The folder `bigbrotr.export/1` (docs/spec/data.md#export): its manifest, the columns of its files, the text files
+//! The folder `bigbrotr.export/2` (docs/spec/data.md#export): its manifest, the columns of its files, the text files
 //! beside them, and the writer that puts the manifest last. `export` writes it.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,7 +8,6 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::doc;
-use bigbrotr_core::kinds::ONE_TIME_KEY;
 use bigbrotr_core::sign::Signer;
 use bigbrotr_core::time::Partition;
 use schemars::JsonSchema;
@@ -16,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-pub const FORMAT: &str = "bigbrotr.export/1";
+pub const FORMAT: &str = "bigbrotr.export/2";
 pub const MANIFEST: &str = "MANIFEST.json";
 /// The signature of `MANIFEST.json`: one line of hex (docs/spec/data.md#export).
 pub const SIGNATURE: &str = "MANIFEST.sig";
@@ -34,7 +33,7 @@ pub(super) fn month_of(partition: Partition) -> String {
     }
 }
 
-/// The file of the rows of a table: Parquet with every table, or JSON lines of the signed events and the sightings.
+/// The file of the rows of a table: Parquet with every table, or JSON lines of the signed events and the changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum Form {
     #[default]
@@ -51,7 +50,7 @@ impl Form {
     }
 }
 
-/// `MANIFEST.json`. A key that is `None` where the schema `schemas/export-manifest-1.json` allows `null` is a fact
+/// `MANIFEST.json`. A key that is `None` where the schema `schemas/export-manifest-2.json` allows `null` is a fact
 /// that the writer does not know.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -93,18 +92,20 @@ pub struct Source {
     pub networks: Vec<String>,
 }
 
-/// The sessions of the folder by their end.
+/// The readings of the folder, and what those of the past got through.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Coverage {
-    pub sessions: Sessions,
-    /// The first and the last month of `created_at` that an ok session covers, `YYYY-MM`; `None`: none covers one.
+    pub readings: Readings,
+    /// The first and the last month of `created_at` that a reading of the past got through, `YYYY-MM`; `None`: none did.
     pub months: Option<[String; 2]>,
 }
 
+/// The readings by their outcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Sessions {
-    pub ok: u64,
-    pub other: u64,
+pub struct Readings {
+    pub complete: u64,
+    pub interrupted: u64,
+    pub refused: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,10 +170,10 @@ pub struct Removed {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Gone {
-    /// The events, with their sightings.
+    /// The events, with their copies.
     Events,
-    /// The sightings; the events are there.
-    Sightings,
+    /// The copies; the events are there.
+    Copies,
     /// What the level `to` does not keep; the events are there.
     Content,
 }
@@ -193,13 +194,13 @@ pub enum By {
     Mark,
 }
 
-/// The sightings of a folder that holds rows of an import: what the installation saw itself, apart from what others
+/// The copies of a folder that holds rows of an import: what the installation saw itself, apart from what others
 /// state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evidence {
-    /// Its own sightings, and the events that they name.
+    /// The changes that it noticed itself, and the events that they name.
     pub own: Seen,
-    /// The sightings that came with an import, and the events that no sighting of its own names.
+    /// The changes that came with an import, and the events that no change of its own names.
     pub imported: Seen,
     /// The imports of `cut.imports`.
     pub sources: Vec<Brought>,
@@ -216,7 +217,7 @@ pub struct Brought {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {
     pub events: u64,
-    pub sightings: u64,
+    pub changes: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -309,16 +310,25 @@ const INSERT_DAY: Column = col(
     "DATE",
     "The UTC day the row entered the installation that made the folder.",
 );
-const URL: Column = col("url", "VARCHAR", "The registry URL that produced the row.");
+const URL: Column = col(
+    "url",
+    "VARCHAR",
+    "The address that was read: each address of a relay has rows of its own.",
+);
+const SEQ: Column = col(
+    "seq",
+    "USMALLINT",
+    "0: the event appeared at the address; each change after it adds one, so an odd one says that it vanished.",
+);
 const METHOD: Column = col(
     "method",
     "VARCHAR",
-    "How the copy came: live, req, neg (announced by NIP-77, not served) or import.",
+    "How it was noticed: live as it came, req by a reading, neg announced by NIP-77 and not served, import by an import.",
 );
 const ACCESS: Column = col(
     "access",
     "VARCHAR",
-    "anon, or auth when the relay asked for NIP-42 AUTH.",
+    "anon, or auth: noticed after a login (NIP-42).",
 );
 const IMPORT_ID: Column = col(
     "import_id",
@@ -393,7 +403,7 @@ const EVENT_LINE: &[Column] = &[
 ];
 
 /// The tables of a folder, in the order in which `export` writes them.
-pub const TABLES: [Table; 9] = [
+pub const TABLES: [Table; 6] = [
     Table {
         name: "relays",
         what: "One row per relay URL of the registry, with its state at the cut.",
@@ -456,193 +466,88 @@ pub const TABLES: [Table; 9] = [
         jsonl: None,
     },
     Table {
-        name: "sessions",
-        what: "One row per closed session with a relay, the proof of coverage: what was asked of which URL, over which \
-               window, and how it ended.",
+        name: "readings",
+        what: "One row per reading of a relay: what was asked, how far it got, and why it ended. A time that no reading \
+               reached says nothing of what the relay has. Of one that went on in a later folder the row that ended last \
+               counts.",
         monthly: false,
         parquet: &[
-            col("id", "UBIGINT", "Session id, never reused."),
-            col("url", "VARCHAR", "The URL that was asked."),
-            col("relay_id", "UINTEGER", "Registry number of the URL."),
-            col("access", "VARCHAR", "anon, or auth after NIP-42 AUTH."),
+            URL,
+            col("relay_id", "UINTEGER", "Registry number of the address."),
+            col(
+                "started_at",
+                "TIMESTAMP WITH TIME ZONE",
+                "When the reading began, UTC milliseconds.",
+            ),
+            col(
+                "ended_at",
+                "TIMESTAMP WITH TIME ZONE",
+                "When it ended, or the last time that it was written while it went on.",
+            ),
             col(
                 "method",
                 "VARCHAR",
-                "live (arrival window), req (REQ walk) or neg (NIP-77).",
+                "live: it heard what came from started_at to ended_at; req: the past, in pages; neg: the past, its ids \
+                 compared by NIP-77.",
             ),
             col(
-                "filter",
+                "access",
                 "VARCHAR",
-                "The filter as JSON: since and until (the asked window), skipped or kept kinds, saturated seconds.",
+                "anon, or auth: after a login (NIP-42).",
             ),
             col(
-                "t_from",
-                "UBIGINT",
-                "req, neg: start of the created_at window covered, included.",
-            ),
-            col(
-                "t_to",
-                "UBIGINT",
-                "req, neg: end of the created_at window covered, excluded; t_from = t_to covers nothing.",
-            ),
-            col(
-                "started",
-                "TIMESTAMP WITH TIME ZONE",
-                "When the session started; live: start of the arrival window covered.",
-            ),
-            col(
-                "ended",
-                "TIMESTAMP WITH TIME ZONE",
-                "When the session ended.",
-            ),
-            col("found", "UBIGINT", "Copies or ids found."),
-            col(
-                "missing",
-                "UBIGINT",
-                "neg: ids that the relay announced and did not serve.",
-            ),
-            col(
-                "remote_ids",
-                "UBIGINT",
-                "neg: size of the set of the relay for the finished pieces; NULL for req and live.",
-            ),
-            col("bytes", "UBIGINT", "Bytes received in the session."),
-            col("messages", "UBIGINT", "Relay messages received."),
-            col("pages", "UINTEGER", "REQ pages or NEG-MSG rounds."),
-            col(
-                "rejected",
-                "MAP(VARCHAR, UINTEGER)",
-                "Copies not stored, by reason.",
-            ),
-            col(
-                "unserved",
-                "VARCHAR[]",
-                "neg: the first 100 ids announced and not served, lower-case hex.",
-            ),
-            col(
-                "tls",
-                "VARCHAR",
-                "none for ws, verified for wss with a valid chain.",
-            ),
-            col(
-                "status",
-                "VARCHAR",
-                "How the session ended: ok, or why it did not.",
-            ),
-            col(
-                "compared",
-                "UBIGINT",
-                "neg audit: ids of the local set compared with the relay; NULL when it compared none.",
-            ),
-            col(
-                "missing_known",
-                "UBIGINT",
-                "req: known ids of the walked stretches that the walk did not return.",
-            ),
-        ],
-        jsonl: None,
-    },
-    Table {
-        name: "transitions",
-        what: "One row per event that a session found gone from inside the retained range of a relay, or back on it.",
-        monthly: false,
-        parquet: &[
-            ID,
-            CREATED_AT,
-            RELAY,
-            col(
-                "change",
-                "VARCHAR",
-                "gone: the relay no longer served the event; back: it served it again.",
-            ),
-            col(
-                "observed_at",
-                "TIMESTAMP WITH TIME ZONE",
-                "Start of the session that found the change, UTC milliseconds.",
-            ),
-            col(
-                "ended",
-                "TIMESTAMP WITH TIME ZONE",
-                "End of that session, UTC milliseconds: the relay can have dropped the event as late as that.",
-            ),
-            col("session", "UBIGINT", "That session (sessions.id)."),
-        ],
-        jsonl: None,
-    },
-    Table {
-        name: "retention",
-        what: "One row per horizon that an audit session found on a relay: it held nothing older in the audited window, of the kinds \
-               that the row speaks of (kinds_skipped).",
-        monthly: false,
-        parquet: &[
-            RELAY,
-            ACCESS,
-            col(
-                "observed_at",
-                "TIMESTAMP WITH TIME ZONE",
-                "Start of the audit session, UTC milliseconds.",
-            ),
-            col(
-                "ended",
-                "TIMESTAMP WITH TIME ZONE",
-                "End of the audit session, UTC milliseconds.",
-            ),
-            col("session", "UBIGINT", "That session (sessions.id)."),
-            col(
-                "t_from",
-                "UBIGINT",
-                "Start of the audited window of created_at, Unix seconds.",
-            ),
-            col(
-                "t_min",
-                "UBIGINT",
-                "The horizon: the relay held no event with created_at in [t_from, t_min), of the kinds outside \
-                 kinds_skipped.",
-            ),
-            col(
-                "gone_events",
-                "UBIGINT",
-                "Known events of the relay in [t_from, t_min): gone since the horizon before.",
-            ),
-            col(
-                "kinds_skipped",
+                "kinds",
                 "STRUCT(first USMALLINT, last USMALLINT)[]",
-                "Kinds of which the row says nothing, as runs (first, last), both included: the audit did not ask for \
-                 them, or they have a horizon of their own.",
+                "The kinds that were asked, as runs (first, last), both included.",
             ),
-        ],
-        jsonl: None,
-    },
-    Table {
-        name: "samples",
-        what: "One row per spot check: an event id that a relay was asked for again.",
-        monthly: false,
-        parquet: &[
-            ID,
-            CREATED_AT,
-            KIND,
-            RELAY,
             col(
-                "session",
+                "t_from",
                 "UBIGINT",
-                "The session whose spot check asked the id (sessions.id).",
+                "req, neg: start of the created_at that was asked, included, Unix seconds; NULL for live.",
+            ),
+            col("t_to", "UBIGINT", "req, neg: its end, excluded."),
+            col(
+                "reached",
+                "UBIGINT",
+                "req, neg: all from here up to t_to was read but the seconds of unread, and nothing below it.",
             ),
             col(
-                "claim",
-                "VARCHAR",
-                "Why the id was asked: known, announced, elsewhere or deleted_target.",
+                "unread",
+                "UBIGINT[]",
+                "Seconds with more events than the relay shows in an answer: of these the reading says nothing.",
             ),
             col(
                 "outcome",
                 "VARCHAR",
-                "What the relay did: served, not_served or not_checkable.",
+                "complete: it got to its end; interrupted; refused: the relay said no.",
             ),
             col(
-                "asked_at",
-                "TIMESTAMP WITH TIME ZONE",
-                "The last request for the id, UTC milliseconds.",
+                "reason",
+                "VARCHAR",
+                "Why it is not complete: a word of NIP-01 that the relay sent, or one of the installation; else NULL.",
             ),
-            INSERT_DAY,
+            col("received", "UBIGINT", "Events of the answers."),
+            col(
+                "compared",
+                "UBIGINT",
+                "Copies known before that it judged: still there, or vanished.",
+            ),
+            col(
+                "rejected",
+                "MAP(VARCHAR, UINTEGER)",
+                "Events that were not stored, by reason.",
+            ),
+            col(
+                "unserved",
+                "UINTEGER",
+                "Announced by NIP-77, asked for, and not served.",
+            ),
+            col(
+                "served_by_id",
+                "UINTEGER",
+                "Not in the answers, and served when asked by id.",
+            ),
+            col("bytes", "UBIGINT", "Bytes received."),
         ],
         jsonl: None,
     },
@@ -832,8 +737,9 @@ pub const TABLES: [Table; 9] = [
         jsonl: Some(EVENT_LINE),
     },
     Table {
-        name: "sightings",
-        what: "One row per event, relay URL, method, access and import run: when that copy was seen first.",
+        name: "presence_changes",
+        what: "One row for each time that an event appeared at an address of a relay or vanished from it, by how that \
+               was noticed.",
         monthly: true,
         parquet: &[
             ID,
@@ -841,13 +747,14 @@ pub const TABLES: [Table; 9] = [
             KIND,
             URL,
             RELAY,
+            SEQ,
             METHOD,
             ACCESS,
             IMPORT_ID,
             col(
-                "first_seen",
+                "noticed_at",
                 "TIMESTAMP WITH TIME ZONE",
-                "First arrival, UTC milliseconds; live: local receive time.",
+                "When it was noticed first, UTC milliseconds. The change itself can be older.",
             ),
             INSERT_DAY,
         ],
@@ -857,294 +764,25 @@ pub const TABLES: [Table; 9] = [
             KIND,
             URL,
             RELAY,
+            SEQ,
             METHOD,
             ACCESS,
             IMPORT_ID,
             col(
-                "first_seen_ms",
+                "noticed_ms",
                 "BIGINT",
-                "First arrival, Unix milliseconds.",
+                "When it was noticed first, Unix milliseconds.",
             ),
         ]),
     },
 ];
 
-/// Of a statistics file: the canonical relay of a count, and the cut.
-const COUNTED_RELAY: Column = col("relay", "VARCHAR", "The canonical relay (relay map).");
+/// The cut of the folder, in a table that is counted for it.
 const AS_OF: Column = col(
     "as_of",
     "DATE",
     "The last insert day in the count: the cut of the folder, UTC.",
 );
-
-/// The statistics files: the statistics views of the tables per period, Parquet in either form.
-pub const STATS: [Table; 9] = [
-    Table {
-        name: "stats/delay_first",
-        what: "The first live arrival of the events of each month of `created_at` and kind at the installation less their `created_at`, in log2 buckets of seconds, by class of the late ones, whatever the filter.",
-        monthly: false,
-        parquet: &[
-            col(
-                "month",
-                "DATE",
-                "Month of created_at, UTC, as its first day.",
-            ),
-            KIND,
-            col(
-                "from_s",
-                "UBIGINT",
-                "Start of the delay bucket, included, seconds; NULL: the event arrived before its created_at.",
-            ),
-            col("to_s", "UBIGINT", "End of the bucket, excluded, seconds."),
-            col(
-                "late",
-                "VARCHAR",
-                "Class of an arrival an hour late or more: sync in a burst of old events, backdated when another address was asked before and had no such event, else unclassified; no for any other.",
-            ),
-            col(
-                "events",
-                "UBIGINT",
-                "Events whose first live arrival has this delay after created_at.",
-            ),
-            AS_OF,
-        ],
-        jsonl: None,
-    },
-    Table {
-        name: "stats/kind_day",
-        what: "Distinct events seen per UTC day of `created_at` and kind, on the whole installation whatever the filter.",
-        monthly: false,
-        parquet: &[
-            col("day", "DATE", "Day of created_at, UTC."),
-            KIND,
-            col(
-                "name",
-                "VARCHAR",
-                "Name of the kind in its NIP; NULL for a kind that the registry does not name.",
-            ),
-            col(
-                "nip",
-                "VARCHAR",
-                "The NIP that defines the kind, such as 01 or B0; NULL: none.",
-            ),
-            col(
-                "family",
-                "VARCHAR",
-                "Group of the kind: profile, note, reaction, message, list, payment, relay, moderation, media, market, group, machine, or other, also for a kind with no name.",
-            ),
-            col("events", "UBIGINT", "Distinct events seen."),
-            col(
-                "received_bytes",
-                "UBIGINT",
-                "Bytes of their content as received.",
-            ),
-            AS_OF,
-        ],
-        jsonl: None,
-    },
-    Table {
-        name: "stats/relay_day",
-        what: "Distinct events seen on each canonical relay per UTC day of `created_at`, whatever the filter. An event on two relays counts for both.",
-        monthly: false,
-        parquet: &[
-            COUNTED_RELAY,
-            col("day", "DATE", "Day of created_at, UTC."),
-            col("events", "UBIGINT", "Distinct events seen on the relay."),
-            AS_OF,
-        ],
-        jsonl: None,
-    },
-    Table {
-        name: "stats/relay_first",
-        what: "Events that each canonical relay delivered live on the day they were first seen, per month of `created_at` and by whether the author declares the relay, and those that came from it first, whatever the filter. An event that a one-time key signs (kinds 445 and 1059) is not counted. Not the fastest relay: the times hold the network distance from the installation.",
-        monthly: false,
-        parquet: &[
-            COUNTED_RELAY,
-            col(
-                "month",
-                "DATE",
-                "Month of created_at, UTC, as its first day.",
-            ),
-            col(
-                "declared",
-                "VARCHAR",
-                "Whether the author declares the relay as a write relay at created_at (NIP-65): yes, no or unknown.",
-            ),
-            col(
-                "arrived_first",
-                "UBIGINT",
-                "Events whose first live arrival came from the relay.",
-            ),
-            col(
-                "arrived_live",
-                "UBIGINT",
-                "Events that the relay delivered live on the day they were first seen: the denominator.",
-            ),
-            AS_OF,
-        ],
-        jsonl: None,
-    },
-    Table {
-        name: "stats/relay_kind_month",
-        what: "Distinct events seen on each canonical relay per month of `created_at` and kind, whatever the filter.",
-        monthly: false,
-        parquet: &[
-            COUNTED_RELAY,
-            col(
-                "month",
-                "DATE",
-                "Month of created_at, UTC, as its first day.",
-            ),
-            KIND,
-            col("events", "UBIGINT", "Distinct events seen on the relay."),
-            AS_OF,
-        ],
-        jsonl: None,
-    },
-    Table {
-        name: "stats/relay_lag",
-        what: "The first live arrival on each canonical relay less the first live arrival anywhere, in log2 buckets of milliseconds per month of `created_at`, whatever the filter. It holds the network distance from the installation.",
-        monthly: false,
-        parquet: &[
-            COUNTED_RELAY,
-            col(
-                "month",
-                "DATE",
-                "Month of created_at, UTC, as its first day.",
-            ),
-            col(
-                "from_ms",
-                "UBIGINT",
-                "Start of the lag bucket, included, milliseconds.",
-            ),
-            col(
-                "to_ms",
-                "UBIGINT",
-                "End of the bucket, excluded, milliseconds.",
-            ),
-            col(
-                "events",
-                "UBIGINT",
-                "Live copies on the relay with this lag, whose author declares it as a write relay at created_at.",
-            ),
-            AS_OF,
-        ],
-        jsonl: None,
-    },
-    Table {
-        name: "stats/relay_removal_month",
-        what: "Copies that each canonical relay stopped returning per month of the audits, by removal cause, whatever the filter. Only `unexplained` has no reason in the protocol: read it with `audited`.",
-        monthly: false,
-        parquet: &[
-            COUNTED_RELAY,
-            col(
-                "month",
-                "DATE",
-                "Month of the audits, UTC, as its first day.",
-            ),
-            col(
-                "retention",
-                "UBIGINT",
-                "Copies gone below the horizon of the relay.",
-            ),
-            col(
-                "superseded",
-                "UBIGINT",
-                "Copies gone with a newer version stored.",
-            ),
-            col(
-                "deleted",
-                "UBIGINT",
-                "Copies gone after a request of the author to delete or to vanish.",
-            ),
-            col("expired", "UBIGINT", "Copies gone after their expiration."),
-            col(
-                "unexplained",
-                "UBIGINT",
-                "Copies gone with no cause in the record.",
-            ),
-            col("back", "UBIGINT", "Copies that the relay gave again."),
-            col(
-                "audited",
-                "UBIGINT",
-                "Ids of one audit pass: per month of created_at the largest day of the month, summed. 0: not audited.",
-            ),
-            col(
-                "unexplained_share",
-                "DOUBLE",
-                "unexplained / audited; NULL when the relay was not audited.",
-            ),
-            AS_OF,
-        ],
-        jsonl: None,
-    },
-    Table {
-        name: "stats/replication",
-        what: "The events of each month of `created_at` and kind by the number of canonical relays seen holding them, with the coverage of the month for the kind, whatever the filter.",
-        monthly: false,
-        parquet: &[
-            col(
-                "month",
-                "DATE",
-                "Month of created_at, UTC, as its first day.",
-            ),
-            KIND,
-            col(
-                "relays",
-                "UINTEGER",
-                "Canonical relays that were seen holding the event at any time.",
-            ),
-            col(
-                "events",
-                "UBIGINT",
-                "Events seen on exactly that many relays.",
-            ),
-            col(
-                "relays_collected",
-                "UBIGINT",
-                "Denominator: relays that collect read since the start of the month; NULL for a month that history does not ask for.",
-            ),
-            col(
-                "relays_covered",
-                "UBIGINT",
-                "Those of them whose sessions covered the month for the kind.",
-            ),
-            col(
-                "weighted_share",
-                "DOUBLE",
-                "The share of the covered relays, each weighted by its events of the 3 months before; NULL when they had none.",
-            ),
-            col(
-                "low_coverage",
-                "BOOLEAN",
-                "The share of the relays or the weighted share is below 0.8: do not compare this month with another.",
-            ),
-            AS_OF,
-        ],
-        jsonl: None,
-    },
-    Table {
-        name: "stats/restricted_served",
-        what: "Events of the restricted kinds that each canonical relay gave the installation, never a party of them, with no AUTH, per month of `created_at` and kind, whatever the filter. It says nothing of a relay that the installation does not read live or with REQ.",
-        monthly: false,
-        parquet: &[
-            COUNTED_RELAY,
-            col(
-                "month",
-                "DATE",
-                "Month of created_at, UTC, as its first day.",
-            ),
-            KIND,
-            col(
-                "events",
-                "UBIGINT",
-                "Events of the kind that the relay gave with no AUTH.",
-            ),
-            AS_OF,
-        ],
-        jsonl: None,
-    },
-];
 
 /// The files of the follow graph, for graph tools: Parquet in either form. A folder has those that its installation can
 /// fill, and with a filter only when `--graph` asked for them.
@@ -1332,7 +970,7 @@ pub const GRAPH: [Table; 4] = [
 
 /// Every table that a folder can have, in the order of `SCHEMA.md`.
 pub(super) fn tables() -> impl Iterator<Item = &'static Table> {
-    TABLES.iter().chain(&STATS).chain(&GRAPH)
+    TABLES.iter().chain(&GRAPH)
 }
 
 /// The `bb.*` views over the files of one or more folders, in DuckDB form. The lines of a JSONL folder hold no insert
@@ -1352,10 +990,6 @@ fn views(form: Form) -> String {
         computed,
     ]
     .concat()
-    .replace(
-        "{one_time}",
-        &ONE_TIME_KEY.map(|k| k.0.to_string()).join(", "),
-    )
 }
 
 /// `SCHEMA.md`: every column of the files of a folder with the tables `held`.
@@ -1576,22 +1210,18 @@ mod tests {
     fn no_manifest_before_the_folders_are_on_the_disk() {
         let root = std::env::temp_dir().join(format!("bigbrotr-folder-{}", std::process::id()));
         let manifest: Manifest = serde_json::from_value(json!({
-            "format": "bigbrotr.export/1", "created_ms": 0,
+            "format": "bigbrotr.export/2", "created_ms": 0,
             "software": { "version": "", "commit": "", "clickhouse": "" },
             "source": null, "coverage": null, "schema": 1, "access_mode": "", "licence": null, "cite": null,
             "cut": { "as_of": "", "canon": 0, "imports": [], "after": null }, "filter": {}, "collect": [],
             "left_out": { "secret_paths": 0 }, "removed": [], "evidence": null, "tables": {}, "files": []
         }))
         .unwrap();
-        for closed in [
-            "events/month=2026-01",
-            "events",
-            "stats/kind_day/month=2026-01",
-        ] {
+        for closed in ["events/month=2026-01", "events", "checks/month=2026-01"] {
             let mut folder = Folder::create(&root).unwrap().unwrap();
             for path in [
                 "events/month=2026-01/a.parquet",
-                "stats/kind_day/month=2026-01/a.parquet",
+                "checks/month=2026-01/a.parquet",
             ] {
                 let part = folder.file(path.to_owned()).unwrap();
                 folder.end(part, None, None).unwrap();

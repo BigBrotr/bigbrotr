@@ -239,7 +239,7 @@ pub async fn due(job: Job<'_>, session: &Session, view: &View) -> Result<Option<
     {
         // What failed was for another view, or after the row of the run: no try of it comes any more.
         if session.try_lock(LOCK).await? {
-            failed::settle_all(session, RANK).await?;
+            failed::settle(session, RANK).await?;
             session.unlock(LOCK).await?;
         }
         return Ok(None);
@@ -341,7 +341,7 @@ impl Run<'_> {
         let need = Need::of(found.nodes, found.edges, self.view.bound);
         if need.is_over() {
             self.renew().await?;
-            failed::settle_all(self.session, RANK).await?;
+            failed::settle(self.session, RANK).await?;
             self.over(Some(need)).await?;
             return Ok(Some(Outcome::OverBound(need)));
         }
@@ -383,7 +383,7 @@ impl Run<'_> {
         if held(self.session).await? != before {
             return Ok(None);
         }
-        failed::settle_all(self.session, RANK).await?;
+        failed::settle(self.session, RANK).await?;
         self.row(run, started, left, ranking).await?;
         // One whose removal ended just before the row: it found no row in which to write the number of the edges.
         author::take_out(self.job.store, RANK, RANK, self.cut.into()).await?;

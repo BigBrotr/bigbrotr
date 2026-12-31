@@ -29,7 +29,7 @@ struct Line<'a> {
     /// The number of the row, or of the line, from 1.
     row: u64,
     reason: &'a str,
-    /// The event as it was read; absent when it was over the limit of a line, or no text, and for a sighting.
+    /// The event as it was read; absent when it was over the limit of a line, or no text, and for a change.
     #[serde(skip_serializing_if = "Option::is_none")]
     raw: Option<&'a str>,
 }

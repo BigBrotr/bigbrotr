@@ -620,13 +620,6 @@ pub async fn announcement(session: &Session) -> Result<Option<KeepNext>, Error> 
     Ok(announcement_of(args))
 }
 
-/// The announced month, as a partition value of the record.
-pub(crate) async fn goes_next(session: &Session) -> Result<Option<u32>, Error> {
-    let next = announcement(session).await?;
-    let month = next.and_then(|next| Month::parse(&next.month).ok());
-    Ok(month.map(|month| month.value()))
-}
-
 fn announcement_of(args: Option<serde_json::Value>) -> Option<KeepNext> {
     args.and_then(|args| serde_json::from_value(args).ok())
 }

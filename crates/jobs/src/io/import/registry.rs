@@ -47,7 +47,7 @@ pub(super) struct Found {
 }
 
 impl Address {
-    /// An address that only the sightings of a folder name.
+    /// An address that only the changes of a folder name.
     pub(super) fn of_url(url: String) -> Address {
         let network = url
             .split_once(':')

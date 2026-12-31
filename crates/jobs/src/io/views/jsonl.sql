@@ -15,14 +15,16 @@ SELECT e.* FROM folder.event_row AS e WHERE folder.one()
 UNION ALL
 SELECT DISTINCT ON (e.id) e.* FROM folder.event_row AS e WHERE NOT folder.one();
 
--- One row per event, canonical relay, method, access and import run. The newest folder says the canonical relay of a URL.
-CREATE OR REPLACE VIEW bb.sighting AS
-SELECT s.id, any_value(s.created_at) AS created_at, any_value(s.kind) AS kind, coalesce(r.relay, s.relay) AS relay,
-       s.method, s.access, s.import_id, make_timestamptz(min(s.first_seen_ms) * 1000) AS first_seen,
-       CAST(NULL AS DATE) AS insert_day
-FROM read_json(folder.files('sightings/**/*.jsonl.zst'), format = 'newline_delimited', hive_partitioning = false,
+-- One row for each time that an event appeared at an address of a relay or vanished from it, by how that was noticed. The
+-- newest folder says the canonical relay of a URL.
+CREATE OR REPLACE VIEW bb.presence_change AS
+SELECT c.id, c.created_at, any_value(c.kind) AS kind, coalesce(r.relay, c.relay) AS relay, c.url, c.seq,
+       CASE WHEN c.seq % 2 = 0 THEN 'appeared' ELSE 'vanished' END AS change, c.method, c.access, c.import_id,
+       make_timestamptz(min(c.noticed_ms) * 1000) AS noticed_at, CAST(NULL AS DATE) AS insert_day
+FROM read_json(folder.files('presence_changes/**/*.jsonl.zst'), format = 'newline_delimited', hive_partitioning = false,
                columns = {id: 'VARCHAR', created_at: 'UBIGINT', kind: 'USMALLINT', url: 'VARCHAR', relay: 'VARCHAR',
-                          method: 'VARCHAR', access: 'VARCHAR', import_id: 'USMALLINT', first_seen_ms: 'BIGINT'}) AS s
-LEFT JOIN folder.canonical AS r ON r.url = s.url
-GROUP BY s.id, coalesce(r.relay, s.relay), s.method, s.access, s.import_id;
+                          seq: 'USMALLINT', method: 'VARCHAR', access: 'VARCHAR', import_id: 'USMALLINT',
+                          noticed_ms: 'BIGINT'}) AS c
+LEFT JOIN folder.canonical AS r ON r.url = c.url
+GROUP BY c.id, c.created_at, coalesce(r.relay, c.relay), c.url, c.seq, c.method, c.access, c.import_id;
 

@@ -79,11 +79,11 @@ async fn days(job: Job<'_>, session: &Session, now: SystemTime) -> Result<Vec<Da
     while let Some(day) = next(job, Some(row.done_ins), now).await? {
         write(job, session, day, row.done_ins + 1 != day).await?;
         (row.done_ins, row.updated) = (day, clock::now());
-        failed::settle_all(session, TABLE).await?;
+        failed::settle(session, TABLE).await?;
         session.checkpoint(job, &row).await?;
         days.push(day);
     }
-    failed::settle_all(session, TABLE).await?;
+    failed::settle(session, TABLE).await?;
     if row.state != State::Ok {
         row.state = State::Ok;
         session.checkpoint(job, &row).await?;

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "bigbrotr.export/1",
+  "title": "bigbrotr.export/2",
   "description": "MANIFEST.json of an export folder (docs/spec/data.md#export). Every key is there; null is a fact that the writer does not know. An import asks a folder of another maker for less (docs/spec/data.md#own-folder).",
   "type": "object",
   "additionalProperties": false,
@@ -9,7 +9,7 @@
     "filter", "collect", "left_out", "removed", "evidence", "tables", "files"
   ],
   "properties": {
-    "format": { "const": "bigbrotr.export/1" },
+    "format": { "const": "bigbrotr.export/2" },
     "created_ms": { "description": "When the folder was written, Unix milliseconds.", "type": "integer", "minimum": 0 },
     "software": {
       "type": "object",
@@ -34,18 +34,19 @@
       }
     },
     "coverage": {
-      "description": "The sessions of the folder by their end, and the first and the last month that an ok one covers.",
+      "description": "The readings of the folder by their outcome, and the first and the last month of created_at that one of the past got through.",
       "type": ["object", "null"],
       "additionalProperties": false,
-      "required": ["sessions", "months"],
+      "required": ["readings", "months"],
       "properties": {
-        "sessions": {
+        "readings": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["ok", "other"],
+          "required": ["complete", "interrupted", "refused"],
           "properties": {
-            "ok": { "type": "integer", "minimum": 0 },
-            "other": { "type": "integer", "minimum": 0 }
+            "complete": { "type": "integer", "minimum": 0 },
+            "interrupted": { "type": "integer", "minimum": 0 },
+            "refused": { "type": "integer", "minimum": 0 }
           }
         },
         "months": {
@@ -130,7 +131,7 @@
         "additionalProperties": false,
         "required": ["gone", "by", "months", "kinds", "before", "to", "last_ms"],
         "properties": {
-          "gone": { "description": "events: with their sightings; sightings: their events are there; content: what the level to does not keep.", "enum": ["events", "sightings", "content"] },
+          "gone": { "description": "events: with their copies; copies: their events are there; content: what the level to does not keep.", "enum": ["events", "copies", "content"] },
           "by": { "description": "What named the rows; import: an import that was undone; mark: deleted, expired or vanished.", "enum": ["month", "kind", "author", "id", "import", "mark"] },
           "months": { "description": "Of month: the months of created_at; 1970-01 is every time before 2020, 2040-01 every one from 2040.", "type": ["array", "null"], "minItems": 1, "items": { "$ref": "#/$defs/month" } },
           "kinds": { "description": "Of kind: the kinds.", "type": ["array", "null"], "minItems": 1, "items": { "type": "integer", "minimum": 0, "maximum": 65535 } },
@@ -141,13 +142,13 @@
       }
     },
     "evidence": {
-      "description": "Who saw the copies of the events; null: every sighting is one of the installation itself.",
+      "description": "Who saw the copies of the events; null: the installation noticed every change itself.",
       "type": ["object", "null"],
       "additionalProperties": false,
       "required": ["own", "imported", "sources"],
       "properties": {
-        "own": { "description": "Its own sightings and the events that they name.", "$ref": "#/$defs/seen" },
-        "imported": { "description": "The sightings that came with an import, and the events that no sighting of its own names.", "$ref": "#/$defs/seen" },
+        "own": { "description": "The changes that it noticed itself and the events that they name.", "$ref": "#/$defs/seen" },
+        "imported": { "description": "The changes that came with an import, and the events that no change of its own names.", "$ref": "#/$defs/seen" },
         "sources": {
           "description": "The imports of cut.imports.",
           "type": "array",
@@ -217,10 +218,10 @@
     "seen": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["events", "sightings"],
+      "required": ["events", "changes"],
       "properties": {
         "events": { "type": "integer", "minimum": 0 },
-        "sightings": { "type": "integer", "minimum": 0 }
+        "changes": { "type": "integer", "minimum": 0 }
       }
     },
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }

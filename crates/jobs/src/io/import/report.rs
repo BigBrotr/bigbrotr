@@ -28,7 +28,7 @@ pub struct Report {
     /// `false` when a row of the source was wrong, or when no row of a table came in. A row that only a rule here leaves
     /// out, a `skip` kind or `max_event_size`, is not wrong.
     pub ok: bool,
-    /// N: every sighting of the import has it.
+    /// N: every copy of the import has it.
     pub import_id: u16,
     /// What was read, as every answer names this import: `export:<name>` for an export folder, `jsonl:<name>` for a file.
     pub name: String,
@@ -46,8 +46,8 @@ pub struct Report {
     /// Whether a person may stop the import, and what a stop leaves.
     pub stop: Stop,
     pub events: Events,
-    /// The sightings that came with the import.
-    pub sightings: Sightings,
+    /// The copies that came with the import.
+    pub copies: Copies,
     /// What a folder holds and no import takes; `null` for a file.
     pub not_read: Option<NotRead>,
     pub relays: Relays,
@@ -92,22 +92,22 @@ pub struct Events {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Sightings {
-    /// The sightings of a folder that were read.
+pub struct Copies {
+    /// The changes of a folder that were read.
     pub read: u64,
-    /// The sightings of the source that are stored with this import; for a file one for each event, also for one that
+    /// The changes of the source that are stored with this import; for a file one for each event, also for one that
     /// it has on several lines.
     pub written: u64,
-    /// The sightings of a folder that name nothing that the record can hold.
+    /// The changes of a folder that name nothing that the record can hold.
     pub left_out: u64,
     /// Those by the reason. Wrong in the row itself: `bad_field` (an id, a `created_at` or a kind that no event has),
-    /// `unknown_method`, `unknown_access`, `bad_time` (before 1970, or after the cut of the folder). Right, with nothing
-    /// here to stand on: `refused_url` (the URL rules refuse it), `unlisted_url` (the table of relays of the folder does
+    /// `unknown_access`, `bad_time` (before 1970, or after the cut of the folder). Right, with nothing here to stand on:
+    /// `second_hand` (after the first one, and from an import of the source), `refused_url` (the URL rules refuse it), `unlisted_url` (the table of relays of the folder does
     /// not have it), `no_event` (its event is not stored: rejected, of a `skip` kind here, or not in the folder).
     pub left_out_by: BTreeMap<String, u64>,
-    /// The sightings of a public folder on a URL whose secret path it replaced: only its `views.sql` reads them.
+    /// The changes of a public folder on a URL whose secret path it replaced: only its `views.sql` reads them.
     pub replaced: u64,
-    /// The events of a folder with no sighting of this import or of collect: one each on the placeholder relay of the
+    /// The events of a folder with no copy of this import or of collect: one each on the placeholder relay of the
     /// source.
     pub placeholder: u64,
 }
@@ -117,10 +117,8 @@ pub struct Sightings {
 /// which computes its own follows and ranks. `duckdb -init views.sql`, started in the folder, reads the others.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NotRead {
-    /// The rows of each table that has one, by its name in the folder; the statistics files are not among them.
+    /// The rows of each table that has one, by its name in the folder.
     pub rows: BTreeMap<String, u64>,
-    /// The folder has statistics files.
-    pub statistics: bool,
     /// The folder has a `views.sql`.
     pub views: bool,
 }
@@ -136,9 +134,7 @@ impl NotRead {
         let rows = |name: &str| self.rows.get(name).copied().unwrap_or(0);
         let counts = |names: Vec<&str>| -> Vec<String> {
             let one = |name: &str| match name {
-                "sessions" | "transitions" | "samples" | "checks" => {
-                    counted(rows(name), name.trim_end_matches('s'))
-                }
+                "readings" | "checks" => counted(rows(name), name.trim_end_matches('s')),
                 name => format!("{} of {name}", counted(rows(name), "row")),
             };
             names.into_iter().map(one).collect()
@@ -148,10 +144,7 @@ impl NotRead {
             .copied()
             .chain(others)
             .partition(|name| GRAPH.iter().any(|table| table.name == *name));
-        let mut facts = counts(facts);
-        if self.statistics {
-            facts.push("the statistics".to_owned());
-        }
+        let facts = counts(facts);
         let mut what = Vec::new();
         if !facts.is_empty() {
             what.push(format!("in the folder: {}", facts.join(", ")));
@@ -194,7 +187,7 @@ pub struct Conflict {
 pub struct ManifestRows {
     /// With the requests to delete and to vanish that the folder has beside the events of its filter.
     pub events: u64,
-    pub sightings: u64,
+    pub copies: u64,
 }
 
 /// The rows of one block before it is written, each in one counter.
@@ -241,7 +234,7 @@ impl Events {
     }
 }
 
-impl Sightings {
+impl Copies {
     /// Adds the rows of an acknowledged block.
     pub(super) fn add(&mut self, rows: &Rows) {
         self.read += rows.read;
@@ -259,16 +252,16 @@ impl Sightings {
     }
 }
 
-/// The reasons that say that a sighting is wrong, whatever this installation holds.
-const WRONG: [&str; 4] = ["bad_field", "unknown_method", "unknown_access", "bad_time"];
+/// The reasons that say that a change is wrong, whatever this installation holds.
+const WRONG: [&str; 3] = ["bad_field", "unknown_access", "bad_time"];
 
-/// The words of the reason why a sighting is left out.
+/// The words of the reason why a change is left out.
 fn why_left_out(reason: &str) -> &str {
     match reason {
         "bad_field" => "with an id, a created_at or a kind that no event has",
-        "unknown_method" => "with a method that is none of live, req, neg, import",
         "unknown_access" => "with an access that is none of anon, auth",
         "bad_time" => "of a time before 1970 or after the cut",
+        "second_hand" => "after the first one, and from an import of the source",
         "refused_url" => "of a URL that the URL rules refuse",
         "unlisted_url" => "of a URL that its relays table does not have",
         "no_event" => "of an event that is not stored",
@@ -276,18 +269,18 @@ fn why_left_out(reason: &str) -> &str {
     }
 }
 
-/// Of a source with events and sightings: whether each row was right, and the tables of which no row came in.
-pub(super) fn judged(events: &Events, sightings: &Sightings) -> bool {
-    events.rejected == 0 && sightings.wrong() == 0 && nothing_of(events, sightings).is_empty()
+/// Of a source with events and copies: whether each row was right, and the tables of which no row came in.
+pub(super) fn judged(events: &Events, copies: &Copies) -> bool {
+    events.rejected == 0 && copies.wrong() == 0 && nothing_of(events, copies).is_empty()
 }
 
-fn nothing_of(e: &Events, s: &Sightings) -> Vec<&'static str> {
+fn nothing_of(e: &Events, s: &Copies) -> Vec<&'static str> {
     let mut none = Vec::new();
     if e.read > 0 && e.new + e.known == 0 {
         none.push("event");
     }
     if s.read > 0 && s.read == s.left_out + s.replaced {
-        none.push("sighting");
+        none.push("copy");
     }
     none
 }
@@ -318,7 +311,7 @@ impl Report {
         };
         [
             ("events", self.events.read, manifest.events),
-            ("sightings", self.sightings.written, manifest.sightings),
+            ("copies", self.copies.written, manifest.copies),
         ]
         .map(|(name, here, there)| {
             if here == there {
@@ -387,7 +380,7 @@ fn span(ms: i64) -> String {
 /// The result of an import on a terminal.
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (e, s) = (&self.events, &self.sightings);
+        let (e, s) = (&self.events, &self.copies);
         writeln!(
             f,
             "{} {} is import {} · {}",
@@ -451,7 +444,7 @@ impl fmt::Display for Report {
         writeln!(f)?;
         writeln!(
             f,
-            "  sightings {} with src = {}",
+            "  copies    {} with import_id = {}",
             thousands(s.written),
             self.import_id
         )?;

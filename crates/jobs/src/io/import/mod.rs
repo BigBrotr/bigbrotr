@@ -1,5 +1,5 @@
 //! `bigbrotr import` (docs/spec/cli.md#import, docs/spec/data.md#import): an export folder or a file of signed events
-//! as one numbered run, whose sightings all have `src` = the number.
+//! as one numbered run, whose changes all have `import_id` = the number.
 
 mod admit;
 mod dump;
@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime};
 use bigbrotr_core::doc::thousands;
 use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::time::{at_second, unix_ms};
-use bigbrotr_core::{Kind, KindPolicy, Level, RelayId, clock};
+use bigbrotr_core::{EventId, Kind, KindPolicy, Level, RelayId, clock};
 use bigbrotr_store::governor::{self, Bulk};
 use bigbrotr_store::ops::stop::Stop as MayStop;
 use bigbrotr_store::writer::{Block, BlockAck, Checkpoint, ImportWriter, Turn};
@@ -32,14 +32,12 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 use tokio_postgres::Client;
 
-use self::admit::{Admission, placeholder_sighting};
+use self::admit::{Admission, push_placeholder};
 use self::dump::Dump;
 use self::folder::Source as Export;
 use self::registry::Entered;
 use self::rejects::Rejects;
-use self::report::{
-    Events, ManifestRows, NotRead, Relays, Report, ReportFormat, Sightings, judged,
-};
+use self::report::{Copies, Events, ManifestRows, NotRead, Relays, Report, ReportFormat, judged};
 use super::folder::{FileEntry, MANIFEST};
 use super::text::{TEXT, counted, labelled, size, stop};
 use super::{Error, Stop};
@@ -53,8 +51,10 @@ const BESIDE_BYTES: u64 = 117;
 const PACKED: u64 = 3;
 /// A source of so many bytes is read in some seconds: a line says so before the plan.
 const READS: u64 = 1_000_000_000;
-/// The phase that looks for the events with no sighting: each gets one on the relay of the import.
+/// The phase that looks for the events with no copy: each gets one on the relay of the import.
 const NO_RELAY: &str = "no relay";
+/// The table of a folder with the copies of its events.
+const COPIES: &str = "presence_changes";
 /// The time between two lines of progress.
 const PROGRESS: Duration = Duration::from_secs(10);
 
@@ -63,7 +63,7 @@ pub struct ImportCmd {
     /// An export folder, or a file of signed events, one per line (plain or .zst)
     #[arg(value_name = "PATH")]
     pub path: PathBuf,
-    /// The name of the source of a file: its sightings go to the placeholder relay import:<NAME>
+    /// The name of the source of a file: its copies go to the placeholder relay import:<NAME>
     #[arg(long, value_name = "NAME")]
     pub source: Option<String>,
     /// Read a source again that is imported already; only missing rows are written
@@ -129,7 +129,7 @@ pub enum Said<'a> {
     },
     /// The disk of ClickHouse has not taken a block since then: it hangs, or it refuses, and the block goes out again.
     WaitsForDisk(SystemTime),
-    /// The count of the sightings that the record holds of this import, the last phase: it has no progress to tell.
+    /// The count of the copies that the record holds of this import, the last phase: it has no progress to tell.
     Counts,
     /// A person stops the command while it writes a block.
     Stops,
@@ -165,9 +165,7 @@ pub enum What {
         /// The npub of the key whose signature the folder has.
         signed_by: Option<String>,
         events: u64,
-        sightings: u64,
-        /// The sightings do not say the `created_at` of their events, so all are left out.
-        undated: bool,
+        copies: u64,
         relays: Relays,
         conflicts: u64,
         not_read: NotRead,
@@ -213,8 +211,8 @@ struct Progress {
     done: u64,
     events: Events,
     /// `written` and `placeholder` are counted at the end, from the record.
-    sightings: Sightings,
-    /// The sightings of a folder on the relay `import:<name>` of the folder itself: its installation read such a folder
+    copies: Copies,
+    /// The copies of a folder on the relay `import:<name>` of the folder itself: its installation read such a folder
     /// too.
     stated_on_placeholder: u64,
     /// The bytes of the file of rejects.
@@ -240,7 +238,7 @@ impl Progress {
             new_before: 0,
             done: 0,
             events: Events::default(),
-            sightings: Sightings::default(),
+            copies: Copies::default(),
             stated_on_placeholder: 0,
             rejects: 0,
             report: None,
@@ -462,8 +460,7 @@ impl ImportCmd {
                 written_by: export.manifest.written_by.clone(),
                 signed_by: export.manifest.signed_by(),
                 events: export.events_rows(),
-                sightings: export.rows("sightings"),
-                undated: export.manifest.undated,
+                copies: export.rows(COPIES),
                 relays: found.counts.clone(),
                 conflicts: count(found.conflicts.len()),
                 not_read: export.not_read(),
@@ -531,7 +528,7 @@ async fn earlier(pg: &Client, key: &Key) -> Result<Option<Earlier>, Error> {
     };
     let (run, done): (Option<i32>, bool) = (row.get(0), row.get(1));
     let progress = serde_json::from_str(row.get(3)).ok();
-    // The checkpoint of a version that counted other things. Its number has the sightings that it wrote, so the source
+    // The checkpoint of a version that counted other things. Its number has the copies that it wrote, so the source
     // gets no second one.
     let (Some(run), Some(progress)) = (run.and_then(|run| number(run.into())), progress) else {
         let run = run.unwrap_or_default();
@@ -596,7 +593,7 @@ fn need(source: &Source, done: u64) -> (u64, u64) {
                     record + f.bytes,
                     beside + f.rows.unwrap_or(0).saturating_mul(BESIDE_BYTES),
                 ),
-                Step::Sightings(f) => (record + f.bytes, beside),
+                Step::Copies(f) => (record + f.bytes, beside),
                 Step::Unseen(_) => (record, beside),
             })
         }
@@ -667,11 +664,11 @@ async fn room(job: Job<'_>, need: u64) -> Result<u64, Error> {
     Ok(volume.free)
 }
 
-/// One step of a folder, a file each, in the order in which an import reads them: every body before every sighting.
+/// One step of a folder, a file each, in the order in which an import reads them: every body before every copy.
 enum Step<'a> {
     Events(&'a FileEntry),
-    Sightings(&'a FileEntry),
-    /// The events of the file that have no sighting of this run or of collect by now.
+    Copies(&'a FileEntry),
+    /// The events of the file that have no copy of this run or of collect by now.
     Unseen(&'a FileEntry),
 }
 
@@ -681,7 +678,7 @@ fn steps(export: &Export) -> impl Iterator<Item = Step<'_>> {
     let bodies = || export.bodies().filter(any);
     bodies()
         .map(Step::Events)
-        .chain(export.files("sightings").filter(any).map(Step::Sightings))
+        .chain(export.files(COPIES).filter(any).map(Step::Copies))
         .chain(bodies().map(Step::Unseen))
 }
 
@@ -723,7 +720,7 @@ impl<'s> Work<'s> {
                 self.row(source, None).await?;
                 self.file(dump, writer, relay, said).await?;
                 said(Said::Counts);
-                self.progress.sightings.written = self.in_record(&url).await?.0;
+                self.progress.copies.written = self.in_record(&url).await?.0;
             }
         }
         self.aliases =
@@ -731,12 +728,10 @@ impl<'s> Work<'s> {
 
         let ended_ms = clock::now_ms();
         self.row(source, Some(ended_ms)).await?;
-        let Progress {
-            events, sightings, ..
-        } = self.progress.clone();
+        let Progress { events, copies, .. } = self.progress.clone();
         let report = Report {
             format: ReportFormat::V1,
-            ok: judged(&events, &sightings),
+            ok: judged(&events, &copies),
             import_id: self.number.get(),
             name: self.progress.source.name.clone(),
             sha256: self.progress.source.sha256.clone(),
@@ -753,7 +748,7 @@ impl<'s> Work<'s> {
                 .then(|| rejects_of(self.number, self.progress.nth)),
             rejects_full: self.rejects.is_full(),
             events,
-            sightings,
+            copies,
             not_read: match source {
                 Source::Folder(export) => Some(export.not_read()),
                 Source::File(..) => None,
@@ -763,7 +758,7 @@ impl<'s> Work<'s> {
             manifest: match source {
                 Source::Folder(export) => Some(ManifestRows {
                     events: export.events_rows(),
-                    sightings: export.rows("sightings"),
+                    copies: export.rows(COPIES),
                 }),
                 Source::File(..) => None,
             },
@@ -818,13 +813,13 @@ impl<'s> Work<'s> {
                     }
                     self.tell("events", read, export.events_rows(), said);
                 }
-                Step::Sightings(file) => {
+                Step::Copies(file) => {
                     seen += file.rows.unwrap_or(0);
                     if todo {
-                        self.sightings(export, writer, (file, n), &relays, &placeholder, said)
+                        self.copies(export, writer, (file, n), &relays, &placeholder, said)
                             .await?;
                     }
-                    self.tell("sightings", seen, export.rows("sightings"), said);
+                    self.tell("copies", seen, export.rows(COPIES), said);
                 }
                 Step::Unseen(file) => {
                     looked += file.rows.unwrap_or(0);
@@ -838,10 +833,10 @@ impl<'s> Work<'s> {
         }
         said(Said::Counts);
         let (all, on_placeholder) = self.in_record(&placeholder).await?;
-        let sightings = &mut self.progress.sightings;
-        sightings.placeholder = on_placeholder.saturating_sub(self.progress.stated_on_placeholder);
-        sightings.written = all - sightings.placeholder;
-        if sightings.placeholder > 0 {
+        let copies = &mut self.progress.copies;
+        copies.placeholder = on_placeholder.saturating_sub(self.progress.stated_on_placeholder);
+        copies.written = all - copies.placeholder;
+        if copies.placeholder > 0 {
             // For the `imports` row of a run whose earlier process wrote them.
             self.placeholder(pg, &placeholder).await?;
         }
@@ -866,7 +861,7 @@ impl<'s> Work<'s> {
         .await
     }
 
-    async fn sightings(
+    async fn copies(
         &mut self,
         export: &Export,
         writer: &mut ImportWriter,
@@ -877,17 +872,17 @@ impl<'s> Work<'s> {
     ) -> Result<(), Stop> {
         let turn = self.turn(writer).await?;
         let (block, rows) = export
-            .sightings(self.run.job, file, relays, placeholder, &mut self.rejects)
+            .changes(self.run.job, file, relays, placeholder, &mut self.rejects)
             .await?;
         self.block(turn, block, n, said, |next, _| {
-            next.sightings.add(&rows);
+            next.copies.add(&rows);
             next.stated_on_placeholder += rows.on_placeholder;
         })
         .await
     }
 
-    /// A sighting on the placeholder relay for each event of `file` that this run and collect have none of: an
-    /// installation that keeps no provenance exports such events, each event of the record has a sighting, and
+    /// A copy on the placeholder relay for each event of `file` that this run and collect have none of: an
+    /// installation that keeps no provenance exports such events, each event of the record has a copy, and
     /// `prune --import` of another run must see that this one brought the event too
     /// (docs/spec/data.md#import-pseudo-relay).
     async fn unseen(
@@ -905,8 +900,8 @@ impl<'s> Work<'s> {
         if !events.is_empty() {
             let relay = self.placeholder(pg, placeholder).await?;
             for e in events {
-                let at = self.progress.started_ms;
-                block.push_sighting(placeholder_sighting(e.key, e.created_at, e.kind, relay, at));
+                let event = (EventId(e.key), e.created_at, Kind(e.kind));
+                push_placeholder(&mut block, event, relay, self.progress.started_ms);
             }
         }
         self.block(turn, block, n, said, |_, _| {}).await
@@ -956,17 +951,17 @@ impl<'s> Work<'s> {
         Ok(())
     }
 
-    /// The sightings of the run that the record holds, and those of them on the placeholder relay `url`. The blocks cannot
-    /// give the sums: a sighting that comes again in a later block, or in a run before, is there already.
+    /// The copies of the run that the record holds, and those of them on the placeholder relay `url`. The blocks cannot
+    /// give the sums: a copy that comes again in a later block, or in a run before, is there already.
     async fn in_record(&self, url: &str) -> Result<(u64, u64), Stop> {
-        let params = [("src", self.number.get().into()), ("url", url.into())];
+        let params = [("run", self.number.get().into()), ("url", url.into())];
         let sql = include_str!("sql/in_record.sql");
-        let rows = run::rows(self.run.job, sql, &params, "import.sightings").await?;
+        let rows = run::rows(self.run.job, sql, &params, "import.copies").await?;
         Ok(rows.first().copied().unwrap_or_default())
     }
 
     /// The turn of the next block, with the go-ahead of the governor. The load of the block is inside it: a file of
-    /// sightings is read beside the events of the record, and no prune may take one of them before the write. The wait for
+    /// copies is read beside the events of the record, and no prune may take one of them before the write. The wait for
     /// the go-ahead has no bound under a disk guard: each try is a turn of its own, so the run gives way to each prune,
     /// which is the way out of a full disk (docs/spec/flow.md#disk). What a prune removed by name is read inside the turn
     /// too, so the block brings none of it back (docs/spec/data.md#stays-removed).
@@ -1031,7 +1026,7 @@ impl<'s> Work<'s> {
         }
     }
 
-    /// The `imports` row of the run: with `ended` 0 and no count while it runs, so a sighting that is there names its
+    /// The `imports` row of the run: with `ended` 0 and no count while it runs, so a copy that is there names its
     /// source, and at the end the row that takes its place. Each has the kinds at `meta` that the row before it names,
     /// of an earlier process too: a new run has none, and the writer adds them.
     async fn row(&self, source: &Source, ended_ms: Option<i64>) -> Result<(), Stop> {
@@ -1060,8 +1055,8 @@ impl<'s> Work<'s> {
                 count(progress.events.new + progress.events.known).into(),
             ),
             (
-                "sightings",
-                count(progress.sightings.written + progress.sightings.placeholder).into(),
+                "copies",
+                count(progress.copies.written + progress.copies.placeholder).into(),
             ),
             (
                 "not_verifiable",
@@ -1071,7 +1066,7 @@ impl<'s> Work<'s> {
         ];
         let sql = "INSERT INTO imports SELECT {id:UInt16}, {job:UInt64}, {source:String}, {format:String}, \
                    {relay:UInt32}, {alias_map:String}, fromUnixTimestamp64Milli({started:Int64}), \
-                   fromUnixTimestamp64Milli({ended:Int64}), {events:UInt64}, {sightings:UInt64}, \
+                   fromUnixTimestamp64Milli({ended:Int64}), {events:UInt64}, {copies:UInt64}, \
                    {not_verifiable:UInt64}, {rejected:UInt64}, \
                    arrayFlatten((SELECT groupArray(meta_kinds) FROM imports FINAL WHERE id = {id:UInt16}))";
         let query = self
@@ -1120,7 +1115,7 @@ impl fmt::Display for Said<'_> {
             } if of == done => {
                 writeln!(f, "{NO_RELAY:<9} {} looked at", counted(*done, "event"))
             }
-            Said::Counts => writeln!(f, "counts    the sightings of this import"),
+            Said::Counts => writeln!(f, "counts    the copies of this import"),
             Said::Progress { phase, done, of } => match of {
                 Some(of) if of == done => {
                     writeln!(f, "{phase:<9} {}", counted(*done, "row"))
@@ -1159,8 +1154,7 @@ impl fmt::Display for Plan {
                 written_by,
                 signed_by,
                 events,
-                sightings,
-                undated,
+                copies,
                 relays,
                 conflicts,
                 not_read,
@@ -1181,21 +1175,14 @@ impl fmt::Display for Plan {
                 }
                 writeln!(
                     f,
-                    "          events {} · sightings {} · relay URLs {}",
+                    "          events {} · copies {} · relay URLs {}",
                     thousands(*events),
-                    thousands(*sightings),
+                    thousands(*copies),
                     thousands(urls + relays.refused + relays.replaced)
                 )?;
-                if *undated {
-                    writeln!(
-                        f,
-                        "          ! no sighting comes in: an older version wrote them without\n          \
-                         the created_at of the event"
-                    )?;
-                }
                 writeln!(
                     f,
-                    "import    number {n} · every row gets src = {n} · shown as imported, never\n          as local"
+                    "import    number {n} · every row gets import_id = {n} · shown as imported, never\n          as local"
                 )?;
                 writeln!(
                     f,
@@ -1207,14 +1194,14 @@ impl fmt::Display for Plan {
                 if relays.refused > 0 {
                     writeln!(
                         f,
-                        "          {} that the rules refuse: its sightings are left out",
+                        "          {} that the rules refuse: its copies are left out",
                         counted(relays.refused, "URL")
                     )?;
                 }
                 if relays.replaced > 0 {
                     writeln!(
                         f,
-                        "          {} with a hidden path (/…): no relay, so the sightings\n          there stay in the folder",
+                        "          {} with a hidden path (/…): no relay, so the copies\n          there stay in the folder",
                         counted(relays.replaced, "URL")
                     )?;
                 }
@@ -1251,8 +1238,8 @@ impl fmt::Display for Plan {
                 )?;
                 writeln!(
                     f,
-                    "import    number {n} · sightings go to {}\n          \
-                     (network import), method import, src = {n}",
+                    "import    number {n} · copies go to {}\n          \
+                     (network import), method import, import_id = {n}",
                     registry::placeholder_of(source)
                 )?;
                 writeln!(

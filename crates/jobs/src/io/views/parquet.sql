@@ -47,27 +47,29 @@ LEFT JOIN deleted_up_to AS u ON u.pubkey = e.pubkey AND u.target = folder.coordi
 LEFT JOIN vanished AS v ON v.pubkey = e.pubkey
 WHERE w.id IS NULL OR w.path = e.path;
 
--- One row per event id. content is NULL unless level = 'full'. Here and in bb.sighting each column names its table:
+-- One row per event id. content is NULL unless level = 'full'. Here and in bb.presence_change each column names its table:
 -- DuckDB 2.0.1 refuses a macro with a parameter id over a view that names a column id alone.
 CREATE OR REPLACE VIEW bb.event AS
 SELECT e.* EXCLUDE (path) FROM folder.event_row AS e WHERE folder.one()
 UNION ALL
 SELECT e.* FROM folder.event AS e WHERE NOT folder.one();
 
-CREATE OR REPLACE VIEW folder.sighting_row AS
-SELECT s.* FROM read_parquet(folder.files('sightings/**/*.parquet'), hive_partitioning = false) AS s;
+CREATE OR REPLACE VIEW folder.change_row AS
+SELECT c.* FROM read_parquet(folder.files('presence_changes/**/*.parquet'), hive_partitioning = false) AS c;
 
 -- The relay map can change between two cuts: the newest folder says the canonical relay of a URL.
-CREATE OR REPLACE VIEW folder.sighting AS
-SELECT s.* FROM folder.sighting_row AS s WHERE folder.one()
+CREATE OR REPLACE VIEW folder.change AS
+SELECT c.* FROM folder.change_row AS c WHERE folder.one()
 UNION ALL
-SELECT s.* REPLACE (coalesce(r.relay, s.relay) AS relay)
-FROM folder.sighting_row AS s LEFT JOIN folder.canonical AS r ON r.url = s.url WHERE NOT folder.one();
+SELECT c.* REPLACE (coalesce(r.relay, c.relay) AS relay)
+FROM folder.change_row AS c LEFT JOIN folder.canonical AS r ON r.url = c.url WHERE NOT folder.one();
 
--- One row per event, canonical relay, method, access and import run.
-CREATE OR REPLACE VIEW bb.sighting AS
-SELECT s.id, s.created_at, any_value(s.kind) AS kind, s.relay, s.method, s.access, s.import_id,
-       min(s.first_seen) AS first_seen, min(s.insert_day) AS insert_day
-FROM folder.sighting AS s
-GROUP BY s.id, s.created_at, s.relay, s.method, s.access, s.import_id;
+-- One row for each time that an event appeared at an address of a relay or vanished from it, by how that was noticed. A
+-- copy whose rows were removed and that was read again is in two folders: its first time counts.
+CREATE OR REPLACE VIEW bb.presence_change AS
+SELECT c.id, c.created_at, any_value(c.kind) AS kind, c.relay, c.url, c.seq,
+       CASE WHEN c.seq % 2 = 0 THEN 'appeared' ELSE 'vanished' END AS change, c.method, c.access, c.import_id,
+       min(c.noticed_at) AS noticed_at, min(c.insert_day) AS insert_day
+FROM folder.change AS c
+GROUP BY c.id, c.created_at, c.relay, c.url, c.seq, c.method, c.access, c.import_id;
 

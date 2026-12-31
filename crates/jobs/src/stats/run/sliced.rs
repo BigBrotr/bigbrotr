@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::place::{self, Target};
-use super::slices::next_slice;
+use super::slices::{insert_day_of, next_slice};
 use super::{Cell, Counted, Job, Params, Session, Slice, count, open, rows, send, slices};
 use crate::Error;
 use crate::stats::sql;
@@ -34,7 +34,7 @@ pub struct Sliced<'a> {
     pub sql: &'a str,
     /// The other parameters.
     pub params: Params<'a>,
-    /// The tables, with `created_at`, `id` and `ins`, and the insert days whose rows the slices count.
+    /// The tables, with `created_at` and `id`, and the insert days whose rows the slices count.
     pub tables: &'a [Counted<'a>],
     pub days: (u16, u16),
 }
@@ -367,7 +367,7 @@ async fn smallest_fits<'a, P: Copy>(
 
 /// Puts the rows of the one part that `bounds` names in the target of `statement`, by one statement, and gives how long the
 /// engine worked on it. One that fails puts no row there.
-pub(crate) async fn in_one(
+async fn in_one(
     job: Job<'_>,
     session: &Session,
     statement: Statement<'_>,
@@ -423,6 +423,7 @@ async fn cut(job: Job<'_>, fill: Sliced<'_>, slice: Slice) -> Result<Vec<Slice>,
     for &(table, _) in fill.tables {
         let params = [
             ("tbl", table.into()),
+            ("day", insert_day_of(table).into()),
             ("a", slice.a.into()),
             ("i", hex::encode(slice.i).into()),
             ("j", hex::encode(slice.j).into()),
@@ -525,7 +526,7 @@ fn between(least: [u8; 32], most: [u8; 32]) -> Option<([u8; 32], [u8; 32])> {
 }
 
 /// Whether the engine refused the statement its memory (docs/spec/statistics.md#slice-cut).
-pub(in crate::stats) fn is_over_memory(error: &Error) -> bool {
+fn is_over_memory(error: &Error) -> bool {
     matches!(error, Error::Store(error) if error.is_over_memory())
 }
 

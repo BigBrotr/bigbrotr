@@ -144,6 +144,14 @@ fn cells(
 /// A table that a fill reads, and for how many rows of K one of its rows counts (docs/spec/statistics.md#slices).
 pub type Counted<'a> = (&'a str, u64);
 
+/// The column of `table` that holds the insert day of a row.
+pub(super) fn insert_day_of(table: &str) -> &'static str {
+    match table {
+        "presence_changes" => "insert_day",
+        _ => "ins",
+    }
+}
+
 /// Counts the rows of a fill for its slices: the rows of the tables `tables` that the fill reads, with an insert day of
 /// `d1` to `d2` and `created_at` in `range`. One statement per table and range counts the hours, then each hour above `k`
 /// by minute and each minute above `k` by second.
@@ -167,6 +175,7 @@ pub async fn count(
             for &(tbl, times) in tables {
                 let params = [
                     ("tbl", tbl.into()),
+                    ("day", insert_day_of(tbl).into()),
                     ("width", width.into()),
                     ("d1", d1.into()),
                     ("d2", d2.into()),

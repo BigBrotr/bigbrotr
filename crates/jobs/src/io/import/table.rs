@@ -176,38 +176,41 @@ pub(super) const PLACES: Table = Table {
     of_lines: Some(place!(lines)),
 };
 
-pub(super) const SIGHTINGS: Table = Table {
-    name: "sightings",
+/// `second_hand`: the row came to the source with an import.
+pub(super) const CHANGES: Table = Table {
+    name: "presence_changes",
     parquet: &[
         must("id", Holds::Text),
         must("created_at", Holds::Whole),
         must("kind", Holds::Whole),
         must("url", Holds::Text),
-        must("method", Holds::Text),
         must("access", Holds::Text),
-        must("first_seen", Holds::Time),
+        must("noticed_at", Holds::Time),
+        may("seq", Holds::Whole, "0"),
+        may("import_id", Holds::Whole, NO_NUMBER),
     ],
     columns: concat!(
         place!(columns),
-        ", url String, method String, access String, first_seen_ms Int64"
+        ", url String, access String, noticed_ms Int64, seq Nullable(UInt16), second_hand Bool"
     ),
     of_parquet: concat!(
         place!(parquet),
-        ", toValidUTF8(ifNull(toString(url), '')), toValidUTF8(ifNull(toString(method), '')), \
-         toValidUTF8(ifNull(toString(access), '')), \
-         ifNull(toUnixTimestamp64Milli(toDateTime64(first_seen, 3, 'UTC')), -1)"
+        ", toValidUTF8(ifNull(toString(url), '')), toValidUTF8(ifNull(toString(access), '')), \
+         ifNull(toUnixTimestamp64Milli(toDateTime64(noticed_at, 3, 'UTC')), -1), accurateCastOrNull(seq, 'UInt16'), \
+         import_id IS NOT NULL"
     ),
     of_lines: Some(concat!(
         place!(lines),
-        ", toValidUTF8(JSONExtractString(line, 'url')), toValidUTF8(JSONExtractString(line, 'method')), \
-         toValidUTF8(JSONExtractString(line, 'access')), \
-         ifNull(JSONExtract(line, 'first_seen_ms', 'Nullable(Int64)'), -1)"
+        ", toValidUTF8(JSONExtractString(line, 'url')), toValidUTF8(JSONExtractString(line, 'access')), \
+         ifNull(JSONExtract(line, 'noticed_ms', 'Nullable(Int64)'), -1), \
+         if(JSONHas(line, 'seq'), JSONExtract(line, 'seq', 'Nullable(UInt16)'), 0), \
+         JSONExtract(line, 'import_id', 'Nullable(UInt16)') IS NOT NULL"
     )),
 };
 
 /// The relay URLs of a folder with no table of relays.
 pub(super) const URLS: Table = Table {
-    name: "sightings",
+    name: "presence_changes",
     parquet: &[must("url", Holds::Text)],
     columns: "url String",
     of_parquet: "toValidUTF8(ifNull(toString(url), ''))",

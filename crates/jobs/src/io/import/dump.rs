@@ -9,7 +9,7 @@ use bigbrotr_core::verify::Reject;
 use bigbrotr_store::writer::Block;
 use serde::de::IgnoredAny;
 
-use super::admit::{self, Admission, Read, placeholder_sighting};
+use super::admit::{self, Admission, Read, push_placeholder};
 use super::rejects::Rejects;
 use super::report::Tally;
 use crate::io::Stop;
@@ -166,13 +166,13 @@ impl Lines {
         .map(Some)
     }
 
-    /// The next block: each admitted line with its sighting on `relay` at `first_seen_ms`. `before` lines were read
+    /// The next block: each admitted line with its copy on `relay`, noticed at `noticed_ms`. `before` lines were read
     /// before it. `None` at the end of the text.
     pub(super) async fn block(
         &mut self,
         admission: &Admission,
         relay: RelayId,
-        first_seen_ms: i64,
+        noticed_ms: i64,
         before: u64,
         rejects: &mut Rejects,
     ) -> Result<Option<(Block, Tally)>, Stop> {
@@ -184,13 +184,8 @@ impl Lines {
             match row {
                 Ok(row) => {
                     let e = row.push(&mut block, &mut tally);
-                    block.push_sighting(placeholder_sighting(
-                        e.id.0,
-                        e.created_at,
-                        e.kind.0,
-                        relay,
-                        first_seen_ms,
-                    ));
+                    let of = (e.id, e.created_at, e.kind);
+                    push_placeholder(&mut block, of, relay, noticed_ms);
                 }
                 Err((why, raw)) => {
                     tally.out(&why);

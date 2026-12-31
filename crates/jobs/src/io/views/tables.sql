@@ -1,30 +1,8 @@
--- One row per closed session: what was asked of which URL, over which window, and how it ended.
-CREATE OR REPLACE VIEW folder.session_row AS SELECT s.* FROM read_parquet(folder.files('sessions/*.parquet')) AS s;
-CREATE OR REPLACE VIEW bb.session AS
-SELECT s.* FROM folder.session_row AS s WHERE folder.one()
-UNION ALL
-SELECT DISTINCT ON (s.relay_id, s.method, s.id) s.* FROM folder.session_row AS s
-WHERE (SELECT NOT folder.one() AND c.as_of IS NOT NULL FROM folder.cut AS c);
-
--- One row per event that a session found gone from inside the retained range of a relay, or back on it.
-CREATE OR REPLACE VIEW bb.transition AS
-SELECT DISTINCT t.id, t.created_at, coalesce(r.relay, t.relay) AS relay, t.change, t.observed_at, t.ended, t.session
-FROM read_parquet(folder.files('transitions/*.parquet')) AS t LEFT JOIN folder.canonical AS r ON r.url = t.relay;
-
--- One row per horizon that an audit session found on a relay. `kind`: the one kind that `kinds_skipped` leaves out.
-CREATE OR REPLACE VIEW bb.retention AS
-SELECT DISTINCT coalesce(r.relay, h.relay) AS relay, h.access, h.observed_at, h.ended, h.session, h.t_from, h.t_min,
-       h.gone_events,
-       CASE WHEN list_sum([k.last - k.first + 1 FOR k IN h.kinds_skipped]) = 65535
-            THEN CAST(CASE WHEN h.kinds_skipped[1].first = 1 THEN 0 ELSE h.kinds_skipped[1].last + 1 END AS USMALLINT) END AS kind,
-       h.kinds_skipped
-FROM read_parquet(folder.files('retention/*.parquet')) AS h LEFT JOIN folder.canonical AS r ON r.url = h.relay;
-
--- One row per event id that a spot check asked a relay again.
-CREATE OR REPLACE VIEW bb.spot_check AS
-SELECT DISTINCT s.id, s.created_at, s.kind, coalesce(r.relay, s.relay) AS relay, s.session, s.claim, s.outcome,
-       s.asked_at, s.insert_day
-FROM read_parquet(folder.files('samples/*.parquet')) AS s LEFT JOIN folder.canonical AS r ON r.url = s.relay;
+-- One row per reading of a relay: what was asked, how far it got, and why it ended. One that went on in a later folder has
+-- a row in each: the last one counts.
+CREATE OR REPLACE VIEW bb.reading AS
+SELECT r.* FROM read_parquet(folder.files('readings/*.parquet')) AS r
+QUALIFY row_number() OVER (PARTITION BY r.relay_id, r.started_at, r.method ORDER BY r.ended_at DESC) = 1;
 
 -- The latest check of each type per canonical relay up to the cut, the checks of its host included. A nip11 or an ssl that
 -- the installation held back leaves the one before it, as in relay_latest of the instance.
@@ -53,41 +31,17 @@ WITH checks AS (SELECT c.host, c.url, coalesce(r.relay, c.relay) AS relay, c.typ
 SELECT c.relay, c.type, c.checked_at, c.status, c.reason, c.ms, r.health
 FROM latest AS c LEFT JOIN bb.relay AS r ON r.url = c.relay;
 
--- The counts of the whole installation, whatever the filter of the folder. Those of a later folder have the ones of an
--- earlier folder in them, so the newest folder alone gives them.
-CREATE OR REPLACE MACRO folder.stats(of) AS TABLE
-SELECT s.* EXCLUDE (filename) FROM read_parquet(folder.files('stats/' || of || '/*.parquet'), filename = true) AS s
-WHERE folder.path(s.filename, 'stats.' || of) = (SELECT c.newest FROM folder.cut AS c);
-
-CREATE OR REPLACE VIEW bb.delay_first AS SELECT * FROM folder.stats('delay_first');
-CREATE OR REPLACE VIEW bb.kind_day AS SELECT * FROM folder.stats('kind_day');
-CREATE OR REPLACE VIEW bb.relay_first AS SELECT * FROM folder.stats('relay_first');
-CREATE OR REPLACE VIEW bb.relay_lag AS SELECT * FROM folder.stats('relay_lag');
-CREATE OR REPLACE VIEW bb.relay_removal_month AS SELECT * FROM folder.stats('relay_removal_month');
-CREATE OR REPLACE VIEW bb.replication AS SELECT * FROM folder.stats('replication');
-CREATE OR REPLACE VIEW bb.restricted_served AS SELECT * FROM folder.stats('restricted_served');
-
--- One relay by one of its URLs, or each one with '': FROM bb.relay_day(relay := 'wss://relay.example').
-CREATE OR REPLACE MACRO folder.is_of(canonical, asked) AS
-  asked = '' OR canonical = asked OR canonical IN (SELECT c.relay FROM folder.canonical AS c WHERE c.url = asked);
-CREATE OR REPLACE VIEW folder.relay_day AS SELECT * FROM folder.stats('relay_day');
-CREATE OR REPLACE MACRO bb.relay_day(relay) AS TABLE
-SELECT s.* FROM folder.relay_day AS s WHERE folder.is_of(s.relay, relay);
-CREATE OR REPLACE VIEW folder.relay_kind_month AS SELECT * FROM folder.stats('relay_kind_month');
-CREATE OR REPLACE MACRO bb.relay_kind_month(relay) AS TABLE
-SELECT s.* FROM folder.relay_kind_month AS s WHERE folder.is_of(s.relay, relay);
-
 -- The lookup views, each a macro with the parameters of the view: FROM bb.event_by_id(id := '...'). They read every
 -- file of the table: a folder has no index.
 CREATE OR REPLACE MACRO bb.event_by_id(id) AS TABLE
 SELECT e.* FROM bb.event AS e WHERE e.id = lower(id);
 
-CREATE OR REPLACE MACRO bb.sightings_of(id) AS TABLE
-SELECT s.id, s.relay, s.method, s.access, s.import_id, s.first_seen,
+CREATE OR REPLACE MACRO bb.presence_changes_of(id) AS TABLE
+SELECT c.id, c.relay, c.url, c.seq, c.change, c.method, c.access, c.import_id, c.noticed_at,
        -- a created_at from year 10000 on has no delay that fits: NULL
-       CASE WHEN s.method = 'live' AND s.import_id IS NULL AND s.created_at < 253402300800
-            THEN epoch_ms(s.first_seen) - CAST(s.created_at AS BIGINT) * 1000 END AS delay_ms
-FROM bb.sighting AS s WHERE s.id = lower(id);
+       CASE WHEN c.method = 'live' AND c.seq = 0 AND c.created_at < 253402300800
+            THEN epoch_ms(c.noticed_at) - CAST(c.created_at AS BIGINT) * 1000 END AS delay_ms
+FROM bb.presence_change AS c WHERE c.id = lower(id);
 
 CREATE OR REPLACE MACRO bb.events_of(author, kinds) AS TABLE
 SELECT e.* FROM bb.event AS e
