@@ -55,16 +55,16 @@ pub use presence::{Judged, Looked, LookedAt, PresenceChange, Reading, ReadingRow
 pub(crate) use stopped::{Leaving, Runs};
 
 use self::doubt::DOUBT;
-use crate::calendar::{day, partition};
+use crate::calendar::day;
 use crate::chain::Inputs;
 use crate::client::Client;
 use crate::dedupe::fallback::{self, Key, Stored};
 use crate::dedupe::{Seen, known};
 use crate::disk_sync::{DiskSync, Ended, Since};
-use crate::governor::ChainTimes;
 use crate::locator::Locator;
 use crate::metrics::{LaneLabel, StepLabel, StoreMetrics, TableLabel};
 use crate::ops::rebuild;
+use crate::partition::partition;
 use crate::pg::rows::epoch_journal::{self, Entry, Held, Journal};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::{live_journal, repeats, seen};
@@ -554,7 +554,7 @@ impl Epoch {
             .collect()
     }
 
-    /// The rows of the bodies of stored ids, by month partition: each repeats a stored `events` key
+    /// The rows of the bodies of stored ids, by partition: each repeats a stored `events` key
     /// (docs/spec/data.md#compaction).
     fn stored_bodies(&self, found: &Found) -> BTreeMap<u32, u64> {
         let mut out = BTreeMap::new();
@@ -562,7 +562,8 @@ impl Epoch {
             .written(found)
             .filter(|b| b.stored.is_some() || found.contains_key(&b.row.id))
         {
-            *out.entry(partition(b.row.created_at)).or_default() += 1;
+            *out.entry(partition(Kind(b.row.kind), b.row.created_at))
+                .or_default() += 1;
         }
         out
     }
@@ -680,8 +681,6 @@ pub struct Writer {
     pub(crate) cold: watch::Sender<ColdBytes>,
     /// The time at which `chain::run` took the epoch in flight; `None` while no epoch is in flight.
     pub(crate) taken: watch::Sender<Option<SystemTime>>,
-    /// The chain times of the epochs that `chain::run` acknowledged.
-    pub(crate) times: watch::Sender<ChainTimes>,
     /// The query ids of the inserts of the chain of collect that have no deadline (docs/spec/data.md#writer-stopped).
     chain: ChainIds,
     /// The query ids of the inserts of the census epoch (docs/spec/data.md#writer-stopped, "The census ids").
@@ -786,7 +785,7 @@ impl Written {
         self.step(table.as_str(), Some(out))
     }
 
-    /// The rows that this epoch writes again over stored keys, by table and month partition: the bodies of stored ids,
+    /// The rows that this epoch writes again over stored keys, by table and partition: the bodies of stored ids,
     /// the `Unsure` bodies whose key the store held, and every row of a record step that an earlier attempt sent and
     /// that failed (docs/spec/data.md#compaction).
     fn repeated(&self, epoch: &Epoch) -> Vec<(repeats::Table, i32, u64)> {
@@ -794,14 +793,18 @@ impl Written {
         let mut changes: BTreeMap<u32, u64> = BTreeMap::new();
         if self.failed.contains("events") {
             for b in epoch.written(&self.found) {
-                *events.entry(partition(b.row.created_at)).or_default() += 1;
+                *events
+                    .entry(partition(Kind(b.row.kind), b.row.created_at))
+                    .or_default() += 1;
             }
         } else {
             events = epoch.stored_bodies(&self.found);
         }
         if self.failed.contains("copy_changes") {
             for c in epoch.changes.values() {
-                *changes.entry(partition(c.created_at)).or_default() += 1;
+                *changes
+                    .entry(partition(Kind(c.kind), c.created_at))
+                    .or_default() += 1;
             }
         }
         let rows = |tbl: repeats::Table, parts: BTreeMap<u32, u64>| {
@@ -873,7 +876,6 @@ impl Writer {
             provenance: Provenance::All,
             cold: watch::Sender::new(ColdBytes::default()),
             taken: watch::Sender::new(None),
-            times: watch::Sender::new(ChainTimes::default()),
             census: chain.of(Form::Census),
             chain,
         })
@@ -1069,7 +1071,7 @@ impl Writer {
         self
     }
 
-    /// The writer whose chain reads the hot months, the cold quota and the clock of `inputs`; without it every month is
+    /// The writer whose chain reads the hot months, the pools and the clock of `inputs`; without it every month is
     /// hot and the clock is the wall clock.
     pub fn with_inputs(mut self, inputs: Inputs) -> Writer {
         self.inputs = inputs;
@@ -1084,9 +1086,8 @@ impl Writer {
         self
     }
 
-    /// The cold bytes, per relay and in total, at each change (docs/spec/flow.md#cold-quota): collect stops reading a
-    /// relay at its quota and gives no history permit while the total holds. Also since when each relay has cold rows, at
-    /// each acknowledged change (`ColdBytes::pinned`).
+    /// The cold bytes of each relay at each change: collect stops reading a relay at its part. Also since when each relay has
+    /// cold rows, at each acknowledged change (`ColdBytes::pinned`).
     pub fn cold(&self) -> watch::Receiver<ColdBytes> {
         self.cold.subscribe()
     }
@@ -1094,18 +1095,9 @@ impl Writer {
     /// The time at which the chain of this writer (`chain::run`) took the epoch in flight, on the clock of its
     /// inputs; `None` at its acknowledgement, when the chain ends on `CollectLocked`, and while no epoch is in flight. A
     /// chain that ends on `ProvenanceOffRow` with an epoch in flight leaves the time of that take: collect exits then.
-    /// An epoch sent again after a failure keeps the time of its first take. The governor reads the age of the chain from it (`Governor::new`).
+    /// An epoch sent again after a failure keeps the time of its first take. collect tells from it how long the epoch in flight takes.
     pub fn chain_running(&self) -> watch::Receiver<Option<SystemTime>> {
         self.taken.subscribe()
-    }
-
-    /// The times of the last chains of this writer (`chain::run`), each from before `chain_running` ends its flight.
-    pub fn chain_times(&self) -> watch::Receiver<ChainTimes> {
-        self.times.subscribe()
-    }
-
-    pub(crate) fn metrics(&self) -> &StoreMetrics {
-        &self.metrics
     }
 
     /// The writer with `times` as the times of its last epoch transactions: a test starts at a limit that only slow
@@ -1980,6 +1972,19 @@ fn tag_rows(epoch: &Epoch, found: &Found) -> Vec<TagRow> {
         .collect()
 }
 
+/// The nearest-rank `percent` percentile of `times`: the smallest time with at least `percent`% of the times at or
+/// below it; 0 with no time. The limit of the epoch transaction (`writer::commit_limit`) uses it.
+fn nearest_rank(times: &VecDeque<Duration>, percent: usize) -> Duration {
+    let mut sorted: Vec<Duration> = times.iter().copied().collect();
+    sorted.sort_unstable();
+    (sorted.len() * percent)
+        .div_ceil(100)
+        .checked_sub(1)
+        .and_then(|i| sorted.get(i))
+        .copied()
+        .unwrap_or_default()
+}
+
 /// The time limit of the next epoch transaction after the transaction times `commits` (docs/spec/flow.md#commit-limit):
 /// `COMMIT_FACTOR` × their p99 (the nearest rank), between `COMMIT_FLOOR` and `COMMIT_CEILING`. Under 100 times the
 /// p99 is the slowest one, so one transaction that did not answer raises the limit of the next at once: with a fixed
@@ -1987,8 +1992,7 @@ fn tag_rows(epoch: &Epoch, found: &Found) -> Vec<TagRow> {
 /// rounded up: PostgreSQL takes its `statement_timeout` in milliseconds, and it must not end a statement before the
 /// writer's own wait ends (`commit_time`).
 fn commit_limit(commits: &VecDeque<Duration>) -> Duration {
-    let limit = (crate::governor::nearest_rank(commits, 99) * COMMIT_FACTOR)
-        .clamp(COMMIT_FLOOR, COMMIT_CEILING);
+    let limit = (nearest_rank(commits, 99) * COMMIT_FACTOR).clamp(COMMIT_FLOOR, COMMIT_CEILING);
     Duration::from_millis(u64::try_from(limit.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX))
 }
 

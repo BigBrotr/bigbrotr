@@ -21,7 +21,7 @@ use crate::refused;
 
 /// The most time of the relay that one comparison takes while others wait for the room that it holds (start value).
 const TURN: Duration = Duration::from_secs(600);
-/// Who waits for the room looks this often whether the credit is gone.
+/// Who waits for the room looks this often whether history waits.
 const LOOK: Duration = Duration::from_secs(1);
 /// A relay that does not know NIP-77 says so in a `NOTICE`, and nothing else comes (start value).
 const AFTER_NOTICE: Duration = Duration::from_secs(3);
@@ -252,7 +252,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.keep(socket);
         let turn = self.unheld(Table::history_request_room).await;
         turn.ok_or(Reason::Stopped)?;
-        if self.paused() || self.ctx.pool.credit().get() == 0 {
+        if self.paused() || !self.ctx.pool.history_goes() {
             return Err(Reason::Paused);
         }
         let room = self.lists(ids, s).await?;
@@ -299,9 +299,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Read::Stopped => break Err(Reason::Stopped),
                 Read::Closed | Read::Limit | Read::Unsent(_) => socket = None,
                 // A late frame of an earlier question, or none.
-                Read::Text(..) | Read::Silent | Read::NoCredit => {}
+                Read::Text(..) | Read::Silent | Read::Waits => {}
             }
-            if self.ctx.pool.credit().get() == 0 {
+            if !self.ctx.pool.history_goes() {
                 break Err(Reason::Paused);
             }
         };

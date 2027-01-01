@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use bigbrotr_core::doc;
 
+use crate::partition::OF_STANDING;
 use crate::pg::rows::governor::Guard as Disk;
 use crate::{Error, Store, ch_error};
 
@@ -34,7 +35,7 @@ impl DiskFreeMin {
     /// The partition that `"auto"` follows; `None` before the first, and for a size or a percent, which follow none.
     pub fn follows(self, parts: &[PartitionSize]) -> Option<&PartitionSize> {
         match self {
-            DiskFreeMin::Auto => largest(parts),
+            DiskFreeMin::Auto => largest_month(parts),
             _ => None,
         }
     }
@@ -111,15 +112,18 @@ pub fn tables(parts: &[PartitionSize]) -> Vec<TableSize> {
     sizes
 }
 
-/// `disk_free_min = "auto"`: max(10 GB, 1.2 × the largest partition of a record table) (docs/spec/flow.md#disk). What
-/// needs room is a merge, bounded by the largest partition, not by the size of the disk.
+/// `disk_free_min = "auto"`: max(10 GB, 1.2 × the largest month of a record table). What needs room is a merge: the last
+/// one of a month that has ended writes all of it again, whatever the size of the disk.
 pub fn auto_value(parts: &[PartitionSize]) -> u64 {
-    scale(largest(parts).map_or(0, |p| p.bytes), 6, 5).max(AUTO_FLOOR)
+    scale(largest_month(parts).map_or(0, |p| p.bytes), 6, 5).max(AUTO_FLOOR)
 }
 
-/// The largest partition of a record table; `None` before the first.
-fn largest(parts: &[PartitionSize]) -> Option<&PartitionSize> {
-    parts.iter().filter(|p| p.record).max_by_key(|p| p.bytes)
+/// The largest month of a record table; `None` before the first. Not the partition of `STANDING`: it never ends, so the
+/// engine merges what fits, and it grows with the record, so a guard that follows it would stop history on a disk with
+/// room for years. What writes it again whole looks for its room first, as for any partition.
+fn largest_month(parts: &[PartitionSize]) -> Option<&PartitionSize> {
+    let of_month = |p: &&PartitionSize| p.record && p.partition != OF_STANDING.to_string();
+    parts.iter().filter(of_month).max_by_key(|p| p.bytes)
 }
 
 /// The disk of the `record` and `derived` storage policies with the lowest free space.
@@ -474,7 +478,7 @@ mod tests {
         EngineSetting::of(DiskFreeMin::Auto, &[month])
     }
 
-    // Property (docs/spec/flow.md#disk): while the largest partition grows from 1 to 100 GB by 5 MB a tick, and a merge
+    // Property (docs/spec/flow.md#disk): while the largest month grows from 1 to 100 GB by 5 MB a tick, and a merge
     // takes 40 MB of it at every tenth, the refusal of `"auto"` is written 59 times in 20,000 ticks, and at each tick it
     // is from 1.2 × the partition, and from 10 GB, to 1/8 above that: under the collection guard, 4/3. When the partition
     // goes, the refusal follows it down to 10 GB, once. A size and a percent are written as they are, each once. Source of

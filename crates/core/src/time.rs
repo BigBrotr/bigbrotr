@@ -449,8 +449,8 @@ impl fmt::Display for Date {
     }
 }
 
-/// A partition of `created_at` (docs/spec/data.md#conventions): a month, or one for every time before 2020 and one for
-/// every time from 2040.
+/// A month of `created_at`, or all time before 2020, or all from 2040: by this the record parts its events, but for the
+/// kinds of `policy::STANDING`, which are apart whatever their time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Partition(u32);
 
@@ -478,6 +478,15 @@ impl Partition {
     /// As `mon(created_at)` gives it in the engine.
     pub const fn value(self) -> u32 {
         self.0
+    }
+
+    /// Each one that `of` gives, in the order of time.
+    pub fn all() -> impl Iterator<Item = Partition> {
+        let months = (2020..2040).flat_map(|year| (1..=12).map(move |month| year * 100 + month));
+        let months = months.map(Partition);
+        std::iter::once(Partition::BEFORE_2020)
+            .chain(months)
+            .chain([Partition::FROM_2040])
     }
 
     /// Its place among the partitions that `of` gives, in the order of time: 0 before 2020, 1 for 2020-01.

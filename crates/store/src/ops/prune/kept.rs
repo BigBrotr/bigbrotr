@@ -3,9 +3,10 @@
 //! other, `doctor` gives the number of those that still have none, and `restore` removes none of them.
 
 use super::import::IN_ORDER;
-use super::{Lock, keys, window};
+use super::{Lock, keys};
 use crate::client::Client;
 use crate::ops::{bulk, must_have_copy};
+use crate::partition::only;
 use crate::pg::rows::part_snapshot;
 use crate::{Error, Store, ch_error};
 
@@ -23,12 +24,12 @@ pub(in crate::ops) async fn count(ch: &Client) -> Result<u64, Error> {
     let at = "count the events that a prune kept";
     let mut n = 0;
     for p in partitions(ch, at).await? {
-        let window = window(p);
+        let here = only(p);
         n += ch
             .query(&format!(
-                "SELECT count() FROM prune_kept FINAL WHERE {window} AND (created_at, id) NOT IN ( \
-                   SELECT created_at, id FROM copy_changes WHERE {window} \
-                   AND (created_at, id) IN (SELECT created_at, id FROM prune_kept WHERE {window}))"
+                "SELECT count() FROM prune_kept FINAL WHERE {here} AND (created_at, id) NOT IN ( \
+                   SELECT created_at, id FROM copy_changes WHERE {here} \
+                   AND (created_at, id) IN (SELECT created_at, id FROM prune_kept WHERE {here}))"
             ))
             .fetch_one::<u64>()
             .await
@@ -48,14 +49,15 @@ async fn partitions(ch: &Client, at: &'static str) -> Result<Vec<u32>, Error> {
 /// Names the events of the partition `p` whose key the query `keys` finds. An event of a day or a month with no copy
 /// by design needs no row, and one that has a row gets no second one.
 pub(super) async fn write(store: &Store, lock: &Lock, p: u32, keys: &str) -> Result<(), Error> {
-    let window = window(p);
+    let here = only(p);
     lock.prove().await?;
     bulk::limited(store.clickhouse())
         .query(&format!(
-            "INSERT INTO prune_kept (insert_day, created_at, id) SELECT DISTINCT insert_day, created_at, id FROM events \
-             WHERE {window} AND {must} AND {unnamed} AND (created_at, id) IN ({keys}) {IN_ORDER}",
+            "INSERT INTO prune_kept (part, insert_day, created_at, id) \
+             SELECT DISTINCT toUInt32(_partition_id), insert_day, created_at, id FROM events \
+             WHERE {here} AND {must} AND {unnamed} AND (created_at, id) IN ({keys}) {IN_ORDER}",
             must = must_have_copy(),
-            unnamed = unnamed(&window),
+            unnamed = unnamed(&here),
         ))
         .execute()
         .await
@@ -68,10 +70,10 @@ pub(super) async fn tidy(store: &Store, lock: &Lock, months: &[u32]) -> Result<(
     let ch = bulk::limited(store.clickhouse());
     let held = partitions(&ch, at).await?;
     for p in held.into_iter().filter(|p| months.contains(p)) {
-        let window = window(p);
+        let here = only(p);
         let gone = format!(
-            "{window} AND (insert_day, created_at, id) NOT IN (SELECT insert_day, created_at, id FROM events \
-             WHERE {window} AND (created_at, id) IN (SELECT created_at, id FROM prune_kept WHERE {window}))"
+            "{here} AND (insert_day, created_at, id) NOT IN (SELECT insert_day, created_at, id FROM events \
+             WHERE {here} AND (created_at, id) IN (SELECT created_at, id FROM prune_kept WHERE {here}))"
         );
         let rows: u64 = ch
             .query(&format!("SELECT count() FROM prune_kept WHERE {gone}"))

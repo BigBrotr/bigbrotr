@@ -9,6 +9,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup::LookupError;
+use bigbrotr_store::partition::{OF_STANDING, only};
 use clickhouse::Row;
 use serde::Deserialize;
 
@@ -103,8 +104,11 @@ impl Author<'_> {
     }
 
     async fn requests(&self) -> Result<Result<DeletionRequests, MissingWord>, LookupError> {
-        let months = self.written().await?.with_deletions();
-        let of = format!("WHERE kind = {DELETION} AND pubkey = {}{months}", self.key);
+        let of = format!(
+            "WHERE {} AND kind = {DELETION} AND pubkey = {}",
+            only(OF_STANDING),
+            self.key
+        );
         let sql = format!(
             "WITH arrayMap(t -> (t[1], t[2]), arrayFilter(t -> t[1] IN ('e', 'a') AND length(t) >= 2, \
                                                           argMax(tags, ver))) AS names \

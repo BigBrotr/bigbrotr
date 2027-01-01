@@ -10,7 +10,7 @@ use bigbrotr_query::status::{Limits, Unread, serve_fields};
 use bigbrotr_query::{Query, ReadError};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::lookup::Relays;
-use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
+use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, History, Live};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
@@ -41,19 +41,14 @@ const LIMITS: Limits = Limits {
 fn row() -> Governor {
     Governor {
         at: now(),
-        credit: 1 << 29,
-        cap: 1 << 30,
+        history: History::Goes,
+        history_since: now(),
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,
-        p: Some(7.0),
-        m: None,
-        l: None,
-        delayed: 0,
+        parts: Some(7),
         rejected: 0,
         disk_free: 212_118_002_176,
-        wanted: 0,
-        reason: "calm: credit up".to_owned(),
         stages: json!({ "store": { "tables_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
                                    "disk_free_min_bytes": 10_000_000_000u64 } }),
     }

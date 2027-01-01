@@ -1669,8 +1669,9 @@ async fn provenance_off_days_left_out() {
     assert_eq!(doc.invariants_checked_to.as_deref(), Some("2026-12-11"));
 
     for (day, faults, kept) in [(D + 2, 2, 1), (D, 1, 2)] {
-        let row =
-            format!("INSERT INTO prune_kept SELECT {day}, 1700000000, unhex(repeat('c0', 32))");
+        let row = format!(
+            "INSERT INTO prune_kept SELECT 202311, {day}, 1700000000, unhex(repeat('c0', 32))"
+        );
         db.clickhouse().query(&row).execute().await.unwrap();
         let (exit, doc) = doctor_on(&db, today, true).await;
         assert_eq!((exit, record_checks(&doc)), (3, (0, faults)), "{day}");
@@ -1972,7 +1973,7 @@ async fn uncovered_part_range() {
     assert_eq!(uncovered(&doc), 1);
 
     // A month that comes back after the prune and is then lost: the prune came before this snapshot, so it counts.
-    let again = "INSERT INTO copy_changes (created_at, id, relay_url_id) SELECT ?, unhex(repeat('aa', 32)), 1";
+    let again = "INSERT INTO copy_changes (kind, created_at, id, relay_url_id) SELECT 1, ?, unhex(repeat('aa', 32)), 1";
     ch.query(again).bind(nov.start_s()).execute().await.unwrap();
     snapshot(&db).await;
     ch.query("ALTER TABLE copy_changes DROP PARTITION ID '202411'")
@@ -2603,7 +2604,7 @@ async fn a_sample_keeps_the_rule_of_the_checks() {
     assert_eq!(record_checks(&bounded(&db, 20_000, false).await), (0, 1));
     db.clickhouse()
         .query(&format!(
-            "INSERT INTO prune_kept SELECT insert_day, created_at, id FROM events WHERE id = SHA256(concat('open', '{newest}'))"
+            "INSERT INTO prune_kept SELECT toUInt32(_partition_id), insert_day, created_at, id FROM events WHERE id = SHA256(concat('open', '{newest}'))"
         ))
         .execute()
         .await
@@ -2676,8 +2677,7 @@ async fn full_reads_in_the_room_of_the_governor() {
     let collect = another_store(&db).await;
     let _live = collect.collect_lock().await.unwrap();
     let row = |bulk: &'static str| {
-        let sql = "INSERT INTO governor VALUES (1, now(), 0, 0, 'reading', $1, 'none', 0, 0, 0, 0, 0, 0, 0, '', \
-                     '{}') \
+        let sql = "INSERT INTO governor VALUES (1, now(), 'goes', now(), 'reading', $1, 'none', 0, 0, 0, '{}') \
                    ON CONFLICT (id) DO UPDATE SET at = excluded.at, bulk = excluded.bulk";
         let pg = db.postgres();
         async move { pg.execute(sql, &[&bulk]).await.unwrap() }

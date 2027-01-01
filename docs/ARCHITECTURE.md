@@ -17,7 +17,7 @@ Why each item is costly to change later; its checks and proofs are in [spec/data
 | `insert_day`: the first insert day (UTC) of a row, in `events` and `copy_changes`; time units: `created_at` UInt64 seconds, `noticed_at` DateTime64(3) | every statistic, export delta and rebuild selects by it |
 | The meaning of `readings`: what was looked at, how far down it was read, why it ended, and `listed` (NULL: the relay gave no list) | every answer that says that an event was not found: unknown is not zero |
 | Relay identity: canonical URL with path, the URL rules, ids never reused, one `relay_url_id` per URL in every row; the whole relay (`relay_id`) applied at read time through the relay map ([spec/data.md#canonical](spec/data.md#canonical)) | the URL is in the key of every copy; alias decisions live in the map, never in the record |
-| Partition granularity: `events` and `copy_changes` by month of `created_at` (no kind list) | a month: about 85 GB of `events` in the base case, 345 GB in the heavy case, kept in a few parts below the engine merge limit (150 GiB) |
+| Partition granularity: `events` and `copy_changes` by month of `created_at`, and the kinds 0, 3, 5, 62 and 10002 of every time in one | a month: about 85 GB of `events` in the base case, 345 GB in the heavy case, kept in a few parts below the engine merge limit (150 GiB) |
 | Fsync policy: ClickHouse syncs every merged part; a `syncfs` covers the inserts, of the record and of every locator, and where it cannot reach the disk of ClickHouse each insert of the record, the statistics and `by_arrival` has its own sync ([spec/flow.md#one-sync](spec/flow.md#one-sync)) | the chain time and what a power loss can lose |
 | Codecs and index granularity of `events`, `copy_changes`, `readings` | a codec change rewrites the parts |
 
@@ -98,7 +98,7 @@ Against the target machine:
 | Resource | Need | Source |
 |---|---|---|
 | Disk growth | 4.8 GB per day in the base case | 481 B × 10 M (estimate) |
-| Free space for compaction and the disk guard | the largest record partition: a month of 300 M events is about 85 GB of `events` (base), 345 GB (heavy) | estimate ([spec/data.md#partitions](spec/data.md#partitions)) |
+| Free space for compaction and the disk guard | the largest month of the record: a month of 300 M events is about 85 GB of `events` (base), 345 GB (heavy) | estimate ([spec/data.md#partitions](spec/data.md#partitions)) |
 | Write rate | 300,000 sightings/s peak in a history sync; the chain wrote 2 M sightings/s with fsync | measured, engine probe |
 | Statistics job | 54.3 s per test corpus day for all tables of both sets; 10.5 to 22 min for a day that touches every month at 10 G events | measured; estimate, linear |
 | Collector memory | 1.92 GB for the whole network: sockets 1.05 GB, the pools and lists in fixed parts of the rest | estimate ([spec/flow.md#permits](spec/flow.md#permits)) |

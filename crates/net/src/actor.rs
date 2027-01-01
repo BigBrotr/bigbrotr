@@ -581,7 +581,7 @@ impl Handle {
     /// NIP-77 sessions with its `frame_limit`, and a relay flagged `broad filters refused` gets no live subscription
     /// until a probe clears the flag. The result holds the `Probe` and each step that went out, with its answer and its
     /// time. The receiver gets no result (`RecvError`) when the probe measured nothing: a refusal of the relay (the
-    /// host pause began), a pause of the host, no history credit, a dial that failed, `stop`, or the end of the actor.
+    /// host pause began), a pause of the host, history that waits, a dial that failed, `stop`, or the end of the actor.
     pub fn probe(&self, ids: Vec<EventId>) -> oneshot::Receiver<Probed> {
         let (reply, result) = oneshot::channel();
         let _ = self.work.send(Work::Probe { ids, reply });
@@ -1201,7 +1201,9 @@ impl<R> Ctx<R> {
     /// the whole pool, so it can never be held.
     async fn permit(&self, kind: PoolKind, len: usize) -> Option<Permit> {
         let bytes = u64::try_from(len).unwrap_or(u64::MAX);
-        std::future::poll_fn(|cx| self.pool.poll_take(kind, bytes, cx)).await
+        std::future::poll_fn(|cx| self.pool.poll_take(kind, bytes, cx))
+            .await
+            .ok()
     }
 }
 

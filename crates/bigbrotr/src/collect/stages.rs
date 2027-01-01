@@ -38,7 +38,7 @@ use super::rows::Seen;
 use crate::render::form::{float, ratio, whole};
 use crate::status::stages::{
     Admission, Collect, Dedupe, Derived, Ends, History, Hosts, Lag, Memory, Permits, Received,
-    Sizes, Sockets, Stages, Wanted, Writer,
+    Sizes, Sockets, Stages, Writer,
 };
 
 /// Rates, the shares of the last minute and the lags span this much.
@@ -120,10 +120,8 @@ pub(super) struct Reading {
     /// Bytes in use of the live pool and of the history pool.
     pub(super) live_bytes: u64,
     pub(super) history_bytes: u64,
-    /// The total of the cold buffers on its quota, and the oldest `pinned` time, Unix ms.
+    /// The bytes of the rows of old months, and the oldest `pinned` time, Unix ms.
     pub(super) cold_bytes: u64,
-    /// The cold total of history is at its quota.
-    pub(super) cold_holds: bool,
     pub(super) pinned_ms: Option<i64>,
     /// The time at which the chain took the epoch in flight, Unix ms; `None` with none in flight.
     pub(super) chain_ms: Option<i64>,
@@ -271,8 +269,8 @@ pub(super) enum Wait {
     Memory,
     /// Nothing of its own: no place of the history pool is free.
     Place,
-    /// History has no credit: a disk guard, the quota of the day, or the governor.
-    Credit,
+    /// History itself waits: for the governor, or for its rows of old months.
+    History,
     /// A fault of this installation.
     Fault(OwnFault),
 }
@@ -312,7 +310,7 @@ impl Progress {
                 Wait::Relay => &mut waits.relay_wait,
                 Wait::Memory => &mut waits.memory,
                 Wait::Place => &mut waits.sockets,
-                Wait::Credit => &mut waits.credit,
+                Wait::History => &mut waits.history,
                 Wait::Fault(_) => &mut waits.own_fault,
             };
             *n += 1;
@@ -822,11 +820,6 @@ impl Tally {
                 writer: Writer {
                     oldest_ms: age(reading.pinned_ms),
                     cold_bytes: reading.cold_bytes,
-                    cold_holds: reading.cold_holds,
-                },
-                wanted: Wanted {
-                    oldest_ms: 0,
-                    fetch_per_s: 0.0,
                 },
                 derived: Derived {
                     tables: if reading.chain_ms.is_some() {

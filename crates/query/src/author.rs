@@ -21,6 +21,7 @@ use bigbrotr_core::time::Partition;
 use bigbrotr_core::{Kind, Level, PubKey, url};
 use bigbrotr_store::locator::{Locator, Look};
 use bigbrotr_store::lookup::{LookupError, RelayPlace};
+use bigbrotr_store::partition::{OF_STANDING, only};
 use clickhouse::Row;
 use serde::Deserialize;
 use tokio::sync::OnceCell;
@@ -433,7 +434,7 @@ impl<'a> Author<'a> {
             "SELECT DISTINCT kind FROM bigbrotr.events WHERE pubkey = {key} AND kind IN ( \
                SELECT kind FROM bigbrotr.by_author WHERE pk8 = {pk8} \
                UNION DISTINCT SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {key}){}",
-            self.written().await?.in_months()
+            self.written().await?.here()
         );
         let kinds: Vec<u16> = self
             .q
@@ -690,7 +691,7 @@ impl<'a> Author<'a> {
                  AND pubkey = {key} AND insert_day <= {day} AND {}{}) \
              GROUP BY kind, created_at, id HAVING {} LIMIT 1",
             is_in("insert_day", off),
-            self.written().await?.in_months(),
+            self.written().await?.here(),
             is_in("min(insert_day)", off),
             key = self.key
         );
@@ -717,8 +718,8 @@ impl<'a> Author<'a> {
         };
         let written = self.written().await?;
         let sql = include_str!("../sql/author_marks.sql")
-            .replace("{MONTHS}", &written.in_months())
-            .replace("{REQUESTS}", &written.with_deletions())
+            .replace("{HERE}", &written.here())
+            .replace("{REQUESTS}", &only(OF_STANDING))
             .replace("{P}", &self.key)
             .replace("{T}", &day.to_string())
             .replace("{W}", if one_time_key { "1" } else { "0" })

@@ -56,9 +56,9 @@ mod chain {
             let of = |w: Writer, clock: &Manual| {
                 w.with_metrics(metrics.clone()).with_inputs(Inputs {
                     hot,
+                    pool: old_months(ROOM),
                     clock: Arc::new(clock.clone()),
                     most,
-                    ..Inputs::default()
                 })
             };
             let writers = Lanes {
@@ -179,7 +179,7 @@ mod chain {
             Lane::Bulk => PoolKind::History,
         };
         let pool = Pool::new(1 << 20, 1 << 20, 0);
-        pool.credit().set(1 << 20);
+        pool.let_history(true);
         pool.try_take(kind, 1 << 20).unwrap()
     }
 

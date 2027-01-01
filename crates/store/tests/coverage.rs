@@ -1,7 +1,7 @@
 //! What collect reads of the record at its start and at its ticks, as the ClickHouse user `collect`.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use bigbrotr_core::policy::Removed;
 use bigbrotr_core::{EventId, PubKey, RelayId, clock};
@@ -9,48 +9,6 @@ use bigbrotr_store::testkit::TempDb;
 
 /// 2026-12-09 00:00:00 UTC, in ms.
 const AT: i64 = 1_796_774_400_000;
-
-// Property: `pruned_partitions` names the months that a prune by whole months, by provenance or by `keep` took, and the
-// partition below which one by kind took events: that of its `before`, or, with none, the month after the one in which it
-// began. A prune by author, by id, of an import or to a level names none. Read as the user `collect`. Source of truth:
-// docs/spec/data.md#small-record (the `arg` of each form) and #presence ("Removed data").
-#[tokio::test]
-async fn pruned_partitions_by_form() {
-    let db = TempDb::new().await;
-    let collect = db.store_as("collect").await;
-    let none = collect.pruned_partitions().await.unwrap();
-    assert_eq!((none.0.len(), none.1), (0, 0));
-    let write = async |rows: &[(u64, &str, &str)]| {
-        for (id, what, arg) in rows {
-            db.clickhouse()
-                .query_raw(&format!(
-                    "INSERT INTO prune_log (id, at, what, arg, state, updated) \
-                     VALUES ({id}, fromUnixTimestamp64Milli({AT}), '{what}', '{arg}', 'done', now64(3))"
-                ))
-                .execute()
-                .await
-                .unwrap();
-        }
-    };
-    let author = format!("\"{}\"", "ab".repeat(32));
-    write(&[
-        (1, "months", "[202601,202602]"),
-        (2, "provenance", "[202605]"),
-        (3, "keep", "[0,202601]"),
-        (4, "author", &author),
-        (5, "level", r#"{"kinds":[1],"to":"meta"}"#),
-        (6, "kind", r#"{"kinds":[7],"before":202604}"#),
-    ])
-    .await;
-    let (months, below) = collect.pruned_partitions().await.unwrap();
-    assert_eq!(
-        BTreeSet::from_iter(months),
-        BTreeSet::from([0, 202_601, 202_602, 202_605])
-    );
-    assert_eq!(below, 202_604);
-    write(&[(7, "kind", r#"{"kinds":[7]}"#)]).await;
-    assert_eq!(collect.pruned_partitions().await.unwrap().1, 202_701);
-}
 
 // Property: `removed` names what a prune by author took, up to the second of the newest one, and what one by id took, of a
 // row in each state; no other form names an event. Read as the user `collect`. Source of truth: the rows written here;

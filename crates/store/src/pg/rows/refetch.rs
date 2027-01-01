@@ -79,16 +79,6 @@ pub async fn left(store: &Store, job: i64) -> Result<u64, Error> {
     Ok(u64::try_from(rows).unwrap_or(0))
 }
 
-/// The rows of every job: few, as each job bounds its own (docs/spec/collect.md#refetch).
-pub async fn count(c: &impl GenericClient) -> Result<i64, Error> {
-    let at = "count the rows of the refetches";
-    let row = c
-        .query_one("SELECT count(*) FROM refetch", &[])
-        .await
-        .map_err(pg_error(at))?;
-    get(&row, 0, at)
-}
-
 /// Every row, the oldest job first, then by id. A row whose id is not 32 bytes, which no door writes, is left out.
 pub async fn read(c: &impl GenericClient) -> Result<Vec<Row>, Error> {
     let at = "read the rows of the refetches";

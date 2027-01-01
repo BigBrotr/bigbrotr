@@ -325,8 +325,8 @@ async fn a_piece_is_restored_once() {
     let target = target(&db).await;
     db.clickhouse()
         .query(
-            "INSERT INTO events (created_at) \
-             SELECT toUnixTimestamp(addMonths(toDateTime('2022-01-01 00:00:00', 'UTC'), number % 31)) + number \
+            "INSERT INTO events (kind, created_at) \
+             SELECT 1, toUnixTimestamp(addMonths(toDateTime('2022-01-01 00:00:00', 'UTC'), number % 31)) + number \
              FROM numbers(62)",
         )
         .execute()
@@ -850,13 +850,13 @@ async fn verify_fails_on_each_damage() {
             // `relay_state_log`, which holds the entry of each listed URL (reason `listed`, docs/spec/data.md#relays).
             let bad: Vec<_> = doc.postgres.iter().filter(|p| !p.ok).collect();
             let names: Vec<&str> = bad.iter().map(|p| p.table.as_str()).collect();
-            assert_eq!(names, ["relay_url", "relay_state_log"], "{path}: {doc:?}");
+            assert_eq!(names, ["relay_state_log", "relay_url"], "{path}: {doc:?}");
             assert!(bad.iter().all(|p| p.loaded.is_none()), "{bad:?}");
             assert!(
-                bad[0].detail.as_deref().unwrap().starts_with(step),
+                bad[1].detail.as_deref().unwrap().starts_with(step),
                 "{bad:?}"
             );
-            let detail = bad[1].detail.as_deref().unwrap();
+            let detail = bad[0].detail.as_deref().unwrap();
             assert!(
                 detail.starts_with("load: ") && detail.contains("foreign key"),
                 "{detail}"

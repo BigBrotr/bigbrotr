@@ -21,7 +21,7 @@ SELECT kind, pubkey, created_at, id, level,
          kind = 1984, arrayDistinct(arrayMap(t -> ('reported', unhex(t[2])),
                                              arrayFilter(t -> unhex(t[2]) != pubkey, keys))),
          []),
-       ver, insert_day
+       ver, insert_day, toUInt32(_partition_id)
 FROM events
 WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
   AND pubkey BETWEEN unhex({p:String}) AND unhex({q:String}) AND insert_day BETWEEN {d1:UInt16} AND {d2:UInt16}

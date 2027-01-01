@@ -294,7 +294,7 @@ pub struct HistoryLeft {
     pub bytes_per_s_1h: f64,
     /// Half of the relays have given their history from now down to this day; null when half of them are done.
     pub reached: Option<String>,
-    /// What holds history now: `disk`, `transfer`, `memory`, `database`, `processor`, `credit` or `bandwidth`, which hold
+    /// What holds history now: `disk`, `transfer`, `memory`, `database`, `processor` or `bandwidth`, which hold
     /// all of it, else what most relays with history left wait for: `host_pace`, `hourly_connections`, `relay_wait`,
     /// `memory`, `sockets`, `own_fault`, or `answers` when most of them are asked now. Null when nothing is left.
     pub held_by: Option<String>,
@@ -341,8 +341,8 @@ pub struct HistoryWaits {
     pub memory: u32,
     /// No connection of history is free for it.
     pub sockets: u32,
-    /// Nothing starts now: history has no credit.
-    pub credit: u32,
+    /// Nothing starts now: all of history waits.
+    pub history: u32,
     /// The Tor proxy of this installation does not answer, its network takes no new connection and the relay has none
     /// open, or the clock of its host is off while the relay asks for AUTH.
     pub own_fault: u32,
@@ -969,23 +969,17 @@ pub struct Ingest {
     pub repeated_bodies_share: f64,
 }
 
-// docs/spec/flow.md#governor.
-/// The inputs and the output of the governor tick.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// What the last look at the engines says of history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct Governor {
-    /// Null when the history cap is 0.
-    pub credit_share: Option<f64>,
-    /// Null when the last governor tick could not read the engine, as `merge_pool_share`.
+    /// `goes`, or what history waits for: `disk` (free space), `parts` (of ClickHouse, to merge), `traffic` (of this day)
+    /// or `engine` (ClickHouse, which did not answer).
+    pub history: String,
+    /// Since when, in Unix milliseconds.
+    pub history_since_ms: i64,
+    /// The most active parts in one partition; null when the last look could not read the engine.
     pub parts_max: Option<u32>,
-    /// The part of the merge threads of ClickHouse that work, 0 to 1.
-    pub merge_pool_share: Option<f64>,
-    /// The ids that wait for their body: those of the open NIP-77 lists, and those that a refetch asks again.
-    pub wanted: u64,
-    // docs/spec/flow.md#status.
-    /// The inserts that the engine delayed in the last governor tick. Null when that tick did not measure them: the
-    /// first tick of a governor, or a tick that could not read the counter.
-    pub delayed_inserts: Option<u64>,
 }
 
 /// Seconds per stage, each its own p95; `live_p95_s` is measured end to end, so the stages do not add up to it. A

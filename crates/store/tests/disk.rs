@@ -4,11 +4,8 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::permit::Pool;
 use bigbrotr_store::disk::{self, DiskFreeMin, Guards, PartitionSize, Volume};
-use bigbrotr_store::governor::{
-    self as gov, Bulk, ChainTimes, Disk, Governor, Limits, Live, Signals, State,
-};
+use bigbrotr_store::governor::{Bulk, Disk, Governor, History, Limits, Live};
 use bigbrotr_store::metrics;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::testkit::TempDb;
@@ -124,80 +121,25 @@ fn status_values() {
     assert_eq!(d.days_to_history_guard, Some(0));
 }
 
-// Property: free space that moves ±5 GB around a guard changes the guard once, not at each tick, and the live state
-// with it.
-// Source of truth: the resume margin of docs/spec/flow.md#disk (12 GB with 180 GB, more than the 10 GB swing).
-#[test]
-fn no_flip_at_the_edge() {
-    let g = disk::thresholds(180 * GB);
-    // (the edge, GB; the state before; the guard after the first dip)
-    let cases = [
-        (300, State::START, Disk::History),
-        (
-            240,
-            State {
-                credit: 0,
-                live: Live::Reading,
-                bulk: Bulk::Pause,
-                disk: Disk::History,
-            },
-            Disk::Collection,
-        ),
-    ];
-    for (edge, start, after) in cases {
-        let mut now = start;
-        let mut changes = Vec::new();
-        for tick in 0..30u64 {
-            let free = if tick % 2 == 0 { edge + 5 } else { edge - 5 };
-            let s = Signals {
-                parts: 100,
-                merge_pool: 0.5,
-                chain_ratio: 0.1,
-                delayed_inserts: 0,
-                rejected_inserts: 0,
-                disk_free: free * GB,
-            };
-            let next = gov::decide(&s, &now, GB, &g);
-            if (next.disk, next.live) != (now.disk, now.live) {
-                changes.push((tick, next.disk));
-            }
-            now = next;
-        }
-        assert_eq!(changes, [(1, after)], "around {edge} GB");
-    }
-}
-
 fn time(s: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(s)
 }
 
-/// Ticks a governor with `min` on its own pools until its row holds `want`, at most two ticks; the metrics text.
-async fn guard_within_two_ticks(db: &TempDb, min: DiskFreeMin, want: Disk, from: u64) -> String {
-    let pool = Pool::new(GB, GB, GB);
+/// The metrics after one tick at `at` s of a governor with `min`, whose row holds `want`.
+async fn guard(db: &TempDb, min: DiskFreeMin, want: Disk, at: u64) -> String {
     let mut registry = Registry::default();
-    let (_ended, ended_rx) = watch::channel(ChainTimes::default());
-    let (_running, running_rx) = watch::channel(None);
     let mut g = Governor::new(
-        pool.credit(),
         Limits {
             disk_free_min: min,
             transfer_per_month: 0,
         },
         Received::default(),
-        ended_rx,
-        running_rx,
         watch::channel(serde_json::Value::Null).1,
         metrics::register(&mut registry),
     );
-    let mut got = None;
-    for t in [from, from + 10] {
-        g.tick(db.store(), time(t)).await.unwrap();
-        got = row::read(db.postgres()).await.unwrap().map(|r| r.guard);
-        if got == Some(want) {
-            break;
-        }
-    }
-    assert_eq!(got, Some(want), "{min:?}");
+    g.tick(db.store(), time(at)).await.unwrap();
+    let row = row::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!(row.guard, want, "{min:?}");
     let mut text = String::new();
     prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
     text
@@ -205,7 +147,7 @@ async fn guard_within_two_ticks(db: &TempDb, min: DiskFreeMin, want: Disk, from:
 
 // Property: on the free space that ClickHouse reports, `disk_free_min` at 0.66 × free puts free below the history
 // guard (1.1 × free) and above the collection guard (0.88 × free), so the governor row says `history`; at 0.8 × free
-// free is below the collection guard (1.07 × free) and the row says `collection`; each within 2 ticks. A table that
+// free is below the collection guard (1.07 × free) and the row says `collection`. A table that
 // refuses inserts below `disk_free_min`, as the engine does, still takes an insert, and `bb_store_disk_free_min_bytes`
 // is the value set.
 // Source of truth: `free_space` of `system.disks` for the disk `default`, which compose.yaml gives both storage
@@ -224,20 +166,22 @@ async fn guards_on_real_engine() {
     assert!(v.total >= v.free && v.free > 10 * GB, "{v:?}");
 
     let history = v.free / 100 * 66;
-    let text = guard_within_two_ticks(&db, DiskFreeMin::Bytes(history), Disk::History, 1_000).await;
+    let text = guard(&db, DiskFreeMin::Bytes(history), Disk::History, 1_000).await;
     assert!(
         text.contains(&format!("bb_store_disk_free_min_bytes {history}\n")),
         "{text}"
     );
     let collection = v.free / 100 * 80;
-    let text =
-        guard_within_two_ticks(&db, DiskFreeMin::Bytes(collection), Disk::Collection, 2_000).await;
+    let text = guard(&db, DiskFreeMin::Bytes(collection), Disk::Collection, 2_000).await;
     assert!(
         text.contains(&format!("bb_store_disk_free_min_bytes {collection}\n")),
         "{text}"
     );
     let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert_eq!((r.live, r.bulk, r.credit), (Live::Closed, Bulk::Stop, 0));
+    assert_eq!(
+        (r.live, r.bulk, r.history),
+        (Live::Closed, Bulk::Stop, History::Disk)
+    );
 
     // The engine refusal at the value of the collection case: the guards fired, the insert goes in.
     let table = |name: &str, min: u64| {
@@ -307,13 +251,18 @@ fn tables_of_a_step_are_no_growth() {
     assert_eq!(disk::table_bytes(&[&stay[..], &step].concat()), 60 * GB);
 }
 
-// Property: `"auto"` is max(10 GB, 1.2 × the largest partition of a record table); a derived table's partition does
-// not count; a partition that grows between two ticks moves the guards at the second.
-// Source of truth: docs/spec/flow.md#disk (the 150 GB column of its table: 180, 240, 300 GB), docs/spec/config.md
-// (a month of 25.7 GB gives about 31 GB, the history guard about 52 GB), the 10 GB floor (start value).
+// Property: `"auto"` is max(10 GB, 1.2 × the largest month of a record table); a derived table's partition does not
+// count, nor the one of the kinds that stand apart, which grows with the whole record; a partition that grows between
+// two ticks moves the guards at the second. Source of truth: docs/spec/flow.md#disk (the 150 GB column of its table:
+// 180, 240, 300 GB), docs/spec/config.md (a month of 25.7 GB gives about 31 GB, the history guard about 52 GB), the 10
+// GB floor (start value).
 #[test]
 fn auto_value() {
     let mb = 1_000_000;
+    let standing = PartitionSize {
+        partition: "2".to_owned(),
+        ..partition("events", 500 * GB, true)
+    };
     // (partitions, disk_free_min; bytes)
     let cases = [
         (vec![], 10 * GB),
@@ -332,6 +281,7 @@ fn auto_value() {
             vec![
                 partition("events", 100 * GB, true),
                 partition("tags", 500 * GB, false),
+                standing,
             ],
             120 * GB,
         ),
@@ -356,20 +306,12 @@ fn auto_value() {
         free: 250 * GB,
         total: TB,
     };
-    let calm = Signals {
-        parts: 100,
-        merge_pool: 0.5,
-        chain_ratio: 0.1,
-        delayed_inserts: 0,
-        rejected_inserts: 0,
-        disk_free: v.free,
-    };
-    let mut now = State::START;
+    let mut now = Disk::None;
     for (month, want) in [(100, Disk::None), (160, Disk::Collection)] {
         let parts = [partition("events", month * GB, true)];
         let g = disk::thresholds(DiskFreeMin::Auto.value(v, &parts));
-        now = gov::decide(&calm, &now, GB, &g);
-        assert_eq!(now.disk, want, "a {month} GB month");
+        now = g.disk(v.free, now);
+        assert_eq!(now, want, "a {month} GB month");
     }
 }
 
@@ -446,7 +388,7 @@ async fn partitions_on_real_engine() {
     );
     assert_eq!(disk::auto_value(&after), disk::AUTO_FLOOR);
 
-    let text = guard_within_two_ticks(&db, DiskFreeMin::Auto, Disk::None, 3_000).await;
+    let text = guard(&db, DiskFreeMin::Auto, Disk::None, 3_000).await;
     assert!(
         text.contains(&format!(
             "bb_store_disk_free_min_bytes {}\n",

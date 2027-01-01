@@ -3,7 +3,7 @@
 //! locator changes. The months of the row are the `removed` marker of the two, and doctor counts no event of them as
 //! one without a copy (docs/spec/data.md#write-chain).
 
-use super::{BEFORE_2020, COPIES, FROM_2040, Form, Month, Plan, parts};
+use super::{COPIES, Form, Month, Plan, is_before, parts};
 use crate::{Error, Store};
 
 /// The partitions of `COPIES` before `month`, from the active parts of `system.parts`. Only the months that hold a
@@ -12,7 +12,7 @@ pub(super) async fn plan(store: &Store, month: Month) -> Result<Plan, Error> {
     let gone: Vec<_> = parts(store, &[COPIES.0.as_str()])
         .await?
         .into_iter()
-        .filter(|p| p.value == BEFORE_2020 || (p.value != FROM_2040 && p.value < month.value()))
+        .filter(|p| is_before(p.value, month))
         .collect();
     let mut months: Vec<u32> = gone.iter().map(|p| p.value).collect();
     months.sort_unstable();

@@ -617,7 +617,7 @@ async fn live_waits_for_no_history() {
             t_to: SYNTHETIC_BASE,
         };
         if !has_room {
-            run.pool.credit().set(0);
+            run.pool.let_history(false);
         }
         run.actor.read(Record::default().order(window, false));
         sleep(secs(5)).await;

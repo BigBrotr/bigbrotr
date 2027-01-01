@@ -285,7 +285,7 @@ async fn postgres_state(db: &TempDb) -> Vec<String> {
 async fn postgres_only_has_the_postgres_half() {
     let (whole, db) = tokio::join!(TempDb::new(), TempDb::postgres_only());
     let state = postgres_state(&db).await;
-    assert!(state.iter().any(|l| l.starts_with("r relay: ")));
+    assert!(state.iter().any(|l| l.starts_with("r relay_url: ")));
     assert_eq!(state, postgres_state(&whole).await);
     let made: Vec<String> = whole
         .clickhouse()

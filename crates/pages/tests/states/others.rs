@@ -362,7 +362,7 @@ fn installation() -> Installation {
         until: NOW - until,
         read_later,
     };
-    let signs = |nip, about, signed| Signs {
+    let signs = |nip, about, signed: Option<u64>| Signs {
         nip,
         about,
         is_on: signed.is_some(),

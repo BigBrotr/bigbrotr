@@ -751,7 +751,7 @@
         },
         "governor": {
           "title": "Governor",
-          "description": "The inputs and the output of the governor tick.",
+          "description": "What the last look at the engines says of history.",
           "$ref": "#/$defs/Governor"
         },
         "heartbeat_age_s": {
@@ -1046,61 +1046,35 @@
       ]
     },
     "Governor": {
-      "description": "The inputs and the output of the governor tick.",
+      "description": "What the last look at the engines says of history.",
       "type": "object",
       "properties": {
-        "credit_share": {
-          "title": "Credit share",
-          "description": "Null when the history cap is 0.",
-          "type": [
-            "number",
-            "null"
-          ],
-          "format": "double"
+        "history": {
+          "title": "History",
+          "description": "`goes`, or what history waits for: `disk` (free space), `parts` (of ClickHouse, to merge), `traffic` (of this day) or `engine` (ClickHouse, which did not answer).",
+          "type": "string"
         },
-        "delayed_inserts": {
-          "title": "Delayed inserts",
-          "description": "The inserts that the engine delayed in the last governor tick. Null when that tick did not measure them: the first tick of a governor, or a tick that could not read the counter.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
-        "merge_pool_share": {
-          "title": "Merge pool share",
-          "description": "The part of the merge threads of ClickHouse that work, 0 to 1.",
-          "type": [
-            "number",
-            "null"
-          ],
-          "format": "double"
+        "history_since_ms": {
+          "title": "History since",
+          "description": "Since when, in Unix milliseconds.",
+          "type": "integer",
+          "format": "int64"
         },
         "parts_max": {
           "title": "Parts max",
-          "description": "Null when the last governor tick could not read the engine, as `merge_pool_share`.",
+          "description": "The most active parts in one partition; null when the last look could not read the engine.",
           "type": [
             "integer",
             "null"
           ],
           "format": "uint32",
           "minimum": 0
-        },
-        "wanted": {
-          "title": "Wanted",
-          "description": "The ids that wait for their body: those of the open NIP-77 lists, and those that a refetch asks again.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
         }
       },
       "required": [
-        "credit_share",
-        "parts_max",
-        "merge_pool_share",
-        "wanted",
-        "delayed_inserts"
+        "history",
+        "history_since_ms",
+        "parts_max"
       ]
     },
     "HeavyMigration": {
@@ -1210,7 +1184,7 @@
         },
         "held_by": {
           "title": "Held by",
-          "description": "What holds history now: `disk`, `transfer`, `memory`, `database`, `processor`, `credit` or `bandwidth`, which hold all of it, else what most relays with history left wait for: `host_pace`, `hourly_connections`, `relay_wait`, `memory`, `sockets`, `own_fault`, or `answers` when most of them are asked now. Null when nothing is left.",
+          "description": "What holds history now: `disk`, `transfer`, `memory`, `database`, `processor` or `bandwidth`, which hold all of it, else what most relays with history left wait for: `host_pace`, `hourly_connections`, `relay_wait`, `memory`, `sockets`, `own_fault`, or `answers` when most of them are asked now. Null when nothing is left.",
           "type": [
             "string",
             "null"
@@ -1285,9 +1259,9 @@
           "format": "uint32",
           "minimum": 0
         },
-        "credit": {
-          "title": "Credit",
-          "description": "Nothing starts now: history has no credit.",
+        "history": {
+          "title": "History",
+          "description": "Nothing starts now: all of history waits.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -1356,7 +1330,7 @@
         "relay_wait",
         "memory",
         "sockets",
-        "credit",
+        "history",
         "own_fault",
         "own_fault_clock",
         "own_fault_path"

@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::permit::Credit;
+use bigbrotr_core::permit::Pool;
 use bigbrotr_core::reading::{End, Reason};
 use bigbrotr_core::{EventId, KindRuns, RelayId, Window};
 use bigbrotr_jobs::io::keep::{self, Keep};
@@ -106,9 +106,9 @@ pub(super) struct Parts {
     pub(super) toward: mpsc::UnboundedReceiver<Toward>,
     /// What each acknowledged epoch tells.
     pub(super) acked: mpsc::UnboundedReceiver<Acked>,
-    /// The history credit of the pool: at 0 nothing is asked.
-    pub(super) credit: Credit,
-    /// The credit rose from 0.
+    /// The pools of the actors: nothing is asked while history waits.
+    pub(super) pool: Pool,
+    /// History goes again.
     pub(super) wake: watch::Receiver<()>,
     pub(super) account: Account,
     pub(super) tally: stages::Tally,
@@ -427,7 +427,7 @@ impl Runner {
     async fn plan(&mut self) {
         self.again_at = None;
         self.now = (self.setup.clock)();
-        if self.parts.credit.get() == 0 || !self.is_loaded {
+        if !self.parts.pool.history_goes() || !self.is_loaded {
             return;
         }
         let now = self.now_s();
@@ -559,8 +559,8 @@ impl Runner {
 
     /// Asks the ids of a refetch of the relays that can be asked now.
     async fn refetch(&mut self) {
-        let credit = self.parts.credit.get() > 0;
-        self.refetch.credited(self.now, credit);
+        let goes = self.parts.pool.history_goes();
+        self.refetch.history(self.now, goes);
         match self.parts.store.refetch_rows().await {
             Ok(rows) => self.refetch.rows(rows),
             Err(e) => {
@@ -571,7 +571,7 @@ impl Runner {
         let by_relay = self.refetch.by_relay();
         let mut ways = self.ways(by_relay.keys().copied());
         self.parts.board.refetches(by_relay);
-        if !credit {
+        if !goes {
             return;
         }
         let can = ways.clone();

@@ -191,7 +191,7 @@ impl Spawn {
 
     pub(crate) fn at(at: SocketAddr) -> Spawn {
         let pool = Pool::new(POOL_BYTES, POOL_BYTES, POOL_BYTES);
-        pool.credit().set(POOL_BYTES);
+        pool.let_history(true);
         Spawn {
             at: Some(at),
             relay: RelayId(7),

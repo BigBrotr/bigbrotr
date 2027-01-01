@@ -16,10 +16,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::kept;
-use super::keys::{self, PARTITION, Rows};
-use super::{COPIES, Form, Lock, Plan, Stop, freed, room, window};
+use super::keys::{self, Rows};
+use super::{COPIES, Form, Lock, Plan, Stop, freed, room};
 use crate::calendar::{date, day};
 use crate::ops::{OFF_DAYS, PER_PARTITION, bulk, rebuild};
+use crate::partition::only;
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::job::{self, State};
 use crate::pg::rows::open_epoch::BodyWriter;
@@ -98,12 +99,12 @@ pub(super) async fn hold(store: &Store, run: NonZeroU16) -> Result<Option<JobLoc
 /// What the run `run` wrote in the partition `p`, one row per event that it saw: `n` of its copies; `only`: no other
 /// source has a copy of the event; `local`: of these, one that collect can have received too (`local`).
 fn by_event(run: NonZeroU16, p: u32) -> String {
-    let window = window(p);
+    let here = only(p);
     format!(
         "SELECT created_at, id, min(import_id) = {run} AND max(import_id) = {run} AS only, \
-           only AND (created_at, id) IN (SELECT created_at, id FROM events WHERE {window} AND {local}) AS local, \
+           only AND (created_at, id) IN (SELECT created_at, id FROM events WHERE {here} AND {local}) AS local, \
            uniqExactIf((relay_url_id, change_number, method, with_auth), import_id = {run}) AS n \
-         FROM copy_changes WHERE {window} GROUP BY created_at, id",
+         FROM copy_changes WHERE {here} GROUP BY created_at, id",
         local = local(p),
     )
 }
@@ -124,8 +125,8 @@ fn local(p: u32) -> String {
 /// `local`. Inside the pause those that are not are of the run that is undone: collect ends an epoch with a copy of
 /// each body, and another import that did not end writes its own again (`cut_off`).
 fn unseen(since: u16, p: u32) -> String {
-    let rows = format!("{} AND insert_day >= {since}", window(p));
-    let copies = format!("{} AND insert_day >= {since}", window(p));
+    let rows = format!("{} AND insert_day >= {since}", only(p));
+    let copies = format!("{} AND insert_day >= {since}", only(p));
     format!(
         "SELECT created_at, id, max({local}) AS local FROM events WHERE {rows} \
            AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes WHERE {copies}) GROUP BY created_at, id",
@@ -172,7 +173,7 @@ async fn partitions(store: &Store, undo: &Undo) -> Result<Vec<u32>, Error> {
     if let Some(since) = undo.since {
         let brought: Vec<u32> = bulk::limited(store.clickhouse())
             .query(&format!(
-                "SELECT DISTINCT {PARTITION} AS p FROM events WHERE insert_day >= {since}"
+                "SELECT DISTINCT toUInt32(_partition_id) AS p FROM events WHERE insert_day >= {since}"
             ))
             .fetch_all()
             .await
@@ -315,7 +316,7 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, undo: &Undo) -> R
         lock.prove().await?;
         bulk::limited(store.clickhouse())
             .query(&format!(
-                "INSERT INTO prune_keys (run, created_at, id) SELECT {id}, created_at, id FROM ({}) {IN_ORDER}",
+                "INSERT INTO prune_keys (run, part, created_at, id) SELECT {id}, {p}, created_at, id FROM ({}) {IN_ORDER}",
                 keys_sql(undo, p, false)
             ))
             .execute()
@@ -329,10 +330,10 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, undo: &Undo) -> R
 /// The keys of `id` of the partition `p` with no copy left, as a filter of what goes with them. `local` is asked
 /// again: collect can have run with provenance `off` since step 1, when the action stopped in the middle.
 fn gone(id: u64, p: u32) -> String {
-    let (window, keys) = (window(p), keys::keys(id, p));
+    let (here, keys) = (only(p), keys::keys(id, p));
     format!(
-        "{keys} AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes WHERE {window} AND {keys}) \
-         AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {window} AND {keys} AND {local})",
+        "{keys} AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes WHERE {here} AND {keys}) \
+         AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {here} AND {keys} AND {local})",
         local = local(p),
     )
 }
@@ -392,10 +393,10 @@ pub(super) async fn events(store: &Store, lock: &Lock, id: u64) -> Result<u64, S
 /// it too.
 pub(super) async fn left(store: &Store, lock: &Lock, id: u64) -> Result<(), Error> {
     for p in keys::months(store, id).await? {
-        let (window, keys) = (window(p), keys::keys(id, p));
+        let (here, keys) = (only(p), keys::keys(id, p));
         let left = format!(
-            "SELECT created_at, id FROM events WHERE {window} AND {keys} AND (created_at, id) NOT IN \
-             (SELECT created_at, id FROM copy_changes WHERE {window} AND {keys})"
+            "SELECT created_at, id FROM events WHERE {here} AND {keys} AND (created_at, id) NOT IN \
+             (SELECT created_at, id FROM copy_changes WHERE {here} AND {keys})"
         );
         kept::write(store, lock, p, &left).await?;
     }
@@ -478,11 +479,11 @@ pub(super) async fn name_left(store: &Store, id: u64, undo: &mut Undo) -> Result
 
 /// The events of the keys of the partition `p` that are not here any more.
 async fn went(store: &Store, id: u64, p: u32) -> Result<u64, Error> {
-    let (window, keys) = (window(p), keys::keys(id, p));
+    let (here, keys) = (only(p), keys::keys(id, p));
     bulk::limited(store.clickhouse())
         .query(&format!(
-            "SELECT uniqExact(created_at, id) FROM prune_keys WHERE run = {id} AND {window} \
-             AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {window} AND {keys})"
+            "SELECT uniqExact(created_at, id) FROM prune_keys WHERE run = {id} AND {here} \
+             AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {here} AND {keys})"
         ))
         .fetch_one()
         .await

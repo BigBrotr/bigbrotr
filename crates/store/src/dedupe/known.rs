@@ -1,7 +1,7 @@
 //! The known read (docs/spec/collect.md#dedupe-map, "The known read"): which ids of copies and of NIP-77 need lists have a
 //! stored body, from `copy_changes`. Its key starts with `created_at`, and the pages of a reading are stretches of time, so
 //! the read takes a few marks in a row where a read by the key of `events` takes one other place of the disk for each id.
-//! It rests on one rule: no body is stored without its copy, but in a loose month (`Loose`), where an id with no
+//! It rests on one rule: no body is stored without its copy, but in a loose partition (`Loose`), where an id with no
 //! copy is asked of `events` too; so it is everywhere while an import has not ended. The chain of live asks the same
 //! way (`possible`): its new events are of the last seconds, side by side in `copy_changes`.
 
@@ -14,55 +14,54 @@ use tokio_postgres::GenericClient;
 
 use super::KnownId;
 use super::fallback::{self, Key, bytes_of, id8s_of, with_fields};
-use crate::calendar::partition;
 use crate::client::Client;
+use crate::partition::{any_of, partition};
 use crate::pg::Again;
 use crate::{Error, Store, ch_error, count, pg_error};
 
-/// The months in which `events` can hold a body that `copy_changes` has no row of.
+/// The partitions in which `events` can hold a body that `copy_changes` has no row of.
 struct Loose {
-    /// A collect ran, or runs, with provenance `off`: any month.
+    /// A collect ran, or runs, with provenance `off`: any one.
     off: bool,
-    /// The months, as partitions, whose copies an operator took away.
+    /// Those whose copies an operator took away.
     pruned: BTreeSet<u32>,
 }
 
 #[derive(clickhouse::Row, Deserialize)]
 struct Pruned {
     off: u8,
-    months: Vec<u32>,
+    partitions: Vec<u32>,
 }
 
 impl Loose {
-    /// The loose months now. A prune of provenance does not pause collect, but its row of `prune_log` is there before its
-    /// first drop: a read after that of the copies has the month of each one that is gone.
+    /// The loose partitions now. A prune of provenance does not pause collect, but its row of `prune_log` is there before
+    /// its first drop: a read after that of the copies has the partition of each one that is gone.
     async fn read(ch: &Client) -> Result<Loose, Error> {
-        // `prune_kept`, whose partitions are the same months, holds the events that `prune --import` kept with no
-        // copy.
+        // `prune_kept`, whose partitions are those of `events`, holds the events that `prune --import` kept with no copy.
         let row: Pruned = ch
             .query(
                 "SELECT toUInt8(countIf(provenance = 'off') > 0) AS off, arrayConcat( \
                    (SELECT groupUniqArrayArray(JSONExtract(arg, 'Array(UInt32)')) FROM prune_log \
                     WHERE what = 'provenance'), \
-                   (SELECT groupUniqArray(toUInt32(_partition_id)) FROM prune_kept)) AS months \
+                   (SELECT groupUniqArray(toUInt32(_partition_id)) FROM prune_kept)) AS partitions \
                  FROM config_log",
             )
             .fetch_one()
             .await
-            .map_err(ch_error("read the months without their copies"))?;
+            .map_err(ch_error("read the partitions without their copies"))?;
         Ok(Loose {
             off: row.off == 1,
-            pruned: row.months.into_iter().collect(),
+            pruned: row.partitions.into_iter().collect(),
         })
     }
 
-    fn holds(&self, created_at: u64) -> bool {
-        self.off || self.pruned.contains(&partition(created_at))
+    fn holds(&self, key: &Key) -> bool {
+        self.off || self.pruned.contains(&partition(key.kind, key.created_at))
     }
 }
 
 /// Whether an import runs, or was cut or failed and has not ended since: it writes its bodies before their copies, so
-/// any month can hold one without. Asked before the copies: an import that begins later is one more writer beside
+/// any partition can hold one without. Asked before the copies: an import that begins later is one more writer beside
 /// this copy, as a relay is.
 pub(crate) async fn importing(pg: &impl GenericClient) -> Result<bool, Error> {
     let sql = "SELECT EXISTS (SELECT 1 FROM job WHERE starts_with(name, 'import:') AND state IN ('running', 'failed'))";
@@ -70,8 +69,8 @@ pub(crate) async fn importing(pg: &impl GenericClient) -> Result<bool, Error> {
     row.map(|r| r.get(0)).map_err(pg_error("read the imports"))
 }
 
-/// The keys of `keys` whose body `events` can hold: those with a copy, and those with none in a loose month, which
-/// every month is with `importing`.
+/// The keys of `keys` whose body `events` can hold: those with a copy, and those with none in a loose partition, which
+/// every one is with `importing`.
 pub(crate) async fn possible(
     ch: &Client,
     importing: bool,
@@ -79,13 +78,16 @@ pub(crate) async fn possible(
 ) -> Result<(Vec<Key>, Vec<Key>), Error> {
     let mut ids = HashSet::new();
     for batch in keys.chunks(fallback::BATCH) {
-        let at: Vec<_> = batch.iter().map(|k| (k.created_at, k.id)).collect();
+        let at: Vec<_> = batch
+            .iter()
+            .map(|k| KnownId::of(k.id, k.created_at, k.kind))
+            .collect();
         ids.extend(sighted(ch, &at).await?.into_iter().map(|r| r.id));
     }
     let (known, mut left): (Vec<Key>, Vec<Key>) = keys.iter().partition(|k| ids.contains(&k.id.0));
     if !importing && !left.is_empty() {
         let loose = Loose::read(ch).await?;
-        left.retain(|k| loose.holds(k.created_at));
+        left.retain(|k| loose.holds(k));
     }
     Ok((known, left))
 }
@@ -120,7 +122,7 @@ const COPIES_GRANULE: u64 = 2_048;
 /// rows in a row. For the others, and for all when the piece has too many rows (`is_short`), the locator `id_index`
 /// gives the seconds, and `copy_changes` says what is stored there: the locator keeps the row of a pruned body until its
 /// rebuild, and holds 8 bytes of an id. So an event that a relay lists in a piece of other seconds is known too, and is
-/// not asked again in each reading. One that is stored and not found, in a loose month or with no row in the locator, is
+/// not asked again in each reading. One that is stored and not found, in a loose partition or with no row in the locator, is
 /// asked of the relay, and the known read of its copy finds it. With `provenance = "off"` the locator alone says it.
 pub async fn known_ids(
     store: &Store,
@@ -139,8 +141,7 @@ pub async fn known_ids(
         }
         let mut found = indexed(store, &left).await?;
         if provenance == Provenance::All {
-            let at: Vec<_> = found.iter().map(|k| (k.created_at, k.id)).collect();
-            let rows = sighted(store.clickhouse(), &at).await?;
+            let rows = sighted(store.clickhouse(), &found).await?;
             found = rows.into_iter().map(Held::known).collect();
         }
         known.extend(found);
@@ -150,7 +151,7 @@ pub async fn known_ids(
 
 /// Whether the read of `copy_changes` in `window` costs less than that of `ids` ids by the locator. Both are known before the
 /// read: the rows of the granules of the window; and for each id a granule in each part of `id_index`, then one in each
-/// part of `copy_changes` of its month, which has the mean of the parts of the months of the window.
+/// part of `copy_changes` of its partition, which has the mean of the parts of the months of the window.
 async fn is_short(store: &Store, window: Window, ids: usize) -> Result<bool, Error> {
     if window.is_empty() {
         return Ok(false);
@@ -224,28 +225,30 @@ impl Held {
     }
 }
 
-/// The ids of `keys`, each with its second, that have a copy. An id is the hash of its event, `created_at` in it, so
-/// a row with the id has the second of the key. The filter is the pair, so a key costs one or two granules in each
-/// part of its month at most, whatever the others are: with the seconds and the ids as two filters, one key in a second with a
-/// million rows makes every id of the read be looked for there, and who publishes chooses the second.
-async fn sighted(ch: &Client, keys: &[(u64, EventId)]) -> Result<Vec<Held>, Error> {
+/// Those of `keys` that have a copy. An id is the hash of its event, `created_at` and kind in it, so a row with the id has
+/// those of the key, and the read opens only the partitions that they say. The filter is the pair, so a key costs one or
+/// two granules in each part of its partition at most, whatever the others are: with the seconds and the ids as two
+/// filters, one key in a second with a million rows makes every id of the read be looked for there, and who publishes
+/// chooses the second.
+async fn sighted(ch: &Client, keys: &[KnownId]) -> Result<Vec<Held>, Error> {
     if keys.is_empty() {
         return Ok(Vec::new());
     }
     let mut data = Vec::with_capacity(keys.len() * 40);
-    for (created_at, id) in keys {
-        data.extend_from_slice(&created_at.to_le_bytes());
-        data.extend_from_slice(&id.0);
+    for key in keys {
+        data.extend_from_slice(&key.created_at.to_le_bytes());
+        data.extend_from_slice(&key.id.0);
     }
     let (bytes, fields) = bytes_of(&data, 0);
-    let keys = "FROM (SELECT arrayJoin(range(intDiv(length(bytes), 40))) AS n)";
+    let partitions = any_of(keys.iter().map(|key| partition(key.kind, key.created_at)));
+    let at = "FROM (SELECT arrayJoin(range(intDiv(length(bytes), 40))) AS n)";
     let id = "toFixedString(substring(bytes, n * 40 + 9, 32), 32)";
     // The read method is for the memory, as in the key read (`fallback`).
     let sql = format!(
         "SELECT created_at, id, any(kind) AS kind FROM copy_changes \
-         PREWHERE id IN ({bytes} SELECT {id} {keys}) \
+         PREWHERE id IN ({bytes} SELECT {id} {at}) \
          WHERE (created_at, id) IN ({bytes} \
-         SELECT reinterpretAsUInt64(substring(bytes, n * 40 + 1, 8)), {id} {keys}) \
+         SELECT reinterpretAsUInt64(substring(bytes, n * 40 + 1, 8)), {id} {at}) AND {partitions} \
          GROUP BY created_at, id SETTINGS local_filesystem_read_method = 'pread'"
     );
     with_fields(ch.query(&sql), &fields)

@@ -30,7 +30,7 @@ mod chain {
     // and the repeated rows of an epoch in its transaction.
 
     use bigbrotr_core::doc::CheckStatus;
-    use bigbrotr_store::chain::{COLD_QUOTA_MAX, Item};
+    use bigbrotr_store::chain::Item;
     use bigbrotr_store::locator::Locator as Loc;
     use bigbrotr_store::writer::{CheckKind, CheckRow, Hot, UnsureBodies};
 
@@ -764,7 +764,7 @@ mod chain {
         let r = relays(&db, 2).await;
         let events = synthetic(8);
         let (stored, new) = (&events[..3], &events[3..5]);
-        let mut run = Run::start_hot(&db, CLOCK0, COLD_QUOTA_MAX, Hot::Every).await;
+        let mut run = Run::start_hot(&db, CLOCK0, ROOM, Hot::Every).await;
         let item =
             |e: &Event, relay, level, seen| Item::Copy(copy_at(e, r[relay], level), seen, permit());
         // The epochs, each with the copies it gets, and the totals after it: the ids of `events`, and the `Unsure`
@@ -842,7 +842,7 @@ mod chain {
         let r = relays(&db, 2).await;
         let ev = synthetic(5);
         // The clock of 2026-12: the month of `synthetic`, 2023-11, is cold.
-        let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
+        let mut run = Run::start(&db, CLOCK0, ROOM).await;
         let item =
             |e: &Event, relay, level, seen| Item::Copy(copy_at(e, relay, level), seen, permit());
         for e in [&ev[0], &ev[1], &ev[2]] {
@@ -1058,7 +1058,7 @@ mod chain {
         stop_merges(&db).await;
         let r = relays(&db, 1).await[0];
         let e = &synthetic(1)[0];
-        let mut run = Run::start_hot(&db, CLOCK0, COLD_QUOTA_MAX, Hot::Every).await;
+        let mut run = Run::start_hot(&db, CLOCK0, ROOM, Hot::Every).await;
         let mut running = run.running.take().unwrap();
         db.revoke_insert("events").await;
         run.send(Item::Copy(copy(e, r, RECV0), Seen::Unsure, permit()))

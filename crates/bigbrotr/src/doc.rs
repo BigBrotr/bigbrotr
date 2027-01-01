@@ -296,11 +296,12 @@ pub(crate) struct KeepPlan {
     pub(crate) above_bytes: Option<u64>,
     /// With a size: the bytes of the locators of removed months, which their rebuild frees.
     pub(crate) waiting_bytes: Option<u64>,
-    /// The bytes of the 3 newest months, when they alone are above the size: no month goes.
-    pub(crate) newest_bytes: Option<u64>,
+    /// The bytes of the 3 newest months and of the kinds 0, 3, 5, 62 and 10002, which never go, when they alone are above
+    /// the size: no month goes.
+    pub(crate) stays_bytes: Option<u64>,
     /// With a size: the free space when the ClickHouse data reaches it.
     pub(crate) free_at_size_bytes: Option<u64>,
-    /// The free space at which history stops when the largest partition is a month of these events.
+    /// The free space at which history stops when the largest month is a month of these events.
     pub(crate) history_guard_bytes: Option<u64>,
 }
 
@@ -466,9 +467,9 @@ pub(crate) struct EstimateDoc {
     /// times those of a month, for the versions of the month in hand. `month_bytes` more each month. Null when it is not
     /// known.
     pub(crate) backup_target_bytes: Option<u64>,
-    /// `disk_free_min` when the largest partition is a month of these events; `null` for a percent.
+    /// `disk_free_min` when the largest month is a month of these events; `null` for a percent.
     pub(crate) disk_free_min_bytes: Option<u64>,
-    /// The free space at which history stops when the largest partition is a month of these events; `null` also for a
+    /// The free space at which history stops when the largest month is a month of these events; `null` also for a
     /// `disk_free_min` in percent.
     pub(crate) history_guard_bytes: Option<u64>,
     /// `null` when history does not fit, a number of it is not known, or nothing is stored.

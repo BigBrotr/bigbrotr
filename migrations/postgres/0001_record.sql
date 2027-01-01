@@ -85,17 +85,14 @@ CREATE TABLE refetch (                   -- the stored ids that a refetch asks a
 CREATE TABLE governor (                  -- one row, upserted every 10 s by collect
   id         smallint PRIMARY KEY CHECK (id = 1),
   at         timestamptz NOT NULL,
-  credit     bigint NOT NULL,            -- history credit, bytes
-  cap        bigint NOT NULL,
+  history    text NOT NULL CHECK (history IN ('goes', 'disk', 'parts', 'traffic', 'engine')), -- it goes, or what it waits for
+  history_since timestamptz NOT NULL,
   live       text NOT NULL CHECK (live IN ('reading', 'closed')),
   bulk       text NOT NULL CHECK (bulk IN ('may_start', 'days', 'pause', 'stop')),
-  guard      text NOT NULL CHECK (guard IN ('none', 'history', 'collection')),  -- disk guard (flow.md#disk)
-  p          real, m real, l real,       -- the governor signals of flow.md
-  delayed    bigint NOT NULL,            -- engine DelayedInserts, last value
-  rejected   bigint NOT NULL,            -- engine RejectedInserts, last value
+  guard      text NOT NULL CHECK (guard IN ('none', 'history', 'collection')),  -- disk guard
+  parts      bigint,                     -- the most active parts of one partition; NULL: ClickHouse did not answer
+  rejected   bigint NOT NULL,            -- inserts that ClickHouse refused since its start
   disk_free  bigint NOT NULL,
-  wanted     bigint NOT NULL,
-  reason     text NOT NULL,              -- reason of the last change
   stages     jsonb NOT NULL              -- the stage summary of status collect
 );
 
@@ -139,7 +136,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   live_filter    text CHECK (live_filter IN ('kept', 'known', 'public', 'all')),  -- the kinds of the last live subscription that the relay took (collect.md#live-filter); NULL = none yet
   bucket         real,                   -- live token bucket level
   read_pause_ms  bigint,
-  credit_bytes   bigint,                 -- history credit in flight
+  history_bytes  bigint,                 -- the bytes of its history that no epoch confirmed yet
   served_today   bigint,                 -- bytes served today (history and audit)
   cold_bytes     bigint,
   wanted         integer,

@@ -12,10 +12,12 @@ use std::cmp::Reverse;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{IndexStep, SearchSurface, StopReason, TextIndexStop};
+use bigbrotr_core::time::Partition;
 use bigbrotr_core::{Kind, KindRuns, clock};
 
 use crate::ops::compact;
-use crate::{Error, Store, calendar, ch_error, disk};
+use crate::partition::OF_STANDING;
+use crate::{Error, Store, ch_error, disk};
 
 /// The setting of the table: a merge neither builds nor keeps the index.
 const ON_MERGE: &str = "exclude_materialize_skip_indexes_on_merge";
@@ -113,11 +115,22 @@ impl Reading {
     }
 }
 
-/// The first second of the partition `id` of `events`. A build goes from the newest partition back in this order, so with
-/// one built each event from its first second on is: the ids do not sort so, for `1` holds what is from 2040 on
-/// (docs/spec/data.md#events).
-pub fn start_of(id: &str) -> u64 {
-    id.parse().map_or(0, |v| calendar::partition_bounds(v).0)
+/// The place of the partition `id` of `events` in a build, which goes from the highest down: the first second of its
+/// month; above them all the one of `STANDING`, which has events of every time. So with a month built each event from its
+/// first second on is.
+pub fn place(id: &str) -> u64 {
+    match id.parse() {
+        Ok(OF_STANDING) => ABOVE,
+        Ok(p) => Partition::new(p).map_or(0, Partition::start),
+        Err(_) => 0,
+    }
+}
+
+const ABOVE: u64 = u64::MAX;
+
+/// The second from which on the index has every event, with the partitions down to `place` built; `None`: of no month yet.
+pub fn from(place: Option<u64>) -> Option<u64> {
+    place.filter(|place| *place != ABOVE)
 }
 
 /// The index of the database of a store.
@@ -316,11 +329,11 @@ impl<'a> TextIndex<'a> {
         }))
     }
 
-    /// The partitions of `events` before the second `from`, down to which the index is built, in the order of the build, each
-    /// with its rows, and the rows of all: the newest one first, because a search asks for what is new. A partition that
-    /// came since behind `from` is none of them: a merge builds the index of its parts, and a search reads the others in
+    /// The partitions of `events` below the place `built`, down to which the index is built, in the order of the build, each
+    /// with its rows, and the rows of all: the newest month first, because a search asks for what is new. A partition that
+    /// came since above `built` is none of them: a merge builds the index of its parts, and a search reads the others in
     /// full.
-    pub async fn left(&self, from: Option<u64>) -> Result<(Vec<(String, u64)>, u64), Error> {
+    pub async fn left(&self, built: Option<u64>) -> Result<(Vec<(String, u64)>, u64), Error> {
         let mut all: Vec<(String, u64)> = self
             .store
             .clickhouse()
@@ -333,8 +346,8 @@ impl<'a> TextIndex<'a> {
             .await
             .map_err(ch_error("read the partitions of the text index"))?;
         let rows = all.iter().map(|(_, rows)| rows).sum();
-        all.retain(|(id, _)| from.is_none_or(|from| start_of(id) < from));
-        all.sort_unstable_by_key(|(id, _)| Reverse(start_of(id)));
+        all.retain(|(id, _)| built.is_none_or(|built| place(id) < built));
+        all.sort_unstable_by_key(|(id, _)| Reverse(place(id)));
         Ok((all, rows))
     }
 

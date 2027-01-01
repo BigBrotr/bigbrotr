@@ -10,11 +10,10 @@ pub(crate) mod queue;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bigbrotr_core::doc::Provenance;
-use bigbrotr_core::permit::Permit;
+use bigbrotr_core::permit::{Permit, Pool};
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, RelayId, clock};
 use futures_util::StreamExt;
@@ -28,8 +27,6 @@ use crate::writer::{
     Ack, Acked, CheckRow, Cold, Epoch, Hot, Lanes, Most, PresenceChange, ReadingRows, Writer,
 };
 
-/// The cold quota of a writer without a configuration.
-pub const COLD_QUOTA_MAX: u64 = 512_000_000;
 /// The first wait after a failed commit; each next failure doubles it, up to `RETRY_MAX`.
 pub(crate) const RETRY_FIRST: Duration = Duration::from_millis(100);
 const RETRY_MAX: Duration = Duration::from_secs(5);
@@ -39,8 +36,8 @@ const RETRY_MAX: Duration = Duration::from_secs(5);
 pub enum Item {
     /// A copy and the permit of its bytes, whose pool is that of its stream: the live part of an actor, recoveries too,
     /// takes from `Live`, every reading of the past from `History`. The chain keeps the permit, shrunk to the bytes of the
-    /// rows, until the epoch that writes them is acknowledged; a cold row moves those bytes to the total quota instead,
-    /// unless the total holds (docs/spec/flow.md#permits, item 2; docs/spec/flow.md#cold-quota).
+    /// rows, until the epoch that writes them is acknowledged; a row of an old month takes them from the pool of those instead,
+    /// while that has room (`Cold`).
     Copy(Admitted, Seen, Permit),
     /// A body that is richer than the stored row of its id, which has this insert day, with the permit of its bytes: it
     /// goes as a copy (`Epoch::push_stored`).
@@ -84,41 +81,22 @@ impl Clock for Wall {
     }
 }
 
-/// The cold quota of a writer in bytes: one half of the total cold quota, which is 1/8 of the rest of the collector share
-/// (docs/spec/flow.md#permits). Clones share it: the rest changes with the relays that collect finds.
-#[derive(Clone, Debug)]
-pub struct Quota(Arc<AtomicU64>);
-
-impl Quota {
-    pub fn new(bytes: u64) -> Quota {
-        Quota(Arc::new(AtomicU64::new(bytes)))
-    }
-
-    /// From the next cold row on. The rows that wait stay: past a smaller quota the total holds until they went out.
-    pub fn set(&self, bytes: u64) {
-        self.0.store(bytes, Ordering::Relaxed);
-    }
-
-    pub fn get(&self) -> u64 {
-        self.0.load(Ordering::Relaxed)
-    }
-}
-
 /// What the chain reads besides the rows (`Writer::with_inputs`).
 #[derive(Clone)]
 pub struct Inputs {
     pub hot: Hot,
-    pub cold_quota: Quota,
+    /// Its two pools of old months.
+    pub pool: Pool,
     pub clock: Arc<dyn Clock>,
     pub most: Most,
 }
 
 impl Default for Inputs {
-    /// Every month hot, the largest quota, the wall clock.
+    /// Every month hot, so no room for old ones, and the wall clock.
     fn default() -> Inputs {
         Inputs {
             hot: Hot::Every,
-            cold_quota: Quota::new(COLD_QUOTA_MAX),
+            pool: Pool::new(0, 0, 0),
             clock: Arc::new(Wall),
             most: Most::default(),
         }
@@ -282,11 +260,6 @@ pub async fn lane(
             (w, ack) = async { match chain.as_mut() { Some(c) => c.await, None => std::future::pending().await } },
                 if chain.is_some() => {
                 chain = None;
-                // Before the end of the flight: the governor sees this chain in flight or its time, never neither.
-                if let Ok(a) = &ack {
-                    let time = Duration::from_millis(u64::from(a.chain_ms));
-                    w.times.send_modify(|t| t.push(time));
-                }
                 // Before the ack: a reader that sees the ack sees no epoch in flight.
                 w.taken.send_replace(None);
                 idle = Some(w);

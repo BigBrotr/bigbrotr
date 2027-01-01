@@ -9,5 +9,5 @@ received  8.60 billion events · 2.1 MB/s in the last hour
 relays    38 asked now · 412 held by the pace of the host
           12 without a new connection · 138 failed, asked again later
           1 without a free place
-speed     100 %
+now       goes, for 0 s
 more      bigbrotr status history -v

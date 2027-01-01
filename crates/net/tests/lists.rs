@@ -105,7 +105,7 @@ async fn a_frame_that_the_relay_does_not_take() {
 }
 
 /// The lists of all readings share one room, and a relay that says nothing holds it for as long as an answer may take. Who
-/// finds it full waits behind the others and is read when it is free; a stop, and the end of the credit, end the wait.
+/// finds it full waits behind the others and is read when it is free; a stop, and a governor that says wait, end the wait.
 #[tokio::test(start_paused = true)]
 async fn the_room_of_the_lists() {
     let (window, corpus) = window(900);
@@ -138,7 +138,7 @@ async fn the_room_of_the_lists() {
     }
     sleep(Duration::from_secs(5)).await;
     stopped.actor.stop(Stop::Clean);
-    poor.pool.credit().set(0);
+    poor.pool.let_history(false);
     for (run, reason) in [(&mut stopped, Reason::Stopped), (&mut poor, Reason::Paused)] {
         let ended = run.ended().await;
         assert!(matches!(ended.end, End::Short { reason: r, .. } if r == reason));

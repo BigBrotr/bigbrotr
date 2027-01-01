@@ -2045,8 +2045,8 @@ async fn heavy_waits_for_confirm() {
     assert_eq!(p.needs_free_bytes, needs(10_000_000_000));
     db.postgres()
         .batch_execute(
-            "INSERT INTO governor VALUES (1, now(), 0, 0, 'reading', 'may_start', 'none', 0, 0, 0, 0, 0, 0, 0, \
-             '', '{\"store\": {\"disk_free_min_bytes\": 30000000000}}')",
+            "INSERT INTO governor VALUES (1, now(), 'goes', now(), 'reading', 'may_start', 'none', 0, 0, 0, \
+             '{\"store\": {\"disk_free_min_bytes\": 30000000000}}')",
         )
         .await
         .unwrap();

@@ -11,10 +11,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::Provenance;
+use bigbrotr_core::policy::STANDING;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, RelayId, Window};
-use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_replay::fixtures::{keys, signed, synthetic_at};
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::dedupe::{Recent, Seen};
 use bigbrotr_store::locator::Locator;
@@ -33,7 +34,6 @@ use bigbrotr_store::writer::{
 use bigbrotr_store::{Error, Store};
 
 mod marked;
-mod present;
 mod statistics;
 
 use super::doctor::{DAY_MS, within};
@@ -281,6 +281,71 @@ async fn before_drops_months() {
     assert_eq!(log(&db).await.len(), 1);
     assert_eq!(jobs(&db).await.len(), 4);
     db.known_by_the_rule().await;
+}
+
+/// An event of each kind that has a partition of its own in each month of `MONTHS`, all of one author, so that all but
+/// the last one of a kind are old versions, and one of before 2020.
+fn of_standing() -> Vec<Event> {
+    let author = &keys()[0];
+    let event = |at, kind| signed(author, at, kind, Vec::new(), String::new());
+    let days = MONTHS.map(|m| month(m).start_s() + 86_400);
+    let each = days.into_iter().flat_map(|at| STANDING.map(|k| (at, k)));
+    each.chain([(1_500_000_000, STANDING[0])])
+        .map(|(at, kind)| event(at, kind))
+        .collect()
+}
+
+// Property: a drop of months takes every other event of them and none of the kinds 0, 3, 5, 62 and 10002, neither an old
+// version nor a copy of one, also when it was killed after any step; its plan says the rows that go, and a month that
+// holds only these kinds is in no plan. The record answers the same: the copy of a profile of a removed month is found
+// where it was, and the one of a note is removed. Source of truth: the events signed here.
+#[tokio::test]
+async fn names_lists_and_requests_outlive_their_month() {
+    let (stays, goes) = (of_standing(), events());
+    let all: Vec<Event> = stays.iter().chain(&goes).cloned().collect();
+    let ids =
+        |of: &[&Event]| -> BTreeSet<String> { of.iter().map(|e| hex::encode(e.id.0)).collect() };
+    let want: Vec<&Event> = all
+        .iter()
+        .filter(|e| e.created_at >= m_start() || STANDING.contains(&e.kind))
+        .collect();
+    for stop in [None, Some(1u8), Some(2), Some(3)] {
+        let db = TempDb::new().await;
+        let relays = record(&db, &all).await;
+        let plan = prune::before(db.store(), month(M), History::LiveOnly, None, true).await;
+        let plan = plan.unwrap();
+        // Each event has a copy at two relays.
+        let of_months = goes.iter().filter(|e| e.created_at < m_start()).count();
+        assert_eq!(plan.months, [202_411, 202_412]);
+        assert_eq!(plan.rows, u64::try_from(of_months * 3).unwrap());
+        if let Some(stop) = stop {
+            let hooks = Hooks::killed(stop);
+            let killed = prune::before_with(db.store(), month(M), History::LiveOnly, hooks);
+            killed.await.unwrap();
+            assert_eq!(prune::finish_running(db.store()).await.unwrap(), [1]);
+        } else {
+            assert_eq!(prune_m(db.store()).await.unwrap().rows, plan.rows);
+        }
+        for table in ["events", "copy_changes"] {
+            assert_eq!(
+                ids_in(&db, table, "1").await,
+                ids(&want),
+                "{stop:?}: {table}"
+            );
+        }
+        doctor_clean(&db).await;
+        assert_eq!(prune_m(db.store()).await.unwrap().id, None);
+
+        canon_loader(&db).await;
+        let copies = async |e: &Event| {
+            let rows = presence(&db, e, W_MS + 60_000).await;
+            rows.into_iter()
+                .map(|(_, state, _)| state)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(copies(&stays[0]).await, vec!["found"; relays.len()]);
+        assert!(copies(&goes[0]).await.iter().all(|state| state != "found"));
+    }
 }
 
 // Property (docs/spec/cli.md#prune): the plan of a prune names the newest complete backup, which holds what goes, until

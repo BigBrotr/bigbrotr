@@ -171,7 +171,7 @@ pub struct Status {
     /// The events that the live token bucket holds, from 0 to its burst.
     pub bucket: f64,
     /// The history permits that the actor holds now: the reservations of its request and of its samples.
-    pub credit_bytes: u64,
+    pub history_bytes: u64,
     /// The last probe flagged the relay `broad filters refused`; `None` before a probe gave a result.
     pub broad_filters_refused: Option<bool>,
     /// The relay refused to be read without auth: the last live `REQ` of each filter, or step 1 of the last probe.
@@ -199,7 +199,7 @@ pub struct Status {
     pub read_pause: Duration,
     /// A history request of the actor waits for its host: for the request ceiling of the host, or in the dial of the
     /// history socket for a new connection of the relay or of the host (`Table::holding`). collect counts the host in
-    /// `stages.hosts.holding`. A wait for credit or for the bandwidth budget is no wait for the host, nor is a live
+    /// `stages.hosts.holding`. A wait of history or for the bandwidth budget is no wait for the host, nor is a live
     /// request that waits for the ceiling, nor any wait while collect holds the relay (`Handle::hold_history`): the
     /// request waits for collect too. The refusal pause of the host is not in it either: collect reads it from
     /// `Table::paused`.
@@ -220,7 +220,7 @@ impl Status {
             live_rate: 0.0,
             live_event_at_ms: None,
             bucket: 0.0,
-            credit_bytes: 0,
+            history_bytes: 0,
             broad_filters_refused: None,
             auth_required: None,
             no_live: None,

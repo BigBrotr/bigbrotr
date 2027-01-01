@@ -1,6 +1,6 @@
 //! The monthly transfer (docs/spec/flow.md#transfer): `transfer_per_month` counts every byte received, live
 //! included, per calendar month in UTC, and gives history a quota per day and live a part of the day. The quota of the
-//! day comes by the half hour: when history has used what came so far, the governor sets the credit to 0 until the next
+//! day comes by the half hour: when history has used what came so far, history waits until the next
 //! part. Collect chooses which relays are live from the part of live (docs/spec/flow.md#live-cap). The governor keeps the
 //! count of the month in its row, so a restart keeps the bytes used.
 
@@ -32,7 +32,7 @@ pub fn day_quota(cap: u64, used: u64, live_last_day: u64, days_left: u64) -> u64
     (cap.saturating_sub(used) / days_left.max(1)).saturating_sub(live_last_day)
 }
 
-/// The bytes the sockets receive since the last governor tick: live, and history with audit (the credit stops both).
+/// The bytes the sockets receive since the last governor tick: live, and history with audit (both stop when history waits).
 /// Clones share the counters.
 #[derive(Clone, Debug, Default)]
 pub struct Received(Arc<[AtomicU64; 2]>);

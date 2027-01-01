@@ -5,6 +5,7 @@
 use bigbrotr_core::{Kind, PubKey};
 use bigbrotr_replay::fixtures::{keys, signed};
 use bigbrotr_store::ops::prune::MarkedDoc;
+use bigbrotr_store::partition::partition;
 use bigbrotr_store::pg::rows::job;
 
 use super::*;
@@ -374,7 +375,7 @@ async fn kept_but(db: &TempDb, author: PubKey) -> BTreeMap<String, (u64, u64)> {
     kept
 }
 
-const PARTS: [i32; 3] = [202_411, 202_412, 202_501];
+const PARTS: [i32; 4] = [2, 202_411, 202_412, 202_501];
 
 // prune::marked_form. Property: `--marked --to lean`, then `--to meta`, lowers exactly the events whose mark holds at
 // the end of the last closed day, each for the reason beside it: not one that another author asked for, one newer than
@@ -546,10 +547,7 @@ async fn lower_by_keys() {
     let (db, cases) = setup().await;
     let in_part = |part: i32| {
         let marked = cases.iter().filter(|c| c.reason.is_some());
-        let of = |c: &&Case| {
-            let m = month(&format!("{}-{:02}", part / 100, part % 100));
-            (m.start_s()..m.next().start_s()).contains(&c.e.created_at)
-        };
+        let of = |c: &&Case| i64::from(partition(c.e.kind, c.e.created_at)) == i64::from(part);
         i64::try_from(marked.filter(of).count()).unwrap()
     };
     let written = async || -> Vec<(i32, i64)> {
@@ -744,7 +742,7 @@ async fn lower_finishes_running_row() {
         if stop == 0 {
             db.clickhouse()
                 .query(
-                    "INSERT INTO prune_keys SELECT 1, kind, pubkey, created_at, id FROM events WHERE id = unhex(?)",
+                    "INSERT INTO prune_keys SELECT 1, toUInt32(_partition_id), kind, pubkey, created_at, id FROM events WHERE id = unhex(?)",
                 )
                 .bind(hex::encode(first.id.0))
                 .execute()

@@ -39,9 +39,8 @@ use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::{CollectRelays, ProblemType, Provenance};
 use bigbrotr_core::path::collect_gap;
 use bigbrotr_core::permit::Pool;
-use bigbrotr_core::policy::BELOW_SINCE;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{Kind, KindPolicy, KindRuns, Level, RelayId, clock};
+use bigbrotr_core::{KindPolicy, KindRuns, RelayId, clock};
 use bigbrotr_net::actor::{self, Fingerprints, Limits, Shared, status as net_status};
 use bigbrotr_net::addr::{Clock, Part, Table, TokioClock};
 use bigbrotr_net::auth::Identity;
@@ -208,12 +207,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         auth: config.auth,
         provenance: config.provenance,
     };
-    let kept = |kinds: &[Kind]| -> Vec<Kind> {
-        let kept = kinds.iter().copied();
-        kept.filter(|k| config.kinds.policy().level(*k) != Level::Skip)
-            .collect()
-    };
-    let present = kept(&BELOW_SINCE);
+    let present = config.kinds.policy().below_since();
     let setup = history::Setup {
         since,
         keep: config.keep.clone(),
@@ -300,7 +294,7 @@ struct Started {
     bottom: Option<u64>,
 }
 
-/// The byte pools of the actors and the room of their NIP-77 lists, the limits of the governor that sets their credit,
+/// The byte pools of the actors and the room of their NIP-77 lists, the limits of the governor,
 /// `bandwidth` with the key `new_connections_per_second`, and the collect share with what it holds for the relays of the
 /// file or of the seed list.
 type Pools = (
@@ -472,22 +466,21 @@ impl Inputs<'_> {
         // The stage confirms the ids of each acknowledged epoch in the dedupe map.
         let acks = Lanes::each(|_| watch::Sender::new(None));
         let acks_rx = Lanes::each(|lane| acks.of(lane).subscribe());
-        // The inputs of the chains: the hot months, half of the cold quota of the collector
-        // share each, and the wall clock.
+        // The inputs of the chains: the hot months, the pools, and the wall clock.
         let (told, acked) = mpsc::unbounded_channel();
         // With provenance `off` the chain writes no sighting and counts each copy after the first of its id
         //.
         let writers = writers.map(|w| {
             w.with_inputs(chain::Inputs {
                 hot: Hot::Recent,
-                cold_quota: share.cold_quota.clone(),
+                pool: share.pool.clone(),
                 ..chain::Inputs::default()
             })
             .with_provenance(self.setup.logged.provenance)
         });
-        let chain_out = flow::ChainOut::of(&writers, share.cold_per_relay.clone());
+        let chain_out = flow::ChainOut::of(&writers);
         let (to_chains, items) = chain::queues(&writers);
-        // The credit starts at 0; its rise wakes the history runner.
+        // History waits at the start; the runner is woken when it goes.
         let (wake, waked) = watch::channel(());
         let mut chain = tokio::spawn(chain::run(items, writers, acks, told));
         let shares = flow::Shares::default();
@@ -601,7 +594,7 @@ impl Inputs<'_> {
                 shares,
                 toward,
                 acked,
-                credit: share.pool.credit(),
+                pool: share.pool.clone(),
                 wake: waked,
                 account: share.account.clone(),
                 tally,
@@ -939,13 +932,10 @@ pub(super) fn shared<R>(
     }
 }
 
-/// The governor of the role over the credit of the pool of `summary`, with its limits, and its inputs: the cold bytes,
-/// the acknowledgements, the chain times and the chain in flight of the writer (`chain`). Its credit starts at 0; a rise from
-/// 0 wakes the runner of history on `wake`.
-/// `rows` writes the relay status rows of its tick and the pause of each relay that `refused` names, in a task of its
-/// own. It builds the `collect` part of the row at each tick from `summary`. The bytes that
-/// the sockets received, as the counters of `summary` give them, go into its monthly transfer before each tick
-///.
+/// The governor of the role with its limits, and what it steers: history in the pools of `summary`, whose runner it wakes
+/// on `wake`, and live in `actors`. `rows` writes the relay status rows of its tick and the pause of each relay that
+/// `refused` names, in a task of its own. It builds the `collect` part of the row at each tick from `summary`. The bytes
+/// that the sockets received, as the counters of `summary` give them, go into its monthly transfer before each tick.
 fn governed_flow(
     limits: governor::Limits,
     actors: flow::Actors,
@@ -954,30 +944,15 @@ fn governed_flow(
     metrics: &StoreMetrics,
     summary: flow::Summary,
 ) -> flow::Flow {
-    let wanted = summary.share.wanted.credit();
     // No value before the first tick of collect: the governor writes no `collect` key until then.
     let (collect, collect_rx) = watch::channel(serde_json::Value::Null);
     let received = Received::default();
     let transfer = flow::Transfer::new(received.clone(), &summary.net);
-    let governor = Governor::new(
-        wanted.clone(),
-        limits,
-        received,
-        chain.times,
-        chain.running.bulk.clone(),
-        collect_rx,
-        metrics.clone(),
-    );
+    let governor = Governor::new(limits, received, collect_rx, metrics.clone());
     let account = summary.share.account.clone();
     flow::Flow {
         governor,
-        steer: flow::Steer::new(
-            summary.share.pool.credit(),
-            wanted,
-            wake,
-            actors,
-            chain.cold_per_relay,
-        ),
+        steer: flow::Steer::new(summary.share.pool.clone(), wake, actors),
         cold: chain.cold,
         running: chain.running,
         rows: rows.begin(refused, summary.tally.clone()),

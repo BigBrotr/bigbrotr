@@ -18,7 +18,7 @@ host        requests today 8,204 · refusals today 0 · no pause
 serves      broad filters served
 invalid     none today
 silence     0 requests closed after 30 s today
-reading     bucket 1,840 · read pauses today 41 s · 2.1 MB of credit in flight
+reading     bucket 1,840 · read pauses today 41 s · 2.1 MB of history in flight
 cold        6.2 MB (live and history at most 32 MB each)
 wanted      0 ids
 written     2027-05-12 08:53:58 UTC

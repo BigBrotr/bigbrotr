@@ -662,7 +662,7 @@ const HOSTED_LOG: &str = r#"{"addr":"127.0.0.1:35385","level":"info","msg":"metr
 {"level":"info","msg":"collect starts","relays":2,"target":"bigbrotr::collect","ts":"2026-12-17T18:23:19.919Z"}
 {"level":"debug","msg":"session open","session.id":1000,"session.method":"live","session.relay":1,"target":"bigbrotr_net::actor","ts":"2026-12-17T18:23:19.926Z"}
 {"level":"debug","msg":"session open","session.id":1001,"session.method":"live","session.relay":2,"target":"bigbrotr_net::actor","ts":"2026-12-17T18:23:19.927Z"}
-{"bulk":"may_start","credit":5828327,"disk":"none","epoch_ms":"2000","level":"info","live":"reading","msg":"governor","reason":"+5% (calm: parts 4, merges 0.00, chain 0.00)","target":"bigbrotr_store::governor","ts":"2026-12-17T18:23:19.946Z"}
+{"bulk":"may_start","disk":"none","disk_free":400000000000,"history":"goes","level":"info","msg":"governor","parts":4,"target":"bigbrotr_store::governor","ts":"2026-12-17T18:23:19.946Z"}
 {"chain_ms":14,"epoch.id":1,"level":"debug","msg":"epoch acknowledged","rows":2,"target":"bigbrotr_store::writer","ts":"2026-12-17T18:23:21.936Z"}
 {"chain_ms":39,"epoch.id":2,"level":"debug","msg":"epoch acknowledged","rows":4000,"target":"bigbrotr_store::writer","ts":"2026-12-17T18:23:23.963Z"}
 {"found":1000,"level":"debug","messages":1000,"msg":"session end","session.id":1001,"session.method":"live","session.relay":2,"status":"ok","target":"bigbrotr_net::actor","ts":"2026-12-17T18:23:24.060Z"}
@@ -699,7 +699,7 @@ fn status_line_check() {
     };
     let governor = |i: u64| {
         format!(
-            r#"{{"bulk":"may_start","credit":{i},"disk":"none","epoch_ms":"2000","level":"info","live":"reading","msg":"governor","reason":"+5% (calm)","target":"bigbrotr_store::governor","ts":"2026-12-17T18:23:2{i}Z"}}"#
+            r#"{{"bulk":"may_start","disk":"none","disk_free":400000000000,"history":"goes","level":"info","msg":"governor","parts":{i},"target":"bigbrotr_store::governor","ts":"2026-12-17T18:23:2{i}Z"}}"#
         )
     };
     // With the one of the hosted log: a warning per lookup, one per session, and a governor line per tick.

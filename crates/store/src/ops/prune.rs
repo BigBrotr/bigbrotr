@@ -1,6 +1,7 @@
 //! `bigbrotr prune` (docs/spec/cli.md#prune, docs/spec/config.md#prune, docs/spec/data.md#prune): each form runs the
 //! steps of docs/spec/data.md#prune-restart under the advisory lock `prune`. `--before YYYY-MM` drops the whole
-//! `created_at` months before a month from `copy_changes` and `events` (this module), but for the newest versions that say how a person stands now (`present`);
+//! `created_at` months before a month from `copy_changes` and `events` (this module), which are partitions of their own,
+//! so the kinds of `STANDING` stay, every version of them;
 //! `--provenance --before` drops the months of `copy_changes` only
 //! (`provenance`); `--kinds`, `--author` and `--id` delete the events that they find by their keys, with their
 //! copies (`keys`); `--import` deletes the copies of one import run and the events that only it brought (`import`); `--kinds --to lean|meta` writes the rows of each kind again at a poorer level
@@ -15,12 +16,11 @@
 pub mod author;
 mod import;
 pub(super) mod kept;
-mod keys;
+pub(crate) mod keys;
 mod kinds;
 mod level;
 mod marked;
 mod past;
-mod present;
 mod provenance;
 mod room;
 pub mod statistics;
@@ -42,10 +42,11 @@ pub(crate) use self::keys::Select;
 use self::statistics::Seen;
 use super::backup::manifest;
 use super::{APPLY, Hooks, LOCATORS, bulk};
-use crate::calendar::{BEFORE_2020, FROM_2040, date, partition_name};
+use crate::calendar::date;
 use crate::disk_sync::Since;
 use crate::locator::Incomplete;
 use crate::locator::Locator;
+use crate::partition::{self, BEFORE_2020, FROM_2040, any_of};
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
 use crate::pg::rows::part_snapshot;
@@ -441,16 +442,15 @@ pub struct PruneDoc {
     /// A drop (`months`, `provenance`): the `created_at` months it removes, as the partition values `YYYYMM`; 0 is
     /// every `created_at` before 2020. These are the months of the `prune_log` row: the `removed` marker. The other
     /// forms: the partitions in which they remove or rewrite rows, which maintain compacts; 1 is every `created_at`
-    /// from 2040.
+    /// from 2040, 2 the kinds 0, 3, 5, 62 and 10002.
     pub months: Vec<u32>,
     /// The events that `import`, `kind`, `author` and `id` remove and `level` rewrites, each id once; `null` for a drop.
     pub events: Option<u64>,
-    /// Rows removed: of a drop those of its partitions before any merge, without what stays; its plan counts the events, and
-    /// the copies in their proportion, an estimate; of the other forms each key once. `level`: the
+    /// Rows removed: of a drop those of its partitions before any merge; of the other forms each key once. `level`: the
     /// richer rows deleted, with `--marked` the lowered rows written.
     pub rows: u64,
-    /// A drop: bytes on disk of its partitions, in the proportion of the rows that go, an estimate where some stay. The
-    /// other forms: the bytes that the compaction of their partitions frees, an estimate.
+    /// A drop: bytes on disk of its partitions. The other forms: the bytes that the compaction of their partitions
+    /// frees, an estimate.
     pub bytes: u64,
     /// The backup that still holds what goes; `null` with no complete backup: it is gone for good.
     pub held: Option<HeldDoc>,
@@ -724,44 +724,26 @@ async fn keep_hooked(store: &Store, month: Month, mut hooks: Hooks<'_, u8>) -> R
     })
 }
 
-/// What a removal takes of one month.
+/// What a removal of one month takes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Goes {
-    /// The rows of `events` that go.
+    /// The rows of `events`.
     pub events: u64,
-    /// The bytes on disk that go, of every table of a month: an estimate where some rows stay (`present::goes`).
+    /// The bytes on disk, of `events` and of the copies.
     pub bytes: u64,
-    /// The month holds an event that history does not ask below its bottom (docs/spec/collect.md#present-state).
-    pub is_history: bool,
 }
 
-/// What `keep` would take of each of `months`, from one plan: a month of which nothing goes is not there.
-pub async fn goes(store: &Store, months: &[Month]) -> Result<BTreeMap<Month, Goes>, Error> {
-    let mut taken: BTreeMap<Month, Goes> = BTreeMap::new();
-    let values: Vec<u32> = months.iter().map(|m| m.value()).collect();
-    let mut of_months = parts(store, &TABLES).await?;
-    of_months.retain(|p| values.contains(&p.value));
-    if of_months.is_empty() {
-        return Ok(taken);
-    }
-    let history = present::with_history(store, &values).await?;
-    for part in present::goes(store, of_months).await? {
-        let month = taken.entry(Month::of_value(part.value)).or_default();
-        month.bytes += part.bytes;
-        month.events += if part.table == "events" { part.rows } else { 0 };
-        month.is_history |= history.contains(&part.value);
-    }
-    Ok(taken)
-}
-
-/// The bytes on disk of each month of the record, of every table that a removal takes whole months of. The partitions
-/// before 2020 and from 2040 are no months.
-pub async fn month_bytes(store: &Store) -> Result<BTreeMap<Month, u64>, Error> {
-    let mut months = BTreeMap::new();
+/// What `keep` would take of each month of the record. The partitions before 2020 and from 2040 are no months, nor is
+/// that of the kinds of `STANDING`.
+pub async fn months(store: &Store) -> Result<BTreeMap<Month, Goes>, Error> {
+    let mut months: BTreeMap<Month, Goes> = BTreeMap::new();
     for part in parts(store, &TABLES).await? {
-        if part.value != BEFORE_2020 && part.value != FROM_2040 {
-            *months.entry(Month::of_value(part.value)).or_default() += part.bytes;
-        }
+        let Some(month) = partition::month(part.value) else {
+            continue;
+        };
+        let goes = months.entry(month).or_default();
+        goes.bytes += part.bytes;
+        goes.events += if part.table == "events" { part.rows } else { 0 };
     }
     Ok(months)
 }
@@ -770,14 +752,10 @@ pub async fn month_bytes(store: &Store) -> Result<BTreeMap<Month, u64>, Error> {
 /// the 3 newest calendar months, and the 3 newest months that the record holds. Both, because a stored event can be
 /// dated in the future, and a record that stood still for a year still has its newest months.
 fn first_kept(today: Month, stored: impl Iterator<Item = u32>) -> Month {
-    let mut held: Vec<u32> = stored
-        .filter(|v| *v != BEFORE_2020 && *v != FROM_2040)
-        .collect();
-    held.sort_unstable_by(|a, b| b.cmp(a));
-    held.dedup();
-    let newest = held.iter().take(NEWEST).next_back();
+    let held: BTreeSet<Month> = stored.filter_map(partition::month).collect();
+    let newest = held.into_iter().rev().take(NEWEST).next_back();
     let calendar = (1..NEWEST).fold(today, |m, _| m.previous()).min(LAST);
-    newest.map_or(calendar, |v| calendar.min(Month::of_value(*v)))
+    newest.map_or(calendar, |month| calendar.min(month))
 }
 
 /// Finishes the actions that stopped in the middle, with the wait `bound` of a test and none of its halts: those are
@@ -1298,11 +1276,10 @@ impl Plan {
         Ok(plans)
     }
 
-    /// What `keep` of `month` removes: the partition of the month in `events` and `COPIES`, but for what stays.
+    /// What `keep` of `month` removes: the partition of the month in `events` and `COPIES`.
     async fn keep(store: &Store, month: Month) -> Result<Plan, Error> {
         let mut gone = parts(store, &TABLES).await?;
         gone.retain(|p| p.value == month.value());
-        let gone = present::goes(store, gone).await?;
         Ok(Plan {
             form: (!gone.is_empty()).then(|| Form::Keep(month.value())),
             months: gone.first().map(|p| p.value).into_iter().collect(),
@@ -1315,10 +1292,7 @@ impl Plan {
     /// What a drop before `month` removes, from the active parts of `system.parts`.
     async fn months(store: &Store, month: Month) -> Result<Plan, Error> {
         let mut gone = parts(store, &TABLES).await?;
-        gone.retain(|p| {
-            p.value == BEFORE_2020 || (p.value != FROM_2040 && p.value < month.value())
-        });
-        let gone = present::goes(store, gone).await?;
+        gone.retain(|p| is_before(p.value, month));
         // The months of the marker run without a hole from the oldest month removed to the month before `month`, so
         // the first month kept is the one after the last month of the row: a restart reads it from there.
         let oldest = gone.iter().map(|p| p.value.max(FIRST.value())).min();
@@ -1343,13 +1317,9 @@ impl Plan {
     }
 }
 
-/// The first month kept by an action whose marker holds `months`: the month after its last one.
-fn kept_from(months: &[u32]) -> Option<Month> {
-    match months.iter().max() {
-        None => None,
-        Some(&BEFORE_2020) => Some(FIRST),
-        Some(&v) => Some(Month::of_value(v).next()),
-    }
+/// Whether a drop before `month` takes the partition `p`.
+fn is_before(p: u32, month: Month) -> bool {
+    p == BEFORE_2020 || partition::month(p).is_some_and(|m| m < month)
 }
 
 /// The active parts of one partition of a table, summed.
@@ -1915,10 +1885,9 @@ impl Form {
         !matches!(self, Form::Provenance(_) | Form::Level(_) | Form::Marked(_))
     }
 
-    /// A form that names events by key: step 1 writes them into `prune_keys`, and the end deletes them. Those of a form by
-    /// month are the ones that stay (`present`).
+    /// A form that names events by key: step 1 writes them into `prune_keys`, and the end deletes them.
     fn has_keys(&self) -> bool {
-        !matches!(self, Form::Provenance(_) | Form::Level(_))
+        matches!(self, Form::Keys(_) | Form::Import(_) | Form::Marked(_))
     }
 
     /// The run of `--import`.
@@ -1963,7 +1932,7 @@ impl Form {
     fn describe(&self) -> String {
         match self {
             Form::Months(months) => format!("months {}", span(months)),
-            Form::Keep(month) => format!("keep {}", partition_name(*month)),
+            Form::Keep(month) => format!("keep {}", partition::name(*month)),
             Form::Provenance(months) => format!("provenance {}", span(months)),
             Form::Keys(select) => select.describe(),
             Form::Import(undo) => format!("import {}", undo.import),
@@ -2221,15 +2190,6 @@ async fn remove(
     if let Some(import) = run.form.import() {
         import::cut_off(store, lock, run.id, import).await?;
     }
-    if matches!(
-        (&run.form, run.step),
-        (Form::Months(_) | Form::Keep(_), 1 | 2)
-    ) {
-        // A stop freed the pause of collect, and the keys lack the newer versions that it wrote since; a restore brings no
-        // key back. `events` holds every version until step 3.
-        present::write(store, lock, run.id, &run.form).await?;
-        present::name(store, lock, run.id).await?;
-    }
     for step in run.step + 1..=3 {
         if step == 1 && !run.form.has_keys() {
             continue;
@@ -2247,10 +2207,6 @@ async fn remove(
 /// Step `step` of `run`: the rows it removed.
 async fn work(store: &Store, lock: &Lock, run: &mut Run, step: u8) -> Result<u64, Stop> {
     Ok(match (&run.form, step) {
-        (Form::Months(_) | Form::Keep(_), 1) => {
-            present::write(store, lock, run.id, &run.form).await?;
-            0
-        }
         (Form::Keys(select), 1) => {
             keys::write(store, lock, run.id, *select).await?;
             0
@@ -2263,11 +2219,8 @@ async fn work(store: &Store, lock: &Lock, run: &mut Run, step: u8) -> Result<u64
             marked::write(store, lock, run.id, *to).await?;
             0
         }
-        (Form::Months(_) | Form::Keep(_), 2) => {
-            present::leave(store, lock, (run.id, &run.form), COPIES.0).await?
-        }
-        (Form::Provenance(months), 2) => {
-            drop_partitions(store, lock, COPIES.0.as_str(), months).await?
+        (Form::Months(_) | Form::Keep(_) | Form::Provenance(_), 2) => {
+            drop_partitions(store, lock, COPIES.0.as_str(), run.form.months()).await?
         }
         (Form::Keys(_), 2) => keys::pointers(store, lock, run.id).await?,
         (Form::Import(undo), 2) => import::pointers(store, lock, undo.import).await?,
@@ -2286,7 +2239,7 @@ async fn work(store: &Store, lock: &Lock, run: &mut Run, step: u8) -> Result<u64
         // The row says step 3 right after the drop, before the delete of `torn`: a restart from step 3 does not drop
         // the partitions again, so it keeps the rows that collect wrote into them since.
         (Form::Months(_) | Form::Keep(_), _) => {
-            present::leave(store, lock, (run.id, &run.form), Table::Events).await?
+            drop_partitions(store, lock, Table::Events.as_str(), run.form.months()).await?
         }
         (Form::Provenance(_) | Form::Marked(_), _) => 0,
         (Form::Keys(_), _) => keys::events(store, lock, run.id).await?,
@@ -2300,8 +2253,7 @@ async fn end(store: &Store, lock: &Lock, run: &mut Run) -> Result<Vec<u32>, Stop
     Ok(match &run.form {
         Form::Months(_) | Form::Keep(_) => {
             let months = run.form.months().to_vec();
-            let kept = kept_from(&months).unwrap_or(FIRST);
-            run.rows += torn(store, lock, run, kept).await?;
+            run.rows += torn(store, lock, &months).await?;
             months
         }
         Form::Keys(_) => {
@@ -2364,23 +2316,13 @@ async fn drop_partitions(
 /// until `finish_running` pauses it again: a copy of a body that step 3 then drops. A lightweight
 /// delete removes them; it is idempotent, so a restart from step 3 runs it again. Returns the rows removed, each key
 /// once.
-async fn torn(store: &Store, lock: &Lock, run: &Run, kept: Month) -> Result<u64, Error> {
-    let from = if run.form.months().contains(&BEFORE_2020) {
-        0
-    } else {
-        run.form
-            .months()
-            .iter()
-            .min()
-            .map_or(kept.start_s(), |v| Month::of_value(*v).start_s())
-    };
-    let window = format!(
-        "created_at >= {from} AND created_at < {to} AND (created_at, id) NOT IN \
-         (SELECT created_at, id FROM events WHERE created_at >= {from} AND created_at < {to})",
-        to = kept.start_s()
+async fn torn(store: &Store, lock: &Lock, months: &[u32]) -> Result<u64, Error> {
+    let removed = any_of(months.iter().copied());
+    let rows = format!(
+        "{removed} AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {removed})"
     );
     let (table, key) = COPIES;
-    delete_marked(store, lock, table, &window, key, Beside::Nobody).await
+    delete_marked(store, lock, table, &rows, key, Beside::Nobody).await
 }
 
 /// Who writes the table while a delete runs. A row that is left after it says that the delete was not made only where
@@ -2461,23 +2403,6 @@ async fn queue_rebuilds(
     Ok(names)
 }
 
-/// The `created_at` of the partition `p` of `events` and `COPIES`: before 2020, from 2040, or one month
-/// (docs/spec/data.md#partitions).
-pub(crate) fn window(p: u32) -> String {
-    match p {
-        BEFORE_2020 => "created_at < 1577836800".to_owned(),
-        FROM_2040 => "created_at >= 2208988800".to_owned(),
-        _ => {
-            let m = Month::of_value(p);
-            format!(
-                "created_at >= {} AND created_at < {}",
-                m.start_s(),
-                m.next().start_s()
-            )
-        }
-    }
-}
-
 /// `2024-11 → 2024-12`, `before 2020 → 2020-03`, `2024-11`.
 fn span(months: &[u32]) -> String {
     // The partition from 2040 is the last of the months, though its value is 1.
@@ -2486,8 +2411,8 @@ fn span(months: &[u32]) -> String {
         months.iter().min_by_key(order),
         months.iter().max_by_key(order),
     ) {
-        (Some(&a), Some(&b)) if a == b => partition_name(a),
-        (Some(&a), Some(&b)) => format!("{} → {}", partition_name(a), partition_name(b)),
+        (Some(&a), Some(&b)) if a == b => partition::name(a),
+        (Some(&a), Some(&b)) => format!("{} → {}", partition::name(a), partition::name(b)),
         _ => "none".to_owned(),
     }
 }
@@ -2497,21 +2422,21 @@ mod tests {
     use clap::Parser;
 
     use super::{
-        Action, Args, FIRST, Form, History, KindList, Level, Month, Poorer, Rewrite, Select,
-        collected, first_kept, kept_from, refuse, span,
+        Action, Args, Form, History, KindList, Level, Month, Poorer, Rewrite, Select, collected,
+        first_kept, is_before, refuse, span,
     };
     use crate::Error;
     use bigbrotr_core::nip19::{self, Input};
     use bigbrotr_core::{EventId, PubKey};
 
-    // Property: the first month kept is the month after the last month of the marker; the partition before 2020 keeps
-    // 2020-01; a span names the overflow partitions in their order. Source of truth: the months that the plan writes,
-    // without a hole up to the month before --before, and docs/spec/data.md#partitions.
+    // Property: a drop before a month takes the months before it and the time before 2020, and never the time from 2040
+    // or the kinds that stand apart, whose values are below that of every month; a span names its ends in the order of
+    // time. Source of truth: the partitions, by hand.
     #[test]
-    fn kept_after_the_marker() {
-        assert_eq!(kept_from(&[202_411, 202_412]), Month::parse("2025-01").ok());
-        assert_eq!(kept_from(&[0]), Some(FIRST));
-        assert_eq!(kept_from(&[]), None);
+    fn what_a_drop_takes() {
+        let month = Month::parse("2024-12").unwrap();
+        let took = [0, 1, 2, 202_001, 202_411, 202_412, 202_501].map(|p| is_before(p, month));
+        assert_eq!(took, [true, false, false, true, true, false, false]);
         assert_eq!(span(&[0, 202_001, 202_002]), "before 2020 → 2020-02");
         assert_eq!(span(&[202_411, 1]), "2024-11 → from 2040");
         assert_eq!(span(&[1]), "from 2040");
@@ -2519,9 +2444,9 @@ mod tests {
 
     // Property: the first month that `keep` never removes is the older one of the third newest calendar month and the
     // third newest month of the record: with a record up to today, with one that stopped long ago, with one that holds
-    // events of the future, with fewer than 3 months, and over a turn of the year. The partitions before 2020 and from
-    // 2040 are no months. Source of truth: docs/spec/config.md#keep ("the 3 newest months are never removed"; "the two
-    // overflow partitions … are never touched"), the months written out here.
+    // events of the future, with fewer than 3 months, and over a turn of the year. The partitions before 2020, from
+    // 2040 and of the kinds that stand apart are no months. Source of truth: docs/spec/config.md#keep ("the 3 newest
+    // months are never removed"; "the two overflow partitions … are never touched"), the months written out here.
     #[test]
     fn newest_months_of_keep() {
         for (today, stored, first) in [
@@ -2534,7 +2459,7 @@ mod tests {
             ("2027-05", &[202_411, 202_412, 202_501, 202_502], "2024-12"),
             ("2027-05", &[202_705, 203_001, 203_002, 203_003], "2027-03"),
             ("2027-05", &[202_501, 202_501, 202_502], "2025-01"),
-            ("2027-05", &[0, 1, 202_704, 202_705], "2027-03"),
+            ("2027-05", &[0, 1, 2, 202_704, 202_705], "2027-03"),
             ("2027-05", &[], "2027-03"),
             ("2041-06", &[1, 203_910, 203_911, 203_912], "2039-10"),
         ] {

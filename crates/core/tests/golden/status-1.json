@@ -66,11 +66,9 @@
         "repeated_bodies_share": 0.0
       },
       "governor": {
-        "credit_share": 0.0,
-        "parts_max": 87,
-        "merge_pool_share": 0.31,
-        "wanted": 12408,
-        "delayed_inserts": 0
+        "history": "disk",
+        "history_since_ms": 1815033480000,
+        "parts_max": 87
       },
       "history": {
         "received_events": 1911402733,
@@ -85,7 +83,7 @@
           "relay_wait": 159,
           "memory": 0,
           "sockets": 0,
-          "credit": 433,
+          "history": 433,
           "own_fault": 0,
           "own_fault_clock": 0,
           "own_fault_path": 0
@@ -261,14 +259,14 @@
       "doc": "https://bigbrotr.com/docs/0.6/alerts#disk-low"
     },
     {
-      "name": "HistoryCreditZero",
+      "name": "HistoryWaits",
       "severity": "warn",
       "since_ms": 1815033480000,
-      "value": "history speed 0 %",
+      "value": "history waits for free disk",
       "fix": [
         "bigbrotr status history"
       ],
-      "doc": "https://bigbrotr.com/docs/0.6/alerts#history-credit-zero"
+      "doc": "https://bigbrotr.com/docs/0.6/alerts#history-waits"
     },
     {
       "name": "BackupLate",

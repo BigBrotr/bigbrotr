@@ -26,8 +26,8 @@ use bigbrotr_store::ops::prune::{self, Action, History, Poorer};
 pub(crate) fn at_guard(guard: Disk, bulk: Bulk) -> row::Governor {
     row::Governor {
         at: SystemTime::now(),
-        credit: 0,
-        cap: 1,
+        history: row::History::Goes,
+        history_since: SystemTime::now(),
         live: if guard == Disk::Collection {
             Live::Closed
         } else {
@@ -35,14 +35,9 @@ pub(crate) fn at_guard(guard: Disk, bulk: Bulk) -> row::Governor {
         },
         bulk,
         guard,
-        p: None,
-        m: None,
-        l: None,
-        delayed: 0,
+        parts: None,
         rejected: 0,
         disk_free: 1,
-        wanted: 0,
-        reason: "test".to_owned(),
         stages: serde_json::json!({}),
     }
 }
@@ -163,11 +158,10 @@ async fn prune_under_history_guard() {
         (Disk::History, free / 3 * 2, Bulk::Days, "2024-12", "202411"),
         (Disk::Collection, free, Bulk::Stop, "2025-01", "202412"),
     ] {
-        // A busy moment of the merge pool that all tests share gives `pause`.
         let got = gov::go_ahead(db.store(), DiskFreeMin::Bytes(min)).await;
-        assert!([bulk, Bulk::Pause].contains(&got), "{guard:?}: {got:?}");
+        assert_eq!(got, bulk, "{guard:?}");
         let tick = row::read(db.postgres()).await.unwrap().unwrap();
-        assert_eq!(tick.guard, guard, "{}", tick.reason);
+        assert_eq!(tick.guard, guard);
         let doc = prune::before(
             db.store(),
             month(before),
@@ -227,8 +221,8 @@ async fn prune_under_history_guard() {
             .unwrap();
         assert!(doc.ok, "{action:?}: {doc:?}");
         let tick = row::read(db.postgres()).await.unwrap().unwrap();
-        assert_eq!(tick.guard, Disk::History, "{action:?}: {}", tick.reason);
-        assert_ne!(tick.bulk, Bulk::MayStart, "{action:?}: {}", tick.reason);
+        assert_eq!(tick.guard, Disk::History, "{action:?}");
+        assert_ne!(tick.bulk, Bulk::MayStart, "{action:?}");
     }
     let states: Vec<String> = log(&db).await.into_iter().map(|r| r.3).collect();
     assert_eq!(states, ["done", "done"]);
@@ -279,12 +273,7 @@ async fn prune_alone_stops_at_the_collection_guard() {
             "{text}"
         );
         let tick = row::read(db.postgres()).await.unwrap().unwrap();
-        assert_eq!(
-            (tick.guard, tick.bulk),
-            (Disk::Collection, Bulk::Stop),
-            "{}",
-            tick.reason
-        );
+        assert_eq!((tick.guard, tick.bulk), (Disk::Collection, Bulk::Stop));
         assert!(tick.stages.get("collect").is_none(), "{}", tick.stages);
     };
     for action in [to_lean(), author.clone()] {

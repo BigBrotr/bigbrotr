@@ -788,7 +788,7 @@ async fn rows_written_during_the_backup() {
     let off_from_ms = (i64::from(cut) + 1) * 86_400_000;
     for sql in [
         format!(
-            "INSERT INTO prune_kept SELECT {cut}, {}, unhex('{}')",
+            "INSERT INTO prune_kept SELECT 202412, {cut}, {}, unhex('{}')",
             kept.created_at,
             hex::encode(kept.id.0)
         ),

@@ -1,8 +1,7 @@
-//! Property: the byte permits of docs/spec/flow.md#permits. Every byte taken returns; a pool never holds more than
-//! its size (history: more than the credit at the time of a take); history never takes from live; a credit of 0
-//! blocks history only, and a change of the credit wakes a waiting history take; a split moves bytes inside one pool at any credit;
-//! the permit that a `Received` carries comes back whole once its copy is admitted, shrunk and dropped.
-//! Source of truth: a model of the pools kept by the test (the bytes it asked for), not the numbers of `Pool`.
+//! Property: the byte permits. Every byte taken returns; a pool never holds more than its size; history never takes from
+//! live; while history waits its pool gives nothing, the others go on, and what it gave is read to its end; the permit
+//! that a `Received` carries comes back whole once its copy is admitted, shrunk and dropped. Source of truth: a model of
+//! the pools kept by the test (the bytes it asked for), not the numbers of `Pool`.
 
 // clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -16,70 +15,58 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::task::{Context, Poll, Wake, Waker};
 
-use bigbrotr_core::permit::{Permit, Pool, PoolKind};
+use bigbrotr_core::metrics::PermitMetrics;
+use bigbrotr_core::permit::{NoPermit, Permit, Pool, PoolKind};
 use bigbrotr_core::verify::{Check, admit};
 use bigbrotr_core::{KindPolicy, Level, Method, Received, RelayId};
 use common::{MAX_EVENT_SIZE, Signer};
 use prometheus_client::registry::Registry;
 use proptest::prelude::*;
 
-const KINDS: [PoolKind; 3] = [PoolKind::Live, PoolKind::History, PoolKind::Message];
+const KINDS: [PoolKind; 5] = [
+    PoolKind::Live,
+    PoolKind::History,
+    PoolKind::OldLive,
+    PoolKind::OldHistory,
+    PoolKind::Message,
+];
 const LIVE: u64 = 1_000;
 const HISTORY_CAP: u64 = 2_000;
+const OLD: u64 = 800;
 const MESSAGE: u64 = 500;
+
+/// The pools of the sizes above.
+fn pools(metrics: &PermitMetrics) -> Pool {
+    let pool = Pool::with_metrics(LIVE, HISTORY_CAP, MESSAGE, metrics);
+    pool.resize(LIVE, HISTORY_CAP, OLD);
+    pool
+}
 
 #[derive(Clone, Debug)]
 enum Op {
     Take(usize, u64),
+    Grow(usize, u64),
     Shrink(usize, u64),
     Split(usize, u64),
     Drop(usize),
-    Credit(u64),
+    Goes(bool),
 }
 
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
-        (0..3usize, 0..1_200u64).prop_map(|(k, b)| Op::Take(k, b)),
+        (0..KINDS.len(), 0..1_200u64).prop_map(|(k, b)| Op::Take(k, b)),
+        (any::<usize>(), 0..1_200u64).prop_map(|(i, b)| Op::Grow(i, b)),
         (any::<usize>(), 0..1_200u64).prop_map(|(i, b)| Op::Shrink(i, b)),
         (any::<usize>(), 0..1_200u64).prop_map(|(i, b)| Op::Split(i, b)),
         any::<usize>().prop_map(Op::Drop),
-        (0..3_000u64).prop_map(Op::Credit),
+        any::<bool>().prop_map(Op::Goes),
     ]
 }
 
-/// The permits of the spot checks at credit 0 (docs/spec/collect.md#spot-checks) stay inside the history cap, which the
-/// memory of collect counts whole: 400 walks that stop at once, each with a permit of 50 kB for its check, get what the
-/// pages in flight leave of the cap and not a byte more, and live and the message pool lose nothing. No other take gets
-/// room by it. Source of truth: the sums of the test.
-#[test]
-fn checks_past_the_credit_stay_inside_the_cap() {
-    const CAP: u64 = 60_000_000;
-    const CHECK: u64 = 50_000;
-    let pool = Pool::new(LIVE, CAP, MESSAGE);
-    pool.credit().set(CAP);
-    let pages = pool.try_take(PoolKind::History, 45_020_000).unwrap();
-    pool.credit().set(0);
-    let checks: Vec<Permit> = (0..400)
-        .map_while(|_| pool.try_take_past_credit(CHECK))
-        .collect();
-    assert_eq!(checks.len(), 299, "(60,000,000 - 45,020,000) / 50,000");
-    assert_eq!(pool.in_use(PoolKind::History), pages.bytes() + 299 * CHECK);
-    assert!(pool.try_take(PoolKind::History, 1).is_none(), "no credit");
-    assert!(pool.try_take_past_credit(CAP).is_none());
-    assert!(pool.try_take_past_credit(u64::MAX).is_none());
-    assert_eq!(pool.in_use(PoolKind::Live), 0);
-    assert!(pool.try_take(PoolKind::Live, LIVE).is_some());
-    drop(pages);
-    let more = pool.try_take_past_credit(CHECK);
-    assert_eq!(more.map(|p| p.bytes()), Some(CHECK), "the room came back");
-    drop(checks);
-    assert_eq!(pool.in_use(PoolKind::History), 0);
-}
-
-/// The pools as the test sees them: what each held permit asked for, and the credit last set.
+/// The pools as the test sees them: what each held permit asked for, and whether history goes.
 struct Model {
     held: Vec<(PoolKind, u64)>,
-    credit: u64,
+    goes: bool,
 }
 
 impl Model {
@@ -91,16 +78,17 @@ impl Model {
             .sum()
     }
 
-    fn limit(&self, kind: PoolKind) -> u64 {
-        match kind {
-            PoolKind::Live => LIVE,
-            PoolKind::History => self.credit,
-            PoolKind::Message => MESSAGE,
-        }
-    }
-
+    /// A sum past `u64::MAX` never fits.
     fn fits(&self, kind: PoolKind, bytes: u64) -> bool {
-        self.used(kind) + bytes <= self.limit(kind)
+        let size = match kind {
+            PoolKind::Live => LIVE,
+            PoolKind::History if !self.goes => return false,
+            PoolKind::History => HISTORY_CAP,
+            PoolKind::OldLive | PoolKind::OldHistory => OLD,
+            PoolKind::Message => MESSAGE,
+        };
+        let all = self.used(kind).checked_add(bytes);
+        all.is_some_and(|all| all <= size)
     }
 }
 
@@ -109,10 +97,9 @@ proptest! {
 
     #[test]
     fn bytes_conserved(ops in proptest::collection::vec(op(), 0..200)) {
-        let pool = Pool::new(LIVE, HISTORY_CAP, MESSAGE);
-        let credit = pool.credit();
+        let pool = pools(&PermitMetrics::default());
         let mut permits: Vec<Permit> = Vec::new();
-        let mut model = Model { held: Vec::new(), credit: 0 };
+        let mut model = Model { held: Vec::new(), goes: false };
         for op in ops {
             match op {
                 Op::Take(k, bytes) => {
@@ -125,14 +112,20 @@ proptest! {
                         model.held.push((kind, bytes));
                     }
                 }
+                Op::Grow(i, bytes) if !permits.is_empty() => {
+                    let i = i % permits.len();
+                    let fits = model.fits(model.held[i].0, bytes);
+                    prop_assert_eq!(permits[i].grow(bytes), fits);
+                    model.held[i].1 += if fits { bytes } else { 0 };
+                }
                 Op::Shrink(i, bytes) if !permits.is_empty() => {
                     let i = i % permits.len();
                     permits[i].shrink_to(bytes);
                     model.held[i].1 = model.held[i].1.min(bytes);
                 }
                 Op::Split(i, bytes) if !permits.is_empty() => {
-                    // A split moves bytes between two permits of one pool: it fits whatever the credit, when the
-                    // permit holds that many.
+                    // A split moves bytes between two permits of one pool: it fits when the permit holds that many, also
+                    // while history waits.
                     let i = i % permits.len();
                     let (kind, held) = model.held[i];
                     let part = permits[i].split(bytes);
@@ -148,11 +141,12 @@ proptest! {
                     drop(permits.swap_remove(i));
                     model.held.swap_remove(i);
                 }
-                Op::Credit(bytes) => {
-                    model.credit = bytes.min(HISTORY_CAP);
-                    prop_assert_eq!(credit.set(bytes), model.credit);
+                Op::Goes(goes) => {
+                    model.goes = goes;
+                    pool.let_history(goes);
+                    prop_assert_eq!(pool.history_goes(), goes);
                 }
-                Op::Shrink(..) | Op::Split(..) | Op::Drop(_) => {}
+                Op::Grow(..) | Op::Shrink(..) | Op::Split(..) | Op::Drop(_) => {}
             }
             for kind in KINDS {
                 prop_assert_eq!(pool.in_use(kind), model.used(kind), "{:?}", kind);
@@ -186,7 +180,7 @@ fn counting_waker() -> (Arc<Count>, Waker) {
 #[test]
 fn live_never_lends_to_history() {
     let pool = Pool::new(100, 100, 100);
-    pool.credit().set(100);
+    pool.let_history(true);
 
     // History full: one byte more fails while live and the message pool are empty.
     let history = pool.try_take(PoolKind::History, 100).unwrap();
@@ -194,7 +188,7 @@ fn live_never_lends_to_history() {
     assert_eq!(pool.in_use(PoolKind::Live), 0);
     drop(history);
 
-    // Live full: history still has its whole credit, and live gets nothing from it.
+    // Live full: history still has its whole pool, and live gets nothing from it.
     let live = pool.try_take(PoolKind::Live, 100).unwrap();
     assert!(pool.try_take(PoolKind::Live, 1).is_none());
     let history = pool.try_take(PoolKind::History, 100).unwrap();
@@ -211,181 +205,54 @@ fn live_never_lends_to_history() {
     }
 }
 
+/// Property: history waits at the start and whenever it is told to. Then a take of it ends at once and says why, as does one
+/// that waited for room, while the other pools give as before; what it holds stays out. One larger than the pool ends too.
 #[test]
-fn credit_zero_blocks_history_only() {
+fn history_that_waits_ends_each_take() {
     let pool = Pool::new(1_000, 1_000, 1_000);
-    let credit = pool.credit();
-    assert_eq!(credit.get(), 0, "the credit starts at 0");
-
-    // At credit 0 a history take fails while a live take of the same size succeeds.
-    assert!(pool.try_take(PoolKind::History, 300).is_none());
-    let live = pool.try_take(PoolKind::Live, 300).unwrap();
-    let message = pool.try_take(PoolKind::Message, 300).unwrap();
-
-    // A waiting history take is woken by a rise of the credit, and then takes.
     let (count, waker) = counting_waker();
     let mut cx = Context::from_waker(&waker);
-    assert!(pool.poll_take(PoolKind::History, 300, &mut cx).is_pending());
-    assert!(pool.poll_take(PoolKind::History, 300, &mut cx).is_pending());
-    drop((live, message));
-    assert_eq!(
-        count.0.load(Ordering::SeqCst),
-        0,
-        "live bytes back wake no history take"
-    );
-    credit.set(0);
-    assert_eq!(count.0.load(Ordering::SeqCst), 0, "no rise, no wake");
-    assert_eq!(credit.set(5_000), 1_000, "clamped to the cap");
-    assert_eq!(credit.get(), 1_000, "the clamped value is the credit");
-    assert_eq!(
-        count.0.load(Ordering::SeqCst),
-        1,
-        "one wake for one waiting task"
-    );
-    let Poll::Ready(Some(mut history)) = pool.poll_take(PoolKind::History, 300, &mut cx) else {
-        panic!("the history take fits after the rise");
+    let wakes = || count.0.load(Ordering::SeqCst);
+    let waits = |p| matches!(p, Poll::Ready(Err(NoPermit::HistoryWaits)));
+    assert!(waits(pool.poll_take(PoolKind::History, 1, &mut cx)));
+    let others = [PoolKind::Live, PoolKind::Message].map(|kind| pool.try_take(kind, 1_000));
+    assert!(others.iter().all(Option::is_some));
+
+    pool.let_history(true);
+    let Poll::Ready(Ok(held)) = pool.poll_take(PoolKind::History, 1_000, &mut cx) else {
+        panic!("the whole pool fits");
     };
-
-    // A credit below the bytes in flight revokes nothing and blocks new takes.
-    credit.set(100);
-    assert_eq!(history.bytes(), 300);
-    assert_eq!(pool.in_use(PoolKind::History), 300);
-    assert!(pool.try_take(PoolKind::History, 1).is_none());
-    assert!(pool.poll_take(PoolKind::History, 1, &mut cx).is_pending());
-
-    // Bytes that come back wake the waiter; the take fits once in-use is under the credit again.
-    history.shrink_to(50);
-    assert_eq!(count.0.load(Ordering::SeqCst), 2);
-    let Poll::Ready(Some(small)) = pool.poll_take(PoolKind::History, 50, &mut cx) else {
-        panic!("50 + 50 fits a credit of 100");
-    };
-    drop((history, small));
-    assert_eq!(pool.in_use(PoolKind::History), 0);
-
-    // A request larger than the cap never fits: no wait.
     assert!(matches!(
         pool.poll_take(PoolKind::History, 1_001, &mut cx),
-        Poll::Ready(None)
+        Poll::Ready(Err(NoPermit::TooLarge))
     ));
-
-    // A request of exactly the cap can fit: it waits for the credit, and takes once the credit is the cap.
-    assert!(
-        pool.poll_take(PoolKind::History, 1_000, &mut cx)
-            .is_pending()
-    );
-    credit.set(1_000);
-    let Poll::Ready(Some(whole)) = pool.poll_take(PoolKind::History, 1_000, &mut cx) else {
-        panic!("a take of the whole cap fits a credit equal to the cap");
-    };
-    assert_eq!(pool.in_use(PoolKind::History), 1_000);
-    drop(whole);
-}
-
-/// A waiter that must end at credit 0 (a `REQ` walk that waits for a new permit) holds nothing and waits for more bytes
-/// than the credit; only the drop of the credit can tell it to end, so the drop wakes it.
-/// Source of truth: the wake count of a waker that the test made, against the credit values it set.
-#[test]
-fn credit_drop_wakes_a_history_waiter() {
-    let pool = Pool::new(1_000, 10_000, 1_000);
-    let credit = pool.credit();
-    credit.set(1);
-    let (count, waker) = counting_waker();
-    let mut cx = Context::from_waker(&waker);
-    assert!(
-        pool.poll_take(PoolKind::History, 4_013, &mut cx)
-            .is_pending()
-    );
-    assert_eq!(
-        pool.in_use(PoolKind::History),
-        0,
-        "the waiter holds nothing"
-    );
-
-    credit.set(0);
-    assert_eq!(
-        count.0.load(Ordering::SeqCst),
-        1,
-        "the drop wakes the waiter"
-    );
-    credit.set(0);
-    assert_eq!(count.0.load(Ordering::SeqCst), 1, "no change, no wake");
-
-    // A hostile value is clamped to the cap; the drop from the cap back to 0 is a change and wakes the waiter.
-    assert!(
-        pool.poll_take(PoolKind::History, 20_000, &mut cx)
-            .is_ready()
-    );
-    assert!(
-        pool.poll_take(PoolKind::History, 9_999, &mut cx)
-            .is_pending()
-    );
-    assert_eq!(credit.set(u64::MAX), 10_000);
-    assert_eq!(
-        count.0.load(Ordering::SeqCst),
-        2,
-        "the rise wakes the waiter"
-    );
-    let Poll::Ready(Some(held)) = pool.poll_take(PoolKind::History, 9_999, &mut cx) else {
-        panic!("9,999 B fit a credit of 10,000 B");
-    };
-    assert!(pool.poll_take(PoolKind::History, 2, &mut cx).is_pending());
-    assert_eq!(credit.set(0), 0);
-    assert_eq!(
-        count.0.load(Ordering::SeqCst),
-        3,
-        "the drop from the cap wakes the waiter"
-    );
-    drop(held);
-    assert_eq!(pool.in_use(PoolKind::History), 0);
-}
-
-/// Race: waiters register on other threads, and the governor drops the credit while they wait; each waiter that
-/// registered before the drop is woken once by it, and none takes. Source of truth: one counting waker per thread.
-#[test]
-fn credit_drop_wakes_every_waiter_of_other_threads() {
-    const WAITERS: usize = 8;
-    let pool = Pool::new(1_000, 10_000, 1_000);
-    let credit = pool.credit();
-    credit.set(100);
-    let registered = Arc::new(Barrier::new(WAITERS + 1));
-    let dropped = Arc::new(Barrier::new(WAITERS + 1));
-    let threads: Vec<_> = (0..WAITERS)
-        .map(|_| {
-            let (pool, registered, dropped) = (pool.clone(), registered.clone(), dropped.clone());
-            std::thread::spawn(move || {
-                let (count, waker) = counting_waker();
-                let pending = pool
-                    .poll_take(PoolKind::History, 101, &mut Context::from_waker(&waker))
-                    .is_pending();
-                registered.wait();
-                dropped.wait();
-                (pending, count.0.load(Ordering::SeqCst))
-            })
-        })
-        .collect();
-    registered.wait();
-    credit.set(0);
-    dropped.wait();
-    for thread in threads {
-        assert_eq!(
-            thread.join().unwrap(),
-            (true, 1),
-            "each waiter waits, then wakes once"
-        );
+    // Twice: a task waits once, and one change wakes it once.
+    for _ in 0..2 {
+        assert!(pool.poll_take(PoolKind::History, 1, &mut cx).is_pending());
     }
-    assert_eq!(pool.in_use(PoolKind::History), 0);
+    drop(others);
+    pool.let_history(true);
+    assert_eq!(wakes(), 0, "live bytes and no change wake nobody");
+    pool.let_history(false);
+    assert_eq!(wakes(), 1);
+    assert!(waits(pool.poll_take(PoolKind::History, 1, &mut cx)));
+    assert_eq!(pool.in_use(PoolKind::History), 1_000);
+
+    pool.let_history(true);
+    assert!(pool.poll_take(PoolKind::History, 1, &mut cx).is_pending());
+    drop(held);
+    assert_eq!(wakes(), 2, "the bytes came back");
+    assert!(pool.poll_take(PoolKind::History, 1, &mut cx).is_ready());
 }
 
-/// Property: pools that get smaller take no permit back and give nothing until what is in use fits; the credit stays, at
-/// most at the new cap; a waiter that can never fit any more ends, and one that fits a larger pool gets its bytes; both
-/// gauges of the capacity follow. Source of truth: docs/spec/flow.md#sizes-follow; the bytes by
-/// hand.
+/// Property: pools that get smaller take no permit back and give nothing until what is in use fits; a waiter that can never
+/// fit any more ends, and one that fits a larger pool gets its bytes; the gauges of the capacity follow.
 #[test]
 fn pools_take_a_new_size() {
     let mut registry = Registry::default();
     let metrics = bigbrotr_core::metrics::register(&mut registry);
     let pool = Pool::with_metrics(100, 200, 50, &metrics);
-    pool.credit().set(180);
+    pool.let_history(true);
     let live = pool.try_take(PoolKind::Live, 80).unwrap();
     let history = pool.try_take(PoolKind::History, 150).unwrap();
     let (wakes, waker) = counting_waker();
@@ -394,15 +261,14 @@ fn pools_take_a_new_size() {
         assert!(pool.poll_take(kind, bytes, &mut cx).is_pending());
     }
 
-    pool.resize(50, 100);
+    pool.resize(50, 100, 0);
     assert_eq!(wakes.0.load(Ordering::SeqCst), 2);
-    assert_eq!((pool.credit().get(), pool.credit().cap()), (100, 100));
     assert_eq!(pool.in_use(PoolKind::Live), 80);
     assert_eq!(pool.in_use(PoolKind::History), 150);
     for (kind, bytes) in [(PoolKind::Live, 60), (PoolKind::History, 120)] {
         assert!(matches!(
             pool.poll_take(kind, bytes, &mut cx),
-            Poll::Ready(None)
+            Poll::Ready(Err(NoPermit::TooLarge))
         ));
         assert!(pool.try_take(kind, 1).is_none());
     }
@@ -413,24 +279,18 @@ fn pools_take_a_new_size() {
     drop((live, history));
     drop(pool.try_take(PoolKind::Live, 50).unwrap());
 
-    pool.resize(300, 400);
-    assert_eq!(pool.credit().get(), 100, "only the governor raises it");
-    assert_eq!(pool.credit().set(u64::MAX), 400);
+    pool.resize(300, 400, 0);
     drop(pool.try_take(PoolKind::History, 400).unwrap());
     drop(pool.try_take(PoolKind::Live, 300).unwrap());
 }
 
-/// A history request reserves its worst case, and each message of the answer is moved out of
-/// that reservation; at credit 0 a new take fails, but the move does not, so a spot check answer is read
-/// (docs/spec/flow.md#permits, item 3). Source of truth: the hand-made byte counts below.
+/// A history request reserves its worst case, and each message of the answer is moved out of that reservation: an answer in
+/// flight is read also when history waits, and when the pool is full.
 #[test]
-fn split_reads_from_the_reservation_at_credit_zero() {
-    let pool = Pool::new(1_000, 10_000, 1_000);
-    let credit = pool.credit();
-    credit.set(10_000);
+fn an_answer_in_flight_is_read_to_its_end() {
+    let pool = Pool::new(1_000, 5_000, 1_000);
+    pool.let_history(true);
     let mut reservation = pool.try_take(PoolKind::History, 5_000).unwrap();
-    credit.set(0);
-    assert!(pool.try_take(PoolKind::History, 1).is_none());
 
     // A waiting history take is not woken by a split: no byte comes back.
     let (count, waker) = counting_waker();
@@ -452,6 +312,7 @@ fn split_reads_from_the_reservation_at_credit_zero() {
         "the pool counts the same"
     );
     assert_eq!(count.0.load(Ordering::SeqCst), 0, "a split wakes no one");
+    pool.let_history(false);
 
     // A message larger than what is left, or a size at the limit of u64: no part, the permit as it was.
     assert!(reservation.split(1).is_none());
@@ -468,7 +329,7 @@ fn split_reads_from_the_reservation_at_credit_zero() {
     assert_eq!(
         count.0.load(Ordering::SeqCst),
         1,
-        "bytes back wake the waiter"
+        "history that waits wakes the waiter"
     );
     drop((reservation, page, check, kept));
     assert_eq!(pool.in_use(PoolKind::History), 0);
@@ -482,7 +343,7 @@ fn split_reads_from_the_reservation_at_credit_zero() {
 #[test]
 fn split_parts_dropped_on_other_threads_return_every_byte() {
     let pool = Pool::new(0, 100_000, 0);
-    pool.credit().set(100_000);
+    pool.let_history(true);
     let mut reservation = pool.try_take(PoolKind::History, 100_000).unwrap();
     let parts: Vec<Permit> = (0..1_000)
         .map(|_| reservation.split(100).unwrap())
@@ -526,7 +387,7 @@ fn copy(raw: &str, method: Method, permit: Permit) -> Received {
 #[test]
 fn admitted_copy_permit_returns_every_pool_to_zero() {
     let pool = Pool::new(100_000, 100_000, 10_000);
-    pool.credit().set(100_000);
+    pool.let_history(true);
     let policy = KindPolicy::all(Level::Full);
     let signer = Signer::new(9);
     let raw = signer.sign(
@@ -601,7 +462,7 @@ fn admitted_copy_permit_returns_every_pool_to_zero() {
 #[test]
 fn hostile_frame_permit_is_its_received_size_and_comes_back_once() {
     let pool = Pool::new(4 * 1024 * 1024, 4 * 1024 * 1024, 0);
-    pool.credit().set(4 * 1024 * 1024);
+    pool.let_history(true);
     let guard = pool.try_take(PoolKind::Live, 7).unwrap();
     let policy = KindPolicy::all(Level::Full);
     let whole = Signer::new(4).sign(1_765_000_000, 1, &[], "a long text that the cut leaves out");
@@ -705,7 +566,7 @@ fn received_permit_comes_back_once_on_every_path() {
 }
 
 /// No room left: the live pool holds one message, so no second `Received` can be built until the first drops (the
-/// actor does not read its socket); at credit 0 a new history take fails, a split of the held reservation still
+/// actor does not read its socket); while history waits a new take of it fails, a split of the held reservation still
 /// works, and an empty reservation gives no part. Source of truth: the pool sizes set here.
 #[test]
 fn no_room_left_builds_no_received() {
@@ -728,10 +589,10 @@ fn no_room_left_builds_no_received() {
         pool.try_take(PoolKind::Live, len).unwrap(),
     );
 
-    pool.credit().set(len);
+    pool.let_history(true);
     let mut reservation = pool.try_take(PoolKind::History, len).unwrap();
-    pool.credit().set(0);
-    assert!(pool.try_take(PoolKind::History, 1).is_none(), "credit 0");
+    pool.let_history(false);
+    assert!(pool.try_take(PoolKind::History, 1).is_none());
     let history = copy(&raw, Method::Req, reservation.split(len).unwrap());
     assert_eq!(reservation.bytes(), 0);
     assert!(reservation.split(1).is_none(), "nothing left to split");
@@ -760,6 +621,8 @@ fn word(kind: PoolKind) -> &'static str {
     match kind {
         PoolKind::Live => "live",
         PoolKind::History => "history",
+        PoolKind::OldLive => "old_live",
+        PoolKind::OldHistory => "old_history",
         PoolKind::Message => "message",
     }
 }
@@ -784,25 +647,17 @@ fn gauge_op() -> impl Strategy<Value = Op> {
     let huge = prop_oneof![Just(u64::MAX), 1_001..u64::MAX];
     prop_oneof![
         4 => op(),
-        1 => (0..3usize, huge).prop_map(|(k, b)| Op::Take(k, b)),
+        1 => (0..KINDS.len(), huge).prop_map(|(k, b)| Op::Take(k, b)),
     ]
-}
-
-/// Whether `bytes` more fit in `kind` by the model; a sum past `u64::MAX` never fits.
-fn fits(model: &Model, kind: PoolKind, bytes: u64) -> bool {
-    model
-        .used(kind)
-        .checked_add(bytes)
-        .is_some_and(|u| u <= model.limit(kind))
 }
 
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
 
     // Property: after each take (by `try_take` or by `poll_take`, which never registers a byte for a waiting take),
-    // shrink, split, drop and credit change, the text of the registry has `bb_permits_bytes{pool}`
+    // shrink, split, drop and change of history, the text of the registry has `bb_permits_bytes{pool}`
     // equal to the bytes of the permits the test holds of that pool, and the capacity equal to the size given to the
-    // constructor (history: its cap); a take larger than a pool, up to `u64::MAX`, changes no gauge; after
+    // pool; a take larger than a pool, up to `u64::MAX`, changes no gauge; after
     // the last drop each pool reads 0.
     // Source of truth: the ledger of the test (the bytes of each permit it holds) and the constructor sizes, never
     // the numbers of `Pool`; the OpenMetrics text that a scrape gets.
@@ -810,20 +665,19 @@ proptest! {
     fn gauges_follow_the_pools(ops in proptest::collection::vec(gauge_op(), 0..200)) {
         let mut registry = Registry::default();
         let metrics = bigbrotr_core::metrics::register(&mut registry);
-        let pool = Pool::with_metrics(LIVE, HISTORY_CAP, MESSAGE, &metrics);
-        let credit = pool.credit();
+        let pool = pools(&metrics);
         let mut permits: Vec<Permit> = Vec::new();
-        let mut model = Model { held: Vec::new(), credit: 0 };
+        let mut model = Model { held: Vec::new(), goes: false };
         for op in ops {
             match op {
                 Op::Take(k, bytes) => {
                     let kind = KINDS[k];
-                    let expected = fits(&model, kind, bytes);
+                    let expected = model.fits(kind, bytes);
                     let permit = if bytes % 2 == 0 {
                         pool.try_take(kind, bytes)
                     } else {
                         match pool.poll_take(kind, bytes, &mut Context::from_waker(Waker::noop())) {
-                            Poll::Ready(permit) => permit,
+                            Poll::Ready(permit) => permit.ok(),
                             Poll::Pending => None,
                         }
                     };
@@ -832,6 +686,12 @@ proptest! {
                         permits.push(permit);
                         model.held.push((kind, bytes));
                     }
+                }
+                Op::Grow(i, bytes) if !permits.is_empty() => {
+                    let i = i % permits.len();
+                    let fits = model.fits(model.held[i].0, bytes);
+                    prop_assert_eq!(permits[i].grow(bytes), fits);
+                    model.held[i].1 += if fits { bytes } else { 0 };
                 }
                 Op::Shrink(i, bytes) if !permits.is_empty() => {
                     let i = i % permits.len();
@@ -852,15 +712,15 @@ proptest! {
                     drop(permits.swap_remove(i));
                     model.held.swap_remove(i);
                 }
-                Op::Credit(bytes) => {
-                    model.credit = bytes.min(HISTORY_CAP);
-                    credit.set(bytes);
+                Op::Goes(goes) => {
+                    model.goes = goes;
+                    pool.let_history(goes);
                 }
-                Op::Shrink(..) | Op::Split(..) | Op::Drop(_) => {}
+                Op::Grow(..) | Op::Shrink(..) | Op::Split(..) | Op::Drop(_) => {}
             }
             let scraped = scrape(&registry);
-            prop_assert_eq!(scraped.len(), 6);
-            for (kind, size) in KINDS.into_iter().zip([LIVE, HISTORY_CAP, MESSAGE]) {
+            prop_assert_eq!(scraped.len(), 2 * KINDS.len());
+            for (kind, size) in KINDS.into_iter().zip([LIVE, HISTORY_CAP, OLD, OLD, MESSAGE]) {
                 prop_assert_eq!(bytes_of(&scraped, kind), Some(i128::from(model.used(kind))), "{:?}", kind);
                 prop_assert_eq!(capacity_of(&scraped, kind), Some(i128::from(size)), "{:?}", kind);
             }
@@ -895,15 +755,19 @@ impl Steps {
 /// A future that takes `bytes` and then waits for the whole pool, which it cannot get while it holds a byte: polled
 /// once and dropped, it is a task cancelled while it holds a permit (or, with no room, while it waits).
 async fn hold_then_wait(pool: &Pool, bytes: u64, size: u64) -> (Option<Permit>, Option<Permit>) {
-    let held = std::future::poll_fn(|cx| pool.poll_take(PoolKind::Live, bytes, cx)).await;
-    let all = std::future::poll_fn(|cx| pool.poll_take(PoolKind::Live, size, cx)).await;
+    let held = std::future::poll_fn(|cx| pool.poll_take(PoolKind::Live, bytes, cx))
+        .await
+        .ok();
+    let all = std::future::poll_fn(|cx| pool.poll_take(PoolKind::Live, size, cx))
+        .await
+        .ok();
     (held, all)
 }
 
 // Property: 8 threads take, shrink, split and drop permits of one pool at once, and cancel tasks that wait for
 // a permit or hold one (a future polled once and dropped); a scraper thread reads the registry the whole time. No
 // scrape reads a value above the size or below 0; at each quiescent point (every thread at a barrier) the gauge
-// equals the bytes the threads hold by their own ledgers, and `Pool::in_use`; at the end each gauge of the three pools
+// equals the bytes the threads hold by their own ledgers, and `Pool::in_use`; at the end each gauge of the pools
 // equals `Pool::in_use`, which is 0. A cancel path that gave bytes back without the gauge fails the quiescent check.
 // A panic in the pool (a step of a worker, or a check of the main thread) fails the test and does not hang it.
 // Source of truth: the ledger of each thread (the bytes of the permits in its hands), the pool size set here; the
@@ -917,6 +781,7 @@ fn gauges_under_concurrent_drops() {
     let mut registry = Registry::default();
     let metrics = bigbrotr_core::metrics::register(&mut registry);
     let pool = Pool::with_metrics(SIZE, SIZE, SIZE, &metrics);
+    pool.resize(SIZE, SIZE, SIZE);
     let held: Vec<AtomicU64> = (0..THREADS).map(|_| AtomicU64::new(0)).collect();
     let quiet = Barrier::new(THREADS + 1);
     let stop = AtomicBool::new(false);

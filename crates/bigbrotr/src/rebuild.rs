@@ -5,11 +5,11 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use bigbrotr_core::doc::ProblemType;
-use bigbrotr_core::time::Partition;
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::ops::rebuild::{self as locators, MonthDone, Rebuild};
 use bigbrotr_store::ops::stop::Stop;
 use bigbrotr_store::ops::{Checked, REBUILT};
+use bigbrotr_store::partition;
 use bigbrotr_store::{Error, Store, interrupt};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -30,7 +30,8 @@ pub(crate) struct RebuildDoc {
     pub(crate) stop: Stop,
     /// The table built again.
     pub(crate) table: String,
-    /// The months of the record read into the table, oldest first: `YYYY-MM`, `before 2020` or `from 2040`.
+    /// The months of the record read into the table, oldest first: `YYYY-MM`, `before 2020` or `from 2040`; and then
+    /// `kinds 0, 3, 5, 62 and 10002`, which are apart whatever their time.
     pub(crate) months: Vec<Month>,
     /// The whole run, the waits for the governor between months included.
     pub(crate) elapsed_s: f64,
@@ -45,7 +46,7 @@ pub(crate) enum RebuildFormat {
 /// One month of a rebuild.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct Month {
-    /// The month, `YYYY-MM`.
+    /// Its name, as above.
     pub(crate) month: String,
     /// The inserts of the month, without the wait for the governor before it.
     pub(crate) took_s: f64,
@@ -179,27 +180,10 @@ pub(crate) fn stop() -> Stop {
     )
 }
 
-/// The partition values of the time before 2020 and of that from 2040 (docs/spec/data.md#conventions).
-const BEFORE_2020: u32 = Partition::BEFORE_2020.value();
-const FROM_2040: u32 = Partition::FROM_2040.value();
-
-/// The place of a partition value among the months: the partition from 2040 is the last, though its value is 1.
-fn oldest(month: u32) -> u32 {
-    if month == FROM_2040 { u32::MAX } else { month }
-}
-
-fn label(month: u32) -> String {
-    match month {
-        BEFORE_2020 => "before 2020".to_owned(),
-        FROM_2040 => "from 2040".to_owned(),
-        _ => format!("{:04}-{:02}", month / 100, month % 100),
-    }
-}
-
 /// The names of `months`, the oldest first.
 fn labels(mut months: Vec<u32>) -> Vec<String> {
-    months.sort_unstable_by_key(|&month| oldest(month));
-    months.into_iter().map(label).collect()
+    months.sort_unstable_by_key(|&month| partition::place(month));
+    months.into_iter().map(partition::name).collect()
 }
 
 /// Milliseconds as seconds for a document (docs/spec/cli.md#output, durations in `_s`).
@@ -209,7 +193,7 @@ fn seconds(ms: u64) -> f64 {
 
 /// The line before the first month: what the table is built from.
 pub(crate) fn first_line(table: &str) -> String {
-    format!("{table}{DOT}from events, one created_at month at a time\n")
+    format!("{table}{DOT}from events, one partition at a time\n")
 }
 
 /// `before 2020 → 2020-03, 2024-11`: the partitions `months`, those in a row as one run.
@@ -270,7 +254,7 @@ pub(crate) fn rebuilt_text(doc: &RebuildDoc, style: &Style) -> String {
     let ms = u64::try_from(Duration::from_secs_f64(doc.elapsed_s).as_millis()).unwrap_or(u64::MAX);
     let _ = writeln!(
         s,
-        "{} {table} rebuilt{DOT}{months} months{DOT}{}",
+        "{} {table} rebuilt{DOT}{months} partitions{DOT}{}",
         style.ok(),
         span(ms)
     );

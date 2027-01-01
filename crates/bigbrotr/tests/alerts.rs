@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bigbrotr_store::ops::backup::target::Target;
-use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
+use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, History, Live};
 use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
@@ -91,7 +91,7 @@ async fn governor_ticks(db: &TempDb) {
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.8 },
         "memory": { "used_bytes": 402_653_184u64, "limit_bytes": 1_638_924_288u64 },
         "history": { "since": "all", "months": 85, "months_done": 7 },
-        "sizes": { "live_connections": 1, "history_connections": 1, "live_pool_bytes": 16000000,
+        "sizes": { "live_connections": 1, "history_connections": 1, "live_pool_bytes": 16000000, "history_pool_bytes": 64000000,
                    "cold_quota_bytes": 16000000, "cold_per_relay_bytes": 2097152 },
         "stages": {
             "sockets": { "live": 1, "live_bytes_per_s": 1.0e5, "read_pause_s": 0.0, "out_of_live": 0,
@@ -101,26 +101,20 @@ async fn governor_ticks(db: &TempDb) {
             "admission": { "queue_bytes": 1000u64, "oldest_ms": 3, "received_per_s": 43.1, "new_share": 0.15,
                            "verify_busy_share": null },
             "dedupe": { "waiting": 0, "oldest_ms": 0 },
-            "writer": { "oldest_ms": 900, "cold_bytes": 0u64, "cold_holds": false },
-            "wanted": { "oldest_ms": 0u64, "fetch_per_s": 0.0 },
+            "writer": { "oldest_ms": 900, "cold_bytes": 0u64 },
             "derived": { "tables": [], "oldest_ms": 0 }
         }
     });
     let g = Governor {
         at: now,
-        credit: 1 << 29,
-        cap: 1 << 30,
+        history: History::Goes,
+        history_since: now,
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,
-        p: Some(7.0),
-        m: Some(0.03),
-        l: Some(0.04),
-        delayed: 0,
+        parts: Some(7),
         rejected: 0,
         disk_free: 212_118_002_176,
-        wanted: 0,
-        reason: "calm: credit up".to_owned(),
         stages: json!({ "transfer": {}, "collect": collect,
                         "store": { "tables_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
                                    "disk_free_min_bytes": 10_000_000_000u64 } }),

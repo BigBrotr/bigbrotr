@@ -1496,7 +1496,7 @@ async fn relays_missing(ch: &Client, limits: Limits) -> Result<u64, Error> {
     }
 }
 
-/// The `created_at` partitions of `events` and `copy_changes`, as the values of `PARTITION BY` (0, 1 or `YYYYMM`).
+/// The partitions of `events` and `copy_changes` (`partition`).
 async fn record_partitions(ch: &Client) -> Result<Vec<u32>, Error> {
     ch.query(
         "SELECT DISTINCT toUInt32(partition_id) AS p FROM system.parts \

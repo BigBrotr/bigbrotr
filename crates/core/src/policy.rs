@@ -299,9 +299,9 @@ impl KindPolicy {
         self.levels[usize::from(kind.0)]
     }
 
-    /// The kinds of `PRESENT` that are stored.
-    pub fn present(&self) -> Vec<Kind> {
-        let mut kinds = PRESENT.to_vec();
+    /// The kinds of `BELOW_SINCE` that are stored.
+    pub fn below_since(&self) -> Vec<Kind> {
+        let mut kinds = BELOW_SINCE.to_vec();
         kinds.retain(|k| self.level(*k) != Level::Skip);
         kinds
     }
@@ -349,12 +349,13 @@ impl fmt::Debug for KindPolicy {
     }
 }
 
-/// The kinds whose newest version says how a person stands now: the profile, the contact list and the relay list. A
-/// removal by month leaves the newest version of each author (docs/spec/data.md#present-state).
-pub const PRESENT: [Kind; 3] = [Kind(0), Kind(3), Kind(10002)];
+/// The kinds that say who somebody is, whom they follow, where they write, and what they took back: profile, contact
+/// list, relay list, and the requests to delete and to vanish. The record has them in a partition of their own, so they
+/// stay when their month goes, every version of them.
+pub const STANDING: [Kind; 5] = [Kind(0), Kind(3), Kind(5), Kind(62), Kind(10002)];
 
-/// What history asks also below the bottom of the others (docs/spec/collect.md#present-state): `PRESENT`, and the requests
-/// to vanish, without which a profile whose author took everything back would show as live.
+/// What history asks also below the bottom of the others: the newest profile, contact list and relay list of each
+/// author, and the requests to vanish, without which a profile whose author took everything back would show as live.
 pub const BELOW_SINCE: [Kind; 4] = [Kind(0), Kind(3), Kind(62), Kind(10002)];
 
 /// What a `REQ` asks for, by the kind policy (docs/spec/collect.md#live-filter), and the note of the `filter`

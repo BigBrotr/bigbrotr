@@ -23,7 +23,7 @@ use crate::cli::Style;
 use crate::config::size;
 use crate::status::parts::CollectDoc;
 use crate::status::stages::{
-    DEDUPE_WAITING, LIVE_LAG_S, Late, PARTS_HOT, PARTS_STOP, Sizes, Stages, above,
+    DEDUPE_WAITING, LIVE_LAG_S, Late, PARTS_CALM, PARTS_MOST, Sizes, Stages, above,
 };
 
 /// The columns of the table: the stage, what is in flight, the oldest item, the rate; the use takes the rest.
@@ -107,7 +107,6 @@ fn answer(doc: &CollectDoc, style: &Style) -> (String, Next) {
             why_no_faster(
                 c,
                 doc.limits.bandwidth_bytes_per_s,
-                doc.history_chain_share,
                 doc.stages
                     .as_ref()
                     .zip(doc.sizes)
@@ -378,17 +377,6 @@ fn rows(doc: &CollectDoc, style: &Style) -> Vec<Row> {
             },
         ],
     ));
-    rows.push((
-        "chain",
-        [
-            one("history"),
-            none(),
-            none(),
-            doc.history_chain_share.map_or_else(none, |share| {
-                meter(style, share, &format!("{} s", doc.history_epoch_s))
-            }),
-        ],
-    ));
     if let Some(g) = g {
         rows.push((
             "engine",
@@ -397,27 +385,9 @@ fn rows(doc: &CollectDoc, style: &Style) -> Vec<Row> {
                 none(),
                 none(),
                 vec![
-                    format!("slow above {PARTS_HOT:.0} parts,"),
-                    format!("history stops above {PARTS_STOP:.0}"),
-                    format!("merges {}", or_dash(g.merge_pool_share, percent_whole)),
-                    format!("delayed inserts {}", or_dash(g.delayed_inserts, n)),
+                    format!("history waits above {PARTS_MOST}"),
+                    format!("parts, until {PARTS_CALM}"),
                 ],
-            ],
-        ));
-        let wanted = doc.stages.as_ref().map(|s| s.wanted);
-        rows.push((
-            "wanted",
-            [
-                vec![format!("{} ids", n(g.wanted))],
-                one(&or_dash(wanted, |w| duration(w.oldest_ms))),
-                one(&or_dash(wanted, |w| {
-                    format!("{} ids/s", n(whole(w.fetch_per_s)))
-                })),
-                meter(
-                    style,
-                    ratio(g.wanted, doc.limits.wanted_max),
-                    &n(doc.limits.wanted_max),
-                ),
             ],
         ));
     }
@@ -516,17 +486,14 @@ fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
                 vec![format!("history {}", bytes(st.permits.history_bytes))],
                 none(),
                 none(),
-                if doc.credit_bytes == 0 && down(doc) {
-                    // The tick of a job writes credit 0 into the row of a collect that does not run.
-                    none()
-                } else if doc.credit_bytes == 0 {
-                    vec!["credit 0: history waits".to_owned()]
-                } else {
-                    meter(
-                        style,
-                        ratio(st.permits.history_bytes, doc.credit_bytes),
-                        &bytes(doc.credit_bytes),
-                    )
+                match doc.collect.as_ref().filter(|_| !down(doc)) {
+                    Some(c) if c.governor.history != "goes" => {
+                        vec![format!(
+                            "history waits: {}",
+                            inert_line(&c.governor.history)
+                        )]
+                    }
+                    _ => held(st.permits.history_bytes, |s| s.history_pool_bytes),
                 },
             ],
         ),
@@ -576,21 +543,13 @@ fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
                 none(),
                 vec![duration(st.writer.oldest_ms)],
                 none(),
-                std::iter::once(format!(
-                    "cold {}{}",
-                    bytes(st.writer.cold_bytes),
-                    if st.writer.cold_holds {
-                        ", history waits"
-                    } else {
-                        ""
-                    }
-                ))
-                .chain(held(st.writer.cold_bytes, |s| s.cold_quota_bytes))
-                .chain(
-                    doc.sizes
-                        .map(|s| format!("a relay at most {}", bytes(s.cold_per_relay_bytes))),
-                )
-                .collect(),
+                std::iter::once(format!("cold {}", bytes(st.writer.cold_bytes)))
+                    .chain(held(st.writer.cold_bytes, |s| s.cold_quota_bytes))
+                    .chain(
+                        doc.sizes
+                            .map(|s| format!("a relay at most {}", bytes(s.cold_per_relay_bytes))),
+                    )
+                    .collect(),
             ],
         ),
     ]
@@ -612,10 +571,11 @@ fn details(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
         s.row(
             "governor",
             &[vec![
-                format!("credit {}", or_dash(g.credit_share, percent_whole)),
+                match g.history.as_str() {
+                    "goes" => "history goes".to_owned(),
+                    waits => format!("history waits: {}", inert_line(waits)),
+                },
                 format!("parts {}", or_dash(g.parts_max, |p| count(style, p.into()))),
-                format!("merges {}", or_dash(g.merge_pool_share, percent_whole)),
-                format!("wanted {}", count(style, g.wanted)),
             ]],
         );
     }

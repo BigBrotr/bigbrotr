@@ -489,7 +489,7 @@ async fn insert_into(db: &TempDb, tables: &[&str], month: u64, n: u64, from: u64
     for table in tables {
         db.clickhouse()
             .query(&format!(
-                "INSERT INTO {table} (created_at) SELECT {month} + {from} + number FROM numbers({n})"
+                "INSERT INTO {table} (kind, created_at) SELECT 1, {month} + {from} + number FROM numbers({n})"
             ))
             .execute()
             .await
@@ -1061,19 +1061,14 @@ async fn live_is_late(db: &TempDb, late: bool) {
     let stages = serde_json::json!({ "store": { "gives_way": late.then_some("may_start") } });
     let row = governor::Governor {
         at: SystemTime::now(),
-        credit: 0,
-        cap: 1,
+        history: governor::History::Goes,
+        history_since: SystemTime::now(),
         live: governor::Live::Reading,
         bulk: governor::Bulk::MayStart,
         guard: governor::Guard::None,
-        p: None,
-        m: None,
-        l: None,
-        delayed: 0,
+        parts: None,
         rejected: 0,
         disk_free: 0,
-        wanted: 0,
-        reason: "test".to_owned(),
         stages,
     };
     governor::upsert(db.postgres(), &row).await.unwrap();
@@ -2610,7 +2605,7 @@ pub(crate) async fn random_rows(db: &TempDb, rows: u64, from: u64) {
     let id = "toFixedString(concat(sipHash128(number), sipHash128(number, 1)), 32)";
     db.clickhouse()
         .query(&format!(
-            "INSERT INTO events (id, created_at) SELECT {id}, {DEC} + number FROM numbers({from}, {rows})"
+            "INSERT INTO events (kind, id, created_at) SELECT 1, {id}, {DEC} + number FROM numbers({from}, {rows})"
         ))
         .execute()
         .await

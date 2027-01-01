@@ -26,7 +26,7 @@ const MAX_EVENT_SIZE: u32 = 512 << 10;
 /// The byte permits of the copies: room for every copy of a test.
 fn permits() -> Pool {
     let pool = Pool::new(0, 1 << 30, 0);
-    pool.credit().set(1 << 30);
+    pool.let_history(true);
     pool
 }
 

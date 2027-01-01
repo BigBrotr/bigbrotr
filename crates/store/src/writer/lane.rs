@@ -23,8 +23,8 @@ pub struct Most {
     pub bytes: u64,
     /// The rows of one table at which they are. 1,000,000 copies take 110 MB (computed: slots of 105 B, 7 in 8 full).
     pub rows: u64,
-    /// The rows at which a cold month goes out also when its epoch has its cold parts, and those that may wait with
-    /// neither a permit nor a place in the cold quota.
+    /// The rows at which a cold month goes out also when its epoch has its cold parts, and those that may wait with no
+    /// permit.
     pub cold: usize,
 }
 
@@ -94,11 +94,19 @@ impl Lane {
         }
     }
 
+    /// The pool of its rows of old months.
+    pub(super) const fn old(self) -> PoolKind {
+        match self {
+            Lane::Live => PoolKind::OldLive,
+            Lane::Bulk => PoolKind::OldHistory,
+        }
+    }
+
     /// The lane of a copy whose bytes are in a permit of `pool`.
     pub fn of_pool(pool: PoolKind) -> Lane {
         match pool {
-            PoolKind::Live => Lane::Live,
-            PoolKind::History | PoolKind::Message => Lane::Bulk,
+            PoolKind::Live | PoolKind::OldLive => Lane::Live,
+            PoolKind::History | PoolKind::OldHistory | PoolKind::Message => Lane::Bulk,
         }
     }
 

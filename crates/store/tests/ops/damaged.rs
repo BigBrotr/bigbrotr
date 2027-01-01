@@ -252,7 +252,7 @@ async fn one_bad_partition() {
         let stored = seen::stored(b.postgres()).await.unwrap();
         assert_eq!(stored, Some(20 + bodies), "{what}");
         // That a copy vanished is there with the copies of its month, and only then.
-        let vanished = "SELECT count() FROM copy_changes FINAL WHERE state = 'vanished'";
+        let vanished = "SELECT count() FROM copy_changes FINAL WHERE state = 'not_found'";
         let vanished: u64 = b.clickhouse().query(vanished).fetch_one().await.unwrap();
         assert_eq!(vanished, u64::from(with_copy > 0), "{what}");
         let bare: u64 = b

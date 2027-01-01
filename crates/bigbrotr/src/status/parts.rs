@@ -5,13 +5,11 @@ use bigbrotr_core::doc::{
     Alert, Broken, CollectStatus, Lag, Memory, NetworkPace, StatusDoc, Verdict, every_key_required,
 };
 use bigbrotr_query::ReadError;
+use bigbrotr_query::status::View;
 use bigbrotr_query::status::roles::{CLICKHOUSE_BUSY, COLLECT, RESTARTED, ROLE_DOWN};
-use bigbrotr_query::status::stages::{
-    CHAIN_HOT, PARTS_HOT, Sizes, Stages, above, merges_behind, wanted_full,
-};
-use bigbrotr_query::status::{MonthBytes, MonthsRow, PartitionBytes, PartitionName, View};
+use bigbrotr_query::status::stages::{Sizes, Stages};
+use bigbrotr_store::governor::{self, History, MonthBytes, PartitionBytes, PartitionName};
 use bigbrotr_store::ops::prune::Month;
-use bigbrotr_store::writer::Lane;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +17,6 @@ use super::backup::BackupDoc;
 use super::instant;
 use crate::alerts::{self, Part};
 use crate::config::{DiskFreeMin, size};
-use crate::render::form::whole;
 
 /// `bigbrotr.status.collect/1`: each stage of the flow with its limits, and what the engine feels of it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -46,13 +43,7 @@ pub(crate) struct CollectDoc {
     /// The newest acknowledged epoch: its number is the time of its seal, Unix ms; null with none.
     pub(crate) epoch: Option<i64>,
     pub(crate) lag: Lag,
-    /// The chain time of history as a share of its epoch; null when no governor of collect measured it.
-    pub(crate) history_chain_share: Option<f64>,
-    /// The time that an epoch of history is open, in seconds.
-    pub(crate) history_epoch_s: f64,
     pub(crate) memory: Memory,
-    /// The history credit, bytes.
-    pub(crate) credit_bytes: u64,
     pub(crate) limits: StageLimits,
     /// `network` of `bigbrotr.status/1`.
     pub(crate) network: Option<NetworkPace>,
@@ -98,8 +89,7 @@ impl Fires {
     }
 }
 
-/// The limits that the stages are compared with: those of the configuration, and what the memory of history held at the
-/// tick of the governor.
+/// The limits that the stages are compared with: those of the configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub(crate) struct StageLimits {
@@ -107,11 +97,9 @@ pub(crate) struct StageLimits {
     pub(crate) bandwidth_bytes_per_s: Option<u64>,
     /// The most new connections in a second.
     pub(crate) new_connections_per_s: u64,
-    /// The most ids that wait for their body, by the memory that history has for them now.
-    pub(crate) wanted_max: u64,
 }
 
-/// `bigbrotr.status.history/1`: how far history is, and which input of the governor holds its credit.
+/// `bigbrotr.status.history/1`: how far history is, and what it waits for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub(crate) struct HistoryDoc {
@@ -139,36 +127,18 @@ pub(crate) struct HistoryDoc {
     pub(crate) memory_bytes: Option<u64>,
     /// The limit of the memory of collect, in bytes; null without its part of the row.
     pub(crate) memory_limit_bytes: Option<u64>,
-    /// The bytes that history may receive now.
-    pub(crate) credit_bytes: u64,
-    /// The most that the credit can be; 0 for a governor with no history pool.
-    pub(crate) credit_cap_bytes: u64,
-    /// Null while the credit is above 0.
-    pub(crate) credit_zero_since_ms: Option<i64>,
+    /// Since when history goes, or waits for what `held_by` says.
+    pub(crate) since_ms: i64,
     /// The most bytes that history receives in a second; null with no limit.
     pub(crate) bandwidth_bytes_per_s: Option<u64>,
     /// `network.broken` of `bigbrotr.status/1`: over which addresses no new connection goes out now.
     pub(crate) network_broken: Option<Broken>,
-    /// The governor's reason of its last change.
-    pub(crate) reason: String,
-    /// The inputs past their threshold.
+    /// What history waits for.
     pub(crate) held_by: Vec<Input>,
     /// The most active parts in one partition, with that partition; null when the tick could not read the engine.
     pub(crate) parts_max: Option<u64>,
     /// The partition with the most parts; null when it was not read.
     pub(crate) most_parts: Option<PartitionName>,
-    /// The part of the merge threads of ClickHouse that work, 0 to 1; null when it was not read.
-    pub(crate) merge_pool_share: Option<f64>,
-    /// The chain time of history as a share of its epoch.
-    pub(crate) chain_share: Option<f64>,
-    /// The time that an epoch of history is open, in seconds.
-    pub(crate) epoch_s: f64,
-    /// Null when the tick did not measure them.
-    pub(crate) delayed_inserts: Option<u64>,
-    /// The ids that wait for their body: of the NIP-77 sessions, and of the refetches.
-    pub(crate) wanted: u64,
-    /// The most of them that the memory of history holds now.
-    pub(crate) wanted_max: u64,
     /// The free space of the file system, in bytes.
     pub(crate) disk_free_bytes: u64,
     /// The free space under which history stops, in bytes.
@@ -177,30 +147,20 @@ pub(crate) struct HistoryDoc {
     pub(crate) connections: Option<u32>,
     /// The most of them for the relays that collect has found; null as `connections`.
     pub(crate) connections_max: Option<u32>,
-    /// The rows that wait in RAM for a cold month; null before the first tick of collect.
-    pub(crate) cold_bytes: Option<u64>,
-    /// The most such bytes, half of them for live and half for history; null as `cold_bytes`.
-    pub(crate) cold_quota_bytes: Option<u64>,
     /// Null with no `transfer_per_month`, or when the row holds no count.
     pub(crate) transfer: Option<DayTransfer>,
 }
 format_word!(HistoryFormat, "bigbrotr.status.history/1");
 
-// docs/spec/flow.md#governor.
-/// An input of the history credit, in the order of the text. An open list.
+/// What history waits for, in the order of the text. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Input {
+    /// The parts of ClickHouse, to merge.
     Parts,
-    Merges,
-    Chain,
-    Delayed,
-    /// It holds the NIP-77 lists, not the credit.
-    Wanted,
+    /// ClickHouse, which did not answer the last look.
+    Engine,
     Disk,
-    // docs/spec/flow.md#cold-quota.
-    /// The cold quota of history.
-    Cold,
     // docs/spec/flow.md#history-memory, "The hold".
     /// The memory of history.
     Memory,
@@ -306,7 +266,7 @@ pub(crate) struct FreeMin {
     pub(crate) largest_partition: Option<PartitionBytes>,
 }
 
-/// The months of `created_at` before the current one that `events` or `sightings` hold.
+/// The months of `created_at` before the current one that `events` or `copy_changes` hold.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub(crate) struct Months {
@@ -314,8 +274,8 @@ pub(crate) struct Months {
     pub(crate) count: u64,
     /// The bytes of their events.
     pub(crate) events_bytes: u64,
-    /// The bytes of their sightings.
-    pub(crate) sightings_bytes: u64,
+    /// The bytes of their copies.
+    pub(crate) copies_bytes: u64,
     /// The oldest three.
     pub(crate) oldest: Vec<MonthBytes>,
     /// The month that `prune --before` takes to drop those of `oldest`; null with none.
@@ -323,7 +283,7 @@ pub(crate) struct Months {
 }
 
 impl Months {
-    fn of(row: &MonthsRow) -> Months {
+    fn of(row: &governor::Months) -> Months {
         // `before 2020` is one partition: the first month that `prune` takes ends it.
         let before = row.oldest.last().map(|m| {
             Month::parse(&m.month).map_or_else(|_| "2020-01".to_owned(), |m| m.next().to_string())
@@ -331,7 +291,7 @@ impl Months {
         Months {
             count: row.count,
             events_bytes: row.events_bytes,
-            sightings_bytes: row.sightings_bytes,
+            copies_bytes: row.copies_bytes,
             oldest: row.oldest.clone(),
             before,
         }
@@ -369,14 +329,10 @@ impl Parts for View {
             stages: self.collect.as_ref().map(|c| c.stages.clone()),
             epoch: self.epoch,
             lag: self.doc.lag,
-            history_chain_share: g.chain,
-            history_epoch_s: Lane::Bulk.epoch().as_secs_f64(),
             memory: self.doc.memory,
-            credit_bytes: g.credit,
             limits: StageLimits {
                 bandwidth_bytes_per_s: self.limits.bandwidth,
                 new_connections_per_s: self.limits.new_connections_per_second.into(),
-                wanted_max: g.wanted_max,
             },
             network: self.doc.network,
             sizes: self.collect.as_ref().map(|c| c.sizes),
@@ -400,19 +356,13 @@ impl Parts for View {
                     .goes_on(cap, at)
                     .and_then(|s| i64::try_from(s * 1_000).ok()),
             });
-        let past = [
-            (Input::Parts, above(g.parts, PARTS_HOT)),
-            (Input::Merges, merges_behind(g.parts, g.merges)),
-            (Input::Chain, above(g.chain, CHAIN_HOT)),
-            (Input::Delayed, g.delayed.is_some_and(|d| d > 0)),
-            (Input::Wanted, wanted_full(g.wanted, g.wanted_max)),
-            (Input::Disk, g.guard != "none"),
-            (Input::Cold, self.inputs().is_some_and(|i| i.cold_holds)),
+        let waits = |of| g.history == of;
+        let held = [
+            (Input::Parts, waits(History::Parts)),
+            (Input::Engine, waits(History::Engine)),
+            (Input::Disk, waits(History::Disk)),
             (Input::Memory, c.is_some_and(|c| c.history.memory_hold)),
-            (
-                Input::Transfer,
-                transfer.is_some_and(|t| t.today_bytes >= t.come_bytes),
-            ),
+            (Input::Transfer, waits(History::Traffic)),
         ];
         Ok(HistoryDoc {
             format: HistoryFormat::V1,
@@ -428,30 +378,19 @@ impl Parts for View {
             months_done: c.map(|c| c.history.months_done),
             memory_bytes: c.map(|c| c.memory.used_bytes),
             memory_limit_bytes: c.map(|c| c.memory.limit_bytes),
-            credit_bytes: g.credit,
-            credit_cap_bytes: g.cap,
-            credit_zero_since_ms: g.credit_zero_since_ms,
+            since_ms: g.history_since_ms,
             bandwidth_bytes_per_s: self.limits.bandwidth,
             network_broken: self.doc.network.and_then(|n| n.broken),
-            reason: g.reason.clone(),
-            held_by: past
+            held_by: held
                 .into_iter()
-                .filter_map(|(input, past)| past.then_some(input))
+                .filter_map(|(input, held)| held.then_some(input))
                 .collect(),
-            parts_max: g.parts.map(whole),
+            parts_max: g.parts,
             most_parts: g.most_parts.clone(),
-            merge_pool_share: g.merges,
-            chain_share: g.chain,
-            epoch_s: Lane::Bulk.epoch().as_secs_f64(),
-            delayed_inserts: g.delayed,
-            wanted: g.wanted,
-            wanted_max: g.wanted_max,
             disk_free_bytes: g.disk.free,
             history_guard_bytes: g.guards().history,
             connections: c.map(|c| c.stages.sockets.history),
             connections_max: c.map(|c| c.sizes.history_connections),
-            cold_bytes: c.map(|c| c.stages.writer.cold_bytes),
-            cold_quota_bytes: c.map(|c| c.sizes.cold_quota_bytes),
             transfer,
         })
     }

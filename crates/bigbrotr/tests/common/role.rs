@@ -367,16 +367,12 @@ pub(crate) async fn epochs_of(db: &TempDb, lanes: &[&str]) -> i64 {
         .get(0)
 }
 
-/// Every replay relay has its live session open in the record: the relay sent `EOSE`, so what it pushes from now
-/// is a live copy (docs/spec/collect.md#live).
+/// Every replay relay took its live subscription: the relay sent `EOSE`, so what it pushes from now is a live copy.
 pub(crate) async fn live_open(db: &TempDb, c: &Collect, relays: u64) {
     wait_until("every relay has its live session open", c, || async {
-        count(
-            db,
-            "SELECT count() FROM sessions FINAL WHERE method = 'live' AND status = 'open'",
-        )
-        .await
-            == relays
+        let sql = "SELECT count(*) FROM relay_status WHERE socket = 'connected' AND live_filter IS NOT NULL";
+        let taken: i64 = db.postgres().query_one(sql, &[]).await.unwrap().get(0);
+        u64::try_from(taken).unwrap() == relays
     })
     .await;
 }

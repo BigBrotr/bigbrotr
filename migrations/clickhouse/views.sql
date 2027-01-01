@@ -665,9 +665,9 @@ SETTINGS do_not_merge_across_partitions_select_final = 1
 COMMENT 'The event {id}, as bb.events: through id_index, then the events key. No row: not stored, or its insert day is not indexed yet.';
 
 -- Not a view of bb: what each reading got through, [created_from, created_to), for the kinds that it asked. A removed
--- month cuts a reading in pieces. What a reading proves is one rule, here and in event_copies: the last row of a reading
--- got furthest; it says of the kinds that it asked what the relay had when it began, so nothing of the seconds after that;
--- and nothing when its day has provenance `off`, or when an operator removed the month after it began. A removal by kind,
+-- month cuts a reading in pieces, but not for the kinds 0, 3, 5, 62 and 10002, which no month takes. What a reading
+-- proves is one rule, here and in event_copies: the last row of a reading got furthest; it says of the kinds that it
+-- asked what the relay had when it began, so nothing of the seconds after that; and nothing when its day has provenance `off`, or when an operator removed the month after it began. A removal by kind,
 -- author or id takes some events of a stretch and not the stretch: only event_copies reads it. One by `level` takes no
 -- event. The seconds of `incomplete_created_at` are in no piece's proof: it holds more events of them than it was given.
 CREATE OR REPLACE VIEW read_pieces AS
@@ -679,15 +679,21 @@ WITH
    FROM (SELECT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) AS m, makeDate(intDiv(m, 100), m % 100, 1) AS first,
                 max(if(state = 'running', toDateTime64('2299-12-31 00:00:00', 3, 'UTC'), updated)) AS ended
          FROM bigbrotr.prune_log FINAL
-         WHERE what IN ('months', 'provenance', 'keep') GROUP BY m)) AS removed
-SELECT relay_url_id, started_at, with_auth, kinds, piece.1 AS created_from, piece.2 AS created_to, incomplete_created_at
-FROM (SELECT relay_url_id, started_at, with_auth, kinds, incomplete_created_at, read_back_to AS a,
+         WHERE what IN ('months', 'provenance', 'keep') GROUP BY m)) AS removed,
+  (kinds, runs) -> arrayFilter(run -> run.1 <= run.2, arrayFlatten(arrayMap(
+    asked -> arrayMap(run -> (greatest(asked.1, run.1), least(asked.2, run.2)), runs), kinds))) AS only
+SELECT relay_url_id, started_at, with_auth, CAST(piece.3, 'Array(Tuple(UInt16, UInt16))') AS kinds,
+       piece.1 AS created_from, piece.2 AS created_to, incomplete_created_at
+FROM (SELECT relay_url_id, started_at, with_auth, kinds AS asked, incomplete_created_at, read_back_to AS a,
              least(created_to, toUInt64(toUnixTimestamp(started_at)) + 1) AS b,
              arrayFilter(x -> x.3 >= started_at AND x.2 > a AND x.1 < b, removed) AS cuts
       FROM bigbrotr.readings FINAL
       WHERE looks_at = 'past' AND a < b AND insert_day NOT IN (SELECT off FROM bigbrotr.off_days))
-ARRAY JOIN arrayZip(arrayPushFront(cuts.2, a), arrayPushBack(cuts.1, b)) AS piece
-WHERE piece.1 < piece.2;
+ARRAY JOIN if(empty(cuts), [(a, b, asked)], arrayPushBack(
+  arrayMap((a, b) -> (a, b, only(asked, [(1, 2), (4, 4), (6, 61), (63, 10001), (10003, 65535)])),
+           arrayPushFront(cuts.2, a), arrayPushBack(cuts.1, b)),
+  (a, b, only(asked, [(0, 0), (3, 3), (5, 5), (62, 62), (10002, 10002)])))) AS piece
+WHERE piece.1 < piece.2 AND notEmpty(piece.3);
 
 CREATE OR REPLACE VIEW bb.coverage (
   created_from UInt64 COMMENT 'Start of a stretch of created_at that was read, included, Unix seconds.',
@@ -707,7 +713,7 @@ WITH
 SELECT min(a) AS created_from, max(b) AS created_to, CAST(asked, 'Array(Tuple(first UInt16, last UInt16))') AS kinds, uniqExact(relay_url_id, started_at) AS readings
 FROM (SELECT *, countIf(a > reach) OVER (PARTITION BY asked ORDER BY a, b ROWS UNBOUNDED PRECEDING) AS stretch FROM ordered)
 GROUP BY asked, stretch
-COMMENT 'The stretches of created_at that readings of the relay {relay} got through, with auth or without, by the kinds that they asked. An event of such a time and kind that bb.copy_changes does not name was not found when it was read, but for one whose id the relay listed and that it did not give (ids_not_given of bb.readings). A month that an operator removed counts again from the next reading on.';
+COMMENT 'The stretches of created_at that readings of the relay {relay} got through, with auth or without, by the kinds that they asked. An event of such a time and kind that bb.copy_changes does not name was not found when it was read, but for one whose id the relay listed and that it did not give (ids_not_given of bb.readings). A month that an operator removed counts again from the next reading on; of the kinds 0, 3, 5, 62 and 10002 no month is removed.';
 
 CREATE OR REPLACE VIEW bb.copy_changes_of (
   id         String           COMMENT 'Event id, lower-case hex.',
@@ -994,7 +1000,8 @@ WITH
    WHERE if(what = 'id', position(arg, concat('"', lower(hex(eid)), '"')) > 0,
             known = 1 AND multiIf(
               what IN ('months', 'provenance', 'keep'),
-                has(JSONExtract(arg, 'Array(UInt32)'), multiIf(ca < 1577836800, 0, ca >= 2208988800, 1, month)),
+                k NOT IN (0, 3, 5, 62, 10002)   -- these have a partition of their own, which no month takes
+                  AND has(JSONExtract(arg, 'Array(UInt32)'), multiIf(ca < 1577836800, 0, ca >= 2208988800, 1, month)),
               what = 'kind',
                 has(JSONExtract(arg, 'kinds', 'Array(UInt16)'), k)
                   AND if(JSONHas(arg, 'before'), month < JSONExtractUInt(arg, 'before'),

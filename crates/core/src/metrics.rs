@@ -18,6 +18,8 @@ impl EncodeLabelValue for PoolKind {
         let word = match self {
             PoolKind::Live => "live",
             PoolKind::History => "history",
+            PoolKind::OldLive => "old_live",
+            PoolKind::OldHistory => "old_history",
             PoolKind::Message => "message",
         };
         std::fmt::Write::write_str(encoder, word)
@@ -51,7 +53,7 @@ pub fn register(r: &mut Registry) -> PermitMetrics {
     );
     r.register(
         "capacity_bytes",
-        "Size of each pool; for history its cap, the credit is bb_store_governor_credit_ratio",
+        "Size of each pool",
         m.permits_capacity_bytes.clone(),
     );
     m

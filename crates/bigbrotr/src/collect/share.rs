@@ -6,7 +6,6 @@ use std::sync::{Arc, RwLock};
 
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_net::neg::ListRoom;
-use bigbrotr_store::chain::Quota;
 use bigbrotr_store::dedupe::Recent;
 use tokio::sync::watch;
 
@@ -22,13 +21,8 @@ pub(super) struct Share {
     /// The pools of the actors, and the room of their NIP-77 lists: those of the process.
     pub(super) pool: Pool,
     pub(super) lists: ListRoom,
-    /// The register of the governor's credit: a history pool that no actor takes from (`flow::Steer::wanted`).
-    pub(super) wanted: Pool,
     pub(super) map: SharedMap,
     pub(super) account: Account,
-    /// Of each lane.
-    pub(super) cold_quota: Quota,
-    pub(super) cold_per_relay: Quota,
     now: watch::Sender<Collect>,
 }
 
@@ -38,13 +32,10 @@ impl Share {
     pub(super) fn new(of: CollectShare, sizes: Collect, (pool, lists): (Pool, ListRoom)) -> Share {
         let share = Share {
             of,
-            wanted: Pool::new(0, pool.size(PoolKind::History), 0),
             pool,
             lists,
             map: Arc::new(RwLock::new(Recent::new(sizes.map_bytes))),
             account: Account::new(sizes.lists),
-            cold_quota: Quota::new(sizes.cold_total / 2),
-            cold_per_relay: Quota::new(sizes.cold_per_relay),
             now: watch::Sender::new(sizes),
         };
         // The pools can have the sizes of the run before a pause.
@@ -88,6 +79,11 @@ impl Share {
             .saturating_add(self.account.above())
     }
 
+    /// The cold bytes in a lane at which one relay stops the work of that lane.
+    pub(super) fn cold_per_relay(&self) -> u64 {
+        self.now.borrow().cold_per_relay
+    }
+
     /// The sizes of now, as the row of the governor says them (docs/spec/flow.md#status).
     pub(super) fn sizes(&self) -> Sizes {
         let now = self.now.borrow();
@@ -96,19 +92,19 @@ impl Share {
             live_connections: count(now.live),
             history_connections: count(now.history_pool),
             live_pool_bytes: now.live_bytes,
+            history_pool_bytes: now.history_cap,
             cold_quota_bytes: now.cold_total,
             cold_per_relay_bytes: now.cold_per_relay,
         }
     }
 
     fn resize(&self, sizes: &Collect) {
-        self.pool.resize(sizes.live_bytes, sizes.history_cap);
-        self.wanted.resize(0, sizes.history_cap);
+        // Live and history have half of the old months each.
+        let old = sizes.cold_total / 2;
+        self.pool.resize(sizes.live_bytes, sizes.history_cap, old);
         self.lists.resize(sizes.rest);
         write_map(&self.map).resize(sizes.map_bytes);
         self.account.resize(sizes.lists);
-        self.cold_quota.set(sizes.cold_total / 2);
-        self.cold_per_relay.set(sizes.cold_per_relay);
     }
 }
 
@@ -136,7 +132,8 @@ mod tests {
         let pools = (Pool::new(0, 0, 0), ListRoom::of_rest(0));
         let share = Share::new(of, first, pools);
         let live = share.pool.try_take(PoolKind::Live, first.live_bytes);
-        let history = share.pool.try_take_past_credit(first.history_cap);
+        share.pool.let_history(true);
+        let history = share.pool.try_take(PoolKind::History, first.history_cap);
         // Readings without lists, until no room is left.
         let mut lists: Vec<_> = std::iter::from_fn(|| share.account.charge(false)).collect();
         let held = first.lists / READING * READING;

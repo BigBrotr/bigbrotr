@@ -423,7 +423,7 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             of_default("ClickHouse and collect together: every core but one, or a number")
         }
         "resources.disk_free_min" => {
-            of_default("max(10 GB, 1.2 × the largest partition); history stops at × 5/3")
+            of_default("max(10 GB, 1.2 × the largest month); history stops at × 5/3")
         }
         "resources.bandwidth" => {
             of_default("the ceiling of history and audit; the live traffic comes beside it")

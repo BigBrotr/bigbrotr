@@ -3,7 +3,7 @@
 
 mod window;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use bigbrotr_core::policy::Removed;
 pub(crate) use bigbrotr_core::unix_ms;
@@ -64,24 +64,6 @@ impl Store {
             .await
             .map_err(ch_error("read the live bytes of each relay"))?;
         Ok(rows.into_iter().map(|(r, n)| (RelayId(r), n)).collect())
-    }
-
-    /// The partitions whose events a prune took by whole months, and the partition below which one took events by their
-    /// kind, 0 for none (docs/spec/data.md#prune): history does not ask these seconds again, and a comparison of ids there
-    /// would bring back what went.
-    pub async fn pruned_partitions(&self) -> Result<(HashSet<u32>, u32), Error> {
-        let (months, below): (Vec<u32>, u32) = self
-            .clickhouse()
-            .query(
-                "SELECT groupUniqArrayArrayIf(JSONExtract(arg, 'Array(UInt32)'), what IN ('months', 'provenance', 'keep')), \
-                   maxIf(if(JSONHas(arg, 'before'), toUInt32(JSONExtractUInt(arg, 'before')), \
-                            toYYYYMM(addMonths(toDate(at, 'UTC'), 1))), what = 'kind') \
-                 FROM prune_log FINAL",
-            )
-            .fetch_one()
-            .await
-            .map_err(ch_error("read the months that a prune took"))?;
-        Ok((months.into_iter().collect(), below))
     }
 
     /// The events that a `prune` by author or by id took (docs/spec/data.md#stays-removed): of a row in any state, as the

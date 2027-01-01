@@ -8,10 +8,11 @@ use bigbrotr_core::clock;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::keys::PARTITION;
-use super::{Copied, Form, Lock, Plan, Poorer, Stop, freed, keys, room, window};
+use super::keys::COLUMNS;
+use super::{Copied, Form, Lock, Plan, Poorer, Stop, freed, keys, room};
 use crate::calendar::date;
 use crate::ops::{PER_PARTITION, bulk};
+use crate::partition::only;
 use crate::pg::rows::repeats::{self, Table};
 use crate::pg::rows::{derived, job, own_events};
 use crate::writer::{Lowering, REQUESTS};
@@ -137,11 +138,11 @@ impl Marks {
             pubkey = format!("{pubkey} AND pubkey NOT IN ({})", own.join(", "));
         }
         format!(
-            "SELECT e.kind AS kind, e.pubkey AS pubkey, e.created_at AS created_at, e.id AS id, e.level AS level, \
+            "SELECT e.part AS part, e.kind AS kind, e.pubkey AS pubkey, e.created_at AS created_at, e.id AS id, e.level AS level, \
                multiIf(n.is_named OR a.target != '' AND a.until >= e.created_at, 'deleted', e.is_expired, 'expired', \
                        v.is_asked AND v.until >= e.created_at, 'vanished', '') AS reason \
              FROM ( \
-               SELECT kind, pubkey, created_at, id, level, \
+               SELECT toUInt32(_partition_id) AS part, kind, pubkey, created_at, id, level, \
                  if(kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999, \
                     concat(toString(kind), ':', lower(hex(pubkey)), ':', \
                            if(kind >= 30000, arrayFirst(t -> t[1] = 'd', tags)[2], '')), '') AS coordinate, \
@@ -207,7 +208,7 @@ pub(super) async fn plan(store: &Store, to: Poorer) -> Result<Plan, Error> {
     for &slice in &marks.slices {
         let found: Vec<Found> = bulk::limited(store.clickhouse())
             .query(&format!(
-                "SELECT {PARTITION} AS p, countIf(reason = 'deleted') AS deleted, countIf(reason = 'expired') AS expired, \
+                "SELECT part AS p, countIf(reason = 'deleted') AS deleted, countIf(reason = 'expired') AS expired, \
                    countIf(reason = 'vanished') AS vanished, countIf(level > '{}') AS richer \
                  FROM ({}) GROUP BY p {PER_PARTITION}",
                 to.as_str(),
@@ -258,10 +259,11 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, to: Poorer) -> Re
         lock.prove().await?;
         bulk::limited(store.clickhouse())
             .query(&format!(
-                "INSERT INTO prune_keys (run, kind, pubkey, created_at, id) \
-                 SELECT {id}, kind, pubkey, created_at, id FROM ({}) {PER_PARTITION}",
+                "INSERT INTO prune_keys {COLUMNS} \
+                 SELECT {id}, part, kind, pubkey, created_at, id FROM ({}) {PER_PARTITION}",
                 marks.select(slice, to)
             ))
+            .with_setting("max_partitions_per_insert_block", "0")
             .with_setting("max_bytes_ratio_before_external_join", JOIN_SHARE)
             .execute()
             .await
@@ -274,7 +276,7 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, to: Poorer) -> Re
 /// `id`, by which `prune_keys` is sorted.
 async fn windows(store: &Store, run: u64, p: u32) -> Result<Vec<String>, Error> {
     let mut windows = Vec::new();
-    let mut from = window(p);
+    let mut from = only(p);
     loop {
         let last: Option<(u64, String)> = bulk::limited(store.clickhouse())
             .query(&format!(
@@ -295,7 +297,7 @@ async fn windows(store: &Store, run: u64, p: u32) -> Result<Vec<String>, Error> 
         ));
         from = format!(
             "{} AND created_at >= {at} AND (created_at, id) > ({at}, unhex('{id}'))",
-            window(p)
+            only(p)
         );
     }
 }

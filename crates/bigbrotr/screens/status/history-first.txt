@@ -10,5 +10,5 @@ end       not known yet: collect has run for less than an hour
 received  1.2 M events · 2.1 MB/s in the last hour
 relays    214 asked now · 96 held by the pace of the host
           12 without a new connection · 1,490 without a free place
-speed     100 %
+now       goes, for 0 s
 more      bigbrotr status history -v

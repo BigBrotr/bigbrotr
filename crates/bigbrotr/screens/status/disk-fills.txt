@@ -5,7 +5,7 @@ ways are below.
 disk      3.19 TB free of 3.64 TB
 used by   clickhouse 412 GB (11 %) · other files 13 GB (0 %)
 growth    clickhouse +300 GB/day over 7 days · about 10 days left
-guard     disk_free_min = auto: 1.2 × the largest record partition
+guard     disk_free_min = auto: 1.2 × the largest month of the record
           (events/202705, 26 GB), 10 GB at least = 31 GB
 
   when free space is   what stops                           now
@@ -18,10 +18,10 @@ guard     disk_free_min = auto: 1.2 × the largest record partition
     below 31 GB        ClickHouse refuses inserts           3.16 TB above it
 
 whole months that prune --before can drop at once
-  2026-11      events 22 GB · sightings 4.9 GB
-  2026-12      events 23 GB · sightings 5.2 GB
-  2027-01      events 23 GB · sightings 5.1 GB
-  3 more       events 70 GB · sightings 16 GB
+  2026-11      events 22 GB · copies 4.9 GB
+  2026-12      events 23 GB · copies 5.2 GB
+  2027-01      events 23 GB · copies 5.1 GB
+  3 more       events 70 GB · copies 16 GB
 
   TABLE       ROWS           SIZE       EACH ROW
   events        857,204,118  231.45 GB     270 B

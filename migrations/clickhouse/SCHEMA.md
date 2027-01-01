@@ -157,7 +157,7 @@ SELECT relay, state, method, noticed_at FROM bb.copy_changes_of(id = '9d2dc522bf
 
 Lookup view. Parameters: relay String, with_auth Bool.
 
-The stretches of created_at that readings of the relay {relay} got through, with auth or without, by the kinds that they asked. An event of such a time and kind that bb.copy_changes does not name was not found when it was read, but for one whose id the relay listed and that it did not give (ids_not_given of bb.readings). A month that an operator removed counts again from the next reading on.
+The stretches of created_at that readings of the relay {relay} got through, with auth or without, by the kinds that they asked. An event of such a time and kind that bb.copy_changes does not name was not found when it was read, but for one whose id the relay listed and that it did not give (ids_not_given of bb.readings). A month that an operator removed counts again from the next reading on; of the kinds 0, 3, 5, 62 and 10002 no month is removed.
 
 Answers: Which stretches of created_at did the readings of this relay get through?
 

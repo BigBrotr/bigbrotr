@@ -964,7 +964,7 @@ fn sockets_now(s: &mut Screen<'_>, now: &RelayNow, style: &Style) {
                 "read pauses today {}",
                 or_dash(now.read_pause_ms, |p| duration(unsigned(p)))
             ),
-            format!("{} of credit in flight", size(now.credit_bytes)),
+            format!("{} of history in flight", size(now.history_bytes)),
         ]],
     );
     s.row(

@@ -20,6 +20,7 @@ use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::{self, PartitionSize, Volume};
 use bigbrotr_store::ops::prune::{self, Action, KindList, Poorer};
 use bigbrotr_store::ops::{large, text_index};
+use bigbrotr_store::partition::{self, OF_STANDING};
 use bigbrotr_store::pg::rows::relay_status::NoLive;
 use bigbrotr_store::pg::{Registered, State};
 use bigbrotr_store::rank::LastRuns;
@@ -141,7 +142,9 @@ fn search(checked: &mut Checked, urls: Urls) -> Option<SearchPlan> {
         let (clickhouse, postgres) = urls?;
         read(async {
             let store = Store::connect_once(&clickhouse, &postgres).await;
-            let stored = async { text_index::content(&store?, &kinds, is_stored).await };
+            let stored = async {
+                text_index::content(&store?.ending_dropped_reads(), &kinds, is_stored).await
+            };
             stored.await.map_err(|e| e.problem().title)
         })
     });
@@ -522,7 +525,7 @@ fn keep(checked: &mut Checked, urls: Result<Option<(String, String)>, String>) -
     });
     doc.above_bytes = plan.above;
     doc.waiting_bytes = plan.waiting;
-    doc.newest_bytes = plan.newest_bytes;
+    doc.stays_bytes = plan.stays_bytes;
     if let Limit::Size(size) = config.keep.limit {
         let guard = steady.unwrap_or_else(|| {
             let min = config.disk_free_min.of_store().value(volume, &partitions);
@@ -548,11 +551,12 @@ impl KeepPlan {
     fn warnings(&self) -> Vec<String> {
         let keep = format!("keep = \"{}\"", self.written);
         let mut said = Vec::new();
-        if let Some(newest) = self.newest_bytes {
+        if let Some(stays) = self.stays_bytes {
             said.push(format!(
-                "{keep} is below the {NEWEST} newest months, which take {} and are never removed: no month goes; write \
-                 a larger size or \"off\"",
-                disk_size(newest)
+                "{keep} is below what is never removed: the {NEWEST} newest months and the {} take {}: no month goes; \
+                 write a larger size or \"off\"",
+                partition::name(OF_STANDING),
+                disk_size(stays)
             ));
         } else if let Some(above) = self.above_bytes {
             said.push(format!(

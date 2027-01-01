@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
+use bigbrotr_core::time::Partition;
 use futures_util::TryStreamExt;
 
-use super::{days, forget, forgetting, words};
+use super::{OF_STANDING, forget, forgetting, pieces, words};
 use crate::presence;
 use crate::testkit::TempDb;
 use crate::writer::{Looked, LookedAt};
@@ -12,24 +13,65 @@ const MONTH: u32 = 202_411;
 const NOV: i64 = 1_730_419_200;
 const DEC: i64 = 1_733_011_200;
 
-// Property: each second of a month is in one of its parts. Source of truth: the days of March 2026 and its first and
-// last second, by `date -u +%s`.
+// Property: each row of a partition is in one piece of it, and no row of another one: the days of a month, and the months
+// of the kinds that stand apart, which have every time. Source of truth: the first and the last second of March 2026 and
+// of November 2024, by `date -u +%s`.
 #[test]
-fn a_month_in_days_and_words() {
-    let parts = days(202603);
-    assert_eq!(parts.len(), 31);
-    assert_eq!(
-        parts[0],
-        "created_at >= 1772323200 AND created_at < 1772409600"
-    );
-    assert_eq!(
-        parts[30],
-        "created_at >= 1774915200 AND created_at < 1775001600"
-    );
-    assert_eq!(days(0), ["created_at >= 0 AND created_at < 1577836800"]);
-    assert_eq!(days(1).len(), 1);
+fn a_partition_in_pieces_and_words() {
+    let of = |p: u32, from: u64, last: u64| {
+        format!("_partition_id = '{p}' AND created_at BETWEEN {from} AND {last}")
+    };
+    let days = pieces(202_603);
+    assert_eq!(days.len(), 31);
+    assert_eq!(days[0], of(202_603, 1_772_323_200, 1_772_409_599));
+    assert_eq!(days[30], of(202_603, 1_774_915_200, 1_775_001_599));
+    assert_eq!(pieces(0), ["_partition_id = '0'"]);
+    let apart = pieces(OF_STANDING);
+    assert_eq!(apart.len(), 2 + 20 * 12);
+    assert_eq!(apart[0], of(OF_STANDING, 0, 1_577_836_799));
+    assert!(apart.contains(&of(OF_STANDING, 1_730_419_200, 1_733_011_199)));
+    assert_eq!(apart[241], of(OF_STANDING, 2_208_988_800, u64::MAX));
     assert_eq!(words("202603"), "March 2026");
+    assert_eq!(words("2"), "kinds 0, 3, 5, 62 and 10002");
     assert_eq!(words("x"), "x");
+}
+
+// Property: with the partition of the kinds 0, 3, 5, 62 and 10002 lost no reading says that it asked one of them, each
+// says of every other kind what it said, and one that asked no other kind is gone; a second run changes nothing. Source
+// of truth: the kinds written here by hand, without the five.
+#[tokio::test]
+async fn no_reading_claims_the_lost_kinds() {
+    let db = TempDb::new().await;
+    let cases = [
+        (
+            "[(0,65535)]",
+            "[(1,2),(4,4),(6,61),(63,10001),(10003,65535)]",
+        ),
+        ("[(1,1),(7,7)]", "[(1,1),(7,7)]"),
+        (
+            "[(0,1),(3,3),(62,62),(10000,10002)]",
+            "[(1,1),(10000,10001)]",
+        ),
+        ("[(0,0),(3,3),(5,5),(62,62),(10002,10002)]", ""),
+    ];
+    for (relay, (asked, _)) in (1..).zip(&cases) {
+        let sql = format!(
+            "INSERT INTO readings (relay_url_id, started_at, ended_at, looks_at, kinds, created_from, created_to, outcome) \
+             SELECT {relay}, toDateTime64(1000, 3), toDateTime64(1060, 3), 'past', {asked}, 0, 900, 'complete'"
+        );
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let want: Vec<(u32, String)> = (1..)
+        .zip(&cases)
+        .filter(|(_, (_, left))| !left.is_empty())
+        .map(|(relay, (_, left))| (relay, (*left).to_owned()))
+        .collect();
+    for _ in 0..2 {
+        forget(db.store(), OF_STANDING).await.unwrap();
+        let sql = "SELECT relay_url_id, toString(kinds) FROM readings FINAL ORDER BY relay_url_id";
+        let left: Vec<(u32, String)> = db.clickhouse().query(sql).fetch_all().await.unwrap();
+        assert_eq!(left, want);
+    }
 }
 
 /// A row of `readings`: its relay, the start and the end in Unix milliseconds, `t_from`, `t_to` and `reached` (0 in a live
@@ -175,10 +217,10 @@ async fn no_reading_claims_a_lost_month() {
 
     let db = TempDb::without_fsync().await;
     let run = async |sql: &str| db.clickhouse().query(sql).execute().await.unwrap();
-    for stop in 0..=forgetting(MONTH).len() {
+    for stop in 0..=forgetting(Partition::new(MONTH).unwrap()).len() {
         run("TRUNCATE TABLE readings").await;
         put(&db, &rows).await;
-        for sql in &forgetting(MONTH)[..stop] {
+        for sql in &forgetting(Partition::new(MONTH).unwrap())[..stop] {
             run(sql).await;
         }
         forget(db.store(), MONTH).await.unwrap();

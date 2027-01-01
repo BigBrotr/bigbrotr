@@ -100,7 +100,7 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 /// The largest `max_event_size` of the file, its default (docs/spec/config.md#event-size): no step fails on an event
 /// that a collect of any file admits.
 pub(crate) const MAX_EVENT_SIZE: u32 = 512 * 1024;
-/// The history pool of the one actor (docs/spec/flow.md#permits): room and credit for the largest NIP-77 message
+/// The history pool of the one actor (docs/spec/flow.md#permits): room for the largest NIP-77 message
 /// (2 MiB) and the reservation of a step by 500 ids (1.25 MB) at once. The live pool is empty: no live part runs.
 const HISTORY_BYTES: u64 = 16 << 20;
 /// The reports of the actor wait in a channel of this many messages; the command reads them all.
@@ -1086,7 +1086,7 @@ impl Alone {
             auth: asks.auth,
         };
         let pool = Pool::new(0, HISTORY_BYTES, MESSAGE_POOL);
-        pool.credit().set(HISTORY_BYTES);
+        pool.let_history(true);
         let (sink, reports) = mpsc::channel(QUEUE);
         Alone {
             handle: actor::spawn_probe(RelayId(0), url, stored, shared, pool, sink),

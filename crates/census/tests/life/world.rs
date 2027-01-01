@@ -462,8 +462,8 @@ impl World {
             self.opens = self.opens.plus(opens);
             self.opens.live = opens.live;
             let stages = serde_json::json!({"collect": {"opens": self.opens}}).to_string();
-            let sql = "INSERT INTO governor VALUES (1, now(), 0, 0, 'reading', 'may_start', 'none', 0, 0, 0, 0, 0, 0, \
-                         0, '', $1::text::jsonb) ON CONFLICT (id) DO UPDATE SET stages = excluded.stages";
+            let sql = "INSERT INTO governor VALUES (1, now(), 'goes', now(), 'reading', 'may_start', 'none', 0, 0, 0, \
+             $1::text::jsonb) ON CONFLICT (id) DO UPDATE SET stages = excluded.stages";
             let pg = self.db.postgres();
             pg.execute(sql, &[&stages]).await.unwrap();
             let net = self.dials.as_ref().unwrap();

@@ -24,7 +24,7 @@ mod chain {
     use std::collections::{BTreeMap, BTreeSet};
     use std::time::Duration;
 
-    use bigbrotr_store::chain::{COLD_QUOTA_MAX, Item};
+    use bigbrotr_store::chain::Item;
     use bigbrotr_store::dedupe::Recent;
     use bigbrotr_store::locator::Locator;
     use bigbrotr_store::ops::LOCATORS;
@@ -304,7 +304,7 @@ mod chain {
     #[tokio::test]
     async fn running_follows_the_chain() {
         let db = TempDb::without_fsync().await;
-        let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
+        let mut run = Run::start(&db, CLOCK0, ROOM).await;
         let mut running = run.running.take().unwrap();
         let mut woken = running.clone();
         let changes = tokio::spawn(async move {
@@ -355,7 +355,7 @@ mod chain {
     #[tokio::test]
     async fn running_keeps_the_first_take() {
         let db = TempDb::without_fsync().await;
-        let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
+        let mut run = Run::start(&db, CLOCK0, ROOM).await;
         let running = run.running.take().unwrap();
         hold_batch(&db).await;
         let due = run.deadline().await;
@@ -420,7 +420,7 @@ mod chain {
             .await
             .unwrap();
         let collect = |epoch: u64| (epoch, "live".to_owned());
-        let mut run = Run::start_hot(&db, CLOCK0, COLD_QUOTA_MAX, Hot::Every).await;
+        let mut run = Run::start_hot(&db, CLOCK0, ROOM, Hot::Every).await;
         for e in [None, Some(&events[0])] {
             if let Some(e) = e {
                 run.send(Item::Copy(copy(e, relay, RECV0), Seen::New, permit()))
@@ -477,7 +477,7 @@ mod chain {
         assert_eq!(open_rows(&db).await, import_only, "a clean stop");
 
         // The kill: the number of the cut epoch stays open until the next start.
-        let mut run = Run::start_hot(&db, CLOCK0 + 60_000, COLD_QUOTA_MAX, Hot::Every).await;
+        let mut run = Run::start_hot(&db, CLOCK0 + 60_000, ROOM, Hot::Every).await;
         db.revoke_insert("copy_changes").await;
         run.send(Item::Copy(
             copy(&events[2], relay, RECV0),
@@ -512,7 +512,7 @@ mod chain {
     // `batch` row, also after a try of it that PostgreSQL cancels, and gives the bytes back with its acknowledgement. A
     // new copy keeps more than its content and less than its received size; a known copy keeps 48 B, its row.
     // A copy that comes while the epoch is in flight keeps its permit until the acknowledgement of the next epoch. A
-    // cold copy outside the hold moves its bytes to the cold total and gives its permit back as the chain takes it.
+    // cold copy takes its bytes from the pool of old months and gives its permit back as the chain takes it.
     // Source of truth: `Pool::in_use` of the pool of the permits, the `batch` rows by SQL, the received sizes and the
     // contents, docs/spec/flow.md#permits (item 2: "about 48 B for a known copy ... the whole row for a new body until
     // its epoch is confirmed") and docs/spec/flow.md#cold-quota. Hostile: a cancelled try of the epoch. Race: copies
@@ -527,7 +527,7 @@ mod chain {
         let base = synthetic(1).remove(0);
         let pool = Pool::new(1 << 30, 0, 0);
         let in_use = || pool.in_use(PoolKind::Live);
-        let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
+        let mut run = Run::start(&db, CLOCK0, ROOM).await;
         let mut sent = 0;
         // Sends a new copy of a hot event of `relay` and returns the bytes its permit keeps.
         let mut hot = async |run: &mut Run, relay: RelayId| {
@@ -559,15 +559,14 @@ mod chain {
         for _ in 0..3 {
             a += hot(&mut run, r[0]).await.1;
         }
-        // Restricted: a cold copy outside the hold gives its bytes to the cold total.
+        // Restricted: a cold copy has its bytes in the pool of old months.
         let e = month_event(&base, starts[1], 0, 2_000);
         let (p, _) = received(&pool, &e);
         run.send(Item::Copy(known_copy(&e, r[1], RECV0), Seen::New, p))
             .await;
         run.settle().await;
         assert_eq!(in_use(), a);
-        let cold = run.cold.borrow().clone();
-        assert!(cold.total > 2_000 && !cold.hold, "{cold:?}");
+        assert!(run.pool.in_use(PoolKind::OldLive) > 2_000);
 
         // The epoch waits at its `batch` row: its permits stay taken.
         hold_batch(&db).await;
@@ -622,7 +621,7 @@ mod chain {
         let relay = relays(&db, 1).await[0];
         let writers = db.writers().await;
         for (first, w, length) in [(0, writers.live, 2_000), (10, writers.bulk, 10_000)] {
-            let mut run = Run::of(&db, w, CLOCK0, COLD_QUOTA_MAX, Hot::Every).await;
+            let mut run = Run::of(&db, w, CLOCK0, ROOM, Hot::Every).await;
             let mut due = run.deadline().await;
             assert_eq!(due, CLOCK0 + length);
             for nth in first..first + 3 {
@@ -721,7 +720,7 @@ mod chain {
         };
         let starts = month_starts(&db, &months).await;
         let base = synthetic(1).remove(0);
-        let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
+        let mut run = Run::start(&db, CLOCK0, ROOM).await;
         // (event, receive time, month)
         let mut sent: Vec<(Event, i64, u32)> = Vec::new();
         // Up to when live heard the relay, as each row of its reading says.
@@ -753,12 +752,9 @@ mod chain {
             .map(|s| u64::try_from(s.0.content.len()).unwrap())
             .sum();
         let rows = u64::try_from(cold.len()).unwrap();
-        assert_eq!(c.total, c.relays[&relay]);
-        assert!(
-            c.total >= content && c.total <= content + 1_024 * rows,
-            "{c:?}"
-        );
-        assert!(!c.hold);
+        let bytes = run.pool.in_use(PoolKind::OldLive);
+        assert_eq!(bytes, c.relays[&relay]);
+        assert!(bytes >= content && bytes <= content + 1_024 * rows);
         let w_ms = sent.last().unwrap().1;
         run.send(Item::Watermark(w_ms)).await;
 
@@ -810,7 +806,7 @@ mod chain {
         }
 
         // The restart serves the relay again from there; the clean stop writes every cold row.
-        let run = Run::start(&db, CLOCK0 + 3_600_000, COLD_QUOTA_MAX).await;
+        let run = Run::start(&db, CLOCK0 + 3_600_000, ROOM).await;
         for (e, recv, _) in sent.iter().filter(|s| s.1 > heard) {
             run.send(Item::Copy(known_copy(e, relay, *recv), Seen::New, permit()))
                 .await;
@@ -840,7 +836,7 @@ mod chain {
         let (a, b, c) = (r[0], r[1], r[2]);
         let starts = month_starts(&db, &[202_305, 202_103, 202_612]).await;
         let base = synthetic(1).remove(0);
-        let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
+        let mut run = Run::start(&db, CLOCK0, ROOM).await;
         // The rows sent: id, relay, receive time.
         type Sent = Vec<(String, RelayId, i64)>;
         let mut sent = Sent::new();
@@ -895,7 +891,7 @@ mod chain {
         // 300 s later the cold rows are written and acknowledged.
         run.epoch_at(CLOCK0 + 300_000).await;
         assert_eq!(published(&run, &sent).await, BTreeMap::new());
-        assert_eq!(run.cold.borrow().total, 0);
+        assert_eq!(run.pool.in_use(PoolKind::OldLive), 0);
         run.stop().await;
     }
 
@@ -968,7 +964,7 @@ mod chain {
             let rs = relays(&db, 2).await;
             let (hostile, other) = (rs[0], rs[1]);
             let sent = many_months(&db, n).await;
-            let mut run = Run::start_hot(&db, CLOCK0, COLD_QUOTA_MAX, Hot::Every).await;
+            let mut run = Run::start_hot(&db, CLOCK0, ROOM, Hot::Every).await;
             for (i, (e, _)) in sent.iter().enumerate() {
                 let recv = RECV0 + i64::try_from(i).unwrap();
                 run.send(Item::Copy(
@@ -1153,21 +1149,14 @@ mod chain {
         }
     }
 
-    // chain::cold_total_quota_flushes_at_once. Property: hostile relays that send rows of many old months at once fill
-    // the cold buffers up to the total quota, which the total never passes: a row moves its bytes from its permit to
-    // the total while they fit, and `hold` is published at the first row that does not fit, which keeps its permit,
-    // shrunk to its bytes. The rows sent while the total holds keep their permits and leave the total where it is,
-    // also one that would fit once parts went out; so does an announced copy, which has no permit. While it holds, each
-    // epoch writes 4 cold parts without the 300 s wait, oldest first, and the permits of the rows of those parts stay
-    // taken while it waits at its `batch` row and return with its acknowledgement; the hold ends once the total is
-    // below 3/4 of the quota, and then no buffer goes out before its wait, and a row of a part not yet written keeps
-    // its permit until its write. The published bytes of the relays add up to the total, the kept permits and the
-    // announced copy; `bb_store_cold_bytes` shows the total. Source of truth: the quota, `Pool::in_use` of the pool of
-    // the permits, the parts read after each step, and docs/spec/flow.md#cold-quota (items 2 and 3, the end at 3/4).
-    // Race: rows that come while the total holds, into buffers that the next epoch writes and that wait.
+    // Property: relays that send rows of many old months at once fill the pool of those and no more: a row has its bytes
+    // there and gives its own permit back, and one that finds no room keeps its permit. From then on each epoch takes 4 cold
+    // parts without the 300 s wait, the longest waiting first, until that row is written; then the others wait again. The
+    // bytes of both pools come back with the acknowledgement of the epoch that wrote the rows and not before, and each row is
+    // written once. Source of truth: `Pool::in_use` of both pools, the parts read after each epoch, the rows sent here.
     #[tokio::test]
-    async fn cold_total_quota_flushes_at_once() {
-        const QUOTA: u64 = 2_000_000;
+    async fn a_full_room_of_old_months_slows_the_stream_and_empties_itself() {
+        const ROOM: u64 = 2_000_000;
         let db = TempDb::without_fsync().await;
         let relays = relays(&db, 3).await;
         db.clickhouse()
@@ -1180,152 +1169,74 @@ mod chain {
             .collect();
         let starts = month_starts(&db, &months).await;
         let base = synthetic(1).remove(0);
-        let pool = Pool::new(1 << 30, 0, 0);
-        let in_use = || pool.in_use(PoolKind::Live);
-        let relay_bytes = |c: &ColdBytes| c.relays.values().sum::<u64>();
-        let mut run = Run::start(&db, CLOCK0, QUOTA).await;
-        // The number of the next row.
-        let n = std::cell::Cell::new(0);
-        // The rows that keep their permits: the index of their month and their bytes.
-        let mut kept: Vec<(usize, u64)> = Vec::new();
-        // Sends row `n` of the month of index `i`, and returns the cold bytes before and after it.
-        let send = async |run: &mut Run, i: usize| {
-            let before = run.cold.borrow().clone();
-            let e = month_event(&base, starts[i], n.get(), 20_000);
-            let (p, _) = received(&pool, &e);
-            let r = relays[n.get() % 3];
-            run.send(Item::Copy(
-                known_copy(&e, r, RECV0 + i64::try_from(n.get()).unwrap()),
-                Seen::New,
-                p,
-            ))
-            .await;
+        let stream = Pool::new(1 << 30, 0, 0);
+        let mut run = Run::start(&db, CLOCK0, ROOM).await;
+        let used = |run: &Run| {
+            let old = run.pool.in_use(PoolKind::OldLive);
+            (old, stream.in_use(PoolKind::Live))
+        };
+        let of_relays = |run: &Run| run.cold.borrow().relays.values().sum::<u64>();
+        // One row after the other, each in the next month, until one finds no room.
+        let mut n = 0;
+        while used(&run).1 == 0 {
+            let (old, before) = (used(&run).0, of_relays(&run));
+            let e = month_event(&base, starts[n % months.len()], n, 20_000);
+            let (permit, _) = received(&stream, &e);
+            let copy = known_copy(&e, relays[n % 3], RECV0 + i64::try_from(n).unwrap());
+            run.send(Item::Copy(copy, Seen::New, permit)).await;
             run.settle().await;
-            n.set(n.get() + 1);
-            (before, run.cold.borrow().clone(), e)
-        };
-        let mut first = None;
-        loop {
-            let i = n.get() % months.len();
-            let (before, c, e) = send(&mut run, i).await;
-            first.get_or_insert(e);
-            assert!(!before.hold && c.total <= QUOTA, "{c:?}");
-            assert_eq!(run.gauge("bb_store_cold_bytes"), c.total);
-            let bytes = relay_bytes(&c) - relay_bytes(&before);
-            if before.total + bytes <= QUOTA {
-                assert_eq!((c.total, in_use()), (before.total + bytes, 0), "{c:?}");
-                assert_eq!(c.hold, c.total == QUOTA, "{c:?}");
-            } else {
-                assert!(c.hold, "{c:?}");
-                assert_eq!((c.total, in_use()), (before.total, bytes), "{c:?}");
-                kept.push((i, bytes));
-            }
-            if c.hold {
-                break;
-            }
+            let bytes = of_relays(&run) - before;
+            let want = match old + bytes <= ROOM {
+                true => (old + bytes, 0),
+                false => (old, bytes),
+            };
+            assert_eq!(used(&run), want, "row {n}");
+            n += 1;
         }
-        // Rows that come while it holds: of the 3 months that the first epoch writes and of the last month.
-        let at_hold = run.cold.borrow().total;
-        for i in [0, 1, 2, months.len() - 1] {
-            let held = in_use();
-            let (before, c, _) = send(&mut run, i).await;
-            let bytes = relay_bytes(&c) - relay_bytes(&before);
-            assert!(c.hold && bytes > 20_000, "{c:?}");
-            assert_eq!((c.total, in_use()), (at_hold, held + bytes), "{c:?}");
-            kept.push((i, bytes));
-        }
-        // An announced copy of the first body, which waits in the buffer of the first month.
-        let first = first.unwrap();
-        let mut map = Recent::default();
-        map.enter(&known_copy(&first, relays[0], RECV0), 1);
-        let before = run.cold.borrow().clone();
-        run.send(Item::Change(
-            testkit::announced(
-                map.known_id(&first.id).unwrap(),
-                RECV0 + i64::try_from(n.get()).unwrap(),
-            ),
-            relays[2],
-            Access::Anon,
-        ))
-        .await;
-        run.settle().await;
-        let c = run.cold.borrow().clone();
-        assert_eq!(relay_bytes(&c) - relay_bytes(&before), 48);
-        assert_eq!(c.total, at_hold, "{c:?}");
-        // The bytes of the kept permits of the rows of the months not yet written.
-        let kept_bytes = |kept: &[(usize, u64)], written: usize| -> u64 {
-            kept.iter()
-                .filter(|(i, _)| *i >= written)
-                .map(|(_, b)| b)
-                .sum()
-        };
-        assert_eq!(in_use(), kept_bytes(&kept, 0));
-        assert_eq!(relay_bytes(&c), c.total + in_use() + 48);
+        let last = (n - 1) % months.len();
+        assert!(n > months.len() && last + 4 < months.len(), "{n}");
 
+        // The first epoch waits at its `batch` row.
+        let full = used(&run);
+        hold_batch(&db).await;
+        let due = run.deadline().await;
+        run.clock.set(due);
+        batch_waiter(&db, None).await;
+        assert_eq!(used(&run), full);
+        db.postgres().batch_execute("COMMIT").await.unwrap();
+        let want = run.number(due);
+        ack_of(&mut run, want).await;
+        assert!(used(&run).0 < full.0);
         let mut seen = HashSet::new();
         let mut written = 0;
-        while run.cold.borrow().hold {
-            if written == 0 {
-                // The first epoch waits at its `batch` row: the permits of its rows stay taken until its ack.
-                hold_batch(&db).await;
-                let due = run.deadline().await;
-                run.clock.set(due);
-                batch_waiter(&db, None).await;
-                assert_eq!(in_use(), kept_bytes(&kept, 0));
-                db.postgres().batch_execute("COMMIT").await.unwrap();
-                let want = run.number(due);
-                ack_of(&mut run, want).await;
-            } else {
-                run.epoch().await;
-            }
+        loop {
             let parts: Vec<String> = new_parts(&db, &mut seen).await.into_iter().collect();
-            let want: Vec<String> = months[written..(written + 4).min(months.len())]
-                .iter()
-                .map(u32::to_string)
-                .collect();
-            assert_eq!(parts, want);
-            written += want.len();
-            // The permits of the rows of the written months returned with the acknowledgement.
-            assert_eq!(in_use(), kept_bytes(&kept, written));
-            let c = run.cold.borrow().clone();
-            assert_eq!(c.hold, c.total >= QUOTA / 4 * 3, "{c:?}");
-            assert!(c.total <= at_hold, "{c:?}");
-            assert_eq!(run.gauge("bb_store_cold_bytes"), c.total);
-            assert_eq!(relay_bytes(&c), c.total + in_use());
-            if written == 4 {
-                assert!(c.hold, "{c:?}");
-                // A row that would fit now, as 4 parts went out, keeps its permit while the total holds.
-                let held = in_use();
-                let (before, c, _) = send(&mut run, months.len() - 2).await;
-                let bytes = relay_bytes(&c) - relay_bytes(&before);
-                assert!(c.total + bytes <= QUOTA, "{c:?}");
-                assert_eq!((c.total, in_use()), (before.total, held + bytes), "{c:?}");
-                kept.push((months.len() - 2, bytes));
+            let want = months[written..written + 4].iter().map(u32::to_string);
+            assert_eq!(parts, want.collect::<Vec<_>>());
+            written += 4;
+            assert_eq!(used(&run).1 == 0, written > last, "{written}");
+            if written > last {
+                break;
             }
+            run.epoch().await;
         }
-        let c = run.cold.borrow().clone();
-        assert!(c.total < QUOTA / 4 * 3 && c.total > 0, "{c:?}");
-        // The rows of the last two months keep their permits after the hold, until their write.
-        assert!(written < months.len() - 2, "{written}");
-        let left = in_use();
-        assert!(left >= kept_bytes(&kept, months.len() - 2) && left > 0);
         run.epoch().await;
         assert!(new_parts(&db, &mut seen).await.is_empty());
-        assert_eq!(in_use(), left);
+        assert_eq!(used(&run), (of_relays(&run), 0));
+        let old = run.pool.clone();
         run.stop().await;
-        assert_eq!(in_use(), 0);
-        assert_eq!(
-            ch_count(&db, "SELECT count() FROM events FINAL").await,
-            u64::try_from(n.get()).unwrap()
-        );
+        let left = [(&old, PoolKind::OldLive), (&stream, PoolKind::Live)];
+        assert_eq!(left.map(|(pool, kind)| pool.in_use(kind)), [0, 0]);
+        let rows = ch_count(&db, "SELECT count() FROM events FINAL").await;
+        assert_eq!(rows, u64::try_from(n).unwrap());
         assert_eq!(broken(&db).await, []);
     }
 
     // Property: no epoch has more rows than its lane may have and one cold month more, whoever brings them: the ids of one
     // old month, those of many whose buffers are full together, those of more old months than an epoch takes parts of, with
-    // room in the cold quota and with none, also at the close, where every buffer goes out; and each id is written once.
-    // While an epoch is in flight the chain takes no more rows with nothing behind them than two epochs have: no permit and
-    // no quota counts them. Hostile: a set of any size, as a relay that lists what other relays gave decides it. Source of
+    // room in the pool of old months and with none, also at the close, where every buffer goes out; and each id is written once.
+    // While an epoch is in flight the chain takes no more rows with nothing behind them than two epochs have: no permit
+    // counts them. Hostile: a set of any size, as a relay that lists what other relays gave decides it. Source of
     // truth: `rows` of `batch`, the ids sent here, and docs/spec/flow.md#epoch; the bound is made small, 700 rows for the
     // lane of history.
     #[tokio::test]
@@ -1339,10 +1250,10 @@ mod chain {
         let relay = relays(&db, 1).await[0];
         let (mut n, mut batches) = (0, 0);
         for (months, each, quota) in [
-            (1, 3_000, COLD_QUOTA_MAX),
+            (1, 3_000, ROOM),
             // Each month has a buffer that is full, so all of them go out with one epoch.
-            (20, 150, COLD_QUOTA_MAX),
-            (60, 50, COLD_QUOTA_MAX),
+            (20, 150, ROOM),
+            (60, 50, ROOM),
             (30, 40, 0),
         ] {
             let case = format!("{months} months, quota {quota}");
@@ -1412,7 +1323,7 @@ mod chain {
         let relay = relays(&db, 1).await[0];
         let bulk = async |at| {
             let w = db.writers().await.bulk;
-            Run::of(&db, w, at, COLD_QUOTA_MAX, Hot::Recent).await
+            Run::of(&db, w, at, ROOM, Hot::Recent).await
         };
         let part = async |run: &Run, of: std::ops::Range<u64>| {
             for n in of {
@@ -1479,7 +1390,7 @@ mod chain {
             n: 0,
             recv: RECV0,
         };
-        let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
+        let mut run = Run::start(&db, CLOCK0, ROOM).await;
         let mut seen = HashSet::new();
 
         // 8,192 rows: 8,191 wait, the next one sends the month, with the 500 after it.
@@ -1490,14 +1401,14 @@ mod chain {
         assert!(new_parts(&db, &mut seen).await.is_empty());
         run.send(f.copy(r[0], 202_305, 10).0).await;
         run.settle().await;
-        let of_month = run.cold.borrow().total;
+        let of_month = run.pool.in_use(PoolKind::OldLive);
         for _ in 0..500 {
             run.send(f.copy(r[0], 202_305, 10).0).await;
         }
         run.settle().await;
-        assert_eq!(run.cold.borrow().total, of_month);
+        assert_eq!(run.pool.in_use(PoolKind::OldLive), of_month);
         run.epoch().await;
-        assert_eq!(run.cold.borrow().total, 0);
+        assert_eq!(run.pool.in_use(PoolKind::OldLive), 0);
         assert_eq!(
             new_parts(&db, &mut seen).await,
             BTreeSet::from(["202305".to_owned()])

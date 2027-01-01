@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
 use bigbrotr_replay::{Config, Rate, Server};
-use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
+use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, History, Live};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
@@ -311,19 +311,14 @@ async fn collect(db: &TempDb, runs: bool) {
     let at = record::now_ms() - if runs { 0 } else { 2 * MIN };
     let row = Governor {
         at: SystemTime::now(),
-        credit: 1,
-        cap: 1,
+        history: History::Goes,
+        history_since: SystemTime::now(),
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,
-        p: None,
-        m: None,
-        l: None,
-        delayed: 0,
+        parts: None,
         rejected: 0,
         disk_free: 1,
-        wanted: 0,
-        reason: "calm".to_owned(),
         stages: json!({ "collect": { "at_ms": at } }),
     };
     governor::upsert(db.postgres(), &row).await.unwrap();

@@ -9,7 +9,7 @@ use bigbrotr_core::clock;
 use bigbrotr_core::doc::{SearchSurface, TextIndex as Doc, TextIndexStop};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self, Bulk};
-use bigbrotr_store::ops::text_index::{MemoryErrors, TextIndex, start_of};
+use bigbrotr_store::ops::text_index::{MemoryErrors, TextIndex, from, place};
 use bigbrotr_store::{Error, Store};
 
 /// The time after which a run of the job ends at the next partition, so the other heavy jobs that are due go between two
@@ -30,9 +30,9 @@ pub(super) enum Built {
 
 #[derive(Debug, Default)]
 struct Walk {
-    /// The second from which on each partition is built, and the share of the rows built, 0 to 100. A restart takes them
-    /// from the last status row.
-    from: Option<u64>,
+    /// The place down to which each partition is built (`text_index::place`), and the share of the rows built, 0 to 100. A
+    /// restart takes them from the last status row.
+    built: Option<u64>,
     progress: u8,
     /// A write of the index failed on memory: the index is out until `enabled` goes off and on or `kinds` changes
     /// (docs/spec/config.md#search-guard). The status row keeps it over a restart.
@@ -65,7 +65,7 @@ impl Search {
         let last = last.filter(|last| self.kinds.as_ref() == Some(&last.kinds));
         let mut walk = self.walk();
         walk.stop = last.and_then(|last| last.stop.clone());
-        (walk.from, walk.progress) = last.map_or((None, 0), |last| (last.from, last.progress));
+        (walk.built, walk.progress) = last.map_or((None, 0), |last| (last.from, last.progress));
     }
 
     /// The stop of an earlier tick, or the first write of the index that failed on memory.
@@ -109,10 +109,10 @@ impl Search {
             }));
         }
         // A restore, or a switch that wrote no row, leaves the row of a build whose index is gone.
-        let has_built = self.walk().from.is_some();
+        let has_built = self.walk().built.is_some();
         if has_built && !index.read().await?.is_on(kinds) {
             let mut walk = self.walk();
-            (walk.from, walk.progress) = (None, 0);
+            (walk.built, walk.progress) = (None, 0);
         }
         let reading = index.on(kinds).await?;
         let mut walk = self.walk();
@@ -129,7 +129,7 @@ impl Search {
         Ok(Some(Doc {
             state: reading.state(),
             progress,
-            from: walk.from,
+            from: from(walk.built),
             kinds: kinds.clone(),
             stop: None,
         }))
@@ -140,14 +140,14 @@ impl Search {
         let index = TextIndex::of(store).await?;
         let began = Instant::now();
         loop {
-            let from = {
+            let built = {
                 let walk = self.walk();
                 if walk.stop.is_some() {
                     return Ok(Built::Part);
                 }
-                walk.from
+                walk.built
             };
-            let (left, all) = index.left(from).await?;
+            let (left, all) = index.left(built).await?;
             let Some((id, rows)) = left.first() else {
                 index.built().await?;
                 return Ok(Built::Whole);
@@ -170,7 +170,7 @@ impl Search {
             let after: u64 = left.iter().map(|(_, rows)| rows).sum::<u64>() - rows;
             let share = (all.saturating_sub(after) * 100).checked_div(all);
             let mut walk = self.walk();
-            walk.from = Some(start_of(id));
+            walk.built = Some(place(id));
             walk.progress = share.and_then(|s| u8::try_from(s).ok()).unwrap_or(100);
         }
     }

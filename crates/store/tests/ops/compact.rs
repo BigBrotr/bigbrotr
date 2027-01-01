@@ -256,11 +256,23 @@ async fn harm_rules() {
     assert_eq!(counters(&db, Table::Events, current).await.0, 300);
 }
 
+/// The partition of the kinds that stand apart from the months.
+const PART_OF_STANDING: i32 = 2;
+
+/// The parts that are harm: none of the partition that gets new ones in every epoch.
+fn parts_left(p: &Partition) -> u64 {
+    if p.part == PART_OF_STANDING {
+        0
+    } else {
+        p.parts
+    }
+}
+
 /// A partition and its counters as the proptest draws them.
 fn drawn() -> impl Strategy<Value = (Partition, Repeats)> {
     (
         prop_oneof![Just(Table::Events), Just(Table::CopyChanges)],
-        0i32..400,
+        prop_oneof![Just(PART_OF_STANDING), 0i32..400],
         1u64..60,
         0u64..10_000,
         0u64..1_000_000,
@@ -311,7 +323,7 @@ proptest! {
         let plan = compact::plan(&partitions, &reps, free, guard);
         let harmed = drawn
             .iter()
-            .filter(|(p, r)| r.pruned_at.is_some() || p.parts > 30 || r.rows * 20 > i64::try_from(p.rows).unwrap())
+            .filter(|(p, r)| r.pruned_at.is_some() || parts_left(p) > 30 || r.rows * 20 > i64::try_from(p.rows).unwrap())
             .count();
         prop_assert_eq!(plan.targets.len() + plan.no_room.len(), harmed);
         let fits = |t: &Target| {
@@ -339,7 +351,7 @@ proptest! {
 fn harm(t: &Target) -> Option<(u128, u128)> {
     let p = &t.partition;
     let (parts, rows, rep) = (
-        u128::from(p.parts),
+        u128::from(parts_left(p)),
         u128::from(p.rows),
         u128::try_from(t.repeats).unwrap(),
     );

@@ -1,9 +1,9 @@
-//! Byte permits (docs/spec/flow.md#permits): every byte between a socket and a confirmed epoch holds a permit from a
-//! pool, and a dropped permit gives its bytes back. Three pools: live (reserved, history never takes from it), history
-//! (its level is the credit, between 0 and its cap) and the shared message pool for live frames above the socket
-//! reserve. No I/O and no async runtime: a waiting caller registers a `std::task::Waker`. A pool built with the
-//! handle of `metrics::register` keeps `bb_permits_bytes{pool}` equal to its bytes in use
-//! (docs/spec/flow.md#metrics).
+//! Byte permits: every byte between a socket and a confirmed epoch holds a permit from a pool, and a dropped permit gives
+//! its bytes back. So a slow writer slows what is read, with no other rule. Live and history have a pool each, and another
+//! one each for the rows of old months, which wait for minutes: no one takes from the pool of the other. The message pool is
+//! for live frames above the socket reserve. While history waits its pool gives nothing, and what it gave stays out. No I/O
+//! and no async runtime: a waiting caller registers a `std::task::Waker`. A pool built with the handle of
+//! `metrics::register` keeps `bb_permits_bytes{pool}` equal to its bytes in use.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
@@ -15,10 +15,14 @@ use crate::metrics::{BytesGauge, PermitMetrics, PoolLabel};
 pub enum PoolKind {
     Live,
     History,
+    /// The rows of old months that live brought.
+    OldLive,
+    /// Those that history brought.
+    OldHistory,
     Message,
 }
 
-/// The three pools of one process. Clones share the same pools.
+/// The pools of one process. Clones share them.
 #[derive(Clone, Debug)]
 pub struct Pool {
     state: Arc<Mutex<State>>,
@@ -28,9 +32,11 @@ pub struct Pool {
 struct State {
     live: Room,
     history: Room,
+    old_live: Room,
+    old_history: Room,
     message: Room,
-    /// The level of the history pool, at most `history.size`. 0 after every start; only the governor raises it.
-    credit: u64,
+    /// Whether the history pool gives permits. Not before the governor has looked once.
+    history_goes: bool,
 }
 
 #[derive(Debug)]
@@ -80,24 +86,19 @@ impl State {
         match kind {
             PoolKind::Live => &mut self.live,
             PoolKind::History => &mut self.history,
+            PoolKind::OldLive => &mut self.old_live,
+            PoolKind::OldHistory => &mut self.old_history,
             PoolKind::Message => &mut self.message,
         }
     }
 
-    /// The most bytes in use after a take: the credit for history, the size for the others.
-    fn limit(&self, kind: PoolKind) -> u64 {
-        match kind {
-            PoolKind::Live => self.live.size,
-            PoolKind::History => self.credit,
-            PoolKind::Message => self.message.size,
-        }
-    }
-
     fn try_add(&mut self, kind: PoolKind, bytes: u64) -> bool {
-        let limit = self.limit(kind);
+        if kind == PoolKind::History && !self.history_goes {
+            return false;
+        }
         let room = self.room(kind);
         match room.used.checked_add(bytes) {
-            Some(used) if used <= limit => {
+            Some(used) if used <= room.size => {
                 room.set_used(used);
                 true
             }
@@ -124,46 +125,64 @@ fn wake(waiters: Vec<Waker>) {
 }
 
 impl Pool {
-    /// The three pools, in bytes, with gauges that no registry serves. The history credit starts at 0
-    /// (docs/spec/flow.md#permits).
-    pub fn new(live: u64, history_cap: u64, message: u64) -> Self {
-        Self::with_metrics(live, history_cap, message, &PermitMetrics::default())
+    /// The pools, in bytes, with gauges that no registry serves. Those of old months have no room before `resize`, and history
+    /// waits (`let_history`).
+    pub fn new(live: u64, history: u64, message: u64) -> Self {
+        Self::with_metrics(live, history, message, &PermitMetrics::default())
     }
 
-    /// As `new`, with the gauges of `metrics`: the capacity of each pool (for history: its cap), and the bytes of each
-    /// pool at each change of its count.
-    pub fn with_metrics(
-        live: u64,
-        history_cap: u64,
-        message: u64,
-        metrics: &PermitMetrics,
-    ) -> Self {
+    /// As `new`, with the gauges of `metrics`: the capacity of each pool, and its bytes at each change of its count.
+    pub fn with_metrics(live: u64, history: u64, message: u64, metrics: &PermitMetrics) -> Self {
         let state = State {
             live: Room::new(PoolKind::Live, live, metrics),
-            history: Room::new(PoolKind::History, history_cap, metrics),
+            history: Room::new(PoolKind::History, history, metrics),
+            old_live: Room::new(PoolKind::OldLive, 0, metrics),
+            old_history: Room::new(PoolKind::OldHistory, 0, metrics),
             message: Room::new(PoolKind::Message, message, metrics),
-            credit: 0,
+            history_goes: false,
         };
         Self {
             state: Arc::new(Mutex::new(state)),
         }
     }
 
-    /// From now on the live pool has `live` bytes and the history pool the cap `history_cap`; the credit stays, at most at
-    /// the cap. A permit that is out stays: under a smaller size a pool gives nothing until its bytes in use fit. Each
-    /// waiter of the two polls again, as its bytes may fit now, or never.
-    pub fn resize(&self, live: u64, history_cap: u64) {
+    /// From now on the live pool has `live` bytes, the history pool `history`, and each of the two of old months `old`. A
+    /// permit that is out stays: under a smaller size a pool gives nothing until its bytes in use fit. Each waiter polls again,
+    /// as its bytes may fit now, or never.
+    pub fn resize(&self, live: u64, history: u64, old: u64) {
         let mut state = self.lock();
-        if (state.live.size, state.history.size) == (live, history_cap) {
-            return;
+        let mut waiters = Vec::new();
+        for (kind, size) in [
+            (PoolKind::Live, live),
+            (PoolKind::History, history),
+            (PoolKind::OldLive, old),
+            (PoolKind::OldHistory, old),
+        ] {
+            let room = state.room(kind);
+            if room.size != size {
+                room.resize(size);
+                waiters.append(&mut room.waiters);
+            }
         }
-        state.live.resize(live);
-        state.history.resize(history_cap);
-        state.credit = state.credit.min(history_cap);
-        let mut waiters = std::mem::take(&mut state.live.waiters);
-        waiters.append(&mut state.history.waiters);
         drop(state);
         wake(waiters);
+    }
+
+    /// Whether the history pool gives permits from now on. Its waiters poll again at each change: to take, or to see that
+    /// history waits.
+    pub fn let_history(&self, goes: bool) {
+        let mut state = self.lock();
+        if state.history_goes == goes {
+            return;
+        }
+        state.history_goes = goes;
+        let waiters = std::mem::take(&mut state.history.waiters);
+        drop(state);
+        wake(waiters);
+    }
+
+    pub fn history_goes(&self) -> bool {
+        self.lock().history_goes
     }
 
     // No code path panics while it holds the lock, so a poisoned lock still holds consistent numbers.
@@ -171,7 +190,7 @@ impl Pool {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A permit for `bytes` from `kind`, or `None` when the pool (for history: the credit) has no room now.
+    /// A permit for `bytes` from `kind`; `None`: it has no room now, or history waits.
     pub fn try_take(&self, kind: PoolKind, bytes: u64) -> Option<Permit> {
         self.lock().try_add(kind, bytes).then(|| Permit {
             pool: self.clone(),
@@ -180,41 +199,35 @@ impl Pool {
         })
     }
 
-    /// A permit for `bytes` from the room of the history pool, whatever its credit: for what a walk still asks once the
-    /// credit stopped it, a small page and its spot check (docs/spec/collect.md#check-permit). The cap of the pool holds
-    /// for it, so the credit moves no byte of the memory. `None` when the pool has no room now: no one waits for such a
-    /// permit.
-    pub fn try_take_past_credit(&self, bytes: u64) -> Option<Permit> {
-        let kind = PoolKind::History;
-        let mut state = self.lock();
-        let room = state.room(kind);
-        let used = room.used.checked_add(bytes).filter(|u| *u <= room.size)?;
-        room.set_used(used);
-        Some(Permit {
+    /// A permit of no bytes, for one who takes more as it goes (`Permit::grow`).
+    pub fn empty(&self, kind: PoolKind) -> Permit {
+        Permit {
             pool: self.clone(),
             kind,
-            bytes,
-        })
+            bytes: 0,
+        }
     }
 
-    /// As `try_take`, but a caller without room registers its waker and is woken when bytes come back or the
-    /// credit changes. `Ready(None)`: the request is larger than the whole pool (for history: its cap) and never fits.
+    /// As `try_take`, but a caller without room registers its waker and is woken when bytes come back.
     pub fn poll_take(
         &self,
         kind: PoolKind,
         bytes: u64,
         cx: &mut Context<'_>,
-    ) -> Poll<Option<Permit>> {
+    ) -> Poll<Result<Permit, NoPermit>> {
         let mut state = self.lock();
         if bytes > state.room(kind).size {
-            return Poll::Ready(None);
+            return Poll::Ready(Err(NoPermit::TooLarge));
         }
         if state.try_add(kind, bytes) {
-            return Poll::Ready(Some(Permit {
+            return Poll::Ready(Ok(Permit {
                 pool: self.clone(),
                 kind,
                 bytes,
             }));
+        }
+        if kind == PoolKind::History && !state.history_goes {
+            return Poll::Ready(Err(NoPermit::HistoryWaits));
         }
         let waiters = &mut state.room(kind).waiters;
         if !waiters.iter().any(|w| w.will_wake(cx.waker())) {
@@ -228,15 +241,18 @@ impl Pool {
         self.lock().room(kind).used
     }
 
-    /// The size of `kind`; for history, its cap.
     pub fn size(&self, kind: PoolKind) -> u64 {
         self.lock().room(kind).size
     }
+}
 
-    /// The handle of the governor on the history credit.
-    pub fn credit(&self) -> Credit {
-        Credit { pool: self.clone() }
-    }
+/// Why no wait gives a permit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoPermit {
+    /// More than the whole pool.
+    TooLarge,
+    /// `Pool::let_history`.
+    HistoryWaits,
 }
 
 /// Bytes taken from one pool. Dropping it gives them back and wakes the waiters of that pool.
@@ -257,6 +273,15 @@ impl Permit {
         self.kind
     }
 
+    /// Takes `bytes` more; `false`: they do not fit, and the permit stays as it was.
+    pub fn grow(&mut self, bytes: u64) -> bool {
+        let fits = self.pool.lock().try_add(self.kind, bytes);
+        if fits {
+            self.bytes += bytes;
+        }
+        fits
+    }
+
     /// After admission: keep only `bytes` (the kept row) and give the rest back. A larger value changes nothing.
     pub fn shrink_to(&mut self, bytes: u64) {
         if bytes >= self.bytes {
@@ -269,10 +294,9 @@ impl Permit {
     }
 
     /// Moves `bytes` of this permit into a new permit of the same pool; the pool counts no byte more or less, so the
-    /// move never fails for want of room or credit. A history request holds its worst case, and each message of the
-    /// answer moves its received size out of it, so a spot check answer is read at credit 0 from that reservation
-    /// (docs/spec/flow.md#permits, item 3). `None` leaves the permit as it was: `bytes` is more than it holds, and the
-    /// caller takes a new permit of the whole size.
+    /// move never fails for want of room. A history request holds its worst case, and each message of the answer moves its
+    /// received size out of it, so an answer in flight is read to its end also when history waits. `None` leaves the permit as
+    /// it was: `bytes` is more than it holds, and the caller takes a new permit of the whole size.
     pub fn split(&mut self, bytes: u64) -> Option<Permit> {
         self.bytes = self.bytes.checked_sub(bytes)?;
         Some(Permit {
@@ -287,40 +311,5 @@ impl Drop for Permit {
     fn drop(&mut self) {
         let waiters = self.pool.lock().give_back(self.kind, self.bytes);
         wake(waiters);
-    }
-}
-
-/// The level of the history pool. The governor sets it every 10 s (docs/spec/flow.md#governor).
-#[derive(Clone, Debug)]
-pub struct Credit {
-    pool: Pool,
-}
-
-impl Credit {
-    /// Sets the credit, clamped to the history cap, and returns the value set. A credit below the bytes in flight
-    /// blocks new history takes; it never revokes a permit. A change wakes the waiting history takes: a
-    /// rise so that they take, a drop so that a waiter that ends at credit 0 sees it without a give-back of bytes.
-    pub fn set(&self, bytes: u64) -> u64 {
-        let mut state = self.pool.lock();
-        let credit = bytes.min(state.history.size);
-        let changed = credit != state.credit;
-        state.credit = credit;
-        let waiters = if changed {
-            std::mem::take(&mut state.history.waiters)
-        } else {
-            Vec::new()
-        };
-        drop(state);
-        wake(waiters);
-        credit
-    }
-
-    pub fn get(&self) -> u64 {
-        self.pool.lock().credit
-    }
-
-    /// The most that the credit can be: the history cap.
-    pub fn cap(&self) -> u64 {
-        self.pool.size(PoolKind::History)
     }
 }

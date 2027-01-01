@@ -617,7 +617,7 @@ mod tests {
             secrets: ["bigbrotr1", "bob-Secret-2026"].map(str::to_owned).into(),
         };
         for (text, expected) in [
-            ("calm: credit up", "calm: credit up"),
+            ("history waits: parts", "history waits: parts"),
             ("relay 7 down, relay 9 down", "relay 7 down, relay 9 down"),
             (
                 "a.example.com (relay 7) down and 2 more",

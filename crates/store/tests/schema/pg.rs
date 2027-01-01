@@ -492,10 +492,10 @@ async fn repeats_in_epoch_transaction() {
     assert_eq!(
         ended,
         [
-            (Table::Events, 202_601, 0, Some(at)),
-            (Table::Events, 202_612, 0, Some(at)),
             (Table::CopyChanges, 0, 2, None),
-            (Table::CopyChanges, 1, 0, None)
+            (Table::CopyChanges, 1, 0, None),
+            (Table::Events, 202_601, 0, Some(at)),
+            (Table::Events, 202_612, 0, Some(at))
         ]
     );
 }

@@ -15,7 +15,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::pg::CollectLock;
-use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
+use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, History, Live};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
@@ -25,7 +25,7 @@ const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
 const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
 
 /// What `rebuild id_index` prints in a pipe before the first month (docs/spec/cli.md#rebuild and #output).
-const FIRST_LINES: &str = "id_index · from events, one created_at month at a time\n\
+const FIRST_LINES: &str = "id_index · from events, one partition at a time\n\
      stop\tsafe\tthe same command, or maintain, starts the table again; until it ends, a read can miss a stored event\n";
 
 /// The file of `-c` for the runs on `db`, with `disk_free_min` as written (`None`: no key, so `"auto"`). It passes its
@@ -166,19 +166,14 @@ async fn state(db: &TempDb) -> (BTreeSet<String>, BTreeSet<String>, Vec<String>)
 fn go_ahead() -> Governor {
     Governor {
         at: SystemTime::now(),
-        credit: 0,
-        cap: 1,
+        history: History::Goes,
+        history_since: SystemTime::now(),
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,
-        p: None,
-        m: None,
-        l: None,
-        delayed: 0,
+        parts: None,
         rejected: 0,
         disk_free: 1,
-        wanted: 0,
-        reason: "test".to_owned(),
         stages: serde_json::json!({}),
     }
 }
@@ -486,9 +481,9 @@ async fn interrupted_then_again() {
     db.postgres()
         .batch_execute(
             "ALTER TABLE governor RENAME TO governor_row; CREATE SEQUENCE asks; \
-             CREATE VIEW governor AS SELECT id, now() AS at, credit, cap, live, \
-               CASE WHEN nextval('asks') = 1 THEN bulk ELSE 'pause' END AS bulk, guard, p, m, l, delayed, \
-               rejected, disk_free, wanted, reason, stages FROM governor_row",
+             CREATE VIEW governor AS SELECT id, now() AS at, history, history_since, live, \
+               CASE WHEN nextval('asks') = 1 THEN bulk ELSE 'pause' END AS bulk, guard, parts, rejected, \
+               disk_free, stages FROM governor_row",
         )
         .await
         .unwrap();

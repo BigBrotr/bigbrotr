@@ -122,7 +122,7 @@ impl Runner {
             return Wait::Relay;
         }
         match reach {
-            _ if self.parts.credit.get() == 0 => Wait::Credit,
+            _ if !self.parts.pool.history_goes() => Wait::History,
             Some(Reach::Wait) | None => Wait::Connection,
             _ if self.parts.account.held() => Wait::Memory,
             _ => Wait::Place,

@@ -8,7 +8,7 @@ mod removed;
 mod requests;
 mod rows;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs;
 use std::io::Write;
@@ -23,6 +23,7 @@ use bigbrotr_core::time::Partition;
 use bigbrotr_core::url::{self, HIDDEN_PATH, hide_path};
 use bigbrotr_store::governor::{self, Bulk};
 use bigbrotr_store::ops::stop::Stop as MayStop;
+use bigbrotr_store::partition::{self, OF_STANDING};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
@@ -251,7 +252,7 @@ impl ExportCmd {
         }
         let in_folder = self.graph || filter == Filter::default();
         let graph = Graph::at(job, select.as_of, self.public, run.ranks, in_folder).await?;
-        let months = months(job).await?;
+        let held = Held::read(job).await?;
         let access = access_mode(self.public);
         let other_access = base
             .as_ref()
@@ -276,11 +277,11 @@ impl ExportCmd {
                 .filter(|f| of(f) != of(&filter)),
             other_access,
             entered_after: entered_after(job, &select, self.format).await?,
-            at_most: at_most(job, &select, &graph, self.format, &months).await?,
+            at_most: at_most(job, &select, &graph, self.format, &held).await?,
             requests: requests::can_lack(&select),
             removed: removed::removed(job.store, &select).await?,
             no_follows: graph.no_follows(),
-            without_graph: without_graph(job, &graph, self.format, &months).await?,
+            without_graph: without_graph(job, &graph, self.format, &held).await?,
             filter,
         };
         said(Said::Plan(&plan));
@@ -321,7 +322,7 @@ impl ExportCmd {
             let [.., events, asking, changes] = &SOURCES;
             let mut left_out = BTreeMap::new();
             if self.format == Form::Jsonl {
-                let selects = work.selects(events, &months);
+                let selects = work.selects(events, &held);
                 work.left_out(events, &selects, &mut left_out).await?;
             }
             let coverage = coverage(job, &work.select).await?;
@@ -330,7 +331,7 @@ impl ExportCmd {
             }
             let (mut evidence, mut removed) = (None, Vec::new());
             for source in &SOURCES {
-                let selects = work.selects(source, &months);
+                let selects = work.selects(source, &held);
                 if source.table.name == asking.table.name
                     && let Some(asked) = &work.asked
                 {
@@ -343,7 +344,7 @@ impl ExportCmd {
                 if source.table.name == changes.table.name {
                     // What the manifest says of these files, before the last look too. A mark of an event can go down
                     // while they are written, so `removed` is not the one of the plan.
-                    evidence = work.evidence(&months).await?;
+                    evidence = work.evidence(&held).await?;
                     removed = removed::removed(job.store, &work.select).await?;
                 }
                 work.no_prune().await?;
@@ -574,39 +575,70 @@ impl Plan {
     }
 }
 
-/// The parts of the record tables by month: table, partition, rows, bytes on the disk.
-type Months = Vec<(String, String, u64, u64)>;
-
-async fn months(job: Job<'_>) -> Result<Months, Error> {
-    Ok(run::rows(
-        job,
-        "SELECT table, partition_id, rows, bytes_on_disk FROM system.parts \
-         WHERE active AND database = currentDatabase()",
-        &[],
-        "export.months",
-    )
-    .await?)
+/// What the record holds at the start of an export.
+struct Held {
+    /// Of each table and partition: the rows, and the bytes on the disk.
+    partitions: Vec<(String, String, u64, u64)>,
+    /// The months that a table with a folder for each has a row of.
+    months: HashMap<&'static str, Vec<Partition>>,
 }
 
-/// The partitions of a table of months that hold a second of the window of `select`, each with its part of `select`.
-fn in_months<'m>(source: &Source, select: &Select, months: &'m Months) -> Vec<(&'m str, Select)> {
-    let ids: BTreeSet<&str> = months
-        .iter()
-        .filter(|(table, ..)| table == source.table.name)
-        .map(|(_, id, ..)| id.as_str())
-        .collect();
-    ids.into_iter()
-        .filter_map(|id| {
-            let (_, first, last) = month(id)?;
+impl Held {
+    async fn read(job: Job<'_>) -> Result<Held, Error> {
+        let partitions = run::rows(
+            job,
+            "SELECT table, partition_id, sum(rows), sum(bytes_on_disk) FROM system.parts \
+             WHERE active AND database = currentDatabase() GROUP BY table, partition_id",
+            &[],
+            "export.partitions",
+        )
+        .await?;
+        let mut months = HashMap::new();
+        for Source { table, .. } in SOURCES.iter().filter(|s| s.table.monthly) {
+            let of = partition::months(job.store, table.name).await;
+            months.insert(table.name, of.map_err(crate::Error::Store)?);
+        }
+        Ok(Held { partitions, months })
+    }
+
+    /// The bytes that hold `rows` rows of `table` by the mean of a row, which is another one in each partition: of a
+    /// `month` as many as its partition has, and by those of the kinds of `STANDING` the rows beyond.
+    fn bytes(&self, table: &str, month: Option<Partition>, rows: u64) -> u64 {
+        let of = |partition: Option<u32>| {
+            let partition = partition.map(|p| p.to_string());
+            let here = self.partitions.iter().filter(|(t, p, ..)| {
+                t == table && partition.as_ref().is_none_or(|partition| partition == p)
+            });
+            here.fold((0_u64, 0_u64), |(r, b), of| (r + of.2, b + of.3))
+        };
+        let part = |(all, bytes): (u64, u64), rows: u64| {
+            u128::from(bytes) * u128::from(rows) / u128::from(all.max(1))
+        };
+        let bytes = match month.map(|month| of(Some(month.value()))) {
+            None => part(of(None), rows),
+            Some(own) => {
+                let here = rows.min(own.0);
+                part(own, here) + part(of(Some(OF_STANDING)), rows - here)
+            }
+        };
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+
+    /// The months of `source` that hold a second of the window of `select`, each with its part of `select`.
+    fn months(&self, source: &Source, select: &Select) -> Vec<(Partition, Select)> {
+        let of = self.months.get(source.table.name).into_iter().flatten();
+        of.filter_map(|&month| {
+            let (first, last) = month.seconds().into_inner();
             let (from, to) = (select.from.max(first), select.to.min(last));
             let part = Select {
                 from,
                 to,
                 ..select.clone()
             };
-            (from <= to).then_some((id, part))
+            (from <= to).then_some((month, part))
         })
         .collect()
+    }
 }
 
 /// An export after its plan.
@@ -667,7 +699,7 @@ impl Work<'_> {
     }
 
     /// The folders of a table, each with the rows it takes: one, or one for each month that holds a row of the window.
-    fn selects(&self, source: &Source, months: &Months) -> Vec<(String, Select)> {
+    fn selects(&self, source: &Source, held: &Held) -> Vec<(String, Select)> {
         let name = source.table.name;
         if !source.table.monthly {
             let mut select = self.select.clone();
@@ -676,9 +708,9 @@ impl Work<'_> {
             }
             return vec![(name.to_owned(), select)];
         }
-        in_months(source, &self.select, months)
+        held.months(source, &self.select)
             .into_iter()
-            .filter_map(|(id, select)| Some((format!("{name}/month={}", month(id)?.0), select)))
+            .map(|(month, select)| (format!("{name}/month={}", month_of(month)), select))
             .collect()
     }
 
@@ -746,14 +778,14 @@ impl Work<'_> {
     }
 
     /// The changes of the folder by who noticed them; `None` when no import brought one.
-    async fn evidence(&self, months: &Months) -> Result<Option<Evidence>, Stop> {
+    async fn evidence(&self, held: &Held) -> Result<Option<Evidence>, Stop> {
         if self.imports.is_empty() {
             return Ok(None);
         }
         let [.., changes] = &SOURCES;
         let (mut own, mut imported) = (Seen::default(), Seen::default());
         // An event is in one month.
-        for (_, select) in self.selects(changes, months) {
+        for (_, select) in self.selects(changes, held) {
             for (here, events, of_own, of_imports) in changes.seen(self.job, &select).await? {
                 let of = if here { &mut own } else { &mut imported };
                 of.events += events;
@@ -823,13 +855,6 @@ async fn write(
         out.write_all(&bytes)?;
     }
     Ok(answer.summary().and_then(|s| s.result_rows()).unwrap_or(0))
-}
-
-/// `month=` of a partition of `created_at`, with its first and its last second.
-fn month(partition: &str) -> Option<(String, u64, u64)> {
-    let partition = Partition::new(partition.parse().ok()?)?;
-    let (first, last) = partition.seconds().into_inner();
-    Some((month_of(partition), first, last))
 }
 
 /// Refuses a target that holds a file: old part files would be read with the new ones.
@@ -1026,23 +1051,18 @@ async fn entered_after(job: Job<'_>, select: &Select, form: Form) -> Result<u64,
     Ok(rows)
 }
 
-/// The most rows of a table that `select` meets, in its partition `id` or in all, and the bytes of the record that hold as
+/// The most rows of a table that `select` meets, all of `month` or of any one, and the bytes of the record that hold as
 /// many.
 async fn most_of(
     job: Job<'_>,
     source: &Source,
     select: &Select,
     form: Form,
-    months: &Months,
-    id: Option<&str>,
+    held: &Held,
+    month: Option<Partition>,
 ) -> Result<(u64, u64), Error> {
     let rows = source.at_most(job, select, form).await?;
-    let (all, bytes) = months
-        .iter()
-        .filter(|(table, part, ..)| table == source.stored() && id.is_none_or(|id| id == part))
-        .fold((0_u64, 0_u64), |(r, b), part| (r + part.2, b + part.3));
-    let bytes = u128::from(bytes) * u128::from(rows) / u128::from(all.max(1));
-    Ok((rows, u64::try_from(bytes).unwrap_or(u64::MAX)))
+    Ok((rows, held.bytes(source.stored(), month, rows)))
 }
 
 /// The bytes of the graph that the folder does not have; `None` when it has it, or the installation has none.
@@ -1050,11 +1070,11 @@ async fn without_graph(
     job: Job<'_>,
     graph: &Graph,
     form: Form,
-    months: &Months,
+    held: &Held,
 ) -> Result<Option<u64>, Error> {
     let mut left_out = None;
     for (source, select) in graph.left_out() {
-        let (_, bytes) = most_of(job, source, select, form, months, None).await?;
+        let (_, bytes) = most_of(job, source, select, form, held, None).await?;
         left_out = Some(left_out.unwrap_or(0) + bytes);
     }
     Ok(left_out)
@@ -1068,10 +1088,10 @@ async fn at_most(
     select: &Select,
     graph: &Graph,
     form: Form,
-    months: &Months,
+    held: &Held,
 ) -> Result<Vec<(&'static str, u64, u64)>, Error> {
-    let of = async |source: &Source, select: &Select, id: Option<&str>| {
-        most_of(job, source, select, form, months, id).await
+    let of = async |source: &Source, select: &Select, month: Option<Partition>| {
+        most_of(job, source, select, form, held, month).await
     };
     let mut tables = Vec::new();
     for (source, select) in graph.sources() {
@@ -1081,8 +1101,8 @@ async fn at_most(
     for source in SOURCES.iter().filter(|s| s.table.name != REQUESTS) {
         let mut counts = (0, 0);
         if source.table.monthly {
-            for (id, of_month) in in_months(source, select, months) {
-                let (rows, bytes) = of(source, &of_month, Some(id)).await?;
+            for (month, select) in held.months(source, select) {
+                let (rows, bytes) = of(source, &select, Some(month)).await?;
                 counts = (counts.0 + rows, counts.1 + bytes);
             }
         } else {

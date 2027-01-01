@@ -6,10 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Instant, SystemTime};
 
 use bigbrotr_core::clock;
-use bigbrotr_core::time::Partition;
 use bigbrotr_store::governor::Turns;
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::ops::prune::statistics;
+use bigbrotr_store::partition;
 use bigbrotr_store::pg::rows::derived::{self, Derived, State};
 use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::pg::rows::richer::{self as richer_rows, Richer};
@@ -364,13 +364,12 @@ impl Rebuild<'_> {
             }
         }
         let days = (0, self.last);
-        for month in self.months().await? {
+        for month in partition::months(self.job.store, "events").await? {
             self.days_beside(report).await;
             run::may_start(self.job).await?;
             let steps = || filled.iter().map(|(step, _)| *step);
             let working: Vec<&str> = steps().flat_map(|step| step.pass).copied().collect();
-            let partition = Partition::new(month).ok_or(Error::NoMonth { month })?;
-            let seconds = partition.seconds();
+            let seconds = month.seconds();
             let wanted = Wanted {
                 tables: &working,
                 kinds: &kinds(steps()),
@@ -393,14 +392,6 @@ impl Rebuild<'_> {
             }
         }
         Ok(filled)
-    }
-
-    /// The partition values of the months that have events, the oldest first.
-    async fn months(&self) -> Result<Vec<u32>, Error> {
-        let sql = "SELECT DISTINCT toUInt32(partition_id) AS month FROM system.parts \
-                   WHERE database = currentDatabase() AND table = 'events' AND active AND rows > 0 \
-                   ORDER BY month = 1, month"; // the time from 2040 on has the partition 1
-        run::read(self.job, sql, &[], "record_months").await
     }
 
     /// Makes a table of lists by its step, from every row of the record, and for `write_relay_span` with the lists of the
