@@ -1,11 +1,11 @@
 //! Pages that say one thing: log in, no such page, a failure, no data now.
 
-use bigbrotr_core::typed;
+use bigbrotr_core::{is_command, typed};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::events;
-use crate::page::{AsOf, Fact, Message, Page, Part, Section, code, text};
+use crate::page::{AsOf, Fact, Message, Page, Part, Section, Text, code, text};
 use crate::say;
 use crate::to::Place;
 
@@ -29,6 +29,12 @@ pub enum Problem {
     /// More questions than one reader can have.
     TooMany {
         wait_s: u64,
+    },
+    /// The question is right, and something holds its answer: what, in the words of the problem itself.
+    NoAnswer {
+        title: String,
+        why: String,
+        next: Vec<String>,
     },
     /// Ours. The operator finds it by its number.
     Failed {
@@ -116,6 +122,21 @@ pub fn page(problem: &Problem) -> Page {
                     &[],
                 )],
             )
+        }
+        Problem::NoAnswer { title, why, next } => {
+            let (commands, words): (Vec<&str>, Vec<&str>) = next
+                .iter()
+                .map(String::as_str)
+                .partition(|step| is_command(step));
+            // some problems have no more to say than their name
+            let why = Some(why.as_str()).filter(|why| !why.eq_ignore_ascii_case(title));
+            let words = why.into_iter().chain(words);
+            let words: Vec<String> = words.map(|one| format!("{}.", say::capital(one))).collect();
+            let mut parts = vec![message(title, words.join(" "), false, &[overview])];
+            if !commands.is_empty() {
+                parts.push(Part::Text(Text::Code(typed(&commands.join("\n")))));
+            }
+            ("No answer", parts)
         }
         Problem::Failed { number } => {
             let words = "The operator of this installation can find it by this number.".to_owned();

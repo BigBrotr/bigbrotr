@@ -24,6 +24,13 @@ pub fn typed_name() -> Option<&'static str> {
     TYPED.as_deref()
 }
 
+/// Whether a step of a problem is a command for a shell, and no words.
+pub fn is_command(step: &str) -> bool {
+    ["bigbrotr ", "docker "]
+        .iter()
+        .any(|name| step.starts_with(name))
+}
+
 /// `lines`, each one that is a command of this program as a person types it in the folder of the installation.
 // Not a parser: the text is a command of this program.
 pub fn typed(lines: &str) -> String {

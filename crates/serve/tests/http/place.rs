@@ -779,7 +779,7 @@ async fn the_pages_of_the_counts_say_what_is_counted() {
             let words = [("/events", "search=ferry"), ("/pubkeys", "name=ferry")];
             if words.contains(&(path, choice.as_str())) {
                 assert_eq!(answer.status, 422, "{path}: {choice}");
-                let why = "search is off on this installation";
+                let why = "Search is off on this installation";
                 assert!(answer.text().contains(why), "{}", answer.text());
                 continue;
             }

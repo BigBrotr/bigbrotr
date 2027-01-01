@@ -2,6 +2,7 @@
 //! then one line for each group of checks, with the mark of the group first. In a pipe each check is a record of its
 //! own: the word of its mark, the group, the check and its value.
 
+use bigbrotr_core::is_command;
 use bigbrotr_core::service::way;
 use bigbrotr_store::disk_sync::EpochSync;
 use bigbrotr_store::ops::doctor::{
@@ -133,17 +134,13 @@ fn found(s: &mut Screen<'_>, f: &Finding, style: &Style) {
     for fix in &f.fix {
         let fix = inert(fix);
         match fix.split_once(": ") {
-            Some((command, effect)) if of_a_shell(command) => {
+            Some((command, effect)) if is_command(command) => {
                 s.line(&format!("    {command}"));
                 s.text(&" ".repeat(EFFECT), effect);
             }
             _ => s.text("    ", &fix),
         }
     }
-}
-
-fn of_a_shell(text: &str) -> bool {
-    ["bigbrotr ", "docker "].iter().any(|c| text.starts_with(c))
 }
 
 /// One line of the screen: its name, the first parts of the keys of its findings, and its checks or facts.

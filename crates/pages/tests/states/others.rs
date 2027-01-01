@@ -745,6 +745,25 @@ pub(crate) fn states() -> Vec<super::Made> {
         ),
         problem("too-many", Problem::TooMany { wait_s: 30 }),
         problem(
+            "no-answer",
+            Problem::NoAnswer {
+                title: "This list is not known now".into(),
+                why: "it was not read in time, or this installation has not counted it yet".into(),
+                next: vec!["ask again in a minute".into()],
+            },
+        ),
+        problem(
+            "no-answer-commands",
+            Problem::NoAnswer {
+                title: "collect has written no status row yet".into(),
+                why: "collect writes the first one up to 2 min after its start".into(),
+                next: vec![
+                    "docker compose up -d --no-recreate collect".into(),
+                    "bigbrotr status collect".into(),
+                ],
+            },
+        ),
+        problem(
             "error",
             Problem::Failed {
                 number: "7f3a-20c1".into(),
