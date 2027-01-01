@@ -540,12 +540,21 @@ async fn one(
         ("a", (*time.start()).into()),
         ("b", (*time.end()).into()),
     ];
+    let cut = match count {
+        Count::Open(_) => Some(cut(job).await?),
+        _ => None,
+    };
     let run_sql = async |sql: &str, kind: &str, more: &[(&str, Value)]| {
         let of_all = params
             .iter()
             .filter(|(name, _)| more.iter().all(|(own, _)| own != name));
         let params: Vec<_> = more.iter().chain(of_all).cloned().collect();
-        statement(job, session, sql, &params, kind).await
+        let sql = match &cut {
+            Some(cut) if sql.contains("\nSETTINGS ") => format!("{sql}, {cut}"),
+            Some(cut) => format!("{sql}\nSETTINGS {cut}"),
+            None => sql.to_owned(),
+        };
+        statement(job, session, &sql, &params, kind).await
     };
     let run =
         async |file: &str, more: &[(&str, Value)]| run_sql(sql::load(file)?, file, more).await;
@@ -774,6 +783,22 @@ fn mirrors(pairs: &[(u32, u32)]) -> (Vec<u32>, Vec<u32>) {
         }
     }
     of.keys().map(|relay| (*relay, first(&of, *relay))).unzip()
+}
+
+/// The setting of each statement of a count of the open day: the record as it stands now, for rows go on coming in. Without it a later
+/// statement would see more of them, and a part would be above its whole. The engine gives each row of a table a number that
+/// grows and that a merge keeps. The copies are cut first: the body of a copy is there before it.
+async fn cut(job: Job<'_>) -> Result<String, Error> {
+    let mut filters = Vec::new();
+    for table in ["copy_changes", "events"] {
+        let sql = "SELECT max(max_block_number) FROM system.parts \
+                   WHERE database = currentDatabase() AND active AND table = {table:String}";
+        let last: Vec<i64> = read(job, sql, &[("table", table.into())], "counts_cut").await?;
+        let last = last.into_iter().sum::<i64>();
+        filters.push(format!("'{table}': '_block_number <= {last}'"));
+    }
+    let filters = filters.join(", ");
+    Ok(format!("additional_table_filters = {{{filters}}}"))
 }
 
 /// Deletes the rows that do not count: those of a count that stopped, and those that a fold replaced. A fold leaves them to

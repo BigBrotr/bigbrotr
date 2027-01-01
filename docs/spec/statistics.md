@@ -51,6 +51,8 @@ Read `counted` once for all numbers of one answer, else a count that ends betwee
 
 The first night takes the place of the open day. `counted.until` says up to when the numbers are true: the end of the day, or the start of a count of the open day. `counted.wrong` has the rows that a month found wrong.
 
+<a id="one-cut"></a>**One cut.** All numbers of one count are of the same rows of the record, so a part is never above its whole. A closed day gets no more rows. The open day does: its count takes the last block number of `events` and of `copy_changes` when it begins, and each of its statements reads only the rows up to there. The engine keeps that number for each row (`enable_block_number_column`).
+
 A removal while a count reads stops it, and the next one begins again. A removal that ended is taken out by the next night.
 
 <a id="moved"></a>When two URLs become one relay, or are no longer one, the next night counts again the events that these URLs have.
@@ -77,7 +79,7 @@ A removal while a count reads stops it, and the next one begins again. A removal
 | `kind_hour` | events of each kind by hour, and the bytes of their text | |
 | `facet_month` | the length of the text, whether a note is a reply, a quote or neither, the words of reports | the length is a number of bits: 9 is 256 to 511 bytes |
 | `tag_month` | events with a tag of each name, and the tags | a name has 64 characters at most |
-| `tag_30_days` | events, pubkeys and different values of each tag name | about 1 in 100 away from the true number |
+| `tag_30_days` | events, pubkeys and different values of each tag name | the values: about 1 in 100 away from the true number |
 | `tag_value_30_days` | the values that most pubkeys used | at most 1,000 of each tag; ids and pubkeys are no values; the tag '' has the hosts of files |
 | `cited_day` | the events that most pubkeys cited on a day | 1,000 of a day, and of each way to cite; an event that is not here, or not any more, can be in it |
 

@@ -1,5 +1,6 @@
 -- The values that most pubkeys used in the 30 days up to {day}: at most 1,000 of each tag. Ids and pubkeys are no values here. Of a proxy
 -- it is the protocol, of t the word in lower case; the tag '' has the hosts of files (imeta, url). What was said before is taken away.
+-- One thread: what does not fit in the memory goes to the disk, and each thread that reads it back needs memory of its own.
 INSERT INTO tag_value_30_days (number, month, tag, value, events, pubkeys)
 WITH found AS (
   SELECT x.1 AS tag, x.2 AS value, pubkey, count() AS n
@@ -20,3 +21,4 @@ FROM (
   SELECT tag, value, -events, -pubkeys FROM tag_value_30_days
   WHERE month = toYYYYMM(toDate({day:UInt16})) AND number IN {stand:Array(UInt32)})
 GROUP BY tag, value HAVING events != 0 OR pubkeys != 0
+SETTINGS max_threads = 1

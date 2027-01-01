@@ -1525,8 +1525,8 @@ fn sql_of(tags: &[Vec<String>]) -> String {
     format!("[{}]", tags.iter().map(tag).collect::<Vec<_>>().join(","))
 }
 
-/// What comes into the record on `day`.
-async fn arrives(db: &TempDb, world: &World, day: u16) {
+/// The rows of `day` come into the record. PostgreSQL hears nothing of it: a job that waits in `Steps` has its connection.
+async fn comes_in(db: &TempDb, world: &World, day: u16) {
     let of_day = |r: &&Row| r.day == day && !world.is_gone(r, day);
     let new: BTreeSet<usize> = (world.rows.iter().filter(of_day))
         .map(|r| r.event)
@@ -1587,6 +1587,11 @@ async fn arrives(db: &TempDb, world: &World, day: u16) {
         )
         .await;
     }
+}
+
+/// What comes into the record on `day`.
+async fn arrives(db: &TempDb, world: &World, day: u16) {
+    comes_in(db, world, day).await;
     pg(
         db,
         &format!(
@@ -1789,7 +1794,8 @@ async fn a_sum_of_nights_is_the_whole_record() {
 }
 
 // Property: before the first day is closed the record is counted as it stands, from its first minutes on, and again after ten
-// times what the last count took, a minute at least; each count replaces the one before, and so does the first night, also when a removal took events of
+// times what the last count took, a minute at least. It says what the record held when it began, whatever comes in between its
+// steps, so no part is above its whole. Each count replaces the one before, and so does the first night, also when a removal took events of
 // the first day before it; and no later night takes them away again. Source of truth: `World::results`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_open_day_has_numbers() {
@@ -1812,7 +1818,7 @@ async fn the_open_day_has_numbers() {
         UNIX_EPOCH + Duration::from_secs(u64::from(day) * DAY + minutes * 60)
     };
     assert!(rests(&db, at(D, 1)).await, "nothing to count");
-    let says_all = async |acts: &[Act]| {
+    let says_all = async |world: &World, acts: &[Act]| {
         assert_eq!(says(&db).await, world.results(acts));
         let sql = "SELECT length(numbers), toUInt64(toUnixTimestamp(until)) FROM counted ORDER BY number DESC LIMIT 1";
         let (numbers, until): (usize, u64) = db.clickhouse().query(sql).fetch_one().await.unwrap();
@@ -1824,7 +1830,7 @@ async fn the_open_day_has_numbers() {
     let done = run(&db, at(D, 10)).await.unwrap();
     assert_eq!(done.count, Count::Open(D));
     assert_eq!(
-        says_all(&[Act::night(D, D)]).await,
+        says_all(&world, &[Act::night(D, D)]).await,
         u64::from(D) * DAY + 600
     );
     // The clock of the product says when it ended, and the one of the test when the next is asked for.
@@ -1839,12 +1845,36 @@ async fn the_open_day_has_numbers() {
     }
     // the first day is not closed yet when the second begins
     morning(&db, &world, D + 1).await;
+    let all = world.rows.clone();
+    let is_late = |row: &Row| row.day == D + 1 && row.event.is_multiple_of(2);
+    let late: Vec<Row> = all.iter().filter(|row| is_late(row)).cloned().collect();
+    world.rows.retain(|row| !is_late(row));
     arrives(&db, &world, D + 1).await;
     let open = "UPDATE collect_stop SET clean = false; DELETE FROM batch WHERE writer = 'bulk'";
     pg(&db, open).await;
-    let done = run(&db, at(D + 1, 1)).await.unwrap();
+    // one more row comes in before each step of the count
+    let mut come = World {
+        events: world.events.clone(),
+        ..World::default()
+    };
+    let steps = db.steps().await;
+    let mut count = Box::pin(run(&db, at(D + 1, 1)));
+    let mut left = late.into_iter();
+    let done = steps.until(count.as_mut(), async || {
+        if let Some(row) = left.next() {
+            come.rows = vec![row];
+            comes_in(&db, &come, D + 1).await;
+        }
+        false
+    });
+    let done = done.await.unwrap().unwrap();
+    drop(count);
+    steps.free().await;
+    assert_eq!(left.len(), 0, "rows that did not come in");
+    assert_eq!(come.rows.len(), 1, "no row came in");
     assert_eq!(done.count, Count::Open(D + 1));
-    says_all(&[Act::night(D + 1, D + 1)]).await;
+    says_all(&world, &[Act::night(D + 1, D + 1)]).await;
+    world.rows = all;
     pg(&db, "UPDATE collect_stop SET clean = true").await;
     morning(&db, &world, D + 2).await;
     let mut nights = Vec::new();
@@ -1852,7 +1882,7 @@ async fn the_open_day_has_numbers() {
         let done = run(&db, after(D + 1, 0)).await.unwrap();
         assert_eq!(done.count, Count::Night(day));
         nights.push(Act::night(day, D + 2));
-        assert_eq!(says_all(&nights).await, (u64::from(day) + 1) * DAY);
+        assert_eq!(says_all(&world, &nights).await, (u64::from(day) + 1) * DAY);
     }
 }
 

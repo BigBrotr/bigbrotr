@@ -15,7 +15,7 @@ pub(crate) struct OfTag {
     pub(crate) events: u64,
     /// The kind with the most of them.
     pub(crate) first_kind: u16,
-    /// Of the 30 days, about.
+    /// Of the 30 days.
     pub(crate) pubkeys: u64,
     /// The names that were asked for.
     pub(crate) total: u64,
@@ -190,7 +190,7 @@ impl Night {
         db.rows("events with a tag", &sql).await
     }
 
-    /// Of the 30 days, the events with each of `tags`, their pubkeys and their different values, about.
+    /// Of the 30 days, the events with each of `tags`, their pubkeys, and their different values, about.
     pub(crate) async fn tags_30_days(
         &self,
         tags: impl Iterator<Item = &str>,

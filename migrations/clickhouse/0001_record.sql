@@ -49,6 +49,7 @@ SETTINGS index_granularity = 256, min_compress_block_size = 16384,  -- a read by
          fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
          min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
          enable_max_bytes_limit_for_min_age_to_force_merge = 1,  -- the forced merge keeps the 150 GiB limit
+         enable_block_number_column = 1,  -- the cut of a count of the open day (docs/spec/statistics.md#one-cut)
          min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it from disk_free_min, in steps
          exclude_materialize_skip_indexes_on_merge = 'search_text',  -- until maintain turns search on (docs/spec/config.md#search)
          text_index_max_memory_usage_before_flush = 268435456,  -- 256 MiB
@@ -89,6 +90,7 @@ SETTINGS index_granularity = 2048,           -- collect asks for the relays of s
          fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
          min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
          enable_max_bytes_limit_for_min_age_to_force_merge = 1,
+         enable_block_number_column = 1,
          min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it from disk_free_min, in steps
          storage_policy = 'record';
 
@@ -912,8 +914,8 @@ CREATE TABLE IF NOT EXISTS tag_30_days (
   month      UInt32 COMMENT 'Month of the day of the count, as a partition value: the state of a day is the sum in its month up to that day.' CODEC(ZSTD(3)),
   tag        String COMMENT 'Name of the tag, its first 64 characters.' CODEC(ZSTD(3)),
   number     UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
-  events     Int64 COMMENT 'Events with such a tag, about; below 0 what the count took away.' CODEC(ZSTD(3)),
-  pubkeys    Int64 COMMENT 'Pubkeys that signed them, about.' CODEC(ZSTD(3)),
+  events     Int64 COMMENT 'Events with such a tag; below 0 what the count took away.' CODEC(ZSTD(3)),
+  pubkeys    Int64 COMMENT 'Pubkeys that signed them.' CODEC(ZSTD(3)),
   tag_values Int64 COMMENT 'Different values, about.' CODEC(ZSTD(3))
 ) ENGINE = SummingMergeTree((events, pubkeys, tag_values)) PARTITION BY month ORDER BY (month, tag, number)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
