@@ -245,7 +245,7 @@ fn a_share_is_counted_from_its_number() {
 fn a_time_without_data_is_a_gap_and_no_zero() {
     on_screen(
         Part::Chart(series(vec![Some(4.0), None, Some(0.0)])),
-        &["▆░▁", "14 Nov", "most 4"],
+        &["▆░▁", "14 Nov", "most 4", "░ no data"],
     );
     on_page(
         Part::Chart(series(vec![Some(4.0), None, Some(0.0)])),
@@ -279,6 +279,7 @@ fn a_time_without_data_is_a_gap_and_no_zero() {
         &[
             "Count   Now  Change          First  14 Nov",
             "Relays    9      +5  4 15 Nov 2026  ░▃▆",
+            "░ no data",
         ],
     );
 
@@ -294,6 +295,7 @@ fn a_time_without_data_is_a_gap_and_no_zero() {
             "Notes                 75.0 %  ▅░▆",
             "Others                25.0 %  ▆░▄",
             "                              Nov 2026",
+            "░ no data",
         ],
     );
 }
@@ -322,7 +324,7 @@ fn a_grid_tells_no_data_from_nothing() {
             r#"<td>0</td><td class="g3">1</td>"#,
         ],
     );
-    on_screen(grid(), &["first  ░▆", "last  ·▁", "      a c"]);
+    on_screen(grid(), &["first  ░▆", "last  ·▁", "      a c", "░ no data"]);
     on_screen(
         Part::Grid(Grid {
             columns: vec![],

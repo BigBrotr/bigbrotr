@@ -27,7 +27,7 @@ pub struct Section {
     pub count: String,
     pub note: Line,
     /// The list of the JSON with what stands here, as a file of its own: `relays`, `cited_by.kinds`. Empty for none.
-    pub list: &'static str,
+    pub list: String,
     /// The terminal prints it only when it is asked for by its id.
     pub asked: bool,
     pub parts: Vec<Part>,
@@ -48,7 +48,7 @@ impl Section {
             name: name.into(),
             count: String::new(),
             note: Vec::new(),
-            list: "",
+            list: String::new(),
             asked: true,
             parts,
         }
@@ -58,13 +58,14 @@ impl Section {
     pub fn of<T>(
         id: &'static str,
         name: impl Into<String>,
-        list: &'static str,
+        list: impl Into<String>,
         block: Option<&T>,
         parts: impl FnOnce(&T) -> Vec<Part>,
     ) -> Section {
         let parts = block.map_or_else(|| vec![Part::Line(vec![no_data()])], parts);
+        let list = block.map_or_else(String::new, |_| list.into());
         Section {
-            list: if block.is_some() { list } else { "" },
+            list,
             ..Section::new(id, name, parts)
         }
     }
@@ -74,6 +75,36 @@ impl Section {
             count: say::count(n),
             ..self
         }
+    }
+
+    pub fn note(self, note: impl Into<String>) -> Section {
+        Section {
+            note: quiet(note).into(),
+            ..self
+        }
+    }
+
+    /// The terminal prints it without being asked.
+    pub fn open(self) -> Section {
+        Section {
+            asked: false,
+            ..self
+        }
+    }
+
+    /// Links to go on, under its parts.
+    pub fn ways(mut self, ways: Line) -> Section {
+        self.parts.push(Part::Ways(ways));
+        self
+    }
+
+    /// The first `shown` rows of a list of `total` stand here; the way to the rest when there is one.
+    pub fn all(self, shown: usize, total: u64, to: impl Into<To>) -> Section {
+        let section = self.count(total);
+        if whole(shown) >= total {
+            return section;
+        }
+        section.ways(text(format!("All {}", say::count(total))).to(to).into())
     }
 }
 
@@ -97,6 +128,38 @@ pub enum Part {
     Filter(Vec<Field>),
     /// The large search, with what was asked.
     Search(String),
+}
+
+impl Part {
+    /// It draws a time without data, so the sign stands under it with its words.
+    pub(crate) fn has_gap(&self) -> bool {
+        let cell = |cell: &Cell| match cell {
+            Cell::Signs(signs) => signs.contains(&Sign::Unknown),
+            Cell::Series(series) => series.values.contains(&None),
+            Cell::Line(_) | Cell::Bar(_) | Cell::Fold(..) => false,
+        };
+        match self {
+            Part::Table(table) => table.rows.iter().flatten().any(cell),
+            Part::Facts(facts) => facts.iter().any(|fact| cell(&fact.value)),
+            Part::Chart(series) => series.values.contains(&None),
+            Part::Layers(layers) => layers.values.contains(&None),
+            Part::Grid(grid) => {
+                let mut dots = grid.rows.iter().flat_map(|(_, dots)| dots);
+                dots.any(|dot| *dot == Dot::NoData)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The sections by twos, side by side.
+pub(crate) fn pairs(sections: impl IntoIterator<Item = Section>) -> Vec<Vec<Section>> {
+    let mut sections = sections.into_iter().peekable();
+    let mut rows = Vec::new();
+    while sections.peek().is_some() {
+        rows.push(sections.by_ref().take(2).collect());
+    }
+    rows
 }
 
 /// A piece of a line. Its text can be a stranger's: the printers make it safe.
@@ -184,6 +247,11 @@ pub fn no_data() -> Bit {
     sign(Sign::Unknown, "No data")
 }
 
+/// Under what was drawn with a gap.
+pub(crate) fn gap() -> Bit {
+    sign(Sign::Unknown, "no data")
+}
+
 /// The text alone, for a title of a window or a description.
 pub fn words(line: &Line) -> String {
     line.iter().map(|bit| bit.text.as_str()).collect()
@@ -233,6 +301,20 @@ impl Fact {
             value: value.into(),
             more: Vec::new(),
         }
+    }
+
+    /// The fact that a person comes for: its number is set large.
+    pub fn number(name: &'static str, n: u64, one: &str, more: &str) -> Fact {
+        let word = match if n == 1 { one } else { more } {
+            "" => String::new(),
+            word => format!(" {word}"),
+        };
+        Fact::new(name, vec![strong(say::count(n)), text(word)])
+    }
+
+    /// `None` says "No data".
+    pub fn of<T>(name: &'static str, value: Option<T>, fact: impl FnOnce(T) -> Fact) -> Fact {
+        value.map_or_else(|| Fact::new(name, no_data()), fact)
     }
 
     pub fn more(self, more: impl Into<Line>) -> Fact {
@@ -491,7 +573,7 @@ impl Series {
     }
 }
 
-fn nth(start: Date, step: Step, i: usize) -> Date {
+pub(crate) fn nth(start: Date, step: Step, i: usize) -> Date {
     match step {
         Step::Day => Date::from_days(start.days() + i64::try_from(i).unwrap_or(0)),
         Step::Month => (0..i).fold(start.month_start(), |date, _| date.next_month()),
@@ -599,6 +681,18 @@ pub struct Message {
     pub ways: Vec<Line>,
     /// A failure of ours.
     pub failed: bool,
+}
+
+impl Message {
+    /// A question without an answer, and what else can be asked.
+    pub fn nothing(words: impl Into<Line>, ways: Vec<Line>) -> Part {
+        Part::Message(Message {
+            title: "Nothing found".to_owned(),
+            text: words.into(),
+            ways,
+            failed: false,
+        })
+    }
 }
 
 pub struct Field {

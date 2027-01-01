@@ -1,0 +1,118 @@
+//! What a reader chose for a list, in the words of its address, and the form in which they choose it.
+
+use serde::{Serialize, Serializer};
+
+use crate::page::{Field, Input, Order, Part};
+use crate::things;
+use crate::to::{Place, To};
+
+/// The choices that are not the usual ones: `kind`, `30023`.
+#[derive(Clone, Debug, Default)]
+pub struct Asked(pub Vec<(&'static str, String)>);
+
+impl Serialize for Asked {
+    fn serialize<S: Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        out.collect_map(self.0.iter().map(|(name, value)| (name, value)))
+    }
+}
+
+/// One choice of a form: its label, its name in the address, and the values with their words. Without values it is a
+/// field for words.
+pub(crate) struct Choice {
+    pub label: &'static str,
+    pub name: &'static str,
+    pub less: bool,
+    pub values: &'static [(&'static str, &'static str)],
+}
+
+pub(crate) const fn choice(
+    label: &'static str,
+    name: &'static str,
+    values: &'static [(&'static str, &'static str)],
+) -> Choice {
+    Choice {
+        label,
+        name,
+        less: true,
+        values,
+    }
+}
+
+/// It stands on a phone too, and not behind "All filters".
+pub(crate) const fn main(choice: Choice) -> Choice {
+    Choice {
+        less: false,
+        ..choice
+    }
+}
+
+/// The kinds that a form offers; the address takes any.
+pub(crate) const KIND: Choice = main(choice(
+    "Kind",
+    "kind",
+    &[
+        ("", "All"),
+        ("1", "1: Short text note"),
+        ("7", "7: Reaction"),
+        ("6", "6: Repost"),
+        ("4", "4: Encrypted direct message"),
+        ("9735", "9735: Zap"),
+        ("30023", "30023: Long-form content"),
+    ],
+));
+
+impl Asked {
+    pub(crate) fn get(&self, name: &str) -> Option<&str> {
+        let found = self.0.iter().find(|(asked, _)| *asked == name);
+        found.map(|(_, value)| value.as_str())
+    }
+
+    /// The same list, from its first row.
+    pub(crate) fn to(&self, place: Place) -> To {
+        let choices = self.0.iter().filter(|(name, _)| *name != "after");
+        choices.fold(To::from(place), |to, (name, value)| {
+            to.with(name, value.clone())
+        })
+    }
+
+    /// The rows behind these.
+    pub(crate) fn next(&self, place: Place, next: &Option<String>) -> Option<To> {
+        Some(self.to(place).with("after", next.clone()?))
+    }
+
+    pub(crate) fn form(&self, choices: &[Choice]) -> Part {
+        Part::Filter(choices.iter().map(|one| self.field(one)).collect())
+    }
+
+    pub(crate) fn field(&self, choice: &Choice) -> Field {
+        let asked = self.get(choice.name).unwrap_or("");
+        let input = if choice.values.is_empty() {
+            Input::Words(asked.to_owned())
+        } else {
+            let values = choice.values.iter();
+            let mut values: Vec<(String, String)> = values
+                .map(|(value, words)| ((*value).to_owned(), (*words).to_owned()))
+                .collect();
+            let chosen = values.iter().position(|(value, _)| value == asked);
+            // a value that the form does not offer, and that the address can have
+            let chosen = chosen.unwrap_or_else(|| {
+                let kind = asked.parse().ok().filter(|_| choice.name == "kind");
+                let words = kind.map(|kind| crate::page::words(&things::kind(kind).into()));
+                values.push((asked.to_owned(), words.unwrap_or_else(|| asked.to_owned())));
+                values.len() - 1
+            });
+            Input::Choice(values, chosen)
+        };
+        Field {
+            label: choice.label,
+            name: choice.name,
+            less: choice.less,
+            input,
+        }
+    }
+
+    /// Whether the list is ordered by `name`; the first name of a list is its order when nobody chose one.
+    pub(crate) fn order(&self, name: &str, usual: &str) -> Option<Order> {
+        (self.get("order").unwrap_or(usual) == name).then_some(Order::Down)
+    }
+}

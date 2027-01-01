@@ -1,0 +1,114 @@
+//! What holds for every place in every state.
+
+// clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod markup;
+mod states;
+
+use bigbrotr_pages::page::Section;
+use bigbrotr_pages::text::Screen;
+use bigbrotr_pages::{html, text};
+
+fn sections(state: &states::Made) -> impl Iterator<Item = &Section> {
+    let sections = state.page.rows.iter().flatten();
+    sections.filter(|section| !section.name.is_empty())
+}
+
+/// The first screen and each section alone.
+fn screens(state: &states::Made, screen: &Screen) -> Vec<String> {
+    let only = sections(state).map(|section| Some(section.id));
+    let only = [None].into_iter().chain(only);
+    only.map(|only| text::page(&state.page, screen, only).unwrap())
+        .collect()
+}
+
+const SCREEN: Screen = Screen {
+    width: 80,
+    color: false,
+    ascii: false,
+    all: false,
+};
+
+#[test]
+fn a_section_has_an_address_of_its_own_and_names_its_list_in_the_json() {
+    for state in states::every_place() {
+        let mut ids: Vec<&str> = sections(&state).map(|section| section.id).collect();
+        ids.sort_unstable();
+        ids.windows(2)
+            .for_each(|two| assert_ne!(two[0], two[1], "{}", state.name));
+        for section in sections(&state).filter(|section| !section.list.is_empty()) {
+            let rows = state
+                .json
+                .pointer(&format!("/{}", section.list.replace('.', "/")));
+            let rows = rows.unwrap_or_else(|| panic!("{}: no {}", state.name, section.list));
+            let is_list = rows.is_array() || rows["rows"].is_array();
+            assert!(is_list, "{}: {}", state.name, section.list);
+        }
+    }
+}
+
+#[test]
+fn a_page_is_a_whole_document_and_a_screen_has_80_columns() {
+    let whole = Screen {
+        all: true,
+        ..SCREEN
+    };
+    for state in states::every_place() {
+        markup::check(&html::page(&state.page, "style"));
+        // a stranger's address of 200 characters stands on a line of its own
+        for printed in [&SCREEN, &whole]
+            .into_iter()
+            .flat_map(|on| screens(&state, on))
+        {
+            let long = printed.lines().find(|line| line.chars().count() > 80);
+            assert!(
+                long.is_none() || state.name == "event-hostile",
+                "{}: {long:?}",
+                state.name
+            );
+        }
+    }
+}
+
+/// `OBSERVATORY.md`: what Nostr names has the name of Nostr, and a page gives no verdict.
+#[test]
+fn a_page_says_the_words_of_nostr() {
+    const NEVER: [&str; 14] = [
+        "user", "users", "person", "people", "account", "post", "posts", "message", "messages",
+        "app", "login", "down", "topic", "sync",
+    ];
+    /// Where the word is a name of a NIP or the word itself.
+    const NAMES: [&str; 11] = [
+        // of an author
+        "one person who mended",
+        "i will post",
+        "user metadata",
+        "direct message",
+        "direct messages",
+        "max message length",
+        "chat message",
+        "channel message",
+        "user status",
+        "user emoji",
+        "user trusted",
+    ];
+    for state in states::every_place()
+        .iter()
+        .filter(|state| state.name != "event-hostile")
+    {
+        let printed =
+            screens(state, &SCREEN).concat() + &markup::text(&html::page(&state.page, "style"));
+        let printed = printed
+            .to_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let printed = NAMES
+            .iter()
+            .fold(printed, |text, name| text.replace(name, ""));
+        let mut words = printed.split(|c: char| !c.is_alphanumeric());
+        let found = words.find(|word| NEVER.contains(word));
+        assert_eq!(found, None, "{}", state.name);
+    }
+}

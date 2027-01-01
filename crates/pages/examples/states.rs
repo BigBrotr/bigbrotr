@@ -1,4 +1,4 @@
-//! Writes the event in each of its states into a folder, to look at: `cargo run --example states -- FOLDER`.
+//! Writes each place in each of its states into a folder, to look at: `cargo run --example states -- FOLDER`.
 
 // The states are test code: an unwrap there stops the example.
 #![allow(clippy::unwrap_used)]
@@ -11,7 +11,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use bigbrotr_pages::text::Screen;
-use bigbrotr_pages::{event, html, style, text};
+use bigbrotr_pages::{html, style, text};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let folder = PathBuf::from(std::env::args().nth(1).ok_or("give a folder")?);
@@ -26,20 +26,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         ascii: false,
         all: false,
     };
-    for (name, event) in states::all() {
-        let page = event::page(&event);
-        fs::write(
-            folder.join(format!("{name}.html")),
-            html::page(&page, "style"),
-        )?;
-        fs::write(
-            folder.join(format!("{name}.txt")),
-            text::page(&page, &screen, None).ok_or("no screen")?,
-        )?;
-        fs::write(
-            folder.join(format!("{name}.json")),
-            serde_json::to_string_pretty(&event)?,
-        )?;
+    for place in states::every_place() {
+        let file = |end: &str| folder.join(format!("{}.{end}", place.name));
+        let print = |only| text::page(&place.page, &screen, only).ok_or("no screen");
+        let sections = place.page.rows.iter().flatten();
+        let asked: Vec<&str> = sections.filter(|one| one.asked).map(|one| one.id).collect();
+        let mut screens = print(None)?;
+        for id in asked {
+            screens.push_str(&format!("\n$ --{id}\n{}", print(Some(id))?));
+        }
+        fs::write(file("html"), html::page(&place.page, "style"))?;
+        fs::write(file("txt"), screens)?;
+        fs::write(file("json"), serde_json::to_string_pretty(&place.json)?)?;
     }
     Ok(())
 }

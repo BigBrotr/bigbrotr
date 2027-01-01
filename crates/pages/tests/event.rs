@@ -72,23 +72,6 @@ fn page_screen_and_json_have_the_same_numbers() {
 }
 
 #[test]
-fn a_section_names_its_list_in_the_json() {
-    for (name, event) in states::all() {
-        let json = serde_json::to_value(&event).unwrap();
-        for section in sections(&event::page(&event)).filter(|section| !section.list.is_empty()) {
-            let rows = json
-                .pointer(&format!("/{}", section.list.replace('.', "/")))
-                .unwrap();
-            assert!(
-                rows.is_array() || rows["rows"].is_array(),
-                "{name}: {}",
-                section.list
-            );
-        }
-    }
-}
-
-#[test]
 fn a_block_without_data_says_so_and_the_others_stand() {
     let page = event::page(&states::without_data());
     let ids: Vec<&str> = sections(&page).map(|section| section.id).collect();
@@ -120,25 +103,6 @@ fn what_strangers_wrote_is_text_and_nothing_else() {
             .chars()
             .find(|c| *c != '\n' && bigbrotr_core::is_hidden(*c));
         assert_eq!(hidden, None, "{only:?}");
-    }
-}
-
-#[test]
-fn every_state_is_a_whole_document_and_fits_80_columns() {
-    for (name, event) in states::all()
-        .into_iter()
-        .filter(|(name, _)| *name != "event-hostile")
-    {
-        let page = event::page(&event);
-        markup::check(&html::page(&page, "style"));
-        for only in [None]
-            .into_iter()
-            .chain(sections(&page).map(|section| Some(section.id)))
-        {
-            let printed = screen(&page, only);
-            let long = printed.lines().find(|line| line.chars().count() > 80);
-            assert_eq!(long, None, "{name} {only:?}");
-        }
     }
 }
 

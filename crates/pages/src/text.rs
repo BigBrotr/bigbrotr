@@ -158,6 +158,10 @@ impl Out<'_> {
         for part in &section.parts {
             // a part that is of a browser only leaves no empty line behind
             self.part(part);
+            if part.has_gap() {
+                let gap = self.bit(&crate::page::gap(), Paint::Muted);
+                self.flow(vec![], gap);
+            }
             self.blank();
         }
     }

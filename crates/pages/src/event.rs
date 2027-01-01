@@ -2,18 +2,18 @@
 
 use std::collections::BTreeMap;
 
-use bigbrotr_core::nip19::{self, Input, short};
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Date;
-use bigbrotr_core::{EventId, Kind, PubKey, visible_json};
+use bigbrotr_core::{Kind, visible_json};
 use serde::{Serialize, Serializer};
 
 use crate::list::List;
 use crate::page::{
-    Bit, Cell, Column, Fact, Line, Message, Order, Page, Part, Post, Role, Section, Series, Sign,
-    Step, Table, Text, Where, code, no_data, quiet, sign, strong, text, whole,
+    Cell, Column, Fact, Line, Message, Order, Page, Part, Post, Role, Section, Series, Sign, Step,
+    Table, Text, Where, code, no_data, pairs, quiet, sign, text, whole,
 };
 use crate::say::{self, Unit};
+use crate::things::{self, event, hex32, kind_name, note, pubkey, relay, seconds};
 use crate::to::{Place, To};
 
 /// On so many relays or fewer, their table comes before the field.
@@ -314,10 +314,7 @@ pub fn page(e: &Event) -> Page {
             .into_iter()
             .flatten(),
     );
-    let mut halves = halves.into_iter().peekable();
-    while halves.peek().is_some() {
-        rows.push(halves.by_ref().take(2).collect());
-    }
+    rows.extend(pairs(halves));
     Page {
         to: Place::Event(e.event.id.clone()).into(),
         title: title(e),
@@ -325,41 +322,6 @@ pub fn page(e: &Event) -> Page {
         as_of: None,
         rows,
     }
-}
-
-/// The name of a pubkey, or its npub, as a link to it.
-fn pubkey(e: &Event, key: &str) -> Bit {
-    let name = e.names.get(key).filter(|name| !name.trim().is_empty());
-    let npub = || hex32(key).map(|bytes| short(&nip19::encode(&Input::Author(PubKey(bytes)))));
-    let name = name.cloned().or_else(npub);
-    text(name.unwrap_or_else(|| short(key))).to(Place::Pubkey(key.to_owned()))
-}
-
-/// A relay by its address: a name can be the same for many, and a relay can take any.
-fn relay(url: &str) -> Bit {
-    let address = url.strip_prefix("wss://").unwrap_or(url);
-    text(address).to(Place::Relay(url.to_owned()))
-}
-
-fn event(id: &str) -> Bit {
-    text(note(id)).to(Place::Event(id.to_owned()))
-}
-
-/// `note12ufj…p34d`
-fn note(id: &str) -> String {
-    let encoded = hex32(id).map(|bytes| nip19::encode(&Input::Event(EventId(bytes))));
-    encoded.map_or_else(|| short(id), |note| short(&note))
-}
-
-fn hex32(hex: &str) -> Option<[u8; 32]> {
-    match nip19::decode(hex).ok()? {
-        Input::Hex(id) => Some(id.0),
-        _ => None,
-    }
-}
-
-fn seconds(ms: i64) -> u64 {
-    u64::try_from(ms / 1000).unwrap_or(0)
 }
 
 /// The value of the first tag `name`.
@@ -372,10 +334,6 @@ fn tag<'e>(e: &'e Event, name: &str) -> Option<&'e str> {
     tag.get(1).map(String::as_str)
 }
 
-fn kind_name(kind: u16) -> String {
-    say::capital(Kind(kind).name())
-}
-
 /// The name that the author gave to an addressable event, such as an article.
 fn own_title(e: &Event) -> Option<&str> {
     let class = Kind(e.event.kind).class();
@@ -385,7 +343,7 @@ fn own_title(e: &Event) -> Option<&str> {
 
 fn title(e: &Event) -> Line {
     let kind = Kind(e.event.kind);
-    let author = || pubkey(e, &e.event.pubkey);
+    let author = || pubkey(&e.names, &e.event.pubkey);
     if let Some(title) = own_title(e) {
         return vec![text(title)];
     }
@@ -399,7 +357,7 @@ fn title(e: &Event) -> Line {
                 text(format!("{name} from ")),
                 author(),
                 text(" to "),
-                pubkey(e, to),
+                pubkey(&e.names, to),
             ]
         }
         // a list or a profile is of somebody, a text is by somebody
@@ -414,7 +372,7 @@ fn about(e: &Event) -> Line {
     let at = e.event.created_at;
     let mut line = Vec::new();
     if own_title(e).is_some() || Kind(e.event.kind).name().is_empty() {
-        line.extend([text("By "), pubkey(e, &e.event.pubkey), text(" · ")]);
+        line.extend([text("By "), pubkey(&e.names, &e.event.pubkey), text(" · ")]);
     }
     line.push(text(format!(
         "{}, {} · ",
@@ -457,7 +415,7 @@ fn content(e: &Event) -> Vec<Part> {
     for request in e.deletion_requests.iter().flatten() {
         let mut line = vec![
             text(format!("{}, by ", say::moment(request.created_at))),
-            pubkey(e, &e.event.pubkey),
+            pubkey(&e.names, &e.event.pubkey),
         ];
         if !request.reason.trim().is_empty() {
             line.push(text(": “"));
@@ -513,7 +471,7 @@ fn facts(e: &Event) -> Vec<Fact> {
     let mut facts = Vec::new();
 
     if let Some(follows) = &e.follows {
-        facts.push(number_fact("Follows", follows.total, "pubkey", "pubkeys"));
+        facts.push(Fact::number("Follows", follows.total, "pubkey", "pubkeys"));
     }
     let (this, older) = (number(State::Found), number(State::OlderVersion));
     let more = match (number(State::NoLongerFound), older) {
@@ -527,7 +485,7 @@ fn facts(e: &Event) -> Vec<Fact> {
             if e.follows.is_some() {
                 Fact::new("Found on", relays(found))
             } else {
-                number_fact("Found on", found, "relay", "relays")
+                Fact::number("Found on", found, "relay", "relays")
             }
             .more(more)
         }
@@ -606,28 +564,10 @@ fn facts(e: &Event) -> Vec<Fact> {
         };
         facts.push(Fact::new("Size", say::size(e.size)).more(more));
     }
-    let kind = Kind(e.event.kind);
-    let class = match kind.class() {
-        Some(KindClass::Regular) => "regular",
-        Some(KindClass::Replaceable) => "replaceable",
-        Some(KindClass::Ephemeral) => "ephemeral",
-        Some(KindClass::Addressable) => "addressable",
-        None => "no class",
-    };
-    let name = if kind.name().is_empty() {
-        kind.0.to_string()
-    } else {
-        format!("{}: {}", kind.0, kind_name(kind.0))
-    };
-    facts.push(Fact::new("Kind", text(name).to(Place::Kind(kind.0))).more(quiet(class)));
+    let kind = e.event.kind;
+    facts.push(Fact::new("Kind", things::kind(kind)).more(quiet(things::class(kind))));
     facts.push(Fact::new("Id", code(e.event.id.clone())));
     facts
-}
-
-/// The fact that a person comes for: its number is set large.
-fn number_fact(name: &'static str, n: u64, one: &str, more: &str) -> Fact {
-    let word = if n == 1 { one } else { more };
-    Fact::new(name, vec![strong(say::count(n)), text(format!(" {word}"))])
 }
 
 fn seen(name: &'static str, seen: Option<&Seen>, words: impl Fn(i64) -> String) -> Fact {
@@ -792,7 +732,7 @@ fn thread(e: &Event) -> Option<Section> {
             let start = text(event.text.clone());
             Post {
                 depth: reply.depth,
-                by: vec![pubkey(e, &event.pubkey), text(format!(" · {when}"))],
+                by: vec![pubkey(&e.names, &event.pubkey), text(format!(" · {when}"))],
                 text: vec![if here {
                     start
                 } else {
@@ -871,7 +811,7 @@ fn follows(e: &Event) -> Option<Section> {
             None => no_data(),
         };
         vec![
-            pubkey(e, &follow.pubkey).into(),
+            pubkey(&e.names, &follow.pubkey).into(),
             say::count(whole(i) + 1).into(),
             follow
                 .relay
@@ -1035,7 +975,7 @@ fn tags(e: &Event) -> Option<Section> {
                     _ => "event",
                 },
             ),
-            "p" if hex32(value).is_some() => (pubkey(e, value), "pubkey"),
+            "p" if hex32(value).is_some() => (pubkey(&e.names, value), "pubkey"),
             "t" => (text(value), "hashtag"),
             "client" => (text(value), "client"),
             _ => (text(value), ""),
@@ -1106,7 +1046,7 @@ fn signed(e: &Event) -> Section {
 }
 
 /// The event as its author signed it, one field on a line; without its content when that is not kept.
-fn json(event: &Signed) -> String {
+pub(crate) fn json(event: &Signed) -> String {
     fn field(name: &str, value: &impl Serialize) -> String {
         let value = serde_json::to_string(value).unwrap_or_default();
         format!("\"{name}\":{}", visible_json(&value))

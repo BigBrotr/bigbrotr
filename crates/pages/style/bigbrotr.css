@@ -134,6 +134,7 @@ h2 span { font-weight: 400; color: var(--muted); }
 .pop p { position: absolute; z-index: 2; right: 0; width: max-content; max-width: 340px; display: flex; flex-wrap: wrap; gap: 0 var(--s4); padding: var(--s2) var(--s3); background: var(--bg); border: 1px solid var(--line-strong); text-align: left; white-space: normal; color: var(--ink); }
 .data { margin-left: auto; }
 .more { padding-top: var(--s4); }
+.gaps { padding-top: var(--s2); font: var(--t-sm); }
 .only { align-self: center; font: var(--t-xs); color: var(--ink-2); border: 1px solid var(--line-strong); border-radius: var(--radius); padding: 0 6px; }
 .due { color: var(--warn); }
 
@@ -236,7 +237,7 @@ th .axis text { font: var(--t-sm); }
 .g0 { --c: var(--has); } .g1 { --c: var(--amount); } .g2 { --c: var(--amount-2); } .g3 { --c: var(--amount-3); } .g4 { --c: var(--amount-4); }
 .strip path:is(.g0, .g1, .g2, .g3, .g4) { fill: var(--c); }
 .legend { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); font: var(--t-sm); padding-bottom: var(--s3); }
-.ku { --c: var(--pale); } .kd { --c: var(--ink); } .kr { --c: linear-gradient(transparent 40%, var(--ink) 40%); } .kn { --c: var(--hatch); }
+.ku { --c: var(--pale); } .kd { --c: var(--ink); } .kr { --c: linear-gradient(transparent 40%, var(--ink) 40%); }
 .legend i { display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px; background: var(--c); }
 
 /* grid: two things against each other. Stronger is more; a hatched cell was not looked at */

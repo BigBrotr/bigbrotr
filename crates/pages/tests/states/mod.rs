@@ -1,4 +1,9 @@
-//! The event in each state that the drawing has, filled by hand. Every name and number is invented.
+//! Each place in each state that the drawing has, filled by hand. Every name and number is invented. The event stands
+//! here, each other place in a file of its own.
+#![allow(dead_code)] // each file of tests takes what it needs
+
+mod relay;
+mod world;
 
 use std::collections::BTreeMap;
 
@@ -6,6 +11,9 @@ use bigbrotr_core::Digest;
 use bigbrotr_core::Sha256;
 use bigbrotr_pages::event::*;
 use bigbrotr_pages::list::List;
+use bigbrotr_pages::page::Page;
+use serde::Serialize;
+use serde_json::Value;
 
 /// 31 December 2026, 20:58:11 UTC.
 pub(crate) const NOW: u64 = 1_798_750_691;
@@ -24,7 +32,12 @@ pub(crate) fn hex(name: &str) -> String {
 fn first<T>(total: u64, rows: Vec<T>) -> Option<List<T>> {
     let shown = rows.len().to_string();
     let next = (total > u64::try_from(rows.len()).unwrap()).then_some(shown);
-    Some(List { total, rows, next })
+    Some(List {
+        total,
+        first: 1,
+        rows,
+        next,
+    })
 }
 
 fn whole<T>(rows: Vec<T>) -> Option<List<T>> {
@@ -760,4 +773,26 @@ pub(crate) fn all() -> Vec<(&'static str, Event)> {
         event.last_seen = last.max_by_key(|seen| seen.at_ms);
     }
     all
+}
+
+/// A place as it is printed.
+pub(crate) struct Made {
+    pub(crate) name: &'static str,
+    pub(crate) page: Page,
+    pub(crate) json: Value,
+}
+
+fn made<A: Serialize>(name: &'static str, answer: &A, page: fn(&A) -> Page) -> Made {
+    Made {
+        name,
+        page: page(answer),
+        json: serde_json::to_value(answer).unwrap(),
+    }
+}
+
+/// Every place in every state.
+pub(crate) fn every_place() -> Vec<Made> {
+    let events = all().into_iter();
+    let events = events.map(|(name, event)| made(name, &event, bigbrotr_pages::event::page));
+    events.chain(relay::states()).collect()
 }

@@ -41,6 +41,55 @@ pub fn change(now: u64, before: u64) -> String {
     }
 }
 
+/// How a count moved: `+6.3 %`, and `−4` where a percent of few would say too much. A share moves in points (`+2.4`).
+pub fn moved(now: f64, before: f64, unit: Unit) -> String {
+    /// From so many on, a change is a percent.
+    const MANY: f64 = 1_000.0;
+    let by = match unit {
+        Unit::Count | Unit::Bytes if before < MANY => {
+            return change(num::whole(now), num::whole(before));
+        }
+        Unit::Count | Unit::Bytes => 100.0 * (now / before - 1.0),
+        Unit::Share => 100.0 * (now - before),
+        Unit::Seconds | Unit::Average => now - before,
+    };
+    let sign = match format!("{:.1}", by.abs()) {
+        nothing if nothing == "0.0" => return nothing,
+        _ if by < 0.0 => "−",
+        _ => "+",
+    };
+    let percent = if matches!(unit, Unit::Count | Unit::Bytes) {
+        " %"
+    } else {
+        ""
+    };
+    format!("{sign}{:.1}{percent}", by.abs())
+}
+
+/// A step of a number: `1`, `2 to 4`, `100 or more`, `1 to 24 h`, `1 KB or more`.
+pub fn range(from: Option<u64>, to: Option<u64>, unit: Unit) -> String {
+    let one = |n: u64| match unit {
+        Unit::Seconds => span(n * 1000).replace(".0 ", " "),
+        unit => amount(num::float(n), unit),
+    };
+    match (from, to) {
+        (Some(from), Some(to)) if from == to => one(from),
+        (Some(from), Some(to)) => {
+            let (from, to) = (one(from), one(to));
+            // `1 to 5 s`, not `1 s to 5 s`
+            let short = match (from.split_once(' '), to.split_once(' ')) {
+                (Some((n, a)), Some((_, b))) if a == b => n.to_owned(),
+                _ => from,
+            };
+            format!("{short} to {to}")
+        }
+        (Some(from), None) if unit == Unit::Seconds => format!("more than {}", one(from)),
+        (Some(from), None) => format!("{} or more", one(from)),
+        (None, Some(to)) => format!("up to {}", one(to)),
+        (None, None) => "any".to_owned(),
+    }
+}
+
 /// `82.7 %`, `0.04 %`. A part never reads as nothing or as the whole.
 pub fn share(ratio: f64) -> String {
     let percent = num::percent(ratio);
@@ -70,6 +119,15 @@ pub fn span(ms: u64) -> String {
         MINUTE..HOUR => format!("{} min", s / MINUTE),
         HOUR..DAY => format!("{} h", s / HOUR),
         _ => days(s / DAY),
+    }
+}
+
+/// How fast something answers: `112 ms`, `4.1 s`.
+pub fn quick(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms} ms")
+    } else {
+        span(ms)
     }
 }
 
@@ -111,14 +169,21 @@ pub fn moment(at: u64) -> String {
     }
 }
 
+/// `3 Dec`, with the year when it is not the one of `now`.
+pub fn short_day(at: u64, now: u64) -> String {
+    let this_year = format!(" {}", now_year(now));
+    match date(at) {
+        Some(date) => day(date).trim_end_matches(&this_year).to_owned(),
+        None => AFTER_9999.to_owned(),
+    }
+}
+
 /// `14 Nov, 09:12:41`, with the year when it is not the one of `now`.
 pub fn second(at: u64, now: u64) -> String {
-    let Some(date) = date(at) else {
-        return AFTER_9999.to_owned();
-    };
-    let day = day(date);
-    let this_year = format!(" {}", now_year(now));
-    format!("{}, {}", day.trim_end_matches(&this_year), clock(at))
+    match date(at) {
+        Some(_) => format!("{}, {}", short_day(at, now), clock(at)),
+        None => AFTER_9999.to_owned(),
+    }
 }
 
 /// `second` without its seconds.
@@ -164,6 +229,8 @@ pub enum Unit {
     Count,
     /// A ratio, 1 is the whole.
     Share,
+    /// So many for each one: `3.6` relays of an event.
+    Average,
     Seconds,
     Bytes,
 }
@@ -172,11 +239,19 @@ pub enum Unit {
 pub fn amount(value: f64, unit: Unit) -> String {
     match unit {
         Unit::Count if value >= 1e6 => format!("{:.1} M", value / 1e6),
-        Unit::Count if value.fract() != 0.0 => format!("{value:.1}"),
         Unit::Count => count(num::whole(value)),
+        Unit::Average => format!("{value:.1}"),
         Unit::Share => share(value),
         Unit::Seconds => span(num::whole(value * 1000.0)),
         Unit::Bytes => size(num::whole(value)),
+    }
+}
+
+/// The same with a count to its last digit, as it stands in a table: `22,060,000`.
+pub fn exact(value: f64, unit: Unit) -> String {
+    match unit {
+        Unit::Count => count(num::whole(value)),
+        unit => amount(value, unit),
     }
 }
 

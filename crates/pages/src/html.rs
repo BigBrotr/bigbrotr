@@ -220,16 +220,14 @@ fn section(page: &Page, section: &Section, out: &mut Markup) {
             .text(&section.name);
         number(&section.count, out);
         out.raw("</h2>");
-        if !section.note.is_empty() || section.parts.iter().any(has_gap) {
+        if !section.note.is_empty() {
             out.raw("<p>");
             line(&section.note, out);
-            out.raw(if section.note.is_empty() { "" } else { " " });
-            bit(&crate::page::no_data(), out);
             out.raw("</p>");
         }
         if !section.list.is_empty() {
             out.raw(r#"<details name="pop" class="pop data"><summary>Data</summary><p>"#);
-            let list = page.to.clone().data().with("list", section.list);
+            let list = page.to.clone().data().with("list", section.list.as_str());
             for (name, to) in [("CSV", list.clone().with("format", "csv")), ("JSON", list)] {
                 out.raw("<a")
                     .attr("href", &to.address())
@@ -241,25 +239,13 @@ fn section(page: &Page, section: &Section, out: &mut Markup) {
         }
         out.raw("</div>");
     }
-    section.parts.iter().for_each(|one| part(one, out));
-}
-
-/// The part draws a time without data, so its section names the sign.
-fn has_gap(part: &Part) -> bool {
-    let cell = |cell: &Cell| match cell {
-        Cell::Signs(signs) => signs.contains(&Sign::Unknown),
-        Cell::Series(series) => series.values.contains(&None),
-        Cell::Line(_) | Cell::Bar(_) | Cell::Fold(..) => false,
-    };
-    match part {
-        Part::Table(table) => table.rows.iter().flatten().any(cell),
-        Part::Facts(facts) => facts.iter().any(|fact| cell(&fact.value)),
-        Part::Chart(series) => series.values.contains(&None),
-        Part::Grid(grid) => grid
-            .rows
-            .iter()
-            .any(|(_, dots)| dots.contains(&Dot::NoData)),
-        _ => false,
+    for one in &section.parts {
+        part(one, out);
+        if one.has_gap() {
+            out.raw(r#"<p class="gaps">"#);
+            bit(&crate::page::gap(), out);
+            out.raw("</p>");
+        }
     }
 }
 
@@ -596,9 +582,6 @@ fn layers(layers: &Layers, out: &mut Markup) {
             .raw("><i></i>")
             .text(name)
             .raw("</span>");
-    }
-    if layers.values.contains(&None) {
-        out.raw(r#"<span class="kn"><i></i>No data</span>"#);
     }
     out.raw("</p>");
     draw::layers(layers, out);

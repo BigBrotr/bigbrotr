@@ -61,7 +61,7 @@ fn a_number_has_its_unit() {
     );
     for (value, unit, words) in [
         (1_204.0, Unit::Count, "1,204"),
-        (3.6, Unit::Count, "3.6"),
+        (3.64, Unit::Average, "3.6"),
         (22_060_000.0, Unit::Count, "22.1 M"),
         (0.43, Unit::Share, "43.0 %"),
         (1.2, Unit::Seconds, "1.2 s"),
@@ -166,4 +166,36 @@ fn each_place_has_one_word_for_its_page_its_data_and_its_command() {
         assert_eq!(to.data().address(), data);
     }
     assert_eq!(place(Place::Guide).command(), None);
+}
+
+#[test]
+fn a_change_is_a_percent_of_many_and_a_number_of_few() {
+    for (now, before, unit, words) in [
+        (2_466_140.0, 2_320_000.0, Unit::Count, "+6.3 %"),
+        (118.0, 120.0, Unit::Count, "−2"),
+        (31.0, 31.0, Unit::Count, ""),
+        (1_211.0, 1_211.2, Unit::Count, "0.0"),
+        (0.346, 0.338, Unit::Share, "+0.8"),
+        (1.2, 1.3, Unit::Seconds, "−0.1"),
+        (3.6, 3.5, Unit::Average, "+0.1"),
+        (5.0, 0.0, Unit::Count, "+5"),
+    ] {
+        assert_eq!(moved(now, before, unit), words, "{now} {before}");
+    }
+}
+
+#[test]
+fn a_step_says_its_unit_once() {
+    for (from, to, unit, words) in [
+        (Some(1), Some(1), Unit::Count, "1"),
+        (Some(1_001), Some(10_000), Unit::Count, "1,001 to 10,000"),
+        (Some(100), None, Unit::Count, "100 or more"),
+        (None, Some(1), Unit::Seconds, "up to 1 s"),
+        (Some(5), Some(60), Unit::Seconds, "5 s to 1 min"),
+        (Some(1), Some(5), Unit::Seconds, "1 to 5 s"),
+        (Some(86_400), None, Unit::Seconds, "more than 1 day"),
+        (Some(1_024), None, Unit::Bytes, "1 KB or more"),
+    ] {
+        assert_eq!(range(from, to, unit), words);
+    }
 }
