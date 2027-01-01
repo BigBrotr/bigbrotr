@@ -15,6 +15,7 @@ mod tests;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::policy::STANDING;
 use bigbrotr_core::time::Partition;
 use bigbrotr_store::ops::doctor;
 use bigbrotr_store::partition::OF_STANDING;
@@ -27,17 +28,58 @@ use super::run::{Job, Session, read, removed, statement};
 use super::sql;
 use crate::Error;
 
-/// Each result with its sums: every other column is its key.
-pub const RESULTS: &[(&str, &[&str])] = &[
-    ("copies_per_event", &["events"]),
-    ("relay_day", &["events", "held"]),
-    ("relay_kind_month", &["events", "held", "open"]),
-    ("events_in_common", &["events"]),
-    ("relay_others_month", &["events"]),
+/// What a result is made from, and so how a count makes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum From {
+    /// The relays of the touched events, before and now (`changed`).
+    Relays,
+    /// The events themselves. What one said goes with it, so a month from which a removal took one is counted again.
+    Events,
+    /// The days of each pubkey of which one changed (`pubkeys_changed`).
+    Pubkeys,
+    /// The 30 days up to the counted one: the whole state each time, less what was said before.
+    Last30Days,
+}
+
+/// Each result with its sums: every other column is its key. In the order in which a count makes them.
+pub const RESULTS: &[(&str, &[&str], From)] = &[
+    ("copies_per_event", &["events"], From::Relays),
+    ("relay_day", &["events", "held"], From::Relays),
+    (
+        "relay_kind_month",
+        &["events", "held", "open"],
+        From::Relays,
+    ),
+    ("events_in_common", &["events"], From::Relays),
+    ("relay_others_month", &["events"], From::Relays),
+    ("kind_hour", &["events", "bytes"], From::Events),
+    ("facet_month", &["events"], From::Events),
+    ("tag_month", &["events", "tags"], From::Events),
+    ("pubkey_day", &["events"], From::Events),
+    ("active_pubkeys", &["pubkeys"], From::Pubkeys),
+    ("pubkey_volume", &["pubkeys", "events"], From::Pubkeys),
+    ("pubkey_cohort", &["pubkeys"], From::Pubkeys),
+    ("pubkey_life", &["pubkeys"], From::Pubkeys),
+    ("pubkeys_30_days", &["pubkeys", "events"], From::Last30Days),
+    (
+        "tag_30_days",
+        &["events", "pubkeys", "tag_values"],
+        From::Last30Days,
+    ),
+    (
+        "tag_value_30_days",
+        &["events", "pubkeys"],
+        From::Last30Days,
+    ),
 ];
 
+fn of(from: From) -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
+    let results = RESULTS.iter().filter(move |(.., its)| *its == from);
+    results.map(|(table, sums, _)| (*table, *sums))
+}
+
 const LOCK: &str = "counts";
-const WORKING: [&str; 2] = ["touched", "changed"];
+const WORKING: [&str; 3] = ["touched", "changed", "pubkeys_changed"];
 /// What removes a month whole, or the copies of it: its numbers stay as they are, for nobody can count them again.
 const CLOSES: &[&str] = &["months", "keep", "provenance"];
 /// Every so many days a month is counted from nothing.
@@ -46,6 +88,8 @@ const MONTH_EVERY: u16 = 7;
 const DAYS_KEPT: u16 = 90;
 /// The rows of `touched` that one slice takes at most: about 1 GB of memory.
 const SLICE: u64 = 2_000_000;
+/// The rows of `pubkey_day` of which the pubkeys are counted at once: about 1 GB of memory.
+const PUBKEY_DAYS: u64 = 7_000_000;
 const HOUR: u64 = 3_600;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,7 +262,7 @@ async fn standing(job: Job<'_>, session: &Session, now: SystemTime) -> Result<St
     let sql = "SELECT DISTINCT toUInt32(partition) AS month FROM system.parts \
                WHERE database = currentDatabase() AND active AND table IN {tables:Array(String)} \
                AND month NOT IN {closed:Array(UInt32)} AND month != {standing:UInt32} ORDER BY month";
-    let tables = RESULTS.iter().map(|(table, _)| *table);
+    let tables = RESULTS.iter().map(|(table, ..)| *table);
     let tables: Vec<&str> = tables.chain(["copy_changes"]).collect();
     let params = [
         ("tables", tables.into()),
@@ -292,17 +336,19 @@ async fn one(
         ("a", (*time.start()).into()),
         ("b", (*time.end()).into()),
     ];
-    let run = async |file: &str, more: &[(&str, Value)]| {
+    let run_sql = async |sql: &str, kind: &str, more: &[(&str, Value)]| {
         let of_all = params
             .iter()
             .filter(|(name, _)| more.iter().all(|(own, _)| own != name));
         let params: Vec<_> = more.iter().chain(of_all).cloned().collect();
-        statement(job, session, sql::load(file)?, &params, file).await
+        statement(job, session, sql, &params, kind).await
     };
+    let run =
+        async |file: &str, more: &[(&str, Value)]| run_sql(sql::load(file)?, file, more).await;
 
     forget(job, session).await?;
     if let Count::Fold(_) = count {
-        for (table, _) in RESULTS {
+        for (table, ..) in RESULTS {
             statement(job, session, &fold(table), &params, "counts_fold").await?;
         }
         run("counts_end", &[("wrong", 0.into())]).await?;
@@ -310,8 +356,9 @@ async fn one(
     }
     run("counts_touched", &[]).await?;
     if month.is_some() {
-        for (table, sums) in RESULTS {
-            statement(job, session, &minus(table, sums), &params, "counts_minus").await?;
+        for (table, sums) in of(From::Relays) {
+            let sql = minus(table, sums, "t.month = {month:UInt32}");
+            statement(job, session, &sql, &params, "counts_minus").await?;
         }
     }
     const HOURS: &str = "counts_hours";
@@ -325,13 +372,70 @@ async fn one(
             ("parts", parts.into()),
         ];
         run("counts_changed", &slice).await?;
-        for (table, _) in RESULTS {
+        for (table, _) in of(From::Relays) {
             run(table, &[]).await?;
         }
     }
+    const AGAIN: &str = "counts_again";
+    // Of a month that was removed whole only the kinds that stay can be counted again, so only these are taken away.
+    let stay = STANDING.map(|kind| kind.0);
+    let events_of_month = format!(
+        "t.month = {{month:UInt32}} AND (t.month NOT IN {{closed:Array(UInt32)}} OR t.kind IN {stay:?})"
+    );
+    let again: Vec<u32> = match month {
+        Some(month) => vec![month],
+        None => read(job, sql::load(AGAIN)?, &params, AGAIN).await?,
+    };
+    for &m in &again {
+        let time = Partition::new(m)
+            .ok_or(Error::NoMonth { month: m })?
+            .seconds();
+        let whole = [
+            ("month", m.into()),
+            ("from", 0.into()),
+            ("a", (*time.start()).into()),
+            ("b", (*time.end()).into()),
+            ("again", Value::Array(Vec::new())),
+        ];
+        for (table, sums) in of(From::Events) {
+            let sql = minus(table, sums, &events_of_month);
+            run_sql(&sql, "counts_minus", &whole).await?;
+            run(table, &whole).await?;
+        }
+    }
+    if month.is_none() {
+        for (table, _) in of(From::Events) {
+            run(table, &[("again", again.clone().into())]).await?;
+        }
+    }
+    // A pubkey is of many months, so with a month from nothing all pubkeys are counted from nothing.
+    if month.is_some() {
+        for (table, sums) in of(From::Pubkeys) {
+            let sql = minus(table, sums, "true");
+            run_sql(&sql, "counts_minus", &[]).await?;
+        }
+    }
+    let rows: Vec<u64> = read(job, "SELECT count() FROM pubkey_day", &[], "counts_pubkeys").await?;
+    let parts = rows.into_iter().sum::<u64>().div_ceil(PUBKEY_DAYS).max(1);
+    for part in 0..parts {
+        empty(job, session, "pubkeys_changed", number).await?;
+        let part = [
+            ("whole", month.is_some().into()),
+            ("part", part.into()),
+            ("parts", parts.into()),
+        ];
+        run("pubkeys_changed", &part).await?;
+        for (table, _) in of(From::Pubkeys) {
+            run(table, &[]).await?;
+        }
+    }
+    for (table, _) in of(From::Last30Days) {
+        run(table, &[]).await?;
+    }
     let mut wrong = Wrong::new();
     if month.is_some() {
-        for (table, sums) in RESULTS {
+        let lasting = RESULTS.iter().filter(|r| r.2 != From::Last30Days);
+        for (table, sums, _) in lasting {
             let rows: Vec<u64> = read(job, &left(table, sums), &params, "counts_wrong").await?;
             wrong.extend(rows.into_iter().filter(|n| *n > 0).map(|n| (*table, n)));
         }
@@ -363,7 +467,7 @@ async fn forget(job: Job<'_>, session: &Session) -> Result<(), Error> {
         let sql = format!("SELECT DISTINCT number FROM {table} {which}");
         read(job, &sql, &[], "counts_left").await
     };
-    for (table, _) in RESULTS {
+    for (table, ..) in RESULTS {
         let left = numbers(
             table,
             "WHERE number NOT IN (SELECT number FROM counted_now)",
@@ -396,15 +500,15 @@ async fn empty(job: Job<'_>, session: &Session, table: &str, number: u32) -> Res
     statement(job, session, &drop, &[], "counts_empty").await
 }
 
-/// Takes away all that a result says of the month.
-fn minus(table: &str, sums: &[&str]) -> String {
+/// Takes away what a result says, of the rows `which`.
+fn minus(table: &str, sums: &[&str], which: &str) -> String {
     let sums: Vec<String> = sums
         .iter()
         .map(|sum| format!("-t.{sum} AS {sum}"))
         .collect();
     format!(
         "INSERT INTO {table} SELECT * REPLACE ({{number:UInt32}} AS number, {}) FROM {table} AS t \
-         WHERE t.month = {{month:UInt32}} AND t.number IN (SELECT number FROM counted_now)",
+         WHERE {which} AND t.number IN (SELECT number FROM counted_now)",
         sums.join(", ")
     )
 }

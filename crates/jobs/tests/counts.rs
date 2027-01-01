@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::Kind;
 use bigbrotr_core::time::Partition;
-use bigbrotr_jobs::stats::counts::{self, Done, RESULTS};
+use bigbrotr_jobs::stats::counts::{self, Count, Done, From, RESULTS};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::partition::partition;
@@ -66,11 +66,15 @@ struct Row {
     day: u16,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct Event {
     id: [u8; 32],
     created_at: u64,
     kind: u16,
+    /// Its pubkey is the letter of this place in the alphabet, 32 times.
+    pubkey: u8,
+    tags: Vec<Vec<String>>,
+    bytes: u32,
 }
 
 impl Event {
@@ -109,6 +113,42 @@ impl Taken {
     }
 }
 
+fn tag(dice: &mut Dice) -> Vec<String> {
+    const ID: &str = "00000000000000000000000000000000000000000000000000000000000000aa";
+    let tags: [&[&str]; 12] = [
+        &["e", ID, "", "reply"],
+        &["e", ID, "", "mention"],
+        &["q", ID],
+        &["p", ID, "Spam"],
+        &["e", ID, "nudity"],
+        &["t", "Cat"],
+        &["t", "cat"],
+        &["client", "one"],
+        &["proxy", "https://a.example/1", "ActivityPub"],
+        &["imeta", "m image/png", "url https://Files.example/a.png"],
+        &["url", "https://files.example/b"],
+        &["alone"],
+    ];
+    dice.of(&tags).iter().map(|&t| t.to_owned()).collect()
+}
+
+/// floor(4 * log2(n))
+fn step(n: i64) -> i64 {
+    i64::from(i128::from(n).pow(4).ilog2())
+}
+
+fn size<T>(of: &BTreeSet<T>) -> i64 {
+    i64::try_from(of.len()).unwrap()
+}
+
+fn bits(n: i64) -> u32 {
+    64 - n.leading_zeros()
+}
+
+fn months_of(month: u32) -> u32 {
+    month / 100 * 12 + month % 100
+}
+
 impl World {
     fn new(dice: &mut Dice) -> World {
         let mut world = World::default();
@@ -125,7 +165,10 @@ impl World {
             world.events.push(Event {
                 id,
                 created_at,
-                kind: dice.of(&[0, 1, 1, 4, 30_023]),
+                kind: dice.of(&[0, 1, 1, 4, 1_059, 1_984, 30_023]),
+                pubkey: dice.of(&[0, 0, 1, 2, 3, 4, 5]),
+                tags: (0..dice.below(5)).map(|_| tag(dice)).collect(),
+                bytes: dice.of(&[0, 1, 2, 3, 4, 300]),
             });
             for _ in 0..dice.below(6) {
                 world.copy(dice, usize::from(n));
@@ -153,6 +196,7 @@ impl World {
                 id: [40; 32],
                 created_at: now,
                 kind: 1,
+                ..Event::default()
             };
             world.rows.push(Row {
                 event: world.events.len(),
@@ -236,12 +280,7 @@ impl World {
             row.iter_mut().zip(sums).for_each(|(sum, n)| *sum += n);
         };
         for (n, event) in self.events.iter().enumerate() {
-            let gone = self
-                .removals
-                .iter()
-                .find(|(_, taken)| matches!(taken, Taken::Partition(p) if *p == event.part()));
-            let before_it = |(_, morning): &&(u16, u16)| gone.is_none_or(|(on, _)| morning < on);
-            let Some(&(day, morning)) = nights.iter().rev().find(before_it) else {
+            let Some((day, morning)) = self.last_seen(event, nights) else {
                 continue;
             };
             let relay_of = |url: u32| {
@@ -316,7 +355,193 @@ impl World {
                 );
             }
         }
+        self.of_events(nights, &mut add);
         found
+    }
+
+    /// What is counted from the events themselves, and from it of the pubkeys.
+    fn of_events(&self, nights: &[(u16, u16)], add: &mut impl FnMut(&'static str, String, &[i64])) {
+        let Some(&(today, morning)) = nights.last() else {
+            return;
+        };
+        let now = 202_612;
+        let is_recent = |day: u16| (today - 29..=today).contains(&day);
+        // what each pubkey signed: by month, day, kind
+        let mut signed: BTreeMap<u8, BTreeMap<(u32, u16, u16), i64>> = BTreeMap::new();
+        let mut names: BTreeMap<String, (i64, BTreeSet<u8>, BTreeSet<String>)> = BTreeMap::new();
+        let mut values: BTreeMap<(String, String), (i64, BTreeSet<u8>)> = BTreeMap::new();
+        for (n, event) in self.events.iter().enumerate() {
+            let month = Partition::of(event.created_at).value();
+            let seconds = event.created_at.min(u64::from(u32::MAX));
+            let day = u16::try_from(seconds / DAY).unwrap();
+            let kind = event.kind;
+            if self.has_body(n, today, morning) && is_recent(day) {
+                let of: BTreeSet<&String> = event.tags.iter().map(|t| &t[0]).collect();
+                for name in of {
+                    let (events, ..) = names.entry(name.clone()).or_default();
+                    *events += 1;
+                }
+                let mut of = BTreeSet::new();
+                for t in &event.tags {
+                    let value = t.get(1).cloned().unwrap_or_default();
+                    let (_, pubkeys, all) = names.entry(t[0].clone()).or_default();
+                    pubkeys.insert(event.pubkey);
+                    all.insert(value.clone());
+                    match t[0].as_str() {
+                        "e" | "p" | "q" | "alone" => {}
+                        "t" => _ = of.insert((t[0].clone(), "cat".to_owned())),
+                        "proxy" => _ = of.insert((t[0].clone(), "activitypub".to_owned())),
+                        _ => _ = of.insert((t[0].clone(), value)),
+                    }
+                    if ["imeta", "url"].contains(&t[0].as_str()) {
+                        of.insert((String::new(), "files.example".to_owned()));
+                    }
+                }
+                for value in of {
+                    let (events, pubkeys) = values.entry(value).or_default();
+                    *events += 1;
+                    pubkeys.insert(event.pubkey);
+                }
+            }
+            let Some((counted, morning)) = self.last_seen(event, nights) else {
+                continue;
+            };
+            if !self.has_body(n, counted, morning) {
+                continue;
+            }
+            let hour = seconds / 3_600 % 24;
+            let bytes = i64::from(event.bytes);
+            add(
+                "kind_hour",
+                format!("{month} {kind} {day} {hour}"),
+                &[1, bytes],
+            );
+            let length = format!("{month} length {kind} {}", bits(bytes));
+            add("facet_month", length, &[1]);
+            let has = |name: &str, not: &str| {
+                let is = |t: &&Vec<String>| t[0] == name && t.get(3).is_none_or(|m| m != not);
+                event.tags.iter().any(|t| is(&t))
+            };
+            if kind == 1 {
+                let is = match (has("e", "mention"), has("q", "")) {
+                    (true, _) => "reply",
+                    (_, true) => "quote",
+                    _ => "note",
+                };
+                add("facet_month", format!("{month} note {kind} {is}"), &[1]);
+            }
+            let words: BTreeSet<&str> = (event.tags.iter())
+                .filter_map(|t| match (t[0].as_str(), t.get(2).map(String::as_str)) {
+                    ("p", _) => Some("spam"),
+                    ("e", Some("nudity")) => Some("nudity"),
+                    _ => None,
+                })
+                .collect();
+            for word in words.iter().filter(|_| kind == 1_984) {
+                add("facet_month", format!("{month} report {kind} {word}"), &[1]);
+            }
+            let mut tags: BTreeMap<&str, i64> = BTreeMap::new();
+            for t in &event.tags {
+                *tags.entry(&t[0]).or_default() += 1;
+            }
+            for (name, tags) in tags {
+                add("tag_month", format!("{month} {name} {kind}"), &[1, tags]);
+            }
+            if kind != 1_059 {
+                let days = signed.entry(event.pubkey).or_default();
+                *days.entry((month, day, kind)).or_default() += 1;
+            }
+        }
+        for (tag, (events, pubkeys, values)) in names {
+            let sums = [events, size(&pubkeys), size(&values)];
+            add("tag_30_days", format!("{now} {tag}"), &sums);
+        }
+        for ((tag, value), (events, pubkeys)) in values {
+            let sums = [events, size(&pubkeys)];
+            add("tag_value_30_days", format!("{now} {tag} {value}"), &sums);
+        }
+        for (pubkey, days) in signed {
+            let name = String::from_utf8(vec![b'a' + pubkey; 8]).unwrap();
+            let mut active = BTreeSet::new();
+            let mut volume: BTreeMap<(u32, i32), i64> = BTreeMap::new();
+            let mut recent: BTreeMap<i32, i64> = BTreeMap::new();
+            for (&(month, day, kind), &events) in &days {
+                add(
+                    "pubkey_day",
+                    format!("{month} {name} {day} {kind}"),
+                    &[events],
+                );
+                for kind in [i32::from(kind), -1] {
+                    active.insert((month, day, kind));
+                    *volume.entry((month, kind)).or_default() += events;
+                    if is_recent(day) {
+                        *recent.entry(kind).or_default() += events;
+                    }
+                }
+            }
+            for (month, day, kind) in active {
+                add("active_pubkeys", format!("{month} {day} {kind}"), &[1]);
+            }
+            for ((month, kind), n) in volume {
+                add(
+                    "pubkey_volume",
+                    format!("{month} {kind} {}", step(n)),
+                    &[1, n],
+                );
+            }
+            for (kind, n) in recent {
+                add(
+                    "pubkeys_30_days",
+                    format!("{now} {kind} {}", step(n)),
+                    &[1, n],
+                );
+            }
+            let mut months: Vec<u32> = days.keys().map(|d| d.0).collect();
+            months.sort_by_key(|m| (*m == 1, *m));
+            months.dedup();
+            let mut before = 0;
+            for &month in &months {
+                let next = months_of(month) == months_of(before) + 1;
+                add(
+                    "pubkey_cohort",
+                    format!("{month} {} {next}", months[0]),
+                    &[1],
+                );
+                before = month;
+            }
+            let (first, last) = (
+                days.keys().map(|d| d.1).min().unwrap(),
+                days.keys().map(|d| d.1).max().unwrap(),
+            );
+            let month = days.keys().find(|d| d.1 == last).unwrap().0;
+            let life = bits(i64::from(last - first));
+            let all = bits(days.values().sum());
+            add("pubkey_life", format!("{month} {last} {life} {all}"), &[1]);
+        }
+    }
+
+    /// The last of `nights` that saw the partition of the event: each has the day that it counted and its morning.
+    fn last_seen(&self, event: &Event, nights: &[(u16, u16)]) -> Option<(u16, u16)> {
+        let gone = (self.removals.iter())
+            .find(|(_, taken)| matches!(taken, Taken::Partition(p) if *p == event.part()));
+        let before_it = |(_, morning): &&(u16, u16)| gone.is_none_or(|(on, _)| morning < on);
+        nights.iter().rev().find(before_it).copied()
+    }
+
+    /// Whether the record has the event itself after the rows of `day` and the removals up to the `morning`: it comes with a
+    /// copy, and goes with the last one.
+    fn has_body(&self, event: usize, day: u16, morning: u16) -> bool {
+        let rows = self
+            .rows
+            .iter()
+            .filter(|r| r.event == event && r.day <= day);
+        let mut rows = rows.filter(|row| {
+            let taken = |(on, t): &(u16, Taken)| {
+                *on <= morning && row.day < *on && t.takes(row, &self.events[event])
+            };
+            !self.removals.iter().any(taken)
+        });
+        rows.next().is_some()
     }
 
     /// Whether the row is of a day up to `day` and in the record on the `morning`. A removal takes what is there when it
@@ -406,6 +631,8 @@ async fn morning(db: &TempDb, world: &World, day: u16) {
         )
         .await;
         ch(db, &format!("DELETE FROM copy_changes WHERE {which}")).await;
+        let gone = "DELETE FROM events WHERE (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes)";
+        ch(db, gone).await;
         ch(
             db,
             &format!(
@@ -421,6 +648,33 @@ async fn morning(db: &TempDb, world: &World, day: u16) {
 
 /// What comes into the record on `day`.
 async fn arrives(db: &TempDb, world: &World, day: u16) {
+    let new: BTreeSet<usize> = (world.rows.iter().filter(|r| r.day == day))
+        .map(|r| r.event)
+        .collect();
+    let bodies: Vec<String> = (new.iter().map(|n| &world.events[*n]))
+        .map(|e| {
+            format!(
+                "({}, unhex('{}'), {}, unhex('{}'), {}, 30, {}, {day})",
+                e.kind,
+                hex::encode([b'a' + e.pubkey; 32]),
+                e.created_at,
+                hex::encode(e.id),
+                serde_json::to_string(&e.tags).unwrap().replace('"', "'"),
+                e.bytes,
+            )
+        })
+        .collect();
+    if !bodies.is_empty() {
+        let columns = "kind, pubkey, created_at, id, tags, level, content_len, insert_day";
+        // An event that is there keeps its first day.
+        let sql = format!(
+            "INSERT INTO events ({columns}) SELECT * FROM values('kind UInt16, pubkey FixedString(32), created_at UInt64, \
+             id FixedString(32), tags Array(Array(String)), level UInt8, content_len UInt32, insert_day UInt16', {}) \
+             WHERE id NOT IN (SELECT id FROM events) SETTINGS max_partitions_per_insert_block = 0",
+            bodies.join(", ")
+        );
+        ch(db, &sql).await;
+    }
     let rows: Vec<String> = (world.rows.iter().filter(|r| r.day == day))
         .map(|r| {
             let e = &world.events[r.event];
@@ -503,7 +757,7 @@ async fn killed(db: &TempDb, now: SystemTime, waits: u64) -> Option<Option<Done>
 /// What the results say now.
 async fn says(db: &TempDb) -> Results {
     let mut found = Results::new();
-    for (table, sums) in RESULTS {
+    for (table, sums, _) in RESULTS {
         let of: Vec<String> = sums.iter().map(|sum| format!("sum({sum})")).collect();
         let sql = format!(
             "SELECT arrayStringConcat(array(* EXCEPT (number, {})  APPLY toString), ' ') AS key, arrayStringConcat([{}], ' ') AS sums FROM {table} \
@@ -617,6 +871,7 @@ async fn a_night_counts_any_number_of_months() {
             id,
             created_at,
             kind: 1,
+            ..Event::default()
         });
         world.rows.extend([1, 2].map(|url| Row {
             event: usize::from(n),
@@ -658,7 +913,7 @@ async fn a_wrong_number_is_told_and_mended() {
         day += 1;
     }
     let (right, month) = (says(&db).await, 202_612);
-    for (n, (table, _)) in RESULTS.iter().enumerate() {
+    for (n, (table, ..)) in RESULTS.iter().enumerate() {
         let damage = if n % 2 == 0 {
             format!("DELETE FROM {table} WHERE month = {month}")
         } else {
@@ -666,22 +921,32 @@ async fn a_wrong_number_is_told_and_mended() {
         };
         ch(&db, &damage).await;
     }
-    let (mut told, mut wrong) = (false, Vec::new());
-    while wrong.is_empty() {
+    // Pubkeys are of many months: each count from nothing makes their results whole again from `pubkey_day`, which the one of
+    // the month mends.
+    let mut told = false;
+    let wrong = 'found: loop {
         assert!(day < D + 100, "never mended");
         arrives(&db, &world, day).await;
         while !rests(&db, after(day, 0)).await {
             let done = run(&db, after(day, 0)).await.unwrap();
+            if done.count == Count::Month(month) {
+                assert!(done.disagree.is_empty(), "{done:?}");
+                break 'found done.wrong;
+            }
             told |= done.disagree == [month];
-            assert_eq!(done.disagree.is_empty(), !done.wrong.is_empty(), "{done:?}");
-            wrong.extend(done.wrong.iter().map(|(table, _)| *table));
         }
         day += 1;
-    }
+    };
     assert!(told);
-    let all: Vec<&str> = RESULTS.iter().map(|(table, _)| *table).collect();
+    let wrong: Vec<&str> = wrong.into_iter().map(|(table, _)| table).collect();
+    // The days of the last 30 are made new each night, so nothing was left to mend.
+    let lasts = |table: &str| !(RESULTS.iter()).any(|r| r.0 == table && r.2 == From::Last30Days);
+    let all: Vec<&str> = RESULTS.iter().map(|r| r.0).filter(|t| lasts(t)).collect();
     assert_eq!(wrong, all);
-    assert_eq!(says(&db).await, right);
+    let of = |results: Results| -> Results {
+        results.into_iter().filter(|((t, _), _)| lasts(t)).collect()
+    };
+    assert_eq!(of(says(&db).await), of(right));
 }
 
 // Property: a removal that ends while a count reads the record makes that count say nothing, wherever it comes, and the next
@@ -755,7 +1020,7 @@ async fn a_removal_in_the_middle_of_a_count_is_whole() {
 /// What each result says of `day`, by month.
 async fn state(db: &TempDb, day: u16) -> Vec<(u32, String)> {
     let mut found = Vec::new();
-    for (table, sums) in RESULTS {
+    for (table, sums, _) in RESULTS {
         let sums: Vec<String> = sums.iter().map(|sum| format!("sum({sum})")).collect();
         let sql = format!(
             "SELECT month, toString([{}]) AS sums FROM {table} WHERE number IN \
@@ -785,7 +1050,7 @@ async fn old_days_become_the_end_of_their_month() {
     for (last, folds) in [(ENDS[2] + 90, 2), (ENDS[2] + 91, 3)] {
         let db = database().await;
         let days = last - FIRST + 1;
-        for (table, sums) in RESULTS {
+        for (table, sums, _) in RESULTS {
             let values = vec!["toInt64(cityHash64(number) % 9) - 3"; sums.len()].join(", ");
             let sums = sums.join(", ");
             let sql = format!(
@@ -801,8 +1066,8 @@ async fn old_days_become_the_end_of_their_month() {
         let mut world = World::default();
         world.events.push(Event {
             id: [1; 32],
-            created_at: 0,
             kind: 1,
+            ..Event::default()
         });
         world.rows.push(Row {
             event: 0,
@@ -848,7 +1113,7 @@ async fn old_days_become_the_end_of_their_month() {
         // The next night takes the old rows away.
         arrives(&db, &world, last + 1).await;
         assert!(run(&db, after(last + 1, seconds)).await.is_some());
-        for (table, _) in RESULTS {
+        for (table, ..) in RESULTS {
             let sql = format!(
                 "SELECT count() FROM {table} WHERE number NOT IN (SELECT number FROM counted_now)"
             );

@@ -736,3 +736,115 @@ CREATE TABLE IF NOT EXISTS relay_others_month (
   events   Int64 COMMENT 'Events of the relay on so many others; below 0 what the count took away.' CODEC(ZSTD(3))
 ) ENGINE = SummingMergeTree(events) PARTITION BY month ORDER BY (relay_id, month, others, number)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+-- The results that are made from the events themselves
+CREATE TABLE IF NOT EXISTS kind_hour (
+  month  UInt32 COMMENT 'Month of created_at, as a partition value.' CODEC(ZSTD(3)),
+  kind   UInt16 COMMENT 'Event kind.' CODEC(ZSTD(3)),
+  day    UInt16 COMMENT 'Day of created_at, from 1970-01-01; every later time is the day 49710.' CODEC(ZSTD(3)),
+  hour   UInt8 COMMENT 'Hour of created_at, UTC.' CODEC(ZSTD(3)),
+  number UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
+  events Int64 COMMENT 'Events; below 0 what the count took away.' CODEC(ZSTD(3)),
+  bytes  Int64 COMMENT 'Bytes of their text.' CODEC(ZSTD(3))
+) ENGINE = SummingMergeTree((events, bytes)) PARTITION BY month ORDER BY (month, kind, day, hour, number)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+CREATE TABLE IF NOT EXISTS facet_month (
+  month  UInt32 COMMENT 'Month of created_at, as a partition value.' CODEC(ZSTD(3)),
+  facet  Enum8('length' = 1, 'note' = 2, 'report' = 3) COMMENT 'length: of the text; note: what an event of kind 1 is; report: what one of kind 1984 says.' CODEC(ZSTD(3)),
+  kind   UInt16 COMMENT 'Event kind.' CODEC(ZSTD(3)),
+  value  String COMMENT 'length: the number of bits of the bytes of the text, 0 for none; note: note, reply or quote; report: its word.' CODEC(ZSTD(3)),
+  number UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
+  events Int64 COMMENT 'Events; below 0 what the count took away.' CODEC(ZSTD(3))
+) ENGINE = SummingMergeTree(events) PARTITION BY month ORDER BY (month, facet, kind, value, number)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+CREATE TABLE IF NOT EXISTS tag_month (
+  month  UInt32 COMMENT 'Month of created_at, as a partition value.' CODEC(ZSTD(3)),
+  tag    String COMMENT 'Name of the tag, its first 64 characters.' CODEC(ZSTD(3)),
+  kind   UInt16 COMMENT 'Event kind.' CODEC(ZSTD(3)),
+  number UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
+  events Int64 COMMENT 'Events with such a tag; below 0 what the count took away.' CODEC(ZSTD(3)),
+  tags   Int64 COMMENT 'Such tags in them.' CODEC(ZSTD(3))
+) ENGINE = SummingMergeTree((events, tags)) PARTITION BY month ORDER BY (month, tag, kind, number)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+CREATE TABLE IF NOT EXISTS pubkey_day (
+  month   UInt32 COMMENT 'Month of created_at, as a partition value.' CODEC(ZSTD(3)),
+  pubkey8 FixedString(8) COMMENT 'The first 8 bytes of the pubkey.' CODEC(ZSTD(3)),
+  day     UInt16 COMMENT 'Day of created_at, from 1970-01-01; every later time is the day 49710.' CODEC(ZSTD(3)),
+  kind    UInt16 COMMENT 'Event kind.' CODEC(ZSTD(3)),
+  number  UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
+  events  Int64 COMMENT 'Events that it signed; below 0 what the count took away.' CODEC(ZSTD(3))
+) ENGINE = SummingMergeTree(events) PARTITION BY month ORDER BY (month, pubkey8, day, kind, number)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+-- The results that are made from pubkey_day: no pubkey of one_time_kinds is in them
+CREATE TABLE IF NOT EXISTS active_pubkeys (
+  month   UInt32 COMMENT 'Month of created_at, as a partition value.' CODEC(ZSTD(3)),
+  day     UInt16 COMMENT 'Day of created_at, from 1970-01-01; every later time is the day 49710.' CODEC(ZSTD(3)),
+  kind    Int32 COMMENT 'Event kind; -1: any, so never a sum over the kinds.' CODEC(ZSTD(3)),
+  number  UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
+  pubkeys Int64 COMMENT 'Pubkeys that signed one that day; below 0 what the count took away.' CODEC(ZSTD(3))
+) ENGINE = SummingMergeTree(pubkeys) PARTITION BY month ORDER BY (month, day, kind, number)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+CREATE TABLE IF NOT EXISTS pubkey_volume (
+  month   UInt32 COMMENT 'Month of created_at, as a partition value.' CODEC(ZSTD(3)),
+  kind    Int32 COMMENT 'Event kind; -1: any, so never a sum over the kinds.' CODEC(ZSTD(3)),
+  step    UInt16 COMMENT 'So many events n: floor(4 * log2(n)).' CODEC(ZSTD(3)),
+  number  UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
+  pubkeys Int64 COMMENT 'Pubkeys that signed so many in the month; below 0 what the count took away.' CODEC(ZSTD(3)),
+  events  Int64 COMMENT 'What these signed together.' CODEC(ZSTD(3))
+) ENGINE = SummingMergeTree((pubkeys, events)) PARTITION BY month ORDER BY (month, kind, step, number)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+CREATE TABLE IF NOT EXISTS pubkey_cohort (
+  month        UInt32 COMMENT 'Month of created_at, as a partition value.' CODEC(ZSTD(3)),
+  first        UInt32 COMMENT 'Month of the first event of the pubkey.' CODEC(ZSTD(3)),
+  month_before Bool COMMENT 'It signed an event in the month before, too.' CODEC(ZSTD(3)),
+  number       UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
+  pubkeys      Int64 COMMENT 'Pubkeys that signed an event in the month; below 0 what the count took away.' CODEC(ZSTD(3))
+) ENGINE = SummingMergeTree(pubkeys) PARTITION BY month ORDER BY (month, first, month_before, number)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+CREATE TABLE IF NOT EXISTS pubkey_life (
+  month   UInt32 COMMENT 'Month of the last event, as a partition value.' CODEC(ZSTD(3)),
+  last    UInt16 COMMENT 'Day of the last event of the pubkey.' CODEC(ZSTD(3)),
+  life    UInt8 COMMENT 'The number of bits of the days from its first event to that one.' CODEC(ZSTD(3)),
+  signed  UInt8 COMMENT 'The number of bits of the events that it signed.' CODEC(ZSTD(3)),
+  number  UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
+  pubkeys Int64 COMMENT 'Pubkeys; below 0 what the count took away.' CODEC(ZSTD(3))
+) ENGINE = SummingMergeTree(pubkeys) PARTITION BY month ORDER BY (month, last, life, signed, number)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+-- The results of the 30 days up to the day of the count
+CREATE TABLE IF NOT EXISTS pubkeys_30_days (
+  month   UInt32 COMMENT 'Month of the day of the count, as a partition value: the state of a day is the sum in its month up to that day.' CODEC(ZSTD(3)),
+  kind    Int32 COMMENT 'Event kind; -1: any, so never a sum over the kinds.' CODEC(ZSTD(3)),
+  step    UInt16 COMMENT 'So many events n: floor(4 * log2(n)).' CODEC(ZSTD(3)),
+  number  UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
+  pubkeys Int64 COMMENT 'Pubkeys that signed so many; below 0 what the count took away.' CODEC(ZSTD(3)),
+  events  Int64 COMMENT 'What these signed together.' CODEC(ZSTD(3))
+) ENGINE = SummingMergeTree((pubkeys, events)) PARTITION BY month ORDER BY (month, kind, step, number)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+CREATE TABLE IF NOT EXISTS tag_30_days (
+  month      UInt32 COMMENT 'Month of the day of the count, as a partition value: the state of a day is the sum in its month up to that day.' CODEC(ZSTD(3)),
+  tag        String COMMENT 'Name of the tag, its first 64 characters.' CODEC(ZSTD(3)),
+  number     UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
+  events     Int64 COMMENT 'Events with such a tag, about; below 0 what the count took away.' CODEC(ZSTD(3)),
+  pubkeys    Int64 COMMENT 'Pubkeys that signed them, about.' CODEC(ZSTD(3)),
+  tag_values Int64 COMMENT 'Different values, about.' CODEC(ZSTD(3))
+) ENGINE = SummingMergeTree((events, pubkeys, tag_values)) PARTITION BY month ORDER BY (month, tag, number)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+CREATE TABLE IF NOT EXISTS tag_value_30_days (
+  month   UInt32 COMMENT 'Month of the day of the count, as a partition value: the state of a day is the sum in its month up to that day.' CODEC(ZSTD(3)),
+  tag     String COMMENT 'Name of the tag; empty: a host of files, of the tags imeta and url.' CODEC(ZSTD(3)),
+  value   String COMMENT 'One of the 1,000 values of the tag with the most pubkeys.' CODEC(ZSTD(3)),
+  number  UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
+  events  Int64 COMMENT 'Events with it; below 0 what the count took away.' CODEC(ZSTD(3)),
+  pubkeys Int64 COMMENT 'Pubkeys that signed them.' CODEC(ZSTD(3))
+) ENGINE = SummingMergeTree((events, pubkeys)) PARTITION BY month ORDER BY (month, tag, value, number)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';

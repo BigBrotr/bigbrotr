@@ -87,6 +87,14 @@ CREATE TABLE IF NOT EXISTS changed (
   moves  Array(Tuple(sign Int8, relay_id UInt32, held UInt8, open UInt8)) COMMENT 'What differs: -1 a relay as it was, 1 as it is now.'
 ) ENGINE = MergeTree PARTITION BY number ORDER BY tuple() SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
+-- The pubkeys of which the count changed a day, one row for each; the results that follow a pubkey read it
+CREATE TABLE IF NOT EXISTS pubkeys_changed (
+  number  UInt32         COMMENT 'counted.number.',
+  pubkey8 FixedString(8) COMMENT 'The first 8 bytes of the pubkey.',
+  was     Array(Tuple(month UInt32, day UInt16, kind UInt16, events Int64)) COMMENT 'What it signed, as it was before the count: a row of pubkey_day each.',
+  now     Array(Tuple(month UInt32, day UInt16, kind UInt16, events Int64)) COMMENT 'What it signed, as it is now.'
+) ENGINE = MergeTree PARTITION BY number ORDER BY tuple() SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
+
 -- The tables of the day job, one step each. A key with ins: a run again writes the same row.
 
 -- n is a sum: a day is put in place once, under the mark of the table (docs/spec/statistics.md#sum-once)
