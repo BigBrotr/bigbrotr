@@ -27,8 +27,8 @@ When you are root on this host, type `chown -R 65532:65532 .` now, and [the same
 add to `secrets/`.
 
 For an object store, write `secrets/backup_credentials` now ([The backup target](setup.md#backup)). To put the data on
-another disk, add `--data /mnt/big/bigbrotr-data` and `-v /mnt/big:/mnt/big`. Give here each other setting that this host needs
-different, as `--set machine.memory=8GB`.
+another disk, add `--data /mnt/big/bigbrotr-data` and `-v /mnt/big:/mnt/big`. Give here each other setting that has to differ on
+this host: when it has less memory than the old one, `--set machine.memory=8GB`.
 
 Then restore. `./bigbrotr` starts the two databases for it, and nothing else. It shows which nights are there, reads every file
 of the one to take, and says how much it loads and how much room the disk has. It asks for the night before it writes:
@@ -42,7 +42,7 @@ For an earlier night, add `--to 2027-05-10`. When more than one installation is 
 the one to take.
 
 Now `bigbrotr.toml` has the settings of the old host. What you gave to `init --restore` stays, and `data` and `project` are
-always those of this host. When it has less memory than the old one, change `memory`. Then start everything:
+always those of this host. Then start everything:
 
 <!-- test: run:restore -->
 ```sh
@@ -96,37 +96,33 @@ When the target itself goes away, the restore waits for it and goes on.
 
 ## Back to the version before { #rollback }
 
-An upgrade keeps the old `compose.yaml` and makes a backup first. To go back, restore that night into a new folder for the data
-on the same host. The data of now stays where it is until you delete it. Do it before the next night: once the new version has
-saved itself, the old one can refuse what it finds.
+An upgrade makes a backup first. To go back, restore it with the version before, into a new folder beside this one. The folder of
+now, with its data, stays as it is until you delete it. Do it before the next night: once the new version has saved itself, the
+old one can refuse what it finds.
 
-1. Stop everything:
+In the folder of now, stop everything. Then make the new folder, with the same secrets, by the image of the version that you had:
 
 <!-- test: run:install -->
 ```sh
 docker compose down
+mkdir ../bigbrotr-before && cd ../bigbrotr-before
+cp -a ../bigbrotr/secrets .
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
+  ghcr.io/bigbrotr/bigbrotr:0.1.0 init --restore file:///mnt/usb/bigbrotr-backups
 ```
 
-2. `mv compose.yaml.0.1.0 compose.yaml`, with the version that you had. Take back what you changed in `bigbrotr.toml` after
-   the upgrade: the old version refuses a key that it does not know.
-3. In a new data folder, start the two databases and restore:
+The target is `to` under `[backup]` in the `bigbrotr.toml` of now. This needs space for a second copy of the data: to put it on
+another disk, add what [On a new host](#new-host) says. A `compose.override.yaml` and the folder `local/` are in no backup: copy
+them too when you have them.
+
+Then restore the night of the upgrade, and start:
 
 <!-- test: run:install -->
 ```sh
-sed -i 's|^# data = "./data"|data = "./data-rollback"|' bigbrotr.toml
-./bigbrotr apply --no-start
 ./bigbrotr restore
-```
-
-4. Start everything, and look how far the restore is:
-
-<!-- test: run:install -->
-```sh
-docker compose up -d
+./bigbrotr apply
 ./bigbrotr backup
 ```
 
-The `bigbrotr.toml` of the backup is beside yours, as `bigbrotr.toml.restored`: use it when yours has changed since.
-
-This needs space for a second copy of the data. Without it, name a folder on another disk as `data` under `[machine]`. Delete
-the old data folder only after `backup` names no restore and `doctor` finds no problem.
+All else is as on a new host. Delete the folder of the new version, with its data, only after `backup` names no restore and
+`doctor` finds no problem.

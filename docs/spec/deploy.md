@@ -88,7 +88,7 @@ Nothing to type, but after [an `up` that was cut short](#cut-short). An acknowle
 
 No form of `compose.yaml` has the roles come back by themselves. `restart: always` starts no container that has never run: with an `up` that makes engines and roles again, ended by SIGINT, the roles were still `Created` 65 s later, beside engines that answered (Docker 29.10.1, Compose v5.8.1). And, by the documentation of Docker, it would start at a reboot what `docker compose stop` has stopped, also while its data folder is [on the way to another disk](#move-clickhouse).
 
-The operator runs `bigbrotr status` (the verdict line) and `bigbrotr doctor`. If `doctor` names a broken part of a record table, delete nothing: open an issue with the file of `doctor --report`; if the rows matter, restore into a new data folder as in the rollback steps of Restore.
+The operator runs `bigbrotr status` (the verdict line) and `bigbrotr doctor`. If `doctor` names a broken part of a record table, delete nothing: open an issue with the file of `doctor --report`; if the rows matter, restore into a new folder, by the steps of `docs/guide/restore.md` on the version before.
 
 <a id="monitoring"></a>
 ## Monitoring and alerts

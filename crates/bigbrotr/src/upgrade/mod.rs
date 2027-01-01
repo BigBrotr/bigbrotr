@@ -440,7 +440,7 @@ fn not_writable(e: &io::Error, state: &str) -> Failure {
 }
 
 impl Here<'_> {
-    /// The name of the file that keeps `compose.yaml` for the rollback.
+    /// The name of the file that keeps `compose.yaml` of this version.
     fn kept(&self) -> String {
         format!("{COMPOSE}.{}", self.version)
     }

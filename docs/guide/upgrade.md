@@ -54,6 +54,6 @@ With no [backup target](setup.md#backup) there is no way back, and `upgrade` ask
   - Both are the same: `mv compose.yaml.0.1.0 compose.yaml`, then `./bigbrotr apply`.
   - One is not: the newer database has opened your data, so [go back with the backup](restore.md#rollback).
 
-  To run the new version all the same, give it an empty data folder. It cannot read the old one.
+  To run the new version all the same, [install it](install.md) in an empty folder: it cannot read the data of the old one.
 - Anything else: [back to the version before](restore.md#rollback). The data of the old version is in the backup, and the
-  data folder of the new one stays until you delete it.
+  folder of the new one stays until you delete it.

@@ -401,7 +401,7 @@ async fn release_takes_the_place() {
          next\tbigbrotr migrate --dry-run\t(optional: what the migrations do)\n\
          next\tdocker compose up -d\n\
          next\tbigbrotr doctor\n\
-         roll back:\tcompose.yaml.1.4.0 and the backup of 2027-05-18\n\
+         roll back:\trestore the backup of 2027-05-18 with version 1.4.0, in a new folder\n\
          docs\thttps://bigbrotr.com/docs/1.5/restore#rollback\n"
     );
     // On a terminal the mark of an image with no digest is the first of its own line.

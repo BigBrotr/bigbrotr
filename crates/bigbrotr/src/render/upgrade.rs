@@ -134,7 +134,11 @@ pub(crate) fn done(doc: &UpgradeDoc, style: &Style) -> String {
             let night = b
                 .night
                 .map_or_else(|| "before it".to_owned(), |n| format!("of {n}"));
-            s.text("roll back: ", &format!("{kept} and the backup {night}"));
+            let way = format!(
+                "restore the backup {night} with version {}, in a new folder",
+                doc.from
+            );
+            s.text("roll back: ", &way);
             if style.tty {
                 s.line(&format!("  {page}"));
             } else {
