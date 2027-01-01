@@ -18,5 +18,5 @@ relays    4,294,967,295 asked now · 4,294,967,295 held by the pace of the host
           1,431,655,765 held by the Tor proxy
           1,431,655,765 held by the clock of this host
           1,431,655,765 held by the network of this host
-speed     0 % for 41 min
+now       waits, for 41 min
 more      bigbrotr status history -v

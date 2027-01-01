@@ -51,14 +51,14 @@ alerts    BackupVerifyFailed · critical · since 1970-01-01 00:00 UTC · x
                   aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                   aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                   aaaaaaaaaaaaaa
-          HistoryCreditZero · critical · since 1970-01-01 00:00 UTC · x
+          HistoryWaits · critical · since 1970-01-01 00:00 UTC · x
           TextIndexStopped · critical · since 1970-01-01 00:00 UTC · x
           RecordPartBroken · critical · since 1970-01-01 00:00 UTC · x
           ended in the last 24 h: RefusedHigh 15:40 → 22:10 UTC
           RefusedHigh 15:40 → 22:10 UTC · RefusedHigh 15:40 → 22:10 UTC
           RefusedHigh 15:40 → 22:10 UTC · RefusedHigh 15:40 → 22:10 UTC
 warnings  BackupVerifyFailed · critical · since 1970-01-01 00:00 UTC · x
-          HistoryCreditZero · critical · since 1970-01-01 00:00 UTC · x
+          HistoryWaits · critical · since 1970-01-01 00:00 UTC · x
           TextIndexStopped · critical · since 1970-01-01 00:00 UTC · x
           RecordPartBroken · critical · since 1970-01-01 00:00 UTC · x
 notify    on · heartbeat stopped at 1970-01-01 00:00 UTC

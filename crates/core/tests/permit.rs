@@ -781,6 +781,7 @@ fn gauges_under_concurrent_drops() {
     let mut registry = Registry::default();
     let metrics = bigbrotr_core::metrics::register(&mut registry);
     let pool = Pool::with_metrics(SIZE, SIZE, SIZE, &metrics);
+    pool.resize(SIZE, SIZE, SIZE);
     let held: Vec<AtomicU64> = (0..THREADS).map(|_| AtomicU64::new(0)).collect();
     let quiet = Barrier::new(THREADS + 1);
     let stop = AtomicBool::new(false);

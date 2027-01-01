@@ -8,5 +8,5 @@ end       about 19 days left · relay.example.com sets the end
 received  8.60 billion events · 2.1 MB/s in the last hour
 relays    38 asked now · 138 failed, asked again later
           425 held by the network of this host
-speed     100 %
+now       goes, for 0 s
 more      bigbrotr status history -v

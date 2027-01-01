@@ -416,6 +416,13 @@ pub(crate) struct Run {
 /// More room for old months than a test fills.
 pub(crate) const ROOM: u64 = 512_000_000;
 
+/// The pools of old months, of `room` bytes each.
+pub(crate) fn old_months(room: u64) -> Pool {
+    let pool = Pool::new(0, 0, 0);
+    pool.resize(0, 0, room);
+    pool
+}
+
 impl Run {
     pub(crate) async fn start(db: &TempDb, clock_ms: i64, room: u64) -> Run {
         Run::start_hot(db, clock_ms, room, Hot::Recent).await
@@ -441,8 +448,7 @@ impl Run {
         most: Most,
     ) -> Run {
         let clock = Manual::new(clock_ms);
-        let pool = Pool::new(0, 0, 0);
-        pool.resize(0, 0, room);
+        let pool = old_months(room);
         let (told, acked) = tokio::sync::mpsc::unbounded_channel();
         let mut registry = prometheus_client::registry::Registry::default();
         let metrics = bigbrotr_store::metrics::register(&mut registry);
@@ -575,6 +581,7 @@ impl Feed {
 pub(crate) async fn random_writer(db: &TempDb) -> (Writer, Cold) {
     let w = db.writer().await.with_inputs(Inputs {
         hot: Hot::Recent,
+        pool: old_months(ROOM),
         ..Inputs::default()
     });
     let cold = Cold::of(&w);

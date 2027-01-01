@@ -21,9 +21,8 @@ hosts     4,294,967,295     —       —                 4,294,967,295 of
                                                       at most 20 connections/s
 permits   live 10.00 TB     —       —                 ██████████ 6578947 %
                                                       of 152 MB
-          history 10.00 TB  —       —                 ██████████ 999999999999900
-                                                      %
-                                                      of 1 B
+          history 10.00 TB  —       —                 ██████████ 1562500 %
+                                                      of 640 MB
 admission 10.00 TB          115740  9,999,999,999,999 new 2.1 %
                             d 17 h  events received/s verify busy 20 %
 dedupe    waiting           115740  —                 ██████████ 8589935 %
@@ -34,18 +33,13 @@ writer    —                 1.2 s   —                 cold 10.00 TB
                                                       of 512 MB
                                                       a relay at most 9.5 MB
 chain     epoch 17:46:39Z   —       0.31 s (p95)      ██▁▁▁▁▁▁▁▁ 16 % of 2 s
-          history           —       —                 ██▁▁▁▁▁▁▁▁ 16 % of 10 s
-engine    parts 87          —       —                 slow above 300 parts,
-                                                      history stops above 600
-                                                      merges 31 %
-                                                      delayed inserts 0
-wanted    9,999,999,999,999 115740  9,999,999,999,999 ██████████ 100 %
-          ids               d 17 h  ids/s             of 9,999,999,999,999
+engine    parts 87          —       —                 history waits above 600
+                                                      parts, until 300
 derived   id_index, tags,   1.4 s   —                 —
           by_time,
           by_author
 
-governor  credit 100 % · parts 87 · merges 31 % · wanted 9,999,999,999,999
+governor  history goes · parts 87
 chain     live 0.31 s of its 2 s epoch (16 %)
 lag       admission 0.03 s (p95) · locators 0.9 s (p95) · live 1.9 s behind
 dedupe    answered by the dedupe map 99.6 %

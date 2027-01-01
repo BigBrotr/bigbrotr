@@ -759,7 +759,7 @@ async fn row_carries_collect_part() {
     assert_eq!(
         s["store"],
         serde_json::json!({"tables_bytes": tables, "volume_bytes": volume, "disk_free_min_bytes": 0,
-            "most_parts": {"table": "tags", "partition": "0"}, "tables": of_each,
+            "most_parts": {"table": "tags", "partition": "tuple()"}, "tables": of_each,
             "months": {"count": 1, "events_bytes": events, "copies_bytes": 0,
                        "oldest": [{"month": "before 2020", "events_bytes": events, "copies_bytes": 0}]}})
     );

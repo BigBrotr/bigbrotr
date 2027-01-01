@@ -56,9 +56,9 @@ mod chain {
             let of = |w: Writer, clock: &Manual| {
                 w.with_metrics(metrics.clone()).with_inputs(Inputs {
                     hot,
+                    pool: old_months(ROOM),
                     clock: Arc::new(clock.clone()),
                     most,
-                    ..Inputs::default()
                 })
             };
             let writers = Lanes {

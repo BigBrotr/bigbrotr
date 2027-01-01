@@ -87,7 +87,7 @@ fn part(at_ms: i64) -> Value {
         "history": { "since": "all", "months": 85, "months_done": 7,
                      "received": { "events": 1_204_113, "bytes": 1_911_402_733u64 },
                      "bytes_per_s_1h": 1.0e6, "reached": "2026-11-01",
-                     "waits": { "asked": 4, "host_pace": 12, "host_pace_at_key": 1, "hourly_connections": 0,
+                     "waits": { "asked": 4, "host_pace": 12, "hourly_connections": 0,
                                 "relay_wait": 0, "memory": 0, "sockets": 3, "history": 0, "own_fault": 0, "own_fault_clock": 0, "own_fault_path": 0 },
                      "ends": { "slowest": { "host": "relay.example.org", "days": 3.2 }, "all_days": 1.1 } },
         "sizes": { "live_connections": 19, "history_connections": 19, "live_pool_bytes": 16000000, "history_pool_bytes": 64000000,

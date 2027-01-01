@@ -20,10 +20,10 @@ guard     disk_free_min = auto: 1.2 × the largest record partition
     below 31 GB        ClickHouse refuses inserts           10 GB above it
 
 whole months that prune --before can drop at once
-  2026-11      events 22 GB · sightings 4.9 GB
-  2026-12      events 23 GB · sightings 5.2 GB
-  2027-01      events 23 GB · sightings 5.1 GB
-  9,999,999,999,996 more  events 70 GB · sightings 16 GB
+  2026-11      events 22 GB · copies 4.9 GB
+  2026-12      events 23 GB · copies 5.2 GB
+  2027-01      events 23 GB · copies 5.1 GB
+  9,999,999,999,996 more  events 70 GB · copies 16 GB
 
   TABLE                                 ROWS               SIZE       EACH ROW
   a_table_with_a_name_of_forty_charac…  9,999,999,999,999  999.00 TB    99.9 B

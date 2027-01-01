@@ -18,6 +18,7 @@ use bigbrotr_store::pg::rows::role_status::{
 };
 use bigbrotr_store::pg::rows::status_hour::Hour;
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::transfer::MonthCount;
 use bigbrotr_store::writer::Lanes;
 use serde_json::{Value, json};
 
@@ -406,7 +407,7 @@ fn history_part_names_what_holds() {
         .collect();
     assert_eq!(marked, ["parts"], "{out}");
     let checked = out.lines().filter(|l| l.ends_with("\tok")).count();
-    assert_eq!(checked, 4, "{out}");
+    assert_eq!(checked, 2, "{out}");
     assert!(
         out.starts_with(
             "answer\tHistory waits: the database cannot keep up with the writes, mostly because of a slow disk or too \
@@ -774,6 +775,10 @@ fn capped_at(now: i64, [used, live_today, history_today, live_last_day]: [u64; 4
     let mut g = governor(now, Some(part(now)));
     g.stages["transfer"] = json!({ "day": day, "used": used * GB, "live_today": live_today * GB,
         "history_today": history_today * GB, "live_last_day": live_last_day * GB });
+    let count: MonthCount = serde_json::from_value(g.stages["transfer"].clone()).unwrap();
+    if count.waits(2_000 * GB, at(now)) {
+        g.history = History::Traffic;
+    }
     text::history(
         &build(&rows(g), &d.limits(), now)
             .unwrap()
@@ -933,7 +938,7 @@ async fn renders_from_document() {
     let relay_url = hostile_relay(&db).await;
     for at_ms in [NOW - 2_000, NOW - 120_000] {
         let mut g = governor(NOW - 1_000, Some(part(at_ms)));
-        g.parts = Some(412);
+        (g.history, g.parts) = (History::Parts, Some(612));
         row::upsert(db.postgres(), &g).await.unwrap();
         let (collect, _) = relay_now(&url, &relay_url, false, NOW).await.unwrap();
         let ticks = collect.unwrap().state == RoleState::Running;

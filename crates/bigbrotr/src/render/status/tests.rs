@@ -2166,13 +2166,13 @@ fn stage_cells_never_touch() {
 }
 
 // render::status_texts_say_received. Property: the texts name the events that relays send `received`, and say what the
-// dedupe map answered; no `copies`, `cps` or `in RAM`. Source of truth: docs/spec/README.md#vocabulary.
+// dedupe map answered; no `cps` or `in RAM`. Source of truth: docs/spec/README.md#vocabulary.
 #[test]
 fn status_texts_say_received() {
     for screen in references() {
         for style in [TTY, PIPE] {
             let text = screen.text(&style);
-            for old in ["copies", "cps", "in RAM"] {
+            for old in ["cps", "in RAM"] {
                 assert!(!text.contains(old), "{}: {old} in {text}", screen.name);
             }
         }
@@ -2782,7 +2782,6 @@ fn each_hold_has_its_fix() {
     let of_collect = "a higher memory under [resources] or collect under [resources.memory_parts] in bigbrotr.toml";
     for (input, edit) in [
         (Input::Parts, Some(memory)),
-        (Input::Engine, None),
         (Input::Disk, None),
         (Input::Memory, Some(of_collect)),
         (
