@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::calendar;
 use crate::client::Query;
+use crate::locator::short_key;
 use crate::lookup::Limit;
 use crate::pg::Again;
 use crate::pg::lock::Key;
@@ -205,7 +206,8 @@ impl Span {
             )
         } else {
             format!(
-                "bitAnd(bitShiftRight(reinterpretAsUInt64(reverse(left(id, 8))), {}), 65535)",
+                "bitAnd(bitShiftRight(reinterpretAsUInt64(reverse({})), {}), 65535)",
+                short_key("id", 8),
                 self.shift
             )
         }

@@ -30,7 +30,7 @@ use crate::dedupe::KnownId;
 use crate::dedupe::fallback::Key;
 use crate::dedupe::known::stored;
 use crate::disk_sync::DiskSync;
-use crate::locator::Locator;
+use crate::locator::{Locator, short_key};
 use crate::migrations::access::{self, USERS};
 use crate::migrations::limits::Limits;
 use crate::migrations::{Machine, Mode, POSTGRES, Target, Todo, apply, migrate};
@@ -791,13 +791,16 @@ impl TempDb {
             (
                 "lists",
                 "name, value, created_at, kind, pk4, id4",
-                "l.name, l.value, created_at, kind, pk4, toFixedString(substring(id, 1, 4), 4)",
+                format!(
+                    "l.name, l.value, created_at, kind, pk4, {}",
+                    short_key("id", 4)
+                ),
                 "events FINAL ARRAY JOIN lists AS l",
             ),
             (
                 "ids",
                 "id8, created_at, kind, pk4",
-                "toFixedString(substring(id, 1, 8), 8), created_at, kind, pk4",
+                format!("{}, created_at, kind, pk4", short_key("id", 8)),
                 "events FINAL",
             ),
         ]

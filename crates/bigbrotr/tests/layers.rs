@@ -778,15 +778,7 @@ fn record_insert_findings(root: &Path) -> Vec<String> {
 }
 
 /// Rule 8: the files that are open in another change, each with its name. The list ends with them.
-const SHORT_KEYS_LATER: &[(&str, &str)] = &[
-    ("crates/query/src/event/rows.rs", "worker"),
-    ("crates/query/src/short.rs", "worker"),
-    ("crates/query/src/stored.rs", "worker"),
-    ("crates/store/src/ops/doctor/day.rs", "save"),
-    ("crates/store/src/ops/rebuild.rs", "save"),
-    ("crates/store/src/testkit.rs", "save"),
-    ("crates/store/src/writer/doubt.rs", "door"),
-];
+const SHORT_KEYS_LATER: &[(&str, &str)] = &[("crates/store/src/writer/doubt.rs", "door")];
 
 /// Rule 8 on a tree: a pubkey or an id that lost the zero bytes at its end, or can lose them. `toString` and a cast take them
 /// off a `FixedString`; and a `FixedString` is not found among the Strings of a subquery or of a `JOIN`, such as the first

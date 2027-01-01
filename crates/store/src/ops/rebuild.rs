@@ -14,7 +14,7 @@ use crate::client::{self, Query};
 use crate::dedupe::fallback::{self, Key};
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Full};
-use crate::locator::Locator;
+use crate::locator::{Locator, short_key};
 use crate::partition;
 use crate::pg::Again;
 use crate::pg::rows::derived::{self, Derived, State};
@@ -42,16 +42,27 @@ pub(crate) struct Rows {
     gone: i32,
 }
 
-/// The key of a locator that has one row for each body, and the same of a row of `events`.
-pub(super) const IDS: (&str, &str) = (
-    "id8, created_at, kind, pk4",
-    "toFixedString(substring(id, 1, 8), 8), created_at, kind, toFixedString(substring(pubkey, 1, 4), 4)",
-);
+/// The columns of a table, and what a row of `events` gives for them.
+pub(super) type Row = (&'static str, String);
+
+/// The row of a body in `ids`.
+pub(super) fn ids() -> Row {
+    let select = format!(
+        "{}, created_at, kind, {}",
+        short_key("id", 8),
+        short_key("pubkey", 4)
+    );
+    ("id8, created_at, kind, pk4", select)
+}
+
 /// Of `events ARRAY JOIN lists AS l`, as the view `lists_of_events`.
-pub(super) const LISTS: (&str, &str) = (
-    "name, value, created_at, kind, pk4, id4",
-    "l.name, l.value, created_at, kind, pk4, substring(id, 1, 4)",
-);
+pub(super) fn lists() -> Row {
+    let select = format!(
+        "l.name, l.value, created_at, kind, pk4, {}",
+        short_key("id", 4)
+    );
+    ("name, value, created_at, kind, pk4, id4", select)
+}
 
 impl Rows {
     async fn of(pg: &impl GenericClient, tbl: Locator) -> Result<Rows, Error> {
@@ -88,15 +99,19 @@ impl Rows {
     /// `insert` of the rows of `table` that `filter` keeps, a text with its own `WHERE`. A table with the columns of the
     /// key of `events` is enough for a locator but `lists`.
     fn insert_from(&self, table: &str, filter: &str) -> String {
-        let arrival = format!(
-            "{}, substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4)",
-            self.epoch
-        );
         let tbl = self.tbl;
         let (columns, select) = match tbl {
-            Locator::Ids => IDS,
-            Locator::Lists => LISTS,
-            Locator::ByArrival => ("epoch, id8, kind, created_at, pk4", arrival.as_str()),
+            Locator::Ids => ids(),
+            Locator::Lists => lists(),
+            Locator::ByArrival => (
+                "epoch, id8, kind, created_at, pk4",
+                format!(
+                    "{}, {}, kind, created_at, {}",
+                    self.epoch,
+                    short_key("id", 8),
+                    short_key("pubkey", 4)
+                ),
+            ),
         };
         let joined = match tbl {
             Locator::Lists => " FINAL ARRAY JOIN lists AS l",
@@ -155,7 +170,7 @@ pub(crate) async fn ids_of_bodies(door: &CopyDoor, keys: &[Key]) -> Result<(), E
     }
     for batch in keys.chunks(fallback::BATCH) {
         let (table, fields) = fallback::as_table(batch);
-        let (columns, select) = IDS;
+        let (columns, select) = ids();
         let sql = format!(
             "SELECT count() FROM {table} WHERE ({select}) NOT IN \
              (SELECT {columns} FROM {name} WHERE ({columns}) IN (SELECT {select} FROM {table}))"

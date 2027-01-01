@@ -7,7 +7,7 @@ use std::hash::{BuildHasher, RandomState};
 
 use super::Lock;
 use crate::locator::Locator;
-use crate::ops::rebuild::{self, IDS, LISTS, SMALL_BLOCKS};
+use crate::ops::rebuild::{self, Row, SMALL_BLOCKS};
 use crate::ops::{PER_PARTITION, bulk};
 use crate::{Error, Store, ch_error};
 
@@ -35,24 +35,28 @@ pub(super) enum Lost {
 struct Table {
     locator: Locator,
     /// The columns, and what a row of `from` gives for them.
-    row: (&'static str, &'static str),
+    row: Row,
     from: &'static str,
     /// The column with the first bytes of the id, and their number.
     id: (&'static str, u8),
 }
 
-const OF_LISTS: Table = Table {
-    locator: Locator::Lists,
-    row: LISTS,
-    from: "events FINAL ARRAY JOIN lists AS l",
-    id: ("id4", 4),
-};
-const OF_IDS: Table = Table {
-    locator: Locator::Ids,
-    row: IDS,
-    from: "events",
-    id: ("id8", 8),
-};
+fn of_lists() -> Table {
+    Table {
+        locator: Locator::Lists,
+        row: rebuild::lists(),
+        from: "events FINAL ARRAY JOIN lists AS l",
+        id: ("id4", 4),
+    }
+}
+fn of_ids() -> Table {
+    Table {
+        locator: Locator::Ids,
+        row: rebuild::ids(),
+        from: "events",
+        id: ("id8", 8),
+    }
+}
 
 /// Takes the rows of `of`. Returns the tables that are to be built again instead: one whose rebuild runs can get a row
 /// of an event that it read before the event went. One that starts after this look reads the events of now.
@@ -63,8 +67,8 @@ pub(super) async fn take(
     lost: Lost,
 ) -> Result<Vec<Locator>, Error> {
     let tables = match lost {
-        Lost::All => &[OF_LISTS, OF_IDS][..],
-        Lost::Tags => &[OF_LISTS],
+        Lost::All => vec![of_lists(), of_ids()],
+        Lost::Tags => vec![of_lists()],
     };
     let built = rebuild::lacking(store).await?;
     let mut again = Vec::new();
@@ -138,7 +142,7 @@ impl Table {
     /// value has any length, and two rows of one hash leave one too many.
     fn delete(&self, of: &Of, lost: Lost, [a, b]: [u64; 2], (part, parts): (u64, u64)) -> String {
         let hash = |row: &str| format!("sipHash64Keyed((toUInt64({a}), toUInt64({b})), {row})");
-        let (have, give) = (hash(self.row.0), hash(self.row.1));
+        let (have, give) = (hash(self.row.0), hash(&self.row.1));
         format!(
             "DELETE FROM {} WHERE {} AND {} AND {have} % {parts} = {part} AND {have} NOT IN ( \
                {} AND {give} % {parts} = {part} {PER_PARTITION}, {SMALL_BLOCKS})",

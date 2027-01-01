@@ -12,7 +12,7 @@ use bigbrotr_core::nip19::Input;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::{Event, EventId, Kind, PubKey};
 use bigbrotr_pages::event::Signed;
-use bigbrotr_store::locator::Locator;
+use bigbrotr_store::locator::{Locator, short_key};
 use bigbrotr_store::partition::{any_of, partition};
 use bigbrotr_store::versions::can_be_newest;
 use clickhouse::{Row, RowOwned, RowRead};
@@ -329,9 +329,10 @@ pub(crate) fn at_keys(keys: &[Key]) -> String {
         })
         .collect();
     format!(
-        "{} AND (kind, pk4, created_at) IN ({}) AND toFixedString(substring(id, 1, 4), 4) IN ({})",
+        "{} AND (kind, pk4, created_at) IN ({}) AND {} IN ({})",
         at_times(keys.iter().map(|key| (key.kind, key.created_at))),
         among(of.iter()),
+        short_key("id", 4),
         hexes(keys.iter().map(|key| &key.id4))
     )
 }

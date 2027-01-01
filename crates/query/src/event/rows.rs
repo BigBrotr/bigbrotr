@@ -6,7 +6,7 @@ use bigbrotr_core::policy::{KindClass, STANDING};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{EventId, Kind, PubKey};
 use bigbrotr_pages::event::{Method, Signed};
-use bigbrotr_store::locator::Locator;
+use bigbrotr_store::locator::{Locator, short_key};
 use bigbrotr_store::partition::{only, partition};
 use bigbrotr_store::versions::can_be_newest;
 use clickhouse::Row;
@@ -225,13 +225,14 @@ impl Reader<'_> {
         let sql = format!(
             "SELECT lower(hex(id)), created_at, substringUTF8(content, 1, {START}) FROM (\
                SELECT id, kind, created_at, tags, content FROM bigbrotr.events \
-               WHERE {} AND (({}) OR ({})) AND (created_at, toFixedString(substring(id, 1, 4), 4)) IN (\
+               WHERE {} AND (({}) OR ({})) AND (created_at, {}) IN (\
                  SELECT created_at, id4 FROM bigbrotr.lists WHERE pk4 = unhex('{}') AND ({})) \
                ORDER BY ver DESC LIMIT 1 BY id) \
              WHERE {} ORDER BY created_at, id LIMIT {MOST}",
             only(partition(Kind(DELETION), 0)),
             of_key(DELETION, pubkey),
             of_key(VANISH, pubkey),
+            short_key("id", 4),
             pubkey.get(..8).unwrap_or_default(),
             lists.join(" OR "),
             says.join(" OR "),

@@ -4,7 +4,7 @@
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{ProblemField, Sought};
 use bigbrotr_core::nip19::ShortId;
-use bigbrotr_store::locator::Locator;
+use bigbrotr_store::locator::{Locator, short_key};
 
 use crate::error::invalid;
 use crate::lists::Key;
@@ -28,8 +28,9 @@ impl Query {
         let start = &head[..head.len().min(16)];
         let of = format!("id8 BETWEEN unhex('{start:0<16}') AND unhex('{start:f<16}')");
         let sql = format!(
-            "SELECT DISTINCT created_at, kind, pk4, toFixedString(substring(id8, 1, 4), 4) AS id4 \
+            "SELECT DISTINCT created_at, kind, pk4, {} AS id4 \
              FROM bigbrotr.ids WHERE {of} LIMIT {}",
+            short_key("id8", 4),
             LIKE + 1
         );
         let keys: Vec<Key> = db.rows("events of a short id", &sql).await?;
