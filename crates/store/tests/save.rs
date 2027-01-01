@@ -50,6 +50,12 @@ impl Folder {
         files
     }
 
+    /// Every file with its bytes.
+    fn contents(&self) -> BTreeMap<String, Vec<u8>> {
+        let read = |path: String| (path.clone(), std::fs::read(self.0.join(path)).unwrap());
+        self.files().into_iter().map(read).collect()
+    }
+
     /// The rows by table of each copy that counts, by what it is of: `days/2026-12-30`.
     fn copies(&self) -> BTreeMap<String, Vec<BTreeMap<String, u64>>> {
         let mut copies: BTreeMap<String, Vec<_>> = BTreeMap::new();
@@ -334,9 +340,9 @@ async fn a_night_that_is_stopped_anywhere_saves_all() {
 }
 
 // Property: at a target that has not the last state of this installation nothing is written, until a person lets go of the old
-// one; and a record that lost its events takes no copy away. Source of truth: the files of the folder.
+// one; nor by a clock that is before that state. Source of truth: the files of the folder.
 #[tokio::test]
-async fn nothing_goes_to_a_wrong_target_or_over_a_lost_record() {
+async fn nothing_goes_to_a_wrong_target() {
     let days = [today().days_ago(1)];
     let db = installation(&days).await;
     let (old, new) = (Folder::new(&db, "old"), Folder::new(&db, "new"));
@@ -357,32 +363,102 @@ async fn nothing_goes_to_a_wrong_target_or_over_a_lost_record() {
     );
 
     // A clock that was wrong then or is now: what would be written now could lack what came in between.
-    let before = new.files();
-    let at = |sql: &'static str| db.postgres().execute(sql, &[]);
-    at("UPDATE installation SET saved_at = saved_at + interval '1 year'")
-        .await
-        .unwrap();
+    let before = new.contents();
+    let ahead = "UPDATE installation SET saved_at = saved_at + interval '1 year'";
+    db.postgres().execute(ahead, &[]).await.unwrap();
     let waits = night(db.store(), &new.target(), &days).await.unwrap();
     assert!(
         matches!(&waits, Turn::Waits(Waits::Target(why)) if why.contains("later than the clock")),
         "{waits:?}"
     );
-    at("UPDATE installation SET saved_at = saved_at - interval '1 year'")
-        .await
-        .unwrap();
+    assert!(new.contents() == before);
+}
 
-    for table in ["events", "copy_changes", "readings"] {
-        run(&db, &format!("TRUNCATE TABLE {table}")).await;
+// Property: when ClickHouse lost its disk and began again, no copy of the record before is touched, whatever came in since, by
+// the worker and by a person; and who wants to go on with it has the new one saved beside the old one, which comes back whole.
+// Source of truth: every byte at the target, and the sums of the old record.
+#[tokio::test]
+async fn a_record_that_lost_its_disk_eats_no_copy() {
+    let days = [2, 1].map(|n| today().days_ago(n));
+    let db = installation(&days).await;
+    let folder = Folder::new(&db, "a");
+    let target = folder.target();
+    let had = all_rows(&db).await;
+    assert_eq!(night(db.store(), &target, &days).await.unwrap(), Turn::Done);
+    let (before, old) = (folder.contents(), save::nights(&target).await.unwrap());
+
+    // `migrate` made the tables, and some work came in before anybody saw it. PostgreSQL is the one of before.
+    let empty = TempDb::new().await;
+    for table in ["events", "checks"] {
+        let some = match table {
+            "events" => {
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
+                         SELECT 1, SHA256('p'), 1792000001, SHA256('new'), SHA256('a') || SHA256('b'), [], 'text', 4, 20000"
+            }
+            _ => {
+                "INSERT INTO checks (type, host, relay_url_id, at, written_by, status) SELECT 'dns', 1, 0, now64(3), 1, 'ok'"
+            }
+        };
+        run(&empty, some).await;
     }
-    let waits = save::state(db.store(), &new.target(), Vec::new(), None)
-        .await
-        .unwrap();
+    let began_again = empty.store_beside(&db).await;
+    let month = save::Month {
+        table: "events",
+        partition: 202_610,
+    };
+    for saved in [
+        save::day(&began_again, &target, days[1]).await.map(drop),
+        save::state(&began_again, &target, Vec::new(), Some(7))
+            .await
+            .map(drop),
+        save::due(&began_again, &target, today()).await.map(drop),
+        save::anew(&began_again, &target, save::What::Month(month))
+            .await
+            .map(drop),
+        save::now(&began_again, &target, Vec::new(), false, |_| ())
+            .await
+            .map(drop),
+    ] {
+        let Err(Error::BackupRefused { reason, fix }) = saved else {
+            panic!("{saved:?}");
+        };
+        assert!(
+            reason.contains("not on the disk that was saved"),
+            "{reason}"
+        );
+        assert!(
+            fix.contains("init --restore") && fix.contains("backup now --all"),
+            "{fix}"
+        );
+    }
+    assert!(folder.contents() == before);
+
+    let all = save::now(&began_again, &target, Vec::new(), true, |_| ()).await;
+    assert_eq!(all.unwrap(), today());
+    assert_eq!(night(&began_again, &target, &[]).await.unwrap(), Turn::Done);
+    let after = folder.contents();
     assert!(
-        matches!(&waits, Turn::Waits(Waits::Target(why)) if why.contains("the record has no event")),
-        "{waits:?}"
+        before
+            .iter()
+            .all(|(path, bytes)| after.get(path) == Some(bytes))
     );
-    assert_eq!(new.files(), before);
-    assert_eq!(number(&db, "SELECT count() FROM events").await, 0);
+    assert_eq!(save::nights(&target).await.unwrap().len(), 2);
+
+    let back = TempDb::new().await;
+    let found = Restore::find(back.store(), &target, &old[0].installation, None).await;
+    found.unwrap().begin(back.store(), &target).await.unwrap();
+    // The disk of the new one goes too, in the middle of it: what was loaded there is not taken for loaded.
+    let lost = empty.store_beside(&back).await;
+    let goes_on = save::bring_back(&lost, &target).await;
+    assert!(
+        matches!(&goes_on, Err(Error::RestoreRefused { reason, .. }) if reason.contains("not on the disk")),
+        "{goes_on:?}"
+    );
+    assert_eq!(
+        save::bring_back(back.store(), &target).await.unwrap(),
+        Turn::Done
+    );
+    assert_back(&had, all_rows(&back).await, &[]);
 }
 
 // Property: `backup check` names a file that is not what was written, and the copy of it is made again in the next night.
@@ -751,6 +827,13 @@ async fn what_came_in_while_it_was_saved_is_whole_or_not_there() {
     };
     let (night, ()) = tokio::join!(backup, writes);
     assert_eq!(night.unwrap(), today());
+    let time_of = |what: &str| {
+        let list = |path: &String| path.contains(what) && path.ends_with("/list.json");
+        let list = folder.files().into_iter().find(list).unwrap();
+        list.rsplit('/').nth(1).unwrap().to_owned()
+    };
+    // Else nobody could say if the day was saved before the state or after it.
+    assert!(time_of(&format!("/days/{}/", today())) < time_of("/state/"));
 
     let name = save::nights(&target).await.unwrap().remove(0).installation;
     let db = TempDb::new().await;
@@ -840,6 +923,27 @@ async fn a_lost_month_comes_back() {
         .await;
     }
     assert_eq!(lose("events", 202_611, None).await, Mended::InPart);
+
+    // Of the month of a table whose rows do not join with themselves no copy is good: what the engine still has stays.
+    let files = folder.files();
+    let of_checks = |path: &&String| path.contains("/months/checks-") && path.ends_with(".parquet");
+    for path in files.iter().filter(of_checks) {
+        damage(&folder, path);
+    }
+    let path = files.iter().find(of_checks).unwrap();
+    let partition = path
+        .split(['-', '/'])
+        .find_map(|word| word.parse().ok().filter(|n| *n > 200_000));
+    let (month, before) = (
+        Month {
+            table: "checks",
+            partition: partition.unwrap(),
+        },
+        all_rows(&db).await,
+    );
+    let came = save::mend(db.store(), Some(&target), month).await;
+    assert_eq!(came.unwrap(), Mended::InPart);
+    assert_eq!(all_rows(&db).await["checks"], before["checks"]);
 }
 
 /// Writes another byte into the file at `path`.

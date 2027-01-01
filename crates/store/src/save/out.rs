@@ -11,6 +11,7 @@ use super::list::{Copy, Draft, FORM, List, Shelf, Stamp, What, folder, forget, s
 use super::place::Target;
 use super::rows::{self, Shape, Stretch, Which};
 use super::{Month, lock, plan, postgres};
+use crate::ops::repair;
 use crate::pg::rows::installation;
 use crate::tables::{Saved, Table, saved};
 use crate::upkeep::{Turn, Waits};
@@ -33,6 +34,13 @@ fn failed(detail: String, fix: &str) -> Error {
     }
 }
 
+fn refused(reason: String, fix: &str) -> Error {
+    Error::BackupRefused {
+        reason,
+        fix: fix.to_owned(),
+    }
+}
+
 fn clickhouse(how: Saved) -> impl Iterator<Item = &'static Table> {
     saved(how).filter(|t| t.engine == Engine::ClickHouse)
 }
@@ -40,8 +48,26 @@ fn clickhouse(how: Saved) -> impl Iterator<Item = &'static Table> {
 impl<'a> Saver<'a> {
     /// Refused at a target that lacks the last state of this installation: a disk that is not mounted looks like an empty
     /// target, and all would go to the disk below it. And when that state is of a time that is not here yet: either the clock
-    /// was wrong then, or it is now, and the new copies would lack what came in between.
+    /// was wrong then, or it is now, and the new copies would lack what came in between. And while the record lacks what it
+    /// had: a disk, or a part that is not mended yet. What is left would take the place of the copies that have it.
     async fn open(store: &'a Store, target: &'a Target) -> Result<Saver<'a>, Error> {
+        if !has_its_disk(store).await? {
+            return Err(refused(
+                "ClickHouse is not on the disk that was saved: it began again on an empty one, or another one is mounted".to_owned(),
+                "mount the disk that it had\n\
+                 bigbrotr init --restore <target>: the record comes back, in a new folder\n\
+                 bigbrotr backup now --all: what came since is a record of its own, saved beside that one",
+            ));
+        }
+        if let Some(month) = repair::lost_months(store).await?.first() {
+            return Err(refused(
+                format!(
+                    "ClickHouse lost a part of {}, and maintain mends it before it is saved again",
+                    What::Month(*month)
+                ),
+                "docker compose logs maintain: why it is not mended yet",
+            ));
+        }
         let installation = installation::id(store.postgres()).await?;
         let last = installation::saved_at(store.postgres())
             .await?
@@ -91,22 +117,6 @@ impl<'a> Saver<'a> {
         let now = now(self.store).await?;
         let here = shelf(self.target, &self.installation, what).await?;
         Ok(here.seen_at(now))
-    }
-
-    /// What is at the target and what the record has. Refused when the record has nothing and the target has months: the
-    /// engine lost its disk, and nothing may take the place of its copies.
-    async fn both(&self) -> Result<(Shelf, Stored), Error> {
-        let (here, stored) = (self.shelf(None).await?, stored(self.store).await?);
-        if stored.keys().any(What::is_of_tray) || !here.all().any(|what| what.is_of_tray()) {
-            return Ok((here, stored));
-        }
-        Err(failed(
-            format!(
-                "the record has no event, and {} has the copies of it",
-                self.target.shown()
-            ),
-            "bigbrotr restore brings it back",
-        ))
     }
 
     async fn forget(&self, copies: Vec<(What, Stamp)>) -> Result<(), Error> {
@@ -197,6 +207,21 @@ async fn now(store: &Store) -> Result<Stamp, Error> {
         .await
         .map_err(ch_error("read the time"))?;
     Ok(Stamp::of_unix(now))
+}
+
+/// The time in the first second after `before`, which is over in less than one.
+async fn after(store: &Store, before: Stamp) -> Result<Stamp, Error> {
+    for _ in 0..20 {
+        let at = now(store).await?;
+        if at > before {
+            return Ok(at);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(failed(
+        format!("the clock of ClickHouse went back behind {before}"),
+        "date -u: is the clock of this machine right",
+    ))
 }
 
 /// The months of the tables that are saved by month, and the counts that count.
@@ -343,8 +368,13 @@ pub(super) async fn state(
         return Ok(Turn::Waits(Waits::Other));
     };
     let saver = Saver::open(store, target).await?;
-    let (here, stored) = saver.both().await?;
-    let (pg, at) = (&lock.pg, now(store).await?);
+    let (here, stored) = (saver.shelf(None).await?, stored(store).await?);
+    let at = now(store).await?;
+    let at = match here.best(What::Day(at.day)) {
+        Some(open) => after(store, open).await?,
+        None => at,
+    };
+    let pg = &lock.pg;
     let all: BTreeSet<What> = stored.keys().copied().collect();
     // First what nobody needs, and then the state, whose list says from which day on the days are there.
     let from = match (plan::needed(&here, &all), here.whole(What::State)) {
@@ -415,7 +445,7 @@ pub(super) async fn state(
         return Err(replaced());
     }
     draft.end(&list).await?;
-    installation::saved(pg, at.time()).await?;
+    installation::saved(pg, at.time(), &database(store).await?).await?;
     Ok(Turn::Done)
 }
 
@@ -431,7 +461,7 @@ pub(super) async fn due(store: &Store, target: &Target, today: Date) -> Result<V
         return Ok(Vec::new());
     }
     let saver = Saver::open(store, target).await?;
-    let (here, stored) = saver.both().await?;
+    let (here, stored) = (saver.shelf(None).await?, stored(store).await?);
     // Those of the tray can be saved yet.
     let mut wrote = written(store.postgres(), Some(today)).await?;
     for day in in_tray(store).await? {
@@ -503,9 +533,29 @@ pub(super) async fn anew(store: &Store, target: &Target, what: What) -> Result<T
     Ok(Turn::Done)
 }
 
-/// Lets go of the target of yesterday: the next copy goes to whichever `BIGBROTR_BACKUP_URL` names.
+/// Lets go of the target of yesterday: the next copy goes to whichever `BIGBROTR_BACKUP_URL` names. A record that began again
+/// after its disk was lost goes on as another installation, and the copies of the one before stay.
 pub async fn new_target(store: &Store) -> Result<(), Error> {
-    installation::new_target(store.postgres()).await
+    let pg = store.postgres();
+    match has_its_disk(store).await? {
+        true => installation::new_target(pg).await,
+        false => installation::renew(pg, &database(store).await?).await,
+    }
+}
+
+/// Whether ClickHouse still has the record of which the last state was saved. `false`: its disk was lost or is another one.
+pub(super) async fn has_its_disk(store: &Store) -> Result<bool, Error> {
+    match installation::database(store.postgres()).await? {
+        Some(saved) => Ok(saved == database(store).await?),
+        None => Ok(true),
+    }
+}
+
+/// The id that ClickHouse gave to its database when it was made.
+pub(super) async fn database(store: &Store) -> Result<String, Error> {
+    let sql = "SELECT toString(uuid) FROM system.databases WHERE name = currentDatabase()";
+    let id = store.clickhouse().query(sql).fetch_one().await;
+    id.map_err(ch_error("read the id of the database"))
 }
 
 /// The days on which the record got rows, before `before`.

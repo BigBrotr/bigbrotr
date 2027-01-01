@@ -500,6 +500,15 @@ impl TempDb {
         self.store_at(self.clickhouse_url_as(user), pg_url).await
     }
 
+    /// A store of this ClickHouse and the PostgreSQL of `other`: what an installation is whose ClickHouse lost its disk.
+    pub async fn store_beside(&self, other: &TempDb) -> Store {
+        let ch = ClickHouseUrl {
+            database: Some(self.name.clone()),
+            ..self.ch_admin.clone()
+        };
+        self.store_at(ch, &other.postgres_url()).await
+    }
+
     /// A store as `store_as(user)` makes it, whose ClickHouse connections go to `proxy`, an address that hands them on
     /// to `clickhouse_addr`.
     pub async fn store_through(&self, user: &str, proxy: SocketAddr) -> Store {

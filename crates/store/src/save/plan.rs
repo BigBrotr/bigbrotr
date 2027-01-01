@@ -142,8 +142,8 @@ pub(super) fn needs(
         match what {
             What::State => continue,
             // A day that went on when the state was written comes back only as it was then: later rows name relays that
-            // the state does not have.
-            What::Day(day) if day > state.day || day == state.day && at > state => continue,
+            // the state does not have. One of the same second is a later one: `out::state` begins in a second of its own.
+            What::Day(day) if day > state.day || day == state.day && at >= state => continue,
             What::Day(day) => {
                 last = Some(day);
                 // What is good of a damaged month is better than nothing. Of a day it is not: copies without their events.

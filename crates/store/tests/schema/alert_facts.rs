@@ -46,7 +46,8 @@ async fn when_it_was_saved_last() {
         assert_eq!(last, LastSaved::Target(at(want)), "{now}");
     }
     let maintain = coordination(&db).await;
-    installation::saved(pg, at(400)).await.unwrap();
+    let database = "00000000-0000-0000-0000-000000000001";
+    installation::saved(pg, at(400), database).await.unwrap();
     let last = maintain.last_saved(at(500)).await.unwrap();
     assert_eq!(last, LastSaved::State(at(400)));
     assert_eq!(installation::saved_at(pg).await.unwrap(), Some(at(400)));

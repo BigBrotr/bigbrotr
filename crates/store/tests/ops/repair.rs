@@ -4,7 +4,9 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::time::Date;
 use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_store::Error;
 use bigbrotr_store::disk_sync::SYNCED;
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup::{self, LookupError};
@@ -431,10 +433,18 @@ async fn a_lost_part_stays_until_its_month_is_whole() {
     assert_eq!(lost().await, (vec![], 0));
     break_a_part(&db, "events").await;
     assert_eq!(lost().await, (vec![month], 1));
+    // What is left of it takes the place of no copy.
+    let folder = std::env::temp_dir().join(format!("bigbrotr-lost-{}", db.name()));
+    let target = save::Target::folder(folder.clone());
+    let saves = async || save::due(db.store(), &target, Date::from_days(20_000)).await;
+    assert!(
+        matches!(saves().await, Err(Error::BackupRefused { reason, .. }) if reason.contains("months/events-202412"))
+    );
     let came = save::mend(db.store(), None, month).await.unwrap();
     assert_eq!(came, Mended::InPart);
     repair::kept(db.store(), month).await.unwrap();
     assert_eq!(lost().await, (vec![], 1));
+    assert!(saves().await.is_ok());
 
     commit(&db, 2, &synthetic_at(6, BASE + 100), D).await;
     break_a_part(&db, "events").await;

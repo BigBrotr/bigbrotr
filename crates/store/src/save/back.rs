@@ -12,7 +12,7 @@ use serde::Serialize;
 use tokio_postgres::Client;
 
 use super::list::{Copy, File, List, Rows, Shelf, Stamp, What, folder, good, read, shelf};
-use super::out::{counted, in_tray, written};
+use super::out::{counted, database, has_its_disk, in_tray, written};
 use super::place::Target;
 use super::rows::{self, Shape};
 use super::told::{self, RestorePlan};
@@ -268,7 +268,7 @@ impl Restore {
             .map_err(at())?;
         job::start_over(pg).await?;
         job::without_failures(pg).await?;
-        installation::renew(pg).await?;
+        installation::renew(pg, &database(store).await?).await?;
         rebuild::lost(pg, &REBUILT).await?;
         let cause = serde_json::json!({ "cause": "restore" });
         let statistics = rebuild::queue_statistics(store, pg, &cause).await?;
@@ -445,6 +445,12 @@ pub(super) async fn goes_on(store: &Store, target: &Target) -> Result<Turn, Erro
     else {
         return Ok(Turn::Done);
     };
+    if !has_its_disk(store).await? {
+        return Err(refused(
+            "ClickHouse is not on the disk on which this restore began".to_owned(),
+            "mount that disk\nbigbrotr init --restore <target>: it begins again, in a new folder",
+        ));
+    }
     let installation = installation.as_str();
     let mut here = shelf(target, installation, None).await?;
     let Some((_, newest)) = self::state(target, &mut here, installation, None).await? else {
@@ -658,13 +664,18 @@ async fn load_month(
         };
         Some((what, at?))
     });
-    let mut good = BTreeMap::new();
+    let (mut good, shape) = (BTreeMap::new(), Shape::of(store, month.table).await?);
     for (what, at) in copies {
-        let last = make_room(store, month, what, at).await?;
         let place = folder(installation, what, at);
-        if load_copy(store, target, &place, Some(month), last).await? {
-            good.insert(what, at);
-        } else if !here.is_damaged(what, at) {
+        // Nothing leaves the engine for a copy that nobody has read.
+        if shape.joins || is_good(target, &place).await? {
+            let last = make_room(store, &shape, month.partition, (what, at)).await?;
+            if load_copy(store, target, &place, Some(month), last).await? {
+                good.insert(what, at);
+                continue;
+            }
+        }
+        if !here.is_damaged(what, at) {
             return Ok(Loaded::Damaged(what, at));
         }
     }
@@ -706,20 +717,18 @@ async fn from_tray(store: &Store, month: Month) -> Result<(), Error> {
     done.map_err(ch_error("write the rows of the tray again"))
 }
 
-/// Deletes the rows of `month` that the copy of `what` at `at` has, where the same row twice would count twice. Returns the
+/// Deletes the rows of `partition` that the copy of `what` at `at` has, where the same row twice would count twice. Returns the
 /// last day of which the copy is then to load: what came on the day of the copy can be there and not in it.
 async fn make_room(
     store: &Store,
-    month: Month,
-    what: What,
-    at: Stamp,
+    shape: &Shape,
+    partition: u32,
+    (what, at): (What, Stamp),
 ) -> Result<Option<Date>, Error> {
-    let Month { table, partition } = month;
-    let shape = Shape::of(store, table).await?;
     if shape.joins {
         return Ok(None);
     }
-    let (rows, last) = match (what, shape.insert_day) {
+    let (rows, last) = match (what, &shape.insert_day) {
         (What::Count(number), _) => (format!("number = {number}"), None),
         (_, Some(day)) => (
             format!("{day} < {}", at.day.days()),
@@ -727,6 +736,7 @@ async fn make_room(
         ),
         (_, None) => ("true".to_owned(), None),
     };
+    let table = &shape.table;
     let sql = format!("DELETE FROM `{table}` WHERE _partition_id = '{partition}' AND {rows}");
     run(store, &sql).await?;
     Ok(last)

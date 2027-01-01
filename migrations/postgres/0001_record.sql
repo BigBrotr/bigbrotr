@@ -381,6 +381,7 @@ INSERT INTO chain_token (id) VALUES (1) ON CONFLICT DO NOTHING;
 CREATE TABLE installation (              -- one row, written by migrate: the id of this record, the name of its folder at the target of the backups
   one      boolean PRIMARY KEY DEFAULT true CHECK (one),
   id       uuid NOT NULL DEFAULT gen_random_uuid(),  -- no secret: it opens nothing; a restore writes a new one
+  database uuid,                         -- the database of ClickHouse that has the record, by the id that the engine gave it; NULL: no state was saved yet. Another one there is a disk that was lost
   saved_at timestamptz,                  -- the last state at the target, which has this time as its name: a target without it is not the one of yesterday
   target_at timestamptz                  -- when maintain first saw a target
 );

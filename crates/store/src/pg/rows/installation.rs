@@ -20,16 +20,28 @@ pub async fn id(c: &impl GenericClient) -> Result<String, Error> {
     get(&row, 0, at)
 }
 
-/// Gives the record a new id: a restored record is not the one that wrote the backup, which can still run.
-pub async fn renew(c: &impl GenericClient) -> Result<(), Error> {
+/// Gives the record a new id, with the `database` that has it: one that was brought back is not the one that wrote the
+/// backup, which can still run.
+pub async fn renew(c: &impl GenericClient, database: &str) -> Result<(), Error> {
     c.execute(
-        "INSERT INTO installation (one) VALUES (true) \
-         ON CONFLICT (one) DO UPDATE SET id = gen_random_uuid(), saved_at = NULL, target_at = NULL",
-        &[],
+        "INSERT INTO installation (one, database) VALUES (true, $1::text::uuid) \
+         ON CONFLICT (one) DO UPDATE SET id = gen_random_uuid(), database = EXCLUDED.database, \
+           saved_at = NULL, target_at = NULL",
+        &[&database],
     )
     .await
     .map(drop)
     .map_err(pg_error("write a new id of the installation"))
+}
+
+/// The database of ClickHouse that has this record, by the id that the engine gave it; `None`: no state was saved yet.
+pub async fn database(c: &impl GenericClient) -> Result<Option<String>, Error> {
+    let at = "read which database has the record";
+    let row = c
+        .query_one("SELECT database::text FROM installation WHERE one", &[])
+        .await
+        .map_err(pg_error(at))?;
+    get(&row, 0, at)
 }
 
 /// When the last state was begun that is saved; `None`: none was, or a person let go of its target.
@@ -42,8 +54,10 @@ pub async fn saved_at(c: &impl GenericClient) -> Result<Option<SystemTime>, Erro
     get(&row, 0, at)
 }
 
-pub async fn saved(c: &impl GenericClient, at: SystemTime) -> Result<(), Error> {
-    c.execute("UPDATE installation SET saved_at = $1 WHERE one", &[&at])
+/// The state of `at` is saved, of the record that `database` has.
+pub async fn saved(c: &impl GenericClient, at: SystemTime, database: &str) -> Result<(), Error> {
+    let sql = "UPDATE installation SET saved_at = $1, database = $2::text::uuid WHERE one";
+    c.execute(sql, &[&at, &database])
         .await
         .map(drop)
         .map_err(pg_error("write the last state that was saved"))

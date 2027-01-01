@@ -72,7 +72,7 @@ static SERVICES: LazyLock<Vec<&str>> = LazyLock::new(|| {
 
 /// Literals that start with the name of this program or of Compose and go on as a sentence or a title, with the command
 /// that each names.
-const SENTENCES: [(&str, &str); 11] = [
+const SENTENCES: &[(&str, &str)] = &[
     ("bigbrotr has another version", "bigbrotr"),
     (
         "bigbrotr init {}{DOT}this folder becomes an installation",
@@ -102,7 +102,6 @@ const SENTENCES: [(&str, &str); 11] = [
         "bigbrotr migrate --dry-run",
     ),
     ("bigbrotr restore lists them", "bigbrotr restore"),
-    ("bigbrotr restore brings it back", "bigbrotr restore"),
 ];
 
 /// The words of `command` as a shell gives them: spaces apart, with single and double quotes.

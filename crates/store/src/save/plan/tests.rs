@@ -413,6 +413,13 @@ fn a_restore_goes_on_where_it_stood() {
             .is_empty()
     );
 
+    // The day that went on: as it was before the state, and not as it was later.
+    for (at, comes_back) in [("030959Z", true), ("031000Z", false), ("031001Z", false)] {
+        let open = format!("days/2026-12-09/2026-12-09T{at}");
+        let needs = needs(&shelf(&[names[1], &open]), newest, from, &BTreeMap::new());
+        assert_eq!(!needs.load.is_empty(), comes_back, "{at}");
+    }
+
     let loaded: BTreeMap<What, Stamp> = all.load[..3].iter().copied().collect();
     let rest = needs(&here, newest, from, &loaded);
     assert_eq!(named(rest.load), order[3..]);
