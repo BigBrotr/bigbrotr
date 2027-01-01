@@ -146,6 +146,7 @@ fn whole(name: &str, answer: &Answer, doc: &Value) {
     let can_pass = [
         "busy",
         "index-incomplete",
+        "list-unknown",
         "rank-unavailable",
         "rate-limited",
         "search-building",
@@ -251,6 +252,9 @@ async fn each_type_of_a_refusal_comes() {
     }
     let seen = get(addr, &format!("/v1/pubkey/{AUTHOR}?seen_from={AUTHOR}")).await;
     is("rank-unavailable", "GET", PUBKEY, &seen);
+    // nothing is counted yet, and a file has no place for a `null`
+    let values = get(addr, "/v1/tag/t?list=values&format=csv").await;
+    is("list-unknown", "GET", "/v1/tag/{name}", &values);
 
     for (want, limits, secret) in [
         (
