@@ -34,7 +34,6 @@ const LAST: &[&str] = &[
     "login found - -",
     "main not_found - 2",
     "never not_found - 3",
-    "off not_checked not_provable -",
     "refused not_checked refused -",
     "twin found - -",
     "unserved not_checked not_provable -",
@@ -265,15 +264,6 @@ fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
             ),
         ),
         (
-            "off",
-            reading(
-                (h(119, 0), h(121, 0)),
-                (FROM, TO, FROM),
-                "null",
-                ("complete", ""),
-            ),
-        ),
-        (
             "refused",
             reading(
                 (h(2, 0), h(3, 0)),
@@ -384,7 +374,7 @@ fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
                 "wss://live.example 3 2026-12-01",
             ]),
         ),
-        ("SELECT toString(count()) FROM bb.readings".to_owned(), lines(&["20"])),
+        ("SELECT toString(count()) FROM bb.readings".to_owned(), lines(&["19"])),
         (
             format!(
                 "SELECT concat(url, ' ', toString(relay_url_id), ' ', looks_at, ' ', toString(outcome), ' ', ifNull(reason, '-'), ' ', \
@@ -682,12 +672,21 @@ async fn what_a_prune_took_is_unknown_until_it_is_read_again() {
         }
     }
     let mut first = want.clone();
-    for name in ["kind_7_december", "kind_9", "author", "author_future"] {
+    for name in [
+        "before_2020",
+        "october",
+        "kind_7_december",
+        "kind_9",
+        "author",
+        "author_future",
+    ] {
         first.insert(name, Vec::new());
     }
     assert_eq!(words(&db, &events).await, first);
-    // This one does not come again.
-    want.insert("author_future", Vec::new());
+    // These do not come again.
+    for name in ["before_2020", "author_future"] {
+        want.insert(name, Vec::new());
+    }
 
     // The relay sends five of them again after the last prune, and events that are new here: of the second in which
     // `--kinds 9` and `--author` started, and of the next one.
