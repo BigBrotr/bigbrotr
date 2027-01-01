@@ -15,6 +15,7 @@ mod lists;
 mod live_cap;
 mod memory;
 pub(crate) mod metrics;
+mod names;
 mod plan;
 mod publish;
 pub(crate) mod reach;
@@ -416,6 +417,7 @@ impl Inputs<'_> {
                 look(ch, pg, &handles.store).await?,
                 Coordination::connect(pg).await?,
                 Coordination::connect(pg).await?,
+                Coordination::connect(pg).await?,
             );
             let of_publisher = Coordination::connect(pg).await?;
             let of_stage = known_reads(ch, pg, &handles.store).await?;
@@ -430,7 +432,7 @@ impl Inputs<'_> {
             let beside = (live_lists, policy, identity, of_facts, of_publisher);
             Ok::<_, Ended>((started, of_governor, of_stage, engines, beside))
         };
-        let (started, (of_governor, of_rows, of_budget), of_stage, engines, beside) = tokio::select! {
+        let (started, (of_governor, of_rows, of_budget, of_names), of_stage, engines, beside) = tokio::select! {
             begun = begun => begun?,
             how = signals.next() => {
                 tracing::info!(reason = how.signal(), "collect stopped before its start ended");
@@ -547,6 +549,20 @@ impl Inputs<'_> {
             cold: chain_out.cold.clone(),
         };
         tracing::info!("collect starts");
+        // A list of the file is the word of a person: other addresses wait, and nobody asks them.
+        if self.listed.urls.is_none() {
+            let networks = self.listed.networks.clone();
+            let may = Box::new(move |url: &RelayUrl| networks.contains(&url.network()));
+            let look = looking(
+                guard.clone(),
+                Arc::clone(&self.resolver),
+                shared.table.clone(),
+            );
+            let names = names::Names::new(of_names, look, may, names::most(self.pools.3.0));
+            let (to, trust) = watch::channel(names::Trust::default());
+            listing.spawn(names::keep_trust(Arc::clone(&store), to));
+            listing.spawn(names.run(trust));
+        }
         let actors: flow::Actors = Arc::default();
         listing.spawn(
             self.publisher(

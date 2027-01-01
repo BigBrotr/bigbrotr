@@ -3,6 +3,8 @@
 //! accepted; `hide_path` leaves no byte of the path; what `without_secret_paths` gives is no relay URL with a secret path.
 #![no_main]
 
+use bigbrotr_core::Kind;
+use bigbrotr_core::named::named;
 use bigbrotr_core::url::{
     HIDDEN_PATH, blocked, canonical, hide_path, names_relay, of_relay_path, reference,
     without_secret_paths,
@@ -17,6 +19,13 @@ fuzz_target!(|data: &[u8]| {
     for is_cut in [false, true] {
         let shown = canonical(&without_secret_paths(input, is_cut));
         assert!(!shown.is_ok_and(|url| url.secret_path()), "{input:?}");
+    }
+    // The same text as the content of a list and in a tag of an event.
+    let tags = [vec!["r".to_owned(), input.to_owned()]];
+    for kind in [3, 10_002, 1] {
+        for (url, _) in named(Kind(kind), &tags, input) {
+            assert_eq!(canonical(url.as_str()).as_ref(), Ok(&url), "{input:?}");
+        }
     }
     if let Ok(u) = reference(input) {
         assert_eq!(canonical(u.as_str()).as_ref(), Ok(&u), "{input:?}");

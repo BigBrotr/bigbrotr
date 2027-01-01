@@ -37,6 +37,7 @@ use crate::pg::rows::candidate;
 use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::health::{self, Words};
 use crate::pg::rows::job;
+use crate::pg::rows::named_url;
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::own_events;
 use crate::pg::rows::path_pace;
@@ -579,6 +580,57 @@ impl Coordination {
         .await
     }
 
+    /// The addresses that can have a first look at `now`.
+    pub async fn names_due(&self, now: SystemTime) -> Result<Vec<named_url::Due>, Error> {
+        self.run(Again::Always, |c| async move {
+            let rows = named_url::due(&c, now).await;
+            (c, rows)
+        })
+        .await
+    }
+
+    /// Every address that waits, when there are more than `most`; else none.
+    pub async fn names(&self, most: usize) -> Result<Vec<named_url::Due>, Error> {
+        self.run(Again::Always, |c| async move {
+            let rows = named_url::over(&c, most).await;
+            (c, rows)
+        })
+        .await
+    }
+
+    pub async fn names_out(&self, urls: &[&str]) -> Result<(), Error> {
+        self.run(Again::Always, |c| async move {
+            let gone = named_url::remove(&c, urls).await;
+            (c, gone)
+        })
+        .await
+    }
+
+    pub async fn door_shut(&self, url: &RelayUrl, w: named_url::Waits<'_>) -> Result<(), Error> {
+        self.run(Again::Always, |c| async move {
+            let written = named_url::shut(&c, url, w).await;
+            (c, written)
+        })
+        .await
+    }
+
+    pub async fn name_waits(&self, url: &RelayUrl, w: named_url::Waits<'_>) -> Result<(), Error> {
+        self.run(Again::Always, |mut c| async move {
+            let written = named_url::waits(&mut c, url, w).await;
+            (c, written)
+        })
+        .await
+    }
+
+    /// `url` answered as a relay does: it is one from now on.
+    pub async fn name_answered(&self, url: &RelayUrl, at: SystemTime) -> Result<(), Error> {
+        self.run(Again::Always, |mut c| async move {
+            let written = name_answered(&mut c, url, at).await;
+            (c, written)
+        })
+        .await
+    }
+
     pub async fn keep_relay_standings(&self, rows: &[(RelayId, Standing)]) -> Result<(), Error> {
         self.run(Again::Always, |c| async move {
             let written = relay_standing::write(&c, rows).await;
@@ -895,6 +947,14 @@ async fn url_row(c: &Client, url: &RelayUrl) -> Result<Option<UrlRow>, Error> {
         state: get::<Word<RelayState>>(&row, 3, step)?.0,
         conns_full: get(&row, 4, step)?,
     }))
+}
+
+async fn name_answered(c: &mut Client, url: &RelayUrl, at: SystemTime) -> Result<(), Error> {
+    let what = "make a relay of an address that answered";
+    let tx = c.transaction().await.map_err(pg_error(what))?;
+    crate::registry::relay_of_url(&tx, url, "event", at).await?;
+    named_url::answered(&tx, url).await?;
+    tx.commit().await.map_err(pg_error(what))
 }
 
 /// Ends a read-only transaction. It wrote nothing, so `COMMIT` only frees its snapshot.

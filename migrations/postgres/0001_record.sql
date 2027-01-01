@@ -218,6 +218,29 @@ CREATE TABLE alias_journal (             -- the rows of the alias tests that Cli
   test jsonb NOT NULL                    -- a row of alias_tests, by column
 );
 
+CREATE TABLE named_url (                 -- the addresses that somebody named and that never answered as a relay; an answer makes a relay_url row of one
+  url           text PRIMARY KEY,          -- canonical URL
+  host          text NOT NULL,
+  port          integer NOT NULL,
+  network       text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki')),
+  named_at      timestamptz NOT NULL,      -- the first time
+  named_in      text NOT NULL CHECK (named_in IN ('relay_list', 'monitor', 'tag', 'seed', 'import', 'person')),
+  named_by      bytea,                     -- the event that named it first
+  failing_since timestamptz,               -- its door opened, and it gave no answer of a relay; NULL: it was not asked yet
+  reason        text,                      -- what it gave last
+  next_at       timestamptz NOT NULL       -- when to ask it again, once its door opens
+);
+CREATE INDEX named_url_door ON named_url (host, port);
+
+CREATE TABLE door (                      -- a host and port that did not open (no such name, no connection, no TLS): all its addresses wait together
+  host    text NOT NULL,
+  port    integer NOT NULL,
+  since   timestamptz NOT NULL,
+  reason  text NOT NULL,
+  next_at timestamptz NOT NULL,
+  PRIMARY KEY (host, port)
+);
+
 CREATE TABLE candidate (                 -- URLs waiting for validation; no relay id yet
   url               text PRIMARY KEY,          -- canonical URL
   network           text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki')),

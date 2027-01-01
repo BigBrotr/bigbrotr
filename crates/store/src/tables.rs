@@ -145,6 +145,8 @@ pub const TABLES: &[Table] = &[
     pg("relay_state_log", Whole),
     pg("endpoint", Whole),
     pg("alias_journal", Whole),
+    pg("named_url", Whole),
+    pg("door", Whole),
     pg("candidate", Whole),
     pg("candidate_day", Whole),
     pg("batch", Whole),

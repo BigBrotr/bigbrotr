@@ -25,6 +25,7 @@ pub mod job;
 pub mod keep_rule;
 pub mod live_journal;
 pub mod migration_announce;
+pub mod named_url;
 pub mod open_epoch;
 pub mod own_events;
 pub mod part_snapshot;

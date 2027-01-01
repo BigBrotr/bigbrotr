@@ -26,7 +26,9 @@ use std::ops::Range;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::Network;
+use bigbrotr_core::named::named;
 use bigbrotr_core::permit::Permit;
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, EventId, Kind, Level, Method, PubKey, RelayId};
 use serde::de::IntoDeserializer;
@@ -71,13 +73,15 @@ use crate::partition::partition;
 use crate::pg::rows::epoch_journal::{self, Entry, Held, Journal};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::relay_fact::Fact;
-use crate::pg::rows::{live_journal, repeats, seen};
+use crate::pg::rows::{live_journal, named_url, repeats, seen};
 use crate::{Error, ch_error, count, pg, pg_error};
 
 /// The time limit of the PostgreSQL transaction of an epoch follows its measured time (docs/spec/flow.md#commit-limit):
 /// `COMMIT_FACTOR` × the p99 of the last `COMMIT_WINDOW` attempts, between `COMMIT_FLOOR` and `COMMIT_CEILING`. A
 /// transaction that does not answer in it does not confirm its epoch, and the epoch is sent again (at least once).
 const COMMIT_WINDOW: usize = 100;
+/// The addresses that a writer remembers to have given to `named_url`: about 100 bytes each.
+const NAMES_KNOWN: usize = 200_000;
 const COMMIT_FACTOR: u32 = 3;
 const COMMIT_FLOOR: Duration = Duration::from_secs(5);
 const COMMIT_CEILING: Duration = Duration::from_secs(60);
@@ -654,6 +658,8 @@ pub struct Writer {
     copied: HashSet<u32>,
     /// The hosts that have their `hosts` copy.
     hosts: HashSet<u32>,
+    /// The addresses that this writer gave to `named_url`: most events name the same ones.
+    named: Mutex<HashSet<String>>,
     /// The epoch whose ClickHouse steps are acknowledged and whose transaction is not: its retry runs only the
     /// transaction. An epoch number names one epoch.
     written: Option<Written>,
@@ -861,6 +867,7 @@ impl Writer {
             most: live::MOST,
             copied,
             hosts,
+            named: Mutex::default(),
             written: None,
             sent: None,
             commits: VecDeque::with_capacity(COMMIT_WINDOW),
@@ -1369,6 +1376,10 @@ impl Writer {
             ),
         );
         w.step("by_arrival", by_arrival.await)?;
+        // Before the bodies: an event that is stored is never new again, and with it would go the relays that it names.
+        if !w.has("events") {
+            self.add_names(epoch, &w.found).await?;
+        }
         let events = maybe(
             !w.has("events"),
             timed(m, lane, "events", self.insert_events(epoch, &w.found)),
@@ -1613,6 +1624,39 @@ impl Writer {
     async fn insert_by_arrival(&self, epoch: &Epoch, found: &Found) -> Result<u64, Error> {
         self.insert_chain("by_arrival", by_arrival_rows(epoch, found).iter())
             .await
+    }
+
+    /// The relays that the new bodies name (`core::named`), into the addresses that wait for a first look.
+    async fn add_names(&self, epoch: &Epoch, found: &Found) -> Result<(), Error> {
+        let mut new: BTreeMap<RelayUrl, named_url::New> = BTreeMap::new();
+        for b in epoch.written(found).map(|b| &b.row) {
+            for (url, named_in) in named(Kind(b.kind), &b.tags, &b.content) {
+                new.entry(url.clone()).or_insert(named_url::New {
+                    url,
+                    named_in,
+                    named_by: Some(b.id),
+                });
+            }
+        }
+        let mut seen = self.named.lock().await;
+        new.retain(|url, _| !seen.contains(url.as_str()));
+        if new.is_empty() {
+            return Ok(());
+        }
+        let rows: Vec<named_url::New> = new.into_values().collect();
+        let mut pg = self.pg.lock().await;
+        named_url::add(
+            pg.client().await?,
+            &rows,
+            UNIX_EPOCH
+                + Duration::from_millis(u64::try_from(self.inputs.clock.now_ms()).unwrap_or(0)),
+        )
+        .await?;
+        if seen.len() > NAMES_KNOWN {
+            seen.clear();
+        }
+        seen.extend(rows.into_iter().map(|n| n.url.as_str().to_owned()));
+        Ok(())
     }
 
     /// Step 2, beside `by_arrival`: the bodies, one INSERT, of which the server makes one part for each month. A kill

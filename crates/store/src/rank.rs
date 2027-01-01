@@ -70,6 +70,36 @@ impl Store {
     }
 }
 
+/// The largest number of addresses that `relay_trust` gives: 100 bytes each in the memory of collect.
+const TRUSTED: u32 = 100_000;
+
+impl Store {
+    /// How much the pubkeys that list an address now are trusted, by its URL: the sum of their scores in the last ranking,
+    /// so a thousand invented pubkeys add nothing. An installation without a ranking has the number of pubkeys.
+    pub async fn relay_trust(&self) -> Result<Vec<(String, f64)>, Error> {
+        let run = self.newest_run("converged = 1").await?;
+        let (weight, known) = match run {
+            Some(run) => (
+                "sum(k.score)",
+                format!(
+                    "INNER JOIN (SELECT pubkey, score FROM rank WHERE run = {} AND below = 0) AS k ON k.pubkey = l.pubkey",
+                    run.run
+                ),
+            ),
+            None => ("toFloat64(count())", String::new()),
+        };
+        self.clickhouse()
+            .query(&format!(
+                "SELECT l.url, {weight} AS trust FROM (SELECT DISTINCT pubkey, url FROM write_relay_span FINAL \
+                   WHERE valid_to = 18446744073709551615 AND url != '') AS l {known} \
+                 GROUP BY l.url ORDER BY trust DESC, l.url LIMIT {TRUSTED}"
+            ))
+            .fetch_all()
+            .await
+            .map_err(ch_error("read who lists which relay"))
+    }
+}
+
 /// The edges of one message to the thread of a graph, and the messages that wait: 2 MB at most.
 const CHUNK: usize = 65_536;
 const CHUNKS: usize = 4;

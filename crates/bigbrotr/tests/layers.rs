@@ -524,6 +524,7 @@ const FUZZED: &[(&str, &str)] = &[
     ("parse_day", "time_value"),
     ("parse_month", "time_value"),
     ("quantity", "time_value"),
+    ("named", "url_canonical"),
     ("near", "near_name"),
     ("named", "near_name"),
     ("declared", "declared_text"),

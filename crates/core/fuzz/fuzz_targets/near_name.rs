@@ -22,5 +22,8 @@ fuzz_target!(|text: &str| {
     let itself = near(word, names.into_iter().chain([word]));
     assert_eq!(itself, is_word.then_some(word));
     let is_level = ["full", "lean", "meta", "skip"].contains(&word);
-    assert_eq!(Level::named(word).map(Level::as_str), is_level.then_some(word));
+    assert_eq!(
+        Level::named(word).map(Level::as_str),
+        is_level.then_some(word)
+    );
 });
