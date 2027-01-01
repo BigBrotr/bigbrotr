@@ -295,6 +295,21 @@ impl Query {
         Ok(found)
     }
 
+    /// The time of `created_at` that the readings of `relay` got through, at all its addresses.
+    pub(crate) async fn read_ranges(
+        &self,
+        relay: u32,
+        rest: Rest,
+    ) -> Result<Vec<Range>, LookupError> {
+        let rows = self.stretches(&[relay], rest).await?;
+        let rows = rows
+            .iter()
+            .filter(|row| row.outcome == word(ReadingOutcome::Complete));
+        Ok(covered(rows.map(|row| {
+            (row.ranges().collect(), row.incomplete_created_at.clone())
+        })))
+    }
+
     /// The items of the months after the month `after`, the newest first, and the last one when more follow: those that
     /// history asks for.
     async fn by_month(

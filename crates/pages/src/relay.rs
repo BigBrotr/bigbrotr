@@ -6,7 +6,7 @@ use crate::list::List;
 use crate::page::groups;
 use crate::page::{
     Cell, Column, Fact, Line, Page, Part, Role, Section, Sign, Table, Text, Where, care, code,
-    pairs, quiet, text,
+    no_data, pairs, quiet, text,
 };
 use crate::say;
 use crate::shape::{At, Counts, OverTime, Signed, State, over_time};
@@ -420,6 +420,8 @@ pub(crate) fn facts(r: &Relay) -> Vec<Fact> {
                 Fact::new("No longer found", n(gone)).more(quiet(format!("30 days{again}")))
             }));
         }
+        // it was read, and its events are not counted yet
+        None if r.read_back.is_some() => facts.push(Fact::new("Events", no_data())),
         None => facts.push(Fact::new("Events", "not checked")),
     }
     let stated = r.stated.as_ref();

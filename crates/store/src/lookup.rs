@@ -48,7 +48,7 @@ use crate::{Error, Store, ch_error};
 
 pub use addresses::{AddressCount, address_counts};
 pub(crate) use candidates::DOCUMENT as CANDIDATES;
-pub use candidates::{Candidate, Candidates};
+pub use candidates::{Candidate, Candidates, last_tries, one as candidate};
 pub use check::by_hand as checks_by_hand;
 pub use collection::{Collections, Part};
 pub use current::{AT_ONCE, Version, Versions, WHOLE_TEXT, is_text, text_hash};
@@ -59,7 +59,7 @@ pub use evidence::{LimitedCount, limited_rounds};
 pub use latest::{Keys, at_once, d_of, latest, versioned};
 pub use page::{EventRelayFilter, FirstRelays};
 pub use pages::{CheckFilter, ReadingFilter};
-pub use registry::{Collect, Relays, silent};
+pub use registry::{Collect, Log, Registered, Relays, all as registered, silent};
 pub use relay::{
     LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH, SEEN_ON_NO_OTHER_OF, place, silent_word,
 };

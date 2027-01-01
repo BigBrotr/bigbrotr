@@ -8,12 +8,13 @@ use bigbrotr_core::doc::{Document, Network, schema_of};
 use bigbrotr_core::unix_ms;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use tokio_postgres::Row as PgRow;
 
 use super::{LookupError, cursor};
 use crate::census_reads::{Word, get};
 use crate::pg::Again;
 use crate::pg::rows::candidate::Status;
-use crate::{Store, count, pg_error};
+use crate::{Error, Store, count, pg_error};
 
 pub(crate) const DOCUMENT: Document = Document {
     name: "candidates",
@@ -79,12 +80,13 @@ pub(super) async fn candidates(
             let after = after.as_deref();
             async move {
                 c.query(
-                    "SELECT n.n, p.url, p.network, p.discovered_source, p.discovered_at, p.last_mentioned_at, \
-                       p.status, p.attempts, p.next_attempt_at, p.last_reason \
+                    &format!(
+                        "SELECT n.n, {COLUMNS} \
                      FROM (SELECT count(*) AS n FROM candidate) n \
                      LEFT JOIN LATERAL (SELECT * FROM candidate \
                                         WHERE $1::text IS NULL OR url COLLATE \"C\" > $1 \
-                                        ORDER BY url COLLATE \"C\" LIMIT $2) p ON true",
+                                        ORDER BY url COLLATE \"C\" LIMIT $2) p ON true"
+                    ),
                     &[&after, &take],
                 )
                 .await
@@ -98,21 +100,9 @@ pub(super) async fn candidates(
     };
     let mut items = Vec::new();
     for r in &rows {
-        let Some(url) = get::<Option<String>>(r, 1, at)? else {
-            continue;
-        };
-        let ms = |i| get::<Option<SystemTime>>(r, i, at).map(|t| t.map(unix_ms));
-        items.push(Candidate {
-            url,
-            network: get::<Word<Network>>(r, 2, at)?.0,
-            source: get(r, 3, at)?,
-            discovered_ms: unix_ms(get(r, 4, at)?),
-            last_mentioned_ms: unix_ms(get(r, 5, at)?),
-            status: get(r, 6, at)?,
-            attempts: u16::try_from(get::<i16>(r, 7, at)?).unwrap_or(0),
-            next_attempt_ms: ms(8)?,
-            last_reason: get(r, 9, at)?,
-        });
+        if get::<Option<String>>(r, 1, at)?.is_some() {
+            items.push(of_row(r, at)?);
+        }
     }
     let next = (items.len() > limit)
         .then(|| items.get(limit - 1).map(|i| cursor::next(&i.url, &hash)))
@@ -125,4 +115,49 @@ pub(super) async fn candidates(
         items,
         next,
     })
+}
+
+/// The columns that `of_row` reads, from the second one on.
+const COLUMNS: &str = "p.url, p.network, p.discovered_source, p.discovered_at, p.last_mentioned_at, \
+     p.status, p.attempts, p.next_attempt_at, p.last_reason";
+
+fn of_row(r: &PgRow, at: &str) -> Result<Candidate, Error> {
+    let next: Option<SystemTime> = get(r, 8, at)?;
+    Ok(Candidate {
+        url: get(r, 1, at)?,
+        network: get::<Word<Network>>(r, 2, at)?.0,
+        source: get(r, 3, at)?,
+        discovered_ms: unix_ms(get(r, 4, at)?),
+        last_mentioned_ms: unix_ms(get(r, 5, at)?),
+        status: get(r, 6, at)?,
+        attempts: u16::try_from(get::<i16>(r, 7, at)?).unwrap_or(0),
+        next_attempt_ms: next.map(unix_ms),
+        last_reason: get(r, 9, at)?,
+    })
+}
+
+/// The candidate `url`; `None` when it does not wait in the queue.
+pub async fn one(store: &Store, url: &str) -> Result<Option<Candidate>, Error> {
+    let at = "read a candidate";
+    let sql = format!("SELECT 1::bigint, {COLUMNS} FROM candidate p WHERE p.url = $1");
+    let sql = sql.as_str();
+    let row = store
+        .postgres_run(Again::Always, |c| async move {
+            c.query_opt(sql, &[&url]).await.map_err(pg_error(at))
+        })
+        .await?;
+    row.map(|r| of_row(&r, at)).transpose()
+}
+
+/// How many candidates each last reason has; `None`: the first try is to come.
+pub async fn last_tries(store: &Store) -> Result<Vec<(Option<String>, u64)>, Error> {
+    let at = "count the candidates by their last try";
+    let sql = "SELECT last_reason, count(*) FROM candidate GROUP BY last_reason";
+    let rows = store
+        .postgres_run(Again::Always, |c| async move {
+            c.query(sql, &[]).await.map_err(pg_error(at))
+        })
+        .await?;
+    let of = |r: &PgRow| Ok((get(r, 0, at)?, get::<i64>(r, 1, at)?.unsigned_abs()));
+    rows.iter().map(of).collect()
 }
