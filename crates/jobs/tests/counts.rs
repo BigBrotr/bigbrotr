@@ -4,7 +4,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::task::Poll;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::Kind;
@@ -23,11 +22,13 @@ type Results = BTreeMap<(&'static str, String), Vec<i64>>;
 const DAY: u64 = 86_400;
 /// The first insert day, 2026-12-09.
 const D: u16 = 20_796;
-const DAYS: u16 = 12;
 /// The pseudo relay of a file: it is no relay.
 const FILE: u32 = 8;
-/// The rows of a slice: fewer than one hour of the world has.
-const SLICE: u64 = 7;
+/// The rows of a slice: fewer than one hour of a large world has.
+const SLICE: u64 = 100;
+
+/// The world of each push.
+const FIXED: u64 = 1;
 
 /// Splitmix64: a world is its seed.
 struct Dice(u64);
@@ -229,10 +230,11 @@ fn months_of(month: u32) -> u32 {
 }
 
 impl World {
-    fn new(dice: &mut Dice) -> World {
+    /// `events` events on relays that change for `days` days.
+    fn new(dice: &mut Dice, events: u8, days: u16) -> World {
         let mut world = World::default();
         let now = u64::from(D) * DAY;
-        for n in 0..40 {
+        for n in 0..events {
             let created_at = match dice.below(8) {
                 0 => dice.of(&[0, 1_577_836_799, 1_577_836_800, 2_208_988_800, u64::MAX]),
                 1 | 2 => now - dice.below(60 * DAY),
@@ -253,7 +255,7 @@ impl World {
                 bytes: dice.of(&[0, 1, 2, 3, 4, 300]),
             });
             for _ in 0..dice.below(6) {
-                world.copy(dice, usize::from(n));
+                world.copy(dice, usize::from(n), days);
             }
         }
         // Each world has a zap with all that one has.
@@ -266,7 +268,7 @@ impl World {
         ];
         zap.tags = tags.map(|t| t.map(str::to_owned).to_vec()).to_vec();
         while !world.rows.iter().any(|r| r.event == 0 && r.url != FILE) {
-            world.copy(dice, 0);
+            world.copy(dice, 0, days);
         }
         for version in 1..=dice.below(5) {
             let (url, relay) = (1 + dice.below(7), 1 + dice.below(7));
@@ -278,16 +280,16 @@ impl World {
             let taken = match dice.below(3) {
                 0 => Taken::Import(1),
                 1 if dice.one_in(2) => Taken::Partition(dice.of(&[0, 202_611, 202_612])),
-                _ => Taken::Event(usize::try_from(dice.below(40)).unwrap()),
+                _ => Taken::Event(usize::try_from(dice.below(events.into())).unwrap()),
             };
-            let day = D + 2 + u16::try_from(dice.below(u64::from(DAYS) - 3)).unwrap();
+            let day = D + 2 + u16::try_from(dice.below(u64::from(days) - 3)).unwrap();
             world.removals.push((day, taken));
         }
         world.early = dice.one_in(2);
         if world.early {
             world.rows.iter_mut().for_each(|r| r.day = r.day.max(D + 1));
             let event = Event {
-                id: [40; 32],
+                id: [events; 32],
                 created_at: now,
                 kind: 1,
                 ..Event::default()
@@ -311,7 +313,7 @@ impl World {
     }
 
     /// An event on a URL: found, maybe not found later, and found again, as one installation or one import says it.
-    fn copy(&mut self, dice: &mut Dice, event: usize) {
+    fn copy(&mut self, dice: &mut Dice, event: usize, days: u16) {
         let import = if dice.one_in(4) {
             1 + u16::try_from(dice.below(2)).unwrap()
         } else {
@@ -329,9 +331,9 @@ impl World {
         {
             return;
         }
-        let mut day = D + u16::try_from(dice.below(u64::from(DAYS))).unwrap();
+        let mut day = D + u16::try_from(dice.below(u64::from(days))).unwrap();
         for change in 0..1 + dice.below(4) {
-            if day >= D + DAYS {
+            if day >= D + days {
                 break;
             }
             let row = Row {
@@ -349,7 +351,7 @@ impl World {
             };
             // the same change, noticed in another way or written twice, maybe days later
             if import == 0 && dice.one_in(6) {
-                let day = (day + u16::try_from(dice.below(4)).unwrap()).min(D + DAYS - 1);
+                let day = (day + u16::try_from(dice.below(4)).unwrap()).min(D + days - 1);
                 let method = dice.of(&["live", "req", "neg"]);
                 self.rows.push(Row {
                     day,
@@ -788,28 +790,6 @@ async fn database() -> TempDb {
     db
 }
 
-/// `work` beside a collect that runs and lets every statement start. With none, each statement first looks at the disks and
-/// the parts itself: a third of the time of a world.
-async fn beside_collect<T>(db: &TempDb, work: impl Future<Output = T>) -> T {
-    pg(
-        db,
-        "SELECT pg_advisory_lock(x'6262636f6c6c6563'::bigint); \
-         INSERT INTO governor (id, at, history, history_since, live, bulk, guard, rejected, disk_free, stages) \
-         VALUES (1, now(), 'goes', now(), 'reading', 'may_start', 'none', 0, 1, '{}')",
-    )
-    .await;
-    let ticks = async {
-        loop {
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            pg(db, "UPDATE governor SET at = now()").await;
-        }
-    };
-    tokio::select! {
-        done = work => done,
-        () = ticks => unreachable!("the ticks have no end"),
-    }
-}
-
 /// The rule of what is kept took the events from `from` to before `to`, but those of the kinds of partition 2.
 async fn cut(db: &TempDb, from: u64, to: u64) {
     let kinds = "[(1, 2), (4, 4), (6, 61), (63, 10001), (10003, 65535)]";
@@ -965,43 +945,80 @@ async fn run(db: &TempDb, now: SystemTime) -> Option<Done> {
         .unwrap()
 }
 
+/// The count that is due, also while the lock of a killed one still stands.
+async fn next(db: &TempDb, now: SystemTime) -> Done {
+    loop {
+        if let Some(done) = run(db, now).await {
+            return done;
+        }
+    }
+}
+
 /// Whether nothing is left to count. A run alone cannot say it: it does nothing too while the lock of a killed one stands.
 async fn rests(db: &TempDb, now: SystemTime) -> bool {
     !counts::due(job(db, &db.postgres_url()), now).await.unwrap()
 }
 
-/// `run`, killed when it has waited `waits` times. `None`: it was killed.
-async fn killed(db: &TempDb, now: SystemTime, waits: u64) -> Option<Option<Done>> {
-    let mut run = Box::pin(run(db, now));
-    let mut left = waits;
-    std::future::poll_fn(move |cx| match run.as_mut().poll(cx) {
-        Poll::Ready(done) => Poll::Ready(Some(done)),
-        Poll::Pending if left == 0 => Poll::Ready(None),
-        Poll::Pending => {
-            left -= 1;
-            Poll::Pending
-        }
-    })
-    .await
+/// Whether the count of `now` wrote rows of `table`: its number is its second.
+async fn wrote(db: &TempDb, now: SystemTime, table: &str) -> bool {
+    let number = now.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let sql = format!("SELECT count() > 0 FROM {table} WHERE number = {number}");
+    db.clickhouse().query(&sql).fetch_one().await.unwrap()
+}
+
+/// The count of `now`, killed at the statement after the first rows that it wrote in `table`.
+async fn killed(db: &TempDb, now: SystemTime, table: &str) {
+    let steps = db.steps().await;
+    let mut count = Box::pin(run(db, now));
+    let place = steps.until(count.as_mut(), async || wrote(db, now, table).await);
+    assert!(place.await.is_none(), "no row in {table}");
+    drop(count);
+    steps.free().await;
+}
+
+/// The count of `now`, killed some milliseconds after its statement `n` could start: that one can still end later.
+/// `None`: it was killed.
+async fn killed_at(db: &TempDb, now: SystemTime, mut n: u64, ms: u64) -> Option<Option<Done>> {
+    let steps = db.steps().await;
+    let mut count = Box::pin(run(db, now));
+    let place = steps.until(count.as_mut(), async || {
+        n = n.saturating_sub(1);
+        n == 0
+    });
+    let done = place.await;
+    steps.free().await;
+    match done {
+        Some(done) => Some(done),
+        None => (tokio::time::timeout(Duration::from_millis(ms), count).await).ok(),
+    }
+}
+
+/// As if a week went by after the counts before the last one: a month can be counted from nothing.
+async fn a_week_goes_by(db: &TempDb) {
+    let sql = "ALTER TABLE counted UPDATE day = day - 7 WHERE number < (SELECT max(number) FROM counted) SETTINGS mutations_sync = 2";
+    ch(db, sql).await;
 }
 
 /// What the results say now.
 async fn says(db: &TempDb) -> Results {
-    let mut found = Results::new();
-    for (table, sums, _) in RESULTS {
+    let of = RESULTS.iter().enumerate().map(|(n, (table, sums, _))| {
         let of: Vec<String> = sums.iter().map(|sum| format!("sum({sum})")).collect();
-        let sql = format!(
-            "SELECT arrayStringConcat(array(* EXCEPT (number, {})  APPLY toString), ' ') AS key, arrayStringConcat([{}], ' ') AS sums FROM {table} \
-             WHERE number IN (SELECT number FROM counted_now) GROUP BY key HAVING arrayExists(n -> n != 0, [{}])",
+        format!(
+            "SELECT toUInt64({n}) AS result, arrayStringConcat(array(* EXCEPT (number, {}) APPLY toString), ' ') AS key, \
+             arrayStringConcat([{of}], ' ') AS sums FROM {table} \
+             WHERE number IN (SELECT number FROM counted_now) GROUP BY key HAVING arrayExists(n -> n != 0, [{of}])",
             sums.join(", "),
-            of.join(", "),
-            of.join(", "),
-        );
-        let rows: Vec<(String, String)> = db.clickhouse().query(&sql).fetch_all().await.unwrap();
-        let sums = |sums: String| sums.split(' ').map(|n| n.parse().unwrap()).collect();
-        found.extend(rows.into_iter().map(|(key, of)| ((*table, key), sums(of))));
-    }
-    found
+            of = of.join(", "),
+        )
+    });
+    let sql = of.collect::<Vec<_>>().join(" UNION ALL ");
+    let rows: Vec<(u64, String, String)> = db.clickhouse().query(&sql).fetch_all().await.unwrap();
+    let rows = rows.into_iter().map(|(result, key, sums)| {
+        let table = RESULTS[usize::try_from(result).unwrap()].0;
+        let sums = sums.split(' ').map(|n| n.parse().unwrap());
+        ((table, key), sums.collect())
+    });
+    rows.collect()
 }
 
 /// The last count: its number, its day, its month, and the rows that it found wrong.
@@ -1010,71 +1027,69 @@ async fn last(db: &TempDb) -> Option<(u32, u16, Option<u32>, u64)> {
     db.clickhouse().query(sql).fetch_optional().await.unwrap()
 }
 
-/// Lives the days of a world: on some mornings no count runs, on others one or more are killed, at any place. With `step`
-/// the last night before the first month, and that month, are killed after so many waits, then after two times as many, and
-/// so on until one ends. After each run the results are those of the whole record
-/// on the day of the last count.
-async fn live(seed: u64, step: Option<u64>) {
-    let db = database().await;
-    beside_collect(&db, days(&db, seed, step)).await;
-}
-
-async fn days(db: &TempDb, seed: u64, step: Option<u64>) {
+/// Lives the days of a world: on some mornings no count runs, on others one or more are killed, at any place. After each run
+/// the results are those of the whole record on the day of the last count.
+async fn live(seed: u64, events: u8, days: u16) {
     let mut dice = Dice(seed);
-    let world = World::new(&mut dice);
-    let (mut number, mut want, mut seconds, mut months) = (0, Results::new(), 0, 0);
-    let mut acts = Vec::new();
-    for day in D..D + DAYS {
+    let world = World::new(&mut dice, events, days);
+    let db = &database().await;
+    let _collect = db.collect().await;
+    let (mut number, mut want, mut seconds) = (0, Results::new(), 0);
+    let mut acts: Vec<Act> = Vec::new();
+    for day in D..D + days {
         arrives(db, &world, day).await;
         morning(db, &world, day + 1).await;
-        if day + 1 < D + DAYS && (dice.one_in(4) || world.early && day == D) {
+        if day + 1 < D + days && (dice.one_in(4) || world.early && day == D) {
             continue;
         }
-        let mut kills = 0;
         loop {
             seconds += 1;
-            kills += 1;
-            let waits = match step {
-                Some(step) if months == 0 && day >= D + 7 => step * kills,
-                Some(_) => u64::MAX,
-                None if dice.one_in(3) => dice.below(400),
-                None => u64::MAX,
+            let now = after(day, seconds);
+            let ran = if dice.one_in(3) {
+                killed_at(db, now, 1 + dice.below(100), dice.below(30)).await
+            } else {
+                Some(run(db, now).await)
             };
-            let ran = killed(db, after(day, seconds), waits).await;
             if let Some(Some(done)) = ran {
                 assert_eq!(done.disagree, [0; 0], "seed {seed}, day {day}");
             }
-            if let Some((newest, counted, month, wrong)) = last(db).await
+            let newest = last(db).await;
+            if let Some((newest, counted, month, wrong)) = newest
                 && newest != number
             {
-                (number, kills) = (newest, 0);
+                number = newest;
                 acts.push(Act {
                     day: counted,
                     morning: day + 1,
                     month,
                 });
                 want = world.results(&acts);
-                months += u32::from(month.is_some());
                 assert_eq!(wrong, 0, "seed {seed}, day {counted}, month {month:?}");
+                if month.is_none() {
+                    a_week_goes_by(db).await;
+                }
             }
-            let is = says(db).await;
-            let differs = want
-                .keys()
-                .chain(is.keys())
-                .filter(|k| is.get(k) != want.get(k));
-            let differs: Vec<_> = differs.map(|k| (k, is.get(k), want.get(k))).collect();
-            assert!(
-                differs.is_empty(),
-                "seed {seed}, {:?}: is, wanted: {differs:?}",
-                last(db).await
-            );
-            if rests(db, after(day, seconds)).await {
+            differs(&says(db).await, &want, &format!("seed {seed}, {newest:?}"));
+            if rests(db, now).await {
                 break;
             }
         }
         assert_eq!(last(db).await.unwrap().1, day, "seed {seed}");
     }
-    assert!(months > 0, "seed {seed}");
+    assert!(acts.iter().any(|act| act.month.is_some()), "seed {seed}");
+}
+
+/// Fails with the rows that are not as they must be, and not with all of them.
+#[track_caller]
+fn differs(is: &Results, want: &Results, when: &str) {
+    let keys: BTreeSet<_> = is.keys().chain(want.keys()).collect();
+    let differs = keys
+        .into_iter()
+        .filter(|key| is.get(*key) != want.get(*key));
+    let differs: Vec<_> = differs
+        .map(|key| (key, is.get(key), want.get(key)))
+        .collect();
+    assert!(differs.is_empty(), "{when}: is, wanted: {differs:?}");
 }
 
 // Property: after each night each result is what a count of the whole record gives, whatever the order in which copies,
@@ -1082,12 +1097,14 @@ async fn days(db: &TempDb, seed: u64, step: Option<u64>) {
 // wrong. Source of truth: `World::results`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sum_of_nights_is_the_whole_record() {
-    let seeds = std::env::var("SEEDS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(4);
-    stream::iter(1..=seeds)
-        .for_each_concurrent(4, |seed| live(seed, None))
+    // Each night gives a seed of its own (.github/workflows/ci.yml): small worlds that live longer.
+    let seed: Option<u64> = std::env::var("SEED").ok().and_then(|s| s.parse().ok());
+    let worlds: Vec<(u64, u8, u16)> = match seed {
+        None => vec![(FIXED, 200, 5)],
+        Some(seed) => (0..4).map(|n| (seed + n, 40, 12)).collect(),
+    };
+    stream::iter(worlds)
+        .for_each_concurrent(4, |(seed, events, days)| live(seed, events, days))
         .await;
 }
 
@@ -1100,9 +1117,10 @@ async fn the_open_day_has_numbers() {
         let mut first = world.rows.iter().filter(|r| r.day == D);
         first.any(|r| world.is_there(r, D, D + 1))
     };
-    let mut worlds = (1..).map(|seed| World::new(&mut Dice(seed)));
+    let mut worlds = (1..).map(|seed| World::new(&mut Dice(seed), 40, 5));
     let world = worlds.find(stays).unwrap();
     let db = database().await;
+    let _collect = db.collect().await;
     let at = |day: u16, minutes: u64| {
         UNIX_EPOCH + Duration::from_secs(u64::from(day) * DAY + minutes * 60)
     };
@@ -1170,13 +1188,20 @@ async fn a_night_counts_any_number_of_months() {
     let months: BTreeSet<u32> = world.events.iter().map(Event::part).collect();
     assert_eq!(months.len(), 101);
     let db = database().await;
+    let _collect = db.collect().await;
     arrives(&db, &world, D).await;
-    run(&db, after(D, 0)).await.unwrap();
-    assert_eq!(says(&db).await, world.results(&[Act::night(D, D + 1)]));
+    let url = db.postgres_url();
+    let all = counts::run(job(&db, &url), after(D, 0), 1_000).await;
+    all.unwrap().unwrap();
+    differs(
+        &says(&db).await,
+        &world.results(&[Act::night(D, D + 1)]),
+        "",
+    );
 }
 
 // Property: anybody can write receipts that state all bitcoin there is: five of them are more than 64 bits hold, and the
-// amounts stay right, counted in one night or in two, when a removal takes four of them, and when the numbers of the nights
+// amounts stay right, added to those of a night before, when a removal takes four of them, and when the numbers of the nights
 // become one. Source of truth: 21,000,000 BTC in millisats, by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_largest_amounts_stay_right() {
@@ -1186,119 +1211,147 @@ async fn the_largest_amounts_stay_right() {
         ["p", ID],
         ["description", PAID],
     ];
-    for days in [[D; 5], [D, D, D + 1, D + 1, D + 1]] {
-        let mut world = World::default();
-        for (n, day) in (0..).zip(days) {
-            world.events.push(Event {
-                id: [n; 32],
-                created_at: u64::from(D) * DAY + u64::from(n),
-                kind: 9735,
-                tags: tags.map(|t| t.map(str::to_owned).to_vec()).to_vec(),
-                ..Event::default()
-            });
-            world.rows.push(Row {
-                event: usize::from(n),
-                url: 1,
-                change: 0,
-                method: "live",
-                with_auth: false,
-                import: 0,
-                day,
-            });
-        }
-        (world.removals).extend((0..4).map(|event| (D + 2, Taken::Event(event))));
-        let db = database().await;
-        let stated = async || -> Vec<String> {
-            ch(&db, "OPTIMIZE TABLE zap_day FINAL").await;
-            ch(&db, "OPTIMIZE TABLE zap_pubkey_month FINAL").await;
-            let sql = "SELECT toString(sum(msat)) FROM zap_day WHERE number IN (SELECT number FROM counted_now) \
-                       UNION ALL SELECT toString(sum(msat)) FROM zap_pubkey_month \
-                       WHERE number IN (SELECT number FROM counted_now) GROUP BY side";
-            db.clickhouse().query(sql).fetch_all().await.unwrap()
-        };
-        for (day, left) in [(D, 0), (D + 1, 5), (D + 2, 1)] {
-            morning(&db, &world, day).await;
-            arrives(&db, &world, day).await;
-            run(&db, after(day, 0)).await.unwrap();
-            if left > 0 {
-                let all = (left * ALL).to_string();
-                assert_eq!(stated().await, [all.clone(), all.clone(), all], "{day}");
-            }
-        }
-        // as if the three nights were 150 days ago
-        let old = "ALTER TABLE counted UPDATE numbers = arrayMap(n -> (n.1, n.2 - 150), numbers) WHERE true SETTINGS mutations_sync = 2";
-        ch(&db, old).await;
-        let done = run(&db, after(D + 2, 60)).await.unwrap();
-        assert_eq!(done.count, Count::Fold(D - 148));
-        assert_eq!(
-            stated().await,
-            [ALL.to_string(), ALL.to_string(), ALL.to_string()]
-        );
+    let days = [D, D + 1, D + 1, D + 1, D + 1, D + 1];
+    let mut world = World::default();
+    for (n, day) in (0..).zip(days) {
+        world.events.push(Event {
+            id: [n; 32],
+            created_at: u64::from(D) * DAY + u64::from(n),
+            kind: 9735,
+            tags: tags.map(|t| t.map(str::to_owned).to_vec()).to_vec(),
+            ..Event::default()
+        });
+        world.rows.push(Row {
+            event: usize::from(n),
+            url: 1,
+            change: 0,
+            method: "live",
+            with_auth: false,
+            import: 0,
+            day,
+        });
     }
+    (world.removals).extend((0..5).map(|event| (D + 2, Taken::Event(event))));
+    let db = database().await;
+    let _collect = db.collect().await;
+    let stated = async || -> Vec<String> {
+        ch(&db, "OPTIMIZE TABLE zap_day FINAL").await;
+        ch(&db, "OPTIMIZE TABLE zap_pubkey_month FINAL").await;
+        let sql = "SELECT toString(sum(msat)) FROM zap_day WHERE number IN (SELECT number FROM counted_now) \
+                   UNION ALL SELECT toString(sum(msat)) FROM zap_pubkey_month \
+                   WHERE number IN (SELECT number FROM counted_now) GROUP BY side";
+        db.clickhouse().query(sql).fetch_all().await.unwrap()
+    };
+    for (day, left) in [(D, 1), (D + 1, 6), (D + 2, 1)] {
+        morning(&db, &world, day).await;
+        arrives(&db, &world, day).await;
+        run(&db, after(day, 0)).await.unwrap();
+        let all = (left * ALL).to_string();
+        assert_eq!(stated().await, [all.clone(), all.clone(), all], "{day}");
+    }
+    // as if the three nights were 150 days ago
+    let old = "ALTER TABLE counted UPDATE numbers = arrayMap(n -> (n.1, n.2 - 150), numbers) WHERE true SETTINGS mutations_sync = 2";
+    ch(&db, old).await;
+    let done = run(&db, after(D + 2, 60)).await.unwrap();
+    assert_eq!(done.count, Count::Fold(D - 148));
+    assert_eq!(
+        stated().await,
+        [ALL.to_string(), ALL.to_string(), ALL.to_string()]
+    );
 }
 
-// Property: a count that is killed anywhere says nothing, and the next one is whole. Source of truth: `World::results`.
+// Property: a count that is killed anywhere says nothing before its end and all after it, and the next one is whole: a night
+// and a month from nothing, each at the places between which the tables differ. Source of truth: `World::results`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_count_killed_anywhere_says_nothing() {
-    let step = std::env::var("STEP").ok().and_then(|s| s.parse().ok());
-    live(5, step.or(Some(60))).await;
+    let mut world = World::new(&mut Dice(2), 60, 5);
+    world.removals.clear();
+    // one that waits for the night, and is done with at its end
+    let event = world.rows.iter().find(|r| r.day == D && r.url != FILE);
+    (world.removals).push((D + 2, Taken::Event(event.unwrap().event)));
+    let db = database().await;
+    let _collect = db.collect().await;
+    arrives(&db, &world, D).await;
+    run(&db, after(D, 0)).await.unwrap();
+    let mut acts = vec![Act::night(D, D + 1)];
+    let (mut seconds, mut want) = (0, world.results(&acts));
+    arrives(&db, &world, D + 1).await;
+    morning(&db, &world, D + 2).await;
+    for month in [None, Some(())] {
+        for place in ["touched", RESULTS[0].0, "pubkey_life", "counted"] {
+            seconds += 1;
+            killed(&db, after(D + 1, seconds), place).await;
+            if place == "counted" {
+                let (_, day, of, wrong) = last(&db).await.unwrap();
+                assert_eq!((of.is_some(), wrong), (month.is_some(), 0));
+                acts.push(Act {
+                    month: of,
+                    ..Act::night(day, D + 2)
+                });
+                want = world.results(&acts);
+                a_week_goes_by(&db).await;
+            }
+            differs(&says(&db).await, &want, &format!("{month:?}, {place}"));
+        }
+    }
+    arrives(&db, &world, D + 2).await;
+    morning(&db, &world, D + 3).await;
+    next(&db, after(D + 2, 0)).await;
+    acts.push(Act::night(D + 2, D + 3));
+    differs(&says(&db).await, &world.results(&acts), "the next night");
 }
 
 // Property: rows that are lost, and rows that come twice, are told by the next night, and mended by the next count of their
 // month from nothing. Source of truth: `World::results`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wrong_number_is_told_and_mended() {
-    let mut world = World::new(&mut Dice(3));
+    let mut world = World::new(&mut Dice(FIXED), 200, 4);
     world.removals.clear();
     world.map.clear();
+    world.rows.iter_mut().for_each(|r| r.day = r.day.min(D + 1));
     let db = database().await;
-    let (mut acts, month, mut told) = (Vec::new(), 202_612, false);
-    let wrong = 'found: {
-        for day in D..D + 100 {
-            arrives(&db, &world, day).await;
-            while !rests(&db, after(day, 0)).await {
-                let done = run(&db, after(day, 0)).await.unwrap();
-                let of = match done.count {
-                    Count::Month(month) => Some(month),
-                    _ => None,
-                };
-                acts.push(Act {
-                    month: of,
-                    ..Act::night(day, day + 1)
-                });
-                if day >= D + DAYS && of == Some(month) {
-                    assert!(done.disagree.is_empty(), "{done:?}");
-                    break 'found done.wrong;
-                }
-                told |= done.disagree == [month];
-            }
-            if day + 1 == D + DAYS {
-                assert!(!told);
-                for (n, (table, ..)) in RESULTS.iter().enumerate() {
-                    let damage = if n % 2 == 0 {
-                        format!("DELETE FROM {table} WHERE month = {month}")
-                    } else {
-                        format!("INSERT INTO {table} SELECT * FROM {table} WHERE month = {month}")
-                    };
-                    ch(&db, &damage).await;
-                }
-            }
-        }
-        panic!("never mended");
-    };
-    assert!(told);
-    let wrong: Vec<&str> = wrong.into_iter().map(|(table, _)| table).collect();
+    let _collect = db.collect().await;
+    let month = 202_612;
+    for day in [D, D + 1] {
+        arrives(&db, &world, day).await;
+        let done = run(&db, after(day, 0)).await.unwrap();
+        assert_eq!(done.disagree, [0; 0]);
+    }
+    for (n, (table, ..)) in RESULTS.iter().enumerate() {
+        let damage = if n % 2 == 0 {
+            format!("DELETE FROM {table} WHERE month = {month}")
+        } else {
+            format!("INSERT INTO {table} SELECT * FROM {table} WHERE month = {month}")
+        };
+        ch(&db, &damage).await;
+    }
+    arrives(&db, &world, D + 2).await;
+    let done = run(&db, after(D + 2, 0)).await.unwrap();
+    assert_eq!(done.disagree, [month]);
+    // as if the month before was the last one
+    let before = "ALTER TABLE counted UPDATE month = 202611 WHERE number = (SELECT min(number) FROM counted) SETTINGS mutations_sync = 2";
+    ch(&db, before).await;
+    a_week_goes_by(&db).await;
+    let done = run(&db, after(D + 2, 1)).await.unwrap();
+    assert_eq!(done.count, Count::Month(month));
+    assert!(done.disagree.is_empty(), "{done:?}");
+    let wrong: BTreeSet<&str> = done.wrong.iter().map(|(table, _)| table.as_str()).collect();
     // The days of the last 30 are made new each night, so nothing was left to mend.
     let lasting = RESULTS.iter().filter(|r| r.2 != From::Last30Days);
-    let all: Vec<&str> = lasting.map(|r| r.0).collect();
-    assert_eq!(wrong, all);
+    assert_eq!(wrong, lasting.map(|r| r.0).collect());
     // What the last day of December said of its 30 days stays, and was made from wrong numbers.
     let lasts = |found: Results| -> Results {
         let of =
             |table: &str| ["pubkeys_30_days", "tag_30_days", "tag_value_30_days"].contains(&table);
         found.into_iter().filter(|(key, _)| !of(key.0)).collect()
     };
-    assert_eq!(lasts(says(&db).await), lasts(world.results(&acts)));
+    let nights = [D, D + 1, D + 2].map(|day| Act::night(day, day + 1));
+    let month = Act {
+        month: Some(month),
+        ..nights[2]
+    };
+    let acts = [&nights[..], &[month]].concat();
+    differs(&lasts(says(&db).await), &lasts(world.results(&acts)), "");
 }
 
 // Property: what the rule of what is kept took stays in the numbers: a month that lost a part is never counted from nothing,
@@ -1337,6 +1390,7 @@ async fn a_month_that_lost_a_part_keeps_its_numbers() {
         });
     }
     let db = database().await;
+    let _collect = db.collect().await;
     arrives(&db, &world, D).await;
     run(&db, after(D, 0)).await.unwrap();
     let right = says(&db).await;
@@ -1351,20 +1405,20 @@ async fn a_month_that_lost_a_part_keeps_its_numbers() {
         )
         .await;
     }
-    let mut months = Vec::new();
-    for day in D + 1..D + 30 {
+    // Two months in turn: the one that is whole, and that one again.
+    for day in [D + 1, D + 2] {
         arrives(&db, &World::default(), day).await;
-        while let Some(done) = run(&db, after(day, 0)).await {
-            months.extend(matches!(done.count, Count::Month(_)).then_some(done.count));
-        }
+        let done = run(&db, after(day, 0)).await.unwrap();
+        assert_eq!(done.count, Count::Night(day));
+        a_week_goes_by(&db).await;
+        let done = run(&db, after(day, 1)).await.unwrap();
+        assert_eq!(done.count, Count::Month(202_611));
     }
-    let again = D + 30;
+    let again = D + 3;
     world.rows.iter_mut().for_each(|row| row.day = again);
     world.rows.retain(|row| [1, 3].contains(&row.event));
     arrives(&db, &world, again).await;
     run(&db, after(again, 0)).await.unwrap();
-    assert!(months.contains(&Count::Month(202_611)), "{months:?}");
-    assert!(!months.contains(&Count::Month(202_612)), "{months:?}");
     let of = |results: Results| -> Results {
         let of_30_days = |t: &str| t.ends_with("30_days");
         results
@@ -1372,179 +1426,179 @@ async fn a_month_that_lost_a_part_keeps_its_numbers() {
             .filter(|((t, _), _)| !of_30_days(t))
             .collect()
     };
-    assert_eq!(of(says(&db).await), of(right));
+    assert_eq!(of(says(&db).await), of(right.clone()));
+    // A removal has such a month not counted again either: what its events said stays.
+    world.removals.push((again + 1, Taken::Event(2)));
+    morning(&db, &world, again + 1).await;
+    arrives(&db, &World::default(), again + 1).await;
+    run(&db, after(again + 1, 0)).await.unwrap();
+    let of_events = |results: Results| -> Results {
+        let is_one = |t: &str| RESULTS.iter().any(|r| r.0 == t && r.2 == From::Events);
+        results
+            .into_iter()
+            .filter(|((t, _), _)| is_one(t))
+            .collect()
+    };
+    assert_eq!(of_events(says(&db).await), of_events(right));
 }
 
 // Property: a removal that ends while a count reads the record makes that count say nothing, wherever it comes, and the next
 // one knows it. Source of truth: `World::results` with and without the removal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_removal_in_the_middle_of_a_count_is_whole() {
-    let mut world = World::new(&mut Dice(1));
+    // Three events of the first day, one to take at each place.
+    let of_first_day = |world: &World| -> BTreeSet<usize> {
+        let first = world.rows.iter().filter(|r| r.day == D && r.url != FILE);
+        first.map(|r| r.event).collect()
+    };
+    let mut worlds = (1..).map(|seed| World::new(&mut Dice(seed), 120, 5));
+    let mut world = worlds.find(|world| of_first_day(world).len() > 2).unwrap();
+    let events = of_first_day(&world);
     world.removals.clear();
     world.map.clear();
-    let event = world.rows.iter().find(|r| r.day == D && r.url != FILE);
-    let taken = Taken::Event(event.unwrap().event);
-    let mut ends = [0, 0];
-    for waits in (0..).step_by(25) {
-        world.removals.clear();
-        let db = database().await;
-        arrives(&db, &world, D).await;
-        run(&db, after(D, 0)).await.unwrap();
-        arrives(&db, &world, D + 1).await;
-        world.removals.push((D + 2, taken));
-        let mut came = false;
-        let mut count = Box::pin(run(&db, after(D + 1, 0)));
-        let mut left = waits;
-        let done = std::future::poll_fn(|cx| match count.as_mut().poll(cx) {
-            Poll::Ready(done) => Poll::Ready(Some(done)),
-            Poll::Pending if left == 0 => Poll::Ready(None),
-            Poll::Pending => {
-                left -= 1;
-                Poll::Pending
-            }
-        })
-        .await;
-        let done = match done {
-            Some(done) => done,
-            None => {
-                came = true;
-                morning(&db, &world, D + 2).await;
-                count.await
-            }
-        };
-        // Counted: the removal came before the first look at it, or after the last one, and the next night takes it out.
-        let knows: u64 = db
-            .clickhouse()
-            .query("SELECT max(removal) FROM counted")
-            .fetch_one()
-            .await
-            .unwrap();
-        if done.is_some() {
-            let morning = if knows > 0 { D + 2 } else { D + 1 };
-            assert_eq!(
-                says(&db).await,
-                world.results(&[Act::night(D + 1, morning)]),
-                "{waits} waits"
-            );
+    let db = database().await;
+    let _collect = db.collect().await;
+    arrives(&db, &world, D).await;
+    run(&db, after(D, 0)).await.unwrap();
+    // After the first read of the record, after the first result, and when the count says its numbers and is not done with the
+    // removals of before.
+    let places = ["touched", RESULTS[0].0, "counted"];
+    for ((day, place), event) in (D + 1..).zip(places).zip(events) {
+        arrives(&db, &world, day).await;
+        world.removals.push((day + 1, Taken::Event(event)));
+        let steps = db.steps().await;
+        let mut count = Box::pin(run(&db, after(day, 0)));
+        let there = async || wrote(&db, after(day, 0), place).await;
+        assert!(steps.until(count.as_mut(), there).await.is_none());
+        morning(&db, &world, day + 1).await;
+        steps.free().await;
+        // Only after its last look a count does not know of it, and the next night takes it out.
+        let knows = if count.await.is_some() {
+            assert_eq!(place, places[2]);
+            day
         } else {
-            ends[0] += 1;
-            run(&db, after(D + 1, 1)).await.unwrap();
-            assert_eq!(
-                says(&db).await,
-                world.results(&[Act::night(D + 1, D + 2)]),
-                "{waits} waits"
-            );
-        }
-        if !came {
-            break;
-        }
-        ends[1] += 1;
+            assert_ne!(place, places[2]);
+            next(&db, after(day, 1)).await;
+            day + 1
+        };
+        let want = world.results(&[Act::night(day, knows)]);
+        differs(&says(&db).await, &want, place);
     }
-    assert!(ends[0] > 0 && ends[1] > ends[0], "{ends:?}");
+    arrives(&db, &world, D + 4).await;
+    run(&db, after(D + 4, 0)).await.unwrap();
+    differs(
+        &says(&db).await,
+        &world.results(&[Act::night(D + 4, D + 5)]),
+        "the next night",
+    );
+    let sql = "SELECT count() FROM removed_copies";
+    let left: u64 = db.clickhouse().query(sql).fetch_one().await.unwrap();
+    assert_eq!(left, 0, "no night needs them any more");
 }
 
-/// What each result says of `day`, by month.
-async fn state(db: &TempDb, day: u16) -> Vec<(u32, String)> {
-    let mut found = Vec::new();
-    for (table, sums, _) in RESULTS {
+/// What each result says of each of `days`, by month.
+async fn states(db: &TempDb, days: &[u16]) -> Vec<(u16, String, u32, String)> {
+    let of = RESULTS.iter().map(|(table, sums, _)| {
         let sums: Vec<String> = sums.iter().map(|sum| format!("sum({sum})")).collect();
-        let sql = format!(
-            "SELECT month, toString([{}]) AS sums FROM {table} WHERE number IN \
-             (SELECT n.1 FROM (SELECT arrayJoin(numbers) AS n FROM (SELECT numbers FROM counted ORDER BY number DESC LIMIT 1)) \
-              WHERE n.2 <= {day}) GROUP BY month ORDER BY month",
+        format!(
+            "SELECT arrayJoin(arrayFilter(d -> d >= of[number], {days:?}::Array(UInt16))) AS day, '{table}' AS result, month, \
+             toString([{}]) AS sums FROM {table} WHERE mapContains(of, number) GROUP BY day, month",
             sums.join(", ")
-        );
-        found.extend(
-            db.clickhouse()
-                .query(&sql)
-                .fetch_all::<(u32, String)>()
-                .await
-                .unwrap(),
-        );
-    }
-    found
+        )
+    });
+    let sql = format!(
+        "WITH (SELECT CAST(numbers, 'Map(UInt32, UInt16)') FROM counted ORDER BY number DESC LIMIT 1) AS of \
+         SELECT * FROM ({}) ORDER BY ALL",
+        of.collect::<Vec<_>>().join(" UNION ALL ")
+    );
+    db.clickhouse().query(&sql).fetch_all().await.unwrap()
 }
 
 // Property: the days of a month that ended more than 90 days before the last count become one state, that of the end of the
 // month, and every later day and every other month end keeps its own, also when the count is killed anywhere; then nothing is
-// left to do. Source of truth: the states read before, and the calendar.
+// left to do, and the next night takes the old rows away. Source of truth: the states read before, and the calendar.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn old_days_become_the_end_of_their_month() {
     // 2026-06-01 and the ends of June, July and August; August ended 90 days before 2026-11-29.
     const FIRST: u16 = 20_605;
     const ENDS: [u16; 3] = [20_634, 20_665, 20_696];
-    for (last, folds) in [(ENDS[2] + 90, 2), (ENDS[2] + 91, 3)] {
-        let db = database().await;
-        let days = last - FIRST + 1;
-        for (table, sums, _) in RESULTS {
-            let values = vec!["toInt64(cityHash64(number) % 9) - 3"; sums.len()].join(", ");
-            let sums = sums.join(", ");
-            let sql = format!(
-                "INSERT INTO {table} (number, month, {sums}) SELECT number + 1, 202606 + number % 3, {values} FROM numbers({days})"
-            );
-            ch(&db, &sql).await;
-        }
-        let counted = format!(
-            "INSERT INTO counted SELECT {days}, {last}, 0, 0, NULL, 0, arrayMap(n -> (n, {FIRST} + n - 1), range(1, {days} + 1)), toDateTime(({last} + 1) * 86400), now64(3)"
+    const LAST: u16 = ENDS[2] + 90;
+    let is_counted = |day: &u16| day.is_multiple_of(9) || ENDS.contains(day) || LAST - day < 2;
+    let days: Vec<u16> = (FIRST..=LAST).filter(is_counted).collect();
+    let numbers: Vec<(usize, u16)> = (1..).zip(days.iter().copied()).collect();
+    let db = database().await;
+    let _collect = db.collect().await;
+    for (table, sums, _) in RESULTS {
+        let values = vec!["toInt64(cityHash64(number) % 9) - 3"; sums.len()].join(", ");
+        let sql = format!(
+            "INSERT INTO {table} (number, month, {}) SELECT number + 1, 202606 + number % 3, {values} FROM numbers({})",
+            sums.join(", "),
+            days.len()
         );
-        ch(&db, &counted).await;
-        // A day is closed in a record that has a copy.
-        let mut world = World::default();
-        world.events.push(Event {
-            id: [1; 32],
-            kind: 1,
-            ..Event::default()
-        });
-        world.rows.push(Row {
-            event: 0,
-            url: 1,
-            change: 0,
-            method: "live",
-            with_auth: false,
-            import: 0,
-            day: last,
-        });
-        arrives(&db, &world, last).await;
-        let kept: Vec<u16> = (ENDS[..folds].iter().copied())
-            .chain(ENDS[folds - 1] + 1..=last)
-            .collect();
-        let mut before = Vec::new();
-        for day in &kept {
-            before.push(state(&db, *day).await);
-        }
-
-        let (mut seconds, mut waits, mut done, mut of) = (0, 0, 0, 0);
-        loop {
-            seconds += 1;
-            let ran = killed(&db, after(last, seconds), waits).await;
-            of = (of + 1) % kept.len();
-            let day = kept[of];
-            assert_eq!(state(&db, day).await, before[of], "{day}, {waits} waits");
-            waits += 30;
-            if let Some(Some(_)) = ran {
-                (done, waits) = (done + 1, 0);
-            }
-            if rests(&db, after(last, seconds)).await {
-                break;
-            }
-        }
-        assert!(done <= folds, "{done}");
-        for (day, before) in kept.iter().zip(&before) {
-            assert_eq!(state(&db, *day).await, *before, "{day}");
-        }
-        let numbers = "SELECT arraySort(numbers.day) FROM counted ORDER BY number DESC LIMIT 1";
-        let numbers: Vec<u16> = db.clickhouse().query(numbers).fetch_one().await.unwrap();
-        assert_eq!(numbers, kept);
-
-        // The next night takes the old rows away.
-        arrives(&db, &world, last + 1).await;
-        assert!(run(&db, after(last + 1, seconds)).await.is_some());
-        for (table, ..) in RESULTS {
-            let sql = format!(
-                "SELECT count() FROM {table} WHERE number NOT IN (SELECT number FROM counted_now)"
-            );
-            let left: u64 = db.clickhouse().query(&sql).fetch_one().await.unwrap();
-            assert_eq!(left, 0, "{table}");
-        }
+        ch(&db, &sql).await;
     }
+    let counted = format!(
+        "INSERT INTO counted (number, day, numbers, until, ended) SELECT {}, {LAST}, {numbers:?}, toDateTime(({LAST} + 1) * 86400), now64(3)",
+        days.len()
+    );
+    ch(&db, &counted).await;
+    // A day is closed in a record that has a copy.
+    let mut world = World::default();
+    world.events.push(Event {
+        id: [1; 32],
+        kind: 1,
+        ..Event::default()
+    });
+    world.rows.push(Row {
+        event: 0,
+        url: 1,
+        change: 0,
+        method: "live",
+        with_auth: false,
+        import: 0,
+        day: LAST,
+    });
+    let kept = |folds: usize| -> Vec<u16> {
+        let later = days.iter().filter(|day| **day > ENDS[folds - 1]);
+        ENDS[..folds].iter().chain(later).copied().collect()
+    };
+    let has_days = async |days: &[u16]| {
+        let sql = "SELECT arraySort(numbers.day) FROM counted ORDER BY number DESC LIMIT 1";
+        let has: Vec<u16> = db.clickhouse().query(sql).fetch_one().await.unwrap();
+        assert_eq!(has, days);
+    };
+    arrives(&db, &world, LAST).await;
+    let mut days = kept(2);
+    let mut before = states(&db, &days).await;
+    for (seconds, place) in (1..).zip([RESULTS[0].0, RESULTS[RESULTS.len() - 1].0]) {
+        killed(&db, after(LAST, seconds), place).await;
+        assert_eq!(states(&db, &days).await, before, "{place}");
+    }
+    for (seconds, end) in (3..).zip(&ENDS[..2]) {
+        let done = next(&db, after(LAST, seconds)).await;
+        assert_eq!(done.count, Count::Fold(*end));
+        assert_eq!(states(&db, &days).await, before, "{end}");
+    }
+    assert!(rests(&db, after(LAST, 5)).await);
+    has_days(&days).await;
+
+    world.rows[0].day = LAST + 1;
+    arrives(&db, &world, LAST + 1).await;
+    let done = next(&db, after(LAST + 1, 0)).await;
+    assert_eq!(done.count, Count::Night(LAST + 1));
+    for (table, ..) in RESULTS {
+        let sql = format!(
+            "SELECT count() FROM {table} WHERE number NOT IN (SELECT number FROM counted_now)"
+        );
+        let left: u64 = db.clickhouse().query(&sql).fetch_one().await.unwrap();
+        assert_eq!(left, 0, "{table}");
+    }
+    // That night August ended 91 days before.
+    days = kept(3);
+    before = states(&db, &days).await;
+    let done = next(&db, after(LAST + 1, 1)).await;
+    assert_eq!(done.count, Count::Fold(ENDS[2]));
+    assert_eq!(states(&db, &days).await, before);
+    days.push(LAST + 1);
+    has_days(&days).await;
 }

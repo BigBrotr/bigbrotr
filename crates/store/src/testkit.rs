@@ -391,6 +391,30 @@ impl TempDb {
         pg
     }
 
+    /// A collect, as the jobs see it, that lets each of their statements start. With none, each statement first looks at the
+    /// disks and the parts itself: a third of the time of a small count.
+    pub async fn collect(&self) -> Collect {
+        let pg = self.postgres_beside().await;
+        let sql = "SELECT pg_advisory_lock(x'6262636f6c6c6563'::bigint); \
+                   INSERT INTO governor (id, at, history, history_since, live, bulk, guard, rejected, disk_free, stages) \
+                   VALUES (1, now(), 'goes', now(), 'reading', 'may_start', 'none', 0, 1, '{}')";
+        pg.batch_execute(sql).await.expect("play a collect");
+        Collect(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                let tick = pg.batch_execute("UPDATE governor SET at = now()").await;
+                tick.expect("play a tick of the governor");
+            }
+        }))
+    }
+
+    /// Holds the jobs beside a `collect` before their next step.
+    pub async fn steps(&self) -> Steps {
+        let pg = self.postgres_beside().await;
+        pg.batch_execute(Steps::HOLD).await.expect("hold the jobs");
+        Steps { pg }
+    }
+
     /// The PostgreSQL URL of this database, for a client that connects by URL (`Coordination::connect`). The database
     /// is a parameter after the URL: the last value of a key wins, in both forms of a libpq URL.
     pub fn postgres_url(&self) -> String {
@@ -1067,6 +1091,82 @@ async fn create_postgres(admin: &tokio_postgres::Config, name: &str) -> tokio_po
     let mut database = admin.clone();
     database.dbname(name);
     database
+}
+
+/// The collect of `TempDb::collect`, until this drops.
+pub struct Collect(JoinHandle<()>);
+
+impl Drop for Collect {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// A job that goes on only when the test lets it: it waits before each statement that writes in ClickHouse, for it reads the
+/// row of the governor first, and before each write of `derived`. So a test stops it at a place, and not at a time. While it
+/// is held, a statement of the test on those two tables waits too, and with it all that follows on its connection.
+pub struct Steps {
+    pg: tokio_postgres::Client,
+}
+
+impl Steps {
+    const HOLD: &str =
+        "BEGIN; LOCK TABLE governor IN ACCESS EXCLUSIVE MODE; LOCK TABLE derived IN EXCLUSIVE MODE";
+
+    /// Lets `job` go until it waits before a step for which `is_there` holds. What it gave, if it ended before.
+    pub async fn until<T>(
+        &self,
+        mut job: Pin<&mut impl Future<Output = T>>,
+        mut is_there: impl AsyncFnMut() -> bool,
+    ) -> Option<T> {
+        loop {
+            tokio::select! {
+                done = &mut job => return Some(done),
+                () = self.waits() => {}
+            }
+            if is_there().await {
+                return None;
+            }
+            // PostgreSQL gives a lock to the one that waits for it first: the job makes one step.
+            let next = async { self.run(&format!("COMMIT; {}", Steps::HOLD)).await };
+            tokio::select! {
+                done = &mut job => return Some(done),
+                () = next => {}
+            }
+        }
+    }
+
+    /// Whether the step before which the job waits is a write of `derived`.
+    pub async fn is_checkpoint(&self) -> bool {
+        self.wait("relation = 'derived'::regclass").await
+    }
+
+    /// Holds nothing from now on.
+    pub async fn free(self) {
+        self.run("COMMIT").await;
+    }
+
+    async fn run(&self, sql: &str) {
+        self.pg.batch_execute(sql).await.expect("step a job");
+    }
+
+    /// Ends when the job waits; the ticks of the governor wait in another mode.
+    async fn waits(&self) {
+        let job = "relation = 'governor'::regclass AND mode = 'AccessShareLock' OR relation = 'derived'::regclass";
+        while !self.wait(job).await {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
+    /// Whether a lock waits of which `which` holds.
+    async fn wait(&self, which: &str) -> bool {
+        let sql = format!(
+            "SELECT 1 FROM pg_locks WHERE NOT granted AND ({which}) \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+        );
+        let rows = self.pg.query(&sql, &[]).await;
+        !rows.expect("read the locks").is_empty()
+    }
 }
 
 /// A statement that runs until this drops: a test holds a place of ClickHouse with it.

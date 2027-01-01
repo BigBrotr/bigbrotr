@@ -3,6 +3,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_jobs::stats::day;
@@ -314,7 +315,7 @@ fn answers() -> Vec<(&'static str, String, [Vec<&'static str>; 2])> {
 
 /// A migrated pair with the four relays, on which collect stopped well: each day before now is closed.
 async fn database() -> TempDb {
-    let db = TempDb::new().await;
+    let db = TempDb::without_fsync().await;
     for sql in [
         "INSERT INTO relay_urls (id, url, network, host) VALUES (1, 'wss://a.example', 'clearnet', 1), \
          (2, 'wss://b.example', 'clearnet', 2), (3, 'wss://alias.example', 'clearnet', 3), (4, 'import:corpus', 'import', 0)",
@@ -399,8 +400,12 @@ async fn maintain(db: &TempDb, now: SystemTime) {
     if let Some(done) = Box::pin(rebuild::trigger(job, now, K)).await.unwrap() {
         assert!(done.failed.is_empty() && done.beside.is_empty(), "{done:?}");
     }
-    let done = Box::pin(day::run(job, now, K)).await.unwrap();
-    let done = done.unwrap();
+    // The lock of a run that was killed can still stand for a moment.
+    let done = loop {
+        if let Some(done) = Box::pin(day::run(job, now, K)).await.unwrap() {
+            break done;
+        }
+    };
     assert!(done.failed.is_empty() && !done.waits, "{done:?}");
 }
 
@@ -434,6 +439,7 @@ async fn holds(db: &TempDb, n: usize, when: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_day_adds_what_the_whole_record_says() {
     let db = database().await;
+    let _collect = db.collect().await;
     arrives(&db, D).await;
     maintain(&db, after(D)).await;
     holds(&db, 0, "the first day").await;
@@ -448,25 +454,35 @@ async fn a_day_adds_what_the_whole_record_says() {
     holds(&db, 1, "from nothing").await;
 }
 
-// Property: a job that stops at any moment counts no day twice and leaves none out: the next run ends it. Source of truth: the
-// answers by hand.
+// Property: a job that stops at any place counts no day twice and leaves none out: the next run ends it. It stops once
+// while it fills the working tables, and then before each write of a checkpoint: there the rows of a table are in place and
+// its checkpoint says another thing. Source of truth: the answers by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_loses_no_day_and_counts_none_twice() {
     let db = database().await;
+    let _collect = db.collect().await;
+    let checkpoints = async || -> String {
+        let sql = "SELECT string_agg(concat_ws(' ', tbl, state, done_insert_day), ',' ORDER BY tbl) FROM derived";
+        db.postgres().query_one(sql, &[]).await.unwrap().get(0)
+    };
     arrives(&db, D).await;
     maintain(&db, after(D)).await;
     arrives(&db, D + 1).await;
-    let mut stops = 0;
-    for ms in (1..).map(|n| n * 40) {
-        let run = maintain(&db, after(D + 1));
-        if tokio::time::timeout(Duration::from_millis(ms), run)
-            .await
-            .is_ok()
-        {
+    let (mut waits, mut stops) = (0, BTreeSet::new());
+    loop {
+        let steps = db.steps().await;
+        let mut run = Box::pin(maintain(&db, after(D + 1)));
+        let place = steps.until(run.as_mut(), async || {
+            waits += 1;
+            waits == 3 || steps.is_checkpoint().await && stops.insert(checkpoints().await)
+        });
+        let done = place.await;
+        drop(run);
+        steps.free().await;
+        if done.is_some() {
             break;
         }
-        stops += 1;
     }
-    assert!(stops > 5, "{stops}");
+    assert!(stops.len() > 8, "{stops:?}");
     holds(&db, 1, "after the stops").await;
 }

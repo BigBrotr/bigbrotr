@@ -131,7 +131,7 @@ pub enum Count {
     Fold(u16),
 }
 
-type Wrong = Vec<(&'static str, u64)>;
+type Wrong = Vec<(String, u64)>;
 
 /// What a count did.
 #[derive(Debug)]
@@ -167,6 +167,13 @@ struct Last {
 struct Old {
     numbers: Vec<u32>,
     day: u16,
+}
+
+/// The numbers of a table that do not count.
+#[derive(Debug, Row, Deserialize)]
+struct Left {
+    table: String,
+    numbers: Vec<u32>,
 }
 
 /// What the next count starts from.
@@ -542,10 +549,9 @@ async fn one(
     let mut wrong = Wrong::new();
     if month.is_some() {
         let lasting = RESULTS.iter().filter(|r| r.2 != From::Last30Days);
-        for (table, sums, _) in lasting {
-            let rows: Vec<u64> = read(job, &left(table, sums), &params, "counts_wrong").await?;
-            wrong.extend(rows.into_iter().filter(|n| *n > 0).map(|n| (*table, n)));
-        }
+        let left = lasting.map(|(table, sums, _)| left(table, sums));
+        let sql = left.collect::<Vec<_>>().join(" UNION ALL ");
+        wrong = read(job, &sql, &params, "counts_wrong").await?;
     }
     // What a removal took while the statements read the record can be in one part of them and not in the other.
     if doctor::last_removal(job.store).await? != standing.removal {
@@ -570,32 +576,23 @@ async fn one(
 /// Deletes the rows that do not count: those of a count that stopped, and those that a fold replaced. A fold leaves them to
 /// the next count, for a reader that saw the numbers of before.
 async fn forget(job: Job<'_>, session: &Session) -> Result<(), Error> {
-    let numbers = async |table: &str, which: &str| -> Result<Vec<u32>, Error> {
-        let sql = format!("SELECT DISTINCT number FROM {table} {which}");
-        read(job, &sql, &[], "counts_left").await
-    };
-    for (table, ..) in RESULTS {
-        let left = numbers(
-            table,
-            "WHERE number NOT IN (SELECT number FROM counted_now)",
-        )
-        .await?;
-        if !left.is_empty() {
-            let delete = format!("DELETE FROM {table} WHERE number IN {{left:Array(UInt32)}}");
-            statement(
-                job,
-                session,
-                &delete,
-                &[("left", left.into())],
-                "counts_forget",
-            )
-            .await?;
+    let of_result = "WHERE number NOT IN (SELECT number FROM counted_now)";
+    let results = RESULTS.iter().map(|(table, ..)| (*table, of_result));
+    let left = results.chain(WORKING.map(|table| (table, "")));
+    let left = left.map(|(table, which)| {
+        format!("SELECT '{table}' AS table, groupUniqArray(number) AS numbers FROM {table} {which} HAVING notEmpty(numbers)")
+    });
+    let sql = left.collect::<Vec<_>>().join(" UNION ALL ");
+    for Left { table, numbers } in read(job, &sql, &[], "counts_left").await? {
+        if WORKING.contains(&table.as_str()) {
+            for number in numbers {
+                empty(job, session, &table, number).await?;
+            }
+            continue;
         }
-    }
-    for table in WORKING {
-        for number in numbers(table, "").await? {
-            empty(job, session, table, number).await?;
-        }
+        let delete = format!("DELETE FROM {table} WHERE number IN {{left:Array(UInt32)}}");
+        let params = [("left", numbers.into())];
+        statement(job, session, &delete, &params, "counts_forget").await?;
     }
     Ok(())
 }
@@ -632,7 +629,7 @@ fn fold(table: &str) -> String {
 fn left(table: &str, sums: &[&str]) -> String {
     let sums: Vec<String> = sums.iter().map(|sum| format!("{sum} != 0")).collect();
     format!(
-        "SELECT count() FROM {table} FINAL WHERE number = {{number:UInt32}} AND ({})",
+        "SELECT '{table}', count() AS wrong FROM {table} FINAL WHERE number = {{number:UInt32}} AND ({}) HAVING wrong > 0",
         sums.join(" OR ")
     )
 }

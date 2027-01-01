@@ -208,6 +208,7 @@ jobs:
         timeout-minutes: 40
         env:
           GATE_TARGET_DIR: ${{ github.workspace }}/target
+          SEED: ${{ github.event_name == 'schedule' && github.run_id || '' }}   # other worlds each night (crates/jobs/tests/counts.rs)
         run: |
           git config --global user.name ci && git config --global user.email ci@example.com
           tools/gate tests --part ${{ matrix.part }}/${{ strategy.job-total }}
