@@ -24,7 +24,9 @@ pub enum Reason {
     NoAnswer,
     /// It answered, wherever it was asked, and gave no event at all.
     GaveNothing,
-    /// Too many of its events are not valid, or not what was asked.
+    /// It gave other events than those it was asked for: of other times, or of other kinds.
+    GaveOthers,
+    /// Too many of its events are not valid.
     BadEvents,
     /// We stopped: the turn of the relay was over, the program ended, or a limit of ours held reading back.
     TurnOver,
@@ -43,6 +45,7 @@ impl Reason {
             Reason::ConnectionLost
             | Reason::NoAnswer
             | Reason::GaveNothing
+            | Reason::GaveOthers
             | Reason::BadEvents
             | Reason::TurnOver
             | Reason::Stopped
@@ -75,6 +78,7 @@ impl Reason {
             Reason::ConnectionLost => "connection-lost",
             Reason::NoAnswer => "no-answer",
             Reason::GaveNothing => "gave-nothing",
+            Reason::GaveOthers => "gave-other-events",
             Reason::BadEvents => "bad-events",
             Reason::TurnOver => "turn-ended",
             Reason::Stopped => "program-stopped",

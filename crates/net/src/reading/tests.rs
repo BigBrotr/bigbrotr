@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
+use bigbrotr_core::reading::Reason;
 use bigbrotr_core::{EventId, Kind, Window};
 use proptest::prelude::*;
 
@@ -102,12 +103,12 @@ fn kinds(of: &[u16]) -> Option<std::sync::Arc<[Kind]>> {
     Some(of.iter().map(|k| Kind(*k)).collect())
 }
 
-/// What a reading came to: the times read, the seconds of them that were named, what came, and whether it ended in trouble.
+/// What a reading came to: the times read, the seconds of them that were named, what came, and why it came to no end.
 struct Got {
     read: Vec<Window>,
     named: Vec<u64>,
     came: HashSet<u32>,
-    trouble: bool,
+    trouble: Option<Reason>,
     questions: usize,
 }
 
@@ -117,7 +118,7 @@ fn read(r: &mut Relay, w: Window, of: Option<&[u16]>) -> Got {
         read: Vec::new(),
         named: Vec::new(),
         came: HashSet::new(),
-        trouble: false,
+        trouble: None,
         questions: 0,
     };
     let mut top = w.t_to;
@@ -126,7 +127,7 @@ fn read(r: &mut Relay, w: Window, of: Option<&[u16]>) -> Got {
             Next::Ask(q) => q.clone(),
             Next::Done => break,
             Next::Trouble | Next::Stuck => {
-                got.trouble = true;
+                got.trouble = Some(reading.why());
                 break;
             }
         };
@@ -169,7 +170,7 @@ fn read(r: &mut Relay, w: Window, of: Option<&[u16]>) -> Got {
         }
     }
     assert!(
-        got.trouble || top == w.t_from || w.is_empty(),
+        got.trouble.is_some() || top == w.t_from || w.is_empty(),
         "all is settled"
     );
     got
@@ -241,7 +242,7 @@ fn a_second_larger_than_an_answer_is_read_by_kind_or_named() {
 
     let mut r = Relay::of(second(at, 1, 0, 900).chain(older).collect(), 500);
     let got = read(&mut r, time, Some(&[1]));
-    assert_eq!((got.named, got.trouble), (vec![at], false));
+    assert_eq!((got.named, got.trouble), (vec![at], None));
 }
 
 /// The one second of a relay with nothing below it: only how many came tells whether it was cut.
@@ -264,7 +265,7 @@ fn the_oldest_second_of_a_relay() {
             is_named,
             "{n} events, {larger} in another answer"
         );
-        assert!(!got.trouble);
+        assert!(got.trouble.is_none());
         assert!(lacks(&r, &got, None).is_empty());
     }
 }
@@ -273,7 +274,7 @@ fn the_oldest_second_of_a_relay() {
 fn an_empty_answer_counts_only_from_a_relay_that_answers() {
     let mut r = Relay::of(Vec::new(), 500);
     let got = read(&mut r, w(0, TOP), None);
-    assert!(got.trouble && got.read.is_empty());
+    assert!(got.trouble.is_some() && got.read.is_empty());
     assert_eq!(got.questions, 3, "the time, below it, and the proof");
 
     // It has an event of a minute ago alone: each empty answer proves twice the time of the one before.
@@ -292,7 +293,10 @@ fn a_foreign_event_in_each_answer_hides_nothing_and_many_end_it() {
     r.foreign = true;
     let got = read(&mut r, w(TOP - 2_000, TOP), None);
     // No answer shows that nothing is under the oldest event.
-    assert_eq!((got.came.len(), got.trouble), (900, true));
+    assert_eq!(
+        (got.came.len(), got.trouble),
+        (900, Some(Reason::GaveOthers))
+    );
     assert_eq!(lacks(&r, &got, None), []);
 
     let mut reading = Reading::new(w(0, TOP), None, EVENTS, TOP);
@@ -304,16 +308,18 @@ fn a_foreign_event_in_each_answer_hides_nothing_and_many_end_it() {
 }
 
 /// The relay cannot give one event, and each answer that would have it has no end: only its second is lost.
-/// It shows its newest event alone, whatever is asked: that says of no other time that it is empty.
+/// It shows its newest events, whatever is asked: that says of no other time that it is empty, and the reading says why.
 #[test]
 fn a_relay_that_ignores_the_times_has_no_empty_time() {
     let events = (1..40).map(|n| (TOP - 60 * u64::from(n), 1, n));
-    let mut r = Relay::of(events.collect(), 1);
-    r.ignores = true;
-    for time in [w(0, TOP), w(0, TOP - 600)] {
+    let events: Vec<_> = events.collect();
+    for (time, cut) in [(w(0, TOP), 1), (w(0, TOP - 600), 1), (w(0, TOP), 30)] {
+        let mut r = Relay::of(events.clone(), cut);
+        r.ignores = true;
         let got = read(&mut r, time, None);
         assert_eq!(lacks(&r, &got, None), []);
-        assert!(got.trouble && got.questions < 60, "{}", got.questions);
+        assert!(got.questions < 60, "{}", got.questions);
+        assert_eq!(got.trouble, Some(Reason::GaveOthers));
     }
 }
 
@@ -328,7 +334,7 @@ fn a_question_that_breaks_is_halved_down_to_the_second() {
     let got = read(&mut r, time, None);
     let lost = r.events[1_700].0;
     assert_eq!(got.named, [lost]);
-    assert!(!got.trouble);
+    assert!(got.trouble.is_none());
     assert!(got.came.len() >= 2_999 && lacks(&r, &got, None).is_empty());
     assert!(got.questions < 200, "{} questions", got.questions);
 }
@@ -344,13 +350,13 @@ fn a_question_that_is_refused_is_asked_in_another_form() {
     let mut r = Relay::of(events.clone(), 500);
     r.refuses = (old, 0);
     let got = read(&mut r, time, None);
-    assert_eq!((got.came.len(), got.trouble), (3_000, false));
+    assert_eq!((got.came.len(), got.trouble), (3_000, None));
     assert!(got.questions < 15, "{}", got.questions);
 
     let mut r = Relay::of(events, 500);
     r.refuses = (old, old);
     let got = read(&mut r, time, None);
-    assert!(got.trouble && got.named.is_empty());
+    assert!(got.trouble.is_some() && got.named.is_empty());
     assert!(got.read.last().is_some_and(|w| w.t_from <= old));
     assert!(lacks(&r, &got, None).is_empty());
     assert!(got.questions < 15, "{}", got.questions);

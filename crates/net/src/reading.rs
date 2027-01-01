@@ -15,6 +15,7 @@ use std::mem;
 use std::sync::Arc;
 
 use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::reading::Reason;
 use bigbrotr_core::{EventId, Kind, Window};
 
 /// The events of one question (start value of the key).
@@ -98,6 +99,8 @@ pub struct Reading {
     /// The events of all answers before, those of the question and the others.
     events: usize,
     wrong: usize,
+    /// Those of `wrong` that are valid, but not of the question.
+    others: usize,
 }
 
 /// How far below `top` the next page goes.
@@ -228,6 +231,7 @@ impl Reading {
             largest: 0,
             events: 0,
             wrong: 0,
+            others: 0,
         };
         reading.next = reading.names();
         reading
@@ -301,6 +305,7 @@ impl Reading {
         };
         let in_time = asked.since.unwrap_or(0) <= created_at && created_at <= asked.until;
         if !in_time || !kind.is_none_or(is_of) {
+            self.others += 1;
             self.wrong();
             return Fate::Wrong;
         }
@@ -327,6 +332,16 @@ impl Reading {
     /// An event of the answer that is not valid: nothing that it states is used.
     pub fn wrong(&mut self) {
         self.came.wrong += 1;
+    }
+
+    /// Why it came to no end, if an answer that the relay broke off does not say it.
+    pub fn why(&self) -> Reason {
+        match self.ask {
+            _ if self.others > 0 && self.others * 2 > self.wrong => Reason::GaveOthers,
+            _ if self.is_wrong() => Reason::BadEvents,
+            Ask::Stuck => Reason::NoAnswer,
+            _ => Reason::GaveNothing,
+        }
     }
 
     /// Too many events were not valid, or not of the question.

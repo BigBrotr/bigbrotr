@@ -152,9 +152,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             let question = match reading.next() {
                 reading::Next::Ask(question) => question.clone(),
                 reading::Next::Done => return Ok(()),
-                reading::Next::Trouble if reading.is_wrong() => return Err(Reason::BadEvents),
-                reading::Next::Trouble => return Err(now.unwrap_or(Reason::GaveNothing)),
-                reading::Next::Stuck => return Err(last.unwrap_or(Reason::NoAnswer)),
+                reading::Next::Trouble if reading.is_wrong() => return Err(reading.why()),
+                reading::Next::Trouble => return Err(now.unwrap_or_else(|| reading.why())),
+                reading::Next::Stuck => return Err(last.unwrap_or_else(|| reading.why())),
             };
             let answer = self
                 .question(question, p, |seen| match seen {

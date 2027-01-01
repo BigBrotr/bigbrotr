@@ -634,7 +634,7 @@ SELECT looks_at, outcome, reason, count() AS readings FROM bb.readings WHERE rel
 | incomplete_created_at | Array(UInt64) | Seconds with more events than the relay shows in an answer: of these the reading says nothing. |
 | listed | Nullable(UInt32) | How many ids the relay listed (NIP-77); NULL: it gave no list; 0: its lists were empty. |
 | outcome | Enum8('complete' = 1, 'interrupted' = 2, 'refused' = 3, 'open' = 4) | complete: it got to its end; refused: the relay said no; open: no end was seen, as it goes on or the program was killed. What it read up to ended_at counts all the same. |
-| reason | Nullable(String) | Why it ended before all was read: a word of NIP-01 that the relay sent, or one of ours (connection-lost, no-answer, gave-nothing, too-old, too-large, bad-events, turn-ended, our-limit, program-stopped, lost-in-restore). |
+| reason | Nullable(String) | Why it ended before all was read: a word of NIP-01 that the relay sent, or one of ours (connection-lost, no-answer, gave-nothing, gave-other-events, too-old, too-large, bad-events, turn-ended, our-limit, program-stopped, lost-in-restore). |
 | events_received | UInt64 | Events of the answers. |
 | copies_compared | UInt64 | Copies known before of which it says whether they are still found. |
 | events_rejected | Map(String, UInt32) | Events that were not stored, by reason. |

@@ -179,7 +179,7 @@ fn bad_relays(corpus: &[Event]) -> Vec<Bad> {
         bad("empty", Hostile::EmptyAnswer, Some(Reason::GaveNothing)),
         Bad {
             // Its lists are good, and the events come by their ids.
-            ends: [Some(Reason::BadEvents), None],
+            ends: [Some(Reason::GaveOthers), None],
             ..bad("ignores until", Hostile::IgnoreUntil, None)
         },
         bad(
