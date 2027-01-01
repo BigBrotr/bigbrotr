@@ -81,8 +81,7 @@ const MACHINE: Machine = Machine {
 };
 
 /// The database `t_<unix>_<random>` in both engines, and the ClickHouse users of a number (`Number`). `Drop` removes
-/// everything whose name starts with that name, so the pair and its companions (`<name>_seeds` of `gates/seeds/build`), the
-/// grants on them, and the users of the number, never a shared user or a role. Then it removes a few leftovers of killed
+/// everything whose name starts with that name, so the pair, the grants on it, and the users of the number, never a shared user or a role. Then it removes a few leftovers of killed
 /// tests (`leftovers`). All that is done before it returns with no runtime around it, before the runtime ends inside one
 /// (`Removal`). It holds two PostgreSQL connections, one of them for the number, and one ClickHouse client; the admin
 /// connections live only while the pair is made or removed. So a test holds at most 3 connections of PostgreSQL and 2 of
@@ -1730,8 +1729,7 @@ const AT_ONCE: usize = 4;
 const LOCK: i64 = 0x6262_7465_7374_6b74;
 
 /// Removes leftovers of killed tests, which had no `Drop`: the users of up to `AT_ONCE` numbers that no test holds, and,
-/// of up to `AT_ONCE` pairs that are older than `LEFT_AFTER_S` at `now_s`, the pair, its companions and the grants on
-/// them. A pair whose PostgreSQL database has a client is at work, whatever its age, and stays; so does one that
+/// of up to `AT_ONCE` pairs that are older than `LEFT_AFTER_S` at `now_s`, the pair and the grants on it. A pair whose PostgreSQL database has a client is at work, whatever its age, and stays; so does one that
 /// ClickHouse shows in use (`in_use`).
 ///
 /// Every `TempDb` on the shared servers calls it at its end, on what its own removal read, so with nothing left it does
@@ -1752,12 +1750,12 @@ async fn leftovers(
         .chain(there.postgres.iter().map(|(d, _)| d))
         .chain(there.grants.iter().map(|(d, _)| d))
         .chain(there.policies.iter().map(|(d, ..)| d))
-        .filter_map(|d| pair_of_database(d))
-        .filter(|pair| **pair < *new)
+        .map(String::as_str)
+        .filter(|d| is_pair(d) && **d < *new)
         .collect();
     let at_work = there.postgres.iter().filter(|(_, client)| *client);
-    for pair in at_work.filter_map(|(d, _)| pair_of_database(d)) {
-        old.remove(pair);
+    for (pair, _) in at_work {
+        old.remove(pair.as_str());
     }
     if old.is_empty() && there.left.is_empty() {
         return Ok(());
@@ -1795,7 +1793,7 @@ async fn leftovers(
     let start = usize::try_from(random).unwrap_or(0) % old.len();
     let tried = AT_ONCE.min(old.len());
     for pair in old.iter().cycle().skip(start).take(tried) {
-        let left = there.of(|d| pair_of_database(d) == Some(pair));
+        let left = there.of(|d| d == *pair);
         let removed = match in_use(ch, pair, since).await {
             Ok(true) => Ok(()),
             Ok(false) => left.remove(ch, pg, Whose::Left).await,
@@ -1809,8 +1807,8 @@ async fn leftovers(
 }
 
 /// Whether a query or a merge runs in a ClickHouse database of `pair`, or one has a part made or a SELECT ended after
-/// `since` (only a SELECT: a killed test leaves the CREATE and the GRANT of its own in the log). A harness of `gates/`
-/// has a database of such a name in ClickHouse only, so no client in PostgreSQL shows that it is at work.
+/// `since` (only a SELECT: a killed test leaves the CREATE and the GRANT of its own in the log). A pair can
+/// be there in ClickHouse only, so no client in PostgreSQL shows that it is at work.
 async fn in_use(ch: &clickhouse::Client, pair: &str, since: u64) -> Result<bool, String> {
     ch.query(
         "SELECT count() > 0 FROM (SELECT 1 FROM system.processes WHERE startsWith(current_database, ?) \
@@ -1833,25 +1831,16 @@ async fn in_use(ch: &clickhouse::Client, pair: &str, since: u64) -> Result<bool,
     .map_err(|e| e.to_string())
 }
 
-/// The pair of a database: the database itself, or the one that it is a companion of (`gates/seeds/build` makes them).
-fn pair_of_database(name: &str) -> Option<&str> {
-    pair(name, &["", "_seeds"])
-}
-
-/// The `t_<unix>_<hex>` in `name`, when `name` as a whole is that with one of `suffixes`: 10 digits, the unix seconds
-/// of today, then lower-case hex digits. `None` for every other name.
-fn pair<'a>(name: &'a str, suffixes: &[&str]) -> Option<&'a str> {
-    let whole = |pair: &&str| {
-        let parts = pair.strip_prefix("t_").and_then(|p| p.split_once('_'));
-        parts.is_some_and(|(unix, hex)| {
-            unix.len() == 10
-                && unix.bytes().all(|b| b.is_ascii_digit())
-                && !hex.is_empty()
-                && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        })
-    };
-    let mut without = suffixes.iter().filter_map(|s| name.strip_suffix(s));
-    without.find(whole)
+/// Whether `name` as a whole is the name of a pair, `t_<unix>_<hex>`: 10 digits, the unix seconds of today, then
+/// lower-case hex digits.
+fn is_pair(name: &str) -> bool {
+    let parts = name.strip_prefix("t_").and_then(|p| p.split_once('_'));
+    parts.is_some_and(|(unix, hex)| {
+        unix.len() == 10
+            && unix.bytes().all(|b| b.is_ascii_digit())
+            && !hex.is_empty()
+            && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
 
 /// The document `doc` without `cost`, to compare it with another answer to the same question: no two of them take the

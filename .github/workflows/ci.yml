@@ -1,291 +1,153 @@
-# Tier 3: hosted CI, only for what the development host cannot do. The model: docs/7-speed.md
-# of the playbook, "Two branches". Every test runs on Linux amd64; a push run
-# also builds and tries the image on Linux arm64. So this adds a clean runner, a cold build, the release artefact, the
-# image and the advisories.
-# - Push to dev: every job, but for the tests and the checks of a tree that a green train run proved: a merge makes
-#   the tree of the train, so its push run would repeat them (job "changed"). Never on a pull request: a merge needs
-#   the commit status "gate/full", which tools/merge-train writes after the gate of its train. No other
-#   workflow runs tests. A branch that wants every test before its train is pushed as train/try-<PR> and started by
-#   the service of the owner: gh workflow run ci.yml --ref train/try-<PR>. It gets the jobs of a train. It
-#   merges nothing by itself; the train takes it as its gate when it has the same tree.
-# - The gate of a merge train: tools/merge-train pushes the train (dev plus the squash of each ready PR) as a branch
-#   train/<id> and starts this workflow on it (workflow_dispatch); the conclusion of the run is the verdict
-#   (docs/spec/code.md#ci). A run of a branch train/* has the jobs tests and checks, so every test and check of
-#   tools/gate full. It has the job release-build only when the train changes a file of the
-#   list of the job "changed": the job takes longer than any share. A push run of dev has it, so the newest push run
-#   that no later push cancels shows an image that a train broke. It has no job long (a new advisory is no fault of a
-#   PR), no fuzz, no artefact, no image push, no cache save and no reporter issue of a failed job (the issue of a
-#   flaky test: yes). Each branch is its own concurrency group and a workflow_dispatch run cancels nothing: a train
-#   run and the push run of dev do not cancel each other.
-# - The full gate in parallel jobs (docs/spec/code.md#ci): "tests", a matrix of N shares of the test binaries
-#   (tools/gate tests --part I/N, each on its own runner and engines; N is the length of the list part, and lives
-#   only here), and "checks" (tools/gate checks: full without the tests, then the tests of the site, docs/guide/test).
-# - The result of a run is its conclusion on GitHub: success when no job failed. No job sums the others: it would wait
-#   for a runner after the last test, minutes when the 20 of the plan are busy. So a job that hangs must fail, not end
-#   as cancelled: each long step has a timeout-minutes of its own, which fails its job; the one of the job is longer.
-# - The runners (20 on the plan, one queue for the whole organization, in the order of the jobs) are the limit, not the
-#   seconds of a job: each new job costs about 130 s before its first test. Hence 8 shares.
-#   The size rule: the longest job of a run on a slow runner (1.3 times the time of a fast one), plus "changed",
-#   stays under 600 s. When it breaks and the longest job is a share, the list part grows, here only, and only when
-#   "tools/gate tests --list N+1" prints a lower largest weight than "--list N"; else the finding goes to the issue
-#   of the test cost of that unit or job.
-# - The time of a run is the time of its longest job, so no job waits where it can work: "release-build" runs what
-#   needs no image beside the image build (its job), and its two checks of the image at the same time. In a push run
-#   alone "candidate" waits for "release-build" and "arm64", because one image name holds both machines.
-# - The time of the tests (docs/spec/code.md#test-budget): on a runner tools/gate stops a test at 240 s, and that
-#   test has failed; each share prints its test seconds and its 10 slowest tests before its last line.
-# - A push run of dev goes on to its end, and the newest push waits for it (concurrency group: GitHub keeps one run and
-#   one that waits, and a newer push takes the place of the one that waits). A push that cancelled the run before it
-#   left dev with no image and no site while trains followed each other: a train took 16 min and a push run 16 to
-#   22 min, so none ended (2026-12-24, 11:42 to 12:35 UTC: 0 of 5). The merge train merges its PRs one by one, so
-#   a train of N is N pushes in some seconds: job "changed" ends the run of a commit that is no longer the tip of dev.
-#   A cancelled run is no green run and does not count (--status success).
-# - Nightly: the same jobs only when the head of dev has no push run that is green or still runs (job "changed"), and
-#   always the known advisories (job "long"), which change with no push. The fuzz targets on Sunday alone, one job per
-#   target, at most 5 at a time: GitHub starts a schedule hours late (03:17 came at 10 to 11 UTC on each day from
-#   2026-12-26 to 2026-12-30), and 18 targets take 5 of the 20 runners for two hours of the working day.
-# - By hand, on one branch that is not train/*: gh workflow run ci.yml --ref BRANCH (every job, and the fuzz targets)
-# tools/promote moves main to a commit whose push run is green; the artefact of that run is
-# the release artefact. A green push run publishes the site from its artefact (pages.yml). Each failed job opens one
-# reporter issue "ci/JOB failed" with the suspects (the commits of dev that main does not have), or adds a
-# comment to the open one. The fix PR says "Closes #N". A red dev stops no merge; main waits at the last
-# green commit.
-# A flaky test (docs/spec/code.md#flaky): the shares run each failed test once more (tools/gate). A test that fails
-# twice is red. A test that fails and then passes is flaky: the share stays green, prints "flaky: <test>", and the
-# share opens one issue "flaky: <test>" with the label correctness, or adds a comment to the open one, also
-# for a run of a branch train/*. No other retry: never a loop, never a second run of a job to get green.
-# A timeout-minutes ends a job that hangs, never a slow one: 2 to 3 times the slowest run seen, a cold build included
-# (three trains of 2026-12-23 ran out of tight limits with no red test). One test that hangs ends after 240 s (tools/gate). A step that needs the network is
-# retried once.
-# Action tags: checkout and upload-artifact from the playbook template (checked there on
-# 2026-12-05); rust-cache v2 and install-action v2 (checked on GitHub on 2026-12-09).
+# What a commit has to pass, on machines of GitHub.
+# - Each push of dev and of next, and a branch by hand (gh workflow run ci.yml --ref BRANCH): the tests in six shares, the
+#   checks, and the image, on which a person's installation is made and started. "gate" is green when they all are.
+#   The image is the longest; a share compiles for some 110 s and tests for some 240 s (1 January 2027).
+# - Each night, when dev has a commit that no night has seen, or by hand (-f night=true): the image as a release builds it,
+#   on both machines, published as dev-COMMIT; the same source one migration later; the counts in other worlds.
+#   Each night the known advisories, which change with no commit.
+# - Each Sunday, or by hand (-f fuzz=true): each fuzz target for 25 minutes.
+# Most jobs run the code of every dependency. So their token can only read, and the one job that publishes compiles nothing.
 name: ci
 
 on:
   push:
-    branches: [dev]
+    branches: [dev, next]
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
+    inputs:
+      night: {description: The jobs of a night in place of those of a push, type: boolean, default: false}
+      fuzz: {description: The fuzz targets in place of those of a push, type: boolean, default: false}
 
+# A newer push of next takes the place of the run before it. A run of dev goes on to its end: the site is built from it.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: false
+  group: ci-${{ github.event_name }}-${{ github.ref }}-${{ inputs.night }}-${{ inputs.fuzz }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 permissions:
-  actions: read          # job changed reads the push runs
   contents: read
-  issues: write
-  packages: read         # most jobs run the code of every dependency: only a job that says so itself can write an image
 
 env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  # What the run has to do. An answer that GitHub does not give means the job runs: never less by doubt.
-  # - tests and release: false for a scheduled run whose commit has a push run that is green or not at its end.
-  # - tests: false for a push run whose tree is the tree of a green train run: the jobs tests and checks passed on it.
-  # - release: false for a train that changes no file of the list below: what the image is built with, what the job
-  #   reads, and the sources of the dial guard, whose rule in a release build no other job checks. The other sources of
-  #   the crates are left out by choice, although the image is built from them: they change in almost every train, and
-  #   the shares compile and test them. What only the image can show there (an include_str! of a file that the
-  #   Dockerfile does not copy, code of a release build alone) turns the push run of dev red after the merge. A train
-  #   with no changed file is dev alone, which a red train asks for: it has the job. The compare of GitHub names at
-  #   most 300 files: a train with so many has the job.
-  # - A run whose branch train/* is gone ends itself. GitHub can leave a run with no job for many minutes and take no
-  #   cancel for it (52438912860 and 52447870257, 2026-12-29); tools/merge-train starts another one and deletes the
-  #   branch. The first one woke up later and held runners for work that was merged.
-  changed:
+  plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 3
     permissions:
-      actions: write       # it ends its own run; the job runs no code of the repository
+      actions: read
       contents: read
     outputs:
-      tests: ${{ steps.check.outputs.tests }}
-      release: ${{ steps.check.outputs.release }}
+      push: ${{ steps.plan.outputs.push }}
+      night: ${{ steps.plan.outputs.night }}
+      machines: ${{ steps.plan.outputs.machines }}
+      fuzz: ${{ steps.plan.outputs.fuzz }}
     steps:
-      - id: check
-        name: The jobs that this run needs
+      - uses: actions/checkout@v7
+      - id: plan
+        name: What this run does
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          NIGHT: ${{ inputs.night }}
+          FUZZ: ${{ inputs.fuzz }}
         run: |
-          tests=true release=true
-          case "$GITHUB_EVENT_NAME $GITHUB_REF" in
-            schedule*)
-              push=$(gh run list --workflow ci.yml --branch dev --event push --commit "$GITHUB_SHA" --json status,conclusion \
-                --jq 'any(.[]; .status != "completed" or .conclusion == "success")') || push=
-              [ "$push" != true ] || tests=false release=false ;;
-            push*)
-              behind=$(gh api "repos/$GH_REPO/compare/$GITHUB_SHA...dev" --jq .status) || behind=
-              if [ "$behind" = ahead ] && gh run cancel "$GITHUB_RUN_ID"; then  # dev is ahead of this commit; an old answer says "behind"
-                echo "dev has a newer commit: its run takes the place of this one"
-                sleep 60  # the cancel ends this step
-              fi
-              tree() { gh api "repos/$GH_REPO/git/commits/$1" --jq .tree.sha; }  # also of a deleted branch train/*
-              mine=$(tree "$GITHUB_SHA") || mine=
-              trains=$(gh run list --workflow ci.yml --event workflow_dispatch --status success --limit 20 --json headSha,headBranch \
-                --jq '.[] | select(.headBranch | startswith("train/")) | .headSha') || trains=
-              for train in $trains; do  # the newest first
-                if [ -n "$mine" ] && [ "$(tree "$train")" = "$mine" ]; then echo "the green train run of $train has this tree"; tests=false; break; fi
-              done ;;
-            *" refs/heads/train/"*)
-              if gh api "repos/$GH_REPO/git/ref/${GITHUB_REF#refs/}" 2>&1 > /dev/null | grep -q 'HTTP 404' && gh run cancel "$GITHUB_RUN_ID"; then
-                echo "the branch of this run is gone: nobody waits for its verdict"
-                sleep 60  # the cancel ends this step
-              fi
-              files=$(gh api "repos/$GH_REPO/compare/dev...$GITHUB_SHA" --jq '.files[] | .filename, .previous_filename // empty') || files=Dockerfile
-              [ -z "$files" ] || [ "$(echo "$files" | wc -l)" -ge 300 ] || echo "$files" | grep -E \
-                -e '^(Dockerfile|\.dockerignore|Cargo\.lock|rust-toolchain\.toml|compose\.yaml|\.github/workflows/ci\.yml)$' \
-                -e '^(\.cargo|config|migrations|deploy|crates/net/src|crates/bigbrotr/(src/install|tests/deploy))/' -e '(^|/)(Cargo\.toml|build\.rs)$' || release=false ;;
-          esac
-          printf '%s\n' "tests=$tests" "release=$release" | tee -a "$GITHUB_OUTPUT"
+          push=true night=false fuzz='[]'
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            push=false
+            seen=$(gh run list --workflow ci.yml --event schedule --status success --commit "$GITHUB_SHA" --json databaseId --jq length)
+            [ "$seen" != 0 ] || night=true
+            [ "$(date -u +%u)" != 7 ] || FUZZ=true
+          elif [ "$NIGHT" = true ]; then
+            push=false night=true
+          fi
+          if [ "$FUZZ" = true ]; then
+            push=false
+            fuzz=$(printf '%s\n' crates/*/fuzz/fuzz_targets/*.rs | jq -Rsc 'split("\n")[:-1] | map(split("/") | {crate: .[1], target: (.[4] | rtrimstr(".rs"))})')
+          fi
+          machines='[{"machine":"amd64","runner":"ubuntu-latest"}]'
+          [ "$night" = false ] || machines='[{"machine":"amd64","runner":"ubuntu-latest"},{"machine":"arm64","runner":"ubuntu-26.04-arm"}]'
+          printf '%s\n' "push=$push" "night=$night" "machines=$machines" "fuzz=$fuzz" | tee -a "$GITHUB_OUTPUT"
 
-  # Shares 1 to N of the test binaries of tools/gate full, each unit in exactly one share (tools/gate tests --list N).
-  # nextest stops one test at 240 s, so the timeout of the step stops only a share that hangs outside a test.
   tests:
-    needs: changed
-    if: needs.changed.outputs.tests != 'false'
+    needs: plan
+    if: needs.plan.outputs.push == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8]
+        part: [1, 2, 3, 4, 5, 6]
     name: tests ${{ matrix.part }}/${{ strategy.job-total }}
-    # The failed tests of each share: the job report reads their lane. The jobs of a matrix share one set of outputs, so
-    # each share writes the output of its own number: one line per number of the list part.
-    outputs:
-      failed_1: ${{ steps.failed.outputs.failed_1 }}
-      failed_2: ${{ steps.failed.outputs.failed_2 }}
-      failed_3: ${{ steps.failed.outputs.failed_3 }}
-      failed_4: ${{ steps.failed.outputs.failed_4 }}
-      failed_5: ${{ steps.failed.outputs.failed_5 }}
-      failed_6: ${{ steps.failed.outputs.failed_6 }}
-      failed_7: ${{ steps.failed.outputs.failed_7 }}
-      failed_8: ${{ steps.failed.outputs.failed_8 }}
+    permissions:
+      contents: read
+      issues: write          # for an unstable test
     steps:
       - uses: actions/checkout@v7
-      # The tests start images that are not on the runner (the two engines, Caddy, SeaweedFS, Prometheus, Tor). Docker asks
-      # the mirror first, and Docker Hub when the mirror does not answer or does not have the image. The engines come by
-      # tag, so there the mirror says which build of the tag it is; the others are pinned by digest. Docker Hub alone
-      # answered 403 (2026-12-24) and 502 (2026-12-28).
+      # The tests start images that are not on the runner. Docker asks the mirror first, and Docker Hub when the mirror has
+      # no answer: Docker Hub alone answered 403 and 502 (24 and 28 December 2026).
       - name: A mirror of Docker Hub
-        timeout-minutes: 3
         run: |
           file=/etc/docker/daemon.json
           old=$(sudo cat "$file" 2> /dev/null || echo '{}')
           jq '."registry-mirrors" = ["https://mirror.gcr.io"]' <<< "$old" | sudo tee "$file"
           sudo systemctl restart docker
-          docker info --format '{{.RegistryConfig.Mirrors}}'
-      - id: profile                           # the build profiles, which the action's own hash does not read
-        run: echo "key=$(awk '/^\[/ { p = /^\[profile/ } p' Cargo.toml | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
-      - uses: Swatinem/rust-cache@v2          # dependencies only, keyed on Cargo.lock and the toolchain
+      # The dependencies alone. The job "caches" keeps them; its comment says what the number is.
+      - uses: Swatinem/rust-cache@v2
         with:
-          # With the profiles, not the whole Cargo.toml: after any other change the last entry of dev is restored,
-          # and only the new dependencies are compiled (170 to 280 s more a share without it, 2026-12-23).
-          shared-key: workspace-${{ steps.profile.outputs.key }}   # each share needs the same dependencies; the job caches saves them
+          shared-key: tests-1
           save-if: false
-      # The test runner of the gate (tools/gate): a prebuilt binary, not a build from source. The version of the
-      # development host on 2026-12-20: tools/gate and tools/merge-train read its lines, and each fails loudly on a
-      # line that it does not know (a red gate, a log that is not read).
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.154
-      # The tests of the export read its files with DuckDB, as a reader does (the version of the development host), and
-      # the tests of a full disk make a small one in a namespace of their own, which Ubuntu refuses to a plain user.
-      # No test passes for want of either.
-      - name: DuckDB, and namespaces for the tests of a full disk
-        timeout-minutes: 3
+      # The tests of the export read its files with DuckDB, as a reader does, and those of a full disk make a small one in a
+      # namespace of their own, which Ubuntu refuses to a plain user.
+      - name: DuckDB, and namespaces
         run: |
           curl -fsSL --retry 3 -o /tmp/duckdb.tar.gz https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-cli-linux-amd64.tar.gz
           echo "b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca  /tmp/duckdb.tar.gz" | sha256sum -c -
           sudo tar -xzf /tmp/duckdb.tar.gz -C /usr/local/bin duckdb
-          duckdb --version
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Share ${{ matrix.part }}/${{ strategy.job-total }} of the test binaries, on engines of its own, with no status
+      - name: The tests of this share
         timeout-minutes: 40
-        env:
-          GATE_TARGET_DIR: ${{ github.workspace }}/target
-          SEED: ${{ github.event_name == 'schedule' && github.run_id || '' }}   # other worlds each night (crates/jobs/tests/counts.rs)
-        run: |
-          git config --global user.name ci && git config --global user.email ci@example.com
-          tools/gate tests --part ${{ matrix.part }}/${{ strategy.job-total }}
-      # The self-tests of the seed list tool, on the engines that the share left up: the tool is a workspace of its own, so
-      # no other job runs it, and a new key of docs/spec/census.md#seeds or a new column of the record would break it
-      # with no red run.
-      - name: The self-tests of the seed list tool
-        if: matrix.part == 1
-        timeout-minutes: 10
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target/seeds
-          BB_SCRATCH: ${{ runner.temp }}
-        run: for c in candidates cdn build pass; do "gates/seeds/$c" --self-test || exit 1; done
-      # On hosted CI the gate prints its whole log as it is written: a share that hangs or is cancelled shows its last
-      # tests (nextest names a test at each 30 s that it runs, and stops it at 240 s), and each share the seconds of
-      # each test, the input of tools/gate weights and tools/gate budget.
-      - id: failed
-        name: The failed tests of the share, a hint for the Lane line of "ci/tests failed"
-        if: failure()
-        run: |
-          { echo "failed_${{ matrix.part }}<<END_OF_FAILED"; [ ! -f .git/gate-tests.log ] || tools/gate failed || true; echo END_OF_FAILED; } >> "$GITHUB_OUTPUT"
-      # A flaky test (failed, then passed on the one retry): on dev and on a branch train/*, also in a green run: the gates
-      # of the merges are where most tests run, and a test that is flaky there is flaky on dev. For a try
-      # (train/try-*) too: when it is green its pull requests land with no other run, so no later run names the test. The
-      # issue names the branch, and the change of that branch can be the cause. Not for a run by hand on another branch. In the share, not in a job of its own: about 1 train in
-      # 4 has a flaky test, and that job would wait for a runner before the train could merge. An outage of GitHub here
-      # makes no share red. Also after a red share. No log: the gate ended before its tests.
-      - name: One issue per flaky test
-        if: ${{ !cancelled() && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/train/')) }}
+        run: tools/gate tests ${{ matrix.part }}/${{ strategy.job-total }}
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: junit-${{ matrix.part }}
+          path: target/nextest/ci/junit.xml   # tools/gate weights reads them
+          retention-days: 14
+      # A test that failed and then passed is no red run, and no secret either.
+      - name: One issue for each unstable test
+        if: ${{ !cancelled() && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/next') }}
         continue-on-error: true
-        timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          FLAKY: "This test failed and then passed on its one retry (docs/spec/code.md#flaky): ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} at ${{ github.sha }} (${{ github.event_name }}, ${{ github.ref_name }}). The log of its share has the output of the failed try. Find the cause and remove it; a longer timeout or a retry in the test is no fix."
+          BODY: "It failed and then passed on its one retry: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} at ${{ github.sha }} (${{ github.ref_name }}). Find the cause: a longer wait or a retry in the test is no repair."
         run: |
-          [ -f .git/gate-tests.log ] || exit 0
-          # The open issues by the list of the label, not by a search: a search does not find an issue of a few seconds ago.
-          tools/gate flaky | { grep . || true; } | sort -u | while IFS= read -r test; do
-            title="flaky: $test"
+          tools/gate unstable target/nextest/ci/junit.xml | while IFS= read -r test; do
+            title="unstable: $test"
             n=$(gh issue list --state open --label correctness --limit 500 --json number,title < /dev/null | jq -r --arg title "$title" 'map(select(.title == $title)) | .[0].number // empty')
-            if [ -n "$n" ]; then gh issue comment "$n" --body "$FLAKY" < /dev/null
-            else
-              gh issue create --title "$title" --label correctness --body "$FLAKY" < /dev/null
-            fi
+            if [ -n "$n" ]; then gh issue comment "$n" --body "$BODY" < /dev/null; else gh issue create --title "$title" --label correctness --body "$BODY" < /dev/null; fi
           done
 
-  # The gate: 124 to 230 s, about 400 s on a slow runner with a cold clippy. Then the site: the
-  # binary 126 s, and its tests.
   checks:
-    needs: changed
-    if: needs.changed.outputs.tests != 'false'
+    needs: plan
+    if: needs.plan.outputs.push == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 57
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
-      - id: profile                           # the build profiles, which the action's own hash does not read
-        run: echo "key=$(awk '/^\[/ { p = /^\[profile/ } p' Cargo.toml | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@v2
         with:
-          # With the profiles, not the whole Cargo.toml: after any other change the last entry of dev is restored,
-          # and only the new dependencies are compiled (170 to 280 s more a share without it, 2026-12-23).
-          shared-key: checks-${{ steps.profile.outputs.key }}   # clippy builds other artefacts than cargo test
+          shared-key: checks-1        # the lints build other files than the tests
           save-if: false
-      - name: The full gate without the tests, with no status
-        timeout-minutes: 30
-        env:
-          GATE_TARGET_DIR: ${{ github.workspace }}/target
-        run: |
-          git config --global user.name ci && git config --global user.email ci@example.com
-          tools/gate checks
-      # The site, before a merge: its tests need the binary of the same commit, whose texts and addresses they read. They
-      # were in pages.yml alone, after the merge, and a green train stopped the site of dev (#2978). Here, as this job is
-      # the shortest that each train has. The second cache holds the dependencies as cargo build needs them, not clippy.
+      - name: The format, the lints and the scripts
+        timeout-minutes: 25
+        run: tools/gate checks
+      # The site reads the texts and the addresses of the binary of the same commit.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: workspace-${{ steps.profile.outputs.key }}
+          shared-key: tests-1
           save-if: false
       - id: mdbook
         run: |
@@ -293,172 +155,104 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: mdbook@${{ steps.mdbook.outputs.version }}
-      - name: The tests of the site build and of docs/guide/check, in four parts at the same time
+      - name: The site, in four parts at the same time
         timeout-minutes: 20
         env:
           BIGBROTR_BIN: ${{ github.workspace }}/target/debug/bigbrotr
           TMPDIR: ${{ runner.temp }}
         run: |
-          # The test of the offline build needs an unprivileged network namespace, which AppArmor of the runner refuses.
-          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0   # one test builds the site with no network
           BIGBROTR_BUILD_COMMIT=$GITHUB_SHA cargo build --locked --bin bigbrotr
-          # By turns, as the slow tests of a class stand side by side: 105 s in place of 333 s on the development host.
-          docs/guide/test --list > "$RUNNER_TEMP/site-tests"
-          for i in 0 1 2 3; do
-            docs/guide/test -v $(awk "NR % 4 == $i" "$RUNNER_TEMP/site-tests") > "$RUNNER_TEMP/site-$i.log" 2>&1 &
+          python3 docs/guide/test --list > "$TMPDIR/tests"
+          for i in 0 1 2 3; do  # by turns: the slow tests stand side by side
+            python3 docs/guide/test -v $(awk "NR % 4 == $i" "$TMPDIR/tests") > "$TMPDIR/site-$i.log" 2>&1 &
           done
           red=0; for i in 0 1 2 3; do wait -n || red=1; done
-          ran=$(sed -n 's/^Ran \([0-9]*\) tests\{0,1\} .*/\1/p' "$RUNNER_TEMP"/site-?.log | awk '{ n += $1 } END { print n + 0 }')
-          echo "$ran of $(wc -l < "$RUNNER_TEMP/site-tests") tests"
-          # The merge train puts the end of this step on the PR: the failed tests stand there.
-          [ "$red" = 0 ] || sed -n '/^\(FAIL\|ERROR\): /,/^Ran /p' "$RUNNER_TEMP"/site-?.log
-          [ "$ran" = "$(wc -l < "$RUNNER_TEMP/site-tests")" ] && [ "$ran" -gt 0 ] && exit "$red"
-      - name: What the tests of the site said, also when one of them hangs
-        if: ${{ !cancelled() }}
-        run: tail -n +1 "$RUNNER_TEMP"/site-?.log || true
+          ran=$(sed -n 's/^Ran \([0-9]*\) tests\{0,1\} .*/\1/p' "$TMPDIR"/site-?.log | awk '{ n += $1 } END { print n + 0 }')
+          [ "$red" = 0 ] || cat "$TMPDIR"/site-?.log
+          echo "$ran of $(wc -l < "$TMPDIR/tests") tests"
+          [ "$ran" = "$(wc -l < "$TMPDIR/tests")" ] && [ "$ran" -gt 0 ] && exit "$red"
 
-  # The dependencies of the jobs above, saved for every later run of the branch: of dev, whose push run may skip those jobs,
-  # and of next, whose Cargo.lock is another one (with the cache of dev a share compiled for 290 to 380 s, with its own
-  # for 98 to 122 s). With an entry for the key (a full match) the job restores it and ends; without one it builds what its
-  # key holds, and rust-cache saves it at the end of the job.
+  # What the jobs above would compile again each time: the dependencies, for each Cargo.lock. A run that finds them ends
+  # here; else it compiles them and keeps them. GitHub gives a branch its own and those of dev. The key does not know the
+  # build profiles of Cargo.toml: who changes them for a dependency raises its number here and above.
   caches:
-    if: github.event_name == 'push' || github.ref == 'refs/heads/train/try-next'
+    needs: plan
+    if: needs.plan.outputs.push == 'true' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/next')
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - key: workspace
-            build: cargo test --workspace --locked --no-run
-          - key: checks
-            build: tools/gate fast
+          - {key: tests-1, build: cargo test --workspace --locked --no-run}
+          - {key: checks-1, build: "cargo clippy --workspace --all-targets --locked"}
     name: caches ${{ matrix.key }}
     steps:
       - uses: actions/checkout@v7
-      - id: profile                           # the build profiles, which the action's own hash does not read
-        run: echo "key=$(awk '/^\[/ { p = /^\[profile/ } p' Cargo.toml | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
       - id: cache
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ${{ matrix.key }}-${{ steps.profile.outputs.key }}   # the names that the other jobs restore
-          cache-on-failure: false
-      - name: Build what the cache holds
-        if: steps.cache.outputs.cache-hit != 'true'
-        timeout-minutes: 30
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          shared-key: ${{ matrix.key }}
+      - if: steps.cache.outputs.cache-hit != 'true'
         run: ${{ matrix.build }}
 
-  # One release build: the image, and in the same builder the target binary, the artefact. No Docker cache: what this job
-  # builds is what a release builds, but in a train, whose image nobody installs: the profile "train" of Cargo.toml.
-  # The job is the image build, and nothing waits for it that needs no image (docs/spec/code.md#release-build-time).
-  release-build:
-    needs: changed
-    if: needs.changed.outputs.release != 'false'
-    runs-on: ubuntu-latest
-    # Above the sum of the limits of its steps, so that a step that hangs fails the job. The slowest run seen: 1,379 s.
-    timeout-minutes: 98
-    permissions:
-      contents: read          # it runs the build scripts of every dependency, and publishes nothing: "candidate" does
+  # A person installs this build. For a push the build is the quick one (the profile "quick" of Cargo.toml); at night it is
+  # the one of a release, on both machines.
+  image:
+    needs: plan
+    if: needs.plan.outputs.push == 'true' || needs.plan.outputs.night == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.machines) }}
+    name: image ${{ matrix.machine }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     env:
-      IMAGE: 127.0.0.1:5000/bigbrotr/bigbrotr:dev-${{ github.sha }}
       BUILDX_NO_DEFAULT_ATTESTATIONS: 1     # as in release.yml
-      PROFILE: ${{ startsWith(github.ref, 'refs/heads/train/') && 'train' || 'release' }}  # Cargo.toml
+      PROFILE: ${{ needs.plan.outputs.night == 'true' && 'release' || 'quick' }}
     steps:
       - uses: actions/checkout@v7
-      # 637 to 893 s in 15 green runs of dev on 2026-12-27; a limit of 15 min cut three healthy builds that day (#2884).
-      - name: The release image and its binary; beside the build the images of the engines
+      - name: The image, and beside it the images of the engines
         timeout-minutes: 45
         run: |
-          crates/bigbrotr/tests/deploy/pull-engines & engines=$!
-          build() { docker build --progress=plain --build-arg PROFILE --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} "$@" .; }
-          build --label org.opencontainers.image.revision=${{ github.sha }} -t "$IMAGE-runtime"
-          build --target binary --output type=local,dest=release
-          wait "$engines"
-          release/bigbrotr --version
-      - uses: actions/upload-artifact@v7
-        if: ${{ !startsWith(github.ref, 'refs/heads/train/') }}  # the artefact of a train is never read: the push run of dev builds it again
+          grep -hoE '(clickhouse/clickhouse-server|postgres):[^ ]+' crates/bigbrotr/src/install/compose.yaml | xargs -P 2 -n 1 docker pull --quiet & engines=$!
+          docker build --progress=plain --build-arg PROFILE --build-arg BIGBROTR_BUILD_COMMIT="$GITHUB_SHA" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" -t bigbrotr:${{ matrix.machine }} .
+          wait "$engines" || true             # the installation pulls what is not there
+          deploy/build-image bigbrotr:${{ matrix.machine }} bigbrotr:ci
+      - name: A new installation starts, answers, and dials no address of its own machine
+        timeout-minutes: 10
+        run: crates/bigbrotr/tests/deploy/install-check bigbrotr:ci
+      - if: github.ref == 'refs/heads/dev' || needs.plan.outputs.night == 'true'
+        run: docker save --output image.tar bigbrotr:${{ matrix.machine }}
+      # Of a push of dev for the site, of a night for the job "publish".
+      - if: github.ref == 'refs/heads/dev' || needs.plan.outputs.night == 'true'
+        uses: actions/upload-artifact@v7
         with:
-          name: bigbrotr-linux-amd64
-          path: release/bigbrotr
-      # An image has its digest from a push, so the images of this job go to a registry on this runner.
-      - name: The registry, and the image of the tag
-        timeout-minutes: 3
-        run: |
-          docker run -d -p 127.0.0.1:5000:5000 registry:3@sha256:5632e29d4a6e320ed59c1a137df0eb5180f5902d27f737f7ff0e337b5c4efa04
-          until curl -sf http://127.0.0.1:5000/v2/ > /dev/null; do sleep 0.2; done  # it answers a moment later
-          deploy/release/images "${IMAGE%:*}" "${IMAGE##*:}"
-      - name: The image refuses a relay that resolves to loopback, and a literal loopback URL
-        timeout-minutes: 5
-        run: crates/bigbrotr/tests/deploy/loopback-check "$IMAGE"
-      - name: A new installation starts and answers
-        timeout-minutes: 8
-        run: crates/bigbrotr/tests/deploy/install-check "$IMAGE"
-      - name: The image that passed, for the job candidate
-        if: github.event_name == 'push'
-        run: docker save --output image.tar "$IMAGE-runtime"
-      - uses: actions/upload-artifact@v7
-        if: github.event_name == 'push'
-        with:
-          name: image-amd64
+          name: image-${{ matrix.machine }}
           path: image.tar
-          retention-days: 1
-  # The image for aarch64, built and tried on a machine of that kind, as "release-build" does for the other one. In a push
-  # run alone: it takes as long.
-  arm64:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-26.04-arm
-    timeout-minutes: 52
-    permissions:
-      contents: read
-    env:
-      IMAGE: 127.0.0.1:5000/bigbrotr/bigbrotr:dev-${{ github.sha }}
-      BUILDX_NO_DEFAULT_ATTESTATIONS: 1
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: The image and its binary; beside the build the images of the engines
-        timeout-minutes: 30
-        run: |
-          crates/bigbrotr/tests/deploy/pull-engines & engines=$!
-          build() { docker build --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} "$@" .; }
-          build --label org.opencontainers.image.revision=${{ github.sha }} -t "$IMAGE-runtime"
-          build --target binary --output type=local,dest=release
-          wait "$engines"
-          release/bigbrotr --version
-      - name: The registry, and the image of the tag
-        timeout-minutes: 3
-        run: |
-          docker run -d -p 127.0.0.1:5000:5000 registry:3@sha256:5632e29d4a6e320ed59c1a137df0eb5180f5902d27f737f7ff0e337b5c4efa04
-          until curl -sf http://127.0.0.1:5000/v2/ > /dev/null; do sleep 0.2; done
-          deploy/release/images "${IMAGE%:*}" "${IMAGE##*:}"
-      - name: The image refuses a relay that resolves to loopback, and a literal loopback URL
-        timeout-minutes: 5
-        run: crates/bigbrotr/tests/deploy/loopback-check "$IMAGE"
-      - name: A new installation starts and answers
-        timeout-minutes: 8
-        run: crates/bigbrotr/tests/deploy/install-check "$IMAGE"
-      - name: The image that passed, for the job candidate
-        run: docker save --output image.tar "$IMAGE-runtime"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: image-arm64
-          path: image.tar
-          retention-days: 1
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: bigbrotr-linux-arm64
-          path: release/bigbrotr
+          retention-days: ${{ needs.plan.outputs.night == 'true' && 1 || 90 }}
 
-  # The image dev-SHA (never latest) for both machines, out of the two that passed, by the scripts of release.yml: each
-  # push run proves how a release is put together. The one job that publishes it, and it compiles nothing.
-  candidate:
-    needs: [release-build, arm64]
-    if: github.event_name == 'push'
+  gate:
+    needs: [plan, tests, checks, image]
+    if: always() && needs.plan.outputs.push != 'false'
     runs-on: ubuntu-latest
-    timeout-minutes: 14
+    timeout-minutes: 2
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "plan, tests, checks, image: $RESULTS"
+          [ "$RESULTS" = "success success success success" ]
+
+  # dev-COMMIT for both machines, never latest, by the scripts of release.yml: each night shows how a release is put together.
+  publish:
+    needs: [plan, image]
+    if: needs.plan.outputs.night == 'true' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       packages: write
@@ -466,183 +260,135 @@ jobs:
       STORE: 127.0.0.1:5000/bigbrotr/bigbrotr
       REPOSITORY: ghcr.io/bigbrotr/bigbrotr
       TAG: dev-${{ github.sha }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: image-*
           path: images
-      - name: One image for both machines
-        timeout-minutes: 4
-        run: |
+      - run: |
           docker run -d -p 127.0.0.1:5000:5000 registry:3@sha256:5632e29d4a6e320ed59c1a137df0eb5180f5902d27f737f7ff0e337b5c4efa04
           until curl -sf http://127.0.0.1:5000/v2/ > /dev/null; do sleep 0.2; done
           deploy/release/index "$STORE" "$REPOSITORY" "$TAG" images/*/image.tar
-      - name: Publish the image dev-SHA
-        timeout-minutes: 4
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           deploy/release/publish "$STORE" "$REPOSITORY" "$TAG"
 
-  # The two test builds of a push run (docs/spec/code.md#artefacts): the root Dockerfile once more each, in jobs of
-  # their own beside "release-build". A train builds neither, and release.yml builds neither.
-  test-dial:
-    if: github.event_name == 'push'
+  # The build that tests/acceptance/upgrade.sh goes up to.
+  later:
+    needs: plan
+    if: needs.plan.outputs.night == 'true' && github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
-    timeout-minutes: 43
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write        # it compiles inside docker build, which does not get the token
     env:
-      IMAGE: ghcr.io/bigbrotr/bigbrotr:dev-${{ github.sha }}-test-dial
-    steps:
-      - uses: actions/checkout@v7
-      - name: The image with the feature test-dial
-        timeout-minutes: 30
-        run: |
-          crates/bigbrotr/tests/deploy/pull-engines & engines=$!     # for the next step, beside the build
-          docker build --label org.opencontainers.image.revision=${{ github.sha }} --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} \
-            --build-arg FEATURES=bigbrotr-net/test-dial -t "$IMAGE-runtime" .
-          wait "$engines"
-      - name: It dials a relay that resolves to loopback, so the check of release-build tells the two builds apart
-        timeout-minutes: 4
-        run: crates/bigbrotr/tests/deploy/loopback-check "$IMAGE-runtime" test-dial
-      - name: Push the image dev-SHA-test-dial
-        timeout-minutes: 4
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          deploy/release/images "${IMAGE%:*}" "${IMAGE##*:}"
-          docker push "$IMAGE"
-
-  next:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 43
-    permissions:
-      contents: read
-      packages: write        # as test-dial
-    env:
       IMAGE: ghcr.io/bigbrotr/bigbrotr:dev-${{ github.sha }}-next
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
-      - name: The image of the next stage, one migration later
-        timeout-minutes: 30
+      - name: The same source one migration later
+        timeout-minutes: 45
         run: |
           tests/upgrade/next "$RUNNER_TEMP/next" > "$RUNNER_TEMP/version"
-          docker build --label org.opencontainers.image.revision=${{ github.sha }} --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} \
+          docker build --label org.opencontainers.image.revision="$GITHUB_SHA" --build-arg BIGBROTR_BUILD_COMMIT="$GITHUB_SHA" \
             -t "$IMAGE-runtime" "$RUNNER_TEMP/next"
-      - name: It prints the next version, and its migrate applies the probe
-        timeout-minutes: 4
-        run: tests/upgrade/next-check "$IMAGE-runtime" "$(cat "$RUNNER_TEMP/version")"
-      - name: Push the image dev-SHA-next
-        timeout-minutes: 4
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
+          tests/upgrade/next-check "$IMAGE-runtime" "$(cat "$RUNNER_TEMP/version")"
+      - run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           deploy/release/images "${IMAGE%:*}" "${IMAGE##*:}"
           docker push "$IMAGE"
 
-  long:
-    needs: changed
-    if: ${{ !startsWith(github.ref, 'refs/heads/train/') }}
+  worlds:
+    needs: plan
+    if: needs.plan.outputs.night == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: taiki-e/install-action@v2        # a prebuilt binary, not a build from source
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: tests-1
+          save-if: false
+      - name: The counts against a count of the whole record, in worlds that no run has seen
+        env:
+          SEED: ${{ github.run_id }}
+        run: |
+          docker compose up -d --wait clickhouse postgres
+          cargo test --locked -p bigbrotr-jobs --test counts a_sum_of_nights_is_the_whole_record
+
+  advisories:
+    if: github.event_name == 'schedule' || inputs.night
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
-      - name: Known advisories in Cargo.lock (RUSTSEC)
-        run: cargo audit
-
-  fuzz-targets:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/train/'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 1
-    outputs:
-      targets: ${{ steps.list.outputs.targets }}
-    steps:
-      - uses: actions/checkout@v7
-      - id: list
-        name: Every fuzz target under crates/*/fuzz/fuzz_targets, as crate and target
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$(date -u +%u)" != 7 ]; then
-            echo "targets=[]" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          targets=$(for f in crates/*/fuzz/fuzz_targets/*.rs; do
-            [ -f "$f" ] || continue
-            crate=${f#crates/}; crate=${crate%%/*}; target=$(basename "$f" .rs)
-            printf '{"crate":"%s","target":"%s"}\n' "$crate" "$target"
-          done | jq -sc .)
-          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+      - run: cargo audit
 
   fuzz:
-    needs: fuzz-targets
-    if: needs.fuzz-targets.outputs.targets != '[]'
+    needs: plan
+    if: needs.plan.outputs.fuzz != '[]'
     runs-on: ubuntu-latest
-    timeout-minutes: 40                       # one target: 25 minutes of fuzzing, the nightly toolchain, cargo-fuzz, the build
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: read
     strategy:
       fail-fast: false
-      max-parallel: 5                         # of the 20 runners of the plan: the trains and dev keep the others
+      max-parallel: 5                         # of the 20 machines of the plan
       matrix:
-        include: ${{ fromJSON(needs.fuzz-targets.outputs.targets) }}
+        include: ${{ fromJSON(needs.plan.outputs.fuzz) }}
     name: fuzz ${{ matrix.crate }}/${{ matrix.target }}
+    env:
+      NAME: fuzz-${{ matrix.crate }}-${{ matrix.target }}
+      CORPUS: crates/${{ matrix.crate }}/fuzz/corpus/${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
-      # The corpus that earlier runs grew, on top of the committed seeds (docs/spec/code.md#fuzz). An artifact and not a
-      # cache: GitHub removes a cache that nothing read for 7 days, and the oldest ones over 10 GB. None: only the seeds.
-      - name: The corpus of the newest run on dev
-        id: corpus
+      # What earlier runs found, beside the seeds of the repository. No cache: GitHub drops one that nobody read for 7 days.
+      - id: corpus
+        name: The corpus of the newest run on dev
         env:
           GH_TOKEN: ${{ github.token }}
-          NAME: fuzz-${{ matrix.crate }}-${{ matrix.target }}
-          CORPUS: crates/${{ matrix.crate }}/fuzz/corpus/${{ matrix.target }}
         run: |
           id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$NAME&per_page=100" \
             --jq '[.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "dev" and .workflow_run.head_repository_id == .workflow_run.repository_id)] | max_by(.created_at).id // empty')
-          if [ -n "$id" ]; then
-            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/corpus.zip"
-            mkdir -p "$CORPUS"
-            unzip -qo "$RUNNER_TEMP/corpus.zip" -d "$CORPUS"
-          fi
-      - name: One parser fuzz target, 25 minutes
+          [ -n "$id" ] || exit 0
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/corpus.zip"
+          mkdir -p "$CORPUS"
+          unzip -qo "$RUNNER_TEMP/corpus.zip" -d "$CORPUS"
+      - name: 25 minutes
         run: |
           rustup toolchain install nightly --profile minimal
           cargo install --locked cargo-fuzz
           cd crates/${{ matrix.crate }} && cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=1500
-      # Also after a crash: the corpus that led to it is worth keeping.
       - uses: actions/upload-artifact@v7
-        if: always() && steps.corpus.outcome == 'success'  # else the seeds alone would be the newest
+        if: always() && steps.corpus.outcome == 'success'   # also after a crash; without the old ones the seeds alone would be the newest
         with:
-          name: fuzz-${{ matrix.crate }}-${{ matrix.target }}
-          path: crates/${{ matrix.crate }}/fuzz/corpus/${{ matrix.target }}
+          name: ${{ env.NAME }}
+          path: ${{ env.CORPUS }}
           retention-days: 30
 
-  # A failed job: only on dev, never for a branch train/* (the merge train reads that run itself). No failed job: the
-  # job does not run and takes no runner.
   report:
     if: failure() && github.ref == 'refs/heads/dev'
-    needs: [changed, tests, checks, caches, release-build, arm64, candidate, test-dial, next, long, fuzz-targets, fuzz]
+    needs: [plan, tests, checks, caches, image, publish, later, worlds, advisories, fuzz]
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    permissions:
+      issues: write
     steps:
-      - name: One reporter issue per failed job
+      - name: One issue for each red job of dev
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           NEEDS: ${{ toJSON(needs) }}
-          BODY: "Red run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} at ${{ github.sha }} (${{ github.event_name }}). Suspects, main..${{ github.sha }}: ${{ github.server_url }}/${{ github.repository }}/compare/main...${{ github.sha }}"
+          BODY: "Red: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} at ${{ github.sha }} (${{ github.event_name }})."
         run: |
-          for job in $(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result == "failure") | .key'); do
+          for job in $(jq -r 'to_entries[] | select(.value.result == "failure") | .key' <<< "$NEEDS"); do
             title="ci/$job failed"
             n=$(gh issue list --state open --search "in:title \"$title\"" --json number,title --jq "map(select(.title == \"$title\")) | .[0].number // empty")
-            if [ -n "$n" ]; then gh issue comment "$n" --body "$BODY"
-            else
-              gh issue create --title "$title" --body "$BODY"
-            fi
+            if [ -n "$n" ]; then gh issue comment "$n" --body "$BODY"; else gh issue create --title "$title" --body "$BODY"; fi
           done

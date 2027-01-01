@@ -35,7 +35,7 @@ impl fmt::Display for CdnError {
 impl core::error::Error for CdnError {}
 
 impl CdnRanges {
-    /// The ranges of a file that `gates/seeds/` writes: lines that start with `#` and blank lines are skipped, and
+    /// The ranges of a file that `deploy/release/seeds` writes: lines that start with `#` and blank lines are skipped, and
     /// every other line is `<CIDR> <provider> <source URL>`. One bad line refuses the whole file, so a file in a
     /// changed form is never read in part.
     pub fn parse(text: &str) -> Result<Self, CdnError> {

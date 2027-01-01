@@ -187,13 +187,10 @@ fn listed(text: &str, set: &BTreeSet<u16>) -> Option<usize> {
         .map(|i| i + 1)
 }
 
-/// The files of the code: the sources and the job SQL of each crate, the schema files and the sources of the tools in
-/// `gates/`, without tests; `fixture.rs` is the self-test of the seed tool, whose truth is a list of its own.
+/// The files of the code: the sources and the job SQL of each crate and the schema files, without tests.
 fn code() -> Vec<PathBuf> {
     let mut files = Vec::new();
-    let mut folders = ["crates", "migrations", "gates"]
-        .map(|f| root().join(f))
-        .to_vec();
+    let mut folders = ["crates", "migrations"].map(|f| root().join(f)).to_vec();
     while let Some(folder) = folders.pop() {
         for entry in std::fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
@@ -203,7 +200,6 @@ fn code() -> Vec<PathBuf> {
                     folders.push(path);
                 }
             } else if name != "tests.rs"
-                && name != "fixture.rs"
                 && ["rs", "sql", "html", "js"]
                     .iter()
                     .any(|e| name.ends_with(&format!(".{e}")))

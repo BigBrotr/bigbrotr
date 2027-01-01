@@ -467,7 +467,7 @@ fn unblocked_on_a_network_that_is_off() {
 // Property: the URLs of `relay add` are the arguments, then one URL per line of `--file`: blank lines, lines that start
 // with `#` and the text after the URL (a comment of a seed list) are left out, a repeated URL stays an item; a file
 // that is no UTF-8 text, and a file with no URL, refuse with exit 2 before any write or dial. Source of truth:
-// docs/spec/cli.md#relay (`--file F|-`), docs/spec/census.md#seeds (the line form) and the files written here.
+// docs/spec/cli.md#relay (`--file F|-`), config/seeds.txt (the line form) and the files written here.
 #[test]
 fn file_lines() {
     let dir = std::env::temp_dir().join(format!("bigbrotr-relay-file-{}", std::process::id()));

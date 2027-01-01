@@ -66,6 +66,9 @@ fn the_command_and_its_containers() {
     cases.run("a_closed_terminal_leaves_no_container", || {
         a_closed_terminal_leaves_no_container(&stack);
     });
+    cases.run("an_answer_is_whole_or_says_why", || {
+        an_answer_is_whole_or_says_why(&stack);
+    });
     cases.run("a_question_on_a_terminal", || {
         a_question_on_a_terminal(&stack);
     });
@@ -74,6 +77,9 @@ fn the_command_and_its_containers() {
     });
     cases.run("a_project_of_another_folder", || {
         a_project_of_another_folder(&stack);
+    });
+    cases.run("a_printed_command_runs", || {
+        a_printed_command_runs(&stack);
     });
     cases.run("the_roles_start_before_their_engines", || {
         the_roles_start_before_their_engines(&stack);
@@ -289,6 +295,80 @@ fn a_killed_read_ends(stack: &Stack) {
     until("ClickHouse ends its statement", || {
         stack.admin(running) == "0\n"
     });
+}
+
+/// Property: an answer that is larger than every pipe on its way comes whole, also to a program that is slow to take it; and
+/// a read that does not fit in the memory of `reader` gives no row, ends with 1 and says so. Source of truth: the numbers
+/// in the rows, the name that ClickHouse has for that refusal.
+fn an_answer_is_whole_or_says_why(stack: &Stack) {
+    let long = "SELECT number, repeat('x', 100) AS text FROM numbers(50000) ORDER BY number";
+    let slow = "./bigbrotr sql \"$1\" | { sleep 2; cat; }";
+    let out = stack.command("sh", &["-c", slow, "sh", long]).output();
+    let rows = text(&out.unwrap(), "a long answer");
+    let number = |row: &str| {
+        let row: Value = serde_json::from_str(row).expect("a whole row");
+        let number = row["number"].to_string();
+        number.trim_matches('"').parse::<usize>().unwrap()
+    };
+    assert!(rows.lines().map(number).eq(0..50_000));
+
+    let wide = "SELECT uniqExact(number) AS n FROM numbers(1000000000000)";
+    let out = stack
+        .command("./bigbrotr", &["sql", wide])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(
+        out.stdout.is_empty() && said.contains("MEMORY_LIMIT_EXCEEDED"),
+        "{said}"
+    );
+}
+
+/// The command in a part of a line that a screen prints, from the name of the program to the end of the part.
+fn printed(part: &str) -> Option<&str> {
+    let at = part.find("bigbrotr ")?;
+    let before = part[..at].strip_suffix("./").unwrap_or(&part[..at]);
+    let stands_alone = before.is_empty() || before.ends_with(' ');
+    let has_a_word = part[at + "bigbrotr ".len()..].starts_with(|c: char| c.is_ascii_lowercase());
+    (stands_alone && has_a_word).then(|| &part[before.len()..])
+}
+
+/// Property: a command that a screen prints runs as it is printed, in a shell in the install folder. Left out: one with a
+/// place for a name, and one that never ends.
+fn a_printed_command_runs(stack: &Stack) {
+    let screens = [
+        "status",
+        "status collect",
+        "status history",
+        "status relays",
+        "status census",
+        "status disk",
+        "installation",
+        "settings",
+        "keep",
+        "key",
+        "backup",
+        "notify",
+    ];
+    let mut commands = BTreeSet::new();
+    for screen in screens {
+        let screen: Vec<&str> = screen.split(' ').collect();
+        let out = stack.command("./bigbrotr", &screen).output().unwrap();
+        let said = [out.stdout, out.stderr].concat();
+        let said = String::from_utf8(said).unwrap();
+        let parts = said.lines().flat_map(|line| line.split('\t'));
+        commands.extend(parts.filter_map(printed).map(str::to_owned));
+    }
+    commands.retain(|c| !c.contains('<') && !c.contains("--watch"));
+    assert!(commands.len() > 5, "{commands:?}");
+    for command in &commands {
+        let out = stack.command("sh", &["-c", command]).output().unwrap();
+        let code = out.status.code();
+        let said = String::from_utf8_lossy(&out.stderr);
+        // 3: it says that something is late, as on every new installation.
+        assert!(matches!(code, Some(0 | 3)), "{command}: {code:?} {said}");
+    }
 }
 
 /// The containers of the commands of this installation, each with its state.

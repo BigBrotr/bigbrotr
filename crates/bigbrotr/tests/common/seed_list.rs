@@ -1,4 +1,4 @@
-//! The seed list fixture of the tests (docs/spec/census.md#seeds), so their numbers do not move with each refresh of
+//! The seed list fixture of the tests, so their numbers do not move with each refresh of
 //! the shipped list. Its numbers are those of the worked cases of docs/spec/config.md#shares: 1,812 relays, the share
 //! of the first line 0.178 and of the first 20, 50, 100 and 300 lines 0.648, 0.754, 0.836 and 0.957 (the test corpus
 //! curve, measured on bucket 00), and 1.56 and 2.04 relays per event at 20 and 100 lines; between two of these lines the

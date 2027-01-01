@@ -32,7 +32,7 @@ What is free to change until `1.0.0`: `DECISIONS.md`, "Everything may change unt
 
 | Lane | Paths | Owns the interface | Critical |
 |---|---|---|---|
-| gates | `gates/` | measuring harnesses; the project tools `gates/seeds/`, `gates/corpus/` | no |
+| gates | `gates/corpus/` | what was measured once on the test corpus | no |
 | measure | `crates/replay/`, `tests/load/power-cut/` | replay server, power-cut test | no |
 | core | `crates/core/` | the event, `Admitted`, URL rules, permits, the documents | yes |
 | net | `crates/net/` | dial guard, actor, codec, REQ walk, NIP-77 client and server set | yes |

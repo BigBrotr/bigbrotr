@@ -9,7 +9,7 @@ use futures_util::future::join_all;
 
 use super::{
     LEFT_AFTER_S, LOCK, NUMBERS, Names, Number, TempDb, Whose, clickhouse_admin, clickhouse_client,
-    fresh_name, leftovers, pair, postgres_url, prefix, remove,
+    fresh_name, is_pair, leftovers, postgres_url, prefix, remove,
 };
 
 /// A guard against a hang only: every wait of these tests ends on a fact long before it.
@@ -63,19 +63,17 @@ impl Admin {
         done.unwrap_or_else(|e| panic!("{sql}: {e}"));
     }
 
-    /// Makes what a killed test of the pair `name` leaves: the pair, the companions with a table, and grants of the
-    /// shared user `reader` (`TempDb::real_user`) on each database.
+    /// Makes what a killed test of the pair `name` leaves: the pair with a table, and a grant of the shared user
+    /// `reader` (`TempDb::real_user`).
     async fn leave(&self, name: &str) {
         self.pg(&format!("CREATE DATABASE {name}")).await;
-        for database in ["", "_seeds"].map(|s| format!("{name}{s}")) {
-            self.ch(&format!("CREATE DATABASE {database}")).await;
-            self.ch(&format!(
-                "CREATE TABLE {database}.x (a UInt8) ENGINE = MergeTree ORDER BY a"
-            ))
+        self.ch(&format!("CREATE DATABASE {name}")).await;
+        self.ch(&format!(
+            "CREATE TABLE {name}.x (a UInt8) ENGINE = MergeTree ORDER BY a"
+        ))
+        .await;
+        self.ch(&format!("GRANT SELECT ON {name}.* TO reader"))
             .await;
-            self.ch(&format!("GRANT SELECT ON {database}.* TO reader"))
-                .await;
-        }
     }
 
     /// What the engines hold under names that start with `name`, sorted.
@@ -134,35 +132,23 @@ impl Admin {
     }
 }
 
-// Property: a name is of a test only as a whole. Source of truth: the form of `fresh_name`, the suffix of the database
-// that `gates/seeds/build` makes, written by hand here. Hostile: names that differ from one in one place only.
+// Property: a name is of a test only as a whole. Source of truth: the form of `fresh_name`. Hostile: names that differ from one in one place only.
 #[test]
 fn only_a_whole_name_has_a_pair() {
-    let name = fresh_name();
-    let suffixes = ["", "_seeds"];
-    for suffix in suffixes {
-        assert_eq!(pair(&format!("{name}{suffix}"), &suffixes), Some(&*name));
-    }
-    assert_eq!(
-        pair("t_1797940000_1a2b", &suffixes),
-        Some("t_1797940000_1a2b")
-    );
+    assert!(is_pair(&fresh_name()));
+    assert!(is_pair("t_1797940000_1a2b"));
     for other in [
         "",
         "bigbrotr",
-        "bigbrotr_seeds",
         "default",
         "system",
         "t_",
         "t_1797940000",
         "t_1797940000_",
-        "t_1797940000__seeds",
-        "t_1797940000_seeds",
+        "t_1797940000__1a2b",
         "t_1797940000_1a2B",
         "t_1797940000_1a2g",
         "t_1797940000_1a2b_",
-        "t_1797940000_1a2b_seeds2",
-        "t_1797940000_1a2b_seeds_piece",
         "t_1797940000_1a2b_census",
         "t_1797940000_1a2b\n",
         "t_1797940000_1a2b ",
@@ -175,12 +161,12 @@ fn only_a_whole_name_has_a_pair() {
         "t_1797940000_1a2b_1a2b",
         "t_\u{0661}797940000_1a2b",
     ] {
-        assert_eq!(pair(other, &suffixes), None, "{other:?}");
+        assert!(!is_pair(other), "{other:?}");
     }
 }
 
-// Property: what a killed test left goes once its name is older than `LEFT_AFTER_S`: the pair, its companions, and the
-// grants of a shared user on each; also where only a grant is left of a database that is gone. All that
+// Property: what a killed test left goes once its name is older than `LEFT_AFTER_S`: the pair, and the
+// grant of a shared user on it; also where only a grant is left of a database that is gone. All that
 // has another name stays: a pair one second younger, and a name that only starts as an old pair. An old pair with a client on its
 // PostgreSQL database stays until that client ends. Race: two processes at once, each on its own connection, both end
 // with no error; so does one that read the names before the other removed them. Source of truth: the system tables of both engines, read by the names that this test made.
@@ -269,7 +255,7 @@ async fn refused_leftover_fails_nothing() {
         ch: db.clickhouse_as(&limited),
         ..Admin::of(&db).await
     };
-    let e = user.ch.query(&format!("DROP DATABASE {refused}_seeds"));
+    let e = user.ch.query(&format!("DROP DATABASE {refused}"));
     let e = e.execute().await.unwrap_err().to_string();
     assert!(e.contains("ACCESS_DENIED"), "{e}");
     let template = |on: bool| format!("ALTER DATABASE {refused} IS_TEMPLATE {on}");
@@ -627,7 +613,7 @@ async fn own_postgres_goes_first() {
     assert_eq!(left, [format!("postgres {name}")]);
 }
 
-// Property: an old database with no PostgreSQL side, as a harness of `gates/` makes it, stays while it is in use: while it
+// Property: an old database with no PostgreSQL side stays while it is in use: while it
 // has a part or a SELECT of the last `LEFT_AFTER_S`, and while a query runs in it; then it goes. Source of truth: the system tables of
 // ClickHouse. The name is old for every process, so the test holds the lock of the step from the start to the end, and
 // the time moves by the clock of the step.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# next DIR: the source of the `-next` build (docs/spec/code.md#artefacts) into the new folder DIR: the tracked files of
+# next DIR: the source of the `-next` build into the new folder DIR: the tracked files of
 # this checkout, with tests/upgrade/probe.sql as the next ClickHouse migration and the version of the next stage with the
 # suffix `-next`. Prints that version.
 #   tests/upgrade/next DIR && docker build DIR

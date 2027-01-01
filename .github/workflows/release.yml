@@ -91,13 +91,12 @@ jobs:
       - name: The runtime image
         timeout-minutes: 30
         run: |
-          crates/bigbrotr/tests/deploy/pull-engines & engines=$!     # for the next step, beside the build
           docker build --build-arg BIGBROTR_RELEASE=yes --label org.opencontainers.image.revision="$GITHUB_SHA" -t "$IMAGE" .
           [ "$(docker run --rm "$IMAGE" --version)" = "bigbrotr $VERSION · $(uname -m)-linux-musl" ]
-          wait "$engines"
-      - name: The image refuses a relay that resolves to loopback, and a literal loopback URL
-        timeout-minutes: 5
-        run: crates/bigbrotr/tests/deploy/loopback-check "$IMAGE"
+          deploy/build-image "$IMAGE" bigbrotr:check
+      - name: A new installation starts, answers, and dials no address of its own machine
+        timeout-minutes: 10
+        run: crates/bigbrotr/tests/deploy/install-check bigbrotr:check
       - name: The image as a file
         run: docker save --output image.tar "$IMAGE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

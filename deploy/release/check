@@ -21,7 +21,7 @@ for file in "$config/seeds.txt" "$config/cdn-ranges.txt"; do
   made=$([ -n "$date" ] && date -u -d "$date" +%s 2> /dev/null) || { no "$file has no line \"# date: YYYY-MM-DD\""; continue; }
   age=$(((today - made) / 86400))
   [ "$made" -le "$today" ] || no "$file has a date after today: $date"
-  [ "$age" -le "$days" ] || no "$file is $age days old ($date), more than $days: refresh it with gates/seeds"
+  [ "$age" -le "$days" ] || no "$file is $age days old ($date), more than $days: refresh it with deploy/release/seeds"
 done
 
 host='function host(url) { url = tolower(url); sub(/^[a-z]+:\/\//, "", url); sub(/[\/?].*/, "", url)

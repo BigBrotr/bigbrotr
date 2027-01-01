@@ -13,7 +13,7 @@ use regex::Regex;
 use super::BESIDE;
 
 /// The folders and the file that the checks read, from the root of the repository: the paths of the product. A test
-/// file, a study of `gates/` and a tool hold relay paths and test inputs that are no mark of the product.
+/// file, a study and a tool hold relay paths and test inputs that are no mark of the product.
 const ROOTS: [&str; 6] = [
     "crates",
     "migrations",

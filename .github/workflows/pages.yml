@@ -1,8 +1,8 @@
 name: site
 # The one site: docs/guide/build turns docs/guide/, docs/blog/ and the binary of a green push
 # run of ci.yml into the landing page, the blog, /docs/dev/ and /docs/X.Y/ for each tag vX.Y.Z.
-# - After each green push run of ci.yml on dev (workflow_run), from the commit of that run and its artefact
-#   bigbrotr-linux-amd64: the guide and the references come from one commit, never from two.
+# - After each green push run of ci.yml on dev (workflow_run), from the commit of that run and its artefact image-amd64:
+#   the guide and the references come from one commit, never from two.
 # - A tag vX.Y.Z: the environment github-pages deploys only from dev, so the job "tag" starts this workflow on dev
 #   by hand (workflow_dispatch), which builds every tag. The binary of a tag: its release file
 #   bigbrotr-X.Y.Z-x86_64-linux-musl.tar.gz (#565), else the artefact of the green push run of the tagged commit.
@@ -68,7 +68,6 @@ jobs:
     permissions:
       actions: read          # the artefacts of ci.yml runs
       contents: read
-      packages: read         # the image dev-<sha>
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -87,24 +86,33 @@ jobs:
         with:
           ref: ${{ steps.ci.outputs.sha }}
           fetch-depth: 0               # the tags, read by git archive
-      - name: The binary of that run
+      - name: The image of that run, and its binary
+        env:
+          RUN: ${{ steps.ci.outputs.run }}
         run: |
-          gh run download "${{ steps.ci.outputs.run }}" -n bigbrotr-linux-amd64 -D "$RUNNER_TEMP/dev"
-          chmod +x "$RUNNER_TEMP/dev/bigbrotr"
+          cat > "$RUNNER_TEMP/image-of" <<'END'
+          #!/bin/sh
+          # image-of RUN DIR: the image bigbrotr:amd64 of a run of ci.yml, and its binary in the folder DIR.
+          set -eu
+          gh run download "$1" -n image-amd64 -D "$2"
+          docker load --quiet --input "$2/image.tar"
+          rm "$2/image.tar"
+          container=$(docker create bigbrotr:amd64)
+          docker cp "$container:/usr/local/bin/bigbrotr" "$2/bigbrotr"
+          docker rm "$container" > /dev/null
+          END
+          chmod +x "$RUNNER_TEMP/image-of"
+          "$RUNNER_TEMP/image-of" "$RUN" "$RUNNER_TEMP/dev"
           "$RUNNER_TEMP/dev/bigbrotr" --version
       - uses: taiki-e/install-action@v2
         with:
           tool: mdbook@${{ env.MDBOOK_VERSION }}
-      - name: Each command of the guide parses, and the image dev-<sha> runs each docs block and each session of an installation
+      - name: Each command of the guide parses, and the image runs each docs block and each session of an installation
         # Below the limit of the job: a job that its own limit cuts ends as cancelled, and the job "report" is silent.
         timeout-minutes: 33
-        env:
-          IMAGE: ghcr.io/bigbrotr/bigbrotr:dev-${{ steps.ci.outputs.sha }}
         run: |
-          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker pull "$IMAGE"
           GUIDE_SESSION_LOG="$RUNNER_TEMP/session.log" \
-            docs/guide/check --bin "$RUNNER_TEMP/dev/bigbrotr" --run-image "$IMAGE"
+            docs/guide/check --bin "$RUNNER_TEMP/dev/bigbrotr" --run-image bigbrotr:amd64
           grep '^== ' "$RUNNER_TEMP/session.log" || true   # how long each block took
       # A tag gets /docs/X.Y/ only when its name is vX.Y.Z (the regex of tag_version in docs/guide/guide.py) and its
       # tree has docs/guide/: the tags before the site have none. A tag whose binary is gone (no release file, and
@@ -138,7 +146,7 @@ jobs:
               sha=$(git rev-list -n 1 "$tag")
               run=$(gh run list --workflow ci.yml --commit "$sha" --event push --status success --limit 1 \
                 --json databaseId --jq '.[0].databaseId // empty')
-              if [ -z "$run" ] || ! gh run download "$run" -n bigbrotr-linux-amd64 -D "$dir"; then
+              if [ -z "$run" ] || ! "$RUNNER_TEMP/image-of" "$run" "$dir"; then
                 echo "::warning::$tag: no release binary and no artefact of a green push run of $sha: no /docs/ folder"
                 continue
               fi

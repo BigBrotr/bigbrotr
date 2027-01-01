@@ -426,9 +426,8 @@ mod tests {
         assert_eq!(seeds.on(&[Network::I2p]).lines, []);
     }
 
-    /// Property: the header form of docs/spec/census.md#seeds reads into its numbers, and the rate of the first N
-    /// lines is the network rate × the share of line N. Source of truth: the header example of census.md#seeds, and by
-    /// hand 0.648 of 3.0 M = 1.944 M.
+    /// Property: the header of a list reads into its numbers, and the rate of the first N lines is the network
+    /// rate × the share of line N. Source of truth: a header written by hand, and 0.648 of 3.0 M = 1.944 M.
     #[test]
     fn header_and_lines() {
         let text = "# date: 2027-01-20\n# staging: /data/staging · bigbrotr 0.3.0\n# network_rate: 3000000\n\

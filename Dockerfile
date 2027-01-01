@@ -29,14 +29,12 @@ COPY config config
 # The default of the commit marks a build that names none, so no image passes for a release by mistake.
 ARG BIGBROTR_BUILD_COMMIT=0000000000000000000000000000000000000000
 ARG BIGBROTR_RELEASE=no
-# Cargo features, for the test build of a push run of dev alone: empty in a release.
-ARG FEATURES=
-# The cargo profile: "train" in the run of a merge train alone (Cargo.toml).
+# The cargo profile: "quick" for each push (Cargo.toml).
 ARG PROFILE=release
 RUN --mount=type=cache,id=bigbrotr-cargo,target=/cargo \
     if [ "$BIGBROTR_RELEASE" = yes ]; then unset BIGBROTR_BUILD_COMMIT; fi \
     && target=$(rustc -vV | sed -n 's/^host: //p') \
-    && CARGO_HOME=/cargo cargo build --profile "$PROFILE" --locked --target "$target" -p bigbrotr --features "$FEATURES" \
+    && CARGO_HOME=/cargo cargo build --profile "$PROFILE" --locked --target "$target" -p bigbrotr \
     && cp "target/$target/$PROFILE/bigbrotr" /bigbrotr
 
 FROM scratch AS binary

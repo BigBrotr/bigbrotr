@@ -146,15 +146,15 @@ panic = "abort"             # a stuck process is worse than a restart
 [profile.release.package.bigbrotr]
 codegen-units = 4
 
-# The image of a merge train alone, which nobody installs: the same checks on the same code, with no link-time work.
-# 405 s, not 702 s, on hosted runners (2026-12-24). The push run of dev builds the real one.
-[profile.train]
+# The image that GitHub builds for each push, which nobody installs: the same checks on the same code, with no link-time
+# work. 405 s, not 702 s, on hosted runners (2026-12-24). The night builds the one of a release.
+[profile.quick]
 inherits = "release"
 codegen-units = 16
 lto = "off"
 
 # The last crate not optimized: 181 s, not 561 s, on a runner about 1.7 times faster, so about 45% less at equal speed.
 # Level 1 saved almost nothing: 532 s (run 51659991966, 2026-12-24).
-[profile.train.package.bigbrotr]
+[profile.quick.package.bigbrotr]
 opt-level = 0
 codegen-units = 16

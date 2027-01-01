@@ -210,7 +210,10 @@ pub(crate) enum Command {
 impl Command {
     /// It shows texts that strangers wrote: a name of a relay, a content.
     pub(crate) fn shows_strangers(&self) -> bool {
-        matches!(self, Command::Place(_) | Command::Relay(_))
+        match self {
+            Command::Place(place) => place.shows_strangers(),
+            command => matches!(command, Command::Relay(_)),
+        }
     }
 
     /// The words of a command that a way forward can name, with no option; empty for the others.

@@ -1,0 +1,70 @@
+#!/bin/sh
+# seeds FOLDER
+# Writes config/seeds.txt, the relays that a new installation begins with, and config/cdn-ranges.txt, from what the
+# installation in FOLDER has seen. It should have read for at least a week: the numbers are of the two whole days before today.
+# A relay is in the list when it
+# - is online now, and was at 9 of 10 looks of the last 10 days;
+# - answered for a time of the past to its end, and gave no false event and none that was not asked;
+# - is a relay of its own, not a second address of another one, with one line for each host, and somebody writes to it (NIP-65);
+# - has an address that anybody may be told: wss, a name that lasts, no path (it can be a secret), no host of seeds-exclude.txt.
+# The first lines are those that most pubkeys write to: `init --relays 5` takes five of them.
+# What a stored event takes (bytes, text) and who lists by NIP-77 stay as they are in the file: nothing here measures it.
+set -eu
+[ $# -eq 1 ] || { echo "usage: seeds FOLDER" >&2; exit 2; }
+folder=$1 config=$(cd "$(dirname "$0")/../../config" && pwd) today=$(date -u +%F)
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+
+# One host a line, out of `<URL or host>  # <date> #<issue>`; "-" is no host, so that the list is never empty.
+excluded=$(sed 's/#.*//; s/ //g; s|^wss*://||; s|[:/].*||; /^$/d' "$config/seeds-exclude.txt" | tr '[:upper:]' '[:lower:]')
+excluded=$(printf "'%s'," - $excluded)
+
+# An event in 16 is enough for the shares, and lets a small installation answer. Not those that begin with 0: of them there
+# are more, made with work (NIP-13).
+(cd "$folder" && ./bigbrotr sql "
+WITH seeds AS (
+  SELECT url, row_number() OVER (ORDER BY pubkeys DESC, url) AS line
+  FROM (
+    SELECT c.relay AS url, l.pubkeys AS pubkeys
+    FROM (SELECT relay FROM bb.relay_checks WHERE url = relay AND checked_at > now() - INTERVAL 10 DAY GROUP BY relay
+          HAVING argMax(state, checked_at) = 'online' AND countIf(answer = 'online') >= 0.9 * count()) AS c
+    INNER JOIN (SELECT url FROM bb.readings WHERE looks_at = 'past' GROUP BY url
+                HAVING countIf(outcome = 'complete') > 0 AND countIf(reason IN ('bad-events', 'gave-other-events')) = 0) AS r ON r.url = c.relay
+    INNER JOIN (SELECT relay, uniq(pubkey) AS pubkeys FROM bb.relay_lists WHERE marker IS NULL OR marker = 'write' GROUP BY relay) AS l
+            ON l.relay = c.relay
+    WHERE match(c.relay, '^wss://[^/]*[a-z][^/:]*(:[0-9]+)?/?\$')
+      AND NOT match(domain(c.relay), '(^|[.])(trycloudflare[.]com|ngrok[a-z-]*[.][a-z]+|loca[.]lt|lhr[.]life|serveo[.]net|pinggy[.]link|sslip[.]io|nip[.]io)\$')
+      AND domain(c.relay) NOT IN (${excluded%,})
+    ORDER BY pubkeys DESC, url LIMIT 1 BY domain(url))
+), copies AS (
+  SELECT arrayJoin(groupUniqArray(if(s.line = 0, 1000000, s.line))) AS line, line = min(if(s.line = 0, 1000000, s.line)) AS is_new
+  FROM bb.copy_changes AS c LEFT JOIN seeds AS s ON s.url = c.relay
+  WHERE c.created_at >= toUnixTimestamp(today() - 2) AND c.created_at < toUnixTimestamp(today())
+    AND c.change_number = 0 AND c.import_id IS NULL AND startsWith(c.id, 'a')
+  GROUP BY c.id
+)
+SELECT line, any(s.url) AS url, count() AS copies, countIf(is_new) AS events
+FROM copies LEFT JOIN seeds AS s USING (line) GROUP BY line ORDER BY line
+SETTINGS max_threads = 2" > "$out/lines")
+found=$(grep -c '"wss:' "$out/lines" || true)
+[ "$found" -ge 100 ] || { echo "seeds: $found relays are no list: this installation has not read for long enough" >&2; exit 1; }
+{
+  echo "# date: $today"
+  echo "# deploy/release/seeds, from the events of $(date -u -d '2 days ago' +%F) and $(date -u -d yesterday +%F)"
+  jq -rs '(map(.events | tonumber) | add) as $events | (map(.copies | tonumber) | add) as $copies
+    | "# network_rate: \($events * 16 / 2 | floor)", "# relays_per_event: \($copies / $events * 100 | round / 100)"' "$out/lines"
+  grep -E '^# (nip77_share|bytes|text|text_all): ' "$config/seeds.txt"
+  # Of each line: the share of the events that it and the lines above have, and on how many of these relays one is.
+  jq -rs '(map(.events | tonumber) | add) as $all
+    | foreach (.[] | select(.url != "")) as $l ({events: 0, copies: 0}; .events += ($l.events | tonumber) | .copies += ($l.copies | tonumber);
+        "\($l.url)  # \(.events / $all * 1e6 | round / 1e6) \(.copies / .events * 1e6 | round / 1e6)")' "$out/lines"
+} > "$out/seeds.txt"
+{
+  echo "# date: $today"
+  for source in https://www.cloudflare.com/ips-v4 https://www.cloudflare.com/ips-v6; do
+    curl -fsS --retry 3 -o "$out/ranges" "$source"
+    awk -v source="$source" 'NF { print $1, "cloudflare", source }' "$out/ranges" | LC_ALL=C sort
+  done
+} > "$out/cdn-ranges.txt"
+mv "$out/seeds.txt" "$out/cdn-ranges.txt" "$config/"
+echo "$found relays in config/seeds.txt: read git diff before you commit it"

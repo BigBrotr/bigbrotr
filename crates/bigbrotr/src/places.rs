@@ -255,6 +255,11 @@ fn arguments(mut command: Command, word: &str) -> Command {
 }
 
 impl PlaceCmd {
+    /// Every place but the one of the installation itself, whose text is all ours.
+    pub(crate) fn shows_strangers(&self) -> bool {
+        self.word != "installation"
+    }
+
     fn read(word: &'static str, given: &ArgMatches) -> PlaceCmd {
         let text = |id: String| given.try_get_one::<String>(&id).ok().flatten().cloned();
         let texts = |id: String| given.try_get_many::<String>(&id).ok().flatten();
