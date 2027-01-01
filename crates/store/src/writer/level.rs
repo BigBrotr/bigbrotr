@@ -9,6 +9,7 @@ use crate::calendar::Month;
 use crate::ch_error;
 use crate::ops::PER_PARTITION;
 use crate::ops::prune::Poorer;
+#[cfg(feature = "testkit")]
 use crate::ops::prune::keys::{COLUMNS, KEY};
 use crate::partition::only;
 use crate::{Error, Store};

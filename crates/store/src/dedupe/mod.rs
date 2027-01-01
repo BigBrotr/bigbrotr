@@ -42,7 +42,6 @@ pub struct KnownId {
 }
 
 impl KnownId {
-    #[cfg(feature = "testkit")]
     pub(crate) fn of(id: EventId, created_at: u64, kind: Kind) -> KnownId {
         KnownId {
             id,
