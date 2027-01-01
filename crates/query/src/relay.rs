@@ -24,11 +24,11 @@ use bigbrotr_pages::relay::{
 };
 use bigbrotr_pages::shape::{Counts, EVENTS, Thing};
 use bigbrotr_pages::things::{Names, RelayState, Standing};
-use bigbrotr_store::lookup::{self, Candidate, Facts, LiveReading, Log, Registered};
+use bigbrotr_store::lookup::{self, Facts, LiveReading, Log, NeverAnswered, Registered};
 use bigbrotr_store::pg::rows::relay_status::Socket;
 
 use self::rows::{Checked, LastCheck, Readings};
-use self::standing::{found_in, of_detail, seconds, standing, words};
+use self::standing::{ANOTHER_SOURCE, found_in, named_in, of_detail, seconds, standing, words};
 use self::stated::Kept;
 use crate::doors::of_relay;
 use crate::error::refused;
@@ -160,11 +160,11 @@ impl Query {
         let may_see = self.door(db.rest).finds(url);
         may_see.map_err(|e| of_relay(e, url, db.rest.budget, Vec::new()))?;
         let Some(relay) = self.main_of(url.as_str(), now_ms, db).await? else {
-            let candidate = lookup::candidate(&self.store, url.as_str());
-            let candidate = db.registry(candidate).await?;
-            let candidate = candidate.ok_or_else(|| ReadError::NoRelay { url: url.clone() })?;
+            let named = lookup::never_answered(&self.store, url.as_str());
+            let named = db.registry(named).await?;
+            let named = named.ok_or_else(|| ReadError::NoRelay { url: url.clone() })?;
             let near = self.near(url.as_str(), db).await;
-            return Ok(never_answered(&candidate, near, now_ms));
+            return Ok(never_answered(&named, near, now_ms));
         };
         let relay = &relay;
 
@@ -433,25 +433,25 @@ fn how_we_read(
 }
 
 /// An address that was named, and that has not answered as a relay yet.
-fn never_answered(candidate: &Candidate, near: Vec<String>, now_ms: i64) -> Relay {
+fn never_answered(named: &NeverAnswered, near: Vec<String>, now_ms: i64) -> Relay {
     Relay {
         as_of: seconds(now_ms),
-        url: candidate.url.clone(),
+        url: named.url.clone(),
         now: Standing {
-            state: match candidate.last_reason {
+            state: match named.reason {
                 Some(_) => RelayState::NoAnswer,
                 None => RelayState::NotChecked,
             },
             since: None,
         },
         checked_at: None,
-        words: candidate
-            .last_reason
+        words: named
+            .reason
             .as_deref()
             .map(|reason| words(reason, 0).to_owned()),
         excluded_since: None,
-        known_since: seconds(candidate.discovered_ms),
-        found_in: Some(found_in(&candidate.source)),
+        known_since: seconds(named.named_ms),
+        found_in: Some(named.named_in.map_or(ANOTHER_SOURCE, named_in)),
         nearly_the_same: near,
         names: Names::new(),
         stated: None,
@@ -459,7 +459,7 @@ fn never_answered(candidate: &Candidate, near: Vec<String>, now_ms: i64) -> Rela
         found: Found::default(),
         other_addresses: Vec::new(),
         host: None,
-        network: candidate.network.as_str(),
+        network: named.network.as_str(),
         days: Vec::new(),
         answered: None,
         opened_in_ms: None,

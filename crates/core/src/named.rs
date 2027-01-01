@@ -27,6 +27,19 @@ pub enum NamedIn {
 }
 
 impl NamedIn {
+    pub const ALL: [NamedIn; 6] = [
+        NamedIn::RelayList,
+        NamedIn::Monitor,
+        NamedIn::Tag,
+        NamedIn::Seed,
+        NamedIn::Import,
+        NamedIn::Person,
+    ];
+
+    pub fn of_word(word: &str) -> Option<NamedIn> {
+        NamedIn::ALL.into_iter().find(|one| one.word() == word)
+    }
+
     pub fn word(self) -> &'static str {
         match self {
             NamedIn::RelayList => "relay_list",

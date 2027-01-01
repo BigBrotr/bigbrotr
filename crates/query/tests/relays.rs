@@ -68,9 +68,10 @@ async fn record() -> TempDb {
              INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, round_outcome, reason) \
                VALUES (3, now() - interval '4 days', 'active', 'active', 'up', 'answered', 'round'), \
                       (3, now() - interval '3 days', 'active', 'active', 'down', 'failed', 'round'); \
-             INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status, last_reason) \
-               VALUES ('wss://tidewaterr.example', 'clearnet', now(), 'event', now(), 'waiting', 'no-name'), \
-                      ('wss://new.example', 'clearnet', now(), 'event', now(), 'waiting', NULL)"
+             INSERT INTO named_url (url, host, port, domain, network, named_at, named_in, next_at) \
+               VALUES ('wss://tidewaterr.example', 'tidewaterr.example', 443, 'tidewaterr.example', 'clearnet', now(), 'relay_list', now()), \
+                      ('wss://new.example', 'new.example', 443, 'new.example', 'clearnet', now(), 'tag', now()); \
+             INSERT INTO door (host, port, since, reason, next_at) VALUES ('tidewaterr.example', 443, now(), 'no-name', now())"
         ))
         .await
         .unwrap();
@@ -441,6 +442,7 @@ async fn a_relay_has_what_its_rows_say() {
     assert!(excluded.excluded_since.is_some() && excluded.read_back.is_none());
 
     let never = one("wss://tidewaterr.example", &usual).await.unwrap();
+    assert_eq!(never.found_in, Some("a relay list"));
     assert_eq!(
         (never.now.state, never.now.since),
         (RelayState::NoAnswer, None)

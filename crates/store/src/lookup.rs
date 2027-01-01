@@ -1,10 +1,10 @@
 //! The reads of the registry and of the facts of the relays, as the ClickHouse user of the store and with the limits of
 //! the request (`Door`).
 
-mod candidates;
 mod door;
 mod facts;
 mod heard;
+mod names;
 pub(crate) mod registry;
 mod relay;
 
@@ -16,10 +16,10 @@ use bigbrotr_core::EventId;
 use crate::locator::Incomplete;
 use crate::{Error, Store};
 
-pub use candidates::{Candidate, last_tries, one as candidate};
 pub use door::{Door, Limit, Limits};
 pub use facts::{Fact, Facts, facts, with_lower_limit};
 pub use heard::{LiveReading, heard};
+pub use names::{NeverAnswered, last_tries, never_answered};
 pub use registry::{
     Address, Collect, Log, Registered, Relays, addresses, all as registered, excluded,
     not_compared, one as registered_one, silent, starting,

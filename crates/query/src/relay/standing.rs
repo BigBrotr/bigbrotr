@@ -96,14 +96,28 @@ impl LastCheck {
 
 /// Where an address was first found.
 pub(crate) fn found_in(source: &str) -> &'static str {
-    match source.split(':').next().unwrap_or_default() {
-        "seed" => "the list that BigBrotr begins with",
-        word if word == NamedIn::RelayList.word() => "a relay list",
-        "event" | "tag" => "an event",
-        "nip66" | "monitor" => "the events of a relay monitor",
+    let word = source.split(':').next().unwrap_or_default();
+    if let Some(named) = NamedIn::of_word(word) {
+        return named_in(named);
+    }
+    match word {
+        "event" => "an event",
+        "nip66" => "the events of a relay monitor",
         "directory" => "a directory of relays",
-        "operator" | "person" => "the operator of this installation",
-        "import" => "an import",
-        _ => "another source",
+        "operator" => "the operator of this installation",
+        _ => ANOTHER_SOURCE,
+    }
+}
+
+pub(super) const ANOTHER_SOURCE: &str = "another source";
+
+pub(super) fn named_in(named: NamedIn) -> &'static str {
+    match named {
+        NamedIn::RelayList => "a relay list",
+        NamedIn::Monitor => "the events of a relay monitor",
+        NamedIn::Tag => "an event",
+        NamedIn::Seed => "the list that BigBrotr begins with",
+        NamedIn::Import => "an import",
+        NamedIn::Person => "the operator of this installation",
     }
 }
