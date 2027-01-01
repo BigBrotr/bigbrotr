@@ -46,6 +46,8 @@ impl Query {
         let excluded: Vec<String> = excluded.iter().map(|url| self.shown(url)).collect();
 
         let mut answer = of(&status, &meta, &config, &excluded);
+        let night = db.part(Reader::night).await.flatten();
+        answer.counted_to = night.map(|night| night.to());
         answer.not_valid = db.part(|db| db.rejected(status.as_of_ms)).await;
         answer.work.checks_in_24_hours = db.part(|db| db.checks_in_a_day(status.as_of_ms)).await;
         let every = CoverageFilter::default();
@@ -88,10 +90,6 @@ fn of(
 ) -> place::Installation {
     let now = seconds(status.as_of_ms);
     let first = meta.collect.as_ref().and_then(|periods| periods.first());
-    let complete = meta
-        .statistics
-        .as_ref()
-        .and_then(|s| s.complete_to.as_deref());
     place::Installation {
         as_of: now,
         name: meta.identity.name.clone(),
@@ -109,7 +107,7 @@ fn of(
         events: status.stored.unwrap_or(0),
         copies: status.sightings.count,
         newest_ms: None,
-        counted_to: complete.and_then(Date::parse_day),
+        counted_to: None,
         looks_at: looks_at(status, meta, config, excluded),
         reading: None,
         found_by_day: None,

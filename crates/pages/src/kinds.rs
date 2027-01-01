@@ -1,14 +1,13 @@
 //! All kinds of events, and their sums by family and by NIP.
 
 use bigbrotr_core::kinds::Family;
-use bigbrotr_core::time::Date;
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::filter::{AS_OF, Asked, Choice, choice, main};
-use crate::page::{AsOf, Page, Section, text};
+use crate::page::{AsOf, CountedTo, Page, Section, text};
 use crate::say;
-use crate::shape::{self, At, Count, Counts, Listed, OverTime};
+use crate::shape::{At, Count, Counts, Listed, OverTime};
 use crate::things::{self, Names};
 use crate::to::Place;
 
@@ -16,10 +15,8 @@ use crate::to::Place;
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Kinds {
     pub as_of: u64,
-    /// The last day that is counted; `null` before the first night.
-    #[serde(serialize_with = "shape::some_day")]
-    #[schemars(with = "Option<String>")]
-    pub counted_to: Option<Date>,
+    /// Up to when it is counted; `null` before the first count.
+    pub counted_to: Option<CountedTo>,
     pub asked: Asked,
     pub known: Option<u64>,
     /// Those that a NIP defines.

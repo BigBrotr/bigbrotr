@@ -1,21 +1,21 @@
-//! What a reader can take from here beside the pages: the last day that is counted, and the tables of SQL.
+//! What a reader can take from here beside the pages: up to when it counted, and the tables of SQL.
 
 use bigbrotr_core::doc::Sought;
-use bigbrotr_core::time::Date;
 use bigbrotr_pages::data::DataTable;
+use bigbrotr_pages::page::CountedTo;
 
 use crate::reader::Reader;
 use crate::{Budget, Query, ReadError};
 
 impl Query {
-    /// The last day that the nights counted, and the tables. Each is `None` when it is not read.
-    pub async fn what_to_take(&self, budget: Budget) -> (Option<Date>, Option<Vec<DataTable>>) {
+    /// Up to when the numbers are counted, and the tables. Each is `None` when it is not read.
+    pub async fn what_to_take(
+        &self,
+        budget: Budget,
+    ) -> (Option<CountedTo>, Option<Vec<DataTable>>) {
         let db = Reader::new(self, Sought::Event, budget);
         let night = db.part(Reader::night).await.flatten();
-        (
-            night.map(|night| night.day()),
-            db.part(Reader::tables).await,
-        )
+        (night.map(|night| night.to()), db.part(Reader::tables).await)
     }
 }
 

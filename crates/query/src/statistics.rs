@@ -175,7 +175,7 @@ impl Query {
         let start = over_months(day.unwrap_or(today), &[], &[]).start;
         Ok(All {
             as_of: seconds(now_ms),
-            counted_to: day,
+            counted_to: night.as_ref().map(|night| night.to()),
             asked,
             each: Each::of(start, None, stand),
             hours: hours.map(Hours),
@@ -194,7 +194,7 @@ impl Query {
         let night = db.night_of(&asked).await?;
         let mut one = One {
             as_of: seconds(now_ms),
-            counted_to: night.as_ref().map(|night| night.day()),
+            counted_to: night.as_ref().map(|night| night.to()),
             asked,
             statistic: word,
             names: Names::new(),

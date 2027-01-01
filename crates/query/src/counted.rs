@@ -14,7 +14,7 @@ use bigbrotr_core::doc::ProblemField;
 use bigbrotr_core::num;
 use bigbrotr_core::time::Date;
 use bigbrotr_pages::filter::Asked;
-use bigbrotr_pages::page::Step;
+use bigbrotr_pages::page::{CountedTo, Step};
 use bigbrotr_pages::say::Unit;
 use bigbrotr_pages::shape::{Count, Counts, Course, EVENTS, Moved, OverTime, Thing, Value};
 use clickhouse::Row;
@@ -130,6 +130,8 @@ fn sums(all: impl Iterator<Item = Sum>) -> Vec<Sum> {
 struct Newest {
     number: u32,
     day: u16,
+    /// Up to when it counted that day, in Unix seconds, when it was not over.
+    open_until: Option<u64>,
     /// Each with its day.
     numbers: Vec<(u32, u16)>,
 }
@@ -139,6 +141,7 @@ struct Newest {
 struct Counted {
     number: u32,
     day: u16,
+    open_until: u32,
     counts: Vec<u32>,
     days: Vec<u16>,
 }
@@ -168,6 +171,14 @@ impl Night {
         Date::from_days(self.newest.day.into())
     }
 
+    /// Up to when its numbers are true.
+    pub(crate) fn to(&self) -> CountedTo {
+        match self.newest.open_until {
+            Some(until) => CountedTo::Open(self.day(), until),
+            None => CountedTo::Day(self.day()),
+        }
+    }
+
     /// `number IN (…)`, of the counts in which `is_in` is true for their day.
     fn numbers(&self, is_in: impl Fn(u16) -> bool) -> String {
         let numbers = self.newest.numbers.iter().filter(|(_, day)| is_in(*day));
@@ -188,6 +199,7 @@ impl Night {
         Some(Night::new(Newest {
             number,
             day,
+            open_until: self.newest.open_until.filter(|_| day == self.newest.day),
             numbers,
         }))
     }
@@ -319,7 +331,8 @@ impl Night {
 impl<'q> Reader<'q> {
     /// The newest state of the counts; `None` before the first night.
     pub(crate) async fn night(self) -> Result<Option<Arc<Night>>, ReadError> {
-        let sql = "SELECT number, day, arrayMap(one -> one.1, numbers) AS counts, arrayMap(one -> one.2, numbers) AS days \
+        let sql = "SELECT number, day, if(toUnixTimestamp(until) < (toUInt64(day) + 1) * 86400, toUnixTimestamp(until), 0) AS open_until, \
+                          arrayMap(one -> one.1, numbers) AS counts, arrayMap(one -> one.2, numbers) AS days \
                    FROM bigbrotr.counted ORDER BY number DESC LIMIT 1";
         let newest: Vec<Counted> = self.rows("the newest count", sql).await?;
         let Some(newest) = newest.into_iter().next() else {
@@ -328,6 +341,7 @@ impl<'q> Reader<'q> {
         let newest = Newest {
             number: newest.number,
             day: newest.day,
+            open_until: (newest.open_until > 0).then_some(newest.open_until.into()),
             numbers: newest.counts.into_iter().zip(newest.days).collect(),
         };
         let Some(shared) = &self.query.shared else {
@@ -547,6 +561,7 @@ mod tests {
         let night = Night::new(Newest {
             number: 9,
             day: 40,
+            open_until: None,
             numbers: vec![(3, 31), (8, 39), (9, 40)],
         });
         assert_eq!(night.all(), "number IN (3, 8, 9)");

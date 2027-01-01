@@ -5,6 +5,7 @@
 
 mod common;
 
+use bigbrotr_core::time::Date;
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::shape::{Counts, OverTime};
 use bigbrotr_pages::statistics::{Form, One};
@@ -190,6 +191,31 @@ async fn the_tags_are_those_of_the_last_night() {
     assert_eq!(rows(&t.values).len(), 2);
     let none = q.tag("gone", Asked::default(), 50, ANSWER).await.unwrap();
     assert_eq!((none.events, none.tags_per_event), (Some(0), None));
+}
+
+// Property: an answer says up to when it is counted: a day, or a time of the day that is not over; and a day that was closed
+// before it stays a day. Source of truth: the rows of `counted` that are written here.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_day_is_counted_to_its_time() {
+    let db = record().await;
+    let q = anonymous(&db).await;
+    let to = async |choices: &[(&'static str, &str)]| {
+        let all = q.all_kinds(asked(choices), 50, ANSWER).await.unwrap();
+        serde_json::to_value(all.counted_to).unwrap()
+    };
+    let day = |n: i32| Date::from_days(n.into());
+    assert_eq!(to(&[]).await, json!(day(INS)));
+    let until = (i64::from(INS) + 1) * 86_400 + 10 * 3_600 + 15 * 60;
+    let sql = format!(
+        "INSERT INTO counted (number, day, map, removal, month, wrong, numbers, until, ended) VALUES \
+         (9, {0}, 1, 0, NULL, 0, [(4, {1}), (7, {INS}), (9, {0})], toDateTime({until}), now64(3))",
+        INS + 1,
+        INS - 30
+    );
+    run(&db, &sql).await;
+    assert_eq!(to(&[]).await, format!("{}T10:15:00Z", day(INS + 1)));
+    let closed = day(INS).to_string();
+    assert_eq!(to(&[("as_of", &closed)]).await, json!(closed));
 }
 
 // Property: a kind has the lengths, the words and the tags of its own events, and a kind without notes has no replies.

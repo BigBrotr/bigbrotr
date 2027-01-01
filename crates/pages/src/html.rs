@@ -156,7 +156,7 @@ fn title(page: &Page, out: &mut Markup) {
     out.raw(r#"<div class="head"><h1>"#);
     line(&page.title, out);
     out.raw("</h1>");
-    if let AsOf::Day(_) = page.as_of {
+    if let AsOf::Day(_) | AsOf::Counted(_) = page.as_of {
         out.raw(r#"<span class="asof">"#)
             .text(&page.as_of.words())
             .raw("</span>");

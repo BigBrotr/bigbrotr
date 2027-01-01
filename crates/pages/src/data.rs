@@ -1,15 +1,13 @@
 //! Everything as files, from the API and with SQL.
 
-use bigbrotr_core::time::Date;
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::list::List;
 use crate::page::{
-    AsOf, Cell, Column, Fact, Page, Part, Role, Section, Table, Text, code, quiet, text,
+    AsOf, Cell, Column, CountedTo, Fact, Page, Part, Role, Section, Table, Text, code, quiet, text,
 };
 use crate::say;
-use crate::shape;
 use crate::to::{Place, To};
 
 /// What the page of the data needs to know of this installation.
@@ -19,10 +17,8 @@ pub struct Data {
     pub address: String,
     pub name: Option<String>,
     pub version: String,
-    /// The last day that is counted; `null` before the first night.
-    #[serde(serialize_with = "shape::some_day")]
-    #[schemars(with = "Option<String>")]
-    pub counted_to: Option<Date>,
+    /// Up to when it is counted; `null` before the first count.
+    pub counted_to: Option<CountedTo>,
     pub relay: Option<String>,
     /// Rows that the questions of one reader may read in a minute, and the questions at once; `null`: no limit.
     pub rows_a_minute: Option<u64>,
@@ -99,10 +95,15 @@ pub fn page(d: &Data) -> Page {
             .as_ref()
             .map_or("A".to_owned(), |name| format!("{name}, a")),
         d.version,
-        d.counted_to.map_or(String::new(), |day| format!(
-            " As of {}.\n{a}/v1/statistic/copies-per-event?as_of={day}",
-            say::day(day)
-        ))
+        match d.counted_to {
+            Some(CountedTo::Day(day)) => format!(
+                " As of {}.\n{a}/v1/statistic/copies-per-event?as_of={day}",
+                say::day(day)
+            ),
+            // its numbers still change
+            Some(to) => format!(" As of {}.", to.words()),
+            None => String::new(),
+        }
     );
     let cite = Section::new(
         "cite",
@@ -132,7 +133,7 @@ pub fn page(d: &Data) -> Page {
             text("Everything on these pages, as files, from the API, or with SQL. "),
             text("Ask with an AI agent").to(guide),
         ],
-        as_of: d.counted_to.map_or(AsOf::Now, AsOf::Day),
+        as_of: d.counted_to.map_or(AsOf::Now, AsOf::Counted),
         rows,
         groups: vec![],
     }

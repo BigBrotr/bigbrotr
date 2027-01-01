@@ -1,12 +1,11 @@
 //! One kind of events: how many there are, where, from whom, and what stands in them.
 
-use bigbrotr_core::time::Date;
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::events::{Row, start};
 use crate::filter::{AS_OF, Asked, Choice};
-use crate::page::{AsOf, Fact, Page, Part, Section, Text, pairs, text};
+use crate::page::{AsOf, CountedTo, Fact, Page, Part, Section, Text, pairs, text};
 use crate::say;
 use crate::shape::{self, At, Counts, Has, Moved, OverTime, over_time};
 use crate::things::{self, KindInfo, Names};
@@ -16,10 +15,8 @@ use crate::to::{Place, To};
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Kind {
     pub as_of: u64,
-    /// The last day that is counted; `null` before the first night.
-    #[serde(serialize_with = "shape::some_day")]
-    #[schemars(with = "Option<String>")]
-    pub counted_to: Option<Date>,
+    /// Up to when it is counted; `null` before the first count.
+    pub counted_to: Option<CountedTo>,
     pub asked: Asked,
     #[serde(flatten)]
     pub info: KindInfo,

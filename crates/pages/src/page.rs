@@ -3,6 +3,7 @@
 
 use bigbrotr_core::num;
 use bigbrotr_core::time::Date;
+use serde::Serialize;
 
 use crate::filter::AS_OF;
 use crate::say::{self, Unit};
@@ -36,8 +37,37 @@ pub struct Group {
 pub enum AsOf {
     Now,
     Day(Date),
+    Counted(CountedTo),
     /// The first count is not made.
     NotCounted,
+}
+
+/// Up to when something is counted. In JSON `2026-12-31`, or `2027-01-01T10:15:00Z` while that day is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(into = "String")]
+pub enum CountedTo {
+    /// To its end.
+    Day(Date),
+    /// To this second of the day, before the first day is closed.
+    Open(Date, u64),
+}
+
+impl CountedTo {
+    pub(crate) fn words(self) -> String {
+        match self {
+            CountedTo::Day(day) => say::day(day),
+            CountedTo::Open(day, until) => format!("{}, {}", say::day(day), say::hour(until)),
+        }
+    }
+}
+
+impl From<CountedTo> for String {
+    fn from(to: CountedTo) -> String {
+        match to {
+            CountedTo::Day(day) => day.to_string(),
+            CountedTo::Open(day, until) => format!("{day}T{}Z", say::clock(until)),
+        }
+    }
 }
 
 /// When the first number is there: the open day is counted too.
@@ -49,17 +79,18 @@ impl AsOf {
         match self {
             AsOf::Now => String::new(),
             AsOf::Day(day) => format!("As of {}", say::day(day)),
+            AsOf::Counted(to) => format!("As of {}", to.words()),
             AsOf::NotCounted => format!("Nothing is counted yet: {FIRST_COUNT}."),
         }
     }
 }
 
 impl Page {
-    /// Its numbers are counted up to the end of `day`; `None`: nothing is counted yet.
-    pub(crate) fn counted(self, day: Option<Date>) -> Page {
-        match day {
-            Some(day) => Page {
-                as_of: AsOf::Day(day),
+    /// Its numbers are counted up to `to`; `None`: nothing is counted yet.
+    pub(crate) fn counted(self, to: Option<CountedTo>) -> Page {
+        match to {
+            Some(to) => Page {
+                as_of: AsOf::Counted(to),
                 ..self
             },
             None => self.not_counted(),

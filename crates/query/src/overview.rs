@@ -33,7 +33,7 @@ impl Query {
             as_of: seconds(now_ms),
             installation: self.source().name.clone(),
             since: since(&status),
-            counted_to: night.as_ref().map(|night| night.day()),
+            counted_to: night.as_ref().map(|night| night.to()),
             names: Names::new(),
             relays,
             events: status.stored.unwrap_or(0),

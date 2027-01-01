@@ -9,6 +9,7 @@ use bigbrotr_pages::groups::{self, Groups};
 use bigbrotr_pages::guide::{self, Guide};
 use bigbrotr_pages::installation::{self, *};
 use bigbrotr_pages::overview::{self, Overview, ReadingBack};
+use bigbrotr_pages::page::CountedTo;
 use bigbrotr_pages::problem::{self, Problem};
 use bigbrotr_pages::say::Unit;
 use bigbrotr_pages::search::{self, Search};
@@ -43,7 +44,7 @@ fn overview() -> Overview {
         as_of: NOW,
         installation: Some("Lowmarsh".into()),
         since: Some(1_675_209_600),
-        counted_to: Some(yesterday()),
+        counted_to: Some(CountedTo::Day(yesterday())),
         names: names(),
         relays: Some(states_of([1_143, 154, 33, 1_020, 235])),
         events: 585_204_118,
@@ -252,7 +253,7 @@ fn compare() -> Compare {
     let of = |key, name, now| course(Count::share(key, name), now, now, 26);
     Compare {
         as_of: NOW,
-        counted_to: Some(yesterday()),
+        counted_to: Some(CountedTo::Day(yesterday())),
         asked: Asked(vec![("relay", url("tidewater")), ("with", url("ninefold"))]),
         relays: vec![tidewater(), other("ninefold"), other("longharbor")],
         in_common: Some(vec![
@@ -326,7 +327,7 @@ fn groups_of_relays() -> Groups {
     };
     Groups {
         as_of: NOW,
-        counted_to: Some(yesterday()),
+        counted_to: Some(CountedTo::Day(yesterday())),
         asked: Asked::default(),
         names: names(),
         relays: Some(1_812),
@@ -411,7 +412,7 @@ fn installation() -> Installation {
         events: 585_204_118,
         copies: Some(2_095_030_742),
         newest_ms: Some(1_798_750_690_000),
-        counted_to: Some(yesterday()),
+        counted_to: Some(CountedTo::Day(yesterday())),
         looks_at: LooksAt {
             relays: 2_585,
             live: 1_098,
@@ -643,7 +644,7 @@ fn data() -> Data {
         address: "https://lowmarsh.example".into(),
         name: Some("Lowmarsh".into()),
         version: "0.5.0".into(),
-        counted_to: Some(yesterday()),
+        counted_to: Some(CountedTo::Day(yesterday())),
         relay: Some("wss://lowmarsh.example/relay".into()),
         rows_a_minute: Some(600_000_000),
         questions_at_once: Some(64),

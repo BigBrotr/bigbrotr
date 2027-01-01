@@ -222,7 +222,13 @@ fn now_year(now: u64) -> i32 {
     date(now).map_or(0, |date| date.ymd().0)
 }
 
-fn clock(at: u64) -> String {
+/// `10:15 UTC`
+pub(crate) fn hour(at: u64) -> String {
+    let of_day = at % DAY;
+    format!("{:02}:{:02} UTC", of_day / HOUR, of_day / MINUTE % 60)
+}
+
+pub(crate) fn clock(at: u64) -> String {
     let s = at % DAY;
     format!("{:02}:{:02}:{:02}", s / HOUR, s / MINUTE % 60, s % MINUTE)
 }

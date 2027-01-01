@@ -2,14 +2,13 @@
 
 use std::iter;
 
-use bigbrotr_core::time::Date;
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::filter::{AS_OF, Asked, Choice};
-use crate::page::{AsOf, Fact, Page, Part, Section, quiet, text};
+use crate::page::{AsOf, CountedTo, Fact, Page, Part, Section, quiet, text};
 use crate::say;
-use crate::shape::{self, At, Counts, Listed};
+use crate::shape::{At, Counts, Listed};
 use crate::statistics::how;
 use crate::things::Names;
 use crate::to::Place;
@@ -18,10 +17,8 @@ use crate::to::Place;
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Groups {
     pub as_of: u64,
-    /// The last day that is counted; `null` before the first night.
-    #[serde(serialize_with = "shape::some_day")]
-    #[schemars(with = "Option<String>")]
-    pub counted_to: Option<Date>,
+    /// Up to when it is counted; `null` before the first count.
+    pub counted_to: Option<CountedTo>,
     pub asked: Asked,
     pub names: Names,
     /// Relays with events, and of how many each property is known.

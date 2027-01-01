@@ -3,6 +3,7 @@
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::time::Date;
 use bigbrotr_pages::filter::Asked;
+use bigbrotr_pages::page::CountedTo;
 use bigbrotr_pages::say::Unit;
 use bigbrotr_pages::shape::*;
 use bigbrotr_pages::statistics::{self, All, Block, Each, Form, One, Stand};
@@ -46,10 +47,19 @@ pub(crate) fn full() -> All {
     let start = Date::new(2021, 1, 1).unwrap();
     All {
         as_of: NOW,
-        counted_to: Some(yesterday()),
+        counted_to: Some(CountedTo::Day(yesterday())),
         asked: Asked::default(),
         each: Each::of(start, months(vec![]).read_from, stand),
         hours: Some(hours(900_000)),
+    }
+}
+
+/// The first day is not over, and is counted up to some minutes ago.
+fn first_day() -> All {
+    let until = NOW - 20 * 60;
+    All {
+        counted_to: Date::new(2026, 12, 31).map(|day| CountedTo::Open(day, until)),
+        ..full()
     }
 }
 
@@ -89,7 +99,7 @@ fn one(
 ) -> One {
     One {
         as_of: NOW,
-        counted_to: Some(yesterday()),
+        counted_to: Some(CountedTo::Day(yesterday())),
         asked: Asked::default(),
         statistic,
         names: names(),
@@ -395,6 +405,7 @@ pub(crate) fn states() -> Vec<super::Made> {
     vec![
         super::made("statistics", &full(), statistics::all),
         super::made("statistics-small", &empty(), statistics::all),
+        super::made("statistics-first-day", &first_day(), statistics::all),
         page("statistic-events", &events()),
         page("statistic-active-pubkeys", &active_pubkeys()),
         page("statistic-events-in-common", &in_common()),

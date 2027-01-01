@@ -3,6 +3,7 @@
 use bigbrotr_core::time::Date;
 use bigbrotr_pages::events::{self, Events, Without};
 use bigbrotr_pages::filter::Asked;
+use bigbrotr_pages::page::CountedTo;
 use bigbrotr_pages::pubkey::*;
 use bigbrotr_pages::pubkeys::{self, Pubkeys, Ranking};
 use bigbrotr_pages::shape::*;
@@ -436,7 +437,7 @@ fn all_pubkeys() -> Pubkeys {
     let distance = [(1, 2_204), (2, 93_377), (3, 605_931), (4, 902_118)];
     Pubkeys {
         as_of: NOW,
-        counted_to: Some(yesterday()),
+        counted_to: Some(CountedTo::Day(yesterday())),
         asked: Asked::default(),
         names: names(),
         known: Some(7_204_118),

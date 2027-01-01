@@ -1,16 +1,15 @@
 //! Two to four relays, side by side.
 
-use bigbrotr_core::time::Date;
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::filter::{AS_OF, Asked, Choice, choice, main};
 use crate::page::{
-    AsOf, Cell, Column, Fact, Message, Page, Part, Role, Section, Table, no_data, text,
+    AsOf, Cell, Column, CountedTo, Fact, Message, Page, Part, Role, Section, Table, no_data, text,
 };
 use crate::relay::{Relay, facts, of_document, stated};
 use crate::say;
-use crate::shape::{self, At, Counts, OverTime, over_time};
+use crate::shape::{At, Counts, OverTime, over_time};
 use crate::things::{self, Names};
 use crate::to::{Place, To};
 
@@ -18,10 +17,8 @@ use crate::to::{Place, To};
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Compare {
     pub as_of: u64,
-    /// The last day that is counted; `null` before the first night.
-    #[serde(serialize_with = "shape::some_day")]
-    #[schemars(with = "Option<String>")]
-    pub counted_to: Option<Date>,
+    /// Up to when it is counted; `null` before the first count.
+    pub counted_to: Option<CountedTo>,
     pub asked: Asked,
     /// Each as `/v1/relay/URL` has it.
     pub relays: Vec<Relay>,

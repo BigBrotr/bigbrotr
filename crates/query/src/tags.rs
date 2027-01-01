@@ -34,7 +34,7 @@ impl Query {
         let night = db.night_of(&asked).await?;
         let mut answer = Tags {
             as_of: seconds(clock::now_ms()),
-            counted_to: night.as_ref().map(|night| night.day()),
+            counted_to: night.as_ref().map(|night| night.to()),
             asked,
             known: None,
             tags: None,
@@ -93,7 +93,7 @@ impl Query {
         let night = db.night_of(&asked).await?;
         let mut answer = Tag {
             as_of: seconds(clock::now_ms()),
-            counted_to: night.as_ref().map(|night| night.day()),
+            counted_to: night.as_ref().map(|night| night.to()),
             asked,
             tag: tag.to_owned(),
             names: Names::new(),

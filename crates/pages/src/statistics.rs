@@ -11,7 +11,7 @@ use serde::{Serialize, Serializer};
 use crate::events::{self, Row};
 use crate::filter::{AS_OF, Asked, Choice, KIND, choice, main};
 use crate::list::List;
-use crate::page::{AsOf, Line, Page, Part, Section, Step, Table, pairs, quiet, text};
+use crate::page::{AsOf, CountedTo, Line, Page, Part, Section, Step, Table, pairs, quiet, text};
 use crate::say::Unit;
 use crate::shape::{
     self, At, Count, Counts, Course, Hours, Matrix, Measure, Moved, OverTime, ReadFrom, over_time,
@@ -250,10 +250,8 @@ pub(crate) fn how(slug: &'static str) -> Line {
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct All {
     pub as_of: u64,
-    /// The last day that is counted; `null` before the first night.
-    #[serde(serialize_with = "shape::some_day")]
-    #[schemars(with = "Option<String>")]
-    pub counted_to: Option<Date>,
+    /// Up to when it is counted; `null` before the first count.
+    pub counted_to: Option<CountedTo>,
     pub asked: Asked,
     #[serde(flatten)]
     pub each: Each,
@@ -402,10 +400,8 @@ pub fn all(s: &All) -> Page {
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct One {
     pub as_of: u64,
-    /// The last day that is counted; `null` before the first night.
-    #[serde(serialize_with = "shape::some_day")]
-    #[schemars(with = "Option<String>")]
-    pub counted_to: Option<Date>,
+    /// Up to when it is counted; `null` before the first count.
+    pub counted_to: Option<CountedTo>,
     pub asked: Asked,
     /// Its word, one of the list.
     pub statistic: &'static str,

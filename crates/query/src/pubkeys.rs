@@ -8,6 +8,7 @@ use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_core::time::Date;
 use bigbrotr_core::{EventId, PubKey, clock};
 use bigbrotr_pages::filter::Asked;
+use bigbrotr_pages::page::CountedTo;
 use bigbrotr_pages::pubkeys::{Pubkeys, Ranking, Row};
 use bigbrotr_pages::things::{Names, RelayState};
 use clickhouse::Row as Columns;
@@ -75,7 +76,7 @@ impl Query {
             distance: None,
         };
         if let Some(night) = db.night().await? {
-            answer.counted_to = Some(night.day());
+            answer.counted_to = Some(night.to());
             answer.known = db.part(|db| night.pubkeys(db)).await.flatten();
             let active = db.part(|db| night.volume_30_days(None, db)).await;
             answer.active_in_30_days = active.map(|all| all.iter().map(|one| one.pubkeys).sum());
@@ -114,7 +115,7 @@ impl Query {
             .map(|(one, key)| of_page.row(one, key));
         let total = ranked.first().map_or(0, |one| one.total);
         answer.pubkeys = Some(pages.list("pubkeys", rows.collect(), total));
-        answer.counted_to = Some(Date::from_days(run.as_of.into()));
+        answer.counted_to = Some(CountedTo::Day(Date::from_days(run.as_of.into())));
         answer.ranking = Some(Ranking {
             made_at: seconds(run.ended_ms),
             start_pubkeys: whole(run.seeds.len()),

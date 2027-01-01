@@ -1,13 +1,12 @@
 //! All names of tags, and the values that are asked for most: hashtags, clients, other protocols, hosts of files.
 
-use bigbrotr_core::time::Date;
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::filter::{AS_OF, Asked, Choice, KIND, choice, main};
-use crate::page::{AsOf, Page, pairs, text};
+use crate::page::{AsOf, CountedTo, Page, pairs, text};
 use crate::say;
-use crate::shape::{self, At, Counts, Listed};
+use crate::shape::{At, Counts, Listed};
 use crate::things::Names;
 use crate::to::{Place, To};
 
@@ -15,10 +14,8 @@ use crate::to::{Place, To};
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Tags {
     pub as_of: u64,
-    /// The last day that is counted; `null` before the first night.
-    #[serde(serialize_with = "shape::some_day")]
-    #[schemars(with = "Option<String>")]
-    pub counted_to: Option<Date>,
+    /// Up to when it is counted; `null` before the first count.
+    pub counted_to: Option<CountedTo>,
     pub asked: Asked,
     /// Of the whole record, whatever was asked.
     pub known: Option<u64>,

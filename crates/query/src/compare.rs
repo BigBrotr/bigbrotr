@@ -39,7 +39,7 @@ impl Query {
         let night = db.night_of(&asked).await?;
         let mut answer = Compare {
             as_of: seconds(now_ms),
-            counted_to: night.as_ref().map(|night| night.day()),
+            counted_to: night.as_ref().map(|night| night.to()),
             asked,
             relays: Vec::new(),
             in_common: None,

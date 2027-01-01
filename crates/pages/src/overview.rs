@@ -1,13 +1,12 @@
 //! The first page: what is held, how it moves, what changed.
 
-use bigbrotr_core::time::Date;
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::changes::{self, Changes};
 use crate::events::{self, Row};
 use crate::list::List;
-use crate::page::{AsOf, Fact, Line, Page, Part, Section, Where, pairs, quiet, text};
+use crate::page::{AsOf, CountedTo, Fact, Line, Page, Part, Section, Where, pairs, quiet, text};
 use crate::say;
 use crate::shape::{self, At, Counts, OverTime, over_time};
 use crate::things::{self, Names, RelayState};
@@ -20,10 +19,8 @@ pub struct Overview {
     /// The name of this installation, and since when it runs.
     pub installation: Option<String>,
     pub since: Option<u64>,
-    /// The last day of the numbers that are counted by night: copies, by month, kinds.
-    #[serde(serialize_with = "shape::some_day")]
-    #[schemars(with = "Option<String>")]
-    pub counted_to: Option<Date>,
+    /// Up to when these are counted: copies, by month, kinds.
+    pub counted_to: Option<CountedTo>,
     pub names: Names,
     /// The state of each relay, always in the same order.
     #[serde(serialize_with = "shape::numbers")]
@@ -90,7 +87,7 @@ pub fn page(o: &Overview) -> Page {
     ];
     let to = o
         .counted_to
-        .map(|day| format!(", counted to {}", say::day(day)));
+        .map(|to| format!(", counted to {}", to.words()));
     let to = to.unwrap_or_default();
     if let Some(months) = &o.events_by_month {
         let chart = Section::of(

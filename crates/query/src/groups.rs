@@ -48,7 +48,7 @@ impl Query {
         let night = db.night_of(&asked).await?;
         let mut answer = Groups {
             as_of: seconds(now_ms),
-            counted_to: night.as_ref().map(|night| night.day()),
+            counted_to: night.as_ref().map(|night| night.to()),
             asked,
             names: Names::new(),
             relays: None,

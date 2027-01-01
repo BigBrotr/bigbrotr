@@ -1,13 +1,12 @@
 //! One tag, and one value of a tag.
 
-use bigbrotr_core::time::Date;
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::events::{self, Row};
 use crate::filter::{AS_OF, Asked, Choice};
 use crate::list::List;
-use crate::page::{AsOf, Fact, Page, Part, Section, pairs, quiet, text};
+use crate::page::{AsOf, CountedTo, Fact, Page, Part, Section, pairs, quiet, text};
 use crate::say;
 use crate::shape::{self, At, Counts, Moved, OverTime, over_time};
 use crate::things::{self, Names, tag_meaning};
@@ -17,10 +16,8 @@ use crate::to::{Place, To};
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Tag {
     pub as_of: u64,
-    /// The last day that is counted; `null` before the first night.
-    #[serde(serialize_with = "shape::some_day")]
-    #[schemars(with = "Option<String>")]
-    pub counted_to: Option<Date>,
+    /// Up to when it is counted; `null` before the first count.
+    pub counted_to: Option<CountedTo>,
     pub asked: Asked,
     pub tag: String,
     pub names: Names,

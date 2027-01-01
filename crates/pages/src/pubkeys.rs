@@ -7,8 +7,8 @@ use serde::Serialize;
 use crate::filter::{Asked, Choice, choice, main};
 use crate::list::List;
 use crate::page::{
-    AsOf, Cell, Column, Fact, Message, Page, Part, Role, Section, Series, Step, Table, no_data,
-    pairs, quiet, text,
+    AsOf, Cell, Column, CountedTo, Fact, Message, Page, Part, Role, Section, Series, Step, Table,
+    no_data, pairs, quiet, text,
 };
 use crate::say::{self, Unit};
 use crate::shape::{At, Counts};
@@ -19,10 +19,8 @@ use crate::to::{Place, To};
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Pubkeys {
     pub as_of: u64,
-    /// The day up to which all is counted.
-    #[serde(serialize_with = "crate::shape::some_day")]
-    #[schemars(with = "Option<String>")]
-    pub counted_to: Option<Date>,
+    /// Up to when it is counted; `null` before the first count.
+    pub counted_to: Option<CountedTo>,
     pub asked: Asked,
     pub names: Names,
     pub known: Option<u64>,

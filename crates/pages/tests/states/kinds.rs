@@ -7,6 +7,7 @@ use bigbrotr_pages::event::{Method, State};
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::kind::{self, Kind};
 use bigbrotr_pages::kinds::{self, Kinds};
+use bigbrotr_pages::page::CountedTo;
 use bigbrotr_pages::say::Unit;
 use bigbrotr_pages::shape::*;
 use bigbrotr_pages::tag::{self, Tag};
@@ -89,7 +90,7 @@ fn short_text_note() -> Kind {
     let all = 134_011_743;
     Kind {
         as_of: NOW,
-        counted_to: Some(yesterday()),
+        counted_to: Some(CountedTo::Day(yesterday())),
         asked: Asked::default(),
         info: KindInfo::of(1),
         names: names(),
@@ -263,7 +264,7 @@ fn all_kinds() -> Kinds {
     let part = |key, name, now| course(Count::new(key, name), now, now, 0);
     Kinds {
         as_of: NOW,
-        counted_to: Some(yesterday()),
+        counted_to: Some(CountedTo::Day(yesterday())),
         asked: Asked::default(),
         known: Some(1_212),
         with_name: Some(304),
@@ -346,7 +347,7 @@ fn hashtag() -> Tag {
     };
     Tag {
         as_of: NOW,
-        counted_to: Some(yesterday()),
+        counted_to: Some(CountedTo::Day(yesterday())),
         asked: Asked::default(),
         tag: "t".into(),
         names: names(),
@@ -465,7 +466,7 @@ fn all_tags() -> Tags {
     ];
     Tags {
         as_of: NOW,
-        counted_to: Some(yesterday()),
+        counted_to: Some(CountedTo::Day(yesterday())),
         asked: Asked::default(),
         known: Some(8_431),
         tags: Some(Counts {

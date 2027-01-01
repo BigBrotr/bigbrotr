@@ -16,8 +16,8 @@ use serde_json::{Value as Json, json};
 
 use crate::filter::{Asked, Choice};
 use crate::page::{
-    Cell, Column, Dot, Fact, Grid, Layers, Line, Message, Order, Part, Role, Section, Series, Sign,
-    Step, Table, Text, Where, code, no_data, quiet, strong, text, whole,
+    Cell, Column, CountedTo, Dot, Fact, Grid, Layers, Line, Message, Order, Part, Role, Section,
+    Series, Sign, Step, Table, Text, Where, code, no_data, quiet, strong, text, whole,
 };
 use crate::say::{self, Unit};
 use crate::things::{self, Names, RelayState, Standing};
@@ -720,6 +720,10 @@ macro_rules! described {
 }
 
 described! {
+    CountedTo: {
+        "type": "string",
+        "description": "A day, `2026-12-31`; while the first day is not over, a time of it, `2027-01-01T10:15:00Z`.",
+    };
     Counts: {
         "type": "object",
         "required": ["total", "first", "rows", "next"],

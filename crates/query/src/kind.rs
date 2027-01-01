@@ -69,7 +69,7 @@ impl Query {
         let pubkeys = db.part(|db| night.pubkeys_by_kind(db)).await;
         let day = night.day();
         let all = cells.kinds();
-        answer.counted_to = Some(day);
+        answer.counted_to = Some(night.to());
         answer.known = Some(whole(all.len()));
         let has_name = |one: &&Sum| !Kind(number(one)).name().is_empty();
         answer.with_name = Some(whole(all.iter().filter(has_name).count()));
@@ -141,7 +141,7 @@ impl Query {
         let night = db.night_of(&asked).await?;
         let mut answer = One {
             as_of: seconds(now_ms),
-            counted_to: night.as_ref().map(|night| night.day()),
+            counted_to: night.as_ref().map(|night| night.to()),
             asked,
             info: KindInfo::of(kind),
             names: Names::new(),

@@ -7,8 +7,8 @@ use serde::Serialize;
 use crate::list::List;
 use crate::overview::ReadingBack;
 use crate::page::{
-    AsOf, Cell, Column, FIRST_COUNT, Fact, Line, Message, Page, Part, Role, Section, Table, Text,
-    care, code, groups, pairs, quiet, text,
+    AsOf, Cell, Column, CountedTo, FIRST_COUNT, Fact, Line, Message, Page, Part, Role, Section,
+    Table, Text, care, code, groups, pairs, quiet, text,
 };
 use crate::say::{self, Unit};
 use crate::shape::{At, Counts, OverTime};
@@ -30,9 +30,7 @@ pub struct Installation {
     pub events: u64,
     pub copies: Option<u64>,
     pub newest_ms: Option<i64>,
-    #[serde(serialize_with = "crate::shape::some_day")]
-    #[schemars(with = "Option<String>")]
-    pub counted_to: Option<Date>,
+    pub counted_to: Option<CountedTo>,
     pub looks_at: LooksAt,
     /// Of an installation with few relays: each, and how far back it is read.
     pub reading: Option<Counts>,
@@ -317,12 +315,13 @@ fn facts(i: &Installation) -> Vec<Fact> {
         Fact::new(
             "Statistics",
             match i.counted_to {
-                Some(day) => text(format!("as of {}", say::day(day))),
+                Some(to) => text(format!("as of {}", to.words())),
                 None => crate::page::no_data(),
             },
         )
         .more(quiet(match i.counted_to {
-            Some(_) => "new each night",
+            Some(CountedTo::Day(_)) => "new each night",
+            Some(CountedTo::Open(..)) => "new each hour, until the first day is over",
             None => FIRST_COUNT,
         })),
     );
@@ -557,7 +556,7 @@ fn well(i: &Installation, at: At) -> Vec<Vec<Section>> {
                 .more(took.into_iter().collect::<Line>())
         }
         None => match i.counted_to {
-            Some(day) => Fact::new("Statistics", format!("as of {}", say::day(day))),
+            Some(to) => Fact::new("Statistics", format!("as of {}", to.words())),
             None => Fact::new("Statistics", crate::page::no_data()),
         },
     });
