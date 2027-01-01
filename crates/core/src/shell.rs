@@ -25,6 +25,7 @@ pub fn typed_name() -> Option<&'static str> {
 }
 
 /// Whether a step of a problem is a command for a shell, and no words.
+// Not a parser: a step is a text of this program.
 pub fn is_command(step: &str) -> bool {
     ["bigbrotr ", "docker "]
         .iter()
