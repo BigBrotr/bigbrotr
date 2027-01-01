@@ -1,7 +1,7 @@
 //! The NIP-85 assertions of the ranking (docs/spec/nip85.md#signing): what the newest converged run changes in the own
 //! events of its view, signed with the service key of the view in one PostgreSQL transaction. The position of the job
-//! is written in the same one, so a run that stops leaves all of it to the next. The census sends the events
-//! (`census::own`), and holds no key of them.
+//! is written in the same one, so a run that stops leaves all of it to the next. Collect sends the
+//! events, and holds no key of them.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

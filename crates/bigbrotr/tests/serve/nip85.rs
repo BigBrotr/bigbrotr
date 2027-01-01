@@ -1,4 +1,4 @@
-//! The NIP-85 events of an installation on both of their ways (docs/spec/nip85.md#serve): the census pushes them, and
+//! The NIP-85 events of an installation on both of their ways (docs/spec/nip85.md#serve): collect sends them, and
 //! serve gives them to a client.
 
 use std::fs;
@@ -17,7 +17,7 @@ use super::{installed, serving};
 
 const SEED: [u8; 32] = [0x3b; 32];
 
-// Property (`nip85::served_equals_pushed`): the events of the service key that a listed relay got from the census are the
+// Property (`nip85::served_equals_pushed`): the events of the service key that a listed relay got from collect are the
 // ones that serve gives, byte for byte: the assertions by their subjects, and all of the key by its author, the same in a
 // second `REQ`. Source of truth: the events that the replay relay received, and those signed here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -68,20 +68,21 @@ async fn served_equals_pushed() {
         let seed = hex::encode(SEED);
         format!("[rank]\nseeds = [\"{seed}\"]\npublish = true\npublish_to = [{relays}]\n")
     };
-    let of_census = env(&db, &urls);
-    let (_, file) = of_census
+    let of_collect = env(&db, &urls);
+    let (_, file) = of_collect
         .iter()
         .find(|(name, _)| *name == "BIGBROTR_CONFIG")
         .unwrap();
     let text = fs::read_to_string(file).unwrap();
-    let canary = format!("[census]\ncanary = [{:?}]\n", urls[1]);
-    fs::write(file, text + &canary + &publishes(&format!("{:?}", urls[0]))).unwrap();
-    let census = Role::role("census", &of_census, &[], Stdio::null());
-    wait_until("the census pushes every event", &census, || async {
+    fs::write(file, text + &publishes(&format!("{:?}", urls[0]))).unwrap();
+    let collect = Role::role("collect", &of_collect, &[], Stdio::null());
+    wait_until("collect sends every event", &collect, || async {
         net.counters(0).events.len() == events.len()
     })
     .await;
-    assert_eq!(census.term().await.0.code(), Some(0));
+    assert_eq!(collect.term().await.0.code(), Some(0));
+    // it is read, and no setting names it for the ranking
+    assert!(net.counters(1).events.is_empty());
     let text = |event: &Event| String::from_utf8(event.to_json()).unwrap();
     let mut pushed: Vec<String> = net.counters(0).events.iter().map(text).collect();
     pushed.sort_unstable();

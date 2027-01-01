@@ -47,7 +47,7 @@ pub struct About {
     pub nip85: bool,
     /// The relay interface serves them.
     pub nip85_served: bool,
-    /// The census sends them to `publish_to` in `[rank]`.
+    /// Collect sends them to `publish_to` in `[rank]`.
     pub nip85_relays: bool,
 }
 
