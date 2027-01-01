@@ -5,7 +5,7 @@
 mod kinds;
 mod others;
 mod pubkey;
-mod relay;
+pub(crate) mod relay;
 mod statistics;
 mod world;
 

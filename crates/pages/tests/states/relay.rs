@@ -39,6 +39,7 @@ fn plain(name: &str, state: RelayState) -> Relay {
         no_longer_found: None,
         pubkeys: None,
         in_common: None,
+        asked: Asked::default(),
         checks: None,
         read_back: None,
         versions: None,
@@ -89,6 +90,7 @@ pub(crate) fn many() -> Relay {
     });
     let check = |ago: u64, ms: u64| Check {
         at: NOW - ago,
+        r#type: if ago < DAY { "live" } else { "check" },
         now: RelayState::Online,
         words: None,
         opened_in_ms: Some(ms),
@@ -339,6 +341,7 @@ fn refuses() -> Relay {
 fn never_answered() -> Relay {
     let check = |days: u64| Check {
         at: NOW - days * DAY,
+        r#type: "check",
         now: RelayState::NoAnswer,
         words: Some("host name not found".into()),
         opened_in_ms: None,

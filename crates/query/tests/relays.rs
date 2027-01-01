@@ -144,6 +144,24 @@ async fn checks(db: &TempDb) {
         rows.join(", ")
     );
     run(db, &sql).await;
+    // three connections, the newest one of them a live one that goes on
+    let seen = |seconds: u64, opened_for: &str, answer: &str, detail: &str, ms: &str| {
+        format!(
+            "(1, {}, '{opened_for}', '{answer}', '{detail}', 'online', now64(3), now64(3), 4, 30, 40, 26, {ms})",
+            ago(seconds)
+        )
+    };
+    let rows = [
+        seen(59, "live", "online", "", "50"),
+        seen(7_260, "reading", "silent", "no-answer", "NULL"),
+        seen(14_460, "check", "error", "HTTP 502", "NULL"),
+    ];
+    let sql = format!(
+        "INSERT INTO relay_checks (relay_url_id, at, opened_for, answer, detail, state, since, until, dns_ms, tcp_ms, tls_ms, \
+                                   upgrade_ms, answer_ms) VALUES {}",
+        rows.join(", ")
+    );
+    run(db, &sql).await;
     run(
         db,
         "INSERT INTO certs (fingerprint, not_after) VALUES (unhex(repeat('0c', 32)), toDateTime(2000000000))",
@@ -298,7 +316,7 @@ async fn a_relay_has_what_its_rows_say() {
         [
             RelayState::Online,
             RelayState::NoAnswer,
-            RelayState::NoAnswer
+            RelayState::Refuses
         ]
     );
     assert_eq!(checks.rows[0].first_event_in_ms, Some(50));
@@ -337,7 +355,12 @@ async fn a_relay_has_what_its_rows_say() {
 
     // the rows behind the first ones
     let asked = |after: Option<&str>| RelayAsked {
-        after: after.map(str::to_owned),
+        chosen: Asked(
+            after
+                .map(|after| ("after", after.to_owned()))
+                .into_iter()
+                .collect(),
+        ),
         limit: 2,
     };
     let first = one("wss://tidewater.example", &asked(None))
@@ -354,6 +377,23 @@ async fn a_relay_has_what_its_rows_say() {
         .unwrap();
     let second = second.checks.unwrap();
     assert_eq!((second.first, second.rows.len(), second.next), (3, 1, None));
+    let chosen = |name, value: &str| RelayAsked {
+        chosen: Asked(vec![(name, value.to_owned())]),
+        limit: 50,
+    };
+    for (name, value, types) in [
+        ("type", "reading", &["reading"][..]),
+        ("since", "3h", &["live", "reading"]),
+        ("until", "1h", &["reading", "check"]),
+        ("until", "2000-01-01", &[]),
+    ] {
+        let of = one("wss://tidewater.example", &chosen(name, value))
+            .await
+            .unwrap();
+        let rows = of.checks.unwrap().rows;
+        let found: Vec<&str> = rows.iter().map(|check| check.r#type).collect();
+        assert_eq!(found, types, "{name}={value}");
+    }
     let wrong = one("wss://tidewater.example", &asked(Some("events-2"))).await;
     assert!(matches!(wrong, Err(ReadError::InvalidFilter { .. })));
 

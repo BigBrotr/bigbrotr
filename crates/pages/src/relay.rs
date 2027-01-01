@@ -3,11 +3,12 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use crate::filter::{Asked, Choice, choice};
 use crate::list::List;
 use crate::page::groups;
 use crate::page::{
-    AsOf, Bit, Cell, Column, Fact, Line, Page, Part, Role, Section, Sign, Table, Text, Where, care,
-    code, no_data, pairs, quiet, text,
+    AsOf, Bit, Cell, Column, Fact, Line, Message, Page, Part, Role, Section, Sign, Table, Text,
+    Where, care, code, no_data, pairs, quiet, text,
 };
 use crate::say;
 use crate::shape::{At, Counts, OverTime, Signed, State, over_time};
@@ -57,6 +58,8 @@ pub struct Relay {
     pub pubkeys: Option<Counts>,
     /// The relays with most events in common: in both, share of its events, share of the other's.
     pub in_common: Option<Counts>,
+    /// What the reader chose of `checks`.
+    pub asked: Asked,
     pub checks: Option<List<Check>>,
     pub read_back: Option<ReadBack>,
     pub versions: Option<List<Change>>,
@@ -165,6 +168,8 @@ impl State for Common {
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Check {
     pub at: u64,
+    /// What the connection was opened for: `check`, `reading`, `live`.
+    pub r#type: &'static str,
     pub now: RelayState,
     /// What came when it was no answer: `host name not found`.
     pub words: Option<String>,
@@ -232,6 +237,25 @@ pub struct HowWeRead {
     pub waits_for: Option<String>,
 }
 
+/// What a connection is opened for: each is a check.
+pub const TYPES: [&str; 3] = ["check", "reading", "live"];
+
+/// What a reader can choose of its checks.
+pub const CHOICES: [Choice; 3] = [
+    choice(
+        "Opened for",
+        "type",
+        &[
+            ("", "All"),
+            ("check", "A check"),
+            ("reading", "Reading"),
+            ("live", "New events"),
+        ],
+    ),
+    choice("Since, as 2026-11-30", "since", &[]),
+    choice("Until, as 2026-11-30", "until", &[]),
+];
+
 /// The sections of its page, each with the list of the answer that stands in it.
 pub const SECTIONS: &[(&str, &str)] = &[
     ("checks", "checks"),
@@ -293,13 +317,7 @@ pub fn page(r: &Relay) -> Page {
     }
     rows.extend(stated_and_found(r).map(|section| vec![section]));
     let mut answers = Vec::new();
-    answers.extend(r.checks.as_ref().map(|list| {
-        let section = checks(r, list);
-        match list.total {
-            Some(0) => section.none("No check yet."),
-            all => section.all(list.rows.len(), all, here().with("list", "checks")),
-        }
-    }));
+    answers.extend(r.checks.as_ref().map(|list| checks(r, list)));
     answers.extend(r.versions.as_ref().map(|list| {
         let section = versions(r, list);
         match (list.total, &r.stated) {
@@ -307,7 +325,7 @@ pub fn page(r: &Relay) -> Page {
             (Some(0), Some(_)) => {
                 section.none("It did not change since the first time that we read it.")
             }
-            (all, _) => section.all(list.rows.len(), all, here().with("list", "versions")),
+            _ => section,
         }
     }));
     let mut holds = Vec::new();
@@ -682,6 +700,7 @@ fn checks(r: &Relay, checks: &List<Check>) -> Section {
             .unwrap_or_else(|| check.now.words().to_owned());
         vec![
             say::minute(check.at, r.as_of).into(),
+            opened_for(check.r#type).into(),
             crate::page::sign(check.now.sign(), words).into(),
             ms(check.opened_in_ms).into(),
             ms(check.first_event_in_ms).into(),
@@ -690,15 +709,39 @@ fn checks(r: &Relay, checks: &List<Check>) -> Section {
     };
     let columns = vec![
         Column::new("Time, UTC", Role::Name),
+        Column::new("Opened for", Role::Side),
         Column::new("Answer", Role::Main),
         Column::number("Opened in", Role::Side),
         Column::number("First event in", Role::Side),
         Column::new("", Role::Fold),
     ];
-    let table = Table::new(columns, checks.rows.iter().map(row).collect());
-    Section::of("checks", "Checks", "checks", Some(&()), |()| {
-        vec![Part::Table(table)]
+    let rows = if checks.rows.is_empty() && !r.asked.0.is_empty() {
+        let all = text("All checks").to(To::from(Place::Relay(r.url.clone())));
+        Message::nothing(text("No check is like this."), vec![all.into()])
+    } else {
+        let table = Table::new(columns, checks.rows.iter().map(row).collect());
+        Part::Table(table.pages(checks.first, checks.total, next(r, "checks", checks)))
+    };
+    let section = Section::of("checks", "Checks", "checks", Some(&()), |()| {
+        vec![r.asked.form(&CHOICES), rows]
     })
+    .count(checks.total);
+    match checks.total {
+        Some(0) if r.asked.0.is_empty() => section.none("No check yet."),
+        _ => section,
+    }
+}
+
+/// The rows behind those of `list`, in its section.
+fn next<T>(r: &Relay, section: &'static str, list: &List<T>) -> Option<To> {
+    let next = r.asked.next(Place::Relay(r.url.clone()), &list.next)?;
+    Some(To { section, ..next })
+}
+
+/// The words of its form.
+fn opened_for(name: &str) -> &'static str {
+    let found = CHOICES[0].values.iter().find(|(value, _)| *value == name);
+    found.map_or("", |(_, words)| words)
 }
 
 fn read_back(r: &Relay, back: &ReadBack) -> Section {
@@ -760,10 +803,16 @@ fn versions(r: &Relay, versions: &List<Change>) -> Section {
         Column::new("After", Role::Side),
     ];
     let table = Table::new(columns, versions.rows.iter().map(row).collect());
+    let table = table.pages(
+        versions.first,
+        versions.total,
+        next(r, "versions", versions),
+    );
     let section = Section::of("versions", "Versions", "versions", Some(&()), |()| {
         vec![Part::Table(table)]
     });
-    section.note("Of its own document.")
+    let section = section.note("Of its own document.");
+    section.count(versions.total)
 }
 
 /// What this installation asks a relay, and how its operator can limit that.

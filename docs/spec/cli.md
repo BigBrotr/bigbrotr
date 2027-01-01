@@ -583,6 +583,8 @@ The screen says at its end which parts it did not print. A list that goes on say
 
 An id of an event is hex, `note1…`, `nevent1…`, `naddr1…`, `kind:pubkey:d`, or the short form of a table, `c25bcd77…ea93`. `event ID --relays` lists every relay with its state; `--state not_found` those with one state, `--relay URL` one relay, whatever its state.
 
+`relay URL --checks` lists the connections to a relay, each with what it was opened for and what it got. `--type check`, `reading` or `live` lists those of one purpose, `--since` and `--until` those of one time ([api.md#time-values](api.md#time-values)).
+
 **Exit codes**: 0 with the answer, 4 when the record does not have what is named, 2 for a question that the place does not take, 1 when it cannot be answered now. An event whose index of ids is being rebuilt is never "not found": that is 1.
 
 `relay` has commands of its own beside the place, which change something: [relay](#relay).

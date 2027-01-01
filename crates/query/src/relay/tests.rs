@@ -3,6 +3,8 @@
 #![allow(clippy::unwrap_used)]
 
 use bigbrotr_core::time::Date;
+use bigbrotr_pages::filter::Asked;
+use bigbrotr_pages::relay;
 use bigbrotr_pages::things::RelayState;
 use serde_json::{Map, Value, json};
 
@@ -10,10 +12,12 @@ use super::reach::read_back;
 use super::rows::{Checked, Latest};
 use super::standing::{of_check, standing, words};
 use super::stated::{changes, stated};
-use super::{DAYS, answered, check, is_near, last_days, median, near_to, not_valid};
+use super::{DAYS, OfChecks, answered, check, is_near, last_days, median, near_to, not_valid};
 use bigbrotr_core::doc::{Health, Network, RelayState as Life};
 use bigbrotr_core::relay_state::NotAsked;
 use bigbrotr_store::lookup::Registered;
+
+use crate::ReadError;
 
 fn registered(url: &str) -> Registered {
     Registered {
@@ -289,32 +293,79 @@ fn what_was_read_is_a_share_of_each_month() {
     assert!(none.to.is_none() && none.by_month.is_none() && !none.is_first_event);
 }
 
+// Property: a check says what came, in words where it was no event, and how long its steps took as far as it got.
 #[test]
-fn a_check_is_its_question_where_there_was_one() {
-    let of = |open: (&str, &str), read: (&str, &str)| {
+fn a_check_is_one_connection() {
+    let of = |got: &str, word: &str, upgrade| {
         check(&Checked {
             at_ms: 5_000,
-            open: (open.0.to_owned(), open.1.to_owned(), 0, Some(100)),
-            steps: (None, Some(20), Some(30), Some(50)),
-            read: (read.0.to_owned(), read.1.to_owned(), Some(40)),
+            purpose: "live".to_owned(),
+            got: got.to_owned(),
+            word: word.to_owned(),
+            steps: (None, Some(20), Some(30), upgrade),
+            answer_ms: upgrade.map(|_| 40),
             total: 1,
         })
     };
-    let good = of(("ok", ""), ("ok", ""));
+    let good = of("online", "", Some(50));
     assert_eq!((good.now, good.words), (RelayState::Online, None));
     assert_eq!(
-        (good.opened_in_ms, good.first_event_in_ms),
-        (Some(100), Some(40))
+        (good.r#type, good.opened_in_ms, good.first_event_in_ms),
+        ("live", Some(100), Some(40))
     );
-    let silent = of(("ok", ""), ("fail", "timeout"));
-    assert_eq!(silent.now, RelayState::NoAnswer);
-    assert_eq!(
-        (silent.opened_in_ms, silent.first_event_in_ms),
-        (Some(100), None)
-    );
-    let gone = of(("fail", "no-name"), ("", ""));
-    assert_eq!(gone.words.as_deref(), Some("host name not found"));
-    assert_eq!(gone.opened_in_ms, None);
+    for (got, word, now, words) in [
+        (
+            "silent",
+            "no-answer",
+            RelayState::NoAnswer,
+            "connected, and no answer",
+        ),
+        (
+            "auth_required",
+            "auth-required",
+            RelayState::AuthRequired,
+            "auth required",
+        ),
+        (
+            "later",
+            "rate-limited",
+            RelayState::Refuses,
+            "too many requests",
+        ),
+        (
+            "refuses",
+            "HTTP 403",
+            RelayState::Refuses,
+            "forbidden (HTTP 403)",
+        ),
+        (
+            "error",
+            "http-404",
+            RelayState::Refuses,
+            "nothing at this address (HTTP 404)",
+        ),
+        (
+            "silent",
+            "tls: expired",
+            RelayState::NoAnswer,
+            "no secure connection (TLS)",
+        ),
+        (
+            "silent",
+            "no-name",
+            RelayState::NoAnswer,
+            "host name not found",
+        ),
+    ] {
+        let check = of(got, word, Some(50));
+        assert_eq!(
+            (check.now, check.words.as_deref()),
+            (now, Some(words)),
+            "{word}"
+        );
+        assert_eq!(check.first_event_in_ms, None, "{word}");
+    }
+    assert_eq!(of("silent", "no-name", None).opened_in_ms, None);
 }
 
 #[test]
@@ -353,4 +404,45 @@ fn an_address_is_compared_with_those_of_its_first_third() {
     assert_eq!((start.as_str(), lengths), ("wss://tidew", [20, 24]));
     // a short one is near to many
     assert_eq!(near_to("wss://nos.lol"), None);
+}
+
+// Property: a day is the whole day, a span counts back from now, and what nothing can answer is refused on its name.
+// Source of truth: docs/spec/api.md#time-values; the numbers are of `date -u -d <time> +%s`.
+#[test]
+fn what_is_asked_of_the_checks() {
+    const NOW_MS: i64 = 1_796_119_200_000; // 2026-12-01T10:00:00Z
+    let asked = |given: &[(&'static str, &str)]| {
+        let given = given
+            .iter()
+            .map(|(name, value)| (*name, (*value).to_owned()));
+        OfChecks::of(&Asked(given.collect()), NOW_MS)
+    };
+    let all = OfChecks {
+        opened_for: None,
+        since: None,
+        until: None,
+    };
+    assert_eq!(asked(&[]).unwrap(), all);
+    let day = asked(&[("since", "2026-11-30"), ("until", "2026-11-30")]).unwrap();
+    let day = (day.since, day.until);
+    assert_eq!(day, (Some(1_795_996_800_000), Some(1_796_083_199_999)));
+    let reading = asked(&[("type", "reading"), ("since", "24h")]).unwrap();
+    let since = Some(1_796_032_800_000);
+    assert_eq!(
+        (reading.opened_for, reading.since),
+        (Some("reading"), since)
+    );
+    for (given, field) in [
+        (&[("type", "open")][..], "type"),
+        (&[("since", "yesterday")], "since"),
+        (&[("until", "-1")], "until"),
+        (&[("since", "2026-12-01"), ("until", "2026-11-30")], "since"),
+    ] {
+        match asked(given) {
+            Err(ReadError::InvalidFilter { errors }) => assert_eq!(errors[0].field, field),
+            other => panic!("{given:?}: {other:?}"),
+        }
+    }
+    let names = relay::CHOICES.map(|one| one.name);
+    assert_eq!(names, ["type", "since", "until"]);
 }

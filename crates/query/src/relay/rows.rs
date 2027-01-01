@@ -7,6 +7,7 @@ use bigbrotr_store::lookup::LiveReading;
 use clickhouse::Row;
 use serde::Deserialize;
 
+use super::OfChecks;
 use crate::ReadError;
 use crate::reader::Reader;
 
@@ -45,15 +46,19 @@ struct Days {
     days: Vec<(u16, bool)>,
 }
 
-/// One check: a connection, and a question on it.
+/// One check: a connection, and its first answer.
 #[derive(Debug, Row, Deserialize)]
 pub(super) struct Checked {
     pub(super) at_ms: i64,
-    /// Status, reason, HTTP status (0: none), and the time of all.
-    pub(super) open: (String, String, u16, Option<u32>),
+    /// One of `TYPES`.
+    pub(super) purpose: String,
+    /// `core::relay_check::Answer`.
+    pub(super) got: String,
+    /// `detail`, which says more of it.
+    pub(super) word: String,
     /// Of the name, the connection, TLS and the upgrade.
     pub(super) steps: (Option<u32>, Option<u32>, Option<u32>, Option<u32>),
-    pub(super) read: (String, String, Option<u32>),
+    pub(super) answer_ms: Option<u32>,
     pub(super) total: u64,
 }
 
@@ -132,21 +137,29 @@ impl Reader<'_> {
         Ok(rows.into_iter().map(|of| (of.relay, of.days)).collect())
     }
 
-    /// The checks of a relay on its host, the newest first, without the `before` ones.
+    /// The checks of a relay that a reader came for, the newest first, without the `before` ones.
     pub(super) async fn checks(
         self,
-        (relay, host): (u32, u32),
+        relay: u32,
+        of: &OfChecks,
         (before, limit): (usize, usize),
     ) -> Result<Vec<Checked>, ReadError> {
+        let instant = |sign: &str, ms: Option<u64>| {
+            ms.map(|ms| format!(" AND at {sign} fromUnixTimestamp64Milli(toInt64({ms}))"))
+        };
+        let only = [
+            of.opened_for
+                .map(|opened_for| format!(" AND opened_for = '{opened_for}'")),
+            instant(">=", of.since),
+            instant("<=", of.until),
+        ];
+        let only: String = only.into_iter().flatten().collect();
         let sql = format!(
-            "SELECT toUnixTimestamp64Milli(min(at)) AS at_ms, \
-                    anyIf((toString(status), toString(reason), ifNull(http_status, 0), ms), type = 'open') AS open, \
-                    anyIf((dns_ms, tcp_ms, tls_ms, upgrade_ms), type = 'open') AS steps, \
-                    anyIf((toString(status), toString(reason), ms), type = 'read') AS read, \
+            "SELECT toUnixTimestamp64Milli(at) AS at_ms, toString(opened_for) AS purpose, toString(answer) AS got, \
+                    toString(detail) AS word, (dns_ms, tcp_ms, tls_ms, upgrade_ms) AS steps, answer_ms, \
                     count() OVER () AS total \
-             FROM bigbrotr.checks WHERE type IN ('open', 'read') AND {CENSUS} AND host = {host} \
-               AND relay_url_id = {relay} AND status != 'skip' \
-             GROUP BY round ORDER BY at_ms DESC LIMIT {limit} OFFSET {before}"
+             FROM bigbrotr.relay_checks FINAL WHERE relay_url_id = {relay}{only} \
+             ORDER BY at DESC, opened_for LIMIT {limit} OFFSET {before}"
         );
         self.rows("checks of a relay", &sql).await
     }

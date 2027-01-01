@@ -8,7 +8,7 @@ mod states;
 
 use std::collections::BTreeSet;
 
-use bigbrotr_pages::filter::Choice;
+use bigbrotr_pages::filter::{Asked, Choice};
 use bigbrotr_pages::page::Section;
 use bigbrotr_pages::text::Screen;
 use bigbrotr_pages::{
@@ -219,6 +219,7 @@ fn a_link_asks_only_what_its_place_takes() {
             "kind" => &kind::CHOICES,
             "kinds" => &kinds::CHOICES,
             "pubkeys" => &pubkeys::CHOICES,
+            "relay" => &relay::CHOICES,
             "relays" => &relays::CHOICES,
             "statistics" => &statistics::CHOICES,
             "tag" => &tag::CHOICES,
@@ -247,6 +248,22 @@ fn a_link_asks_only_what_its_place_takes() {
         }
     }
     assert!(seen > 10, "{seen}");
+}
+
+// Property: the rows behind the first ones are one link away, the same choice of the reader with them.
+// Source of truth: the `next` of the list, docs/spec/api.md.
+#[test]
+fn a_long_list_of_a_relay_goes_on_page_after_page() {
+    let mut one = states::relay::many();
+    one.asked = Asked(vec![("type", "live".into()), ("after", "c0".into())]);
+    let page = html::page(&relay::page(&one), "style", false);
+    for (list, rows) in [
+        ("checks", 3),
+        ("versions", one.versions.unwrap().rows.len()),
+    ] {
+        let next = format!("?type=live&amp;after=c{rows}#{list}\"");
+        assert!(page.contains(&next), "{next}");
+    }
 }
 
 // Property: before the first count a page has one sentence that says when it is made, and no block, number or day to

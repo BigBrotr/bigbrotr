@@ -8,7 +8,7 @@ use bigbrotr_query::RelayAsked;
 use serde_json::Value;
 
 use super::guide::user_agent;
-use super::{By, Section, Served, after, chosen, limit};
+use super::{By, Section, Served, chosen, limit};
 use crate::http::Problem;
 use crate::http::params::{self, Params};
 
@@ -35,12 +35,13 @@ impl Served for Relay {
         "The relay: its host, or its URL as `wss/host/path`. Any address of a relay that has more than one.",
     )];
     const SECTIONS: &'static [Section] = relay::SECTIONS;
+    const CHOICES: &'static [Choice] = &relay::CHOICES;
     type Asked = (RelayUrl, RelayAsked);
     type Answer = relay::Relay;
 
     fn asked(names: &[String], _: Option<String>, p: &mut Params) -> Result<Self::Asked, Problem> {
         let asked = RelayAsked {
-            after: after(p),
+            chosen: chosen(Self::CHOICES, &["after"], p),
             limit: limit(p),
         };
         let url = names.first().map_or("", String::as_str);

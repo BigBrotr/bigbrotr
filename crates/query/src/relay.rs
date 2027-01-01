@@ -14,19 +14,22 @@ use std::collections::HashMap;
 
 use bigbrotr_core::doc::{RelayState as Life, Sought};
 use bigbrotr_core::pace::RELAY_CONNS;
+use bigbrotr_core::time::{Axis, End, parse};
 use bigbrotr_core::url::{RelayUrl, canonical, without_secret_paths};
 use bigbrotr_core::{PubKey, clock};
+use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::relay::{
-    Check, Found, HowWeRead, OtherAddress, ReadBack, Relay, Stated, Steps,
+    Check, Found, HowWeRead, OtherAddress, ReadBack, Relay, Stated, Steps, TYPES,
 };
 use bigbrotr_pages::shape::{Counts, EVENTS, Thing};
 use bigbrotr_pages::things::{Names, RelayState, Standing};
 use bigbrotr_store::lookup::{self, Candidate, LiveReading, Log, Registered, Socket};
 
 use self::rows::{Checked, Latest, Readings};
-use self::standing::{found_in, of_check, seconds, standing, words};
+use self::standing::{found_in, of_detail, seconds, standing, words};
 use crate::doors::of_relay;
 use crate::reader::{Pages, Reader, whole};
+use crate::relays::refused;
 use crate::{Budget, Query, ReadError, RowCount};
 
 /// The days of which the answer says whether a relay answered.
@@ -43,8 +46,9 @@ const LONG_ENOUGH: usize = 10;
 /// What a reader asks of a relay beside its address.
 #[derive(Clone, Debug)]
 pub struct RelayAsked {
-    /// The `next` of a list: its name and the number of the rows before, `checks-50`.
-    pub after: Option<String>,
+    /// What it chose of the checks, by the names of `bigbrotr_pages::relay`, and as `after` the `next` of a list: its name and
+    /// the number of the rows before, `checks-50`.
+    pub chosen: Asked,
     /// The rows of each list.
     pub limit: u16,
 }
@@ -52,8 +56,41 @@ pub struct RelayAsked {
 impl Default for RelayAsked {
     fn default() -> RelayAsked {
         RelayAsked {
-            after: None,
+            chosen: Asked::default(),
             limit: 50,
+        }
+    }
+}
+
+/// The checks that a reader came for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OfChecks {
+    /// One of `TYPES`.
+    pub opened_for: Option<&'static str>,
+    /// In milliseconds, both included.
+    pub since: Option<u64>,
+    pub until: Option<u64>,
+}
+
+impl OfChecks {
+    fn of(asked: &Asked, now_ms: i64) -> Result<OfChecks, ReadError> {
+        let opened_for = |name: &str| {
+            let found = TYPES.into_iter().find(|one| *one == name);
+            found.ok_or_else(|| refused("type", &format!("not one of {}", TYPES.join(", "))))
+        };
+        let time = |name: &str, end| {
+            let time = asked.get(name).map(|text| parse(text, Axis::Clock, end));
+            let time = time.transpose().map_err(|reason| refused(name, &reason))?;
+            Ok::<_, ReadError>(time.map(|time| time.resolve(Axis::Clock, now_ms)))
+        };
+        let asked = OfChecks {
+            opened_for: asked.get("type").map(opened_for).transpose()?,
+            since: time("since", End::First)?,
+            until: time("until", End::Last)?,
+        };
+        match asked.since.zip(asked.until) {
+            Some((since, until)) if since > until => Err(refused("since", "it is after until")),
+            _ => Ok(asked),
         }
     }
 }
@@ -67,16 +104,22 @@ impl Query {
         asked: &RelayAsked,
         budget: Budget,
     ) -> Result<Relay, ReadError> {
-        let pages = Pages::of(asked.after.as_deref(), asked.limit, &["checks", "versions"])?;
+        let pages = Pages::of(
+            asked.chosen.get("after"),
+            asked.limit,
+            &["checks", "versions"],
+        )?;
+        let of_checks = OfChecks::of(&asked.chosen, clock::now_ms())?;
         let db = Reader::new(self, Sought::Relay, budget);
-        let read = Box::pin(self.relay_in(url, &pages, db));
+        let read = Box::pin(self.relay_in(url, asked, (&pages, &of_checks), db));
         RowCount::measured(budget.max_rows_to_read, read).await.0
     }
 
     async fn relay_in(
         &self,
         url: &RelayUrl,
-        pages: &Pages,
+        asked: &RelayAsked,
+        (pages, of_checks): (&Pages, &OfChecks),
         db: Reader<'_>,
     ) -> Result<Relay, ReadError> {
         let now_ms = clock::now_ms();
@@ -105,8 +148,7 @@ impl Query {
         let first = today.saturating_sub(DAYS - 1);
         let days = db.part(|db| db.days(Some(id), first, today)).await;
         let days = last_days(days.as_ref().and_then(|all| all.get(&id)), first);
-        let host = relay.host.0;
-        let checks = db.part(|db| db.checks((id, host), pages.part("checks")));
+        let checks = db.part(|db| db.checks(id, of_checks, pages.part("checks")));
         let checks = checks.await.map(|rows| {
             let total = rows.first().map_or(0, |row| row.total);
             pages.list("checks", rows.iter().map(check).collect(), total)
@@ -118,7 +160,10 @@ impl Query {
             .as_ref()
             .is_some_and(|read| read.live_since.is_some());
         let port = main.port();
-        let certificate = db.part(|db| db.certificate(host, port)).await.flatten();
+        let certificate = db
+            .part(|db| db.certificate(relay.host.0, port))
+            .await
+            .flatten();
 
         let now = standing(relay, latest.as_ref());
         let document = latest
@@ -177,6 +222,7 @@ impl Query {
             answered: answered(&days),
             days,
             opened_in_ms: latest.as_ref().and_then(|last| median(&last.opened_ms)),
+            asked: asked.chosen.clone(),
             checks,
             read_back,
             versions: documents.map(|rows| {
@@ -389,6 +435,7 @@ fn never_answered(candidate: &Candidate, near: Vec<String>, now_ms: i64) -> Rela
         no_longer_found: None,
         pubkeys: None,
         in_common: None,
+        asked: Asked::default(),
         checks: None,
         read_back: None,
         versions: None,
@@ -398,21 +445,24 @@ fn never_answered(candidate: &Candidate, near: Vec<String>, now_ms: i64) -> Rela
 }
 
 fn check(row: &Checked) -> Check {
-    let (status, reason, http_status, opened_in) = &row.open;
-    let (asked, why, answered_in) = &row.read;
-    // the question says more than the connection, where there was one
-    let (status, reason) = match asked.as_str() {
-        "" => (status, reason),
-        _ => (asked, why),
+    let now = match row.got.as_str() {
+        "online" => RelayState::Online,
+        "auth_required" => RelayState::AuthRequired,
+        "silent" => RelayState::NoAnswer,
+        // it says no, or not now; or its host answers and is no relay
+        _ => RelayState::Refuses,
     };
-    let ms = |ms: Option<u32>| ms.map(u64::from);
+    let opened_for = TYPES.into_iter().find(|name| *name == row.purpose);
     let (name, connection, tls, upgrade) = row.steps;
+    let steps = [name, connection, tls, upgrade];
+    let took: u64 = steps.into_iter().flatten().map(u64::from).sum();
     Check {
         at: seconds(row.at_ms),
-        now: of_check(status, reason, *http_status),
-        words: (status == "fail").then(|| words(reason, *http_status).to_owned()),
-        opened_in_ms: ms(*opened_in).filter(|_| row.open.0 == "ok"),
-        first_event_in_ms: ms(*answered_in).filter(|_| asked == "ok"),
+        r#type: opened_for.unwrap_or_default(),
+        now,
+        words: (now != RelayState::Online).then(|| of_detail(&row.word).to_owned()),
+        opened_in_ms: upgrade.map(|_| took),
+        first_event_in_ms: (row.answer_ms.map(u64::from)).filter(|_| now == RelayState::Online),
         // a step that did not take place took no time; without a connection there were none
         steps: connection.map(|connection| Steps {
             name_ms: name.unwrap_or(0).into(),

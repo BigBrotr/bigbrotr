@@ -48,7 +48,7 @@ impl Query {
         };
         // of a list only the first rows are compared
         let few = RelayAsked {
-            after: None,
+            chosen: Asked::default(),
             limit: 1,
         };
         for url in urls {

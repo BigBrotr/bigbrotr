@@ -46,13 +46,9 @@ impl Query {
         limit: u16,
         budget: Budget,
     ) -> Result<Relays, ReadError> {
-        let get = |name: &str| {
-            let value = asked.0.iter().find(|(asked, _)| *asked == name);
-            value.map(|(_, value)| value.as_str())
-        };
-        let pages = Pages::of(get("after"), limit, &["relays"])?;
+        let pages = Pages::of(asked.get("after"), limit, &["relays"])?;
         let filters = filters(&asked)?;
-        let order = order(get("order").unwrap_or_default())?;
+        let order = order(asked.get("order").unwrap_or_default())?;
         let db = Reader::new(self, Sought::Relay, budget);
         let read = Box::pin(self.relays_in(db));
         let (now, mut all) = RowCount::measured(budget.max_rows_to_read, read).await.0?;
@@ -148,7 +144,7 @@ fn filters(asked: &Asked) -> Result<Vec<Filter>, ReadError> {
     Ok(all)
 }
 
-fn refused(name: &str, reason: &str) -> ReadError {
+pub(crate) fn refused(name: &str, reason: &str) -> ReadError {
     invalid(vec![ProblemField::new(name, reason.to_owned())])
 }
 

@@ -74,6 +74,7 @@ pub(crate) fn words(reason: &str, http_status: u16) -> &'static str {
     match (reason, behind.parse().unwrap_or(http_status)) {
         ("timeout", _) => "no answer in time",
         ("no-name", _) => "host name not found",
+        ("no-address", _) => "its host name has no address",
         ("dns", _) => "the name server gives an error",
         ("port-closed", _) => "connection refused",
         ("unreachable", _) => "no way to the host",
@@ -87,17 +88,29 @@ pub(crate) fn words(reason: &str, http_status: u16) -> &'static str {
         ("http", 500..) => "an error of the server (HTTP 5xx)",
         ("http", 300..=399) => "it sends to another address (HTTP 3xx)",
         ("http", _) => "it answers, but not as a relay",
-        ("protocol", _) => "it answers, but not as a relay",
+        ("protocol" | "no-websocket", _) => "it answers, but not as a relay",
         ("auth-required", _) => "auth required",
         ("payment-required", _) => "payment required",
         ("pow", _) => "proof of work required",
         ("restricted", _) => "restricted",
         ("blocked", _) => "blocked",
         ("rate-limited", _) => "too many requests",
-        ("mute", _) => "connected, and no answer",
-        ("blocked-address", _) => "not an address of the public internet",
+        ("closed" | "connection-lost", _) => "it closed the connection",
+        ("mute" | "no-answer", _) => "connected, and no answer",
+        ("blocked-address" | "private-address", _) => "not an address of the public internet",
         ("monitor", _) => "we could not check",
         _ => "an error",
+    }
+}
+
+/// The words for the `detail` of a check: a word of NIP-01, `HTTP 404`, `http-404`, `no-name`, `tls: expired`.
+pub(super) fn of_detail(detail: &str) -> &'static str {
+    let status = ["HTTP ", "http-"]
+        .iter()
+        .find_map(|form| detail.strip_prefix(form)?.parse().ok());
+    match status {
+        Some(status) => words("http", status),
+        None => words(detail.split(':').next().unwrap_or_default(), 0),
     }
 }
 
