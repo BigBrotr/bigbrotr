@@ -19,8 +19,6 @@ pub(crate) mod migrate;
 mod ops;
 pub(crate) mod plan;
 pub(crate) mod reference;
-pub(crate) mod relay;
-pub(crate) mod relay_facts;
 pub(crate) mod screen;
 pub(crate) mod sql;
 pub(crate) mod status;

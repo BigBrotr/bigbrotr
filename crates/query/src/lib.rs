@@ -5,7 +5,6 @@
 mod changes;
 mod compare;
 pub mod config;
-mod cost;
 mod counted;
 mod coverage;
 mod data;
@@ -52,7 +51,7 @@ mod words;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bigbrotr_core::doc::{NamesRelays, ProblemField, Sought, Source};
+use bigbrotr_core::doc::{Sought, Source};
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_store::Store;
@@ -64,11 +63,9 @@ pub use bigbrotr_store::pg::rows::own_events::{Publication, Signer};
 use bigbrotr_store::reading::Read;
 use tokio::sync::Mutex;
 
-pub use bigbrotr_store::lookup::{
-    CheckFilter, Collect, ReadingFilter, RelayFilter, Relays, Scope, Socket, Sort,
-};
+pub use bigbrotr_store::lookup::{Collect, Relays};
 pub use bigbrotr_store::reading::RowCount;
-pub use doors::{Rest, checks_by_hand, country_code};
+pub use doors::Rest;
 pub use error::{NoSearch, ReadError, TooBroad, invalid};
 pub use event::EventAsked;
 pub use follow::Came;
@@ -234,14 +231,6 @@ impl Query {
         &self.source
     }
 
-    /// `doc` as the callers of this core get it.
-    fn give<D: NamesRelays>(&self, mut doc: D) -> D {
-        if self.hides_paths {
-            doc.hide_paths();
-        }
-        doc
-    }
-
     /// Whether the installation keeps events of `kind`.
     pub(crate) fn keeps(&self, kind: u16) -> bool {
         self.kinds.level(Kind(kind)) != Level::Skip
@@ -301,11 +290,6 @@ pub fn from_lookup(e: LookupError, what: Sought) -> ReadError {
         LookupError::NoRelay => ReadError::NotFound {
             what: Sought::Relay,
         },
-        LookupError::Cursor => ReadError::CursorFilterMismatch,
-        LookupError::NoCursor => error::invalid(vec![ProblemField::new(
-            "cursor",
-            "not a cursor of a page".to_owned(),
-        )]),
         LookupError::IndexIncomplete(gap) => gap.into(),
         LookupError::Row { view, detail } => ReadError::Row { view, detail },
         LookupError::Store(e) => ReadError::Store(e),

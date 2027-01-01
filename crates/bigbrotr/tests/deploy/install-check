@@ -57,7 +57,10 @@ for service in $services reader; do
 done
 ./bigbrotr doctor || fail "doctor exits with $?"
 for _ in $(seq 60); do
-  error=$(./bigbrotr relay show "wss://$here" | sed -n 's/.*last error: //p')
+  error=$(./bigbrotr status relays --json | python3 -c 'if True:
+    import json, sys
+    waits = json.load(sys.stdin)["backoff"]
+    print(next((w["reason"] or "" for w in waits if sys.argv[1] in w["relay"]), ""))' "$here") || true
   [ -z "$error" ] || break
   sleep 1
 done

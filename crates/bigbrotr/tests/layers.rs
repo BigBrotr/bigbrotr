@@ -1022,7 +1022,7 @@ fn scanners_find_planted_violations() {
     );
     write(
         "crates/bigbrotr/src/relay/mod.rs",
-        "use bigbrotr_store::lookup::{self, RelayFilter};\nlet n = lookup::silent(store, &ids).await;\n",
+        "use bigbrotr_store::lookup::{self, Door};\nlet n = lookup::silent(store, &ids).await;\n",
     );
     let fuzzed: &[(&str, &str)] = &[("parse", "event_parse")];
     write(

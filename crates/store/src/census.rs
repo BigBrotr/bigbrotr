@@ -2,10 +2,12 @@
 //! rule 7): its lock (docs/spec/data.md#postgresql), the registry writes of its judgement on the session of that lock
 //! (docs/spec/census.md#registry-writes), the copies of `relay_state_log`, of the alias tests and of the relays it checks
 //! (`copies`), the number of its last round (docs/spec/census.md#check-result), the rows of `status census`
-//! (docs/spec/census.md#reading; `day`: its counts of 24 h).
+//! (docs/spec/census.md#reading; `day`, `limited`: its counts of 24 h, `addresses`: those beside each relay count).
 
+mod addresses;
 mod copies;
 pub mod day;
+mod limited;
 
 use std::time::SystemTime;
 
@@ -19,6 +21,8 @@ use tokio::sync::watch;
 use tokio_postgres::types::{FromSql, Type};
 use tokio_postgres::{Client, IsolationLevel, Row};
 
+pub use self::addresses::{AddressCount, address_counts};
+pub use self::limited::{LimitedCount, limited_rounds};
 use crate::lookup::registry::{Relays, STATE_REASON};
 use crate::pg::lock::{self, Key};
 use crate::pg::rows::candidate::{self, Status as Candidate};

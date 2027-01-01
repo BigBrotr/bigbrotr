@@ -243,7 +243,6 @@ fn problems(
     let searches = takes("search") || (group == "events" && *method == HttpMethod::Post);
     let when = [
         (true, ProblemType::InvalidFilter),
-        (takes("cursor"), ProblemType::CursorFilterMismatch),
         (true, ProblemType::TokenRequired),
         (access == RouteAccess::Ops, ProblemType::TokenScope),
         (asks_engines, ProblemType::StorePrivilege),

@@ -26,24 +26,19 @@ use bigbrotr_census::canary::Pools;
 use bigbrotr_core::clock;
 use bigbrotr_core::doc::{
     DISCOVERY, FailedTable, FailedWhy, MissingWord, Sightings, StatusDoc, Verdict, VerdictState,
-    every_key_required,
 };
-use bigbrotr_core::pace::{Conns, HOST_CONNS, RELAY_CONNS};
 use bigbrotr_core::service::Service;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_query::ReadError;
 pub(crate) use bigbrotr_query::status::*;
-use bigbrotr_store::coordination::{Coordination, RelayLookup};
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::ops::doctor::{CensusRounds, Finding, Severity as FindingSeverity};
-use bigbrotr_store::pg::rows::relay_status::{HostStatus, RelayStatus};
 use bigbrotr_store::pg::rows::role_status::Role;
 use bigbrotr_store::{Error, interrupt, migrations};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::cli::{Failure, Global, Out, StatusArgs, StatusPart, Style};
-use crate::date::unix_ms;
 use crate::login::User;
 use crate::render::form::few;
 use crate::render::status as text;
@@ -51,120 +46,6 @@ use crate::settings::fit::Fit;
 use crate::settings::value::Relays;
 use crate::settings::{self, Settings};
 use parts::Parts;
-
-/// `now` of `relay show --json`: what collect does with one relay now, from its status row.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[schemars(transform = every_key_required)]
-pub(crate) struct RelayNow {
-    /// The last write of the row, Unix ms.
-    pub(crate) at_ms: i64,
-    /// The attempts to connect since the last connection.
-    pub(crate) attempts: i32,
-    /// The next attempt to connect, in Unix milliseconds; null when none waits.
-    pub(crate) next_attempt_ms: Option<i64>,
-    /// The text of the last error; it can hold bytes of the relay.
-    pub(crate) last_error: Option<String>,
-    /// The events that live subscriptions received from the relay in a second; null before the first.
-    pub(crate) live_rate: Option<f32>,
-    // docs/spec/collect.md#live-filter.
-    /// The kinds of the last live subscription that the relay took: `kept`, `known`, `public` or `all`; null before the
-    /// first.
-    pub(crate) live_filter: Option<String>,
-    /// The requests that the host may get at once now; null before the first.
-    pub(crate) bucket: Option<f32>,
-    /// How long the reading of the relay was paused, in milliseconds; null when it was not measured.
-    pub(crate) read_pause_ms: Option<i64>,
-    /// The bytes that the relay may still send for history; null when none was given.
-    pub(crate) history_bytes: Option<i64>,
-    /// The rows of the relay that wait in memory for an old month, in bytes; null when none was measured.
-    pub(crate) cold_bytes: Option<i64>,
-    /// The most such bytes of one relay, in live and in history each; null before the first tick of collect.
-    pub(crate) cold_per_relay_bytes: Option<u64>,
-    /// Counts by reject reason today.
-    pub(crate) invalid: Option<serde_json::Value>,
-    /// The connections that were closed because the relay was silent; null when none was counted.
-    pub(crate) silence_closes: Option<i32>,
-    // docs/spec/flow.md#seen-on-no-other.
-    /// The share of the bodies that live made new in the last 24 h and that no other relay gave; `null`: collect does
-    /// not ask the relay, or the sample holds fewer than 1,000 ids.
-    pub(crate) seen_on_no_other: Option<f32>,
-    /// The host of the relay.
-    pub(crate) host: HostDoc,
-}
-
-// docs/spec/collect.md#limits.
-/// The new connections, the requests and the refusals of a relay and of its host, all roles and the CLI together,
-/// against their limits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(transform = every_key_required)]
-pub(crate) struct HostDoc {
-    /// The requests to the host on this UTC day.
-    pub(crate) requests_today: i64,
-    /// The new connections that the relay has left now, and the most it can have: one comes back each 5 min.
-    pub(crate) relay_connections_left: usize,
-    /// The most new connections that the relay can have left.
-    pub(crate) relay_connections_max: usize,
-    /// The new connections that the host has left now, over all its relays: one comes back each minute; null on a
-    /// host of the user.
-    pub(crate) host_connections_left: Option<usize>,
-    /// The most new connections that the host can have left; null on a host of the user.
-    pub(crate) host_connections_max: Option<usize>,
-    /// When the next new connection can go; null while one can go now.
-    pub(crate) next_connection_ms: Option<i64>,
-    /// The refusals of the host on this UTC day.
-    pub(crate) refusals_today: i64,
-    /// The end of the pause of the host; null when it is not paused.
-    pub(crate) paused_until_ms: Option<i64>,
-}
-
-impl HostDoc {
-    /// `relay`: when every new connection of the relay is back; `own`: the host is one of the user.
-    fn of(host: &HostStatus, relay: Option<SystemTime>, own: bool, now_ms: i64) -> HostDoc {
-        let room = |conns: Conns, full| conns.room_at(full, instant(now_ms), 0);
-        let of_relay = room(RELAY_CONNS, relay);
-        let of_host = (!own).then(|| room(HOST_CONNS, host.conns_full));
-        HostDoc {
-            requests_today: host.requests_day,
-            relay_connections_left: of_relay.unwrap_or(0),
-            relay_connections_max: RELAY_CONNS.size,
-            host_connections_left: of_host.map(|room| room.unwrap_or(0)),
-            host_connections_max: of_host.map(|_| HOST_CONNS.size),
-            next_connection_ms: of_relay
-                .err()
-                .max(of_host.and_then(Result::err))
-                .map(unix_ms),
-            refusals_today: host.refusals_day,
-            paused_until_ms: host
-                .refused_until
-                .map(unix_ms)
-                .filter(|until| *until > now_ms),
-        }
-    }
-}
-
-impl RelayNow {
-    /// `cold_per_relay`: the quota that collect gives one relay (`stages::Sizes`).
-    fn of(r: &RelayStatus, cold_per_relay: Option<u64>, host: HostDoc) -> RelayNow {
-        let t = &r.tick;
-        RelayNow {
-            at_ms: unix_ms(r.at),
-            attempts: t.attempts,
-            next_attempt_ms: t.next_attempt.map(unix_ms),
-            last_error: t.last_error.clone(),
-            live_rate: t.live_rate,
-            live_filter: t.live_filter.map(|f| f.as_str().to_owned()),
-            bucket: t.bucket,
-            read_pause_ms: t.read_pause_ms,
-            history_bytes: t.history_bytes,
-            cold_bytes: t.cold_bytes,
-            cold_per_relay_bytes: cold_per_relay,
-            invalid: t.invalid.clone(),
-            silence_closes: t.silence_closes,
-            seen_on_no_other: t.seen_on_no_other,
-            host,
-        }
-    }
-}
 
 /// Why `status` printed no state.
 pub(crate) enum Failed {
@@ -260,35 +141,6 @@ const SCHEMA_REFUSED: &str = "SchemaRefused";
 /// The same while a command of the user brings the engines to this binary: `migrate`, or for the rights of ClickHouse its
 /// start with the files of `apply`.
 const SCHEMA_BEHIND: &str = "SchemaBehind";
-
-/// The state of collect, `None` with no tick that this build reads, and what it does now with the relay of `url`, `None`
-/// while it has written no row for it. `own`: its host is one of the user.
-pub(crate) async fn relay_now(
-    postgres_url: &str,
-    url: &RelayUrl,
-    own: bool,
-    now_ms: i64,
-) -> Result<(Option<CollectNow>, Option<RelayNow>), Error> {
-    let mut c = Coordination::connect(postgres_url).await?;
-    let rows = read(&mut c, instant(now_ms)).await?;
-    let part = (rows.governor.as_ref()).and_then(|g| Some((g, collect_part(g).ok()??)));
-    let cold_per_relay = (part.as_ref()).map(|(_, part)| part.sizes.cold_per_relay_bytes);
-    let collect = part.map(|(g, part)| {
-        let roles = roles::roles(&rows, Runs::EVERY, Some(&part), now_ms);
-        let role = roles.iter().find(|r| r.role == "collect");
-        collect_now(&part, role, g.live, now_ms)
-    });
-    let RelayLookup::Row(row) = c.relay(url).await? else {
-        return Ok((collect, None));
-    };
-    // `None` is a host with no relay: this one left the registry between the two reads.
-    let host = c.url_host(url, instant(now_ms)).await?;
-    let now = host.map(|(counts, host)| {
-        let host = HostDoc::of(&host, counts.conns_full, own, now_ms);
-        RelayNow::of(&row, cold_per_relay, host)
-    });
-    Ok((collect, now))
-}
 
 /// The relays out of live at the time of the view `v`, of those that `is_read` (`relays::document`).
 async fn out_of_live(

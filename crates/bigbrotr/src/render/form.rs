@@ -9,10 +9,9 @@ use std::fmt::Write;
 pub(crate) use bigbrotr_core::doc::thousands;
 use bigbrotr_core::doc::{SetupGap, SetupId};
 pub(crate) use bigbrotr_core::time::age;
-use bigbrotr_store::ops::page::Page;
 use serde::Serialize;
 
-use super::inert::{LINE_CHARS, inert, inert_cut, inert_line};
+use super::inert::LINE_CHARS;
 use super::screen::{WIDTH, cut, places, width, words};
 use crate::cli::Style;
 use crate::date::Date;
@@ -23,9 +22,6 @@ pub(crate) const DASH: &str = "—";
 
 /// The separator between the parts of a line.
 pub(crate) const DOT: &str = " · ";
-
-/// The most characters of one item of `first_items`.
-const ITEM: usize = 60;
 
 const DAY_MS: i64 = 86_400_000;
 
@@ -60,26 +56,6 @@ fn two_digits(n: u64, units: &[(u64, &str)], least: &str) -> String {
         Some((unit, name)) => format!("{}{name}", thousands(n / unit)),
         None => format!("{n}{least}"),
     }
-}
-
-/// A list on a terminal: its count and its first three items, `200 relays: a, b, c … 197 more`; `--json` and a pipe
-/// have it whole.
-pub(crate) fn first_items(noun: &str, items: &[&str]) -> String {
-    let shown: Vec<String> = items.iter().take(3).map(|i| inert_cut(i, ITEM)).collect();
-    let plural = if items.len() == 1 { "" } else { "s" };
-    let mut text = format!(
-        "{} {noun}{plural}: {}",
-        thousands_of(items.len()),
-        shown.join(", ")
-    );
-    if items.len() > shown.len() {
-        let _ = write!(text, " … {} more", thousands_of(items.len() - shown.len()));
-    }
-    text
-}
-
-fn thousands_of(n: usize) -> String {
-    thousands(u64::try_from(n).unwrap_or(u64::MAX))
 }
 
 /// Bytes as GB with two decimals, the form of the shares table.
@@ -308,19 +284,6 @@ pub(crate) fn age_between(from: i64, to: i64) -> String {
     age(u64::try_from(to.saturating_sub(from)).unwrap_or(0))
 }
 
-/// The time from `from` to `to`, both ms; 0 when `to` is earlier.
-pub(crate) fn between(from: i64, to: i64) -> String {
-    span(u64::try_from(to.saturating_sub(from)).unwrap_or(0))
-}
-
-/// A window word of a document (`24h`, `7d`) as people write it: `24 h`, `7 d`.
-pub(crate) fn window(text: &str) -> String {
-    match text.find(|c: char| !c.is_ascii_digit()) {
-        Some(i) if i > 0 => format!("{} {}", &text[..i], inert_line(&text[i..])),
-        _ => inert_line(text),
-    }
-}
-
 /// A ratio 0 to 1 as a percent with one decimal: `98.0 %`; of a part at most `99.9 %` (`num::percent`).
 pub(crate) fn percent(ratio: f64) -> String {
     format!("{:.1} %", num::percent(ratio))
@@ -334,15 +297,6 @@ pub(crate) fn percent_whole(share: f64) -> String {
 /// `v` by `f`, or `—`.
 pub(crate) fn or_dash<T>(v: Option<T>, f: impl FnOnce(T) -> String) -> String {
     v.map_or_else(|| DASH.to_owned(), f)
-}
-
-/// The heads of the columns that show these fields of the items of the document: their labels, in capitals.
-pub(crate) fn heads<const N: usize>(document: &str, fields: [&str; N]) -> [String; N] {
-    let labels = bigbrotr_core::doc::labels(document);
-    fields.map(|field| {
-        let label = labels.get(&format!("items[].{field}"));
-        label.map_or(field, String::as_str).to_uppercase()
-    })
 }
 
 /// The columns of a table.
@@ -364,6 +318,15 @@ impl Columns<'_> {
     }
 }
 
+/// The columns that one column of a table takes.
+#[derive(Clone, Copy, Debug)]
+struct Width {
+    /// The longest cell, uncut, in the widest form of its marks (`screen::width`): what must fit the terminal.
+    whole: usize,
+    /// The longest cell as it stands: what aligns the next column.
+    shown: usize,
+}
+
 /// Rows of cells: on a terminal a header and columns two spaces apart, with no space at the end of a line; in a pipe
 /// one tab-separated row per item, with every column, uncut, and no header (docs/spec/cli.md#output). A cell past the
 /// last column is a sentence: on a terminal it stands under its row, broken between its words.
@@ -374,41 +337,17 @@ pub(crate) fn table(
     columns: &Columns<'_>,
     rows: &[Vec<String>],
 ) {
-    aligned(s, style, indent, columns, rows, &mut Vec::new());
-}
-
-/// The columns that one column of a table takes.
-#[derive(Clone, Copy, Debug)]
-struct Width {
-    /// The longest cell, uncut, in the widest form of its marks (`screen::width`): what must fit the terminal.
-    whole: usize,
-    /// The longest cell as it stands: what aligns the next column.
-    shown: usize,
-}
-
-/// `table` for a part of one table: `widths` holds the columns of the parts before it, so only the first part has the
-/// header, and a column gets wider from the part with a longer cell on; only the cut column gives way.
-fn aligned(
-    s: &mut String,
-    style: &Style,
-    indent: &str,
-    columns: &Columns<'_>,
-    rows: &[Vec<String>],
-    widths: &mut Vec<Width>,
-) {
     if !style.tty {
         for row in rows {
             let _ = writeln!(s, "{}", row.join("\t"));
         }
         return;
     }
-    let first = widths.is_empty();
-    if first {
-        widths.extend(columns.header.iter().map(|h| Width {
-            whole: width(h),
-            shown: places(h),
-        }));
-    }
+    let heads = columns.header.iter().map(|h| Width {
+        whole: width(h),
+        shown: places(h),
+    });
+    let mut widths: Vec<Width> = heads.collect();
     for row in rows {
         for (w, cell) in widths.iter_mut().zip(row) {
             w.whole = w.whole.max(width(cell));
@@ -450,11 +389,9 @@ fn aligned(
             .trim_end()
             .to_owned()
     };
-    if first {
-        // Aligned left in every column, so its words mark where the columns start.
-        let mut header = shown.iter().map(|&i| columns.header[i]);
-        let _ = writeln!(s, "{}", line(&mut header, &[]));
-    }
+    // Aligned left in every column, so its words mark where the columns start.
+    let mut header = shown.iter().map(|&i| columns.header[i]);
+    let _ = writeln!(s, "{}", line(&mut header, &[]));
     for (row, cells) in rows.iter().zip(&lines) {
         let mut cells = cells.iter().map(String::as_str);
         let _ = writeln!(s, "{}", line(&mut cells, columns.right));
@@ -462,47 +399,6 @@ fn aligned(
             for part in words(sentence, WIDTH - indent.len() - 2) {
                 let _ = writeln!(s, "{indent}  {part}");
             }
-        }
-    }
-}
-
-/// The text of a list over its pages (docs/spec/cli.md#output): one table with one header, and the footer after the
-/// last page. The default is a list of one page.
-#[derive(Debug, Default)]
-pub(crate) struct Listing {
-    /// The columns of the pages before; empty before the first page.
-    widths: Vec<Width>,
-    /// `--all`: the walk reads every page, so none of them names the rest.
-    pub(crate) all: bool,
-    /// Another page of the walk follows, so the footer waits.
-    pub(crate) more: bool,
-}
-
-impl Listing {
-    /// Before the first page of the walk of `page`.
-    pub(crate) fn new(page: &Page) -> Listing {
-        Listing {
-            all: page.all,
-            ..Listing::default()
-        }
-    }
-
-    /// The rows of the next page.
-    pub(crate) fn rows(
-        &mut self,
-        s: &mut String,
-        style: &Style,
-        columns: &Columns<'_>,
-        rows: &[Vec<String>],
-    ) {
-        aligned(s, style, "", columns, rows, &mut self.widths);
-    }
-
-    /// The way to the next page, on a terminal: the last line of a page that is not the last one.
-    pub(crate) fn next(&self, s: &mut String, style: &Style, next: Option<&String>) {
-        if let (true, false, Some(cursor)) = (style.tty, self.all, next) {
-            // Whole, however long: a part of a cursor is none.
-            let _ = writeln!(s, "next: --cursor {}", inert(cursor));
         }
     }
 }

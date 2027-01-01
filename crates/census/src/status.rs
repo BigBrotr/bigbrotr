@@ -12,10 +12,10 @@ use bigbrotr_core::url::{self, canonical};
 use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_store::Store;
 use bigbrotr_store::census::day::{Life, Writes};
-use bigbrotr_store::census::{CensusStatus, RelayCount};
-use bigbrotr_store::lookup::{
-    AddressCount, LimitedCount, LookupError, Relays, address_counts, limited_rounds,
+use bigbrotr_store::census::{
+    AddressCount, CensusStatus, LimitedCount, RelayCount, address_counts, limited_rounds,
 };
+use bigbrotr_store::lookup::{LookupError, Relays};
 use bigbrotr_store::pg::rows::own_events::{Counts, RelaySends};
 use bigbrotr_store::writer::Families;
 use schemars::JsonSchema;
@@ -34,7 +34,7 @@ const NO_RELAY_DAYS: u32 = 30;
 const NETWORKS: [Network; 4] = [Network::Clearnet, Network::Tor, Network::I2p, Network::Loki];
 
 /// The distinct addresses of the newest census `open` of the `active` and of the `dormant` relays, the CDN addresses
-/// apart (`lookup::address_counts`).
+/// apart (`census::address_counts`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Addresses {
     pub active: AddressCount,
@@ -139,7 +139,7 @@ pub async fn beside(
 /// Reads the fields that the census keeps for `roles.census` of `bigbrotr.status/1` (docs/spec/api.md#res-status):
 /// the time of the newest check and the end of the newest round as given (`CensusStatus`), the offset of the clock
 /// (`Net::clock_offset_s`), and the addresses of the `active` relays of the registry that `measured` holds, on `networks`
-/// (`lookup::address_counts`). The counts by health are of the time of the reader (`Coordination::relay_words`).
+/// (`census::address_counts`). The counts by health are of the time of the reader (`Coordination::relay_words`).
 pub async fn role_fields(
     store: &Store,
     (measured, networks): (&Relays, &[url::Network]),

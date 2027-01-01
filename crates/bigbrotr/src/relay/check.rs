@@ -1484,8 +1484,8 @@ fn fact_said(name: FactName, value: &Value, style: &Style) -> Vec<String> {
                 let nips = nips.iter().filter_map(Value::as_u64);
                 nips.filter_map(|n| u16::try_from(n).ok()).collect()
             });
-            said.push(checked::software(style, (stated[0], stated[1]), &[]));
-            said.push(checked::nips(style, nips.as_deref(), &[]));
+            said.push(checked::software(style, (stated[0], stated[1])));
+            said.push(checked::nips(style, nips.as_deref()));
             let most = field("limitation/max_limit").and_then(Value::as_u64);
             said.extend(most.map(|n| format!("at most {} events an answer", count(style, n))));
         }

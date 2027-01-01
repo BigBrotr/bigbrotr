@@ -19,10 +19,9 @@ use bigbrotr_census::monitor::{Check, Open, Read, ReadEnd, Subject};
 use bigbrotr_census::places::{Places, Vantage};
 
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::{CheckStatus, Refused};
+use bigbrotr_core::doc::CheckStatus;
 use bigbrotr_core::pace::OPEN_READ_MS;
 use bigbrotr_core::path::Opens;
-use bigbrotr_core::relay_lines::{self, Form};
 use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::canonical;
 use bigbrotr_net::addr::{Clock, Kind, Table};
@@ -31,7 +30,6 @@ use bigbrotr_net::metrics::NetMetrics;
 
 use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::lookup;
 use bigbrotr_store::pg::rows::relay_status::HostStatus;
 use bigbrotr_store::testkit::{Manual, TempDb, epoch, seal};
 use bigbrotr_store::writer::{CheckKind, CheckRow, Writer};
@@ -444,31 +442,13 @@ impl World {
         coordination.host(r.host, now).await.unwrap()
     }
 
-    /// The refusal line that `relay show` prints for `r` now, with each time in ms: the document of the relay, in the
-    /// words of the census. After `load_map`.
-    pub(crate) async fn refusal_line(&self, r: &Relay) -> Option<String> {
-        let form = Form {
-            day: |ms| ms.to_string(),
-            clock: |ms| ms.to_string(),
-            count: |n| n.to_string(),
-            window: str::to_owned,
-            inert: str::to_owned,
-        };
-        relay_lines::refused(&self.refused(r).await, &form)
-    }
-
-    /// The refusals of `r` in the document of the relay, now. After `load_map`.
-    pub(crate) async fn refused(&self, r: &Relay) -> Refused {
-        let collect = lookup::Collect {
-            runs: true,
-            networks: bigbrotr_core::url::Network::ALL.to_vec(),
-            own_hosts: Default::default(),
-            relays: lookup::Relays::Discovered,
-        };
-        let url = canonical(&r.url).unwrap();
-        let store = self.db.store_as(&self.db.reader().await).await;
-        let doc = lookup::relay(&store, &url, &collect, self.clock.now()).await;
-        doc.unwrap().refused
+    /// The checks of `r` of the last 7 days whose read the relay closed with `blocked:`.
+    pub(crate) async fn blocked(&self, r: &Relay) -> u64 {
+        let sql = "SELECT count() FROM checks WHERE relay_url_id = ? AND type = 'read' AND reason = 'blocked' \
+                   AND at > fromUnixTimestamp64Milli(?)";
+        let read = self.db.clickhouse().query(sql).bind(r.id.0);
+        let since = self.clock.now() - 7 * DAY;
+        read.bind(since).fetch_one().await.unwrap()
     }
 }
 

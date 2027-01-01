@@ -8,20 +8,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::DEFAULT_LIMIT;
 use crate::url::escape;
 
+/// The items of a page of a request that names no `limit` (docs/spec/api.md#pagination).
+pub const DEFAULT_LIMIT: u16 = 100;
 /// The longest path of a request with its parameters, in bytes (docs/spec/security.md#input-limits, start value).
 pub const MAX_TARGET: usize = 8 * 1024;
-
-/// The path of a document that always has one.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct SelfLink {
-    /// The path of the document.
-    #[schemars(title = "This document")]
-    #[serde(rename = "self")]
-    pub self_: String,
-}
 
 /// The paths of a document.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -67,18 +59,6 @@ impl Link {
             .fold(self, |link, (name, value)| link.with(name, &text(value)))
     }
 
-    /// The page of at most `limit` items after the cursor `after`.
-    #[must_use]
-    pub fn page(mut self, limit: usize, after: Option<&str>) -> Link {
-        if limit != usize::from(DEFAULT_LIMIT) {
-            self = self.with("limit", &limit.to_string());
-        }
-        match after {
-            Some(cursor) => self.with("cursor", cursor),
-            None => self,
-        }
-    }
-
     /// The path; `None` for one that is too long for a request.
     pub fn path(self) -> Option<String> {
         Some(self.0).filter(|path| path.len() <= MAX_TARGET)
@@ -120,11 +100,9 @@ mod tests {
         ]);
         let link = Link::to("/v1/events").with("#t", "a b").fields(&fields);
         assert_eq!(
-            link.clone().page(100, None).path().unwrap(),
+            link.path().unwrap(),
             "/v1/events?%23t=a%20b&kinds=1,7&relay=wss:%2F%2Frelay.example%2Fa%26b"
         );
-        let page = Link::to("/v1/relays").page(2, Some("eyJ"));
-        assert_eq!(page.path().unwrap(), "/v1/relays?limit=2&cursor=eyJ");
         let of = |n: usize| Link::to("/v1/events").with("%", &"a".repeat(n)).path();
         let most = MAX_TARGET - "/v1/events?%25=".len();
         assert_eq!(of(most).unwrap().len(), MAX_TARGET);

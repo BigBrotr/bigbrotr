@@ -1,59 +1,33 @@
-//! The key reads of the relays (docs/spec/api.md#query-core): one relay, the relay list, and the checks and readings of a
-//! relay, from the registry and the census rows, as the ClickHouse user of the store and with the limits of the request
-//! (`Door`). Beside them the addresses of the relay counts (`address_counts`).
+//! The reads of the registry and of the facts of the relays, as the ClickHouse user of the store and with the limits of
+//! the request (`Door`).
 
-mod addresses;
 mod candidates;
-mod check;
-mod choice;
-mod collection;
-pub(crate) mod cursor;
 mod door;
-mod evidence;
 mod facts;
 mod heard;
-mod nip11;
-mod others;
-mod pages;
 pub(crate) mod registry;
 mod relay;
-mod relays;
 
 use std::fmt;
 
 #[cfg(feature = "testkit")]
 use bigbrotr_core::EventId;
-pub use bigbrotr_core::doc::RelayScope as Scope;
-use bigbrotr_core::doc::{
-    ChecksDoc, Nip11VersionsDoc, ReadingsDoc, RelayCountsDoc, RelayDoc, RelayState, RelaysBy,
-    RelaysDoc,
-};
-use bigbrotr_core::url::RelayUrl;
 
 use crate::locator::Incomplete;
-use crate::migrations::Target;
-use crate::reading::Read;
 use crate::{Error, Store};
 
-pub use addresses::{AddressCount, address_counts};
-pub(crate) use candidates::DOCUMENT as CANDIDATES;
-pub use candidates::{Candidate, Candidates, last_tries, one as candidate};
-pub use check::by_hand as checks_by_hand;
-pub use collection::{Collections, Part};
-pub use cursor::RelayPlace;
+pub use candidates::{Candidate, last_tries, one as candidate};
 pub use door::{Door, Limit, Limits};
-pub use evidence::{LimitedCount, limited_rounds};
 pub use facts::{Fact, Facts, facts, with_lower_limit};
 pub use heard::{LiveReading, heard};
-pub use pages::{CheckFilter, ReadingFilter};
 pub use registry::{
     Address, Collect, Log, Registered, Relays, addresses, all as registered, excluded,
     not_compared, one as registered_one, silent, starting,
 };
+pub(crate) use relay::system_time;
 pub use relay::{
     LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH, SEEN_ON_NO_OTHER_OF, place, silent_word,
 };
-pub use relays::{RelayFilter, Socket, Sort, collected_relays};
 
 /// Why a lookup gives no document. Exit codes of docs/spec/cli.md#exit-codes.
 #[derive(Debug)]
@@ -65,10 +39,6 @@ pub enum LookupError {
     IndexIncomplete(Incomplete),
     /// The relay of a presence question or of a relay document is not in the registry.
     NoRelay,
-    /// The cursor of another list or filter (`400 cursor-filter-mismatch`).
-    Cursor,
-    /// A text that is no cursor of a page (`400 invalid-filter`).
-    NoCursor,
     /// A view gave a row outside its documented words: a bug of the view, never an answer.
     Row {
         view: &'static str,
@@ -82,7 +52,6 @@ impl LookupError {
         match self {
             LookupError::NotFound | LookupError::NoRelay => 4,
             LookupError::IndexIncomplete(_) | LookupError::Row { .. } => 1,
-            LookupError::Cursor | LookupError::NoCursor => 2,
             LookupError::Store(e) => e.exit_code(),
         }
     }
@@ -111,9 +80,6 @@ impl fmt::Display for LookupError {
                 "cannot answer now: the id index is being rebuilt, so the record may hold this event",
             ),
             LookupError::NoRelay => f.write_str("not found: no relay with this URL in the registry"),
-            LookupError::Cursor | LookupError::NoCursor => {
-                f.write_str("the cursor is not one of this list")
-            }
             LookupError::Row { view, detail } => write!(f, "{view} gave a row outside its words: {detail}"),
             LookupError::Store(e) => e.fmt(f),
         }
@@ -126,183 +92,6 @@ impl std::error::Error for LookupError {
             LookupError::Store(e) => Some(e),
             _ => None,
         }
-    }
-}
-
-/// The document of the relay of `url` (any address: an alias gives its own document, with no measurements) at
-/// `now_ms`, the instant of the windows of its counts (docs/spec/api.md#res-relay), for an installation whose collect
-/// is `collect`. A URL that the registry does not hold is `NoRelay`.
-pub async fn relay(
-    door: impl Into<Door<'_>>,
-    url: &RelayUrl,
-    collect: &Collect,
-    now_ms: i64,
-) -> Result<RelayDoc, LookupError> {
-    let door = door.into();
-    // On the heap: the reads of the whole document make a future of 16 KB, which every caller would hold.
-    door.within(Box::pin(relay::relay(door, url, collect, now_ms, None)))
-        .await
-}
-
-/// `relay` with the `collection` of the relay in `collections`.
-pub async fn relay_with(
-    door: impl Into<Door<'_>>,
-    url: &RelayUrl,
-    collect: &Collect,
-    now_ms: i64,
-    collections: &Collections,
-) -> Result<RelayDoc, LookupError> {
-    let door = door.into();
-    let one = relay::relay(door, url, collect, now_ms, Some(collections));
-    door.within(Box::pin(one)).await
-}
-
-/// The registry number of the relay of `url`, and whether `collect` reads it now; `None` for an alias, which has no
-/// measurements.
-pub async fn relay_id(
-    door: impl Into<Door<'_>>,
-    url: &RelayUrl,
-    collect: &Collect,
-) -> Result<Option<(u32, bool)>, LookupError> {
-    let door = door.into();
-    door.finds(url)?;
-    let found = async { Ok(registry::found(door.store, url.as_str()).await?) };
-    let relay = door.within(found).await?.ok_or(LookupError::NoRelay)?;
-    if relay.state == RelayState::Alias {
-        return Ok(None);
-    }
-    let is_collected = {
-        let is_active = relay.state == RelayState::Active;
-        collect.collects(&relay.url, relay.network.as_str(), is_active)
-    };
-    Ok(Some((relay.id, is_collected)))
-}
-
-/// The page of the relays of `filter` at `now_ms` (docs/spec/api.md#res-relays), at most `limit` items after the
-/// cursor `after`, with `matching` and the registry `counts`.
-pub async fn relays(
-    door: impl Into<Door<'_>>,
-    collect: &Collect,
-    filter: &RelayFilter,
-    limit: usize,
-    after: Option<&str>,
-    now_ms: i64,
-) -> Result<RelaysDoc, LookupError> {
-    let door = door.into();
-    let page = relays::relays(door, collect, filter, limit, after, now_ms, None);
-    door.within(page).await
-}
-
-/// `relays` with the fields of the record of each collected relay from `collections`, so the page can sort by them.
-pub async fn relays_with(
-    door: impl Into<Door<'_>>,
-    collect: &Collect,
-    filter: &RelayFilter,
-    limit: usize,
-    after: Option<&str>,
-    now_ms: i64,
-    collections: &Collections,
-) -> Result<RelaysDoc, LookupError> {
-    let door = door.into();
-    let all = Some(collections);
-    let page = relays::relays(door, collect, filter, limit, after, now_ms, all);
-    door.within(page).await
-}
-
-/// The page of the candidate queue (`relay list --candidates`), in byte order of the URL: at most `limit` rows after
-/// the cursor `after`, a `next` of an earlier page.
-pub async fn candidates(
-    store: &Store,
-    limit: usize,
-    after: Option<&str>,
-) -> Result<Candidates, LookupError> {
-    candidates::candidates(store, limit, after).await
-}
-
-/// The page of the checks of the relay of `url` (`-/checks`), newest first, at `now_ms`: a span of the window counts
-/// back from it on page 1, and every later page has the window of page 1 (docs/spec/api.md#pagination).
-pub async fn checks(
-    door: impl Into<Door<'_>>,
-    url: &RelayUrl,
-    filter: &CheckFilter,
-    limit: usize,
-    after: Option<&str>,
-    now_ms: i64,
-) -> Result<ChecksDoc, LookupError> {
-    let door = door.into();
-    door.within(pages::checks(door, url, filter, limit, after, now_ms))
-        .await
-}
-
-/// The number of relays of `filter` at `now_ms` per value of `by`, from the rows and by the rules of `relays`
-/// (docs/spec/api.md#res-relays).
-pub async fn relay_counts(
-    door: impl Into<Door<'_>>,
-    collect: &Collect,
-    filter: &RelayFilter,
-    by: RelaysBy,
-    now_ms: i64,
-) -> Result<RelayCountsDoc, LookupError> {
-    let door = door.into();
-    door.within(relays::relay_counts(door, collect, filter, by, now_ms))
-        .await
-}
-
-/// The page of the versions of the NIP-11 document of the relay of `url` (`-/nip11`), the one it gave last first.
-pub async fn nip11(
-    door: impl Into<Door<'_>>,
-    url: &RelayUrl,
-    limit: usize,
-    after: Option<&str>,
-    now_ms: i64,
-) -> Result<Nip11VersionsDoc, LookupError> {
-    let door = door.into();
-    door.within(nip11::page(door, url, limit, after, now_ms))
-        .await
-}
-
-/// The page of the readings of the address of `url` (`-/readings`), newest first, with the window rule of `checks`.
-pub async fn readings(
-    door: impl Into<Door<'_>>,
-    url: &RelayUrl,
-    filter: &ReadingFilter,
-    limit: usize,
-    after: Option<&str>,
-    now_ms: i64,
-) -> Result<ReadingsDoc, LookupError> {
-    let door = door.into();
-    door.within(pages::readings(door, url, filter, limit, after, now_ms))
-        .await
-}
-
-/// The reads of one lookup, in the database of the store: its views are `bb.*`, or `<database>.bb_*` in a test
-/// database (`migrations::Target::statement`).
-struct Reads<'s> {
-    door: Door<'s>,
-    target: Target,
-}
-
-impl<'s> Reads<'s> {
-    async fn of(door: Door<'s>) -> Result<Reads<'s>, Error> {
-        Ok(Reads {
-            door,
-            target: Target {
-                database: door.store.database().await?.to_owned(),
-            },
-        })
-    }
-
-    /// `text` with the names of this database.
-    fn sql(&self, text: &str) -> String {
-        self.target.statement(text)
-    }
-
-    fn query(&self, text: &str) -> Read {
-        self.door.clickhouse().query(&self.sql(text))
-    }
-
-    async fn as_of(&self) -> Result<i64, Error> {
-        Ok(self.door.store.as_of_ms().await?.unwrap_or(0))
     }
 }
 

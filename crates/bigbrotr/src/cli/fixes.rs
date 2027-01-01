@@ -78,14 +78,6 @@ const SENTENCES: &[(&str, &str)] = &[
         "bigbrotr init {}{DOT}this folder becomes an installation",
         "bigbrotr init",
     ),
-    (
-        "bigbrotr relay list prints the relays",
-        "bigbrotr relay list",
-    ),
-    (
-        "bigbrotr relay list shows the relays of the registry",
-        "bigbrotr relay list",
-    ),
     // The suggestion for a word that is no command of its group.
     ("bigbrotr {} takes {}", "bigbrotr schema"),
     ("bigbrotr init writes it", "bigbrotr init"),

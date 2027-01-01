@@ -6,9 +6,9 @@ use std::time::SystemTime;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{Health, Network, RelayState};
-use bigbrotr_core::pace::{HostPlan, OwnHosts, host_part};
+use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::relay_check::Standing;
-use bigbrotr_core::relay_state::{self, NotAsked, Relay, Words, is_imported};
+use bigbrotr_core::relay_state::{NotAsked, is_imported};
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{self, RelayUrl};
 use tokio_postgres::Row as PgRow;
@@ -23,7 +23,7 @@ use crate::pg::rows::relay_standing;
 use crate::pg::rows::relay_status::{NoLive, Socket};
 use crate::{Error, Store, pg_error};
 
-/// What `[collect]` says of the relays (docs/spec/api.md#res-relays, `collected`; docs/spec/census.md#scope): whether
+/// What `[collect]` says of the relays (docs/spec/census.md#scope): whether
 /// the collect role runs, which relays `[collect] relays` holds, and which networks are on. The census follows the same
 /// keys, so they also say which relays the census measures.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,13 +43,6 @@ impl Relays {
             Relays::Discovered => None,
             Relays::List(list) => Some(list.iter().map(RelayUrl::as_str).collect()),
         }
-    }
-}
-
-impl Collect {
-    /// The plan of the census for `host` with `active` active relays (docs/spec/census.md#host-part).
-    pub(super) fn host_plan(&self, host: &str, active: u64) -> HostPlan {
-        self.own_hosts.plan(host, active, host_part(self.runs))
     }
 }
 
@@ -133,7 +126,7 @@ pub struct Registered {
 
 impl Registered {
     /// Collect reads the relay now, by `Collect::collects`.
-    pub(super) fn is_collected(&self, collect: &Collect) -> bool {
+    pub fn is_collected(&self, collect: &Collect) -> bool {
         let is_active = self.state == RelayState::Active;
         collect.collects(&self.url, self.network.as_str(), is_active)
     }
@@ -150,23 +143,6 @@ impl Registered {
             ),
             ..self
         }
-    }
-
-    /// The words of the run of refusals that the census wrote (`refused_since`), with the facts of its refused
-    /// answers: `relay_state::words`, the one rule.
-    pub(super) fn words(
-        &self,
-        refused_no_only: bool,
-        cf_mitigated: bool,
-        now_ms: i64,
-    ) -> Option<Words> {
-        let run = Relay {
-            refused_since_ms: self.refused_since_ms,
-            refused_no_only,
-            cf_mitigated,
-            ..Relay::validated(now_ms)
-        };
-        relay_state::words(&run, now_ms)
     }
 }
 
@@ -354,50 +330,6 @@ async fn urls(
     rows.iter().map(|r| get(r, 0, at)).collect()
 }
 
-/// The keys of the rows of a relay.
-pub(super) struct Found {
-    pub(super) id: u32,
-    pub(super) url: String,
-    pub(super) host: u32,
-    pub(super) state: RelayState,
-    pub(super) network: Network,
-}
-
-/// The keys of the relay of `url`; `None` when the registry has no such relay.
-pub(super) async fn found(store: &Store, url: &str) -> Result<Option<Found>, Error> {
-    let at = "find a relay of the registry";
-    let row = store
-        .postgres_run(Again::Always, |c| async move {
-            let sql = "SELECT id, url, host, state, network FROM relay_url WHERE url = $1 AND host IS NOT NULL";
-            c.query_opt(sql, &[&url]).await.map_err(pg_error(at))
-        })
-        .await?;
-    row.map(|r| {
-        Ok(Found {
-            id: get::<i32>(&r, 0, at)?.cast_unsigned(),
-            url: get(&r, 1, at)?,
-            host: get::<i32>(&r, 2, at)?.cast_unsigned(),
-            state: get::<Word<RelayState>>(&r, 3, at)?.0,
-            network: get::<Word<Network>>(&r, 4, at)?.0,
-        })
-    })
-    .transpose()
-}
-
-/// The rows of the candidate queue.
-pub(super) async fn candidates(store: &Store) -> Result<u64, Error> {
-    let at = "count the candidates";
-    let n: i64 = store
-        .postgres_run(Again::Always, |c| async move {
-            c.query_one("SELECT count(*) FROM candidate", &[])
-                .await
-                .map_err(pg_error(at))
-        })
-        .await
-        .and_then(|r| get(&r, 0, at))?;
-    Ok(u64::try_from(n).unwrap_or(0))
-}
-
 /// The `active` relays of `ids` that gave no answer since a failed round, each with its health: the relays that
 /// `ListedRelayDown` names (docs/spec/flow.md#alerts).
 pub async fn silent(store: &Store, ids: &[RelayId]) -> Result<Vec<(RelayId, Health)>, Error> {
@@ -455,35 +387,4 @@ fn registered(r: &PgRow, at: &str) -> Result<Registered, Error> {
         no_live: get(r, 21, at)?,
         stands: relay_standing::of_row(r, 24, at)?,
     })
-}
-
-/// The `active` relays: those that collect asks where the file has no list.
-pub(super) async fn active(store: &Store) -> Result<usize, Error> {
-    let at = "count the active relays";
-    let sql = "SELECT count(*) FROM relay_url WHERE state = 'active'";
-    let n: i64 = store
-        .postgres_run(Again::Always, |c| async move {
-            c.query_one(sql, &[]).await.map_err(pg_error(at))
-        })
-        .await
-        .and_then(|r| get(&r, 0, at))?;
-    Ok(usize::try_from(n).unwrap_or(0))
-}
-
-/// The `active` relays of the host `host`: the relays whose census connections its budget holds.
-pub(super) async fn active_on(store: &Store, host: u32) -> Result<u64, Error> {
-    let at = "count the active relays of a host";
-    let host = i32::try_from(host).unwrap_or(i32::MAX);
-    let n: i64 = store
-        .postgres_run(Again::Always, |c| async move {
-            c.query_one(
-                "SELECT count(*) FROM relay_url WHERE host = $1 AND state = 'active'",
-                &[&host],
-            )
-            .await
-            .map_err(pg_error(at))
-        })
-        .await
-        .and_then(|r| get(&r, 0, at))?;
-    Ok(u64::try_from(n).unwrap_or(0))
 }

@@ -91,7 +91,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
             doc.backoff.iter().map(|b| backoff(style, b, doc.as_of_ms)),
         );
     }
-    s.more("bigbrotr relay show <relay>");
+    s.more("bigbrotr relay <relay>");
     s.end()
 }
 

@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use bigbrotr_core::doc::{RelayState as Life, Sought};
 use bigbrotr_core::pace::RELAY_CONNS;
 use bigbrotr_core::time::{Axis, End, parse};
-use bigbrotr_core::url::{RelayUrl, canonical, without_secret_paths};
+use bigbrotr_core::url::{RelayUrl, without_secret_paths};
 use bigbrotr_core::{PubKey, clock};
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::relay::{
@@ -24,7 +24,8 @@ use bigbrotr_pages::relay::{
 };
 use bigbrotr_pages::shape::{Counts, EVENTS, Thing};
 use bigbrotr_pages::things::{Names, RelayState, Standing};
-use bigbrotr_store::lookup::{self, Candidate, Facts, LiveReading, Log, Registered, Socket};
+use bigbrotr_store::lookup::{self, Candidate, Facts, LiveReading, Log, Registered};
+use bigbrotr_store::pg::rows::relay_status::Socket;
 
 use self::rows::{Checked, LastCheck, Readings};
 use self::standing::{found_in, of_detail, seconds, standing, words};
@@ -156,11 +157,8 @@ impl Query {
         db: Reader<'_>,
     ) -> Result<Relay, ReadError> {
         let now_ms = clock::now_ms();
-        let may_see = |url: &RelayUrl| {
-            let found = self.door(db.rest).finds(url);
-            found.map_err(|e| of_relay(e, url, db.rest.budget, Vec::new()))
-        };
-        may_see(url)?;
+        let may_see = self.door(db.rest).finds(url);
+        may_see.map_err(|e| of_relay(e, url, db.rest.budget, Vec::new()))?;
         let Some(relay) = self.main_of(url.as_str(), now_ms, db).await? else {
             let candidate = lookup::candidate(&self.store, url.as_str());
             let candidate = db.registry(candidate).await?;
@@ -169,8 +167,6 @@ impl Query {
             return Ok(never_answered(&candidate, near, now_ms));
         };
         let relay = &relay;
-        let main = canonical(&relay.url).unwrap_or_else(|_| url.clone());
-        may_see(&main)?;
 
         let today = day_of(now_ms);
         let id = relay.id;
@@ -220,7 +216,7 @@ impl Query {
         let has_answered = matches!(now_state, RelayState::Online | RelayState::AuthRequired);
         Ok(Relay {
             as_of: seconds(now_ms),
-            url: relay.url.clone(),
+            url: self.shown(&relay.url),
             now,
             checked_at: last.as_ref().map(|last| seconds(last.at_ms)),
             words: last

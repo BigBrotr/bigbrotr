@@ -1,6 +1,6 @@
 # Page
 
-Inline commands are parsed too: `bigbrotr settings --all`; a placeholder is not: `bigbrotr relay show <url>`.
+Inline commands are parsed too: `bigbrotr settings --all`; a placeholder is not: `bigbrotr relay <url>`.
 
 <!-- test: docs -->
 ```sh

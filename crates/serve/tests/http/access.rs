@@ -10,13 +10,11 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::get as page;
 use bigbrotr_core::EventId;
-use bigbrotr_core::doc::RelaysDoc;
+use bigbrotr_core::filter::Filter;
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_pages::filter::Asked;
-use bigbrotr_query::{
-    Budget, CheckFilter, EventAsked, Query, ReadError, ReadingFilter, RelayFilter, Scope, Sort,
-};
+use bigbrotr_query::{Budget, EventAsked, Query, ReadError, RelayAsked};
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{
     self, App, Caller, Document, Limits, Pages, Problem, Routes, Trust,
@@ -33,7 +31,7 @@ use crate::common::{
     send_from, start, visitor,
 };
 use crate::record::{INS, database, done, rebuild, run};
-use crate::world::{self, Chk, NOW, R};
+use crate::world::{self, NOW, R};
 
 /// The header of a token.
 fn bearer(secret: &str) -> String {
@@ -356,13 +354,8 @@ async fn paid_relays() -> TempDb {
     ];
     world::registry(&db, &relays).await;
     let hour = world::HOUR;
-    for (relay, host) in [(1, 1), (2, 2), (3, 2), (5, 5)] {
+    for relay in [1, 2, 3, 5] {
         let at = NOW - hour * i64::from(relay);
-        world::checks(
-            &db,
-            &[Chk::census("open", relay, host, at, "ok").ms(20 + relay)],
-        )
-        .await;
         let read = format!(
             "INSERT INTO readings (relay_url_id, started_at, looks_at, with_auth, kinds, created_from, created_to, read_back_to, ended_at, outcome) \
              VALUES ({relay}, fromUnixTimestamp64Milli({at}), 'past', false, [(0, 65535)], {AT}, {AT} + 86400, {AT}, \
@@ -424,8 +417,8 @@ async fn paid_relays() -> TempDb {
 async fn public(db: &TempDb, api: Routes) -> SocketAddr {
     let visitor = visitor(db).await;
     let (operator, anonymous) = (
-        query(db, &db.reader().await).await,
-        query(db, &visitor).await,
+        query(db, &db.reader().await).await.exact_to(u64::MAX),
+        query(db, &visitor).await.exact_to(u64::MAX),
     );
     let installation = installation(&db.postgres_url()).await;
     let app = Arc::new(App::public(access(), operator, anonymous, installation));
@@ -440,15 +433,9 @@ fn budget(caller: &Caller) -> Budget {
     }
 }
 
-/// The reads of one relay, those of a list of relays, and those of the record.
-const OF_RELAY: [&str; 3] = ["relay", "checks", "readings"];
-const LISTS: [&str; 5] = [
-    "relays",
-    "relays-by-events",
-    "relays-by-check",
-    "events-with-relays",
-    "events",
-];
+/// The reads of one relay, those of a list, and those of the record.
+const OF_RELAY: [&str; 1] = ["relay"];
+const LISTS: [&str; 3] = ["relays", "events-with-relays", "events"];
 const RECORDS: [&str; 3] = ["note", "list", "follows"];
 
 /// The document of one read of the core for this caller, two items to a page at most: `/v1/probe/<what>?url=…&cursor=…`.
@@ -470,16 +457,12 @@ async fn read(
     Ok(Document(doc))
 }
 
-/// The number of relays whose host holds a text.
+/// The number of relays whose name or URL holds a text.
 #[utoipa::path(get, path = "/v1/find/{q}")]
 async fn find(caller: Caller, Path(q): Path<String>) -> Result<Document<Value>, Problem> {
-    let filter = RelayFilter {
-        scope: Some(Scope::Known),
-        q: Some(q),
-        ..RelayFilter::default()
-    };
-    let found = caller.query().relays(&filter, 500, None, budget(&caller));
-    Ok(Document(json!({"relays": found.await?.items.len()})))
+    let asked = Asked([("name", q)].into());
+    let found = caller.query().all_relays(asked, 100, budget(&caller));
+    Ok(Document(json!({"relays": found.await?.relays.rows.len()})))
 }
 
 async fn document(
@@ -489,12 +472,6 @@ async fn document(
     url: RelayUrl,
     after: Option<&str>,
 ) -> Result<Value, ReadError> {
-    let relays = |sort| RelayFilter {
-        scope: Some(Scope::Known),
-        q: Some("example".to_owned()),
-        sort,
-        ..RelayFilter::default()
-    };
     let note = Input::Hex(EventId([NOTE; 32]));
     let asked = |choices: &[(&'static str, &str)]| {
         let choices = choices
@@ -506,24 +483,15 @@ async fn document(
                 .collect(),
         )
     };
-    let (checks, readings) = (CheckFilter::default(), ReadingFilter::default());
     let doc = match what {
-        "relay" => serde_json::to_value(q.relay(&url, b).await?),
-        "checks" => serde_json::to_value(q.checks(&url, &checks, 2, after, b).await?),
-        "readings" => serde_json::to_value(q.readings(&url, &readings, 2, after, b).await?),
+        "relay" => {
+            serde_json::to_value(Box::pin(q.one_relay(&url, &RelayAsked::default(), b)).await?)
+        }
+        "relays" => serde_json::to_value(q.all_relays(asked(&[]), 2, b).await?),
         "events-relay" => {
             let asked = asked(&[("relay", url.as_str()), ("kind", "1")]);
             serde_json::to_value(q.all_events(asked, None, 1, b).await?)
         }
-        "relays" => serde_json::to_value(q.relays(&relays(Some(Sort::Relay)), 2, after, b).await?),
-        "relays-by-events" => serde_json::to_value(
-            q.relays(&relays(Some(Sort::Events30d)), 2, after, b)
-                .await?,
-        ),
-        "relays-by-check" => serde_json::to_value(
-            q.relays(&relays(Some(Sort::LastCheckMs)), 2, after, b)
-                .await?,
-        ),
         "event-relays" => {
             let every = EventAsked {
                 every_relay: true,
@@ -549,32 +517,7 @@ async fn document(
     Ok(doc.unwrap())
 }
 
-/// The bytes of a cursor: base64url with no padding (docs/spec/api.md#pagination), or the place of a list in plain words.
-fn decoded(cursor: &str) -> String {
-    if cursor.contains('-') {
-        return cursor.to_owned();
-    }
-    let digit = |b: u8| match b {
-        b'A'..=b'Z' => b - b'A',
-        b'a'..=b'z' => b - b'a' + 26,
-        b'0'..=b'9' => b - b'0' + 52,
-        b'-' => 62,
-        b'_' => 63,
-        other => panic!("{other} in {cursor}"),
-    };
-    let bits: Vec<u8> = cursor
-        .bytes()
-        .flat_map(|b| (0..6).rev().map(move |i| digit(b) >> i & 1))
-        .collect();
-    let bytes = bits
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .map(|b| b.iter().fold(0, |n, bit| n << 1 | bit));
-    String::from_utf8(bytes.collect()).unwrap()
-}
-
-/// Every page of a read: the documents, and the cursors between them as the bytes that they hold.
+/// Every page of a read: the documents, and the cursors between them.
 async fn pages_of(addr: SocketAddr, what: &str, url: &str, token: Option<&str>) -> Vec<Value> {
     let mut pages = Vec::new();
     let mut target = format!("/v1/probe/{what}?url={url}");
@@ -589,7 +532,7 @@ async fn pages_of(addr: SocketAddr, what: &str, url: &str, token: Option<&str>) 
         let next = next.and_then(Value::as_str).map(str::to_owned);
         pages.push(doc);
         let Some(next) = next else { return pages };
-        pages.push(json!(decoded(&next)));
+        pages.push(json!(next));
         assert!(pages.len() < 40, "{what}: no end");
         target = format!("/v1/probe/{what}?url={url}&cursor={next}");
     }
@@ -641,9 +584,7 @@ fn hidden(doc: Value) -> Value {
             Value::Array(items)
         }
         Value::Object(fields) => {
-            let is_list = fields
-                .get("format")
-                .is_some_and(|f| f != "bigbrotr.relay/1");
+            let is_list = fields.contains_key("format");
             let of = |(name, mut v): (String, Value)| {
                 let gone = name == "links" && names(&v);
                 if gone && is_list {
@@ -731,8 +672,6 @@ async fn public_hides_secret_paths() {
         [
             "relay",
             "relays",
-            "relays-by-events",
-            "relays-by-check",
             "events-with-relays",
             "events",
             "note",
@@ -763,9 +702,9 @@ async fn public_hides_secret_paths() {
         }
     }
     for (q, ops, others) in [
-        (&KEYS[0][..12], 0, 0),
-        ("paid.example", 3, 3),
-        ("example", 6, 6),
+        (&KEYS[0][..12], 1, 0),
+        ("paid.example", 2, 2),
+        ("example", 4, 4),
     ] {
         for (token, found) in [(Some(OPS), ops), (Some(READ), others), (None, others)] {
             let header = token.map(bearer);
@@ -956,36 +895,29 @@ async fn xff_used_from_trusted_proxy() {
     assert!(has_a_try(addr, file, "2001:db8:2:2::3").await);
 }
 
-/// One relay, and `rows` look-ups of the country of one address that has one. The relay list aggregates every look-up,
-/// of any age, in one statement whose filter drops none of these, so each page reads them all again.
-pub(crate) async fn checked(db: &TempDb, rows: u64) {
-    world::registry(db, &[R::active(1, "wss://a.example.com", 1, "up")]).await;
-    // with no place in `ip_info` the engine reads no look-up
-    run(
-        db,
-        "INSERT INTO ip_info (ip, edition, country, cdn) VALUES (toIPv6('198.51.100.1'), '2026-11', 'US', '')",
-    )
-    .await;
+/// A record whose list of every kind has `rows` rows.
+pub(crate) async fn listed(db: &TempDb, rows: u64) {
+    rebuild(db).await;
     run(
         db,
         &format!(
-            "INSERT INTO checks (type, host, relay_url_id, at, written_by, status, ip, ip_edition) \
-             SELECT 'geo', 1, 0, now64(3) - toIntervalSecond(number % 3600), 1, 'ok', toIPv6('198.51.100.1'), '2026-11' \
-             FROM numbers({rows})"
+            "INSERT INTO lists (name, value, created_at, kind, pk4, id4) \
+             SELECT ':', '1', number, 1, 'aaaa', 'bbbb' FROM numbers({rows})"
         ),
     )
     .await;
 }
 
-/// A page of the relay list, with no limit of rows of the core.
-#[utoipa::path(get, path = "/v1/probe/relays")]
-pub(crate) async fn relays(caller: Caller) -> Result<Document<RelaysDoc>, Problem> {
+/// How many events there are, by a read of each row of the list, with no limit of rows of the core.
+#[utoipa::path(get, path = "/v1/probe/count")]
+pub(crate) async fn count(caller: Caller) -> Result<Document<Value>, Problem> {
     let budget = Budget {
         max_rows_to_read: u64::MAX,
         ..budget(&caller)
     };
-    let (query, all) = (caller.query(), RelayFilter::default());
-    Ok(Document(query.relays(&all, 10, None, budget).await?))
+    let every = Filter::default();
+    let found = caller.query().served_count(&every, budget).await?;
+    Ok(Document(json!({"events": found.count})))
 }
 
 /// The number after `name=` in a RateLimit header.
@@ -1003,17 +935,17 @@ fn number(header: Option<&str>, name: &str) -> u64 {
 #[tokio::test]
 async fn public_budget_enforced_by_engine() {
     let db = database().await;
-    checked(&db, 20_100_000).await;
-    let addr = public(&db, Routes::default().public(__path_relays, relays)).await;
-    let answer = get(addr, "/v1/probe/relays").await;
+    listed(&db, 20_100_000).await;
+    let addr = public(&db, Routes::default().public(__path_count, count)).await;
+    let answer = get(addr, "/v1/probe/count").await;
     assert_eq!(answer.status, 422, "{}", answer.text());
     assert_eq!(problem(&answer).0, "query-too-broad");
     let sql = "SELECT count() FROM system.query_log WHERE current_database = ? AND endsWith(user, '_reader_public') \
                AND exception_code = 158 HAVING count() > 0";
     let refused: Vec<u64> = db.query_log(sql, 1).await;
     assert!(refused.first().is_some_and(|n| *n > 0), "{refused:?}");
-    let page = asked(addr, "/v1/probe/relays", OPS).await.ok();
-    assert_eq!(page["items"][0]["relay"], "wss://a.example.com", "{page}");
+    let page = asked(addr, "/v1/probe/count", OPS).await.ok();
+    assert_eq!(page["events"], 20_100_000, "{page}");
 }
 
 // Property: the quota of a token counts the rows that ClickHouse read for its answers: after each answer the headers
@@ -1023,14 +955,14 @@ async fn public_budget_enforced_by_engine() {
 #[tokio::test]
 async fn quota_counts_rows() {
     let db = database().await;
-    checked(&db, 400_000).await;
+    listed(&db, 400_000).await;
     let reader = db.reader().await;
     let file = format!("ops {OPS} unlimited ops\nagent {READ} 1M read\n");
     let access = Access::new(tokens::parse(&file).unwrap(), COOKIE_KEY);
     let about = installation(&db.postgres_url()).await;
     let app = App::private(access, query(&db, &reader).await, about).limited(HOUR);
     let app = Arc::new(app);
-    let api = Routes::default().public(__path_relays, relays);
+    let api = Routes::default().public(__path_count, count);
     let addr = start(app, api, Pages::default()).await;
     let start_us: String = db
         .clickhouse()
@@ -1040,7 +972,7 @@ async fn quota_counts_rows() {
         .unwrap();
     let mut answers = 0;
     let refused = loop {
-        let answer = asked(addr, "/v1/probe/relays", READ).await;
+        let answer = asked(addr, "/v1/probe/count", READ).await;
         assert_eq!(
             answer.header("ratelimit-policy"),
             Some("\"rows\";q=1000000;w=3600")
@@ -1073,7 +1005,7 @@ async fn quota_counts_rows() {
     let wait: u64 = refused.header("retry-after").unwrap().parse().unwrap();
     assert_eq!(wait, number(refused.header("ratelimit"), "t"));
     assert!((1..=3_600).contains(&wait), "{wait}");
-    let other = asked(addr, "/v1/probe/relays", OPS).await;
+    let other = asked(addr, "/v1/probe/count", OPS).await;
     assert_eq!((other.status, other.header("ratelimit")), (200, None));
 }
 
@@ -1161,7 +1093,7 @@ async fn queues_apart() {
 #[tokio::test]
 async fn ten_greedy_visitors_shut_nobody_out() {
     let db = database().await;
-    checked(&db, 50_000).await;
+    listed(&db, 50_000).await;
     let reader = db.reader().await;
     let limits = Limits {
         site_rows: 200_000,
@@ -1177,7 +1109,7 @@ async fn ten_greedy_visitors_shut_nobody_out() {
     let app = Arc::new(app.limited(limits).trusting(trust));
     let addr = start(
         app,
-        Routes::default().public(__path_relays, relays),
+        Routes::default().public(__path_count, count),
         Pages::default(),
     )
     .await;
@@ -1186,7 +1118,7 @@ async fn ten_greedy_visitors_shut_nobody_out() {
         let mut answered = 0;
         loop {
             let edge = "127.9.0.2".parse().unwrap();
-            let answer = send_from(edge, addr, "GET", "/v1/probe/relays", &[&said], "").await;
+            let answer = send_from(edge, addr, "GET", "/v1/probe/count", &[&said], "").await;
             if answer.status != 200 {
                 assert_eq!(answer.status, 429, "{}", answer.text());
                 assert_eq!(answer.json()["quota"], "site", "{}", answer.text());
@@ -1219,12 +1151,12 @@ static BEGUN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(0);
 #[tokio::test]
 async fn unanswered_reads_count() {
     #[utoipa::path(get, path = "/v1/probe/begun")]
-    async fn begun(caller: Caller) -> Result<Document<RelaysDoc>, Problem> {
+    async fn begun(caller: Caller) -> Result<Document<Value>, Problem> {
         BEGUN.add_permits(1);
-        relays(caller).await
+        count(caller).await
     }
     let db = database().await;
-    checked(&db, 20_100_000).await;
+    listed(&db, 19_900_000).await;
     let limits = Limits {
         site_rows: 1,
         // serve sees some time later that a client is gone.
@@ -1232,7 +1164,8 @@ async fn unanswered_reads_count() {
         ..HOUR
     };
     let reader = db.reader().await;
-    let (operator, anonymous) = (query(&db, &reader).await, query(&db, &reader).await);
+    let operator = query(&db, &reader).await;
+    let anonymous = query(&db, &reader).await.exact_to(u64::MAX);
     let about = installation(&db.postgres_url()).await;
     let app = App::public(access(), operator, anonymous, about).limited(limits);
     let api = Routes::default()
@@ -1252,7 +1185,7 @@ async fn unanswered_reads_count() {
         let client = silent(addr, "/v1/probe/begun").await;
         BEGUN.acquire().await.unwrap().forget();
         let reads = "SELECT count() FROM system.processes WHERE current_database = currentDatabase() \
-                     AND query LIKE '%checks%' AND query NOT LIKE '%system.processes%'";
+                     AND query LIKE '%lists%' AND query NOT LIKE '%system.processes%'";
         while db
             .clickhouse()
             .query(reads)
@@ -1525,9 +1458,9 @@ async fn problem_crosses_origins() {
         ..HOUR
     };
     let app = limited(&db, limits, Trust::default()).await;
-    let api = Routes::default().public(__path_relays, relays);
+    let api = Routes::default().public(__path_count, count);
     let addr = start(app, api, Pages::default()).await;
-    let answer = send(addr, "GET", "/v1/probe/relays", &[&from], "").await;
+    let answer = send(addr, "GET", "/v1/probe/count", &[&from], "").await;
     assert_eq!((answer.status, cross(&answer)), (429, OPEN));
     assert!(answer.header("retry-after").is_some());
 }

@@ -29,7 +29,7 @@ const WORD: usize = 32;
 /// The forms of a reference.
 const FORMS: &str = "a relay is named by its URL (wss://host), its host (host[:port][/path], read as wss://) or its \
                      number";
-const LIST: &str = "bigbrotr relay list --scope known";
+const LIST: &str = "bigbrotr relays";
 
 /// The canonical URL of the relay that `input` names: its URL, a bare `host[:port][/path]`, which is read as `wss://`,
 /// or its number, which the registry of `BIGBROTR_POSTGRES_URL` turns into its URL (exit 4 when no relay has it). A
@@ -109,7 +109,7 @@ fn no_name(word: &str) -> Failure {
     };
     let mut fix: Vec<String> = known
         .iter()
-        .map(|url| format!("bigbrotr relay show {}", shell_word(url)))
+        .map(|url| format!("bigbrotr relay {}", shell_word(url)))
         .collect();
     if fix.is_empty() {
         fix.push(LIST.to_owned());

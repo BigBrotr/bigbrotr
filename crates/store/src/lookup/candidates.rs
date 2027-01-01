@@ -1,29 +1,19 @@
-//! The page of the candidate queue (`relay list --candidates`, docs/spec/cli.md): the URLs found and not yet
-//! validated, with their source and their validation state (docs/spec/census.md#validation). A candidate is not a
-//! relay (docs/spec/api.md, Relay words), so it has a page of its own, in byte order of the URL.
+//! The URLs found and not yet validated, with their source and their last try (docs/spec/census.md#validation). A candidate
+//! is not a relay.
 
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::{Document, Network, schema_of};
+use bigbrotr_core::doc::Network;
 use bigbrotr_core::unix_ms;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use tokio_postgres::Row as PgRow;
 
-use super::{LookupError, cursor};
 use crate::census_reads::{Word, get};
 use crate::pg::Again;
 use crate::pg::rows::candidate::Status;
-use crate::{Error, Store, count, pg_error};
-
-pub(crate) const DOCUMENT: Document = Document {
-    name: "candidates",
-    major: 1,
-    schema: schema_of::<Candidates>,
-};
+use crate::{Error, Store, pg_error};
 
 /// One URL of the queue.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
     /// The canonical URL, as the URL rules gave it; text from a relay or an event, so a surface prints it inert.
     pub url: String,
@@ -41,80 +31,6 @@ pub struct Candidate {
     pub next_attempt_ms: Option<i64>,
     /// The reason of the last attempt that failed.
     pub last_reason: Option<String>,
-}
-
-/// `bigbrotr.candidates/1`: a page of the queue, in byte order of the URL.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Candidates {
-    pub format: CandidatesFormat,
-    pub ok: bool,
-    /// The candidates of the whole queue.
-    pub matching: u64,
-    /// The candidates of this page, in the order of the URL.
-    pub items: Vec<Candidate>,
-    /// The `--cursor` of the next page; `null` on the last one.
-    pub next: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub enum CandidatesFormat {
-    #[serde(rename = "bigbrotr.candidates/1")]
-    V1,
-}
-
-/// The page after the cursor `after`, a `next` of an earlier page of this queue; a cursor of another list is
-/// `Cursor`. One statement gives the count and the page, so `matching` is the queue that the page was cut from: the
-/// count comes on every row, and on one row with no candidate when the page is empty.
-pub(super) async fn candidates(
-    store: &Store,
-    limit: usize,
-    after: Option<&str>,
-) -> Result<Candidates, LookupError> {
-    let limit = limit.max(1);
-    let hash = cursor::hash(&cursor::Fields::from([("page", "candidates".into())]));
-    let after: Option<String> = after.map(|c| cursor::key(c, &hash)).transpose()?;
-    let take = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
-    let at = "read a page of the candidates";
-    let rows = store
-        .postgres_run(Again::Always, |c| {
-            let after = after.as_deref();
-            async move {
-                c.query(
-                    &format!(
-                        "SELECT n.n, {COLUMNS} \
-                     FROM (SELECT count(*) AS n FROM candidate) n \
-                     LEFT JOIN LATERAL (SELECT * FROM candidate \
-                                        WHERE $1::text IS NULL OR url COLLATE \"C\" > $1 \
-                                        ORDER BY url COLLATE \"C\" LIMIT $2) p ON true"
-                    ),
-                    &[&after, &take],
-                )
-                .await
-                .map_err(pg_error(at))
-            }
-        })
-        .await?;
-    let total: i64 = match rows.first() {
-        Some(r) => get(r, 0, at)?,
-        None => 0,
-    };
-    let mut items = Vec::new();
-    for r in &rows {
-        if get::<Option<String>>(r, 1, at)?.is_some() {
-            items.push(of_row(r, at)?);
-        }
-    }
-    let next = (items.len() > limit)
-        .then(|| items.get(limit - 1).map(|i| cursor::next(&i.url, &hash)))
-        .flatten();
-    items.truncate(limit);
-    Ok(Candidates {
-        format: CandidatesFormat::V1,
-        ok: true,
-        matching: count(usize::try_from(total).unwrap_or(0)),
-        items,
-        next,
-    })
 }
 
 /// The columns that `of_row` reads, from the second one on.

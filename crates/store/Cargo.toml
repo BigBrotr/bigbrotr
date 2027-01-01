@@ -9,7 +9,6 @@ publish.workspace = true
 
 [dependencies]
 bigbrotr-core.workspace = true
-blake3.workspace = true
 clap.workspace = true
 bytes.workspace = true
 clickhouse.workspace = true

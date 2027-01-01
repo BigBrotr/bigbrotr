@@ -3,12 +3,9 @@
 //! one meaning on every surface (docs/spec/README.md#name-rules).
 
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
 
 use schemars::Schema;
 use serde_json::{Map, Value};
-
-use super::{DOCUMENTS, visit};
 
 /// The description of a field by its name, for a field with no comment of its own.
 const COMMON: &[(&str, &str)] = &[
@@ -263,29 +260,6 @@ fn target(property: &Map<String, Value>) -> Option<&str> {
     let mut targets = variants.iter().filter_map(|v| v.get("$ref")?.as_str());
     let target = targets.next()?;
     targets.next().is_none().then_some(target)
-}
-
-/// The label of each field (`items[].health`) of the document `name`: its `title` in the schema. A name of no document
-/// has none.
-// Not a parser: `name` is a key of the table.
-pub fn labels(name: &str) -> &'static BTreeMap<String, String> {
-    static NONE: BTreeMap<String, String> = BTreeMap::new();
-    static LABELS: LazyLock<BTreeMap<&str, BTreeMap<String, String>>> = LazyLock::new(|| {
-        let of = |schema: Value| {
-            let mut labels = BTreeMap::new();
-            visit(&schema, &mut |path, node, _| {
-                if let Some(title) = node.get("title").and_then(Value::as_str) {
-                    labels.insert(path.to_owned(), title.to_owned());
-                }
-            });
-            labels
-        };
-        let documents = DOCUMENTS.iter();
-        documents
-            .map(|document| (document.name, of((document.schema)().to_value())))
-            .collect()
-    });
-    LABELS.get(name).unwrap_or(&NONE)
 }
 
 #[cfg(test)]

@@ -108,11 +108,6 @@ impl Failure {
         match e {
             ReadError::Store(e) if !e.is_busy() => Failure::store(e),
             ReadError::NoRelay { url } => Failure::no_relay(url),
-            ReadError::RelayWaits { url } => {
-                let said = e.problem();
-                let fix = vec![format!("bigbrotr relay check {}", shell_word(url.as_str()))];
-                Failure::not_found(Sought::Relay, said.title, said.detail, fix)
-            }
             e => Failure::exit(e.problem(), e.exit_code()),
         }
     }

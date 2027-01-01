@@ -16,7 +16,7 @@ use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
 
-use crate::access::{__path_relays, checked, relays};
+use crate::access::{__path_count, count, listed};
 use crate::common::{
     ANSWER, Answer, COOKIE_KEY, HOUR, OPS, READ, access, get, installation, query, query_over,
     send, start, visitor,
@@ -37,7 +37,7 @@ async fn serve(db: &TempDb, limits: Limits) -> SocketAddr {
     let app = App::public(access, operator, anonymous, about).limited(limits);
     let app = Arc::new(app.trusting(Trust::default()));
     let pages = bigbrotr_serve::web::pages();
-    start(app, Routes::default().public(__path_relays, relays), pages).await
+    start(app, Routes::default().public(__path_count, count), pages).await
 }
 
 // Property: a `429` names the quota that is used, with the wait in its body and in `Retry-After`, the state of that
@@ -47,7 +47,7 @@ async fn serve(db: &TempDb, limits: Limits) -> SocketAddr {
 #[tokio::test]
 async fn quota_is_named() {
     let db = database().await;
-    checked(&db, 1_100_000).await;
+    listed(&db, 1_100_000).await;
     let check = |answer: &Answer, quota: &str, policy: &str, what: &str| {
         let doc = answer.json();
         assert_eq!(
@@ -72,9 +72,9 @@ async fn quota_is_named() {
         ..HOUR
     };
     let addr = serve(&db, few).await;
-    get(addr, "/v1/probe/relays").await.ok();
+    get(addr, "/v1/probe/count").await.ok();
     check(
-        &get(addr, "/v1/probe/relays").await,
+        &get(addr, "/v1/probe/count").await,
         "site",
         &rows(1),
         "its rows",
@@ -88,11 +88,11 @@ async fn quota_is_named() {
         },
     )
     .await;
-    let open = get(addr, "/v1/probe/relays").await;
+    let open = get(addr, "/v1/probe/count").await;
     check(&open, "site", &rows(200_000_000), "at once");
 
     let addr = serve(&db, few).await;
-    get(addr, "/v1/probe/relays").await.ok();
+    get(addr, "/v1/probe/count").await.ok();
     // The page of the login is no document, and has the same headers.
     for _ in 0..10 {
         assert_eq!(get(addr, "/login?token=bbt_0").await.status, 401);
@@ -111,7 +111,7 @@ async fn quota_is_named() {
 
     // Beside the full quota of its site the token reads on, to the end of its own.
     let bearer = format!("authorization: Bearer {OPS}");
-    let token = async || send(addr, "GET", "/v1/probe/relays", &[&bearer], "").await;
+    let token = async || send(addr, "GET", "/v1/probe/count", &[&bearer], "").await;
     assert_eq!(token().await.status, 200);
     check(&token().await, "token", &rows(1_000_000), "the token");
 }

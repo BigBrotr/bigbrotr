@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use bigbrotr_census::CensusCmd;
-use bigbrotr_core::csv;
 use bigbrotr_core::doc::ProblemDoc;
 
 use crate::export::ExportArgs;
@@ -17,10 +16,8 @@ use bigbrotr_serve::ServeCmd;
 use bigbrotr_serve::place::{Form, Screen};
 use bigbrotr_store::StoreCmd;
 use bigbrotr_store::ops::OpsCmd;
-use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::ops::progress::{ascii_terminal, dumb_terminal};
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
-use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::caller;
@@ -28,7 +25,6 @@ use crate::init::InitArgs;
 use crate::install::apply::ApplyArgs;
 use crate::keep::KeepArgs;
 use crate::places::{PlaceCmd, RelayArgs};
-use crate::render::form::Listing;
 use crate::render::screen::WIDTH;
 use crate::render::{self, mark::Mark};
 use crate::settings::show::SettingsArgs;
@@ -40,8 +36,7 @@ mod reference;
 
 pub(crate) use args::{
     BackupArgs, BackupCmd, KeyCmd, NewKey, RelayAddArgs, RelayAliasArgs, RelayBlockArgs,
-    RelayDiscoverArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, RestoreArgs, Shell, TokenCmd,
-    UpgradeArgs,
+    RelayDiscoverArgs, RelaySyncArgs, RestoreArgs, Shell, TokenCmd, UpgradeArgs,
 };
 pub(crate) use fail::{
     Action, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, LIVE_COMES_FIRST, out_of_sight,
@@ -300,10 +295,6 @@ impl StatusPart {
 /// The relay commands (docs/spec/cli.md#relay).
 #[derive(Subcommand, Debug)]
 pub(crate) enum RelayCmd {
-    /// The relays of the registry
-    List(RelayListArgs),
-    /// Everything known about one relay
-    Show(RelayShowArgs),
     /// Add URLs as candidates and run their first validation now
     Add(RelayAddArgs),
     /// Make an address an alias of a relay, or a relay of its own again
@@ -589,108 +580,6 @@ impl Out {
             Cow::Owned(self.shown(text.to_owned()))
         };
         self.write(&text)
-    }
-
-    /// A list (docs/spec/cli.md#output), as text or with `--json` as one document a line. Where the whole of it is no
-    /// text, `none` says so on stderr, from its last page: no answer at all looks like a fault. An empty one: another
-    /// line has said why.
-    pub(crate) async fn pages<D: Serialize>(
-        &self,
-        page: &Page,
-        none: impl Fn(&D) -> String,
-        read: impl AsyncFnMut(Option<&str>) -> Result<D, Failure>,
-        next: impl Fn(&D) -> Option<&String>,
-        text: impl Fn(&D, &Style, &mut Listing) -> String,
-    ) -> Result<u8, Failure> {
-        let mut listing = Listing::new(page);
-        let mut is_empty = true;
-        self.walk(page, read, next, |doc, more| {
-            if self.json {
-                return json_line(doc);
-            }
-            listing.more = more;
-            let text = self.people(text(doc, &self.style, &mut listing));
-            is_empty &= text.is_empty();
-            if is_empty && !more && !self.style.quiet {
-                let none = none(doc);
-                if !none.is_empty() {
-                    self.line(&none);
-                }
-            }
-            Ok(text)
-        })
-        .await
-    }
-
-    /// A list as one CSV file (`--format csv`, docs/spec/api.md#res-stats): one header and a row per item. A file that is
-    /// not the whole list says so on stderr.
-    pub(crate) async fn csv<D: Serialize + JsonSchema>(
-        &self,
-        page: &Page,
-        read: impl AsyncFnMut(Option<&str>) -> Result<D, Failure>,
-        next: impl Fn(&D) -> Option<&String>,
-    ) -> Result<u8, Failure> {
-        let mut file = None;
-        let after = &next;
-        self.walk(page, read, &next, |doc, more| {
-            let (items, header) = match file.take() {
-                Some(items) => (items, String::new()),
-                None => {
-                    let items = csv::Items::of(doc)?;
-                    let header = items.header();
-                    (items, header)
-                }
-            };
-            let (rows, n) = items.rows(doc)?;
-            if let (false, false, Some(cursor)) = (more || page.all, self.style.quiet, after(doc)) {
-                self.line(&format!(
-                    "more: {n} rows printed; next page: --cursor {cursor}"
-                ));
-            }
-            file = Some(items);
-            let text = header + &rows;
-            // A file has the bytes of each value; on a terminal the texts of strangers are inert.
-            Ok(if self.style.tty {
-                let lines = text.split_terminator("\r\n");
-                lines
-                    .map(|line| render::inert::inert(line) + "\n")
-                    .collect()
-            } else {
-                text
-            })
-        })
-        .await
-    }
-
-    /// The page that `page` names or, with `--all`, page after page until `next` is null or the cursor of the request
-    /// again, the end of the data of a walk by arrival (docs/spec/api.md#arrival), each printed as it is read, so the
-    /// memory holds one page. `text` gets each page and whether another one follows it. A page that fails ends the walk
-    /// with its problem after the pages before it.
-    async fn walk<D>(
-        &self,
-        page: &Page,
-        mut read: impl AsyncFnMut(Option<&str>) -> Result<D, Failure>,
-        next: impl Fn(&D) -> Option<&String>,
-        mut text: impl FnMut(&D, bool) -> Result<String, serde_json::Error>,
-    ) -> Result<u8, Failure> {
-        let mut cursor = page.cursor.clone();
-        loop {
-            let doc = read(cursor.as_deref()).await?;
-            let asked = cursor.take();
-            cursor = next(&doc)
-                .filter(|next| page.all && asked.as_ref() != Some(*next))
-                .cloned();
-            let text = text(&doc, cursor.is_some()).map_err(|e| {
-                Failure::internal("a page cannot be written as JSON".into(), e.to_string())
-            })?;
-            match self.write(&text) {
-                Ok(()) if cursor.is_some() => {}
-                Ok(()) => return Ok(0),
-                // A closed pipe (`| head`) is the reader's choice: no further page is read.
-                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => return Ok(0),
-                Err(_) => return Ok(1),
-            }
-        }
     }
 
     /// The terminal as the printer of the pages takes it; `all`: every row.

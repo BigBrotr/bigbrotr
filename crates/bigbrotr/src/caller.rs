@@ -285,7 +285,7 @@ mod tests {
 
     /// The commands that write nothing, need no file of the install folder but `bigbrotr.toml`, and log in as the readers
     /// of the two engines. A new command is a word here or in `OWN`.
-    const READS: [&str; 27] = [
+    const READS: [&str; 25] = [
         "changes",
         "compare",
         "completions",
@@ -301,9 +301,7 @@ mod tests {
         "overview",
         "pubkey",
         "pubkeys",
-        "relay list",
         "relay normalize",
-        "relay show",
         "relays",
         "schema",
         "search",

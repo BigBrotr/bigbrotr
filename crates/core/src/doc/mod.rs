@@ -38,11 +38,9 @@ macro_rules! format_word {
 mod cut;
 mod failed;
 mod fields;
-mod hidden;
 mod index;
 mod links;
 mod meta;
-mod page;
 mod problem;
 mod profile;
 mod relay;
@@ -52,37 +50,21 @@ mod status_hours;
 
 pub use cut::{Cut, Denominator, FirstCount, Period, Source, sats, share, slug, thousands};
 pub use failed::{DISCOVERY, FailedTable, FailedWhy, failed_first, unknown_failure};
-pub use fields::labels;
-pub use hidden::NamesRelays;
 pub use index::{IndexDoc, IndexFormat, IndexLinks, IndexRoute, RouteAccess};
-pub use links::{Link, Links, MAX_TARGET, SelfLink};
+pub use links::{DEFAULT_LIMIT, Link, Links, MAX_TARGET};
 pub use meta::{
     BudgetLimits, CallerLimits, CensusSurface, CollectPeriod, CollectionOf, CollectionRole,
     CollectionScope, EngineSchemas, IdentityWords, ImportRun, LevelRule, MetaDoc, MetaFormat,
     Nip85Surface, PageLimits, QuotaLimits, QuotaUnit, RankSurface, RecordSpan, SearchAnalyzer,
     SearchSurface, Software, StatisticsState, Surfaces,
 };
-pub use page::{Cost, Costed, DEFAULT_LIMIT, Page};
 pub use problem::{
     Budget, Estimate, Fits, ProblemDoc, ProblemField, ProblemFormat, ProblemType, Quota, Sought,
     quoted,
 };
 pub use profile::declared;
-pub use relay::{
-    AddressCounts, Asked, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection, DayEvents,
-    Discovered, DnsCheck, GeoCheck, HealthDay, History, HttpCheck, KindRange, Latency, Latest,
-    Limitation, Limited, LimitedAnswer, Live, LiveSocket, NetCheck, Nip11Check, Nip11Format,
-    Nip11Version, Nip11VersionsDoc, OpenCheck, OpenSuccess, Pace, Phases, ProbeCheck, Reach,
-    ReadCheck, ReadingItem, ReadingOutcome, ReadingsDoc, ReadingsFormat, Received, Refused,
-    RefusedAnswer, RefusedBy, RegistryCounts, RelayAlert, RelayCount, RelayCountsDoc,
-    RelayCountsFormat, RelayDoc, RelayFormat, RelayItem, RelayLinks, RelayScope, RelaysBy,
-    RelaysDoc, RelaysFormat, Removals, RetentionEntry, RuleError, ScopeCounts, SeenOnNoOther,
-    SslCheck, Vantage, WriteProbe, YesNoUnknown, refuses_live,
-};
-pub use relay_facts::{
-    ArrivedFirst, Asks, DeclaredBy, DmWithoutAuth, HistoryReach, HistoryState, KindKept, ProbeRead,
-    ProbeWrite, RelayAccess, RelayKeeps, RelayWrites, Written, software_name,
-};
+pub use relay::{KindRange, Limitation, RetentionEntry, Vantage, refuses_live};
+pub use relay_facts::{HistoryState, software_name};
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, Broken, CensusRelays, CensusStatus,
     CollectRelays, CollectStatus, Delivery, Disk, EndedAlert, Governor, HistoryLeft, HistoryWaits,
@@ -125,36 +107,6 @@ pub const DOCUMENTS: &[Document] = &[
         name: "index",
         major: 1,
         schema: schema_of::<IndexDoc>,
-    },
-    Document {
-        name: "relays",
-        major: 1,
-        schema: schema_of::<RelaysDoc>,
-    },
-    Document {
-        name: "relay",
-        major: 1,
-        schema: schema_of::<RelayDoc>,
-    },
-    Document {
-        name: "readings",
-        major: 1,
-        schema: schema_of::<ReadingsDoc>,
-    },
-    Document {
-        name: "checks",
-        major: 1,
-        schema: schema_of::<ChecksDoc>,
-    },
-    Document {
-        name: "relay_counts",
-        major: 1,
-        schema: schema_of::<RelayCountsDoc>,
-    },
-    Document {
-        name: "nip11",
-        major: 1,
-        schema: schema_of::<Nip11VersionsDoc>,
     },
     Document {
         name: "problem",
@@ -419,7 +371,7 @@ pub enum CheckStatus {
 /// types joined by `|` (`integer|null`). A `$ref` is followed, so the names of the Rust types do not count.
 pub fn keys(schema: &Value) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    visit(schema, &mut |path, _, node| {
+    walk(schema, schema, "", &mut |path, node| {
         let types: Vec<&str> = types(schema, node, 0).into_iter().collect();
         out.insert(path.to_owned(), types.join("|"));
     });
@@ -429,21 +381,17 @@ pub fn keys(schema: &Value) -> BTreeMap<String, String> {
 // A path or a chain of variants this deep is a recursive type; the documents have none, and the walk must end.
 const MAX_DEPTH: usize = 32;
 
-/// What a walk does at a key: its path, its schema as the property has it, and the one that a `$ref` of it points to.
-type See<'a> = &'a mut dyn FnMut(&str, &Value, &Value);
+/// What a walk does at a key: its path, and its schema, that of the definition when the property refers to one.
+type See<'a> = &'a mut dyn FnMut(&str, &Value);
 
-/// Shows every key of a schema to `see`.
-fn visit(schema: &Value, see: See<'_>) {
-    walk(schema, schema, "", see);
-}
-
+/// Shows every key of `property` to `see`, `path` before each.
 fn walk(root: &Value, property: &Value, path: &str, see: See<'_>) {
     if path.matches(['.', '[']).count() > MAX_DEPTH {
         return;
     }
     let node = resolve(root, property);
     if !path.is_empty() {
-        see(path, property, node);
+        see(path, node);
     }
     for variant in variants(node) {
         walk_children(root, resolve(root, variant), path, see);

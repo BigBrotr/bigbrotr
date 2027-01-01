@@ -398,7 +398,6 @@ dependencies = [
  "bigbrotr-core",
  "bigbrotr-replay",
  "bigbrotr-store",
- "blake3",
  "bytes",
  "clap",
  "clickhouse",

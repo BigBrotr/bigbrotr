@@ -6,7 +6,6 @@ pub mod bulk;
 pub mod check_day;
 pub mod doctor;
 pub mod large;
-pub mod page;
 pub mod progress;
 pub mod rebuild;
 pub mod repair;

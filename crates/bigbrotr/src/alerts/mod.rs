@@ -723,8 +723,8 @@ pub(crate) const RULES: &[Rule] = &[
         },
         says: "what live makes new comes to a quarter or more from this relay alone; keep, ask for fewer kinds, or \
                block: the person decides",
-        fix: "`bigbrotr relay show <url>` shows what it sends; `bigbrotr relay block <url> --dry-run` says what a block \
-              would end, and changes nothing",
+        fix: "`bigbrotr relay <url>` shows what it has; `bigbrotr relay block <url> --dry-run` says what a block would end, \
+              and changes nothing",
     },
     Rule {
         name: "RefusedHigh",
@@ -744,7 +744,7 @@ pub(crate) const RULES: &[Rule] = &[
         because: &[],
         read: in_rows,
         says: "relays rate-limit or block this installation; coverage falls where they do",
-        fix: "`bigbrotr relay list --socket refused`; the operators page says what relays see",
+        fix: "`bigbrotr relays --now refuses`; the operators page says what relays see",
     },
     Rule {
         name: "BackupLate",
@@ -828,7 +828,7 @@ pub(crate) const RULES: &[Rule] = &[
         because: &[],
         read: in_rows,
         says: "the relay does not answer NIP-01 on a fresh connection",
-        fix: "`bigbrotr relay show <url>` gives the reason",
+        fix: "`bigbrotr relay <url>` gives the reason",
     },
     Rule {
         name: "RelayMapCycle",
@@ -846,7 +846,7 @@ pub(crate) const RULES: &[Rule] = &[
         because: &[],
         read: in_rows,
         says: "the addresses of that chain map to themselves, so their sightings count apart",
-        fix: "`bigbrotr relay show <url>` for each address named; report it with `bigbrotr doctor --report`",
+        fix: "`bigbrotr relay <url>` for each address named; report it with `bigbrotr doctor --report`",
     },
     Rule {
         name: "RecordPartBroken",

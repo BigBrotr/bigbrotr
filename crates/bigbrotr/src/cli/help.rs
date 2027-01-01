@@ -204,25 +204,6 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "relay list",
-        &[
-            ("relay list --health down", ""),
-            ("relay list --candidates", "found, not validated yet"),
-            ("relay list --json --all | jq -c '.items[]'", ""),
-        ],
-    ),
-    (
-        "relay show",
-        &[
-            ("relay show nos.lol", ""),
-            ("relay show nos.lol --readings", ""),
-            (
-                "relay show nos.lol --checks --json --all | jq -c '.items[]'",
-                "",
-            ),
-        ],
-    ),
-    (
         "relay add",
         &[
             ("relay add wss://nos.lol", ""),

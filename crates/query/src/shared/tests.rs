@@ -1,19 +1,5 @@
 use super::*;
 
-#[test]
-fn equal_questions_share_the_read_that_runs_and_no_later_one() {
-    let running = Running::default();
-    let (first, second) = (running.place("a"), running.place("a"));
-    assert!(Arc::ptr_eq(&first, &second));
-    assert!(!Arc::ptr_eq(&first, &running.place("b")));
-    first.set(1).unwrap();
-    assert!(!running.place("a").initialized());
-    drop((first, second));
-    drop(running.place("c"));
-    let held = running.0.lock().unwrap().len();
-    assert_eq!(held, 1, "nobody waits for a and b any more");
-}
-
 #[tokio::test(start_paused = true)]
 async fn the_windows_are_read_once_a_minute_for_one_state_of_the_record() {
     let shared = Shared::default();

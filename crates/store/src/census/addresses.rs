@@ -1,4 +1,4 @@
-//! The addresses beside each relay count (docs/spec/census.md#reading, docs/spec/api.md#res-relays): the distinct
+//! The addresses beside each relay count (docs/spec/census.md#reading): the distinct
 //! addresses that the newest `open` check of each relay of a set used, the addresses in the CDN ranges counted apart.
 //! `relay_latest` holds no address, so the read is of `checks`.
 

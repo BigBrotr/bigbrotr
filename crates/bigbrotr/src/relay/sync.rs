@@ -574,7 +574,7 @@ fn text(doc: &SyncDoc, style: &Style) -> String {
         let next = "collect asks it before the other history of the relay";
         s.row("next", &[vec![job, next.to_owned()]]);
         let shown = format!(
-            "bigbrotr relay show {} --readings",
+            "bigbrotr relay {} --read-back",
             inert(&shell_word(&doc.url))
         );
         s.row("progress", &[vec![shown]]);

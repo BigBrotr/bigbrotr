@@ -605,8 +605,8 @@ mod tests {
                 "dial relay 7: refused",
             ),
             (
-                "`bigbrotr relay show wss://b.example.com/k,ey-MARK`.",
-                "`bigbrotr relay show relay 9`.",
+                "`bigbrotr relay wss://b.example.com/k,ey-MARK`.",
+                "`bigbrotr relay relay 9`.",
             ),
             ("ws://c.example.com/MARK?x=MARK é", "relay ? é"),
             ("wss://user:MARK@a.example.com", "relay ?"),

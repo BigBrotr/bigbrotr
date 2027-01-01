@@ -335,13 +335,12 @@ type Read = (&'static str, &'static str, usize);
 
 /// The reads that the form of their select does not clear, by the reason why a second equal row changes nothing. A
 /// new one is judged, then written here.
-const JUDGED: [(&str, &[Read]); 5] = [
+const JUDGED: [(&str, &[Read]); 4] = [
     (
         "the select around it takes the newest one, a set, or each once",
         &[
             ("crates/jobs/sql/relay_health_day.sql", "checks", 1),
             ("crates/jobs/sql/relay_health_day.sql", "relay_state_log", 1),
-            ("crates/store/src/lookup/relay.rs", "checks", 1),
             ("migrations/clickhouse/0001_record.sql", "checks", 1),
         ],
     ),
@@ -351,12 +350,8 @@ const JUDGED: [(&str, &[Read]); 5] = [
             ("crates/jobs/sql/census_rounds_ends.sql", "rounds", 1),
             ("crates/store/src/census.rs", "rounds", 1),
             ("crates/store/src/discover.rs", "checks", 1),
-            ("crates/store/src/lookup/evidence.rs", "checks", 1),
+            ("crates/store/src/census/limited.rs", "checks", 1),
         ],
-    ),
-    (
-        "the rows of a page, each once after the read, and the newest of each type",
-        &[("crates/store/src/lookup/check.rs", "checks", 1)],
     ),
     (
         "the table of PostgreSQL with this name, which has a key",

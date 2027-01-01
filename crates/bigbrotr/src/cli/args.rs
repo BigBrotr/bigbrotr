@@ -4,128 +4,10 @@
 use std::path::PathBuf;
 
 use bigbrotr_core::time::{self, Axis, DayOrMonth, End, Time};
-use bigbrotr_query::country_code;
-use bigbrotr_store::ops::page::Page;
 use clap::{ArgGroup, Subcommand, ValueEnum};
 
-use crate::cli::Failure;
 use crate::date::Date;
 use crate::upgrade::Version;
-
-/// `relay list` (docs/spec/cli.md#relay): the filters and the order of `GET /v1/relays` (docs/spec/api.md).
-#[derive(clap::Args, Debug)]
-pub(crate) struct RelayListArgs {
-    /// collected: the relays that collect reads; known: every relay of the registry
-    #[arg(long, value_enum)]
-    pub(crate) scope: Option<Scope>,
-    /// State words, comma-separated
-    #[arg(long, value_enum, value_delimiter = ',')]
-    pub(crate) state: Vec<State>,
-    /// Health words, comma-separated
-    #[arg(long, value_enum, value_delimiter = ',')]
-    pub(crate) health: Vec<Health>,
-    /// Socket states of collect, comma-separated; shows the socket columns
-    #[arg(long, value_enum, value_delimiter = ',')]
-    pub(crate) socket: Vec<Socket>,
-    /// Networks, comma-separated
-    #[arg(long, value_enum, value_delimiter = ',')]
-    pub(crate) network: Vec<Network>,
-    /// A NIP: the tested value where a test exists, else the declared one
-    #[arg(long, value_name = "N")]
-    pub(crate) nip: Option<u16>,
-    /// The software of NIP-11
-    #[arg(long)]
-    pub(crate) software: Option<String>,
-    /// Relays that require it
-    #[arg(long, value_enum)]
-    pub(crate) requires: Option<Requires>,
-    /// Words of the write probe, comma-separated: what the relay did with a test event
-    #[arg(long, value_enum, value_delimiter = ',')]
-    pub(crate) writes: Vec<Written>,
-    /// Countries, comma-separated: the code of two letters, as DE
-    #[arg(long, value_name = "CODE", value_delimiter = ',', value_parser = country_code)]
-    pub(crate) country: Vec<String>,
-    /// A part of the host
-    #[arg(long, value_name = "TEXT")]
-    pub(crate) q: Option<String>,
-    /// Count the relays per value of this field instead
-    #[arg(long, value_enum, value_name = "FIELD", conflicts_with_all = [
-        "sort", "limit", "cursor", "all", "candidates",
-    ])]
-    pub(crate) count_by: Option<RelaysBy>,
-    /// The order
-    #[arg(long, value_enum)]
-    pub(crate) sort: Option<Sort>,
-    #[command(flatten)]
-    pub(crate) page: Page,
-    #[command(flatten)]
-    pub(crate) file: AsFile,
-    /// List the URLs that are found and not validated instead: no relays, so no filter and no order of relays
-    #[arg(long, conflicts_with_all = [
-        "scope", "state", "health", "socket", "network", "nip", "software", "requires", "writes", "country", "q", "sort", "format",
-    ])]
-    pub(crate) candidates: bool,
-}
-
-/// The form of a list as a file, in place of the text and of `--json`.
-#[derive(clap::Args, Debug, Default)]
-pub(crate) struct AsFile {
-    /// One row per item as CSV, under one header
-    #[arg(long, value_enum, value_name = "FORM")]
-    pub(crate) format: Option<FileForm>,
-}
-
-impl AsFile {
-    /// Whether the list is asked as CSV, with `--json` or not.
-    pub(crate) fn is_csv(&self, json: bool) -> Result<bool, Failure> {
-        if json && self.format.is_some() {
-            return Err(Failure::usage(
-                "--format csv and --json are two forms of one list".into(),
-                "a command prints one form".into(),
-                vec!["leave out one of the two".into()],
-            ));
-        }
-        Ok(self.format == Some(FileForm::Csv))
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum FileForm {
-    Csv,
-}
-
-/// `relay show <relay> [--readings] [--checks [--type T] [--since D] [--until D]] [--nip11]`.
-#[derive(clap::Args, Debug)]
-#[command(
-    group(ArgGroup::new("listed").args(["readings", "checks", "nip11"])),
-    mut_arg("limit", |a| a.requires("listed")),
-    mut_arg("cursor", |a| a.requires("listed")),
-    mut_arg("all", |a| a.requires("listed"))
-)]
-pub(crate) struct RelayShowArgs {
-    /// A URL, a host (read as wss://) or a relay number
-    pub(crate) relay: String,
-    /// List the readings of the relay, newest first
-    #[arg(long)]
-    pub(crate) readings: bool,
-    /// List the checks of the relay, newest first
-    #[arg(long)]
-    pub(crate) checks: bool,
-    /// List the versions of its NIP-11 document, the one it gave last first
-    #[arg(long)]
-    pub(crate) nip11: bool,
-    /// The check type
-    #[arg(long = "type", value_enum, value_name = "T", requires = "checks")]
-    pub(crate) check_type: Option<CheckType>,
-    /// The oldest check: Unix seconds, a day, a month, a UTC time, a span (24h, 30d) or now
-    #[arg(long, value_name = "T", value_parser = clock_since, requires = "checks")]
-    pub(crate) since: Option<Time>,
-    /// The newest check, included: the same forms
-    #[arg(long, value_name = "T", value_parser = clock_until, requires = "checks")]
-    pub(crate) until: Option<Time>,
-    #[command(flatten)]
-    pub(crate) page: Page,
-}
 
 /// `relay alias <url> --of <url>` · `relay alias <url> --none`.
 #[derive(clap::Args, Debug)]
@@ -207,95 +89,6 @@ pub(crate) struct RelayDiscoverArgs {
     /// left
     #[arg(long, value_name = "D", value_parser = clock_since)]
     pub(crate) since: Option<Time>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Scope {
-    Collected,
-    Known,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum State {
-    Active,
-    Dormant,
-    Alias,
-    Excluded,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Health {
-    Up,
-    Down,
-    Unknown,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Socket {
-    Probe,
-    Connected,
-    Backoff,
-    Refused,
-    Spent,
-    Revisit,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Network {
-    Clearnet,
-    Tor,
-    I2p,
-    Loki,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Requires {
-    Auth,
-    Payment,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-#[value(rename_all = "snake_case")]
-pub(crate) enum Written {
-    Refused,
-    NoAnswer,
-    Accepted,
-    Stored,
-    NotReadableYet,
-    Kept,
-    Gone,
-    ReadableLate,
-    NotReadable,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum RelaysBy {
-    State,
-    Health,
-    Network,
-    Country,
-}
-
-/// The orders of the relay list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-#[value(rename_all = "snake_case")]
-pub(crate) enum Sort {
-    // snake_case would write `events30d`.
-    #[value(name = "events_30d")]
-    Events30d,
-    Events,
-    Relay,
-    OpenP50Ms,
-    LastCheckMs,
-    ReachableShare,
-    UnexplainedShare,
-}
-
-/// The check types of v0.3: `open` and `read`; the others are v0.5.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum CheckType {
-    Open,
-    Read,
 }
 
 /// `key new identity|probe|nip85` · `key import identity <file>`.
@@ -389,11 +182,6 @@ pub(crate) enum Shell {
 /// A start on the clock of this installation, and `--at`.
 pub(crate) fn clock_since(text: &str) -> Result<Time, String> {
     time::parse(text, Axis::Clock, End::First)
-}
-
-/// An end on the clock of this installation.
-pub(crate) fn clock_until(text: &str) -> Result<Time, String> {
-    time::parse(text, Axis::Clock, End::Last)
 }
 
 #[derive(clap::Args, Debug)]

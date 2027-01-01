@@ -93,8 +93,6 @@ pub enum ReadError {
     /// `503 search-building`: maintain has built `progress` % of the text index, and a search can read the events from
     /// `from` on; `None`: none yet.
     SearchBuilding { progress: u8, from: Option<u64> },
-    /// `400 cursor-filter-mismatch`: a cursor of another filter.
-    CursorFilterMismatch,
     /// `422 query-too-broad`. `fix` names what to change: fields to add, fewer values of a field, a lower `limit`; or
     /// the same request again, where the time of a walk by arrival ended.
     QueryTooBroad {
@@ -122,8 +120,6 @@ pub enum ReadError {
     },
     /// `404 not-found`: the registry holds no relay of this URL.
     NoRelay { url: RelayUrl },
-    /// `404 not-found`: the URL waits for its first check, and is a relay of the registry only after it.
-    RelayWaits { url: RelayUrl },
     /// `503 no-status` or `500 status-row`: the `governor` row, which `writer` writes, gives no status.
     Status { why: Unread, writer: Service },
     /// `503 store-unavailable`: a view of the store gave a row outside its words, a bug of the view.
@@ -216,12 +212,6 @@ impl ReadError {
                         .collect(),
                 )
             },
-            ReadError::CursorFilterMismatch => ProblemDoc::new(
-                ProblemType::CursorFilterMismatch,
-                "The cursor belongs to another filter".to_owned(),
-                "the cursor was made for a page of another filter, or of a state that is no longer kept".to_owned(),
-                vec!["start again without a cursor".to_owned()],
-            ),
             ReadError::QueryTooBroad {
                 budget,
                 cause,
@@ -336,15 +326,6 @@ impl ReadError {
                     vec!["GET /v1/relays has the relays that this installation knows".to_owned()],
                 )
             }
-            ReadError::RelayWaits { url } => {
-                let url: String = url.shown().chars().take(ECHO_CHARS).collect();
-                ProblemDoc::not_found(
-                    Sought::Relay,
-                    "Not found: the census has not checked this URL yet".to_owned(),
-                    format!("{url} waits for its first check, and collect reads a relay after it"),
-                    vec!["ask again after its first check".to_owned()],
-                )
-            }
             ReadError::Status {
                 why: Unread::NoRow,
                 writer,
@@ -435,12 +416,8 @@ impl ReadError {
             ReadError::InvalidFilter { .. }
             | ReadError::ArrivalNotKept { .. }
             | ReadError::SearchUnavailable(_)
-            | ReadError::CursorFilterMismatch
             | ReadError::QueryTooBroad { .. } => 2,
-            ReadError::NotFound { .. }
-            | ReadError::NotKept { .. }
-            | ReadError::NoRelay { .. }
-            | ReadError::RelayWaits { .. } => 4,
+            ReadError::NotFound { .. } | ReadError::NotKept { .. } | ReadError::NoRelay { .. } => 4,
             ReadError::IndexIncomplete(_)
             | ReadError::SearchBuilding { .. }
             | ReadError::RankUnavailable { .. }

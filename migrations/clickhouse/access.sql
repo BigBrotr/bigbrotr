@@ -160,19 +160,17 @@ CREATE SETTINGS PROFILE bb_public SETTINGS
 CREATE USER reader_public IDENTIFIED WITH sha256_hash BY '{ch_reader_public}' SETTINGS PROFILE 'bb_public';
 
 -- What an answer to an anonymous request reads, by name: the tables and views of the statements of the core, and what
--- stands behind such a view (docs/spec/security.md#public-mode). A view with parameters goes into a statement as its
--- text, so only what stands behind it is here. Every other table is closed. The test schema::public::the_grants_are_what_an_answer_reads compares the list with the statements.
+-- stands behind such a view (docs/spec/security.md#public-mode). Every other table is closed. The test schema::public::the_grants_are_what_an_answer_reads compares the list with the statements.
 GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.copy_changes, SELECT ON bigbrotr.readings,
-    SELECT ON bigbrotr.read_pieces, SELECT ON bigbrotr.lost, SELECT ON bigbrotr.not_read, SELECT ON bb.readings, SELECT ON bigbrotr.relay_urls, SELECT ON bigbrotr.config_log,
+    SELECT ON bigbrotr.read_pieces, SELECT ON bigbrotr.lost, SELECT ON bigbrotr.not_read, SELECT ON bigbrotr.relay_urls, SELECT ON bigbrotr.config_log,
     SELECT ON bigbrotr.ids, SELECT ON bigbrotr.lists,
     SELECT ON bigbrotr.by_arrival, SELECT ON bigbrotr.relay_of_url, SELECT ON bigbrotr.not_read,
-    SELECT ON bigbrotr.imports, SELECT ON bigbrotr.derived_state, SELECT ON bigbrotr.relay_state_log,
-    SELECT ON bigbrotr.rounds, SELECT ON bigbrotr.checks, SELECT ON bigbrotr.relay_checks, SELECT ON bigbrotr.relay_facts, SELECT ON bigbrotr.docs, SELECT ON bigbrotr.certs,
-    SELECT ON bigbrotr.ip_info, SELECT ON bigbrotr.relay_health_day,
+    SELECT ON bigbrotr.imports, SELECT ON bigbrotr.derived_state,
+    SELECT ON bigbrotr.relay_state_log, SELECT ON bigbrotr.rounds, SELECT ON bigbrotr.relay_checks, SELECT ON bigbrotr.relay_facts,
     SELECT ON bigbrotr.author_kind, SELECT ON bigbrotr.current, SELECT ON bigbrotr.deletion,
     SELECT ON bigbrotr.list_span, SELECT ON bigbrotr.write_relay_span, SELECT ON bigbrotr.kinds,
     SELECT ON bigbrotr.author_counts, SELECT ON bigbrotr.rank_runs, SELECT ON bigbrotr.rank,
-    SELECT ON bigbrotr.check_day, SELECT ON bigbrotr.hosts,
+    SELECT ON bigbrotr.hosts,
     SELECT ON bigbrotr.counted, SELECT ON bigbrotr.copies_per_event, SELECT ON bigbrotr.relay_day,
     SELECT ON bigbrotr.relay_kind_month, SELECT ON bigbrotr.relay_others_month, SELECT ON bigbrotr.events_in_common,
     SELECT ON bigbrotr.kind_hour, SELECT ON bigbrotr.facet_month, SELECT ON bigbrotr.tag_month,

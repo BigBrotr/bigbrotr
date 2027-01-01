@@ -10,7 +10,6 @@ use std::time::Duration;
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::named::NamedIn;
 use bigbrotr_core::pace::OwnHosts;
-use bigbrotr_core::time::Time;
 use bigbrotr_core::url::{Network, canonical};
 use bigbrotr_core::{RelayId, clock};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
@@ -178,127 +177,6 @@ const TTY: crate::cli::Style = crate::cli::Style {
     detail: false,
     width: 80,
 };
-
-/// What `ask` reads. While the shared server stalls, a read of 10 s says nothing of its answer when its time ended, so
-/// it is asked again.
-async fn in_time<T>(ask: impl AsyncFn() -> Result<T, crate::cli::Failure>) -> T {
-    let mut read = ask().await;
-    for _ in 0..30 {
-        match &read {
-            Err(e) if e.problem.detail.contains("the time of the request ended") => {}
-            _ => break,
-        }
-        read = ask().await;
-    }
-    read.unwrap()
-}
-
-// Property: with a file that runs no collect, `relay show` says that the relay is not collected, also over the row that a
-// collect of an earlier file left; with one that reads the relay it has that row. Source of truth: docs/spec/cli.md#status
-// ("Where every kind of the file is `skip`"), and the row written here.
-#[tokio::test]
-async fn show_where_no_collect_runs() {
-    use bigbrotr_store::ops::page::Page;
-    use bigbrotr_store::pg::rows::relay_status::{self, Tick};
-
-    let db = record::database().await;
-    let now = record::now_ms();
-    let url = bigbrotr_core::url::canonical("wss://a.example").unwrap();
-    record::registry(&db, &[record::R::active(1, url.as_str(), 1, "up")], now).await;
-    relay_status::upsert_changed(db.postgres(), std::time::SystemTime::now(), &[Tick::new(1)])
-        .await
-        .unwrap();
-    let args = crate::cli::RelayShowArgs {
-        relay: url.as_str().to_owned(),
-        readings: false,
-        checks: false,
-        nip11: false,
-        check_type: None,
-        since: None,
-        until: None,
-        page: Page::default(),
-    };
-    let monitor_only = crate::status::tests::only_measures().0;
-    for (config, runs) in [
-        (crate::settings::Settings::default(), true),
-        (monitor_only, false),
-    ] {
-        assert_eq!(config.collects(), runs);
-        let store = db.store_as(&db.reader().await).await;
-        let core = crate::read::on(store, &db.postgres_url(), &config).await;
-        let core = core.unwrap();
-        let file = super::OfFile {
-            auth: false,
-            own_hosts: Default::default(),
-            postgres_url: db.postgres_url(),
-        };
-        let shown = in_time(async || super::shown(&core, &url, &args, Some(&file), None).await);
-        let super::Shown::Relay(doc) = shown.await else {
-            panic!("not the relay")
-        };
-        assert_eq!((doc.relay.live.is_some(), doc.now.is_some()), (runs, runs));
-        // No collect of this database gave a tick.
-        assert_eq!(doc.collect, None);
-        let text = crate::render::relay::relay(&doc, &TTY);
-        assert_eq!(text.contains("not collected"), !runs, "{text}");
-    }
-}
-
-// Property: a range from a span to a fixed instant that was in order on page 1, an hour ago, is kept by page 2, though the
-// span alone now counts back to after its end; the same range as a new walk is refused. Source of truth:
-// docs/spec/api.md#pagination ("All pages of a walk have one window") and #time-values, and the checks written here.
-#[tokio::test]
-async fn later_page_keeps_the_range() {
-    use bigbrotr_core::time::Span;
-    use bigbrotr_store::lookup::{self, CheckFilter};
-    use bigbrotr_store::ops::page::Page;
-    use record::{DAY, HOUR, MIN};
-
-    let db = record::database().await;
-    let now = record::now_ms();
-    let url = bigbrotr_core::url::canonical("wss://a.example").unwrap();
-    record::registry(&db, &[record::R::active(1, url.as_str(), 1, "up")], now).await;
-    let then = now - HOUR;
-    let at = [then - DAY + 20 * MIN, then - DAY + 10 * MIN];
-    let rows = at.map(|at| record::Chk::census("open", 1, 1, at, "ok"));
-    record::checks(&db, &rows).await;
-    let store = db.store_as(&db.reader().await).await;
-    let args = crate::cli::RelayShowArgs {
-        relay: url.as_str().to_owned(),
-        readings: false,
-        checks: true,
-        nip11: false,
-        check_type: None,
-        since: Some(Time::Back(Span::Hours(24))),
-        until: Some(Time::At(u64::try_from(then - DAY + 30 * MIN).unwrap())),
-        page: Page {
-            limit: Some(1),
-            ..Page::default()
-        },
-    };
-    let asked = CheckFilter {
-        kind: None,
-        since: args.since,
-        until: args.until,
-    };
-    let first = lookup::checks(&store, &url, &asked, 1, None, then).await;
-    let first = first.unwrap();
-    assert_eq!(first.items[0].at_ms, at[0]);
-    let config = crate::settings::Settings::default();
-    let core = crate::read::on(store, &db.postgres_url(), &config)
-        .await
-        .unwrap();
-    let page =
-        async |cursor: Option<&str>| match super::shown(&core, &url, &args, None, cursor).await {
-            Ok(super::Shown::Checks(page)) => Ok((page.items[0].at_ms, page.next)),
-            Ok(other) => panic!("{other:?}"),
-            Err(failure) => Err(failure.problem.title),
-        };
-    let second = page(first.next.as_deref()).await.unwrap();
-    assert_eq!(second, (at[1], None));
-    let refused = page(None).await.unwrap_err();
-    assert_eq!(refused, "--since is after --until");
-}
 
 /// Property: the archive relay of this installation is rejected in any spelling, with no lookup and no connection, and
 /// no row of it is written. Source of truth: docs/spec/config.md#serve (the row `url`).

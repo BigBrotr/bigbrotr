@@ -66,9 +66,6 @@ problem_types! {
     SearchUnavailable = "search-unavailable", 422,
         "The text search is off here, or the search text gives no word.",
         "Search by author, kind or tag.";
-    CursorFilterMismatch = "cursor-filter-mismatch", 400,
-        "The cursor comes from another filter, or from a cut of a statistic that is no longer kept.",
-        "Start again without the cursor.";
     TokenRequired = "token-required", 401,
         "The request has no valid token, and this mode or this resource needs one.",
         "Send `Authorization: Bearer <token>`, or log in at `/login`.";

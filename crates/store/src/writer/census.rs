@@ -89,23 +89,6 @@ pub enum Verify {
     Error,
 }
 
-impl Verify {
-    /// The word of the `verify` enum of `checks`.
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Verify::Ok => "ok",
-            Verify::Expired => "expired",
-            Verify::NotYetValid => "not-yet-valid",
-            Verify::Hostname => "hostname",
-            Verify::Untrusted => "untrusted",
-            Verify::SelfSigned => "self-signed",
-            Verify::IncompleteChain => "incomplete-chain",
-            Verify::Revoked => "revoked",
-            Verify::Error => "error",
-        }
-    }
-}
-
 /// One `checks` row, of the census or of collect (docs/spec/census.md#check-result). `None` is the empty value of
 /// its column: NULL, or `''` for an enum. A test of the writer reads every field back.
 #[derive(Clone, Debug, PartialEq, Eq)]

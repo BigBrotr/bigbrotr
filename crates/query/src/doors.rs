@@ -1,26 +1,13 @@
-//! The reads of one resource (docs/spec/api.md#query-core): one relay, the relay list, and the
-//! checks and the readings of a relay. Each is a lookup of the store, which holds its statements and its cursor: a
-//! method here gives it the limits of the request and turns its refusal into an error of the core.
+//! How the core reads the store: the limits of a request on each statement, and a refusal as an error of the core.
 
 use std::time::{Duration, Instant};
 
-use bigbrotr_core::doc::{
-    CheckItem, ChecksDoc, MissingWord, Nip11VersionsDoc, ProblemField, ReadingsDoc, RelayCountsDoc,
-    RelayDoc, RelaysBy, RelaysDoc, Sought,
-};
-use bigbrotr_core::time::{Axis, Time};
-use bigbrotr_core::url::RelayUrl;
-use bigbrotr_store::chain::{Clock, Wall};
-use bigbrotr_store::lookup::{
-    self, Candidates, CheckFilter, Collections, Door, Limit, Limits, LookupError, ReadingFilter,
-    RelayFilter,
-};
-use bigbrotr_store::writer::{CertRow, CheckRow, DocRow, IpInfoRow};
+use bigbrotr_core::clock;
+use bigbrotr_core::doc::{MissingWord, Sought};
+use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_store::lookup::{self, Door, Limit, Limits, Log, LookupError};
 
-use crate::cost::costed;
-use crate::error::invalid;
 use crate::{Budget, Query, ReadError, TooBroad, from_lookup};
-use bigbrotr_core::filter::MAX_LIMIT;
 
 /// The tables that the job of an insert day fills.
 pub(crate) const DAILY: [&str; 6] = [
@@ -42,211 +29,17 @@ pub(crate) const SQL: Budget = Budget {
 };
 
 impl Query {
-    /// The relay of `url`, any address of it (docs/spec/api.md#res-relay).
-    pub async fn relay(&self, url: &RelayUrl, budget: Budget) -> Result<RelayDoc, ReadError> {
-        let rest = Rest::of(budget);
-        let refused = |e| of_relay(e, url, budget, vec![USE_SQL.to_owned()]);
-        let found = lookup::relay_id(self.door(rest), url, &self.collect).await;
-        let all = match self.known(found.map_err(refused)).await? {
-            Some(_) => self.not_counted(),
-            None => Collections::default(),
-        };
-        lookup::relay_with(self.door(rest), url, &self.collect, Wall.now_ms(), &all)
-            .await
-            .map(|doc| self.give(doc))
-            .map_err(refused)
-    }
-
-    /// What no job counts of a relay: each field says that it is not there yet.
-    fn not_counted(&self) -> Collections {
-        if !self.collect.runs {
-            return Collections::default();
-        }
-        let fields = [
-            "events_30d",
-            "days",
-            "seen_on_no_other",
-            "removals",
-            "arrived_first",
-            "history",
-        ];
-        Collections {
-            missing: fields.map(|f| (f, MissingWord::NotYet)).to_vec(),
-            events: Some(Err(MissingWord::NotYet)),
-            reach: Err(MissingWord::NotYet),
-            declared_by: Err(MissingWord::NotYet),
-            dm_without_auth: Err(MissingWord::NotYet),
-            ..Collections::default()
-        }
-    }
-
-    /// Whether `url`, no relay of the registry, waits for its first check. A read of PostgreSQL alone. No reader who sees
-    /// no secret path learns that a URL with one is known here.
-    pub(crate) async fn waits(&self, url: &RelayUrl) -> Result<bool, ReadError> {
-        if self.hides_paths && url.secret_path() {
-            return Ok(false);
-        }
-        let coordination = self.coordination.lock().await;
-        let waits = coordination.waits_for_validation(url).await;
-        waits.map_err(ReadError::Store)
-    }
-
-    /// `read` of a relay, whose error for a URL that the registry does not hold says whether it waits for its first
-    /// check.
-    pub(crate) async fn known<T>(&self, read: Result<T, ReadError>) -> Result<T, ReadError> {
-        match read {
-            Err(ReadError::NoRelay { url }) if self.waits(&url).await? => {
-                Err(ReadError::RelayWaits { url })
-            }
-            read => read,
-        }
-    }
-
-    /// The page of the relays of `filter` after the cursor `after`, a `next` of this list
-    /// (docs/spec/api.md#res-relays). A cursor holds the value and the place of the last item, so a relay whose value
-    /// changes between two pages can come twice or not at all, and no page fails.
-    pub async fn relays(
-        &self,
-        filter: &RelayFilter,
-        limit: u16,
-        after: Option<&str>,
-        budget: Budget,
-    ) -> Result<RelaysDoc, ReadError> {
-        costed(budget, async {
-            let limit = rows(limit)?;
-            let rest = Rest::of(budget);
-            let filter = &self.started(filter);
-            let all = self.not_counted();
-            let (door, now_ms) = (self.door(rest), Wall.now_ms());
-            lookup::relays_with(door, &self.collect, filter, limit, after, now_ms, &all)
-                .await
-                .map(|doc| self.give(doc))
-                .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
-        })
-        .await
-    }
-
-    /// `filter` with the scope and the order that the list and the counts give it where it names none.
-    pub fn started(&self, filter: &RelayFilter) -> RelayFilter {
-        filter.started(&self.collect)
-    }
-
-    /// The page of the URLs that are found and not validated, after the cursor `after`.
-    pub async fn candidates(
-        &self,
-        limit: u16,
-        after: Option<&str>,
-        budget: Budget,
-    ) -> Result<Candidates, ReadError> {
-        let limit = rows(limit)?;
-        lookup::candidates(&self.store, limit, after)
-            .await
-            .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
-    }
-
-    /// The collected relays whose URL is no secret, by URL.
+    /// The collected relays whose URL is no secret (docs/spec/census.md#url-rules, R11), by URL.
     pub async fn collected_relays(&self) -> Result<Vec<RelayUrl>, ReadError> {
-        let door = self.door(Rest::of(Budget::OPERATOR));
-        Ok(lookup::collected_relays(door, &self.collect).await?)
-    }
-
-    /// The number of relays of `filter` per value of `by`, with their distinct addresses (docs/spec/api.md#res-relays).
-    pub async fn relay_counts(
-        &self,
-        filter: &RelayFilter,
-        by: RelaysBy,
-        budget: Budget,
-    ) -> Result<RelayCountsDoc, ReadError> {
-        let rest = Rest::of(budget);
-        let read = async || {
-            let door = self.door(rest);
-            lookup::relay_counts(door, &self.collect, filter, by, Wall.now_ms()).await
-        };
-        let counts = async {
-            match &self.shared {
-                None => read().await,
-                Some(shared) => {
-                    let place = shared.relay_counts.place(&format!("{filter:?} {by:?}"));
-                    place.get_or_try_init(|| Box::pin(read())).await.cloned()
-                }
-            }
-        };
-        // the wait for the read of another caller is of the time of the request too
-        rest.within(counts)
-            .await
-            .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
-    }
-
-    /// The page of the versions of the NIP-11 document of the relay of `url`, the one it gave last first (`-/nip11`,
-    /// docs/spec/api.md#res-relay).
-    pub async fn nip11(
-        &self,
-        url: &RelayUrl,
-        limit: u16,
-        after: Option<&str>,
-        budget: Budget,
-    ) -> Result<Nip11VersionsDoc, ReadError> {
-        costed(budget, async {
-            let limit = rows(limit)?;
-            let door = self.door(Rest::of(budget));
-            let doc = lookup::nip11(door, url, limit, after, Wall.now_ms())
-                .await
-                .map(|doc| self.give(doc))
-                .map_err(|e| of_relay(e, url, budget, vec![USE_SQL.to_owned()]));
-            self.known(doc).await
-        })
-        .await
-    }
-
-    /// The page of the checks of the relay of `url`, newest first (`-/checks`, docs/spec/api.md#res-relay).
-    pub async fn checks(
-        &self,
-        url: &RelayUrl,
-        filter: &CheckFilter,
-        limit: u16,
-        after: Option<&str>,
-        budget: Budget,
-    ) -> Result<ChecksDoc, ReadError> {
-        costed(budget, async {
-            let limit = rows(limit)?;
-            in_order(filter.since, filter.until, after)?;
-            let door = self.door(Rest::of(budget));
-            let doc = lookup::checks(door, url, filter, limit, after, Wall.now_ms())
-                .await
-                .map(|doc| self.give(doc))
-                .map_err(|e| {
-                    let add = filter.kind.is_none().then_some("add type");
-                    let fix = add.into_iter().chain(["narrow since/until", USE_SQL]);
-                    of_relay(e, url, budget, fix.map(str::to_owned).collect())
-                });
-            self.known(doc).await
-        })
-        .await
-    }
-
-    /// The page of the readings of the address `url`, newest first (`-/readings`, docs/spec/api.md#res-relay).
-    pub async fn readings(
-        &self,
-        url: &RelayUrl,
-        filter: &ReadingFilter,
-        limit: u16,
-        after: Option<&str>,
-        budget: Budget,
-    ) -> Result<ReadingsDoc, ReadError> {
-        costed(budget, async {
-            let limit = rows(limit)?;
-            in_order(filter.since, filter.until, after)?;
-            let door = self.door(Rest::of(budget));
-            let doc = lookup::readings(door, url, filter, limit, after, Wall.now_ms())
-                .await
-                .map(|doc| self.give(doc))
-                .map_err(|e| {
-                    let fix = ["narrow since/until", USE_SQL].map(str::to_owned);
-                    of_relay(e, url, budget, fix.into())
-                });
-            self.known(doc).await
-        })
-        .await
+        let all = lookup::registered(&self.store, &self.collect, clock::now_ms(), Log::LeftOut);
+        let all = all.await?;
+        let collected = all.iter().filter(|relay| relay.is_collected(&self.collect));
+        let mut urls: Vec<RelayUrl> = collected
+            .filter_map(|relay| canonical(&relay.url).ok())
+            .filter(|url| !url.secret_path())
+            .collect();
+        urls.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+        Ok(urls)
     }
 
     /// The rows of `sql`, the read of `what`, inside `rest`; with no time left it is not sent.
@@ -347,13 +140,6 @@ impl Query {
             door
         }
     }
-}
-
-/// The value of the filter `country`, in any case: an ISO 3166 code of two letters.
-pub fn country_code(text: &str) -> Result<String, String> {
-    let is_code = text.len() == 2 && text.bytes().all(|b| b.is_ascii_alphabetic());
-    let code = is_code.then(|| text.to_ascii_uppercase());
-    code.ok_or_else(|| "not a country code of two letters, as DE".to_owned())
 }
 
 /// What is left of one request: each of its statements may read the rows of the budget, all of them together take its
@@ -468,38 +254,6 @@ pub(crate) fn unread(what: &str, source: clickhouse::error::Error) -> LookupErro
     ))
 }
 
-/// The page size of a relay list. A page of these lists holds at least one row, so its cursor always moves.
-pub(crate) fn rows(limit: u16) -> Result<usize, ReadError> {
-    if (1..=MAX_LIMIT).contains(&limit) {
-        Ok(usize::from(limit))
-    } else {
-        Err(invalid(vec![ProblemField::new(
-            "limit",
-            format!("not a number from 1 to {MAX_LIMIT}"),
-        )]))
-    }
-}
-
-/// Refuses a range on this installation's clock that ends before it begins (docs/spec/api.md#time-values). Page 1 alone:
-/// a later page has the bounds of its cursor, and a span back from its own time could pass `until`.
-fn in_order(
-    since: Option<Time>,
-    until: Option<Time>,
-    after: Option<&str>,
-) -> Result<(), ReadError> {
-    let now_ms = Wall.now_ms();
-    let at = |t: Time| t.resolve(Axis::Clock, now_ms);
-    match since.zip(until) {
-        Some((since, until)) if after.is_none() && at(since) > at(until) => {
-            Err(invalid(vec![ProblemField::new(
-                "since",
-                "it is after until".to_owned(),
-            )]))
-        }
-        _ => Ok(()),
-    }
-}
-
 /// `refused` for a read under the relay of `url`.
 pub(crate) fn of_relay(
     e: LookupError,
@@ -511,15 +265,6 @@ pub(crate) fn of_relay(
         LookupError::NoRelay => ReadError::NoRelay { url: url.clone() },
         e => refused(e, Sought::Relay, Some(budget), fix),
     }
-}
-
-/// The items of `rows`, the checks of one relay that no round stores (`relay check`), in the words of `Query::checks`,
-/// with the documents, the certificates and the places that they name.
-pub fn checks_by_hand(
-    rows: &[CheckRow],
-    stored: (&[DocRow], &[CertRow], &[IpInfoRow]),
-) -> Result<Vec<CheckItem>, ReadError> {
-    lookup::checks_by_hand(rows, stored).map_err(|e| from_lookup(e, Sought::Relay))
 }
 
 /// The error of a lookup of `what` that ran under `budget` (`None`: under the limits of SQL). `fix` is for a read that

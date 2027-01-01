@@ -852,7 +852,7 @@ impl StoreCmd {
         ops::OpsCmd::DOCUMENTS
             .iter()
             .copied()
-            .chain([sql::DOCUMENT, lookup::CANDIDATES])
+            .chain([sql::DOCUMENT])
             .collect()
     }
 }

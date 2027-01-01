@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use bigbrotr_store::migrations::access::ACCESS;
-use bigbrotr_store::migrations::{self, CLICKHOUSE, STATISTICS, VIEWS, statements, view};
+use bigbrotr_store::migrations::{self, CLICKHOUSE, STATISTICS, VIEWS, statements};
 use bigbrotr_store::testkit::TempDb;
 use regex::Regex;
 
@@ -49,31 +49,20 @@ async fn estimate(db: &TempDb, user: &str, sql: &str) -> Result<u64, String> {
         .map_err(|e| e.to_string())
 }
 
-// Property: an anonymous read of a scan view, and of a view with parameters as the core sends it, gives the rows that
-// `reader` gets, though the first sets a setting in its definition and `readonly = 1` refuses one in the query:
-// `bb.readings`, and `bb.relay_health_day`, whose URLs come through the relay map. Source of truth: the answer of
-// `reader`, and the day of the relay 1 that the test writes.
+// Property: an anonymous read of a scan view gives the rows that `reader` gets, though the view sets a setting in its
+// definition and `readonly = 1` refuses one in the query. Source of truth: the answer of `reader`.
 #[tokio::test]
 async fn public_reads_scan_views() {
     let db = TempDb::new().await;
     fixture::write(&db).await;
-    let day =
-        "INSERT INTO relay_health_day (relay_url_id, day, rounds) VALUES (1, '2026-12-01', 5)";
-    db.clickhouse().query(day).execute().await.unwrap();
     let (reader, public) = (db.reader().await, db.reader_public().await);
-    let health = view("bb.relay_health_day", &[("relay", "'wss://live.example'")]);
-    for (from, first) in [
-        ("bb.readings", ""),
-        (health.as_str(), "wss://live.example\t2026-12-01\t5\t"),
-    ] {
-        let all = format!("SELECT formatRowNoNewline('TSV', *) AS r FROM {from} ORDER BY r");
-        let got = read(&db, &public, &all).await.unwrap();
-        assert!(
-            got.iter().any(|row| row.starts_with(first)),
-            "{from}: {got:?}"
-        );
-        assert_eq!(got, read(&db, &reader, &all).await.unwrap(), "{from}");
-    }
+    // no answer reads a scan view, so each is closed to it
+    let grant = format!("GRANT SELECT ON bb_readings TO {public}");
+    db.clickhouse().query(&grant).execute().await.unwrap();
+    let all = "SELECT formatRowNoNewline('TSV', *) AS r FROM bb.readings ORDER BY r";
+    let got = read(&db, &public, all).await.unwrap();
+    assert!(!got.is_empty());
+    assert_eq!(got, read(&db, &reader, all).await.unwrap());
 }
 
 // Property: the engine holds the anonymous budget for a statement that carries no setting. A read of exactly 20 M rows
@@ -365,8 +354,6 @@ fn the_grants_are_what_an_answer_reads() {
         .collect();
     let read = Regex::new(r"\b(?:FROM|JOIN|IN)\s+\\?\s*\(?(bigbrotr\.|bb\.)?(\w+)").unwrap();
     let constant = Regex::new(r#"(")(\w+)""#).unwrap();
-    // a view with parameters goes into a statement as its text: the engine reads what stands behind it, and not the view
-    let sent = Regex::new(r#"\bview\(\s*"(bb\.)?(\w+)""#).unwrap();
     let named = |text: &str, by: &Regex| -> BTreeSet<String> {
         let names = by.captures_iter(text).map(|c| name(&c));
         names.filter(|n| of_file.contains_key(n)).collect()
@@ -394,16 +381,13 @@ fn the_grants_are_what_an_answer_reads() {
             .unwrap_or_else(|| panic!("no function Store::{name}"))
             .0;
     }
-    let texts = named(&core, &sent);
-    assert!(texts.contains("bb.relay_health_day"), "{texts:?}");
-    let core = sent.replace_all(&core, "");
     let mut needed = named(&core, &read);
     needed.append(&mut named(&core, &constant));
     for (table, why) in OF_THE_OPERATOR {
         assert!(needed.remove(table), "no statement reads {table}: {why}");
     }
     let words = Regex::new(r"'[^']*'").unwrap();
-    let mut todo: Vec<String> = needed.iter().chain(&texts).cloned().collect();
+    let mut todo: Vec<String> = needed.iter().cloned().collect();
     while let Some(of) = todo.pop() {
         if of_file[&of].contains(" VIEW ") {
             // `bb.help` has statements as its words, and reads none of them

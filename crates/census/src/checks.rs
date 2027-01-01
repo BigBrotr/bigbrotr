@@ -1907,8 +1907,7 @@ fn line_up(mut line: Vec<Standing>, points: impl Iterator<Item = i64>) -> Vec<(i
     out
 }
 
-/// The `active` relays of each host, listed or not, as `relay show` counts them (docs/spec/api.md#res-relay,
-/// `host_active_relays`).
+/// The `active` relays of each host, listed or not.
 pub(crate) fn active_on(relays: &[CensusRelay]) -> HashMap<u32, u64> {
     let mut on = HashMap::new();
     for r in relays.iter().filter(|r| r.state == RelayState::Active) {

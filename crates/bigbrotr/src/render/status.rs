@@ -8,7 +8,7 @@ mod disk;
 mod history;
 pub(super) mod relays;
 
-pub(crate) use collect::{collect, duration};
+pub(crate) use collect::collect;
 pub(crate) use disk::disk;
 pub(crate) use history::history;
 pub(crate) use relays::relays as relays_part;

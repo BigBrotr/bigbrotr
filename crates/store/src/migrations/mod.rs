@@ -42,7 +42,7 @@ pub(crate) use self::lock::SCHEMA;
 pub use self::lock::{SCHEMA_WAIT, SchemaLock, announcement};
 use self::statistics::Change;
 pub use self::statistics::STATISTICS;
-pub use self::views::{VIEWS, view};
+pub use self::views::VIEWS;
 use crate::chain::{Clock, Wall};
 use crate::client::Client;
 use crate::coordination::Coordination;

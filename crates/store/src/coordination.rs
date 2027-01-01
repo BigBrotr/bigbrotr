@@ -35,7 +35,6 @@ use crate::census_reads::{Word, get};
 use crate::coverage::unix_ms;
 use crate::lookup::Relays;
 use crate::pg::rows::batch::{self, Batch};
-use crate::pg::rows::candidate;
 use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::health::{self, Words};
 use crate::pg::rows::job;
@@ -778,15 +777,6 @@ impl Coordination {
         .await
     }
 
-    /// Whether `url` is no relay of the registry yet and waits for the validation of the census.
-    pub async fn waits_for_validation(&self, url: &RelayUrl) -> Result<bool, Error> {
-        self.run(Again::Always, |c| async move {
-            let waits = candidate::waits(&c, url.as_str()).await;
-            (c, waits)
-        })
-        .await
-    }
-
     /// The clean stop of collect, in its part of the `governor` row (`governor::stop_collect`).
     pub async fn stop_collect(&self) -> Result<(), Error> {
         self.run(Again::Always, |c| async move {
@@ -845,7 +835,7 @@ impl Coordination {
     }
 
     /// The relay row that counts the dials to `url` (`count_url`), and the counts and the pause of its host at `at`:
-    /// what a dial to a URL must obey, whether a relay has it or not (a candidate, `relay add`, a redirect). `None`
+    /// what a dial to a URL must obey, whether a relay has it or not (a `relay add`, a redirect). `None`
     /// when the host has no relay: nothing counts its connections yet (docs/spec/collect.md#limits).
     pub async fn url_host(
         &self,

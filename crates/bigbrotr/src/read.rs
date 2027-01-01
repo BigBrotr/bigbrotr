@@ -12,16 +12,8 @@ use crate::cli::{Class, Failure, Out};
 use crate::login::User;
 use crate::settings::Settings;
 
-/// Runs `work` on the query core of the engines of the environment, as `reader` when the URL names no user.
-pub(crate) fn with_core(
-    config: &Settings,
-    out: &Out,
-    work: impl AsyncFnOnce(Query) -> Result<u8, Failure>,
-) -> u8 {
-    from_core(config, out, work).unwrap_or_else(|code| code)
-}
-
-/// `with_core` for a command that goes on with what `work` read: `Err` is the exit code after the problem.
+/// What `work` reads from the query core of the engines of the environment, as `reader` when the URL names no user.
+/// `Err` is the exit code after the problem.
 pub(crate) fn from_core<T>(
     config: &Settings,
     out: &Out,
