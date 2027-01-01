@@ -3,7 +3,7 @@
 use bigbrotr_core::time::Date;
 use bigbrotr_pages::changes::{self, Changes};
 use bigbrotr_pages::compare::{self, Compare};
-use bigbrotr_pages::data::{self, Data, DataTable, File};
+use bigbrotr_pages::data::{self, Data, DataTable};
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::groups::{self, Groups};
 use bigbrotr_pages::guide::{self, Guide};
@@ -648,14 +648,6 @@ fn data() -> Data {
         relay: Some("wss://lowmarsh.example/relay".into()),
         rows_a_minute: Some(600_000_000),
         questions_at_once: Some(64),
-        files: Some(list(
-            1,
-            vec![File {
-                name: "events-2026-11.parquet".into(),
-                what: "the events of one month".into(),
-                size: 4 * GB,
-            }],
-        )),
         tables: Some(list(
             10,
             vec![

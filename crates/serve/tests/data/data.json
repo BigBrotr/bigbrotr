@@ -1,18 +1,6 @@
 {
   "address": "https://lowmarsh.example",
   "counted_to": "2026-12-30",
-  "files": {
-    "first": 1,
-    "next": null,
-    "rows": [
-      {
-        "name": "events-2026-11.parquet",
-        "size": 4294967296,
-        "what": "the events of one month"
-      }
-    ],
-    "total": 1
-  },
   "name": "Lowmarsh",
   "relay": "wss://lowmarsh.example/relay",
   "tables": {

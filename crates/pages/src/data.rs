@@ -23,16 +23,8 @@ pub struct Data {
     /// Rows that the questions of one reader may read in a minute, and the questions at once; `null`: no limit.
     pub rows_a_minute: Option<u64>,
     pub questions_at_once: Option<u64>,
-    pub files: Option<List<File>>,
     /// The tables of SQL.
     pub tables: Option<List<DataTable>>,
-}
-
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-pub struct File {
-    pub name: String,
-    pub what: String,
-    pub size: u64,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -50,7 +42,7 @@ bigbrotr sql "SELECT kind, count() FROM bb.events GROUP BY kind" --dry-run"#;
 /// The sections of its page, each with the list of the answer that stands in it.
 pub const SECTIONS: &[(&str, &str)] = &[
     ("api", ""),
-    ("files", "files"),
+    ("files", ""),
     ("tables", "tables"),
     ("cite", ""),
 ];
@@ -130,7 +122,7 @@ pub fn page(d: &Data) -> Page {
             api.note("The same words as in the address of the page.")
                 .open(),
         ],
-        vec![files(d)],
+        vec![files()],
         vec![tables(d)],
         vec![cite.note("An address with as_of gives the same numbers each time.")],
     ];
@@ -147,26 +139,17 @@ pub fn page(d: &Data) -> Page {
     }
 }
 
-fn files(d: &Data) -> Section {
-    let row = |file: &File| -> Vec<Cell> {
+fn files() -> Section {
+    let says = "The whole record as files. It runs on the machine of this installation.";
+    let command = "bigbrotr export --to DIR".to_owned();
+    Section::new(
+        "files",
+        "Files",
         vec![
-            code(file.name.clone()).into(),
-            file.what.clone().into(),
-            say::size(file.size).into(),
-        ]
-    };
-    let section = Section::of("files", "Files", "files", d.files.as_ref(), |files| {
-        let columns = vec![
-            Column::new("File", Role::Name),
-            Column::new("What is in it", Role::Text),
-            Column::number("Size", Role::Main),
-        ];
-        vec![Part::Table(Table::new(
-            columns,
-            files.rows.iter().map(row).collect(),
-        ))]
-    });
-    section.note("New each night.")
+            Part::Line(text(says).into()),
+            Part::Text(Text::Code(command)),
+        ],
+    )
 }
 
 fn tables(d: &Data) -> Section {

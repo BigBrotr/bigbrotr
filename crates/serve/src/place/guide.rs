@@ -105,7 +105,6 @@ impl Served for Data {
             relay: own_relay(by),
             rows_a_minute: quota.per_minute,
             questions_at_once: quota.requests_at_once.map(u64::from),
-            files: None,
             tables: tables.map(|rows| List {
                 approximate: false,
                 total: u64::try_from(rows.len()).ok(),
