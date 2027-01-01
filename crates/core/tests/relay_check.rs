@@ -438,7 +438,7 @@ fn the_text_of_a_relay_gives_no_address_away() {
         ),
         (
             "no: x(1.2.3.4:443/24 node1.2.3.4 ::ffff:1.2.3.4, std::net 1.2.3 12:30",
-            "no: x(<address>/24 node<address> ::ffff:<address>, std::net 1.2.3 12:30",
+            "no: x(<address>/24 node<address> <address>, std::net 1.2.3 12:30",
         ),
         ("restricted: members only", "restricted: members only"),
         ("", ""),

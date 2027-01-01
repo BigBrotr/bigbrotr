@@ -4,40 +4,31 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use bigbrotr_core::said::{MOST, clean};
+use bigbrotr_core::said::{MOST, addresses, clean, without_addresses};
 use bigbrotr_core::url::canonical;
 use libfuzzer_sys::fuzz_target;
 
-/// Whether `run`, without some of the points and colons around it, is an address. An IPv6 one with no digit in it is
-/// a word with colons, as `std::net`.
-fn holds_address(run: &str) -> bool {
-    let is_point = |c: char| matches!(c, '.' | ':');
-    let (mut from, mut found) = (run, false);
-    loop {
-        let mut to = from;
-        loop {
-            let has_digit = to.contains(|c: char| c.is_ascii_digit());
-            found |= to.parse::<Ipv4Addr>().is_ok() || has_digit && to.parse::<Ipv6Addr>().is_ok();
-            let Some(less) = to.strip_suffix(is_point) else {
-                break;
-            };
-            to = less;
-        }
-        let Some(less) = from.strip_prefix(is_point) else {
-            return found;
-        };
-        from = less;
-    }
+/// Whether an address stands anywhere in `text`. An IPv6 one with no digit in it is a word with colons, as `std::net`.
+fn holds_address(text: &str) -> bool {
+    (0..text.len()).any(|from| {
+        (from + 1..=text.len().min(from + 45)).any(|to| {
+            text.get(from..to).is_some_and(|s| {
+                let has_digit = s.contains(|c: char| c.is_ascii_digit());
+                s.parse::<Ipv4Addr>().is_ok() || has_digit && s.parse::<Ipv6Addr>().is_ok()
+            })
+        })
+    })
 }
 
 fuzz_target!(|said: &str| {
     let out = clean(said);
     assert!(out.chars().count() <= MOST, "{out:?}");
     assert!(!out.contains("://"), "{out:?}");
-    let v4 = out.split(|c: char| !c.is_ascii_digit() && c != '.');
-    let v6 = out.split(|c: char| !c.is_ascii_hexdigit() && !matches!(c, '.' | ':'));
-    for run in v4.chain(v6) {
-        assert!(!holds_address(run), "{run:?} in {out:?}");
+    for text in [&out, &without_addresses(said)] {
+        assert!(
+            !holds_address(text) && addresses(text).is_empty(),
+            "{text:?}"
+        );
     }
     for part in out.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_')) {
         let url = canonical(&format!("wss://a.example.com/{part}"));
