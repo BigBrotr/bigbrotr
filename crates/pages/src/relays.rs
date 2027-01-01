@@ -149,6 +149,11 @@ const CHOICES: [Choice; 15] = [
     ),
 ];
 
+/// The names of the choices, as the address has them.
+pub fn choices() -> impl Iterator<Item = &'static str> {
+    CHOICES.iter().map(|one| one.name)
+}
+
 pub fn page(r: &Relays) -> Page {
     let names = Names::new();
     let at = At {

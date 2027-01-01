@@ -3,6 +3,7 @@
 //! `Served` and in its answer, and `/openapi.json` is made from them.
 
 mod event;
+mod relay;
 mod waiting;
 
 use std::future::Future;
@@ -66,11 +67,15 @@ pub(crate) trait Served: 'static {
 pub(crate) fn pages(pages: Pages) -> Pages {
     let pages = page_of::<event::Event>(pages);
     let pages = page_of::<event::Copies>(pages);
+    let pages = page_of::<relay::Relays>(pages);
+    let pages = page_of::<relay::Relay>(pages);
     waiting::pages(pages)
 }
 
 pub(crate) fn routes(routes: Routes) -> Routes {
-    routes.place::<event::Event>().place::<event::Copies>()
+    let routes = routes.place::<event::Event>().place::<event::Copies>();
+    // `relay::Relays` takes `/v1/relays` when the list of before leaves it
+    routes.place::<relay::Relay>()
 }
 
 fn page_of<P: Served>(pages: Pages) -> Pages {

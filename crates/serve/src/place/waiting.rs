@@ -8,13 +8,11 @@ use crate::http::{Caller, Pages};
 use crate::web::Html;
 
 /// The address, the title, and the place of the bar.
-const WAITING: [(&str, &str, Place); 20] = [
+const WAITING: [(&str, &str, Place); 18] = [
     ("/", "Overview", Place::Overview),
     ("/events", "Events", Place::Events),
     ("/pubkeys", "Pubkeys", Place::Pubkeys),
     ("/pubkey/{key}", "Pubkey", Place::Pubkeys),
-    ("/relays", "Relays", Place::Relays),
-    ("/relay/{*url}", "Relay", Place::Relays),
     ("/compare", "Compare relays", Place::Relays),
     ("/groups-of-relays", "Groups of relays", Place::Relays),
     ("/changes", "Changes", Place::Relays),

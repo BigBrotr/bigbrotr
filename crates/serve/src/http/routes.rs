@@ -125,6 +125,8 @@ impl Routes {
         let path = format!("/v1{}", P::PATH);
         let access = RouteAccess::Public;
         self.mounted = self.mounted.public(&path, get(place::data::<P>));
+        // `{*url}`, the rest of an address, is one name for a reader
+        let path = path.replace("{*", "{");
         self.listed.push(IndexRoute {
             method: "GET".to_owned(),
             path: path.clone(),

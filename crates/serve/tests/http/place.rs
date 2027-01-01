@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::common::{READ, asked, get};
 use crate::public::open;
 use crate::recorded::AUTHOR;
-use crate::story::{NOTE, WRITTEN, id, story};
+use crate::story::{NOTE, SECRET, WRITTEN, id, story};
 
 /// The `href` of each link and the address of each file of `page`, those of other sites left out.
 fn addresses(page: &str) -> Vec<String> {
@@ -136,5 +136,51 @@ async fn hostile_text_is_text() {
     for address in all {
         let answer = get(addr, address.split('#').next().unwrap()).await;
         assert_eq!(answer.status, 200, "{address}");
+    }
+}
+
+// Property: each relay of the list is one row with a page of its own at every form of its address, its page and its data say
+// the same, each link of both pages answers, and a path that can be a secret stands in none of them. Source of truth: the
+// registry that `story` writes.
+#[tokio::test]
+async fn a_relay_has_a_page_and_its_data() {
+    let db: TempDb = story("mara", "text").await;
+    let addr = open(&db).await;
+    let list = get(addr, "/relays?name=&now=&limit=500").await;
+    assert_eq!(list.status, 200, "{}", list.text());
+    let doc = get(addr, "/v1/relay/r1.example").await.ok();
+    assert_eq!(doc["url"], "wss://r1.example", "{doc}");
+    for form in [
+        "r1.example",
+        "wss/r1.example",
+        "wss%3A%2F%2Fr1.example",
+        "R1.example",
+    ] {
+        let page = get(addr, &format!("/relay/{form}")).await;
+        assert_eq!(page.status, 200, "{form}: {}", page.text());
+        assert!(page.text().contains("r1.example"), "{form}");
+        let same = get(addr, &format!("/v1/relay/{form}")).await.ok();
+        assert_eq!(same["known_since"], doc["known_since"], "{form}");
+    }
+    let page = get(addr, "/relay/wss/r1.example").await;
+    for text in [list.text(), page.text()] {
+        assert!(!text.contains(SECRET), "{text}");
+        for address in addresses(text) {
+            // the data of the whole list has the address of the list of before
+            if address.starts_with("/v1/relays") {
+                continue;
+            }
+            let answer = get(addr, address.split('#').next().unwrap()).await;
+            assert_eq!(answer.status, 200, "{address}");
+        }
+    }
+    for (path, status) in [
+        ("/relay/nobody.example", 404),
+        ("/relay/nobody", 400),
+        ("/v1/relay/r1.example?limit=0", 400),
+        ("/v1/relay/r1.example?after=5", 400),
+        ("/relays?order=age", 400),
+    ] {
+        assert_eq!(get(addr, path).await.status, status, "{path}");
     }
 }

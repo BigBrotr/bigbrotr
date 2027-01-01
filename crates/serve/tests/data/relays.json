@@ -1,0 +1,92 @@
+{
+  "as_of": 1798750691,
+  "asked": {},
+  "known": 2585,
+  "new": {
+    "first": 1,
+    "next": null,
+    "rows": [
+      {
+        "found_in": "a_relay_list",
+        "online_since": 1798639091,
+        "relay": "wss://ashquay22.example"
+      },
+      {
+        "found_in": "a_short_text_note",
+        "online_since": 1798538291,
+        "relay": "wss://larktower79.example"
+      }
+    ],
+    "total": 14
+  },
+  "not_checked": {
+    "first": 1,
+    "next": null,
+    "rows": [
+      {
+        "addresses": 148,
+        "name": "it_answers_but_not_as_a_relay"
+      },
+      {
+        "addresses": 52,
+        "name": "the_connection_closes_with_no_answer"
+      },
+      {
+        "addresses": 33,
+        "name": "the_first_try_is_to_come"
+      }
+    ],
+    "total": 3,
+    "whole": 235
+  },
+  "online": 1297,
+  "relays": {
+    "first": 1,
+    "next": "relays-2",
+    "rows": [
+      {
+        "country": "FI",
+        "days": [
+          true,
+          true,
+          true
+        ],
+        "delay_s": 2.5,
+        "events": 214300110,
+        "max_limit": 500,
+        "max_message_length": 65536,
+        "not_valid": 3,
+        "now": {
+          "since": null,
+          "state": "online"
+        },
+        "on_no_other_relay": 0.068,
+        "relay": "wss://longharbor.example",
+        "software": "moorhen",
+        "writes": "open"
+      },
+      {
+        "country": "FI",
+        "days": [
+          null,
+          true,
+          true
+        ],
+        "delay_s": 2.5,
+        "events": 190762003,
+        "max_limit": 500,
+        "max_message_length": null,
+        "not_valid": 5,
+        "now": {
+          "since": null,
+          "state": "online"
+        },
+        "on_no_other_relay": 0.068,
+        "relay": "wss://ninefold.example",
+        "software": "moorhen",
+        "writes": "open"
+      }
+    ],
+    "total": 2585
+  }
+}
