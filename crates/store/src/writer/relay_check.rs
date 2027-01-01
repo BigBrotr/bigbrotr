@@ -86,6 +86,7 @@ impl From<RelayCheck> for Record {
                 State::Refuses => 3,
                 State::NoAnswer => 4,
                 State::NotChecked => 5,
+                State::Error => 6,
             },
             since: c.since_ms,
             until: c.until_ms,

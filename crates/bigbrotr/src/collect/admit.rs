@@ -17,10 +17,12 @@ use std::time::Duration;
 use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::reading::{LooksAt, Reason};
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{EventId, Method, RelayId, Window};
 use bigbrotr_net::actor::{Fingerprints, Report, Sinks, Skipped};
 use bigbrotr_net::addr;
+use bigbrotr_net::look;
 use bigbrotr_net::neg::ListPermit;
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::{Clock, Item, Rows as ToChains};
@@ -30,6 +32,7 @@ use bigbrotr_store::presence::{self, Copy};
 use bigbrotr_store::writer::{Ack, CheckRow, ColdBytes, Lane, Lanes, RelayCheck};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior};
 
 pub(super) use self::readings::Told;
@@ -44,6 +47,12 @@ use super::stages::{self, Decided};
 
 /// How often the stage moves W.
 const WATERMARK_EVERY: Duration = Duration::from_millis(500);
+/// The connections for the check alone that are open at once.
+const LOOKS: usize = 100;
+
+/// One connection to a relay, for the check alone (`bigbrotr_net::look`).
+pub(super) type Look =
+    Arc<dyn Fn(RelayUrl) -> Pin<Box<dyn Future<Output = look::Look> + Send>> + Send + Sync>;
 /// W stays this far behind the time of the mark that came back: an actor stamps a frame, admits it on the verify pool
 /// (its turn behind at most one copy of each other socket part, then one parse, one id and one signature check: 90 ms
 /// for 4,000 parts on 4 threads) and sends the copy. So a copy that asked for its place on the channel after the mark has a
@@ -143,6 +152,8 @@ pub(super) struct Admission {
     /// `None`: the connections of collect give no `checks` rows.
     pub(super) evidence: Option<Evidence>,
     pub(super) heard: Heard,
+    /// Connects to a relay for the check alone.
+    pub(super) look: Look,
     /// The hosts of the user: their addresses are written nowhere.
     pub(super) own_hosts: OwnHosts,
     /// The time of the seal of an epoch and of W.
@@ -325,8 +336,10 @@ pub(super) async fn stage(
             }
             _ = &mut stopping, if own.is_some() => {
                 (own, mark) = (None, None);
+                s.looks.abort_all();
                 Ok(())
             }
+            Some(Ok((relay, look))) = s.looks.join_next(), if !s.looks.is_empty() => s.looked(relay, &look),
             _ = tick.tick(), if own.is_some() && !marked => {
                 mark = own.clone().map(|own| s.mark(own));
                 marked = true;
@@ -492,6 +505,8 @@ struct Stage {
     evidence: Option<Evidence>,
     heard: Heard,
     own_hosts: OwnHosts,
+    look: Look,
+    looks: JoinSet<(RelayId, look::Look)>,
     clock: Arc<dyn Clock>,
 }
 
@@ -527,6 +542,8 @@ impl Stage {
             tally: admission.tally,
             evidence: admission.evidence,
             heard: admission.heard,
+            look: admission.look,
+            looks: JoinSet::new(),
             own_hosts: admission.own_hosts,
             clock: admission.clock,
         }
@@ -598,7 +615,7 @@ impl Stage {
                         !relays.is_empty()
                     });
                 }
-                let rows = self.heard.ended(&e, self.clock.now_ms());
+                let rows = self.heard.ended(&e);
                 self.relay_checks(rows)?;
                 self.tally.ended(e.end);
                 self.readings.ended(e);
@@ -626,7 +643,7 @@ impl Stage {
                 let row = self.host(d.relay).map(|(e, host)| e.dial(&d, host));
                 self.checks(row)?;
                 if let Some(place) = self.board.place(d.relay) {
-                    let rows = self.heard.dialled(&d, place, self.clock.now_ms());
+                    let rows = self.heard.dialled(&d, place);
                     self.relay_checks(rows)?;
                 }
             }
@@ -636,14 +653,14 @@ impl Stage {
                 let row = self.host(relay);
                 let row = row.and_then(|(e, host)| e.answered(relay, host, ms, &answer));
                 self.checks(row)?;
-                let rows = self.heard.answered(relay, ms, &answer, self.clock.now_ms());
+                let rows = self.heard.answered(relay, ms, &answer);
                 self.relay_checks(rows)?;
             }
             Report::Delivered(d) => {
                 if let Some((e, host)) = self.host(d.relay) {
                     e.delivered(&d, host);
                 }
-                let rows = self.heard.delivered(&d, self.clock.now_ms());
+                let rows = self.heard.delivered(&d);
                 self.relay_checks(rows)?;
             }
             // The actor paused the host in its table already; the rows share that pause.
@@ -1038,6 +1055,12 @@ impl Stage {
         let due = self.evidence.as_mut().map(Evidence::due);
         self.checks(due.into_iter().flatten())?;
         self.heard.tick(now);
+        let board = &self.board;
+        let due = (self.heard).due(now, LOOKS, board.relays(), |relay| board.url(relay));
+        for (relay, url) in due {
+            let look = (self.look)(url);
+            self.looks.spawn(async move { (relay, look.await) });
+        }
         self.stood();
         self.advance(now - GRACE_MS)
     }
@@ -1061,6 +1084,13 @@ impl Stage {
     fn checks(&self, rows: impl IntoIterator<Item = CheckRow>) -> Result<(), Closed> {
         let mut rows = rows.into_iter();
         rows.try_for_each(|row| self.send(Item::Check(Box::new(row))))
+    }
+
+    fn looked(&mut self, relay: RelayId, look: &look::Look) -> Result<(), Closed> {
+        let place = self.board.place(relay);
+        let now_ms = self.clock.now_ms();
+        let rows = self.heard.looked(relay, look, place, now_ms);
+        self.relay_checks(rows)
     }
 
     /// How the relays stand now, for the next tick of the rows.

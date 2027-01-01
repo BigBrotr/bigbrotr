@@ -9,6 +9,7 @@ use crate::relay_check::Answer;
 use crate::{EventId, RelayId};
 
 const DAY_MS: i64 = 86_400_000;
+const HOUR_MS: i64 = 3_600_000;
 /// From this many events on each side, their share in common decides; under it, they and the documents must be the same.
 const ENOUGH: usize = 10;
 /// New events come while two connections ask one after the other.
@@ -87,47 +88,58 @@ pub fn compare(address: &Shown, other: &Shown) -> Option<Seen> {
 /// What the comparisons of an address say until now. Unix milliseconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Compared {
-    /// `None`: no look told anything yet.
+    /// `None`: nothing is settled yet.
     pub seen: Option<Seen>,
     pub since_ms: i64,
-    /// The last look said the opposite.
+    /// The last look that told something said other than `seen`, and one look is not enough for it.
     pub is_in_doubt: bool,
     pub next_ms: i64,
 }
 
 impl Compared {
-    /// After a look at `at_ms`. The first proof decides, so that a new address counts at once; later two in a row must
-    /// say the opposite, and a look without a proof takes none away. What is proven is looked at ever more rarely, what is
-    /// not each day: so the state ends by itself once the address gives events.
+    /// After a look at `at_ms`. The same events prove one relay at once. "Different" needs two looks in a row: a server that
+    /// is busy gives one of two equal paths less than the other. What is proven changes with two looks in a row too, and a
+    /// look without a proof takes none away. What is proven is looked at ever more rarely, what is not each day: so the
+    /// state ends by itself once the address gives events.
     pub fn after(before: Option<Compared>, look: Option<Seen>, at_ms: i64) -> Compared {
-        let is_proof = |s: Option<Seen>| matches!(s, Some(Seen::Same | Seen::Different));
-        let days = |since_ms: i64| at_ms + (at_ms - since_ms).clamp(DAY_MS, 30 * DAY_MS);
-        let new = Compared {
-            seen: look,
+        let before = before.unwrap_or(Compared {
+            seen: None,
             since_ms: at_ms,
             is_in_doubt: false,
-            next_ms: days(at_ms),
+            next_ms: at_ms,
+        });
+        let is_proof = |s: Option<Seen>| matches!(s, Some(Seen::Same | Seen::Different));
+        let in_a_day = Compared {
+            next_ms: at_ms + DAY_MS,
+            ..before
         };
-        let Some(b) = before else { return new };
-        if look == b.seen && is_proof(look) {
-            Compared {
-                is_in_doubt: false,
-                next_ms: days(b.since_ms),
-                ..b
-            }
-        } else if look.is_none() || look == b.seen || (is_proof(b.seen) && !is_proof(look)) {
-            Compared {
-                next_ms: at_ms + DAY_MS,
-                ..b
-            }
-        } else if is_proof(b.seen) && !b.is_in_doubt {
-            Compared {
+        if look == before.seen {
+            let age_ms = at_ms - before.since_ms;
+            return Compared {
+                is_in_doubt: before.is_in_doubt && !is_proof(look),
+                next_ms: match is_proof(look) {
+                    true => at_ms + age_ms.clamp(DAY_MS, 30 * DAY_MS),
+                    false => in_a_day.next_ms,
+                },
+                ..before
+            };
+        }
+        if look.is_none() || (is_proof(before.seen) && !is_proof(look)) {
+            return in_a_day;
+        }
+        let needs_two = look == Some(Seen::Different) || is_proof(before.seen);
+        if needs_two && !before.is_in_doubt {
+            return Compared {
                 is_in_doubt: true,
-                next_ms: at_ms + DAY_MS,
-                ..b
-            }
-        } else {
-            new
+                next_ms: at_ms + HOUR_MS,
+                ..before
+            };
+        }
+        Compared {
+            seen: look,
+            since_ms: at_ms,
+            is_in_doubt: before.is_in_doubt && !is_proof(look),
+            next_ms: in_a_day.next_ms,
         }
     }
 }

@@ -717,7 +717,7 @@ fn percent_encode(segment: &str) -> String {
 /// base64url or base58 (whose alphabet is inside base64url's); or a whole segment of 20 or more ASCII letters and
 /// digits with at least one of each (the `nwc.primal.net` tokens have 30). A run, not the whole segment, for the first
 /// two: a token joined to a name (`<npub>:<name>`) is still a token.
-fn secret(segment: &str) -> bool {
+pub(crate) fn secret(segment: &str) -> bool {
     let n = segment.len();
     let bytes = segment.as_bytes();
     segment

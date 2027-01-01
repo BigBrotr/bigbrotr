@@ -1,16 +1,19 @@
 //! The words of a relay, as they are kept.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use core::net::{Ipv4Addr, Ipv6Addr};
+
+use crate::url::secret;
 
 /// The characters kept of one text.
 pub const MOST: usize = 200;
 
 const URL_MARK: &str = "<url>";
 const ADDRESS_MARK: &str = "<address>";
+const KEY_MARK: &str = "<key>";
 
-/// `text` with each URL replaced by `URL_MARK` and each IP address (with or without a port) by `ADDRESS_MARK`, cut to
-/// `MOST` characters. A word is a run of characters between white space; the punctuation around a word
-/// stays.
+/// `text` with each URL replaced by `URL_MARK`, each IP address, of an IPv4 one with its port, by `ADDRESS_MARK`, and what looks like a secret (R11, the rule
+/// for the path of a relay URL) by `KEY_MARK`, or by `URL_MARK` when it is in a path, cut to `MOST` characters. A word is a
+/// run of characters between white space; the punctuation around a word stays.
 pub fn clean(text: &str) -> String {
     let mut out = String::new();
     let mut word = String::new();
@@ -28,40 +31,100 @@ pub fn clean(text: &str) -> String {
         }
     }
     out.push_str(&mark(&word));
-    out.chars().take(MOST).collect()
-}
-
-/// One word with its URL or address replaced, the punctuation around it kept.
-fn mark(word: &str) -> String {
-    const AROUND: &[char] = &[
-        // Not `[` and `]`: they belong to an IPv6 address with a port.
-        '(', ')', '<', '>', '"', '\'', ',', ';', '.', '!', '?', '`',
-    ];
-    let core = word.trim_matches(AROUND);
-    if core.is_empty() {
-        return word.to_owned();
-    }
-    let at = word.find(core).unwrap_or(0);
-    let (head, tail) = (&word[..at], &word[at + core.len()..]);
-    let replaced = if core.contains("://") {
-        URL_MARK
-    } else if is_address(core) {
-        ADDRESS_MARK
-    } else {
-        return word.to_owned();
+    let Some((at, next)) = out.char_indices().nth(MOST) else {
+        return out;
     };
-    format!("{head}{replaced}{tail}")
+    out.truncate(at);
+    if !is_between(next) {
+        // The first part of a word can be an address where the whole was none.
+        out.truncate(out.trim_end_matches(|c| !is_between(c)).len());
+    }
+    out
 }
 
-/// An IPv4 or IPv6 address, with or without a port or brackets (the `[` of a word may be trimmed as punctuation),
-/// also after `name=`.
-fn is_address(s: &str) -> bool {
-    let s = s.rsplit('=').next().unwrap_or(s).trim_start_matches('[');
-    if let Some((ip, port)) = s.split_once("]:") {
-        return port.parse::<u16>().is_ok() && ip.parse::<Ipv6Addr>().is_ok();
+/// What is in no secret and in no address.
+fn is_between(c: char) -> bool {
+    !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+}
+
+/// One word with its URL, its secret or its addresses replaced, the punctuation around it kept.
+fn mark(word: &str) -> String {
+    const AROUND: &[char] = &['(', ')', '<', '>', '"', '\'', ',', ';', '.', '!', '?', '`'];
+    let core = word.trim_matches(AROUND);
+    let is_secret = || {
+        core.split(|c| is_between(c) || matches!(c, '.' | ':'))
+            .any(secret)
+    };
+    let mark = if core.contains("://") {
+        URL_MARK
+    } else if is_secret() {
+        if core.contains('/') {
+            URL_MARK
+        } else {
+            KEY_MARK
+        }
+    } else {
+        let v4 = without(
+            word,
+            |c| c.is_ascii_digit() || c == '.',
+            |s| s.parse::<Ipv4Addr>().is_ok(),
+        );
+        return without(
+            &v4,
+            |c| c.is_ascii_hexdigit() || matches!(c, '.' | ':'),
+            is_v6,
+        );
+    };
+    let at = word.find(core).unwrap_or(0);
+    format!("{}{mark}{}", &word[..at], &word[at + core.len()..])
+}
+
+/// What comes after the port that `after` begins with, if any.
+fn without_port(after: &str) -> &str {
+    let port = after.strip_prefix(':');
+    let rest = port.map(|p| p.trim_start_matches(|c: char| c.is_ascii_digit()));
+    rest.filter(|rest| rest.len() + 1 < after.len())
+        .unwrap_or(after)
+}
+
+/// Each address of the public internet has a digit, as it begins with 2 or 3; the `d::` of `std::net` is none.
+fn is_v6(s: &str) -> bool {
+    s.contains(|c: char| c.is_ascii_digit()) && s.parse::<Ipv6Addr>().is_ok()
+}
+
+/// `word` with `ADDRESS_MARK` for each run of the characters `of` that is an address, whatever points and colons are around
+/// it.
+fn without(word: &str, of: fn(char) -> bool, is_address: fn(&str) -> bool) -> String {
+    let mut out = String::new();
+    let mut rest = word;
+    while let Some(from) = rest.find(of) {
+        let (before, run) = rest.split_at(from);
+        let (run, after) = run.split_at(run.find(|c| !of(c)).unwrap_or(run.len()));
+        out.push_str(before);
+        let first = run.find(|c| !matches!(c, '.' | ':')).unwrap_or(run.len());
+        let last = run.trim_end_matches(['.', ':']).len().max(first);
+        // An address begins and ends with two colons at most.
+        let starts = first.saturating_sub(2)..=first;
+        let found = starts
+            .flat_map(|a| {
+                (last..=(last + 2).min(run.len()))
+                    .rev()
+                    .map(move |b| (a, b))
+            })
+            .find(|(a, b)| is_address(&run[*a..*b]));
+        match found {
+            Some((a, b)) => {
+                out.push_str(&run[..a]);
+                out.push_str(ADDRESS_MARK);
+                out.push_str(&run[b..]);
+                rest = without_port(after);
+            }
+            None => {
+                out.push_str(run);
+                rest = after;
+            }
+        }
     }
-    let s = s.trim_end_matches(']');
-    s.parse::<IpAddr>().is_ok()
-        || s.rsplit_once(':')
-            .is_some_and(|(ip, port)| port.parse::<u16>().is_ok() && ip.parse::<Ipv4Addr>().is_ok())
+    out.push_str(rest);
+    out
 }

@@ -1494,13 +1494,20 @@ async fn refetch_rows_by_job() {
 /// a relay that left the registry stops no other.
 #[tokio::test]
 async fn how_the_relays_stand_survives_a_restart() {
-    use bigbrotr_core::relay_check::{Answer, Standing};
+    use bigbrotr_core::relay_check::{Answer, Check, Standing, every_ms};
     const AT: i64 = 1_798_761_600_123;
+    let check = |answer, at_ms| Check {
+        answer,
+        spoke: answer == Answer::Online,
+        weight: 0.01,
+        at_ms,
+    };
+    let every = every_ms(false, 1);
     let db = TempDb::new().await;
     let relays = relays(&db, 2).await;
-    let online = Standing::new(AT).after(Answer::Online, true, AT, 1);
-    let silent = online.after(Answer::Silent, false, AT + 1, 1);
-    let gone = silent.after(Answer::Silent, false, AT + 90_000, 1);
+    let online = Standing::new(AT).after(check(Answer::Online, AT), every);
+    let silent = online.after(check(Answer::Silent, AT + 1), every);
+    let gone = silent.after(check(Answer::Silent, AT + 90_000), every);
     let connect = || async { Coordination::connect(&db.postgres_url()).await.unwrap() };
     let missing = RelayId(4_000_000);
     for (a, b) in [(online, silent), (gone, online)] {

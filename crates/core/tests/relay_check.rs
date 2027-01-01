@@ -1,13 +1,15 @@
 //! What a connection says of a relay, as tables worked by hand, and random checks against the plain reading of them.
 
 use bigbrotr_core::refusal::Closed;
-use bigbrotr_core::relay_check::{Answer, Road, Silences, Standing, State};
+use bigbrotr_core::relay_check::{Answer, Check, Line, Road, Standing, State, every_ms};
 use bigbrotr_core::said;
 use proptest::prelude::*;
 
 const MIN: i64 = 60_000;
 const HOUR: i64 = 60 * MIN;
 const DAY: i64 = 24 * HOUR;
+/// Of a silence beside 99 others that answered.
+const CLEAR: f64 = 0.01;
 
 /// A no is a no, "not now" says nothing of the relay, and every other status is an error of a host that answered.
 #[test]
@@ -35,6 +37,15 @@ fn what_an_answer_is() {
     }
 }
 
+fn check(answer: Answer, spoke: bool, weight: f64, at_ms: i64) -> Check {
+    Check {
+        answer,
+        spoke,
+        weight,
+        at_ms,
+    }
+}
+
 /// A relay says each of its answers itself; an error is the word of its host alone.
 fn speaks(answer: Answer) -> bool {
     !matches!(answer, Answer::Silent | Answer::Error)
@@ -44,11 +55,11 @@ fn speaks(answer: Answer) -> bool {
 #[test]
 fn only_words_of_the_protocol_make_a_relay() {
     for (spoke, state) in [(false, State::NotChecked), (true, State::Refuses)] {
-        let s = Standing::new(0).after(Answer::Refuses, spoke, 0, 1);
+        let s = Standing::new(0).after(check(Answer::Refuses, spoke, 1.0, 0), every_ms(false, 1));
         assert_eq!((s.state, s.answered_ms.is_some()), (state, spoke));
         // After its first answer a no of its host is its no.
-        let s = Standing::new(0).after(Answer::Online, true, 0, 1);
-        let s = s.after(Answer::Refuses, spoke, HOUR, 1);
+        let s = Standing::new(0).after(check(Answer::Online, true, 1.0, 0), every_ms(false, 1));
+        let s = s.after(check(Answer::Refuses, spoke, 1.0, HOUR), every_ms(false, 1));
         assert_eq!(s.state, State::Refuses);
     }
 }
@@ -61,7 +72,7 @@ fn how_a_relay_stands() {
     use Answer::*;
     use State::{NoAnswer, NotChecked};
     let day = 1_440;
-    let stories: [(&str, &[Row]); 8] = [
+    let stories: [(&str, &[Row]); 9] = [
         (
             "one silence changes nothing, the second tells since the first, an answer ends it at once",
             &[
@@ -88,13 +99,25 @@ fn how_a_relay_stands() {
                 (Online, 0, State::Online, 0, 120, 60),
                 (Silent, 60, State::Online, 0, 120, 61),
                 (Silent, 61, NoAnswer, 60, 181, 62),
+                (Silent, 180, NoAnswer, 60, 420, 300),
+                (Silent, 400, NoAnswer, 60, 1_080, 740),
+                (Silent, 1_000, NoAnswer, 60, 2_880, 1_940),
+                (Silent, 2_800, NoAnswer, 60, 5_680, 4_240),
+            ],
+        ),
+        (
+            "we were stopped for a week between two silences: nothing is known of that week",
+            &[
+                (Online, 0, State::Online, 0, 120, 60),
+                (Silent, 60, State::Online, 0, 120, 61),
+                (Silent, 7 * day, NotChecked, 120, 120, 7 * day + 1),
                 (
                     Silent,
-                    60 + 9 * day,
+                    7 * day + 1,
                     NoAnswer,
-                    60,
-                    60 + 11 * day,
-                    60 + 10 * day,
+                    7 * day,
+                    7 * day + 121,
+                    7 * day + 2,
                 ),
             ],
         ),
@@ -110,27 +133,23 @@ fn how_a_relay_stands() {
             &[
                 (Silent, 0, NotChecked, 0, 0, 60),
                 (Silent, 60, NotChecked, 0, 0, 120),
-                (Silent, 9 * day, NotChecked, 0, 0, 18 * day),
-                (
-                    Online,
-                    18 * day,
-                    State::Online,
-                    18 * day,
-                    18 * day + 120,
-                    18 * day + 60,
-                ),
+                (Silent, 120, NotChecked, 0, 0, 240),
+                (Silent, 240, NotChecked, 0, 0, 480),
+                (Online, 480, State::Online, 480, 600, 540),
             ],
         ),
         (
-            "a host that gives errors answers: it is never silent, and two errors are a no",
+            "a host that gives errors answers: it is never silent, and two errors say so",
             &[
                 (Online, 0, State::Online, 0, 120, 60),
                 (Error, 60, State::Online, 0, 120, 61),
-                (Error, 61, State::Refuses, 60, 181, 62),
-                (Error, 120, State::Refuses, 60, 240, 180),
-                (Silent, 180, NoAnswer, 180, 420, 300),
-                (Error, 300, State::Refuses, 300, 780, 540),
-                (Online, 310, State::Online, 310, 430, 370),
+                (Error, 61, State::Error, 60, 181, 62),
+                (Error, 120, State::Error, 60, 240, 180),
+                (Silent, 180, State::Error, 60, 240, 181),
+                (Silent, 181, NoAnswer, 180, 301, 182),
+                (Error, 240, NoAnswer, 180, 301, 241),
+                (Error, 241, State::Error, 240, 361, 242),
+                (Online, 250, State::Online, 250, 370, 310),
             ],
         ),
         (
@@ -153,7 +172,10 @@ fn how_a_relay_stands() {
     for (story, lines) in stories {
         let mut s = Standing::new(0);
         for &(answer, at, state, since, until, next) in lines {
-            s = s.after(answer, speaks(answer), at * MIN, 1);
+            s = s.after(
+                check(answer, speaks(answer), CLEAR, at * MIN),
+                every_ms(false, 1),
+            );
             assert_eq!(
                 (s.state, s.since_ms / MIN, s.until_ms / MIN, s.next_ms / MIN),
                 (state, since, until, next),
@@ -167,103 +189,174 @@ fn how_a_relay_stands() {
 #[test]
 fn a_host_of_many_is_asked_slowly() {
     for (on_host, minutes) in [(0, 60), (1, 60), (30, 60), (31, 62), (1_000, 2_000)] {
-        let s = Standing::new(0).after(Answer::Online, true, 0, on_host);
+        let s = Standing::new(0).after(
+            check(Answer::Online, true, 1.0, 0),
+            every_ms(false, on_host),
+        );
         assert_eq!(s.next_ms, minutes * MIN, "{on_host}");
         assert_eq!(s.until_ms, 2 * minutes * MIN, "{on_host}");
     }
 }
 
-/// A silence counts when another host answered over the same road a connection that was opened while it lasted, before or
-/// after the silence is known. Without one it is never told.
+/// Live hears it on and on: it holds, and its next new connection comes no later for that.
 #[test]
-fn a_silence_needs_a_witness_on_each_of_its_roads() {
+fn what_live_hears_is_still_looked_at() {
+    let online = check(Answer::Online, true, 1.0, 0);
+    let mut s = Standing::new(0).after(online, every_ms(true, 1));
+    // At ten hours nothing was known for a while: it is online since then.
+    for (at, since, until) in [(1, 0, 4), (2, 0, 4), (3, 0, 5), (4, 0, 6), (10, 10, 12)] {
+        s = s.heard(at * HOUR);
+        let hours = (s.since_ms / HOUR, s.until_ms / HOUR, s.next_ms / HOUR);
+        assert_eq!(
+            (s.state, hours),
+            (State::Online, (since, until, 2)),
+            "hour {at}"
+        );
+    }
+}
+
+/// A silence weighs the share of the other hosts that were silent too, on the road that says least for it.
+#[test]
+fn what_a_silence_weighs() {
     use Road::{Names, Tor, V4, V6};
-    const SILENT: u32 = 1;
-    /// The roads of the silence, then the witnesses: host, roads, when it was opened.
+    const SILENT: u32 = 0;
+    const AT: i64 = 10 * MIN;
+    /// The roads of the silence, then the others: how many hosts, their roads, when they were asked, whether silent.
     type Case = (
         &'static str,
         &'static [Road],
-        &'static [(u32, &'static [Road], i64)],
-        bool,
+        &'static [(u32, &'static [Road], i64, bool)],
+        f64,
     );
-    let cases: [Case; 11] = [
+    let cases: [Case; 12] = [
+        ("nobody else was asked", &[Names, V4], &[], 1.0),
+        ("no road is known", &[], &[(9, &[V4], AT, false)], 1.0),
         (
-            "another host in the same seconds",
+            "nine others answer",
             &[Names, V4],
-            &[(2, &[Names, V4], 12_000)],
-            true,
-        ),
-        ("asked at once after it", &[V4], &[(2, &[V4], 24_000)], true),
-        ("its own host", &[V4], &[(SILENT, &[V4], 12_000)], false),
-        (
-            "opened before it: the line can have gone since",
-            &[V4],
-            &[(2, &[V4], 9_999)],
-            false,
+            &[(9, &[Names, V4], AT, false)],
+            0.1,
         ),
         (
-            "the line can have come back since",
+            "nine others are silent: our line is gone",
             &[V4],
-            &[(2, &[V4], 25_001)],
-            false,
+            &[(9, &[V4], AT, true)],
+            1.0,
         ),
-        ("over Tor", &[Tor], &[(2, &[Tor], 12_000)], true),
+        (
+            "half of them: our line is bad",
+            &[V4],
+            &[(9, &[V4], AT, true), (10, &[V4], AT, false)],
+            0.5,
+        ),
+        (
+            "two minutes before it",
+            &[V4],
+            &[(9, &[V4], AT - 2 * MIN, false)],
+            0.1,
+        ),
+        (
+            "longer ago",
+            &[V4],
+            &[(9, &[V4], AT - 2 * MIN - 1, false)],
+            1.0,
+        ),
+        (
+            "asked at once after it",
+            &[V4],
+            &[(9, &[V4], AT + 15_000, false)],
+            0.1,
+        ),
         (
             "over Tor, and our own line works",
             &[Tor],
-            &[(2, &[Names, V4], 12_000)],
-            false,
+            &[(9, &[Names, V4], AT, false)],
+            1.0,
         ),
         (
-            "only IPv6, and that is broken here",
+            "only IPv6, and nobody else has it",
             &[Names, V6],
-            &[(2, &[Names, V4], 12_000)],
-            false,
+            &[(9, &[Names, V4], AT, false)],
+            1.0,
         ),
         (
-            "both, and one of them is broken here",
+            "both, and IPv6 is broken here",
             &[Names, V4, V6],
-            &[(2, &[Names, V4], 12_000)],
-            false,
+            &[(9, &[Names, V4], AT, false), (9, &[V6], AT, true)],
+            1.0,
         ),
         (
-            "both, each with a witness",
+            "both, and few have IPv6",
             &[Names, V4, V6],
-            &[(2, &[Names, V4], 12_000), (3, &[V6], 13_000)],
-            true,
-        ),
-        (
-            "its name was not found, and our name server works",
-            &[Names],
-            &[(2, &[Names, V6], 12_000)],
-            true,
+            &[(99, &[Names, V4], AT, false), (1, &[V6], AT, false)],
+            0.5,
         ),
     ];
-    for (why, roads, witnesses, counts) in cases {
-        let mut after = Silences::default();
+    for (why, roads, others, weight) in cases {
+        let mut line = Line::default();
+        let mut host = SILENT;
+        // Its own host says nothing of our line, however many relays it has.
+        line.was_asked(SILENT, &[Names, V4, V6, Tor], AT, false);
+        line.was_asked(SILENT, &[Names, V4, V6, Tor], AT, true);
+        for &(hosts, over, at, is_silent) in others {
+            for _ in 0..hosts {
+                host += 1;
+                line.was_asked(host, over, at, is_silent);
+                line.was_asked(host, over, at, is_silent);
+            }
+        }
+        assert_eq!(line.weight(SILENT, roads, AT).0, weight, "{why}");
+        let most: u32 = others.iter().map(|&(hosts, ..)| hosts).sum();
+        assert!(line.weight(SILENT, roads, AT).1 <= u64::from(most), "{why}");
+        line.forget(AT + MIN, MIN);
         assert_eq!(
-            after.silent(SILENT, roads.to_vec(), (10_000, 20_000), "s"),
-            None
+            line.weight(SILENT, roads, AT).0,
+            weight,
+            "nothing is forgotten too soon: {why}"
         );
-        let mut told = Vec::new();
-        for &(host, of, opened_ms) in witnesses.iter().chain(witnesses) {
-            told.extend(after.answered(host, of, opened_ms));
-        }
-        assert_eq!(told, if counts { vec!["s"] } else { vec![] }, "once: {why}");
-
-        let mut before = Silences::default();
-        for &(host, of, opened_ms) in witnesses {
-            before.answered(host, of, opened_ms);
-        }
-        // Others that answered since push no witness out, but of the same host.
-        before.answered(SILENT, roads, 15_000);
-        let told = before.silent(SILENT, roads.to_vec(), (10_000, 20_000), "s");
-        assert_eq!(told.is_some(), counts, "{why}");
+        line.forget(AT + HOUR, MIN);
+        assert_eq!(line.weight(SILENT, roads, AT).0, 1.0, "{why}");
     }
-    let mut s = Silences::default();
-    s.silent(SILENT, vec![V4], (10_000, 20_000), "s");
-    s.forget(35_000, 10_000);
-    assert_eq!(s.answered(2, &[V4], 20_000), Vec::<&str>::new());
+}
+
+/// A host is one, however many relays it has, and the newest connection to it says how our line is now.
+#[test]
+fn the_newest_connection_speaks_for_its_host() {
+    let mut line = Line::default();
+    for (at, is_silent, weight) in [
+        (0, false, 0.5),
+        (1, true, 1.0),
+        (1, false, 0.5),
+        (3, true, 1.0),
+        (2, false, 1.0),
+        (4, false, 0.5),
+    ] {
+        line.was_asked(1, &[Road::V4], at, is_silent);
+        assert_eq!(line.weight(2, &[Road::V4], 0).0, weight, "{at}");
+    }
+}
+
+/// How many silences a minute apart say "no answer": one is never enough, and with nobody else none are.
+#[test]
+fn fewer_others_need_more_silences() {
+    for (weight, silences) in [
+        (0.001, Some(2)),
+        (1.0 / 100.0, Some(2)),
+        (1.0 / 5.0, Some(3)),
+        (1.0 / 2.0, Some(7)),
+        (1.0, None),
+    ] {
+        let mut s = Standing::new(0).after(check(Answer::Online, true, 1.0, 0), every_ms(false, 1));
+        let told = (1..=60).find(|n| {
+            s = s.after(
+                check(Answer::Silent, false, weight, n * MIN),
+                every_ms(false, 1),
+            );
+            s.state == State::NoAnswer
+        });
+        assert_eq!(told, silences, "{weight}");
+        assert!(told.is_none() || s.since_ms == MIN, "since the first");
+    }
 }
 
 fn answers() -> impl Strategy<Value = Vec<(Answer, i64)>> {
@@ -282,37 +375,45 @@ fn answers() -> impl Strategy<Value = Vec<(Answer, i64)>> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(20_000))]
 
-    /// Read back from all the checks: the last word is the last answer; `NoAnswer` stands only after an answer, with two
-    /// failures a minute apart and nothing else between them, of which the last is a silence; the next look is a minute
+    /// Read back from all the checks: the last word is the last answer; a failure changes it only when it is not the first
+    /// of its kind in a row, a minute after that first and with no gap in which nothing was known; the next look is a minute
     /// away at least, and what has answered is looked at once a day.
     #[test]
     fn the_state_is_what_the_checks_say(checks in answers()) {
-        let (mut s, mut at, mut said, mut failures) = (Standing::new(0), 0, None, Vec::new());
+        let (mut s, mut at, mut said) = (Standing::new(0), 0, None);
+        // Of the run of failures: what they are and their times.
+        let mut run: (Option<Answer>, Vec<i64>) = (None, Vec::new());
         for (answer, gap) in checks {
             at += gap;
-            s = s.after(answer, speaks(answer), at, 1);
+            s = s.after(check(answer, speaks(answer), CLEAR, at), every_ms(false, 1));
             let failed = matches!(answer, Answer::Silent | Answer::Error);
             match answer {
                 Answer::Later => {}
-                Answer::Silent | Answer::Error => failures.push(at),
-                _ => { said = Some(answer.word()); failures.clear(); }
+                Answer::Silent | Answer::Error => {
+                    let last = run.1.last().copied();
+                    let first = run.1.first().copied();
+                    let forgets = last.zip(first).map(|(l, f)| l + (2 * (l - f).min(DAY)).max(2 * HOUR));
+                    if run.0 != Some(answer) || forgets.is_some_and(|f| at >= f) {
+                        run = (Some(answer), Vec::new());
+                    }
+                    run.1.push(at);
+                }
+                _ => { said = Some(answer.word()); run = (None, Vec::new()); }
             }
-            let two = said.is_some() && failures.first().is_some_and(|&first| at - first >= MIN);
-            if failed && two {
-                let want = if answer == Answer::Silent { State::NoAnswer } else { State::Refuses };
+            let lasts = said.is_some() && run.1.first().is_some_and(|&first| at - first >= MIN);
+            if failed && lasts {
+                let want = if answer == Answer::Silent { State::NoAnswer } else { State::Error };
                 prop_assert_eq!(s.state, want);
-            } else if failed {
-                prop_assert!(s.state != State::NoAnswer);
+                prop_assert!(answer != Answer::Silent || s.since_ms <= run.1[0]);
             }
-            match s.state {
-                State::NoAnswer => prop_assert!(failures.contains(&s.since_ms)),
-                State::NotChecked => {}
-                State::Refuses if !failures.is_empty() => {}
-                state => prop_assert_eq!(Some(state.word()), said),
+            prop_assert!(said.is_some() || s.state == State::NotChecked);
+            if !failed && answer != Answer::Later {
+                prop_assert_eq!(Some(s.state.word()), said);
+                prop_assert!(s.failing.is_none());
             }
             prop_assert!(s.since_ms <= at && s.next_ms >= at + MIN);
             prop_assert!(said.is_none() || s.next_ms <= at + DAY);
-            let holds = answer != Answer::Later && (!failed || two);
+            let holds = answer != Answer::Later && (!failed || lasts);
             prop_assert!(!holds || s.until_ms > s.next_ms);
             prop_assert_eq!(s.at(s.until_ms).state, State::NotChecked);
         }
@@ -325,7 +426,19 @@ fn the_text_of_a_relay_gives_no_address_away() {
     for (said, kept) in [
         (
             "blocked: (wss://a.example/x?y=1), ip=203.0.113.9; [2001:db8::1]:443 and 2001:db8::2.",
-            "blocked: (<url>), <address>; <address> and <address>.",
+            "blocked: (<url>), ip=<address>; [<address>]:443 and <address>.",
+        ),
+        (
+            "error: no relay at a.example/k7v2q9m4x1z8c3b6n0p5r2t7w9y3ad: see a.example/inbox",
+            "error: no relay at <url> see a.example/inbox",
+        ),
+        (
+            "blocked: token=4f1c8e0a4f1c8e0a4f1c8e0a4f1c8e0a is not known",
+            "blocked: <key> is not known",
+        ),
+        (
+            "no: x(1.2.3.4:443/24 node1.2.3.4 ::ffff:1.2.3.4, std::net 1.2.3 12:30",
+            "no: x(<address>/24 node<address> ::ffff:<address>, std::net 1.2.3 12:30",
         ),
         ("restricted: members only", "restricted: members only"),
         ("", ""),

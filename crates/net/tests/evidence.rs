@@ -67,13 +67,15 @@ async fn each_dial_is_told() {
 #[tokio::test(start_paused = true)]
 async fn the_first_answer() {
     let silent = Hostile::Refuse(Refusal::Notice("we are busy"));
-    let modes = vec![Hostile::AuthRead, Hostile::NoEose, silent];
+    let slow = Hostile::Refuse(Refusal::Notice("slow down please"));
+    let modes = vec![Hostile::AuthRead, Hostile::NoEose, silent, slow];
     let net = replay(config(Vec::new(), 1, modes)).await;
     for (relay, want) in [
         (0, FirstAnswer::Eose),
         (1, FirstAnswer::Auth),
         (2, FirstAnswer::Event),
         (3, FirstAnswer::Silence),
+        (4, FirstAnswer::SlowDown),
     ] {
         for held in [false, true] {
             let mut spawn = Spawn::of(&net, relay);
@@ -89,7 +91,7 @@ async fn the_first_answer() {
             assert_eq!(answer, want, "held {held}");
             let took = match want {
                 FirstAnswer::Event => 8_000,
-                FirstAnswer::Silence => 30_000,
+                FirstAnswer::Silence | FirstAnswer::SlowDown => 30_000,
                 _ => 0,
             };
             assert_eq!(ms, (!held).then_some(took), "{want:?} held {held}");

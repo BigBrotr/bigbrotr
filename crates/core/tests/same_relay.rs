@@ -9,8 +9,6 @@ use bigbrotr_core::same_relay::{
 };
 use bigbrotr_core::{EventId, RelayId};
 
-const DAY: i64 = 86_400_000;
-
 /// Events `from` to `to`.
 fn gave(from: u8, to: u8) -> Shown {
     Shown {
@@ -168,31 +166,72 @@ fn an_address_is_compared_with_a_path_that_nobody_made() {
     }
 }
 
-/// The first proof decides; a later one is believed when the next says the same. Without a proof it is looked at each day.
+/// The same events prove one relay at once; "different", and all that turns a proof over, needs two looks in a row, the
+/// second an hour later. Without a proof it is looked at each day.
 #[test]
 fn a_verdict_changes_with_two_looks_in_a_row() {
     use Seen::{Alike, Different, Same};
-    let mut c = None;
-    for (day, look, seen, next_day) in [
-        (0, None, None, 1),
-        (1, Some(Alike), Some(Alike), 2),
-        (40, Some(Alike), Some(Alike), 41),
-        // It gives events now.
-        (41, Some(Same), Some(Same), 42),
-        (42, Some(Same), Some(Same), 43),
-        (44, Some(Same), Some(Same), 47),
-        (47, Some(Different), Some(Same), 48),
-        (48, Some(Same), Some(Same), 55),
-        (55, Some(Different), Some(Same), 56),
-        (56, None, Some(Same), 57),
-        // It wants auth now: what was proven stands.
-        (57, Some(Alike), Some(Same), 58),
-        (58, Some(Different), Some(Different), 59),
-        (150, Some(Different), Some(Different), 180),
-    ] {
-        let now = Compared::after(c, look, day * DAY);
-        assert_eq!((now.seen, now.next_ms / DAY), (seen, next_day), "day {day}");
-        c = Some(now);
+    const HOUR: i64 = 3_600_000;
+    type Look = (i64, Option<Seen>, Option<Seen>, i64);
+    // Hours: the look, what it told, what is settled, the next look.
+    let stories: [(&str, &[Look]); 4] = [
+        (
+            "a copy, found out once it gives events",
+            &[
+                (0, None, None, 24),
+                (24, Some(Alike), Some(Alike), 48),
+                (960, Some(Alike), Some(Alike), 984),
+                (984, Some(Same), Some(Same), 1_008),
+                (1_008, Some(Same), Some(Same), 1_032),
+                (1_056, Some(Same), Some(Same), 1_128),
+                (1_128, Some(Different), Some(Same), 1_129),
+                (1_129, Some(Same), Some(Same), 1_274),
+                (1_274, Some(Different), Some(Same), 1_275),
+                (1_275, None, Some(Same), 1_299),
+                // It wants auth now: what was proven stands.
+                (1_299, Some(Alike), Some(Same), 1_323),
+                (1_323, Some(Different), Some(Different), 1_347),
+                (3_483, Some(Different), Some(Different), 4_203),
+            ],
+        ),
+        (
+            "a relay of its own: not known until the second look",
+            &[
+                (0, Some(Different), None, 1),
+                (1, Some(Different), Some(Different), 25),
+            ],
+        ),
+        (
+            "a copy that one look took for a relay of its own",
+            &[
+                (0, Some(Different), None, 1),
+                (1, Some(Same), Some(Same), 25),
+                (25, Some(Different), Some(Same), 26),
+                (26, Some(Same), Some(Same), 51),
+            ],
+        ),
+        (
+            "nothing told in between",
+            &[
+                (0, Some(Alike), Some(Alike), 24),
+                (24, Some(Different), Some(Alike), 25),
+                (25, None, Some(Alike), 49),
+                (49, Some(Alike), Some(Alike), 73),
+                (73, Some(Different), Some(Different), 97),
+            ],
+        ),
+    ];
+    for (story, looks) in stories {
+        let mut c = None;
+        for &(at, look, seen, next) in looks {
+            let now = Compared::after(c, look, at * HOUR);
+            assert_eq!(
+                (now.seen, now.next_ms / HOUR),
+                (seen, next),
+                "{story}: hour {at}"
+            );
+            c = Some(now);
+        }
     }
 }
 

@@ -18,7 +18,7 @@ use common::role::{Collect, RELAYS_AT, count, env, recent, urls, wait_until};
 type Stands = (String, i64, bool);
 
 async fn standings(db: &TempDb) -> BTreeMap<String, Stands> {
-    let sql = "SELECT u.url, s.state, (extract(epoch FROM s.since) * 1000)::bigint, s.failing_at IS NOT NULL \
+    let sql = "SELECT u.url, s.state, (extract(epoch FROM s.since) * 1000)::bigint, s.failing_since IS NOT NULL \
                FROM relay_standing s JOIN relay_url u ON u.id = s.relay_url_id";
     let rows = db.postgres().query(sql, &[]).await.unwrap();
     rows.iter()
@@ -114,4 +114,51 @@ async fn each_connection_says_how_the_relay_stands() {
     assert!(status.success(), "{status}; log:\n{log}");
     assert_eq!(standings(&db).await, before, "log:\n{log}");
     assert_eq!(rows().await, stored, "log:\n{log}");
+}
+
+// Property: one of five relays dies while collect hears the other four, which have no reason to connect again: collect asks
+// them for it, and says "no answer" of the dead one alone, since its first silence. Source of truth: the moment at which the
+// made relay stops, and the four that go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_of_five_relays_dies() {
+    let db = TempDb::new().await;
+    let config = |relays| Config {
+        corpus: recent(20),
+        relays,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    };
+    let four = Server::spawn_with_paths_on(RELAYS_AT, config(4), Vec::new());
+    let four = four.await.unwrap();
+    let one = Server::spawn_with_paths_on(RELAYS_AT, config(1), Vec::new());
+    let one = one.await.unwrap();
+    let mut urls = urls(&four);
+    let dead = format!("ws://dies.replay.test:{}", one.addr(0).port());
+    urls.push(dead.clone());
+    let dead = canonical(&dead).unwrap();
+    let c = Collect::spawn(&env(&db, &urls), &[], Stdio::null());
+    let online = async || {
+        let standings = standings(&db).await;
+        standings.values().filter(|s| s.0 == "online").count()
+    };
+    wait_until("all five are online", &c, || async { online().await == 5 }).await;
+    let died_ms = bigbrotr_core::unix_ms(std::time::SystemTime::now());
+    drop(one);
+    wait_until("the dead one is told", &c, || async {
+        standings(&db).await[dead.as_str()].0 == "no_answer"
+    })
+    .await;
+    let since_ms = standings(&db).await[dead.as_str()].1;
+    assert_eq!(online().await, 4);
+    let (status, log) = c.term().await;
+    assert!(status.success(), "{status}; log:\n{log}");
+    assert!(
+        (died_ms..died_ms + 30_000).contains(&since_ms),
+        "{since_ms} {died_ms}; log:\n{log}"
+    );
+    // The others were asked for the sake of it: their hour was not over.
+    let asked = "SELECT uniqExact(relay_url_id) FROM relay_checks WHERE opened_for = 'check' AND answer = 'online'";
+    assert!(count(&db, asked).await >= 3, "log:\n{log}");
 }

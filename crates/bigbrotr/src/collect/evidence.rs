@@ -296,7 +296,9 @@ pub(super) fn read_row(s: Subject, ms: Option<i64>, answer: &FirstAnswer) -> Che
             0,
         )))
         .row(s),
-        FirstAnswer::Silence => Check::Read(Some(read(ReadEnd::Silent, 0))).row(s),
+        FirstAnswer::Silence | FirstAnswer::SlowDown => {
+            Check::Read(Some(read(ReadEnd::Silent, 0))).row(s)
+        }
         // No end of the census reader: the census reads on after a challenge, collect reports only the first answer.
         FirstAnswer::Auth => {
             let mut r = CheckRow::new(CheckKind::Read, s.host, s.relay.0, s.at_ms, CheckStatus::Ok);

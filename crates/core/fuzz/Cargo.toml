@@ -94,3 +94,10 @@ path = "fuzz_targets/declared_text.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "said_text"
+path = "fuzz_targets/said_text.rs"
+test = false
+doc = false
+bench = false

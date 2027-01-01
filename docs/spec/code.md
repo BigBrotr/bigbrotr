@@ -807,6 +807,7 @@ The `fuzz` job of `ci.yml` is one job per target found under `crates/*/fuzz/fuzz
 | `declared_text` | core | no panic; a name out of any profile is one line of at most 64 characters and the mark of a cut, with a word in it, and a profile with that name gives the same one | v0.10 |
 | `slug_text` | core | no panic; a name or a filter in the name of a file has only `a-z0-9-`, never two `-` together or one at an end, and is no longer than its limit | v0.10 |
 | `folder_text` | core | no panic; the name of a level is one of the four; a signature of a manifest holds for the bytes, the key and the signature as they were made, and for none with one bit changed | v0.4 |
+| `said_text` | core | no panic; the words of a relay as they are kept are at most 200 characters, with no URL, no IP address and no secret of the path of a relay, whatever it wrote | v0.1 |
 | `filter_json` | query | no panic; every accepted JSON filter becomes a `Filter` inside the limits | v0.4 |
 | `cursor` | query | no panic; a forged cursor never changes the filter | v0.4 |
 | `nip11_doc` | census | a huge or strange NIP-11 document does not grow memory over the limit | v0.5 |

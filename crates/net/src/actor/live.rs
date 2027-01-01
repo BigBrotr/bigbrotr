@@ -786,7 +786,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.list_unanswered(c).await?;
         }
         if silence_at(c, self.ctx.silent()).is_some_and(|at| now >= at) {
-            self.answered(c, FirstAnswer::Silence, now).await;
+            let said = match c.live.refused {
+                true => FirstAnswer::SlowDown,
+                false => FirstAnswer::Silence,
+            };
+            self.answered(c, said, now).await;
         }
         if c.so_far_at.is_some_and(|at| now >= at) {
             c.so_far_at = Some(now + SO_FAR);

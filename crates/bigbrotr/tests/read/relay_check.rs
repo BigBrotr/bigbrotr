@@ -196,6 +196,11 @@ async fn steps_printed() {
             let found = shown.lines().filter(|l| l.starts_with(&line)).count();
             assert_eq!(found, 1, "{line:?} in {shown}");
         }
+        assert_eq!(
+            shown.contains("the relay never said that it was done"),
+            closes,
+            "{shown}"
+        );
         let class = format!("  class    {word} · access anon");
         assert!(shown.lines().any(|l| l == class), "{shown}");
         assert!(shown.lines().all(|l| l.chars().count() <= 80), "{shown}");

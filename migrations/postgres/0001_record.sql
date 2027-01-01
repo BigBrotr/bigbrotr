@@ -184,12 +184,16 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
 
 CREATE TABLE relay_standing (            -- how each relay stood after its last check, written by collect at its 10 s tick
   relay_url_id integer PRIMARY KEY REFERENCES relay_url(id),
-  state        text NOT NULL CHECK (state IN ('online', 'auth_required', 'refuses', 'no_answer', 'not_checked')),
+  state        text NOT NULL CHECK (state IN ('online', 'auth_required', 'refuses', 'error', 'no_answer', 'not_checked')),
   since        timestamptz NOT NULL,
   until        timestamptz NOT NULL,     -- from here on not_checked, when no other check came
   answered_at  timestamptz,              -- its last answer; NULL: it never gave one
-  failing_at   timestamptz,              -- the first failure after that answer
-  next_at      timestamptz NOT NULL      -- when to look again
+  next_at      timestamptz NOT NULL,     -- when to look again
+  failing       text CHECK (failing IN ('silent', 'error')), -- the failures in a row since that answer; NULL: none
+  failing_since timestamptz,
+  failing_until timestamptz,             -- from here on they are forgotten, when no other check came
+  doubt         double precision,        -- the chance that the silences are the fault of our own line
+  CHECK (num_nulls(failing, failing_since, failing_until, doubt) IN (0, 4))
 );
 
 CREATE TABLE relay_fact (                -- what stays for days at each relay, as it was last seen; asked once a day

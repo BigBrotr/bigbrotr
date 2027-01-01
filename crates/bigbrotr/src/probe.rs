@@ -1399,6 +1399,9 @@ fn step_facts(step: &StepDoc, style: &Style) -> (&'static str, Vec<String>) {
         step.largest_frame_bytes
             .map(|b| format!("largest frame {} B", count(style, b))),
     );
+    if step.created_at.is_some() && step.above == Some(0) && !step.passed {
+        facts.push("the relay never said that it was done".to_owned());
+    }
     (label, facts)
 }
 

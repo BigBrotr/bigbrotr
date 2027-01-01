@@ -191,6 +191,12 @@ impl Board {
             .cloned()
     }
 
+    /// The relays that collect reads.
+    pub(super) fn relays(&self) -> Vec<RelayId> {
+        let urls = self.urls.read().unwrap_or_else(PoisonError::into_inner);
+        urls.keys().copied().collect()
+    }
+
     /// The registry host id of `relay`, when its row has one.
     pub(super) fn host(&self, relay: RelayId) -> Option<u32> {
         self.hosts

@@ -49,6 +49,7 @@ use bigbrotr_net::addr::{Clock, Part, Table, TokioClock};
 use bigbrotr_net::auth::Identity;
 use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::Guard;
+use bigbrotr_net::look;
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::neg::ListRoom;
 use bigbrotr_store::client::Places;
@@ -504,6 +505,11 @@ impl Inputs<'_> {
             tally: tally.clone(),
             evidence: Some(evidence),
             heard: heard::Heard::new(standings),
+            look: looking(
+                guard.clone(),
+                Arc::clone(&self.resolver),
+                shared.table.clone(),
+            ),
             own_hosts: self.reach.config.own_hosts.clone(),
             clock: Arc::new(chain::Wall),
             cold: chain_out.cold.clone(),
@@ -1030,6 +1036,14 @@ async fn start(
         writers,
         schema,
         bottom,
+    })
+}
+
+/// A connection for the check alone: it asks for the newest event.
+fn looking(guard: Guard, resolver: Arc<Resolver>, table: Table) -> admit::Look {
+    Arc::new(move |url| {
+        let (guard, resolver, table) = (guard.clone(), Arc::clone(&resolver), table.clone());
+        Box::pin(async move { look::look(&url, (1, None), &guard, &*resolver, &table).await })
     })
 }
 

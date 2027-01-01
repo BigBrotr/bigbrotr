@@ -363,6 +363,8 @@ pub enum FirstAnswer {
     Closed(String),
     /// An `AUTH` challenge, of any subscription.
     Auth,
+    /// No answer in `Ctx::silent` of reading, and a `NOTICE` that we are too fast.
+    SlowDown,
     /// No answer in `Ctx::silent` of reading.
     Silence,
 }

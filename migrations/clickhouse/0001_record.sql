@@ -531,7 +531,7 @@ CREATE TABLE IF NOT EXISTS relay_checks (
   answer     Enum8('online' = 1, 'auth_required' = 2, 'refuses' = 3, 'error' = 4, 'later' = 5, 'silent' = 6) CODEC(LZ4), -- error: its host answered, and not as a relay
   detail     LowCardinality(String) CODEC(LZ4), -- the word of NIP-01, the HTTP status, or where the connection failed
   text       String CODEC(ZSTD(3)),             -- what the relay wrote, URLs and addresses replaced
-  state      Enum8('online' = 1, 'auth_required' = 2, 'refuses' = 3, 'no_answer' = 4, 'not_checked' = 5) CODEC(LZ4),
+  state      Enum8('online' = 1, 'auth_required' = 2, 'refuses' = 3, 'no_answer' = 4, 'not_checked' = 5, 'error' = 6) CODEC(LZ4),
   since      DateTime64(3) CODEC(LZ4),
   until      DateTime64(3) CODEC(LZ4),          -- from here on not_checked, when no later row says more
   dns_ms     Nullable(UInt32) CODEC(LZ4),       -- the steps of the connection; NULL: not reached, or none was needed
