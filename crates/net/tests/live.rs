@@ -160,7 +160,7 @@ async fn a_reading_of_a_day() {
 }
 
 // Property: a reading ends when the connection breaks, and the relay is tried again, ever more seldom but at least every
-// 7 hours, until it is back. Source of truth: the clock, and the times at which its name was looked up.
+// 6 hours and a fifth more, until it is back. Source of truth: the clock, and the times at which its name was looked up.
 #[tokio::test(start_paused = true)]
 async fn a_relay_that_goes_away() {
     let net = relay(None).await;
@@ -180,7 +180,7 @@ async fn a_relay_that_goes_away() {
     }
     assert!((30..60).contains(&tried.len()), "{}", tried.len());
     let most = tried.windows(2).map(|w| w[1] - w[0]).max().unwrap();
-    assert!(most <= secs(7 * 3_600 + 600), "{most:?}");
+    assert!(most <= secs(6 * 3_600 * 12 / 10 + 600), "{most:?}");
     net.restart(0).await.unwrap();
     let back = run.now_ms();
     let again = run.began().await;

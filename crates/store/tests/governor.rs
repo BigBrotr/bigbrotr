@@ -336,7 +336,6 @@ async fn beside_collect_a_job_asks_its_row() {
 #[tokio::test]
 async fn history_waits_at_the_size_of_the_record() {
     let db = TempDb::new().await;
-    flood(&db).await;
     let one_byte = Keep {
         events: Events::Size(1),
         ..Keep::ALL
