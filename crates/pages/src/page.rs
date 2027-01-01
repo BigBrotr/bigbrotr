@@ -159,7 +159,7 @@ impl Section {
             note: Vec::new(),
             list: String::new(),
             asked: true,
-            parts,
+            parts: parts.into_iter().flat_map(Part::into_drawn).collect(),
         }
     }
 
@@ -308,6 +308,46 @@ impl Part {
             Part::Table(table) => (table.take_no_data(), true),
             _ => (false, true),
         }
+    }
+
+    /// What is drawn over time begins at the first step with data, and a line says so: a long time without data would
+    /// leave no room for what there is. One step alone draws nothing: it is a fact.
+    fn into_drawn(mut self) -> Vec<Part> {
+        let first = match &mut self {
+            Part::Chart(series) => {
+                let Some(lead) = series.lead() else {
+                    return vec![Part::Line(no_data().into())];
+                };
+                series.cut(lead)
+            }
+            Part::Layers(layers) => lead(&layers.values).and_then(|n| {
+                let first = cut(&mut layers.start, layers.step, &mut layers.values, n);
+                first.map(|date| layers.step.name(date))
+            }),
+            // the counts of a table stand on one time
+            Part::Table(table) => {
+                let all = table
+                    .rows
+                    .iter_mut()
+                    .flatten()
+                    .filter_map(|cell| match cell {
+                        Cell::Series(series) => Some(series),
+                        _ => None,
+                    });
+                let mut all: Vec<&mut Series> = all.collect();
+                let lead = all.iter().filter_map(|series| series.lead()).min();
+                let firsts = all.iter_mut().map(|series| series.cut(lead.unwrap_or(0)));
+                firsts.fold(None, |first, one| first.or(one))
+            }
+            _ => None,
+        };
+        let part = match self {
+            Part::Chart(series) => series.drawn(),
+            part => part,
+        };
+        let before =
+            first.map(|first| Part::Line(quiet(format!("No data before {first}.")).into()));
+        [part].into_iter().chain(before).collect()
     }
 
     /// It draws a time without data, so the sign stands under it with its words.
@@ -825,11 +865,49 @@ impl Series {
 
     /// The name of one step: `Nov 2026`, `14 Nov 2026`.
     pub fn at(&self, i: usize) -> String {
-        match self.step {
-            Step::Day => say::day(nth(self.start, self.step, i)),
-            Step::Month => say::month(nth(self.start, self.step, i)),
+        self.step.name(nth(self.start, self.step, i))
+    }
+
+    fn lead(&self) -> Option<usize> {
+        lead(&self.values)
+    }
+
+    /// Without its first `n` steps; the name of the step with which it then begins.
+    fn cut(&mut self, n: usize) -> Option<String> {
+        let first = cut(&mut self.start, self.step, &mut self.values, n);
+        first.map(|date| self.step.name(date))
+    }
+
+    fn drawn(self) -> Part {
+        let [Some(value)] = self.values.as_slice() else {
+            return Part::Chart(self);
+        };
+        let value = text(say::exact(*value, self.unit));
+        let mut line = vec![quiet(format!("{} ", self.at(0))), value];
+        line.extend(self.open.then(|| quiet(" up to now")));
+        Part::Line(line)
+    }
+}
+
+impl Step {
+    fn name(self, date: Date) -> String {
+        match self {
+            Step::Day => say::day(date),
+            Step::Month => say::month(date),
         }
     }
+}
+
+/// The steps before the first one with data; `None` when there is none.
+fn lead<T>(values: &[Option<T>]) -> Option<usize> {
+    values.iter().position(Option::is_some)
+}
+
+/// Takes the first `n` steps out, and gives the new start.
+fn cut<T>(start: &mut Date, step: Step, values: &mut Vec<T>, n: usize) -> Option<Date> {
+    values.drain(..n.min(values.len()));
+    *start = nth(*start, step, n);
+    (n > 0).then_some(*start)
 }
 
 pub(crate) fn nth(start: Date, step: Step, i: usize) -> Date {
@@ -908,6 +986,13 @@ pub enum Dot {
 }
 
 impl Grid {
+    /// The names of the columns, and whether there is room for each: of many, each third one is enough.
+    pub(crate) fn heads(&self) -> impl Iterator<Item = (&str, bool)> {
+        let every = if self.columns.len() > 20 { 3 } else { 1 };
+        let names = self.columns.iter().enumerate();
+        names.map(move |(i, name)| (name.as_str(), i.is_multiple_of(every)))
+    }
+
     /// 0 for nothing, then four steps up to the largest amount.
     pub fn step(&self, amount: f64) -> u8 {
         let dots = self.rows.iter().flat_map(|(_, dots)| dots);

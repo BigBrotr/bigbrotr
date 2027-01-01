@@ -27,7 +27,14 @@ impl Served for Compare {
     type Answer = compare::Compare;
 
     fn asked(_: &[String], _: Option<String>, p: &mut Params) -> Result<Self::Asked, Problem> {
+        let twice = p.values("relay").len() > 1;
+        let twice = twice.then(|| p.all("relay"));
         let asked = chosen(Self::CHOICES, &[], p);
+        if let Some(relays) = twice {
+            let meant = compare::address(relays.iter().map(String::as_str));
+            let reason = format!("it names the first relay alone. These relays are at {meant}");
+            return Err(params::refused("relay", &reason).into());
+        }
         let urls = asked
             .0
             .iter()

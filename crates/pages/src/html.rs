@@ -617,8 +617,14 @@ fn layers(layers: &Layers, out: &mut Markup) {
 
 fn grid(grid: &Grid, out: &mut Markup) {
     out.raw(r#"<table class="grid"><thead><tr><th></th>"#);
-    for name in &grid.columns {
-        out.raw(r#"<th scope="col">"#).text(name).raw("</th>");
+    for (name, has_room) in grid.heads() {
+        out.raw(r#"<th scope="col">"#);
+        if has_room {
+            out.text(name);
+        } else {
+            out.raw(r#"<span class="vh">"#).text(name).raw("</span>");
+        }
+        out.raw("</th>");
     }
     out.raw("</tr></thead><tbody>");
     for (name, dots) in &grid.rows {

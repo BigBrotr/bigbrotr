@@ -152,6 +152,11 @@ pub(crate) fn days(signs: &[Sign], out: &mut Markup) {
     out.raw("</svg></svg>");
 }
 
+/// The steps for which a drawing of `len` of them has room: two months are no two walls, they stand at the left.
+fn room(len: usize) -> usize {
+    len.max(12)
+}
+
 /// The size of a drawing of a count over time.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Size {
@@ -188,7 +193,11 @@ pub(crate) fn series(series: &Series, size: Size, out: &mut Markup) {
         .attr("aria-label", &label)
         .raw(">");
     let gaps = runs(series.values.iter().map(Option::is_none)).into_iter();
-    hatch(gaps.filter(|run| run.2).map(|run| (run.0, run.1)), len, out);
+    hatch(
+        gaps.filter(|run| run.2).map(|run| (run.0, run.1)),
+        room(len),
+        out,
+    );
     if size == Size::Tall {
         let is_there = |value: &f64| series.unit != Unit::Share || *value < 1.001;
         for value in scale(low, high).into_iter().filter(is_there) {
@@ -201,7 +210,7 @@ pub(crate) fn series(series: &Series, size: Size, out: &mut Markup) {
             out.text(&say::amount(value, series.unit)).raw("</text>");
         }
     }
-    open_steps(len, out);
+    open_steps(room(len), out);
     let known = series
         .values
         .iter()
@@ -260,16 +269,29 @@ fn scale(low: f64, high: f64) -> Vec<f64> {
     values.filter(|v| *v < low + 0.97 * (high - low)).collect()
 }
 
-/// The words under a drawing of `len` steps, each below its step.
+/// The width of a letter of an axis, in hundredths of the narrowest drawing that has one.
+const LETTER: f64 = 1.6;
+
+/// The words under a drawing of `len` steps, each below its step. One that would stand out at the right ends there, and
+/// one that has no room is left out.
 pub(crate) fn axis(words: &[(usize, String)], len: usize, out: &mut Markup) {
     out.raw(r#"<svg class="axis" aria-hidden="true">"#);
+    let mut end = 0.0;
     for (i, word) in words {
-        let at = format!("{:.2}%", 100.0 * real(*i) / real(len));
-        out.raw(r#"<text y="12""#)
-            .attr("x", &at)
-            .raw(">")
-            .text(word)
-            .raw("</text>");
+        let wide = LETTER * real(word.chars().count());
+        let below = 100.0 * real(*i) / real(room(len));
+        let at = below.min(100.0 - wide);
+        if at < end {
+            continue;
+        }
+        end = at + wide;
+        out.raw(r#"<text y="12""#);
+        if at < below {
+            out.raw(r#" x="100%" text-anchor="end">"#);
+        } else {
+            out.attr("x", &format!("{at:.2}%")).raw(">");
+        }
+        out.text(word).raw("</text>");
     }
     out.raw("</svg>");
 }
@@ -285,10 +307,10 @@ pub(crate) fn layers(layers: &Layers, out: &mut Markup) {
     let gaps = runs(shares.iter().map(Option::is_none)).into_iter();
     hatch(
         gaps.filter(|run| run.2).map(|run| (run.0, run.1)),
-        shares.len(),
+        room(shares.len()),
         out,
     );
-    open_steps(shares.len(), out);
+    open_steps(room(shares.len()), out);
     for (part, class) in layers
         .names
         .iter()

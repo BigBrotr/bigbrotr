@@ -13,7 +13,7 @@ use crate::shape::{At, Counts, OverTime, over_time};
 use crate::things::{self, Names};
 use crate::to::{Place, To};
 
-/// The answer of `/v1/compare?relay=A&relay=B`.
+/// The answer of `/v1/compare?relay=A&with=B`.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Compare {
     pub as_of: u64,
@@ -37,6 +37,14 @@ pub const CHOICES: [Choice; 5] = [
     // the events that they have in common; how each relay is stands as of now
     AS_OF,
 ];
+
+/// The address of these relays beside each other: each has a name of its own.
+pub fn address<'u>(urls: impl IntoIterator<Item = &'u str>) -> String {
+    let names = CHOICES.iter().filter(|choice| choice.name != AS_OF.name);
+    let relays = names.zip(urls);
+    let relays = relays.map(|(choice, url)| (choice.name, url.to_owned()));
+    Asked(relays.collect()).to(Place::Compare).address()
+}
 
 /// What is compared, in this order.
 const ROWS: [&str; 22] = [

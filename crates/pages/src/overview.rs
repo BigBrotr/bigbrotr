@@ -92,7 +92,7 @@ pub fn page(o: &Overview) -> Page {
             Section::new("relays", "Relays", vec![relays])
                 .count(known)
                 .open(),
-            Section::first(vec![Part::Facts(facts(o))]),
+            Section::first(counts(o)),
         ],
     ];
     let to = o
@@ -167,6 +167,20 @@ pub(crate) fn field(relays: &[RelayState]) -> Where {
             .into(),
         small: false,
     }
+}
+
+/// The facts, and under them of which time each is.
+fn counts(o: &Overview) -> Vec<Part> {
+    let mut parts = vec![Part::Facts(facts(o))];
+    parts.extend(o.counted_to.map(|to| {
+        let of_now = match o.reading_back {
+            Some(_) => "Events and Reading back are",
+            None => "Events is",
+        };
+        let to = to.words();
+        Part::Line(quiet(format!("{of_now} of now, the others are counted to {to}.")).into())
+    }));
+    parts
 }
 
 fn facts(o: &Overview) -> Vec<Fact> {

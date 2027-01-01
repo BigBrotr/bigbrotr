@@ -1,5 +1,6 @@
 //! The places of `bigbrotr-pages` over HTTP: a page and its data are one answer.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bigbrotr_serve::http::{self, App};
@@ -612,12 +613,16 @@ async fn the_pages_of_the_counts_say_what_is_counted() {
         of_a_day,
         "/changes?as_of=2026-11-30",
     ];
+    let mut asked = BTreeSet::new();
     for path in PAGES.into_iter().chain(more) {
         let page = get(addr, path).await;
         assert_eq!(page.status, 200, "{path}: {}", page.text());
         for address in addresses(page.text()) {
-            let answer = get(addr, address.split('#').next().unwrap()).await;
-            assert_eq!(answer.status, 200, "{path}: {address}");
+            let address = address.split('#').next().unwrap().to_owned();
+            if asked.insert(address.clone()) {
+                let answer = get(addr, &address).await;
+                assert_eq!(answer.status, 200, "{path}: {address}: {}", answer.text());
+            }
         }
     }
     for path in [
@@ -633,6 +638,11 @@ async fn the_pages_of_the_counts_say_what_is_counted() {
         let refused = get(addr, path).await;
         assert_eq!(refused.status, 400, "{path}: {}", refused.text());
     }
+    // two relays under one name: the answer says where they are
+    let twice = get(addr, "/compare?relay=r3.example&relay=r1.example").await;
+    assert_eq!(twice.status, 400);
+    let said = "These relays are at /compare?relay=r3.example&amp;with=r1.example";
+    assert!(twice.text().contains(said), "{}", twice.text());
 }
 
 // Property: words that name one thing that is known open its page, and the data say its address; of a secret key nothing stands in

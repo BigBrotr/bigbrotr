@@ -252,7 +252,7 @@ fn a_time_without_data_is_a_gap_and_no_zero() {
         Part::Chart(series(vec![Some(4.0), None, Some(0.0)])),
         &["url(#", ">14 Nov</text>"],
     );
-    on_screen(Part::Chart(series(vec![])), &["most 0"]);
+    on_screen(Part::Chart(series(vec![None, None])), &["░ No data"]);
     let (_, year) = both(
         Part::Chart(series(vec![Some(1_204.0); 365])),
         &Screen {
@@ -267,19 +267,19 @@ fn a_time_without_data_is_a_gap_and_no_zero() {
             text(name).into(),
             "9".to_owned(),
             "+5".to_owned(),
-            series(vec![None, Some(4.0), Some(9.0)]),
+            series(vec![Some(4.0), None, Some(9.0)]),
         )
     };
     let table = || Part::Table(Table::over_time("Count", vec![row("Relays")]));
     on_page(
         table(),
-        &["<small", "No data"].map(|_| ">4<span class=\"mu\"> 15 Nov 2026</span>"),
+        &["<small", "No data"].map(|_| ">4<span class=\"mu\"> 14 Nov 2026</span>"),
     );
     on_screen(
         table(),
         &[
             "Count   Now  Change          First  14 Nov",
-            "Relays    9      +5  4 15 Nov 2026  ░▃▆",
+            "Relays    9      +5  4 14 Nov 2026  ▃░▆",
             "░ no data",
         ],
     );
@@ -299,6 +299,80 @@ fn a_time_without_data_is_a_gap_and_no_zero() {
             "░ no data",
         ],
     );
+}
+
+// Source of truth: a reader sees what there is, and a long time without data takes no room from it.
+#[test]
+fn a_drawing_begins_at_the_first_step_with_data() {
+    let chart = |values| Part::Chart(series(values));
+    on_screen(
+        chart(vec![None, None, Some(4.0), Some(2.0)]),
+        &["▆▄", "16 Nov", "most 4", "", "No data before 16 Nov 2026."],
+    );
+    // one step alone is a fact
+    on_screen(
+        chart(vec![None, Some(4.0)]),
+        &["15 Nov 2026 4 up to now", "", "No data before 15 Nov 2026."],
+    );
+    // the counts of a table keep one time
+    let row = |name: &str, values| {
+        let name = text(name).into();
+        (name, "9".to_owned(), String::new(), series(values))
+    };
+    let rows = vec![
+        row("Zaps", vec![None, None, None, Some(1.0)]),
+        row("Notes", vec![None, None, Some(4.0), Some(1.0)]),
+    ];
+    on_screen(
+        Part::Table(Table::over_time("Count", rows)),
+        &[
+            "Count  Now          First  16 Nov",
+            "Zaps     9  1 17 Nov 2026  ░▆",
+            "Notes    9  4 16 Nov 2026  ▆▂",
+            "░ no data",
+            "",
+            "No data before 16 Nov 2026.",
+        ],
+    );
+}
+
+#[test]
+fn no_word_stands_out_of_a_drawing_or_runs_into_the_next() {
+    let months = |n: usize| {
+        let series = Series {
+            start: Date::new(2021, 1, 1).unwrap(),
+            step: Step::Month,
+            values: vec![Some(1.0); n],
+            ..series(vec![])
+        };
+        let wide = Screen {
+            width: 80,
+            ..SCREEN
+        };
+        both(Part::Chart(series), &wide)
+    };
+    // the last month is January
+    let (page, printed) = months(73);
+    assert!(page.contains(r#"<text y="12" x="100%" text-anchor="end">2027</text>"#));
+    assert!(
+        printed.lines().any(|line| line.ends_with("2026     2027")),
+        "{printed}"
+    );
+    // two months do not fill the width
+    assert!(months(2).0.contains(r#"viewBox="0 0 12 100""#));
+
+    let hours = || {
+        Part::Grid(Grid {
+            columns: (0..24).map(|hour| hour.to_string()).collect(),
+            rows: vec![("Mon".into(), vec![Dot::Amount(1.0); 24])],
+        })
+    };
+    on_page(
+        hours(),
+        &[r#"<th scope="col">9</th><th scope="col"><span class="vh">10</span></th>"#],
+    );
+    let row = format!("Mon {}", "▆".repeat(24));
+    on_screen(hours(), &[&row, "    0  3  6  9  12 15 18 21"]);
 }
 
 #[test]

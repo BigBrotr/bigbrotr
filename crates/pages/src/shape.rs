@@ -524,22 +524,10 @@ impl OverTime {
         (name, now.into(), change, self.series(course))
     }
 
-    /// Of one count alone, with a scale. One step alone draws nothing: it is a fact.
+    /// Of one count alone, with a scale.
     pub(crate) fn chart(&self) -> Vec<Part> {
-        let parts = self.counts.iter().map(|one| {
-            let series = self.series(one);
-            if !series.is_known() {
-                return Part::Line(no_data().into());
-            }
-            let [value] = series.values.as_slice() else {
-                return Part::Chart(series);
-            };
-            let value = value.map_or_else(no_data, |value| text(say::exact(value, series.unit)));
-            let mut line = vec![quiet(format!("{} ", series.at(0))), value];
-            line.extend(self.open.then(|| quiet(" up to now")));
-            Part::Line(line)
-        });
-        parts.collect()
+        let parts = self.counts.iter();
+        parts.map(|one| Part::Chart(self.series(one))).collect()
     }
 
     /// The counts as parts of one whole.

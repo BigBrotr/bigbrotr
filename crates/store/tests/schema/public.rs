@@ -9,7 +9,7 @@ use bigbrotr_store::migrations::{self, CLICKHOUSE, STATISTICS, VIEWS, statements
 use bigbrotr_store::testkit::TempDb;
 use regex::Regex;
 
-use crate::fixture::{self, C1, E1};
+use crate::fixture;
 
 /// The rows of the anonymous budget: `max_rows_to_read` of docs/spec/api.md#budget.
 const BUDGET: u64 = 20_000_000;
@@ -50,32 +50,30 @@ async fn estimate(db: &TempDb, user: &str, sql: &str) -> Result<u64, String> {
 }
 
 // Property: an anonymous read of a scan view, and of a view with parameters as the core sends it, gives the rows that
-// `reader` gets, though both set a setting in their definition and `readonly = 1` refuses one in the query: `bb.events`
-// with one kind and a one-day range, and `bb.copy_changes_of`, whose URLs come through the relay map. Source of truth:
-// the answer of `reader`, and the id and the 15 changes of the event that the fixture writes.
+// `reader` gets, though the first sets a setting in its definition and `readonly = 1` refuses one in the query:
+// `bb.readings`, and `bb.relay_health_day`, whose URLs come through the relay map. Source of truth: the answer of
+// `reader`, and the day of the relay 1 that the test writes.
 #[tokio::test]
 async fn public_reads_scan_views() {
     let db = TempDb::new().await;
     fixture::write(&db).await;
+    let day =
+        "INSERT INTO relay_health_day (relay_url_id, day, rounds) VALUES (1, '2026-12-01', 5)";
+    db.clickhouse().query(day).execute().await.unwrap();
     let (reader, public) = (db.reader().await, db.reader_public().await);
-    let day = C1 - C1 % 86_400;
-    let of_one = |name: &str| view(name, &[("id", &format!("'{E1}'"))]);
-    let event = format!(
-        "SELECT formatRowNoNewline('TSV', *) FROM bb.events \
-         WHERE kind = (SELECT any(kind) FROM {}) AND created_at >= {day} \
-         AND created_at < {day} + 86400 ORDER BY id",
-        of_one("event_found")
-    );
-    let changes = format!(
-        "SELECT formatRowNoNewline('TSV', *) AS r FROM {} ORDER BY r",
-        of_one("bb.copy_changes_of")
-    );
-    let events = read(&db, &public, &event).await.unwrap();
-    assert!(events.iter().any(|r| r.starts_with(E1)), "{events:?}");
-    assert_eq!(events, read(&db, &reader, &event).await.unwrap());
-    let copies = read(&db, &public, &changes).await.unwrap();
-    assert_eq!(copies.len(), 15, "{copies:?}");
-    assert_eq!(copies, read(&db, &reader, &changes).await.unwrap());
+    let health = view("bb.relay_health_day", &[("relay", "'wss://live.example'")]);
+    for (from, first) in [
+        ("bb.readings", ""),
+        (health.as_str(), "wss://live.example\t2026-12-01\t5\t"),
+    ] {
+        let all = format!("SELECT formatRowNoNewline('TSV', *) AS r FROM {from} ORDER BY r");
+        let got = read(&db, &public, &all).await.unwrap();
+        assert!(
+            got.iter().any(|row| row.starts_with(first)),
+            "{from}: {got:?}"
+        );
+        assert_eq!(got, read(&db, &reader, &all).await.unwrap(), "{from}");
+    }
 }
 
 // Property: the engine holds the anonymous budget for a statement that carries no setting. A read of exactly 20 M rows
@@ -395,7 +393,7 @@ fn the_grants_are_what_an_answer_reads() {
             .0;
     }
     let texts = named(&core, &sent);
-    assert!(texts.contains("bb.copy_changes_of"), "{texts:?}");
+    assert!(texts.contains("bb.relay_health_day"), "{texts:?}");
     let core = sent.replace_all(&core, "");
     let mut needed = named(&core, &read);
     needed.append(&mut named(&core, &constant));

@@ -427,8 +427,12 @@ impl Out<'_> {
             }
             self.end(row);
         }
-        let columns: Vec<_> = grid.columns.iter().cloned().enumerate().collect();
-        let words = axis(&columns, columns.len(), columns.len());
+        let heads = grid
+            .heads()
+            .enumerate()
+            .filter(|(_, (_, has_room))| *has_room);
+        let heads: Vec<_> = heads.map(|(i, (name, _))| (i, name.to_owned())).collect();
+        let words = axis(&heads, grid.columns.len(), grid.columns.len());
         self.say(&format!("{:left$}{words}", ""), Paint::Muted);
     }
 
@@ -593,7 +597,9 @@ fn spark(values: &[Option<f64>], most: usize) -> String {
 fn axis(words: &[(usize, String)], len: usize, signs: usize) -> String {
     let mut out = String::new();
     for (i, word) in words {
-        let (at, end) = (i * signs.min(len) / len.max(1), out.chars().count());
+        let end = out.chars().count();
+        // the last one ends with the signs
+        let at = (i * signs.min(len) / len.max(1)).min(signs.saturating_sub(word.chars().count()));
         if end == 0 || at > end {
             out.push_str(&" ".repeat(at - end));
             out.push_str(word);

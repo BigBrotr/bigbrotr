@@ -144,6 +144,12 @@ impl Params {
         self.pairs.iter().any(|(n, _)| n == name)
     }
 
+    /// The values of `name`, before a handler takes them.
+    pub(crate) fn values(&self, name: &str) -> Vec<&str> {
+        let of_name = self.pairs.iter().filter(|(n, _)| n == name);
+        of_name.map(|(_, value)| value.as_str()).collect()
+    }
+
     /// `limit` and `cursor`.
     pub fn page(&mut self) -> Page {
         self.page_of(0, MAX_LIMIT)
