@@ -1,20 +1,10 @@
-//! What a file sends out of the installation (docs/spec/config.md#identity, #auth, #census): the contact, AUTH, Tor,
-//! the write probe and publication.
+//! What the messages of `config check` never show.
 
 use super::*;
 
 use crate::config::keys::{KEYS, Key};
 
-/// `text` as the key file `name` beside the file at `path`, mode 0600.
-pub(super) fn key_beside(path: &Path, name: &str, text: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let key = path.with_file_name(name);
-    std::fs::write(&key, text).unwrap();
-    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
-    key
-}
-
-pub(super) fn findings<'a>(doc: &'a Value, of: &str) -> Vec<&'a Value> {
+fn findings<'a>(doc: &'a Value, of: &str) -> Vec<&'a Value> {
     doc[of].as_array().unwrap().iter().collect()
 }
 

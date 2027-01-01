@@ -19,9 +19,8 @@ use super::{Client, common, start, trust};
 use crate::record::fixture::quote;
 use crate::record::{ALL, INS, T0, database, rebuild, run};
 
-/// The key of the monitor, and the one of its write probe.
+/// The key of the monitor.
 pub(crate) const MONITOR: u8 = 0x5a;
-const PROBE: u8 = 0x6b;
 
 pub(crate) fn signed(key: u8, kind: u16, at: u64, d: Option<&str>, tag: &str) -> Event {
     let tags = d.map(|d| vec!["d".to_owned(), d.to_owned()]).into_iter();
@@ -161,7 +160,6 @@ async fn world() -> World {
     for event in [announcement, a, b, c] {
         publish(db, event).await;
     }
-    publish(db, &signed(PROBE, 0, T0 + 990, None, "x")).await;
     let a_older = measure(800, "wss://a.example.com/");
     store(db, &[&a_older, a, b_newer, note]).await;
     let winner = format!(
@@ -177,15 +175,13 @@ async fn world() -> World {
 
 // Property: a filter that names the monitor key gives its own events among the events of the record: each once, of an
 // address the newer version alone, inside one `limit`, by every field of the filter; a filter with their ids gives them
-// too, so a client of NIP-77 can ask for what it lacks; no filter gives an event of the probe key, and one that names
-// neither gives the record alone. `COUNT`, of one filter and of two, is the number of the `REQ`. Source of truth:
+// too, so a client of NIP-77 can ask for what it lacks; one that names neither gives the record alone. `COUNT`, of one filter and of two, is the number of the `REQ`. Source of truth:
 // docs/spec/api.md#archive-relay ("Own events", "One set") and the times of `world`.
 #[tokio::test(flavor = "multi_thread")]
 async fn own_events_in_the_answers() {
     let w = world().await;
     let mut client = Client::open(relay(&w.db, full(), true).await).await;
     let key = hex::encode(w.a.pubkey.0);
-    let probe = signed(PROBE, 0, T0 + 990, None, "x");
     let other = "44".repeat(32);
     for (filter, want) in [
         (
@@ -208,10 +204,9 @@ async fn own_events_in_the_answers() {
         ),
         (json!({ "authors": [key], "#n": ["tor"] }), vec![&w.c]),
         (
-            json!({ "ids": [hex_id(&w.a), hex_id(&w.c), hex_id(&probe)] }),
+            json!({ "ids": [hex_id(&w.a), hex_id(&w.c)] }),
             vec![&w.a, &w.c],
         ),
-        (json!({ "authors": [hex::encode(probe.pubkey.0)] }), vec![]),
         (json!({ "kinds": [10166] }), vec![]),
         (json!({ "kinds": [1] }), vec![&w.note]),
     ] {
@@ -321,14 +316,19 @@ async fn copies_that_are_replaced_end_no_page() {
 async fn served_equals_pushed() {
     let w = world().await;
     let to = "wss://push.example.com".to_owned();
-    own_events::send_to(w.db.postgres(), &w.c.id.0, std::slice::from_ref(&to))
-        .await
-        .unwrap();
+    own_events::route(
+        w.db.postgres(),
+        Publication::Nip66,
+        std::slice::from_ref(&to),
+    )
+    .await
+    .unwrap();
     let now = SystemTime::now();
     let due = own_events::due(w.db.postgres(), now, &to, Publication::Nip66, 10)
         .await
         .unwrap();
-    let pushed = String::from_utf8(due[0].event.clone()).unwrap();
+    let pushed = due.iter().find(|send| send.id == w.c.id.0).unwrap();
+    let pushed = String::from_utf8(pushed.event.clone()).unwrap();
 
     let lean =
         KindPolicy::new(&[(Selector::Kind(Kind(30_166)), Level::Lean)], Level::Full).unwrap();

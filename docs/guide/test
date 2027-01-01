@@ -664,8 +664,9 @@ class Build(unittest.TestCase):
                 self.assertTrue(there, "the site has no such file")
                 self.assertIn(place or None, front.Links(there[0].read_text()).places if place else {None})
 
-    def test_the_pages_that_signed_events_name_have_every_tag(self):
-        # The source of truth: the first table of the section of the specification.
+    def test_the_page_that_an_assertion_names_has_every_tag(self):
+        # The source of truth: the first table of the section of the specification. Those of NIP-66 are held against the
+        # events themselves (crates/core/tests/nip66.rs).
         def first_cells(text, start=""):
             table = re.search(r"^\|.*?\n(?!\|)", text[text.index(start):], re.M | re.S).group(0)
             return [re.findall("`([^`]+)`", row.split("|")[1]) for row in table.split("\n")[2:-1]]
@@ -673,12 +674,9 @@ class Build(unittest.TestCase):
         spec = lambda name: (ROOT / "docs/spec" / name).read_text()
         page = lambda name: (GUIDE / name).read_text()
         first = lambda rows: [row[0] for row in rows]
-        for made, wanted in ((page("nip66-bigbrotr-1.md"), first_cells(spec("nip66.md"), '<a id="extended">')),
-                             (page("nip85-1.md"), first_cells(spec("nip85.md"), '<a id="events">'))):
-            self.assertGreater(len(wanted), 8)
-            self.assertEqual(first(first_cells(made)), first(wanted))
-        checks = first_cells(page("nip66.md"), "## The outcome of each check")
-        self.assertEqual([c for row in checks for c in row], first(first_cells(spec("nip66.md"), "Check vocabulary")))
+        wanted = first_cells(spec("nip85.md"), '<a id="events">')
+        self.assertGreater(len(wanted), 8)
+        self.assertEqual(first(first_cells(page("nip85-1.md"))), first(wanted))
 
     def test_a_schema_name_with_an_underscore_has_its_file_and_section(self):
         # The source of truth: the schema name bigbrotr.stats.authors/1 of docs/spec/api.md#documents, and the

@@ -14,7 +14,7 @@ fn time(ms: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap_or(0))
 }
 
-fn state_of(word: &str) -> State {
+pub(crate) fn state_of(word: &str) -> State {
     let mut all = State::ALL.into_iter();
     all.find(|s| s.word() == word).unwrap_or(State::NotChecked)
 }

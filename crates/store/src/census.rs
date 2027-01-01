@@ -2,11 +2,10 @@
 //! rule 7): its lock (docs/spec/data.md#postgresql), the registry writes of its judgement on the session of that lock
 //! (docs/spec/census.md#registry-writes), the copies of `relay_state_log`, of the alias tests and of the relays it checks
 //! (`copies`), the number of its last round (docs/spec/census.md#check-result), the rows of `status census`
-//! (docs/spec/census.md#reading; `day`: its counts of 24 h) and what publication reads and writes (`publication`).
+//! (docs/spec/census.md#reading; `day`: its counts of 24 h).
 
 mod copies;
 pub mod day;
-pub mod publication;
 
 use std::time::SystemTime;
 
@@ -365,13 +364,6 @@ impl Store {
             rounds_unknown: record.rounds_unknown,
             last_check_ms: record.last_check,
         })
-    }
-
-    /// The place that the newest round was measured from (`rounds.vantage`), empty when it was not known; `None` before
-    /// the first round.
-    pub async fn newest_vantage(&self) -> Result<Option<String>, Error> {
-        let newest = Store::newest_round(&self.reading()).await?;
-        Ok(newest.map(|round| round.row.vantage))
     }
 
     /// The `rounds` row with the highest number; `None` before the first.

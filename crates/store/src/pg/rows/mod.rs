@@ -97,7 +97,7 @@ pub(crate) use text_enum;
 
 /// A `jsonb` value read back. The binary form is a version byte 1 and the JSON text. A statement binds JSON as
 /// text with the cast `$n::text::jsonb`: the crate has no `ToSql` of `serde_json`.
-struct Json(serde_json::Value);
+pub(crate) struct Json(pub(crate) serde_json::Value);
 
 impl<'a> FromSql<'a> for Json {
     fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Json, BoxError> {

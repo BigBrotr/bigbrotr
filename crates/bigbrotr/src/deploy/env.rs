@@ -1418,11 +1418,14 @@ impl Added {
             "{{<<: *file, source: ./{COPIES}, target: {COPIES_MOUNTED}}}"
         ));
         for (folder, _) in databases {
-            census.volumes.push(format!(
+            let volume = format!(
                 "{{type: bind, source: {}, target: {}, read_only: true, bind: {{create_host_path: true}}}}",
                 quoted(folder),
                 quoted(folder.trim_start_matches('.'))
-            ));
+            );
+            for service in [&mut collect, &mut census] {
+                service.volumes.push(volume.clone());
+            }
         }
         if let Some(folder) = machine.backups() {
             for service in [&mut clickhouse, &mut migrate, &mut maintain, &mut cli] {

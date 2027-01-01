@@ -45,9 +45,14 @@ impl Places {
         }
     }
 
+    /// Whether the user named a file of the networks, and one of the countries.
+    pub(in crate::collect) fn has(&self) -> (bool, bool) {
+        (self.networks.path.is_some(), self.countries.path.is_some())
+    }
+
     /// The network and the country of `ip`, which is in a range of `cdn`: no country then, as it is that of the CDN. It
     /// reads files.
-    pub(super) fn of(&self, ip: IpAddr, cdn: Option<&str>) -> Vec<(FactName, Value)> {
+    pub(in crate::collect) fn of(&self, ip: IpAddr, cdn: Option<&str>) -> Vec<(FactName, Value)> {
         let network = self.networks.reader().and_then(|r| network(&r, ip));
         let mut out = Vec::new();
         if network.is_some() || cdn.is_some() {

@@ -11,6 +11,7 @@ pub mod kinds;
 pub mod metrics;
 pub mod near;
 pub mod nip19;
+pub mod nip66;
 pub mod num;
 pub mod pace;
 pub mod path;

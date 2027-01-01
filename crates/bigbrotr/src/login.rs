@@ -205,7 +205,7 @@ mod tests {
 
     // Property: a command that counts takes the login that its container has, that of the reads before each other one,
     // and none where no file is there or where the file breaks a rule; `status census` has none beside collect and
-    // maintain, whose file does not say what the census publishes. Source of truth: the services of
+    // maintain, whose file has not the keys of the census. Source of truth: the services of
     // docs/spec/deploy.md#services, each with the secret of its own user, and the readers of docs/spec/config.md#reload.
     #[test]
     fn a_count_takes_the_login_that_is_there() {

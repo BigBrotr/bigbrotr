@@ -20,10 +20,6 @@ pub(crate) mod seed_list;
 
 #[path = "outward.rs"]
 mod outward;
-#[path = "publish.rs"]
-mod publish;
-#[path = "rank.rs"]
-mod rank;
 
 /// The host of a run: the seed list and the setup variables of docs/spec/config.md#setup-gaps that are set.
 struct Host<'a> {

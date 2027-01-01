@@ -377,7 +377,7 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             of_default("publish NIP-66 with the identity key; pushed to relays below")
         }
         "census.publish.key_file" => of_default("empty: the identity key (bigbrotr key show)"),
-        "census.publish.extended" => of_default("also publish the extended facts as extra tags"),
+        "census.publish.extended" => of_default("no effect: all facts go out"),
         "census.publish.vantage" => {
             of_default("g of the 10166: from your egress address; \"u0\" by hand; \"\" for none")
         }

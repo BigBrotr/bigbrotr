@@ -127,7 +127,7 @@ Nothing is signed when it is read. An own event keeps its bytes until a newer ev
 <a id="serve"></a>
 ## Served and pushed
 
-Both ways are those of every own event ([nip66.md#own-events](nip66.md#own-events)). maintain signs, and the deliverer of the census sends: it reads the events of the publication from the table and never holds the service key.
+Both ways are those of every own event ([nip66.md#own-events](nip66.md#own-events)). maintain signs, and collect sends: it reads the events of the publication from the table and never holds the service key.
 
 **Served** (the relay interface of v0.9, [api.md#archive-relay](api.md#archive-relay)), only while the publication is on and `"relay"` is in `[serve] surfaces`. A filter whose `authors` names S reads the own events of S, under the access rules and limits of the archive relay. What is served is what the table holds and nothing else, also when the record has copies of these events that came back from a relay, or other versions of them: the service key signs only here, and the table has the one version of each address that stands. So the kind 62 and the last kind 0 of a view that ended are served too ([The end of a view](#signing)).
 
@@ -145,7 +145,7 @@ Why the floor set is one answer: many assertions share one `created_at` (the fir
 
 A key with no stored assertion (below the floor, or not in the graph) gets no event: no `EVENT`, then `EOSE`; the kind 0 says what absence means. The NIP-11 document lists NIP-85 in `supported_nips` while own events of a service key are stored.
 
-**Pushed** to `[rank.publish] relays`, only when the list is not empty: each new own event of S goes to each listed relay by the delivery rules of own events (exact bytes, retries, pacing, the dial guard, and the bound of a relay that refuses them all). A census that starts brings the waiting sends to the list of the file: a relay that is new in it gets every stored assertion, and one that is gone from it gets nothing more. A first push of the test corpus floor set is 81,855 events, about 49 MB, about 2.3 h per relay at the pacing of 10 events per second (estimates).
+**Pushed** to `[rank.publish] relays`, only when the list is not empty: each new own event of S goes to each listed relay by the delivery rules of own events (exact bytes, retries, pacing, the dial guard, and the bound of a relay that refuses them all). A collect that starts brings the waiting sends to the list of the file: a relay that is new in it gets every stored assertion, and one that is gone from it gets nothing more. A first push of the test corpus floor set is 81,855 events, about 49 MB, about 2.3 h per relay at the pacing of 10 events per second (estimates).
 
 `COUNT` and `NEG-OPEN` with a filter whose `authors` names S answer over the same own events ([api.md#archive-relay](api.md#archive-relay)), so a reader syncs the daily change of a view with NIP-77 and does not read the floor set again.
 

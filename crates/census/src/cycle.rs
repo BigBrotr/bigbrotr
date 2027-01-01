@@ -58,9 +58,8 @@ use crate::discover::{Discoverer, Options};
 use crate::epochs::{Epochs, OpenRound};
 use crate::installation::Installation;
 use crate::metrics::CensusMetrics;
-use crate::own::Judged;
 use crate::places::Places;
-use crate::{own, status, validate};
+use crate::{status, validate};
 
 /// The length of a round: one slice of the clock (start value, docs/spec/census.md#canary).
 pub const SLICE_MS: i64 = 300_000;
@@ -127,10 +126,6 @@ async fn set_back(clock: &dyn Clock, started: i64) {
 /// lost family took back waits for its next check point, as no probe says that this fault is over; a new or a `dormant`
 /// relay is due in each round until one of its checks counts (`Seen::keep`).
 ///
-/// With a publication (`Net::with_publication`), the own events of a judged round are signed beside the checks of the
-/// next one, once the chain has the round, or before the next judgement when the chain is late (`COMMIT_WAIT`); an
-/// `unknown` round and one that is not stored give none (`own::Monitor`).
-///
 /// With the canary off (`Canary::off`) it makes no round and waits for the stop.
 ///
 /// The first round starts at the time of the call. The round open at the stop is not stored, nor any of its checks, and
@@ -161,15 +156,11 @@ pub async fn rounds<R: Resolve + Sync>(
     let mut judge = net.parts.judge();
     let seeds = canary.seeds().to_vec();
     let mut tor_works = true;
-    // Whether the clock was right in the round before, as far as the census knows.
-    let mut right = true;
     let mut started = clock.now_ms();
     // The rows of the last probe: their time is after the end of the round that it ended.
     let mut probed: Vec<CheckRow> = Vec::new();
     // Whether the last probe passed; a probe that could not be made did not.
     let mut sound = true;
-    // The vantage of the round before, when it was judged and sent.
-    let mut judged: Option<String> = None;
     loop {
         let finished = slice_end(started);
         let number = epochs.next();
@@ -186,21 +177,9 @@ pub async fn rounds<R: Resolve + Sync>(
         if sound {
             checks.retry();
         }
-        let (stored, editions) = (epochs.stored(), checks.editions());
+        let stored = epochs.stored();
         let of = checks.installation();
-        let told = std::mem::take(&mut judged);
         let closed = async {
-            let publish = async || {
-                own::expire(store, clock.now_ms()).await;
-                if let (Some(monitor), Some(vantage)) = (&net.monitor, told.as_deref()) {
-                    let judged = Judged {
-                        judge: &judge,
-                        editions: &editions,
-                        vantage,
-                    };
-                    monitor.round(net, store, clock, of, judged).await;
-                }
-            };
             let dials_fail = async {
                 let Some(pacer) = &net.pacer else {
                     return Ok(None);
@@ -214,14 +193,8 @@ pub async fn rounds<R: Resolve + Sync>(
                 pacer.judged((net, clock), &probe, false, at_ms).await;
                 Ok::<_, Error>(Some(probe))
             };
-            let early = async {
-                let stored = tokio::time::timeout(COMMIT_WAIT, stored).await == Ok(true);
-                if stored {
-                    publish().await;
-                }
-                stored
-            };
-            let (checked, published, early_probe) = tokio::join!(
+            let early = async { tokio::time::timeout(COMMIT_WAIT, stored).await == Ok(true) };
+            let (checked, _, early_probe) = tokio::join!(
                 checks.round(store, clock, started, finished),
                 early,
                 dials_fail
@@ -284,9 +257,6 @@ pub async fn rounds<R: Resolve + Sync>(
                 silent.for_each(canary::unknown);
             }
             let mut round = epochs.open().await?;
-            if !published {
-                publish().await;
-            }
             let mut found = judge.read(store, &span, rows).await?;
             let live = found.iter().filter(|(_, e)| !e.live.is_empty());
             checked.seen.live = (started, live.map(|(id, _)| *id).collect());
@@ -327,7 +297,7 @@ pub async fn rounds<R: Resolve + Sync>(
                     "census round {number}: the clock was set back: this round is not stored, the next one starts now"
                 );
                 // What is known of the rounds before has the times of the clock before.
-                (judge, right) = (net.parts.judge(), true);
+                judge = net.parts.judge();
                 checks.clock_set_back(clock.now_ms());
                 probed.clear();
                 started = clock.now_ms();
@@ -367,15 +337,8 @@ pub async fn rounds<R: Resolve + Sync>(
         let (vantage, vantage_asn) = checks.vantage(&probe);
         let clock_offset_s = net.clock_offset_s();
         if let Some(s) = clock_offset_s.filter(|_| !may_sign(clock_offset_s)) {
-            tracing::warn!("census round {number}: clock off by {s} s: nothing is signed");
+            tracing::warn!("census round {number}: clock off by {s} s");
         }
-        // The checks have the times of that clock, and those of the round after can come from before it was set right:
-        // no 30166 tells them.
-        let was_right = std::mem::replace(&mut right, may_sign(clock_offset_s));
-        if !(right && was_right) {
-            judge.forget();
-        }
-        let place = vantage.clone();
         let row = RoundRow {
             started_ms: started,
             finished_ms: finished,
@@ -390,7 +353,6 @@ pub async fn rounds<R: Resolve + Sync>(
         round.send(row, |relay| judge.health(relay)).await?;
         // The chain holds the round: it commits it, or the run ends. Only now are its checks done.
         checks.stored(seen);
-        judged = (!unknown).then_some(place);
         metrics.round_closed(finished, canary_ok, clock_offset_s);
         started = next_start(finished, clock.now_ms());
     }
@@ -424,7 +386,7 @@ fn say(number: u32, (probe, broke): (&Probe, bool), proved: bool, unknown: Optio
             "census round {number}: {failed} of {up} relays that were up failed together"
         );
     }
-    tracing::warn!("round {number} unknown · {relays} relays not judged · nothing published");
+    tracing::warn!("round {number} unknown · {relays} relays not judged");
 }
 
 /// The last reads and writes of a judged round before it is sent: the next daily check of each `dormant` relay that it
@@ -732,18 +694,6 @@ async fn stretch<R: Resolve + Sync>(
         // It never ends, so its branch below only drives it.
         let (ticked, to_discovery) = watch::channel(());
         let mut discovering = Box::pin(discoverer.run(to_discovery));
-        // It never ends, as the one above, and with no publication it does nothing.
-        let mut delivering = Box::pin(async {
-            let mut routes = Vec::new();
-            if let Some(monitor) = &net.monitor {
-                monitor.claim(net.probe_key(), store, clock).await;
-                routes.push(monitor.route());
-            }
-            if let Some(relays) = &net.ranks {
-                routes.push(own::ranks(store, clock, relays).await);
-            }
-            own::deliver(net, store, clock, &routes).await;
-        });
         let mut ticks_of_dials = ticked.subscribe();
         let mut counting = Box::pin(async {
             while ticks_of_dials.changed().await.is_ok() {
@@ -761,7 +711,6 @@ async fn stretch<R: Resolve + Sync>(
                 () = &mut read, if reading => reading = false,
                 () = &mut pass, if passing => passing = false,
                 () = &mut discovering => {}
-                () = &mut delivering => {}
                 () = &mut counting => {}
                 () = &mut write, if writing => writing = false,
                 Ok(()) = acked.changed() => {

@@ -577,7 +577,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.5",
         takes: "boolean",
         unit: None,
-        readers: &[Census, Serve],
+        readers: &[Collect, Census, Serve],
         read: |file, item, config| {
             if let Some(flag) = file.flag("census.publish.enabled", item) {
                 config.publish.enabled = flag;
@@ -591,7 +591,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.5",
         takes: "array of URLs",
         unit: None,
-        readers: &[Census, Serve],
+        readers: &[Collect, Serve],
         read: |file, item, config| {
             if let Some(list) = file.relay_list("census.publish.relays", item, false) {
                 config.publish.relays = list.unwrap_or_default();
@@ -605,7 +605,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.5",
         takes: "path",
         unit: None,
-        readers: &[Census],
+        readers: &[Collect],
         read: |file, item, config| config.publish.key_file = file.key_file(item),
         write: |c| Some(string(c.publish.key_file.as_deref().unwrap_or(""))),
     },
@@ -615,7 +615,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.5",
         takes: "boolean",
         unit: None,
-        readers: &[Census],
+        readers: &[Collect],
         read: |file, item, config| {
             if let Some(flag) = file.flag("census.publish.extended", item) {
                 config.publish.extended = flag;
@@ -629,7 +629,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.5",
         takes: r#"string: `"auto"`, a 2-character geohash, or `""`"#,
         unit: None,
-        readers: &[Census],
+        readers: &[Collect],
         read: |file, item, config| {
             if let Some(vantage) = file.vantage(item) {
                 config.publish.vantage = vantage;
@@ -660,7 +660,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.10",
         takes: "boolean",
         unit: None,
-        readers: &[Maintain, Census, Serve],
+        readers: &[Maintain, Collect, Census, Serve],
         read: |file, item, config| {
             if let Some(flag) = file.flag("rank.publish.enabled", item) {
                 config.rank.publish.enabled = flag;
@@ -674,7 +674,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.10",
         takes: "array of URLs",
         unit: None,
-        readers: &[Maintain, Census, Serve],
+        readers: &[Maintain, Collect, Census, Serve],
         read: |file, item, config| {
             if let Some(list) = file.relay_list("rank.publish.relays", item, false) {
                 config.rank.publish.relays = list.unwrap_or_default();

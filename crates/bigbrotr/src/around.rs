@@ -27,13 +27,11 @@ use crate::config::{
     Checked, Config, Finding, IndexRow, OF_THE_RELAYS, Relays, connections_short, kinds,
     live_above_the_cap, size, sized_value, whole_gb,
 };
-use crate::doc::{LargePlan, PublishPlan, RankPlan, RankPublishPlan, SearchPlan, Source};
+use crate::doc::{LargePlan, RankPlan, RankPublishPlan, SearchPlan, Source};
 use crate::host::tor_proxy;
 use crate::key::{KeyFile, file_mode, identity, npub_text};
 use crate::login::{self, User};
 use crate::render::form::{disk_size, gb, gb1, thousands};
-
-mod publication;
 
 /// The URLs of the engines, ClickHouse then PostgreSQL; `None`: one has none, `Err`: why one cannot be used.
 type Urls = Result<Option<(String, String)>, String>;
@@ -42,8 +40,6 @@ type Urls = Result<Option<(String, String)>, String>;
 pub(crate) struct Around {
     /// The number of relays that collect reads by the registry; `None`: it was not read.
     pub(crate) relays: Option<u64>,
-    /// `None`: the publication is off, or the file has an error.
-    pub(crate) publish: Option<PublishPlan>,
     /// `None`: there is no seed, or the file has an error.
     pub(crate) rank: Option<RankPlan>,
     /// The cost of the text index by the text of the archive; `None`: search is off, or no text was read.
@@ -75,13 +71,11 @@ pub(crate) fn compare(
     let urls = clickhouse.and_then(|clickhouse| Ok(clickhouse.zip(postgres?)));
     let search = search(checked, urls.clone());
     let large = large_content(checked, urls.clone());
-    let publish = publication::publication(checked, &urls, &env);
     let rank = rank(checked, &urls, env);
     memory(checked, root);
     places(checked);
     Around {
         relays: relays.map(|(active, _)| active),
-        publish,
         rank,
         search,
         large,

@@ -717,8 +717,6 @@ pub(crate) struct Checked {
     pub(crate) needs: Needs,
     /// The service key of the view of `[rank] seeds`, when `[rank.publish]` is on and `key_files` read its secret.
     pub(crate) service_key: Option<PubKey>,
-    /// The key that signs NIP-66, when `[census.publish]` is on and `key_files` read it.
-    pub(crate) publish_key: Option<PubKey>,
     pub(crate) valid: Option<(Config, Derived)>,
     /// The file when its one error is a seed list that cannot be read (`sound`).
     no_seeds: Option<(Config, FromKeys)>,
@@ -763,14 +761,6 @@ impl Checked {
             Ok(mut keys) => {
                 let service = keys.take(KeyFile::Nip85);
                 self.service_key = service.map(|signer| signer.public_key());
-                let publish = self.valid.as_ref().map(|(config, _)| &config.publish);
-                self.publish_key = publish.filter(|p| p.enabled).and_then(|p| {
-                    let signer = keys.take(match p.key_file {
-                        Some(_) => KeyFile::Publish,
-                        None => KeyFile::Identity,
-                    });
-                    Some(signer?.public_key())
-                });
             }
             Err(errors) => {
                 self.errors.extend(errors);
@@ -1121,7 +1111,6 @@ impl File {
             notes: self.notes,
             needs: self.needs,
             service_key: None,
-            publish_key: None,
             valid,
             no_seeds: None,
             refused: None,

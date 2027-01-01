@@ -33,6 +33,7 @@ pub mod periods;
 pub mod pg;
 pub mod presence;
 mod problem;
+pub mod publication;
 pub mod rank;
 mod reach;
 pub mod reading;

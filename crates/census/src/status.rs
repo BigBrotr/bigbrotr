@@ -4,31 +4,28 @@
 //! of the census in `bigbrotr.status/1` (`role_fields`), which the role keeps in its `role_status` row.
 
 use std::collections::HashSet;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bigbrotr_core::doc::{CensusRelays, Health, Network, RelayState, Vantage, Verdict};
-use bigbrotr_core::pace::{self, OPEN_READ_S, OwnHosts};
+use bigbrotr_core::pace::OPEN_READ_S;
 use bigbrotr_core::url::{self, canonical};
 use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_store::Store;
 use bigbrotr_store::census::day::{Life, Writes};
 use bigbrotr_store::census::{CensusStatus, RelayCount};
-use bigbrotr_store::census_reads::CensusRelay;
 use bigbrotr_store::lookup::{
     AddressCount, LimitedCount, LookupError, Relays, address_counts, limited_rounds,
 };
 use bigbrotr_store::pg::rows::own_events::{Counts, RelaySends};
-use bigbrotr_store::pg::rows::relay_status::Socket;
 use bigbrotr_store::writer::Families;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::canary::{Pool, Pools};
-use crate::checks::{active_on, system_time};
+use crate::checks::system_time;
 use crate::cycle::SLICE_MS;
 use crate::installation::Installation;
-use crate::nip66::announced;
 
 const DAY: Duration = Duration::from_secs(86_400);
 /// The days of `no_relay_30d`, the day of the read included.
@@ -51,10 +48,6 @@ pub struct Outward {
     pub probe: bool,
     /// `[census.publish] enabled`.
     pub publish: bool,
-    /// collect runs: some kind is not `skip` (docs/spec/census.md#host-part).
-    pub collects: bool,
-    /// The hosts of the user, which hold their relays to no part (docs/spec/collect.md#own-hosts).
-    pub own_hosts: OwnHosts,
 }
 
 /// What `status census` reads beside `Store::census_status`, which `health census` reads too, every few seconds. The
@@ -75,21 +68,18 @@ pub struct Beside {
     pub writes: Option<Writes>,
     /// `None` when publication is off, also with events of a time when it was on.
     pub own_events: Option<Counts>,
-    /// The `active` relays that publication says nothing of (`not_announced`); `None` when it is off.
-    pub not_announced: Option<u64>,
     /// Empty when publication is off.
     pub own_sends: Vec<RelaySends>,
 }
 
 /// Reads the `Beside` of the document of `s` at `as_of_ms`: the relays of `Store::census_relays` by state and by
 /// network, then `checks`, the state log and what `outward` has on. `pools` are those of the census (`[census]
-/// canary`, the seed list of its release), so the pool is the one that its probe had. `measured` is the list of
-/// `[collect] relays`.
+/// canary`, the seed list of its release), so the pool is the one that its probe had.
 pub async fn beside(
     store: &Store,
     s: &CensusStatus,
     pools: &mut Pools,
-    (outward, measured): (&Outward, &Relays),
+    outward: &Outward,
     as_of_ms: i64,
 ) -> Result<Beside, LookupError> {
     let registry = store.census_relays().await?.relays;
@@ -119,12 +109,9 @@ pub async fn beside(
         true => Some(store.writes_since(since).await?),
         false => None,
     };
-    let (own_events, not_announced) = match outward.publish {
-        true => {
-            let silent = not_announced(store, &registry, (outward, measured), now).await?;
-            (Some(store.own_events(now).await?), Some(silent))
-        }
-        false => (None, None),
+    let own_events = match outward.publish {
+        true => Some(store.own_events(now).await?),
+        false => None,
     };
     let own_sends = match outward.publish {
         true => store.own_sends(now).await?,
@@ -145,43 +132,8 @@ pub async fn beside(
             .await?,
         writes,
         own_events,
-        not_announced,
         own_sends,
     })
-}
-
-/// The `active` relays that `measured` does not hold, which no role asks, and those that are checked too rarely to be
-/// announced and have no live socket of collect that would carry their event (`nip66::announced`): of these no event
-/// says whether they are up.
-async fn not_announced(
-    store: &Store,
-    registry: &[CensusRelay],
-    (outward, measured): (&Outward, &Relays),
-    now: SystemTime,
-) -> Result<u64, bigbrotr_store::Error> {
-    // With every kind at `skip` the socket states of the rows are those of an earlier file.
-    let collects = outward.collects && store.collect_runs(now).await?;
-    let connected = match collects {
-        true => store.connected_relays().await?,
-        false => HashSet::new(),
-    };
-    let on = active_on(registry);
-    let part = pace::host_part(outward.collects);
-    let listed = measured.urls().map(HashSet::<&str>::from_iter);
-    let active = registry.iter().filter(|r| r.state == RelayState::Active);
-    let silent = active.filter(|r| {
-        if listed.as_ref().is_some_and(|l| !l.contains(r.url.as_str())) {
-            return true;
-        }
-        let relays = on.get(&r.host).copied().unwrap_or(1);
-        let interval_s = outward
-            .own_hosts
-            .plan(r.url.host(), relays, part)
-            .interval_s;
-        let socket = connected.contains(&r.id).then_some(Socket::Connected);
-        !announced(Duration::from_secs(interval_s.into()), socket, collects)
-    });
-    Ok(silent.map(|_| 1).sum())
 }
 
 /// Reads the fields that the census keeps for `roles.census` of `bigbrotr.status/1` (docs/spec/api.md#res-status):
@@ -239,7 +191,6 @@ pub fn document(
         no_relay,
         writes,
         own_events,
-        not_announced,
         own_sends,
     } = beside;
     let sum = |alias: bool| {
@@ -377,7 +328,6 @@ pub fn document(
             events: own_events.map(|c| c.events),
             acknowledged: own_events.map(|c| c.acknowledged),
             waiting: own_events.map(|c| c.waiting),
-            not_announced: *not_announced,
             relays: own_sends.iter().map(sends).collect(),
         },
     }
@@ -584,10 +534,6 @@ pub struct Publish {
     pub acknowledged: Option<u64>,
     /// Their sends that wait for a first try or a retry.
     pub waiting: Option<u64>,
-    // docs/spec/nip66.md#cadence.
-    /// The `active` relays that get no event, up or not: `[collect] relays` is a list without them, or their host has so
-    /// many relays that each is checked less often than every 2 h, and collect holds no live socket to them.
-    pub not_announced: Option<u64>,
     /// Their sends by relay, the most refused first; `[]` while it is off.
     pub relays: Vec<PublishRelay>,
 }

@@ -16,6 +16,7 @@ mod live_cap;
 mod memory;
 pub(crate) mod metrics;
 mod plan;
+mod publish;
 pub(crate) mod reach;
 mod reading;
 mod relays;
@@ -38,10 +39,11 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::{CollectRelays, ProblemType};
+use bigbrotr_core::nip66::Asked;
 use bigbrotr_core::path::collect_gap;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{KindPolicy, KindRuns, RelayId, clock};
+use bigbrotr_core::{KindPolicy, KindRuns, Level, RelayId, clock};
 use bigbrotr_net::actor::{self, Fingerprints, Limits, Shared, status as net_status};
 use bigbrotr_net::addr::{Clock, Part, Table, TokioClock};
 use bigbrotr_net::auth::Identity;
@@ -83,6 +85,7 @@ use crate::metrics::Handles;
 use actors::{Crew, Listed};
 pub(crate) use history::known_copies;
 use plan::Wants;
+use publish::{Publish, Publisher, Way};
 use reach::Reach;
 
 /// The live reports, the history reports and the rows of the chain wait in channels of this many messages; a full
@@ -227,18 +230,26 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         (derived.split.collect, derived.collect_gap),
         loaded,
     );
+    let identity = keys.take(KeyFile::Identity).map(Arc::new);
+    let own_key = keys.take(KeyFile::Publish).map(Arc::new);
+    let asked = since.map(|since_s| Asked {
+        is_all_kinds: config
+            .kinds
+            .policy()
+            .runs()
+            .all(|(_, level)| level != Level::Skip),
+        since_s,
+    });
+    let publish = Publish::of(&config, own_key.or_else(|| identity.clone()), asked);
     let reach = Reach {
         config: &config,
         tor,
-        signer: keys
-            .take(KeyFile::Identity)
-            .filter(|_| config.auth)
-            .map(Arc::new),
+        signer: identity.filter(|_| config.auth),
     };
     let ended = runtime.block_on(run(
         &ch,
         &pg,
-        (urls, reach),
+        (urls, reach, Arc::new(publish)),
         admitting,
         (&derived, config.disk_free_min),
         (listed, setup, tally),
@@ -313,6 +324,7 @@ struct Inputs<'a> {
     pg: &'a str,
     urls: Vec<RelayUrl>,
     reach: Reach<'a>,
+    publish: Arc<Publish>,
     admitting: (Limits, Arc<KindPolicy>),
     pools: Pools,
     listed: Listed,
@@ -325,7 +337,7 @@ struct Inputs<'a> {
 async fn run(
     ch: &str,
     pg: &str,
-    (urls, reach): (Vec<RelayUrl>, Reach<'_>),
+    (urls, reach, publish): (Vec<RelayUrl>, Reach<'_>, Arc<Publish>),
     (limits, policy): (Limits, KindPolicy),
     (derived, disk_free_min): (&config::Derived, config::DiskFreeMin),
     (listed, setup, tally): (Listed, history::Setup, stages::Tally),
@@ -349,6 +361,7 @@ async fn run(
         pg,
         urls,
         reach,
+        publish,
         admitting: (limits, Arc::new(policy)),
         pools,
         listed,
@@ -404,6 +417,7 @@ impl Inputs<'_> {
                 Coordination::connect(pg).await?,
                 Coordination::connect(pg).await?,
             );
+            let of_publisher = Coordination::connect(pg).await?;
             let of_stage = known_reads(ch, pg, &handles.store).await?;
             // After `start`, so only the holder of the collect lock writes the rows of the lists.
             let live_lists = lists::read(&started.store, &self.admitting.1).await?;
@@ -413,7 +427,7 @@ impl Inputs<'_> {
             let engines = engines(ch, pg, &self.resolver).await?;
             let identity = self.reach.identity(pg, &tally).await?;
             let of_facts = Coordination::connect(pg).await?;
-            let beside = (live_lists, policy, identity, of_facts);
+            let beside = (live_lists, policy, identity, of_facts, of_publisher);
             Ok::<_, Ended>((started, of_governor, of_stage, engines, beside))
         };
         let (started, (of_governor, of_rows, of_budget), of_stage, engines, beside) = tokio::select! {
@@ -431,7 +445,7 @@ impl Inputs<'_> {
         } = started;
         let store = Arc::new(store);
         let guard = self.reach.config.guard(engines, self.reach.tor.clone());
-        let (live_lists, policy, identity, of_facts) = beside;
+        let (live_lists, policy, identity, of_facts, of_publisher) = beside;
         // Ends with this run of the role: a paused role writes no row.
         let mut listing = JoinSet::new();
         let identity = identity.map(|(identity, keep)| {
@@ -497,17 +511,17 @@ impl Inputs<'_> {
         });
         let of_census = &self.reach.config.census;
         let path = |file: &Option<String>| file.as_ref().map(PathBuf::from);
-        let places = facts::places::Places::new(
+        let places = Arc::new(facts::places::Places::new(
             path(&of_census.asn_database),
             path(&of_census.geo_database),
-        );
+        ));
         let facts = facts::facts(
             guard.clone(),
             Arc::clone(&self.resolver),
             shared.table.clone(),
             of_facts,
             self.reach.config.own_hosts.clone(),
-            Arc::new(places),
+            Arc::clone(&places),
         );
         let admission = admit::Admission {
             reads: admit::reads_of(of_stage),
@@ -534,6 +548,16 @@ impl Inputs<'_> {
         };
         tracing::info!("collect starts");
         let actors: flow::Actors = Arc::default();
+        listing.spawn(
+            self.publisher(
+                &store,
+                of_publisher,
+                (&guard, &shared.table),
+                &actors,
+                places,
+            )
+            .run(),
+        );
         // Before any actor dials: a host that a refusal paused stays paused across the restart.
         let rows = rows::Rows::start(
             of_rows,
@@ -726,6 +750,41 @@ impl Inputs<'_> {
         match (ended, signal) {
             (Ok(Outcome::Paused(_)), Some(how)) => Ok(Outcome::Stopped(how)),
             (ended, _) => ended,
+        }
+    }
+}
+
+impl Inputs<'_> {
+    /// Who says to others what this installation sees, on the connections of `guard` and `table`.
+    fn publisher(
+        &self,
+        store: &Arc<Store>,
+        pg: Coordination,
+        (guard, table): (&Guard, &Table),
+        actors: &flow::Actors,
+        places: Arc<facts::places::Places>,
+    ) -> Publisher<Resolver> {
+        let actors = Arc::clone(actors);
+        let read = move || {
+            let actors = actors.read().unwrap_or_else(PoisonError::into_inner);
+            let is_heard = |a: &flow::Acting| {
+                a.has_live() && a.status().socket == net_status::Socket::Connected
+            };
+            actors.iter().map(|(id, a)| (*id, is_heard(a))).collect()
+        };
+        Publisher {
+            publish: Arc::clone(&self.publish),
+            store: Arc::clone(store),
+            pg,
+            way: Arc::new(Way {
+                guard: guard.clone(),
+                resolver: Arc::clone(&self.resolver),
+                table: table.clone(),
+            }),
+            read: Arc::new(read),
+            own_hosts: self.reach.config.own_hosts.clone(),
+            places,
+            limits: HashMap::new(),
         }
     }
 }
@@ -1608,6 +1667,10 @@ mod tests {
                 auth: false,
             },
             setup: setup_of(&config, &derived),
+            publish: Arc::new(Publish {
+                monitor: None,
+                ranks: None,
+            }),
             tally: tally.clone(),
             handles: &handles,
             resolver: Arc::new(Resolver::new().unwrap()),

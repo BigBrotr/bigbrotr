@@ -201,8 +201,7 @@ fn outward(s: &mut Screen<'_>, doc: &CensusStatusDoc, style: &Style) {
     publications(s, doc, style);
 }
 
-/// What goes out of this installation as a publication: with `-v` whether it is on and its events, then the relays that
-/// no event speaks of, and a row for each relay that it goes to: what it took, what it did not take and why, and what
+/// What goes out of this installation as a publication: with `-v` whether it is on and its events, and a row for each relay that it goes to: what it took, what it did not take and why, and what
 /// waits for its first try.
 fn publications(s: &mut Screen<'_>, doc: &CensusStatusDoc, style: &Style) {
     let n = |v: u64| count(style, v);
@@ -214,24 +213,16 @@ fn publications(s: &mut Screen<'_>, doc: &CensusStatusDoc, style: &Style) {
         }
         return;
     }
-    let [events, acknowledged, waiting, silent] =
-        [p.events, p.acknowledged, p.waiting, p.not_announced].map(Option::unwrap_or_default);
-    let mut lines = Vec::new();
     if style.detail {
-        lines.push(vec![
+        let [events, acknowledged, waiting] =
+            [p.events, p.acknowledged, p.waiting].map(Option::unwrap_or_default);
+        let line = vec![
             "on".to_owned(),
             format!("{} kept", counted(style, events, "event", "events")),
             format!("{} of their sends acknowledged", n(acknowledged)),
             format!("{} waiting", n(waiting)),
-        ]);
-    }
-    if silent > 0 {
-        let silent = counted(style, silent, "active relay", "active relays");
-        let why = "not checked every 2 h, no live socket";
-        lines.push(vec![format!("{silent} not announced: {why}")]);
-    }
-    if !lines.is_empty() {
-        s.row("publish", &lines);
+        ];
+        s.row("publish", &[line]);
     }
     for of in &doc.publish.relays {
         // the URL and the answer are text from strangers (docs/spec/security.md#output)

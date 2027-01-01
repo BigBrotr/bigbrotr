@@ -335,7 +335,7 @@ impl Probe {
     }
 
     /// The address that this host goes out with, as the system picked it for a connection that a canary relay answered
-    /// (docs/spec/nip66.md#announcement).
+    /// (docs/spec/nip66.md#monitor).
     pub(crate) fn egress(&self) -> Option<IpAddr> {
         self.egress
     }

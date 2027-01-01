@@ -234,8 +234,6 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) traffic: Option<TrafficPlan>,
     /// `null` when the file has an error.
     pub(crate) estimate: Option<EstimateDoc>,
-    /// `null` with `enabled = false` in `[census.publish]`, or when the file has an error.
-    pub(crate) publish: Option<PublishPlan>,
     /// `null` with no `[rank] seeds`, or when the file has an error.
     pub(crate) rank: Option<RankPlan>,
     /// What the REQ and NEG-OPEN filters ask for; `null` when the file has an error.
@@ -281,58 +279,6 @@ pub(crate) struct Install {
     pub(crate) changes: Vec<Change>,
     /// `deploy::env::public_name`.
     pub(crate) public_name: Option<String>,
-}
-
-// docs/spec/nip66.md#enable.
-/// The NIP-66 publication of the census.
-#[derive(Debug, Serialize, JsonSchema)]
-pub(crate) struct PublishPlan {
-    /// `[census.publish] key_file`; `null`: `identity_key` signs.
-    pub(crate) key_file: Option<String>,
-    /// The permission bits of the file of the key, as `0600`.
-    pub(crate) key_mode: Option<String>,
-    /// The npub that signs the events.
-    pub(crate) key: String,
-    /// The access mode of the relay interface that serves them; `null`: `[serve] surfaces` has no `"relay"`.
-    pub(crate) served: Option<String>,
-    /// The relays that the census pushes to; `[]`: the relay interface alone serves them.
-    pub(crate) relays: Vec<PublishRelay>,
-    /// The tags of the smallest 30166 of a relay that answered every check.
-    pub(crate) smallest_tags: usize,
-    /// The bytes of the `EVENT` message of it.
-    pub(crate) smallest_bytes: usize,
-    /// The seconds between two 30166 of one relay.
-    pub(crate) report_every_s: i64,
-    /// The active relays of the registry with health `up`, each with a 30166; `null`: the registry was not read.
-    pub(crate) relays_up: Option<u64>,
-    /// The 30166 of a day for them; `null` as `relays_up`.
-    pub(crate) reports_per_day: Option<u64>,
-    /// The checks that the 10166 lists.
-    pub(crate) checks: Vec<String>,
-    /// The events have the extended facts too, as extra tags.
-    pub(crate) extended: bool,
-    /// `[identity] name`, the name of the kind 0; `null`: it has none.
-    pub(crate) name: Option<String>,
-    /// The events have the place of a relay as `g` tags: there is a `[census] geo_database`.
-    pub(crate) places: bool,
-    /// `vantage = "auto"`: the census finds the place of the egress address in `geo_database`.
-    pub(crate) vantage_auto: bool,
-    /// The geohash that the 10166 says; `null`: none, or with `vantage_auto` not known here.
-    pub(crate) vantage: Option<String>,
-}
-
-// docs/spec/nip66.md#size.
-/// One relay of `[census.publish] relays`, with the limits of its stored NIP-11 document.
-#[derive(Debug, Serialize, JsonSchema)]
-pub(crate) struct PublishRelay {
-    #[serde(rename = "relay")]
-    pub(crate) url: String,
-    /// `null`: it states none, or none was read.
-    pub(crate) max_event_tags: Option<u64>,
-    /// `null`: it states none, or none was read.
-    pub(crate) max_message_length: Option<u64>,
-    /// `false`: a limit of it is below the smallest event, so it gets the other events alone.
-    pub(crate) gets_30166: bool,
 }
 
 // docs/spec/config.md#rank.
@@ -768,7 +714,6 @@ impl ConfigCheckDoc {
             hash: checked.hash,
             values: checked.values,
             registry_relays: around.relays,
-            publish: around.publish,
             rank: around.rank,
             memory,
             collect,

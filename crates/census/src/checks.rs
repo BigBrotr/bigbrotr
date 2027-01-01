@@ -80,10 +80,9 @@ use crate::installation::Installation;
 use crate::monitor::{self, Check, Document, NoDocument, Open, Read, ReadEnd, Reader, Subject};
 use crate::nip11::{self, Bad};
 use crate::offset::Offsets;
-use crate::own::Monitor;
 use crate::pacer::Pacer;
 use crate::part::{Parts, Share, Unit, Use};
-use crate::places::{Editions, Looked, Places};
+use crate::places::{Looked, Places};
 use crate::probe::Probes;
 
 mod periodic;
@@ -130,9 +129,6 @@ pub struct Net<R> {
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) coordination: Coordination,
     probe: Option<Signer>,
-    pub(crate) monitor: Option<Monitor>,
-    /// The relays of the assertions that maintain signs; `None`: that publication is off.
-    pub(crate) ranks: Option<Vec<RelayUrl>>,
     /// Between two opens on a host: `HOST_GAP` in the role, `CLI_GAP` in the CLI.
     gap: Duration,
     /// The check of one relay by hand (`Net::by_hand`).
@@ -329,8 +325,6 @@ impl<R> Net<R> {
             clock,
             coordination,
             probe: None,
-            monitor: None,
-            ranks: None,
             gap: CLI_GAP,
             by_hand: false,
             counts: None,
@@ -386,18 +380,6 @@ impl<R> Net<R> {
     /// make none.
     pub fn with_probe(mut self, signer: Option<Signer>) -> Net<R> {
         self.probe = signer;
-        self
-    }
-
-    /// The dialer of a run that publishes with `monitor`; `None`: it signs nothing and sends no own event.
-    pub fn with_publication(mut self, monitor: Option<Monitor>) -> Net<R> {
-        self.monitor = monitor;
-        self
-    }
-
-    /// The dialer of a run that sends the NIP-85 assertions of maintain to `relays`; `None`: it sends none.
-    pub fn with_ranks(mut self, relays: Option<Vec<RelayUrl>>) -> Net<R> {
-        self.ranks = relays;
         self
     }
 
@@ -1185,16 +1167,11 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         })
     }
 
-    /// The `vantage` and the `vantage_asn` of the round that `probe` ended (docs/spec/nip66.md#announcement). An
+    /// The `vantage` and the `vantage_asn` of the round that `probe` ended (docs/spec/nip66.md#monitor). An
     /// address that is not public, behind NAT, says no place. The address goes no further than this.
     pub(crate) fn vantage(&self, probe: &canary::Probe) -> (String, Option<u32>) {
         let public = probe.egress().filter(|ip| self.net.guard.public(*ip));
         self.places.vantage(public)
-    }
-
-    /// The editions of the address databases, as the last round read them.
-    pub(crate) fn editions(&self) -> Editions {
-        self.places.editions()
     }
 
     /// Reads what the checks of the runs before say of this one: into `periodic` the last check of each relay, of the last

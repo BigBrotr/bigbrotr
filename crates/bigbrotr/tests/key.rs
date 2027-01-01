@@ -618,11 +618,12 @@ fn probe_key_stops_the_census() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-// Property (`own_events::enable_rule`): with `[census.publish] enabled = true` a missing key file stops the census with
+// Property (`own_events::enable_rule`): with `[census.publish] enabled = true` a missing key file stops collect with
 // exit 2, the `identity_key` with the command that makes it and the one of `key_file` with its path; with the
-// publication off the census asks for neither. Source of truth: docs/spec/nip66.md#enable, docs/spec/security.md#secrets ("File rules").
+// publication off it asks for neither. Source of truth: docs/spec/nip66.md#enable, docs/spec/security.md#secrets ("File
+// rules").
 #[test]
-fn publish_key_stops_the_census() {
+fn publish_key_stops_collect() {
     let dir = install("publish-rules");
     let relays = "relays = [\"wss://out.example.com\"]\n";
     let own = dir.join("secrets/monitor_key");
@@ -634,7 +635,7 @@ fn publish_key_stops_the_census() {
         for enabled in [true, false] {
             let table = format!("[census.publish]\nenabled = {enabled}\n{relays}{line}");
             config(&dir, "off", &table);
-            let out = role(&dir, "census");
+            let out = role(&dir, "collect");
             let refused = text(&out).contains("configuration invalid");
             assert_eq!(refused, enabled, "{names}: {}", text(&out));
             if enabled {

@@ -172,7 +172,7 @@ fn reads_at_once(release: &Release, made: &mut Made) {
 
 /// Property: `status` says one thing of the record in every container: the line `stored` of each role is that of the
 /// reads, with the number of sightings or the same reason for none. Each container has the password of its own user
-/// alone, and the keys of its role alone: those of collect and maintain do not say what the census publishes, so
+/// alone, and the keys of its role alone: the files of collect and maintain have not those of the census, so
 /// `status census` ends there. Source of truth: it is one installation. Returns the line.
 pub(super) fn one_count_in_each_container(release: &Release) -> String {
     let stored = |service: &str| {

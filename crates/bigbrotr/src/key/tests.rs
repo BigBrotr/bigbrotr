@@ -296,7 +296,7 @@ fn shown_keys(folder: &str) -> ShowDoc {
             line(
                 "identity",
                 Some("identity_key"),
-                &[EXPORT, ("collect", "AUTH"), ("census", "NIP-66")],
+                &[EXPORT, ("collect", "AUTH"), ("collect", "NIP-66")],
             ),
             line("key_file", None, &[]),
             line("probe", Some("probe_key"), &[("census", "write probe")]),

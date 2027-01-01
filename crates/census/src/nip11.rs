@@ -74,7 +74,7 @@ pub struct Facts {
     pub retention: Option<Vec<RetentionEntry>>,
 }
 
-/// The lists of texts that only the NIP-66 events carry (docs/spec/nip66.md#layer-1, #extended), each as the relay
+/// The lists of texts that only the NIP-66 events carry (docs/spec/nip66.md#tags), each as the relay
 /// states it and empty when it states none, or one against a rule. No relay document holds them, so `docs.facts` does
 /// not either: `nip66` reads them from the stored body.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

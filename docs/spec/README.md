@@ -13,7 +13,7 @@ This folder says how the product was designed until 31 December 2026, and it goe
 | [data.md](data.md) | every table and view: DDL, keys, codecs, partitions, compaction, exact counts, sizes (measured), queries |
 | [statistics.md](statistics.md) | the derived statistics tables, the job per insert day, replay rules, releases |
 | [census.md](census.md) | discovery, the seed list, URL rules, aliases, validation, life cycle, checks and their rhythm, write probe, networks, geolocation |
-| [nip66.md](nip66.md) | what is stored and what is published: layer 1 (base tags), layer 2 (outcome tags), the opt-in extended tags, the monitor's own events, examples, the upstream proposal |
+| [nip66.md](nip66.md) | what the installation says of the relays to others: who has an event and when, its tags, what never goes out, how the signed events are sent; and the facts that are asked once a day |
 | [nip85.md](nip85.md) | the NIP-85 assertions of the ranking: the derived service key, the tags and their counts, the floor set, signing on change, served and pushed as own events |
 | [config.md](config.md) | `bigbrotr.toml`: the rule of a default and every default with its reason, the line between `init` and the file (the four questions, the flags), every table and key, levels and the `encrypted` storage group, prune and keep, constants, `config check`, five example files |
 | [cli.md](cli.md) | every command: grammar, flags, output, JSON contract, exit codes |
@@ -61,7 +61,7 @@ Every version mark is 1 until `1.0.0`. Before it a change edits the definition o
 | check definition | `checks.method` ([census.md#checks](census.md#checks)) | `(?:census\|collect)-v(\d+)` |
 | alias method | `relay.alias_method` ([census.md#alias-test](census.md#alias-test)) | `live-v(\d+)` |
 | search analyzer | the index and query analysis ([api.md#search](api.md#search)) | `[Aa]nalyzer(?:[ _]\|::)v(\d+)` |
-| NIP-66 extended format | the label `bigbrotr-1` ([nip66.md#extended](nip66.md#extended)) | `bigbrotr-(\d+)` |
+| The own tags of a NIP-66 event | the label `bigbrotr-1` ([nip66.md#own-tags](nip66.md#own-tags)) | `bigbrotr-(\d+)` |
 | rank algorithm | `rank_runs.algorithm` and the NIP-85 service key ([nip85.md#service-key](nip85.md#service-key)) | `algorithm (\d+)`, `ALGORITHM: u8 = (\d+)` |
 
 The schema follows the same rule: each engine has one file of its tables, which a schema change edits in place until the tag `1.0.0` ([data.md#fold](data.md#fold)); `statistics.sql`, which makes the tables of ClickHouse that can be counted again ([data.md#statistics-file](data.md#statistics-file)), `views.sql`, which makes the views ([data.md#views-file](data.md#views-file)), and `access.sql`, which makes the users and their rights ([data.md#access-file](data.md#access-file)), are edited in place always.

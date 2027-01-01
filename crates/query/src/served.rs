@@ -93,7 +93,7 @@ impl Query {
             return Ok(Vec::new());
         }
         let mut signers = self.coordination.lock().await.own_signers().await?;
-        signers.retain(|s| s.is_served && self.own.contains(&s.publication));
+        signers.retain(|s| self.own.contains(&s.publication));
         Ok(signers)
     }
 

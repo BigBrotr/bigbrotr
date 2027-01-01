@@ -706,17 +706,16 @@ async fn own_event_send_cascades() {
 
 // Property: who signs costs a few pages however many events a key has signed, also before the engine has statistics of the
 // table, and so does a read by keys that are in no row: with two keys the planner takes each for half of the table, and a read
-// that hopes for a first row reads it whole for each key. Of the monitor the key with the announcement is served, the one
-// of the probe is not. Source of truth: the pages that the engine counts, against the about 1,000 of this table.
+// that hopes for a first row reads it whole for each key. Source of truth: the pages that the engine counts, against the
+// about 1,000 of this table.
 #[tokio::test]
 async fn a_read_by_keys_costs_no_table() {
     let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     let fill = "INSERT INTO own_events (publication, pubkey, addr, id, kind, created_at, event) \
-                  SELECT p, decode(repeat(key, 32), 'hex'), CASE n WHEN 1 THEN '10166:' ELSE concat('30382:', n) END, \
+                  SELECT p, decode(repeat(key, 32), 'hex'), concat('30382:', n), \
                          sha256(convert_to(concat(key, n), 'UTF8')), 30382, n, 'x'::bytea \
-                  FROM generate_series(1, 30000) AS n, (VALUES ('nip66', 'aa'), ('nip85', 'bb')) AS of (p, key) \
-                  UNION ALL SELECT 'nip66', decode(repeat('cc', 32), 'hex'), '0:', sha256('probe'), 0, 1, 'x'::bytea";
+                  FROM generate_series(1, 30000) AS n, (VALUES ('nip66', 'aa'), ('nip85', 'bb')) AS of (p, key)";
     pg.batch_execute(fill).await.unwrap();
     let pages = async || {
         // the engine counts for others at the end of this statement
@@ -726,15 +725,13 @@ async fn a_read_by_keys_costs_no_table() {
                    FROM pg_statio_user_tables WHERE relname = 'own_events'";
         pg.query_one(sql, &[]).await.unwrap().get::<_, i64>(0)
     };
-    let signer = |publication, key, is_served| Signer {
+    let signer = |publication, key| Signer {
         pubkey: id(key),
         publication,
-        is_served,
     };
     let every = [
-        signer(Publication::Nip66, 0xaa, true),
-        signer(Publication::Nip85, 0xbb, true),
-        signer(Publication::Nip66, 0xcc, false),
+        signer(Publication::Nip66, 0xaa),
+        signer(Publication::Nip85, 0xbb),
     ];
     let mut at = pages().await;
     for statistics in ["none", "fresh"] {
@@ -1031,8 +1028,8 @@ async fn rank_run_is_never_reused() {
 // the caller gives it: due at the time of the next try and not one second before, given up at send_until, never for an
 // event with no end; only to the relay and of the publication that the caller names, at most limit, the newest event
 // first, and of two made in one second the one with the lower id. The
-// count of tries stops at 32,767. send_to adds the sends to the relays that have none, due at once, and leaves the
-// others as they are; times gives the created_at of each event of the kind. Source of truth: the delivery rules of
+// count of tries stops at 32,767. route adds the sends of an event with no end to the relays that have none, due at once, and
+// leaves the others as they are; times gives the created_at of each event of the kind. Source of truth: the delivery rules of
 // docs/spec/nip66.md#own-events and the times written here.
 #[tokio::test]
 async fn own_event_sends_are_due() {
@@ -1105,9 +1102,9 @@ async fn own_event_sends_are_due() {
     }
     let late = now + 28_800;
     assert_eq!(due(late, 9).await, ["3 x 32767"]);
-    for (b, added) in [(3, 1), (3, 0), (9, 0)] {
-        let more = own_events::send_to(pg, &id(b), &relays).await.unwrap();
-        assert_eq!(more, added);
+    for came in [1, 0] {
+        let routed = own_events::route(pg, Publication::Nip66, &relays).await;
+        assert_eq!(routed.unwrap(), (came, 0));
     }
     assert_eq!(due(late, 9).await, ["3 x 32767", "3 y 0"]);
 

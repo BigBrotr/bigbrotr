@@ -343,8 +343,8 @@ impl File {
             self.errors.push(f);
         }
         if publish.enabled && !config.names_relays() {
-            let message = "enabled = true in [census.publish], and relays = [] in [collect] names no relay: the census \
-                           measures none, so this publication has nothing to say and signs no event";
+            let message = "enabled = true in [census.publish], and relays = [] in [collect] names no relay: none is \
+                           checked, so this publication has nothing to say of any";
             self.warn(enabled, "publish-relays", message.into());
         }
         if publish.enabled
@@ -373,7 +373,7 @@ impl File {
                 "collect",
                 "AUTH",
             ),
-            (publish.enabled, enabled, signer, own, "census", "NIP-66"),
+            (publish.enabled, enabled, signer, own, "collect", "NIP-66"),
             (
                 config.census.write_probe,
                 "census.write_probe",

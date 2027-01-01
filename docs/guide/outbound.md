@@ -14,8 +14,8 @@ For your own file `./bigbrotr config check` says under `exposed` what others can
 | A look at whether the network of this host works | when you collect from fewer than 9 relays: also some of the list that comes with the program | nobody | the census does it, every 5 minutes | on |
 | The same reads over Tor | relays with an `.onion` address, through the Tor network | nobody | `"tor"` in `networks` under `[collect]` | off |
 | A login (NIP-42) | a relay that asks for one | the identity key; for the test event below its own key | `auth = "on"` under `[collect]`; the test event logs in by itself | off |
-| A test event, once a day, to see whether a relay stores it | each relay that is tested; the profile of its key, only to the relays of `[census.publish]` | the probe key | `write_probe = true` under `[census]` | off |
-| What it measured of each relay (NIP-66), with the profile and the relay list of the key | the relays of `relays` under `[census.publish]` | the identity key, or the file of `key_file` | `enabled = true` under `[census.publish]` | off |
+| A test event, once a day, to see whether a relay stores it | each relay that is tested | the probe key | `write_probe = true` under `[census]` | off |
+| What it sees of each relay (NIP-66), with the profile and the relay list of the key | the relays of `relays` under `[census.publish]` | the identity key, or the file of `key_file` | `enabled = true` under `[census.publish]` | off |
 | The ranking of keys (NIP-85), with the profile of the key | the relays of `relays` under `[rank.publish]` | a key of its own for each list of seeds | `enabled = true` under `[rank.publish]`, with `[rank] seeds` | off |
 | Messages when something is wrong, and the sign of life | the URLs that you wrote | nobody | the files `secrets/notify_url` and `secrets/heartbeat_url` | off |
 | The backup | your folder or object store | nobody | `BIGBROTR_BACKUP_URL` in `.env` | off |

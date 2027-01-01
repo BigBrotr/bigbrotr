@@ -55,7 +55,7 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[census.publish] enabled` | `false` | P12: no writes to Nostr without a key and an explicit setting | — |
 | `[census.publish] relays` | `[]` | the program never chooses where to publish; empty: served only, by the relay interface | — |
 | `[census.publish] key_file` | unset: the identity key | one name per installation on the network | — |
-| `[census.publish] extended` | `false` | the extended facts have no known reader on public relays; the published events stay small | — |
+| `[census.publish] extended` | `false` | no effect ([nip66.md#own-tags](nip66.md#own-tags)) | — |
 | `[census.publish] vantage` | `"auto"`: the 2-character geohash of the egress address from `geo_database`; none when the address is private or no database is given | NIP-66 gives the 10166 `g` so that readers can read the RTT values; 2 characters (about 1,250 × 625 km) name a region, not a house | start value (the length) |
 | `[rank] seeds` | `[]`: no ranking | a personalized rank is a point of view; the program never chooses whose | — |
 | `[rank.publish] enabled` | `false` | P12: no event signed for the network without a key and an explicit setting | — |
@@ -409,7 +409,7 @@ The name of the installation in notifications (the `instance` field) is `[identi
 
 A document and an export folder name the installation by `[identity] name` only, and by `null` when it is not set: `BIGBROTR_INSTANCE` is the name of a folder on the operator's disk and does not leave the machine. The second name of the source is the public part of the identity key ([census.md#keys](census.md#keys)). `bigbrotr config env` is its one writer: at each run it reads `secrets/identity_key` and writes the public part as the line `BIGBROTR_IDENTITY_NPUB` inside the marked block of `.env` ([deploy.md#compose](deploy.md#compose)); with no key file the block has no such line. `init`, `bigbrotr key new identity` and `bigbrotr key import identity` run it, and a restore runs it after the kept key is copied in ([deploy.md#restore](deploy.md#restore), step 5), so the line never names a key that was thrown away. The read commands and serve name the installation from this line, without the key file, which only the roles that sign hold ([security.md#secrets](security.md#secrets)). `export` does not read the line: it takes `source.npub` from the key file that signs its manifest ([data.md#export](data.md#export)).
 
-When NIP-66 publishing is on, the identity key publishes a kind 0: `name` and `nip05` when set, and an `about` line made from the version and `contact` ([nip66.md#monitor-identity](nip66.md#monitor-identity)). Without `[identity]` the kind 0 has no `name` (P12: no name is invented), and `config check` prints the line `relays see  bigbrotr/<version> (+https://bigbrotr.com/operators), no operator contact` ([config check](#config-check)).
+When NIP-66 publishing is on, the identity key publishes a kind 0: `name` and `nip05` when set, and an `about` line made from the version and `contact` ([nip66.md#monitor](nip66.md#monitor)). Without `[identity]` the kind 0 has no `name` (P12: no name is invented), and `config check` prints the line `relays see  bigbrotr/<version> (+https://bigbrotr.com/operators), no operator contact` ([config check](#config-check)).
 
 <a id="census"></a>
 ## [census]
@@ -428,11 +428,11 @@ Census reads `[collect] relays` and `networks` to know what to measure; there is
 
 | Key | Type | Meaning | From |
 |---|---|---|---|
-| `enabled` | boolean | publish NIP-66 events (10166, 30166) signed with the identity key | v0.5 |
-| `relays` | array of URLs | where 10166, 30166 and the monitor's relay list go; empty: served only, by the relay interface | v0.5 |
+| `enabled` | boolean | publish what this installation sees of the relays (NIP-66). Relays are found and checked also when this is off | v0.5 |
+| `relays` | array of URLs | the relays that get these events; empty: they are in our own relay alone, and nothing goes to a relay that the user did not name | v0.5 |
 | `key_file` | path | `"/run/secrets/<name>"`, the file `secrets/<name>` ([deploy.md#secrets](deploy.md#secrets)): publish with this key in place of the identity key, for a user who already publishes NIP-66 under an existing key | v0.5 |
-| `extended` | boolean | also publish the extended facts as extra tags; the monitor's own 10166 then carries one tag that names the format and its documentation URL ([nip66.md](nip66.md)) | v0.5 |
-| `vantage` | string: `"auto"`, a 2-character geohash, or `""` | the `g` tag of the monitor's own 10166 and the `vantage` of each `rounds` row: where this installation measures from ([nip66.md#announcement](nip66.md#announcement)); `""` leaves it out of both. `config check` prints the value in force when publication is on | v0.5 |
+| `extended` | boolean | no effect: all facts go out ([nip66.md#own-tags](nip66.md#own-tags)). It goes with the next form of the settings | v0.5 |
+| `vantage` | string: `"auto"`, a 2-character geohash, or `""` | the `g` tag of the monitor's own 10166 and the `vantage` of each `rounds` row: where this installation measures from ([nip66.md#monitor](nip66.md#monitor)); `""` leaves it out of both. `config check` prints the value in force when publication is on | v0.5 |
 
 Keys: the identity key (`BIGBROTR_IDENTITY_KEY_FILE`) is the installation's one name. It signs NIP-66 when publishing is on and answers AUTH when `auth = "on"`; `init` makes it from v0.3; `export` signs `MANIFEST.sig` with it from v0.4 ([data.md#export](data.md#export)), and the roles use it from v0.5 (AUTH and publication); `bigbrotr key new identity` makes a new one. The probe key (`BIGBROTR_PROBE_KEY_FILE`) is separate and made only when the write probe is turned on (`bigbrotr key new probe`): a relay that allow-lists the monitor would otherwise answer "open" to the probe. One separation rule: the probe key is never the identity key and never the `key_file` key; `config check` refuses the same key in two of these roles. The key file format is in [census.md#keys](census.md#keys). `bigbrotr key show` prints both npubs and the roles that use them ([cli.md](cli.md)).
 
@@ -651,7 +651,7 @@ All factors are estimates or start values: 464 KiB per socket is a formula, its 
 | `allowed_origins` | array of origins | the origins whose pages may send a token or a cookie, and any origin in `private` mode; an anonymous `GET` in `public` mode answers `*` without it ([api.md#access](api.md#access)) | v0.6 |
 | `trusted_proxies` | array of addresses or CIDR blocks | proxies whose `X-Forwarded-For` serve believes, besides the `edge` subnet without its gateway address; the quotas go by the rightmost address of `X-Forwarded-For` that is not a trusted peer. One rule: [security.md#public-mode](security.md#public-mode). A block with the prefix 0 is refused, because each client could then name itself another address; so is a block whose address has bits after its prefix, and the error writes the block | v0.6 |
 | `surfaces` | array of `"web"`, `"api"`, `"relay"`, at least one | which read surfaces serve opens; the files of a page are in every serve, because the page of an error loads them | v0.6 (`web`, `api`), v0.9 (`relay`) |
-| `url` | a `ws` or `wss` URL, or absent | the public URL of the relay interface, for example `wss://observatory.example.org/relay`; empty: none. serve checks the `relay` tag of a NIP-42 answer against it. With no `url` no client can prove its key: nobody gets an event of the restricted kinds from the relay ([api.md#restricted-events](api.md#restricted-events)), and in `private` mode no key of the tokens file opens it; a token still does. The line `relay` of `config check` says so; census and collect keep it out of the registry and of collection, as `relay discover` does ([census.md#sources](census.md#sources)); the kind 10002 of the monitor key names it ([nip66.md#monitor-identity](nip66.md#monitor-identity)). No role opens a connection to it, also when an old row of the registry has it, and `relay add` rejects it. `config check` refuses a value that the URL rules refuse and a list of relays that holds the `url`, and warns when `"relay"` is a surface in `public` mode with no `url`. Read by serve, census and collect ([How a change is applied](#reload)) | v0.9 |
+| `url` | a `ws` or `wss` URL, or absent | the public URL of the relay interface, for example `wss://observatory.example.org/relay`; empty: none. serve checks the `relay` tag of a NIP-42 answer against it. With no `url` no client can prove its key: nobody gets an event of the restricted kinds from the relay ([api.md#restricted-events](api.md#restricted-events)), and in `private` mode no key of the tokens file opens it; a token still does. The line `relay` of `config check` says so; census and collect keep it out of the registry and of collection, as `relay discover` does ([census.md#sources](census.md#sources)); the kind 10002 of the monitor key names it ([nip66.md#monitor](nip66.md#monitor)). No role opens a connection to it, also when an old row of the registry has it, and `relay add` rejects it. `config check` refuses a value that the URL rules refuse and a list of relays that holds the `url`, and warns when `"relay"` is a surface in `public` mode with no `url`. Read by serve, census and collect ([How a change is applied](#reload)) | v0.9 |
 
 <a id="access-modes"></a>
 ### Access modes
@@ -1341,7 +1341,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # enabled = false                    # publish NIP-66 with the identity key; pushed to relays below
 # relays = []
 # key_file = ""                      # empty: the identity key (bigbrotr key show)
-# extended = false                   # also publish the extended facts as extra tags
+# extended = false                   # no effect: all facts go out
 # vantage = "auto"                   # g of the 10166: from your egress address; "u0" by hand; "" for none
 
 [rank]

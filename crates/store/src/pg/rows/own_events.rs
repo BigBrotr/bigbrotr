@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::time::SystemTime;
 
 use bigbrotr_core::Event;
-use bigbrotr_core::url::canonical;
+use bigbrotr_core::nip66::relays_in;
 use serde::Deserialize;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{GenericClient, Row};
@@ -19,7 +19,7 @@ text_enum! {
     /// What an own event belongs to: the relays it goes to, and what a relay refuses together
     /// (docs/spec/nip66.md#own-events).
     Publication {
-        /// The monitor: signed by the census with `identity_key` or `key_file`, and the kind 0 of the probe key.
+        /// What is seen of the relays: signed by collect with `identity_key` or the key of `key_file`.
         Nip66 = "nip66",
         /// The ranks: signed by maintain with the service key of a view.
         Nip85 = "nip85",
@@ -83,21 +83,14 @@ pub enum Try {
     Again(SystemTime),
 }
 
-/// Whether `event` names a relay by a secret path, in one of the tags in which an own event names a relay: the `d` of a
-/// 30166, the `r` of a 10002, the `relay` of a 62.
+/// Whether `event` names a relay by a secret path.
 fn names_secret(event: &[u8]) -> bool {
     #[derive(Deserialize)]
     struct Tags {
         tags: Vec<Vec<String>>,
     }
-    let names = |tag: &Vec<String>| match tag.as_slice() {
-        [name, url, ..] => {
-            matches!(name.as_str(), "d" | "r" | "relay")
-                && canonical(url).is_ok_and(|relay| relay.secret_path())
-        }
-        _ => false,
-    };
-    serde_json::from_slice::<Tags>(event).is_ok_and(|event| event.tags.iter().any(names))
+    let event = serde_json::from_slice::<Tags>(event);
+    event.is_ok_and(|event| relays_in(&event.tags).any(|relay| relay.secret_path()))
 }
 
 /// Puts `e` as the one event of its key and address, with one send that is due now for each of `relays`. The event
@@ -294,24 +287,6 @@ pub async fn times(
     .iter()
     .map(|r| Ok((get(r, 0, at)?, get(r, 1, at)?)))
     .collect()
-}
-
-/// Gives the event `id` a send that is due now to each of `relays` that it has none to: a relay that the user listed
-/// after the event was signed. Returns their number.
-pub async fn send_to(
-    c: &impl GenericClient,
-    id: &[u8; 32],
-    relays: &[String],
-) -> Result<u64, Error> {
-    c.execute(
-        "INSERT INTO own_event_send (event, relay_url, publication, created_at) \
-           SELECT DISTINCT e.id, u.relay, e.publication, e.created_at \
-           FROM own_events e, unnest($2::text[]) AS u(relay) WHERE e.id = $1 \
-         ON CONFLICT DO NOTHING",
-        &[&&id[..], &relays],
-    )
-    .await
-    .map_err(pg_error("add the sends of an own event"))
 }
 
 /// Makes `relays` the relays of `publication`: each of its events gets a send that is due now to each of them that it has
@@ -521,9 +496,6 @@ pub struct Signer {
     pub pubkey: [u8; 32],
     /// A key signs for one alone (docs/spec/security.md#secrets).
     pub publication: Publication,
-    /// Whether a relay serves its events: of the monitor only those of the key that announced itself, as every monitor does
-    /// (docs/spec/nip66.md#announcement). So the kind 0 of the probe key is in no answer.
-    pub is_served: bool,
 }
 
 /// The keys that signed an own event, in their order. They are few and their events many, so it steps through the index
@@ -534,9 +506,7 @@ pub async fn signers(c: &impl GenericClient) -> Result<Vec<Signer>, Error> {
         "WITH RECURSIVE k(key) AS ( \
            (SELECT pubkey FROM own_events ORDER BY pubkey LIMIT 1) UNION ALL \
            SELECT (SELECT pubkey FROM own_events WHERE pubkey > key ORDER BY pubkey LIMIT 1) FROM k WHERE key IS NOT NULL) \
-         SELECT o.pubkey, o.publication, o.publication <> 'nip66' \
-                  OR EXISTS (SELECT FROM own_events a WHERE a.pubkey = o.pubkey AND a.addr = '10166:') \
-         FROM k CROSS JOIN LATERAL \
+         SELECT o.pubkey, o.publication FROM k CROSS JOIN LATERAL \
            (SELECT pubkey, publication FROM own_events WHERE pubkey = key ORDER BY addr LIMIT 1) AS o ORDER BY o.pubkey",
         &[],
     )
@@ -547,7 +517,6 @@ pub async fn signers(c: &impl GenericClient) -> Result<Vec<Signer>, Error> {
         Ok(Signer {
             pubkey: get::<Id>(r, 0, at)?.0,
             publication: get(r, 1, at)?,
-            is_served: get(r, 2, at)?,
         })
     })
     .collect()

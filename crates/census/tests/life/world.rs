@@ -16,8 +16,6 @@ use bigbrotr_census::epochs::Epochs;
 use bigbrotr_census::installation::Installation;
 use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_census::monitor::{Check, Open, Read, ReadEnd, Subject};
-use bigbrotr_census::nip66::Publish;
-use bigbrotr_census::own::Monitor;
 use bigbrotr_census::places::{Places, Vantage};
 
 use bigbrotr_core::RelayId;
@@ -116,8 +114,7 @@ pub(crate) struct World {
     pub(crate) canaries: Canaries,
     /// The canary of the next census that starts; `None`: `canaries` as `[census] canary`.
     pub(crate) canary: Option<Canary<Hosts>>,
-    /// The key and the settings of the publication of the next census that starts, and the key of its write probe.
-    pub(crate) publish: Option<(u8, Publish)>,
+    /// The key of the write probe of the next census that starts.
     pub(crate) probe: Option<u8>,
     /// The key under which the next census that starts learns the pace of the installation.
     pub(crate) learns: Option<u32>,
@@ -161,7 +158,6 @@ impl World {
             metrics: CensusMetrics::default(),
             canaries: Canaries::spawn().await,
             canary: None,
-            publish: None,
             probe: None,
             learns: None,
             of: STILL,
@@ -287,11 +283,7 @@ impl World {
         let of = self.of;
         let held = cycle::start(&store, &self.clock, of).await.unwrap();
         let signer = |key: u8| Signer::from_secret([key; 32]).unwrap();
-        let publish = self.publish.clone();
-        let publishes = publish.is_some();
-        let monitor = publish.map(|(key, publish)| Monitor::new(signer(key), publish));
-        let net = self.dialer().await.with_publication(monitor);
-        let mut net = net.with_probe(self.probe.map(signer));
+        let mut net = self.dialer().await.with_probe(self.probe.map(signer));
         if let Some(key) = self.learns {
             net = net.in_role(true).with_learned_pace(key);
         }
@@ -310,12 +302,8 @@ impl World {
         let (stop, stopped) = oneshot::channel::<()>();
         let (clock, metrics) = (self.clock.clone(), self.metrics.clone());
         let task = tokio::spawn(async move {
-            let place = match publishes {
-                true => Vantage::Cell("u0".to_owned()),
-                false => Vantage::Off,
-            };
-            let mut checks =
-                Checks::new(&net, of, None).with_places(Places::new(None, None, place));
+            let places = Places::new(None, None, Vantage::Off);
+            let mut checks = Checks::new(&net, of, None).with_places(places);
             Box::pin(cycle::rounds(
                 &store,
                 &held,

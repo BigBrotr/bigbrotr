@@ -1,6 +1,6 @@
 //! What the address databases of the user say (docs/spec/census.md#geo): the `net` and `geo` checks of the addresses
 //! that a round saw, their `ip_info` rows, and the place that this census measures from
-//! (docs/spec/nip66.md#announcement).
+//! (docs/spec/nip66.md#monitor).
 //!
 //! A check runs once per address and edition: an address that has its row in this edition, in this run or stored
 //! before, is not looked up again. The two databases are files in the MaxMind DB format that the user can replace at
@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::CheckStatus;
+use bigbrotr_core::nip66::geohash;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_net::addr::Table;
 use bigbrotr_store::Store;
@@ -28,7 +29,7 @@ use serde::Deserialize;
 use crate::Error;
 use crate::monitor::{METHOD, address};
 
-/// The characters of the vantage: a cell of about 1,250 by 625 km (start value, docs/spec/nip66.md#announcement).
+/// The characters of the vantage: a cell of about 1,250 by 625 km (start value, docs/spec/nip66.md#monitor).
 const VANTAGE_CHARS: usize = 2;
 
 /// `[census.publish] vantage`: what the `rounds` rows say of the place that this census measures from.
@@ -41,13 +42,6 @@ pub enum Vantage {
     Cell(String),
     /// Neither a place nor an AS number.
     Off,
-}
-
-/// The edition of each address database, by name; `None` without the database.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Editions {
-    pub(crate) asn: Option<String>,
-    pub(crate) geo: Option<String>,
 }
 
 /// The address databases of a census run and its vantage.
@@ -221,15 +215,6 @@ impl Places {
         };
         let asn = self.of(CheckKind::Net, egress);
         (cell, asn.and_then(|found| asn_of(&found)))
-    }
-
-    /// The editions that the last round read.
-    pub(crate) fn editions(&self) -> Editions {
-        let name = |kind| self.edition(kind).map(|e| e.name.clone());
-        Editions {
-            asn: name(CheckKind::Net),
-            geo: name(CheckKind::Geo),
-        }
     }
 
     fn edition(&self, kind: CheckKind) -> Option<&Edition> {
@@ -410,44 +395,4 @@ fn no_database(kind: CheckKind, rows: &[CheckRow]) -> Vec<CheckRow> {
             row
         })
         .collect()
-}
-
-/// The geohash of `chars` characters whose cell holds the place: base 32, 5 bits a character, the longitude first.
-pub(crate) fn geohash(lat: f64, lon: f64, chars: usize) -> String {
-    const ALPHABET: &[u8; 32] = b"0123456789bcdefghjkmnpqrstuvwxyz";
-    let mut cell = [(-180.0, 180.0, lon), (-90.0, 90.0, lat)];
-    let mut out = String::with_capacity(chars);
-    let mut axis = 0;
-    for _ in 0..chars {
-        let mut letter = 0;
-        for _ in 0..5 {
-            let (low, high, value) = &mut cell[axis];
-            let middle = f64::midpoint(*low, *high);
-            let upper = *value >= middle;
-            *(if upper { low } else { high }) = middle;
-            letter = letter * 2 + usize::from(upper);
-            axis = 1 - axis;
-        }
-        out.push(char::from(ALPHABET[letter]));
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Property: the geohash of a place, at each precision a prefix of the longer one, also at the ends of the globe.
-    // Source of truth: the example of the geohash of Jutland, 57.64911 10.40744 (`u4pruydqqvj`), and the corners of the
-    // base-32 grid.
-    #[test]
-    fn geohashes() {
-        let whole = "u4pruydqqvj";
-        for chars in 0..=whole.len() {
-            assert_eq!(geohash(57.64911, 10.40744, chars), whole[..chars]);
-        }
-        assert_eq!(geohash(-90.0, -180.0, 2), "00");
-        assert_eq!(geohash(90.0, 180.0, 2), "zz");
-        assert_eq!(geohash(0.0, 0.0, 2), "s0");
-    }
 }

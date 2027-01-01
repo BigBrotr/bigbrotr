@@ -12,8 +12,6 @@ use bigbrotr_census::canary::{Canary, Pools};
 use bigbrotr_census::checks::Net;
 use bigbrotr_census::discover::Options;
 use bigbrotr_census::installation::Installation;
-use bigbrotr_census::nip66::{Limits, Publish};
-use bigbrotr_census::own::Monitor;
 use bigbrotr_census::places::Places;
 use bigbrotr_census::{cycle, status};
 use bigbrotr_core::Level;
@@ -40,7 +38,7 @@ use crate::config::seeds::Seeds;
 use crate::config::{self, Config, Directory, Relays, Service};
 use crate::heartbeat::{ANSWER_WAIT, Heartbeat};
 use crate::host::{Resolver, Signals, Stopped, engine_addresses, no_address, starts, tor_proxy};
-use crate::key::{KeyFile, Keys};
+use crate::key::KeyFile;
 use crate::login::User;
 use crate::machine;
 
@@ -87,8 +85,6 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     }
     let list = first_relays(seeds.as_ref(), &config.relays);
     let probe = keys.take(KeyFile::Probe);
-    let monitor = monitor(&config, &mut keys);
-    let ranks = ranks(&config);
     let key = config.new_connections_per_second;
     let gap = census_gap(key);
     let validate = matches!(config.relays, Relays::Discovered);
@@ -187,9 +183,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 .in_role(config.collects())
                 .with_own_hosts(config.own_hosts.clone())
                 .with_learned_pace(key)
-                .with_probe(probe)
-                .with_publication(monitor)
-                .with_ranks(ranks);
+                .with_probe(probe);
             let (clean, stopped) = oneshot::channel();
             let (every, engines) = (Every::new(), handles.store.engines.clone());
             let heartbeat = tokio::spawn(heartbeat.run(every, engines, stopped));
@@ -241,43 +235,6 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             }
         })
     })
-}
-
-/// The NIP-66 publication of the file: `None` without `[census.publish] enabled = true`, also with a key in place. Its
-/// key is that of `key_file`, or else the identity key; `config::start` refuses a file whose key it cannot read.
-fn monitor(config: &Config, keys: &mut Keys) -> Option<Monitor> {
-    let on = config.publish.enabled.then_some(&config.publish)?;
-    let file = match on.key_file {
-        Some(_) => KeyFile::Publish,
-        None => KeyFile::Identity,
-    };
-    keys.take(file)
-        .map(|signer| Monitor::new(signer, publish(config)))
-}
-
-/// The relays of the NIP-85 publication; `None`: it is off. maintain signs it, and its key is not here.
-fn ranks(config: &Config) -> Option<Vec<RelayUrl>> {
-    let publish = &config.rank.publish;
-    publish.enabled.then(|| publish.relays.clone())
-}
-
-/// What the file gives the events. The limits of each relay, the editions and the vantage come with the rounds.
-pub(crate) fn publish(config: &Config) -> Publish {
-    let (publish, identity, census) = (&config.publish, &config.identity, &config.census);
-    Publish {
-        relays: publish
-            .relays
-            .iter()
-            .map(|url| (url.clone(), Limits::default()))
-            .collect(),
-        served_at: config.serve.relay().cloned(),
-        extended: publish.extended,
-        write_probe: census.write_probe,
-        name: identity.name.clone(),
-        nip05: identity.nip05.clone(),
-        contact: identity.contact.clone(),
-        ..Publish::default()
-    }
 }
 
 /// The address databases of the file and the place that the rounds are measured from.
@@ -334,8 +291,6 @@ pub(crate) fn outward(config: &config::Config) -> status::Outward {
     status::Outward {
         probe: config.census.write_probe,
         publish: config.publish.enabled,
-        collects: config.collects(),
-        own_hosts: config.own_hosts.clone(),
     }
 }
 
@@ -353,7 +308,7 @@ pub(crate) async fn document(
         .census_status(measured, networks, clock::now(), false)
         .await?;
     let as_of = clock::now_ms();
-    let beside = status::beside(&store, &read, pools, (&outward, measured), as_of).await?;
+    let beside = status::beside(&store, &read, pools, &outward, as_of).await?;
     let measures = !matches!(measured, lookup::Relays::List(list) if list.is_empty());
     Ok(move |verdict| status::document(&read, &beside, measures, verdict, as_of))
 }

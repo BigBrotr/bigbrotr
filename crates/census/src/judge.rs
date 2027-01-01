@@ -85,8 +85,6 @@ struct Known {
     since_ms: i64,
     /// `at` of the newest row of its state log: each later change comes after it.
     logged: Option<SystemTime>,
-    /// The last round of the relay that this census judged.
-    last: Option<Round>,
 }
 
 /// `relay`, the relay `id`, after `slice`, its rounds in it and its changes, both in the order of `at`. Pure: the rule
@@ -158,8 +156,7 @@ impl Rule403 {
 /// 403 rule begins, renews or ends, and how the relays that were `up` before it did.
 #[derive(Debug, Default)]
 pub struct Decision {
-    /// With its last round of the slice, when it has one.
-    after: HashMap<RelayId, (Relay, Option<Round>)>,
+    after: HashMap<RelayId, Relay>,
     judged: Vec<Judged>,
     /// Until when the word of each relay with evidence, or with a check that a pause left out, holds.
     holds: Vec<Holds>,
@@ -415,7 +412,7 @@ impl Judge {
                     until: system_time(at_ms) + self.holds(k.host, after.health),
                 });
             }
-            out.after.insert(id, (after, rounds.last().copied()));
+            out.after.insert(id, after);
             out.judged.extend(judged);
         }
         // Two relays of one host can say the opposite in one round: the later one holds.
@@ -438,7 +435,7 @@ impl Judge {
             rules,
             ..
         } = decision;
-        for (id, (relay, _)) in &after {
+        for (id, relay) in &after {
             let since = relay.refused_since_ms.map(system_time);
             if self.known.get(id).is_some_and(|k| k.refused_since != since) {
                 lock.refused_since(*id, since).await.map_err(Error::Store)?;
@@ -459,10 +456,9 @@ impl Judge {
         if !holds.is_empty() {
             lock.hold(&holds).await.map_err(Error::Store)?;
         }
-        for (id, (relay, last)) in after {
+        for (id, relay) in after {
             if let Some(k) = self.known.get_mut(&id) {
                 k.relay = relay;
-                k.last = last.or(k.last);
             }
         }
         for (j, result) in judged.iter().zip(written) {
@@ -493,17 +489,6 @@ impl Judge {
         self.known
             .get(&relay)
             .map_or(Health::Unknown, |k| k.relay.health)
-    }
-
-    /// Forgets the last round of each relay, so no 30166 rests on it.
-    pub(crate) fn forget(&mut self) {
-        self.known.values_mut().for_each(|k| k.last = None);
-    }
-
-    /// The last round of `relay` that was judged: what its 30166 rests on (docs/spec/nip66.md#rules, G1). `None`: this
-    /// census has judged none since it started, or since another writer changed the relay.
-    pub fn last(&self, relay: RelayId) -> Option<Round> {
-        self.known.get(&relay)?.last
     }
 }
 
@@ -548,7 +533,6 @@ fn known(r: &CensusRelay, h: Option<&LogHead>, floor: i64) -> Known {
         state_at: r.state_at,
         since_ms,
         logged: h.and_then(|h| h.newest.as_ref()).map(|c| c.at),
-        last: None,
     }
 }
 
