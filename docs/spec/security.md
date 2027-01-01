@@ -137,20 +137,20 @@ Threat: event content, tags, profile names, NIP-11 fields and relay URLs are wri
 
 Rules:
 
-- Templates auto-escape every value (`askama`). No template marks outside data as safe. Event content is plain text, always.
+- The one printer of the pages escapes every text (`crates/pages`). Event content is plain text, always.
 - Links are shown as text and never made clickable or fetched. No remote image, avatar, font or script: the avatar is generated from the pubkey. NIP-05 is shown as written and never fetched. The page never sends a request to another host.
 - Content over 4 KB is cut, with "show all" on its own URL. The signed event and NIP-11 documents are shown as escaped JSON text.
 - Bidirectional and invisible Unicode controls (U+202A to U+202E, U+2066 to U+2069, U+200B to U+200F) in names and URLs are shown as visible escapes, in the web interface and in terminal output.
-- Headers on every HTML response: `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. `font-src 'self'` lets the embedded font files load, and `connect-src 'self'` lets the one script, on the status page, fetch its own address; without them `default-src 'none'` refuses both (measured 2026-12-22, a design page served with the header in Chromium: 0 of 8 font faces loaded, a same-origin `fetch` refused).
-- No page holds a `style` attribute, a `<style>` element or an inline script. The position and the size of a chart mark are SVG attributes (`x="0.63%"`, `width="2.07%"`): `style-src 'self'` refuses an inline style, and a chart whose marks are placed by one is drawn empty (measured the same day: 68 inline styles refused on one page, a column 0 px wide). The header is not relaxed for a chart.
+- Headers on every HTML response: `Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self' data:; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. No page has a script.
+- No page holds a `style` attribute, a `<style>` element or a script. The position and the size of a mark in a chart are SVG attributes: `style-src 'self'` refuses an inline style, and a chart whose marks are placed by one is drawn empty.
 - In `private` mode every response carries `X-Robots-Tag: noindex, nofollow`; in `public` mode the pages of events, keys, search and the resolver carry `noindex` ([web.md#crawlers](web.md#crawlers)). A title, a description or a share tag of a page never holds content of a stranger ([web.md#share](web.md#share)).
 - JSON responses are `application/json` with `nosniff`; an error echoes input only as a JSON string cut at 256 characters.
 - CSV output (`bigbrotr sql --out x.csv`, export): a cell that starts with `=`, `+`, `-`, `@`, tab or carriage return gets a leading `'`.
 
 Tests:
 
-- `web::no_inline_style_or_script`: every HTML route, rendered on a fixture with charts, holds no `style` attribute, no `<style>` element and no `<script>` without `src`; everything that a page loads is on the same origin (every `src`, every `<link href>`, every `url()` of the stylesheet); an `<a href>` may lead to the documentation site (`https://bigbrotr.com/…`: the operators page, the page of an alert) and to no other host; the header holds `font-src 'self'` and `connect-src 'self'`.
-- `hostile_content_is_inert`: a fixture event with `<script>`, `"><img src=x onerror=…>`, `javascript:` links, a remote image URL, U+202E, a 1 MB content and a kind 0 with HTML in `name`; the rendered event, author and relay pages contain no unescaped tag, no attribute from the content, no external URL of the content in `src` or `href`, and the CSP header.
+- `pages::csp_on_every_html`: each page has the three headers, and no `<script>` and no `style` attribute.
+- `place::hostile_text_is_text`: the pages of an event whose content, tags and author's name hold `<script>`, `"><img src=x onerror=…>` and U+202E have no tag from them, and each link and file of these pages is of this installation and answers.
 - `csv_cells_are_not_formulas`: relay software `=HYPERLINK(…)` comes out with a leading `'`.
 - `terminal_output_is_inert`: `bigbrotr event` on the same fixture prints no control byte; U+202E comes out as a visible escape.
 - The pages are checked at each release with an HTML validator and an accessibility check ([web.md](web.md#page-checkers)).

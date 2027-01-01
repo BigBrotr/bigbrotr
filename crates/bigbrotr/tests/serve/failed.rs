@@ -12,7 +12,7 @@ use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
-use super::one_count::{Surfaces, words};
+use super::one_count::Surfaces;
 use super::record::{self, DAY, R};
 
 const MEMORY: &str = "there was not enough memory for it";
@@ -46,15 +46,14 @@ async fn tick(db: &TempDb) -> Vec<Standing> {
 }
 
 /// The text of each surface that has the state of the whole installation.
-fn texts(surfaces: &Surfaces) -> [(&'static str, String); 3] {
+fn texts(surfaces: &Surfaces) -> [(&'static str, String); 2] {
     [
         ("status", surfaces.run(&["status"]).1),
         ("doctor", surfaces.run(&["doctor"]).1),
-        ("/status", words(&surfaces.served("/status"))),
     ]
 }
 
-/// Property: when a pass of the discovery cannot read an event, `status`, `doctor`, `/status` and `/v1/status` say so
+/// Property: when a pass of the discovery cannot read an event, `status`, `doctor` and `/v1/status` say so
 /// with the reason, the day whose relays can be missing and the next try of the census, not of maintain. The next pass that reads it ends that. Source of truth: docs/spec/census.md
 /// (read-left), the event of 60 MB and the statement of 40 MB, which this test sets.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

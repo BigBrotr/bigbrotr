@@ -107,7 +107,6 @@ async fn one_count_everywhere() {
             ),
         ]
     };
-    let home = || page(addr, "/", &[&bearer]).2;
 
     let beat = "UPDATE role_status SET at = now() WHERE role = 'census'";
     record::pg(&db, beat).await;
@@ -115,13 +114,6 @@ async fn one_count_everywhere() {
     for (surface, found) in everywhere() {
         assert_eq!(found, want, "{surface}");
     }
-    record::pg(&db, beat).await;
-    let text = super::doors::words_of(&home());
-    let tile = text.split("Relays up, now").nth(1).unwrap();
-    let words = "of 6, 1 down, 3 not checked yet or not sure";
-    let up = tile.split(words).next().unwrap().trim();
-    assert_eq!(up, "2", "{tile}");
-
     record::pg(
         &db,
         "UPDATE role_status SET at = now() - interval '2 minutes' WHERE role = 'census'",
@@ -139,5 +131,4 @@ async fn one_count_everywhere() {
     for (surface, found) in everywhere() {
         assert_eq!(found, [None; 3], "{surface}, census stopped");
     }
-    assert!(!home().contains("Relays up, now"));
 }

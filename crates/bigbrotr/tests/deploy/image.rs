@@ -676,12 +676,7 @@ fn embedded() -> BTreeSet<PathBuf> {
 #[test]
 fn image_holds_what_the_crates_embed() {
     let embedded = embedded();
-    for known in [
-        "config",
-        "design/brand/png/social-card.png",
-        "design/study/system/signs.svg",
-        "migrations/postgres/0001_record.sql",
-    ] {
+    for known in ["config", "migrations/postgres/0001_record.sql"] {
         assert!(embedded.contains(Path::new(known)), "{known}: {embedded:?}");
     }
     let dockerfile = read("Dockerfile");

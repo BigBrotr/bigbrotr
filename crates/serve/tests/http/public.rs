@@ -1,19 +1,18 @@
-//! The interface and the API as a reader without a token gets them: every statement goes as `reader_public`, whose profile
+//! The pages and the API as a reader without a token gets them: every statement goes as `reader_public`, whose profile
 //! holds the limits and refuses each setting (docs/spec/api.md#access).
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::KindRuns;
 use bigbrotr_serve::http::{self, App};
 use bigbrotr_serve::web;
+use bigbrotr_store::ops::text_index::TextIndex;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
 use crate::common::{HOUR, READ, access, asked, get, installation, query, send, start, visitor};
-use crate::markup::{said, tags, within};
-use crate::recorded::AUTHOR;
-use crate::search::{index_says, indexed};
+use crate::recorded::{AUTHOR, D};
 use crate::story::{LIST, NOTE, id, story};
 
 /// A serve in `public` mode over `db`: a request without a token reads as `reader_public`.
@@ -22,7 +21,7 @@ pub(crate) async fn open(db: &TempDb) -> SocketAddr {
     let anonymous = query(db, &visitor(db).await).await;
     let about = installation(&db.postgres_url()).await;
     let app = Arc::new(App::public(access(), operator, anonymous, about).limited(HOUR));
-    start(app, http::api(), web::with_api(web::pages())).await
+    start(app, http::api(), web::pages()).await
 }
 
 // Property: a reader without a token gets every page and every resource that a token of the scope `read` gets. Source of
@@ -35,19 +34,6 @@ async fn every_read_without_a_token() {
     let (note, list) = (id(NOTE), id(LIST));
     let relay = "/v1/relays/wss/r1.example";
     let mut targets: Vec<String> = [
-        "/",
-        "/coverage",
-        "/events",
-        "/events?kinds=1&since=2026-11-01",
-        "/events?relay=wss://r1.example",
-        "/about",
-        "/relays",
-        "/relays?view=collection",
-        "/relays/wss/r1.example",
-        "/relays/wss/r1.example?view=checks",
-        "/relays/wss/r1.example?view=collection",
-        "/relays/wss/r1.example?view=readings",
-        "/relays/wss/r1.example?view=docs",
         "/sitemap.xml",
         "/v1",
         "/v1/meta",
@@ -66,7 +52,6 @@ async fn every_read_without_a_token() {
     .to_vec();
     targets.extend(["", "/-/checks", "/-/readings", "/-/nip11"].map(|of| format!("{relay}{of}")));
     for event in [&note, &list] {
-        targets.push(format!("/events/{event}"));
         targets.push(format!("/v1/events/{event}"));
         for of in ["", "/relays"] {
             targets.push(format!("/event/{event}{of}"));
@@ -78,9 +63,6 @@ async fn every_read_without_a_token() {
     targets.push(format!("/v1/events?authors={AUTHOR}&kinds=1"));
     targets.push(format!("/v1/resolve?q={note}"));
     targets.push(format!("/v1/authors/{AUTHOR}"));
-    // the page of a key stands at its npub
-    let author = get(addr, &format!("/authors/{AUTHOR}")).await;
-    targets.push(author.header("location").unwrap().to_owned());
     for target in &targets {
         let read = asked(addr, target, READ).await;
         let nobody = get(addr, target).await;
@@ -89,10 +71,39 @@ async fn every_read_without_a_token() {
     }
 }
 
+/// What maintain says of the text index.
+async fn index_says(db: &TempDb, state: &str, progress: u8, from: Option<u64>) {
+    let index = json!({
+        "state": state, "progress": progress, "from": from, "kinds": [[0, 65_535]], "stop": null
+    });
+    let row = format!(
+        "INSERT INTO role_status (role, at, state, since, fields) \
+         VALUES ('maintain', now(), 'running', now(), '{}') \
+         ON CONFLICT (role) DO UPDATE SET fields = excluded.fields",
+        json!({ "text_index": index })
+    );
+    db.postgres().batch_execute(&row).await.unwrap();
+}
+
+/// A database with a text index and the events that `select` gives as `(created_at, id, content)`.
+async fn indexed(select: &str) -> TempDb {
+    let db = TempDb::new().await;
+    let index = TextIndex::of(db.store()).await.unwrap();
+    index.on(&KindRuns::all()).await.unwrap();
+    let events = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+         SETTINGS exclude_materialize_skip_indexes_on_insert = '' \
+         SELECT 1, unhex('{AUTHOR}'), at, id, toFixedString('', 64), [], content, length(content), 'full', {D} \
+         FROM ({select})"
+    );
+    db.clickhouse().query(&events).execute().await.unwrap();
+    db
+}
+
 // Property: a search, asked as a JSON body and as parameters, gives a reader without a token the events that hold its
-// words, the newest first, with how many match at most; its count and its page say the same. Before the first month of the
+// words, the newest first, with how many match at most; its count says the same. Before the first month of the
 // text index is built it gives none, and then the events of the months that are built, with the time from which on it
-// read, also in words on the page; `/v1/meta` has the state, that time and the kinds of the index. Source of truth:
+// read; `/v1/meta` has the state, that time and the kinds of the index. Source of truth:
 // docs/spec/api.md#search, applied by hand to the four texts written here.
 #[tokio::test]
 async fn a_search_without_a_token() {
@@ -123,8 +134,6 @@ async fn a_search_without_a_token() {
     );
     assert_eq!(refused.header("retry-after"), Some("60"));
 
-    let of_page = async || get(addr, "/events?search=fast%20relays").await;
-    let building = "The text index is being built, the newest months first.";
     let meta = says("building", 60, Some(1_795_000_002)).await;
     assert_eq!(meta["search_from"], 1_795_000_002);
     let part = search().await.ok();
@@ -138,9 +147,6 @@ async fn a_search_without_a_token() {
         ],
         [&json!(1_795_000_002), &json!(1), &Value::Null]
     );
-    let shown = of_page().await;
-    assert_eq!(shown.status, 200, "{}", shown.text());
-    assert!(shown.text().contains(building), "{}", shown.text());
 
     let meta = says("ready", 100, None).await;
     assert_eq!(
@@ -176,46 +182,4 @@ async fn a_search_without_a_token() {
     assert_eq!((ids(&rest), &rest["next"]), (vec![second], &Value::Null));
     let phrase = get(addr, "/v1/events/count?search=%22fast%20relays%22").await;
     assert_eq!(phrase.ok()["count"], 1);
-    let shown = of_page().await;
-    assert_eq!(shown.status, 200, "{}", shown.text());
-    assert!(!shown.text().contains(building), "{}", shown.text());
-    let list = said(within(&tags(shown.text()), "list"));
-    assert!(list.contains("2 events match"), "{list}");
-}
-
-// Property: while the text index is built, the box leads the words to the list, the list is whole down to the time that it
-// names, also where it has more pages and its number is counted beside it, and with no match it says no more than that
-// nothing of the months read so far matches. Source of truth: docs/spec/web.md#home, #events, and the texts written here.
-#[tokio::test]
-async fn the_pages_of_a_search_while_its_index_is_built() {
-    // 3 events of now, which fill the page, and 20,000 of 40 days before: to count them costs more than the page.
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let (now, day) = (now.as_secs(), 86_400);
-    let (month_before, from) = (now - 40 * day, now - 100 * day);
-    let db = indexed(&format!(
-        "SELECT if(number < 3, {now}, {month_before}) - number AS at, SHA256(toString(number)) AS id, \
-         'fast relays' AS content FROM numbers(20003)"
-    ))
-    .await;
-    index_says(&db, "building", 60, Some(from)).await;
-    let addr = open(&db).await;
-
-    let boxed = get(addr, "/go?q=fast%20relays").await;
-    let list = "/events?search=fast%20relays";
-    assert_eq!((boxed.status, boxed.header("location")), (303, Some(list)));
-    for words in ["fast%20relays", "%22fast%20relays%22"] {
-        let page = get(addr, &format!("/events?search={words}&limit=1")).await;
-        let text = said(&tags(page.text()));
-        assert_eq!(page.status, 200, "{words}: {text}");
-        assert!(text.contains("The text index is being built"), "{text}");
-        assert!(text.contains("Next page"), "{text}");
-    }
-    let none = get(addr, "/events?search=nobody").await;
-    let text = said(&tags(none.text()));
-    assert_eq!(none.status, 200, "{text}");
-    assert!(text.contains("The text index is being built"), "{text}");
-    assert!(
-        !text.contains("No stored event matches this filter"),
-        "{text}"
-    );
 }

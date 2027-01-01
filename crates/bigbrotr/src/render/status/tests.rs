@@ -367,32 +367,6 @@ pub(super) fn starting() -> StatusDoc {
     build(&rows, &derived().limits(), NOW).unwrap().doc
 }
 
-/// The documents of the first screen: calm, in the first seconds and hours, paused, and with the largest values.
-pub(super) fn documents() -> Vec<(&'static str, StatusDoc)> {
-    let mut empty = first_start();
-    (empty.stored, empty.seen) = (None, None);
-    empty.sightings = nothing_so_far(empty.as_of_ms);
-    let mut stale = first_screen();
-    if let Some(collect) = &mut stale.roles.collect {
-        collect.state = RoleState::Stale;
-        collect.heartbeat_age_s = 248;
-    }
-    // an age over the age of the calendar has no day
-    let mut largest = largest_first_screen();
-    if let Some(collect) = &mut largest.roles.collect {
-        collect.heartbeat_age_s = 999_999_999;
-    }
-    vec![
-        ("first screen", first_screen()),
-        ("first seconds", starting()),
-        ("first hours", first_start()),
-        ("no event yet", empty),
-        ("paused", paused()),
-        ("stale collect", stale),
-        ("largest", largest),
-    ]
-}
-
 /// A working `status collect`.
 pub(in crate::render) fn stages() -> CollectDoc {
     let mut p = part(NOW - 3_000);

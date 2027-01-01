@@ -212,10 +212,6 @@ impl App {
         Ok(self.read.search_state().await?.surface != SearchSurface::Disabled)
     }
 
-    pub(crate) fn limits(&self) -> Limits {
-        self.shares.limits()
-    }
-
     /// The client of a request from `peer`.
     pub(super) fn client(&self, peer: IpAddr, headers: &HeaderMap) -> Client {
         self.trust.client(peer, headers)

@@ -31,7 +31,7 @@ pub enum Problem {
     /// The database does not answer.
     NoDatabase {
         as_of: u64,
-        since: u64,
+        since: Option<u64>,
         live_relays: Option<u64>,
         events_waiting: Option<u64>,
     },
@@ -117,11 +117,13 @@ pub fn page(problem: &Problem) -> Page {
             live_relays,
             events_waiting,
         } => {
-            let words = format!(
-                "No answer from the database since {} UTC, {}.",
-                say::minute(*since, *as_of),
-                say::ago(*since, *as_of)
-            );
+            let words = since.map_or("The database does not answer.".to_owned(), |since| {
+                format!(
+                    "No answer from the database since {} UTC, {}.",
+                    say::minute(since, *as_of),
+                    say::ago(since, *as_of)
+                )
+            });
             let facts = vec![
                 Fact::of("Live", *live_relays, |n| {
                     Fact::new("Live", say::many(n, "relay", "relays"))

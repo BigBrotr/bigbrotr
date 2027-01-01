@@ -104,34 +104,10 @@ impl Surfaces {
         for (surface, text) in [
             ("status", self.run(&["status"]).1),
             ("doctor", self.run(&["doctor"]).1),
-            ("/status", words(&self.served("/status"))),
         ] {
             assert!(text.contains(says), "{surface} does not say {says}: {text}");
         }
-        // The home has one line for it, of what is there.
-        let home = words(&self.served("/"));
-        let count = want["count"].as_u64().map(|n| ("", n));
-        let most = want["count_at_most"].as_u64().map(|n| ("at most ", n));
-        let line = count.or(most).map(|(most, count)| {
-            let until = want["as_of"].as_str().map(|day| format!(" up to {day}"));
-            let count = bigbrotr_core::doc::thousands(count);
-            format!(
-                "on relays: {most}{count} sightings{}",
-                until.unwrap_or_default()
-            )
-        });
-        match line {
-            Some(line) => assert!(home.contains(&line), "/ does not say {line}: {home}"),
-            None => assert!(!home.contains("on relays:"), "{home}"),
-        }
     }
-}
-
-/// The text of a page, with no tag in it.
-pub(super) fn words(html: &str) -> String {
-    let parts = html.split('<');
-    let text = parts.map(|part| part.split_once('>').map_or(part, |(_, text)| text));
-    text.collect::<String>().replace("&nbsp;", " ")
 }
 
 /// collect has written, so the home has its tile of the stored events.
@@ -435,13 +411,6 @@ async fn events_are_one_count() {
     }
     let one = socket.ask(r#"["COUNT","c",{"kinds":[1]}]"#, &["[\"C"]);
     assert_eq!(one, r#"["COUNT","c",{"count":2}]"#);
-    for (path, says) in [
-        ("/", "Events stored42"),
-        ("/events?limit=1", "42 events stored so far"),
-    ] {
-        let page = words(&surfaces.served(path));
-        assert!(page.contains(says), "{path} does not say {says}: {page}");
-    }
 }
 
 /// Property: `status` gives no number for what nobody wrote down: with `provenance = "off"` no number of relays beside

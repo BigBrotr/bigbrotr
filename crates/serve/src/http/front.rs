@@ -138,10 +138,9 @@ pub(super) async fn front(
     let reader = caller.as_ref().map_or_else(|| app.nobody(), |c| c.reader());
     let head = Head {
         method: request.method().clone(),
-        uri: request.uri().clone(),
         api,
         headers: conditional(request.headers()),
-        context: Context::of(&app, mounted, reader, client, request.headers()),
+        context: Context::of(mounted, reader, client, request.headers()),
         robots: web::robots_tag(reader, request.uri().path()),
         cache: match (&caller, reader) {
             (Some(_), Reader::Token { .. }) if api => "private, no-cache",
@@ -197,7 +196,7 @@ pub(super) async fn front(
     };
     let (standing, open) = caller.map_or((None, None), |c| c.leave());
     let response = head
-        .finish(&app, response, &id, standing, open)
+        .finish(response, &id, standing, open)
         .instrument(span.clone())
         .await;
 
@@ -222,7 +221,6 @@ pub(super) async fn front(
 /// What the answer needs of the head of its request, which the router takes.
 struct Head {
     method: Method,
-    uri: Uri,
     /// The API answers with a problem document; a page of the web interface with a page.
     api: bool,
     headers: HeaderMap,
@@ -241,7 +239,6 @@ impl Head {
     /// `standing`: the quota of the token of the request. `open`: its place among the requests of its site.
     async fn finish(
         &self,
-        app: &App,
         response: Response,
         id: &str,
         standing: Option<Standing>,
@@ -263,7 +260,7 @@ impl Head {
             None => (response, None),
         };
         let mut response = match problem {
-            Some(problem) => self.explain(app, response, &problem, id).await,
+            Some(problem) => self.explain(response, &problem, id),
             None if matches!(self.method, Method::GET | Method::HEAD) => {
                 document::not_modified(&self.headers, response)
             }
@@ -345,24 +342,19 @@ impl Head {
 
     /// The problem as the status and the body of `response`, which has its headers: a document for the API, a page for
     /// every other path.
-    async fn explain(
-        &self,
-        app: &App,
-        response: Response,
-        problem: &Problem,
-        id: &str,
-    ) -> Response {
+    fn explain(&self, response: Response, problem: &Problem, id: &str) -> Response {
         let (mut parts, _) = response.into_parts();
         parts.status = problem.status();
         let mut doc = problem.doc(id);
-        if !self.context.leads("/login") {
+        let has_login = self.context.leads("/login");
+        if !has_login {
             doc.fix.retain(|way| way != LOG_IN);
         }
         let (kind, body) = if self.api {
             let body = serde_json::to_vec(&doc).unwrap_or_default();
             ("application/problem+json", body)
         } else {
-            let page = web::error::page(app, &doc, &self.uri, self.context.clone()).await;
+            let page = web::error::page(&doc, id, has_login);
             (web::HTML, page.as_str().as_bytes().to_vec())
         };
         parts

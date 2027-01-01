@@ -46,7 +46,7 @@ What is free to change until `1.0.0`: `DECISIONS.md`, "Everything may change unt
 | data | `crates/jobs/` | job SQL, the day job, rebuilds, the graph job | yes |
 | data-io | `crates/jobs/src/io/`, `crates/jobs/tests/io/` | export and import formats, `export`, `import`, `keep`, `refetch` (`IoCmd`) | yes |
 | serve | `crates/query/`, `crates/serve/`, `deploy/serve.yaml` | the query core; the API, `openapi.json`, access, the archive relay | no |
-| web | `crates/serve/src/web/`, `crates/serve/templates/`, `crates/serve/tests/web/` | the web pages, templates, charts | no |
+| web | `crates/pages/`, `crates/serve/src/place/`, `crates/serve/src/web/` | the pages, their HTML and their text | no |
 
 A file is in one lane, that of the longest path that holds it ([code.md](docs/spec/code.md#lanes)). Critical areas in any lane (label `critical`): the list in `docs/spec/code.md`, "Mechanisms that need an independent review".
 

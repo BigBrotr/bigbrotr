@@ -111,29 +111,30 @@ async fn an_event_is_one_answer() {
     assert_eq!(unknown.status, 404);
 }
 
-// Property: each link and each file of a page of an event leads somewhere, and no text of an author is markup. Source of
-// truth: the answers of the serve that gave the page.
+// Property: no text of a stranger is markup in the pages of an event or turns their line, and each link and each file of
+// them is of this serve and answers. Source of truth: docs/spec/security.md#output, and the texts written here.
 #[tokio::test]
-async fn each_link_of_an_event_leads_somewhere() {
-    let db = story("mara", "a <b>text</b>").await;
+async fn hostile_text_is_text() {
+    let hostile = "\"><img src=x onerror=alert(1)><script src=//evil.example></script>\u{202e}";
+    let db = story(hostile, hostile).await;
     let addr = open(&db).await;
     let mut all = Vec::new();
     for event in [NOTE, WRITTEN] {
         for of in ["", "/relays"] {
             let page = get(addr, &format!("/event/{}{of}", id(event))).await;
-            assert!(!page.text().contains("<b>text"), "{}", page.text());
-            all.extend(addresses(page.text()));
+            let text = page.text();
+            assert_eq!(page.status, 200, "{text}");
+            for never in ["<img", "<script", "src=\"//", "\u{202e}"] {
+                assert!(!text.contains(never), "{never}: {text}");
+            }
+            all.extend(addresses(text));
         }
     }
     all.sort();
     all.dedup();
     assert!(all.len() > 20, "{all:?}");
     for address in all {
-        let mut answer = get(addr, address.split('#').next().unwrap()).await;
-        // an address of today can name a place by its hex, and that one sends on to the npub
-        while let Some(to) = answer.header("location").map(str::to_owned) {
-            answer = get(addr, &to).await;
-        }
+        let answer = get(addr, address.split('#').next().unwrap()).await;
         assert_eq!(answer.status, 200, "{address}");
     }
 }

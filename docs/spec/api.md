@@ -566,11 +566,9 @@ Every resource is served from v0.6. The column "Data from" gives the release who
 | `GET /v1/stats` | the statistics index: every question with its meaning, its parameters and its state ([The statistics index](#res-stats-index)) | the list of the core | v0.4 |
 | `GET /v1/stats/summary?…` | the headline numbers over time, first and last as shown, and what changed ([The headline numbers over time](#res-stats-summary)) | `headline_log` | v0.4 |
 | `GET /v1/kinds?…` | the kind registry with the storage level of this installation ([Kinds](#res-kinds)) | the registry of the build, configuration | v0.4 |
-| `GET /openapi.json`, `GET /docs` | OpenAPI 3.1 schema, HTML reference | — | v0.6 |
-| `GET /docs/problems` | the error types | — | v0.6 |
-| `GET /docs/methods` | "How it is counted": one block per statistics question, printed from the list of the statistics index, one of the headline numbers and one of the ranking, so `links.methods` works on an installation with no way out | the list of the core | v0.6 |
+| `GET /openapi.json` | OpenAPI 3.1 schema | — | v0.6 |
 
-Every resource has its page in [web.md#pages](web.md#pages), except `POST /v1/events/query` and `GET /v1/events/count` (their CLI twins are `bigbrotr query` and `bigbrotr query --count`; the event list page reads `/v1/events`), `GET /v1` and `GET /v1/resolve` (the universal box of the pages is the resolver), and `/openapi.json`, `/docs`, `/docs/problems` and `/docs/methods`, which are the reference itself.
+The places of the pages, which have their data behind the same address, are in [web.md#pages](web.md#pages).
 
 **Every document of a public resource has a CLI twin, but for three.** `bigbrotr meta` prints `bigbrotr.meta/1`, `bigbrotr relay list --count-by <state|health|network|country>` prints `bigbrotr.relay_counts/1`, `bigbrotr relay show <relay> --nip11` prints `bigbrotr.nip11/1`, `bigbrotr kinds` prints `bigbrotr.kinds/1`, and `bigbrotr stats` with no question prints the statistics index. The three with no command are names of the HTTP surface: the index (`bigbrotr.index/1`), `resolve` (every read command takes any identifier itself) and one NIP-11 version (`bigbrotr.nip11_doc/1`). So the test `cli_equals_http` covers every other document of the public resources ([cli.md](cli.md)).
 

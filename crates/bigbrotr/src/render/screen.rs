@@ -3,7 +3,6 @@
 //! cut. `Screen` is the one place that measures and breaks a line, so no renderer counts columns.
 
 use bigbrotr_core::service::{only_reads, way};
-use bigbrotr_query::status::ScreenLine;
 
 use super::form::DOT;
 use super::inert::{columns, wide};
@@ -181,35 +180,6 @@ impl<'a> Screen<'a> {
             out.truncate(end);
         }
         out
-    }
-
-    /// The same for the status page, which lays the words out by itself.
-    pub(crate) fn lines(self) -> Vec<ScreenLine> {
-        let mut lines: Vec<ScreenLine> = Vec::new();
-        for said in self.said {
-            let (label, state, groups) = match said {
-                Said::Row(label, groups) => (label, None, groups),
-                Said::Checked(mark, label, groups) => (label, mark, groups),
-                Said::Name(name, facts) => (name, None, vec![facts]),
-                Said::State(label, _, word, groups) => (label, Some(word), groups),
-                Said::Text(head, text) | Said::Whole(head, text) => (head, None, vec![vec![text]]),
-                Said::Line(text) => (String::new(), None, vec![vec![text]]),
-                Said::Fix(_, commands) => {
-                    if let Some(line) = lines.last_mut() {
-                        line.fix.extend(commands);
-                    }
-                    continue;
-                }
-                Said::Gap | Said::Answered => continue,
-            };
-            lines.push(ScreenLine {
-                label,
-                state,
-                groups: groups.into_iter().filter(|g| !g.is_empty()).collect(),
-                fix: Vec::new(),
-            });
-        }
-        lines
     }
 }
 

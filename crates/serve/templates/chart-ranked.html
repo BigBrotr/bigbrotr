@@ -1,7 +1,0 @@
-<table class="tbl rows ranked" id="nums-{{ id }}" aria-label="{{ what }}"><thead><tr><th>{{ ranking.things }}</th><th class="num">{{ ranking.unit }}</th><th class="num">Share</th><th class="barc hide-n"></th>
-</tr></thead><tbody>
-{%- for row in rows -%}
-<tr><td class="lead wrap"><span class="pos d">{% if let Some(at) = row.at %}{{ at }}{% endif %}</span> {% if let Some(link) = row.link %}<a href="{{ link }}">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}</td><td class="num r">{% if let Some(counted) = row.counted %}<a href="{{ counted }}">{{ row.value }}</a>{% else %}{{ row.value }}{% endif %}</td><td class="num" data-k="share">{{ row.share }}</td><td class="barc hide-n">{{ row.bar }}</td>
-</tr>
-{%- endfor -%}
-</tbody></table>

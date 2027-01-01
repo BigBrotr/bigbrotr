@@ -72,8 +72,8 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7070/v1/stats
 curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:7070/v1/stats/events?kinds=1"  # 200, and 503 on the first day
 ```
 
-[HTTP API](reference/api.md) has every address, what it takes, and one whole answer of each. The installation has the same page
-at `/docs`, with five requests to copy.
+[HTTP API](reference/api.md) has every address, what it takes, and one whole answer of each. The installation has the same as
+data at `/openapi.json`.
 
 ## Read an answer
 
@@ -128,7 +128,7 @@ curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:7070/v1/events?limit
 | 429 | `rate-limited` | waits for `retry_after_s` |
 | 503 | `busy`, `index-incomplete`, `statistics-unavailable` | waits for `retry_after_s` |
 
-These are the ones that a program meets most. Each installation explains all types at `/docs/problems`.
+These are the ones that a program meets most.
 
 **A quota counts rows that are read,** not requests. A new token has none. `./bigbrotr token new site --rows-per-minute 200M` makes
 one with a quota, for a program that is not yours, and the header `ratelimit` of its answers says what is left.

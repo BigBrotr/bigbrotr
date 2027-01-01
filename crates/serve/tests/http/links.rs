@@ -40,7 +40,7 @@ async fn self_repeats() {
     assert!(db.postgres().execute(beat, &[]).await.unwrap() > 0);
     crate::rank_from::wheel(41, 3).write(&db).await;
     let app = crate::common::seeded(&db).await;
-    let addr = start(app, http::api(), web::with_api(web::base())).await;
+    let addr = start(app, http::api(), web::base()).await;
     let document = document();
     let paths = document["paths"].as_object().unwrap();
     let paths = paths.iter().filter(|(_, m)| m["get"].is_object());

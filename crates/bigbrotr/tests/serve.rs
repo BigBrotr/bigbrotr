@@ -519,14 +519,14 @@ async fn serve_starts_and_stops() {
                 shown,
                 ["running".into(), line["addr"].clone(), "private".into()]
             );
-            for path in ["/v1/config", "/config"] {
-                let (status, _, config) = page(addr, path, &[&bearer]);
+            {
+                let (status, _, config) = page(addr, "/v1/config", &[&bearer]);
                 assert_eq!(status, 200, "{config}");
                 clean(&config);
                 for file in fs::read_dir(folder.0.join("secrets")).unwrap() {
                     let text = fs::read_to_string(file.unwrap().path()).unwrap();
                     for word in text.split_whitespace().filter(|w| w.len() > 10) {
-                        assert!(!config.contains(word), "{path}");
+                        assert!(!config.contains(word), "{word}");
                     }
                 }
             }
@@ -547,7 +547,7 @@ async fn serve_starts_and_stops() {
 
 /// Property: `open` prints the link of a serve that runs, and the link logs in, in each access mode, with a seed list or
 /// with none, and with the API off; once that serve has ended, `open` prints no link. A serve with no list that it can
-/// read says so in its log, and `/v1/config` and the page have no plan of collect, which are the rates of the list; every
+/// read says so in its log, and `/v1/config` has no plan of collect, which are the rates of the list; every
 /// other part stays. Source of truth: docs/spec/cli.md#short-commands, "What reads it" of docs/spec/census.md#seeds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_and_serve_without_seeds() {
@@ -575,10 +575,6 @@ async fn open_and_serve_without_seeds() {
         assert!(head.to_lowercase().contains("\nset-cookie: "), "{head}");
 
         let bearer = format!("Authorization: Bearer {}", ops());
-        let (status, _, text) = page(addr, "/config", &[&bearer]);
-        assert_eq!(status, 200, "{text}");
-        assert_eq!(text.contains("has no seed list"), !seeds, "{text}");
-        assert_eq!(text.contains("collect part"), seeds, "{text}");
         if !serve.contains("surfaces") {
             let (_, _, doc) = page(addr, "/v1/config", &[&bearer]);
             let doc: Value = serde_json::from_str(&doc).unwrap();

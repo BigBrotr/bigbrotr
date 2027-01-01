@@ -216,23 +216,19 @@ docker rm -f -v "$pub" > /dev/null 2>&1 || true
 site=""
 for _ in $(seq 30); do
   there=$(docker port "$pub" 7070 2> /dev/null | head -n 1)
-  if [ -n "$there" ] && curl -fsS -m 5 -o /dev/null "http://$there/about" 2> /dev/null; then site=http://$there; break; fi
+  if [ -n "$there" ] && curl -fsS -m 5 -o /dev/null "http://$there/guide" 2> /dev/null; then site=http://$there; break; fi
   sleep 1
 done
 [ -n "$site" ] || { docker logs "$pub" 2>&1 | tail -n 20 >&2; acc_fail "the public serve gives no page to a visitor with no login"; }
 curl -fsS -m 20 -o "$work/relays.json" "$site/v1/relays?limit=2" || acc_fail "the public serve does not give its relay list"
 relay=$(jq -r '.items[0].relay // empty' "$work/relays.json")
-pair=$(jq -r '[.items[].relay | "r=" + @uri] | if length == 2 then join("&") else empty end' "$work/relays.json")
-[ -n "$pair" ] || acc_fail "the relay list of staging has fewer than two relays"
-# The page of an author has its address with the npub: the form in hex leads there.
-author_page=$(curl -sS -m 20 -o /dev/null -w '%{redirect_url}' "$site/authors/$author" | sed "s|^$site||")
-case $author_page in /authors/npub1*) ;; *) acc_fail "/authors/$author does not lead to the address with the npub" ;; esac
+[ -n "$relay" ] || acc_fail "the relay list of staging is empty"
 mkdir "$work/pages"
 : > "$work/addresses"
 asked=0
-for path in / /relays "/relays?view=collection" "/relays/$(echo "$relay" | sed 's|://|/|')" "/relays/compare?$pair" /map /coverage "/events?kinds=1" \
-  "/events/$ev" "$author_page" /kinds /kinds/1 /stats /stats/summary /stats/events /about /docs /docs/problems \
-  /docs/methods /login; do
+for path in / /relays "/relay/$(echo "$relay" | sed 's|://|/|')" /compare /groups-of-relays /changes /events "/event/$ev" \
+  "/event/$ev/relays" /pubkeys "/pubkey/$author" /kinds /kind/1 /tags /tag/t /statistics /installation /search /guide /data \
+  /login; do
   asked=$((asked + 1))
   code=$(curl -sS -m 60 -o "$work/pages/$asked.html" -w '%{http_code}' "$site$path" || true)
   [ "$code" = 200 ] || acc_fail "$path answers $code to a visitor with no login, want 200"

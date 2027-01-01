@@ -1,6 +1,0 @@
-{% extends "base.html" %}
-{% block main %}
-<nav class="back" aria-label="Where this page is">{{ Place::Relays.link() }}</nav>
-{{ title }}
-<p class="lede">Alias of {% if let Some(relay) = relay %}{{ relay }}{% else %}another relay{% endif %}{% if let Some(since) = since %}, decided on <span class="d nowrap">{{ since }}</span>{% endif %}.</p>
-{% endblock %}

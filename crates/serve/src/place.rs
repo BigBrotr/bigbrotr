@@ -3,7 +3,7 @@
 //! `Served` and in its answer, and `/openapi.json` is made from them.
 
 mod event;
-mod today;
+mod waiting;
 
 use std::future::Future;
 
@@ -66,7 +66,7 @@ pub(crate) trait Served: 'static {
 pub(crate) fn pages(pages: Pages) -> Pages {
     let pages = page_of::<event::Event>(pages);
     let pages = page_of::<event::Copies>(pages);
-    today::pages(pages)
+    waiting::pages(pages)
 }
 
 pub(crate) fn routes(routes: Routes) -> Routes {
@@ -107,7 +107,7 @@ async fn page<P: Served>(
     p.done()?;
     let asked = asked?;
     let answer = P::answer(visit.query(), &asked, visit.budget()).await?;
-    Ok(Html::printed(&P::page(&answer, &asked)))
+    Ok(Html::of(&P::page(&answer, &asked)))
 }
 
 /// The parameter `list`: the name of a list of the answer, with its columns.

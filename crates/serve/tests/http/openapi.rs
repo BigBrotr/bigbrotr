@@ -9,7 +9,7 @@ use bigbrotr_serve::settings::Surface;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
-use crate::common::{Answer, OPS, asked, bare, schema::validate, send, start};
+use crate::common::{Answer, OPS, bare, schema::validate, send, start};
 
 pub(crate) fn document() -> Value {
     serde_json::from_str(&http::api().openapi()).unwrap()
@@ -234,117 +234,6 @@ async fn parameters_are_the_ones_read() {
         let others: BTreeSet<String> = every.difference(&own).cloned().collect();
         assert_eq!(refused, others, "{method} {path}");
     }
-}
-
-// Property: `/docs` has an entry for each operation of `/openapi.json`, with its parameters and the fields of its
-// document, also the ones inside a list; `/docs/problems` has one for each type that an answer can have, under the
-// name that the `type` of a problem leads to. Source of truth: the document, and docs/spec/api.md#errors.
-#[tokio::test]
-async fn reference_has_every_entry() {
-    let db = TempDb::unmigrated().await;
-    let app = bare(&db).await;
-    let pages = bigbrotr_serve::web::with_api(bigbrotr_serve::web::base());
-    let addr = start(app, http::api(), pages).await;
-    let docs = asked(addr, "/docs", OPS).await;
-    let problems = asked(addr, "/docs/problems", OPS).await;
-    assert_eq!((docs.status, problems.status), (200, 200));
-    let document = document();
-    let mut types = BTreeMap::new();
-    for (path, method, operation) in operations(&document) {
-        let words = path.split(['/', '-', '{', '}']).filter(|w| !w.is_empty());
-        let id: Vec<&str> = words.collect();
-        let id = format!("id=\"{}-{}\"", method.to_lowercase(), id.join("-"));
-        assert_eq!(docs.text().matches(&id).count(), 1, "{id}");
-        for answer in operation["responses"].as_object().unwrap().values() {
-            let refused = &answer["content"]["application/problem+json"]["schema"]["allOf"][1];
-            let kinds = refused["properties"]["type"]["enum"].as_array();
-            for kind in kinds.into_iter().flatten() {
-                types.insert(kind.as_str().unwrap().to_owned(), path);
-            }
-        }
-    }
-    assert!(types.len() > 10, "{types:?}");
-    for (kind, path) in types {
-        let name = kind.strip_prefix("/docs/problems#").unwrap();
-        let entry = format!("id=\"{name}\"");
-        assert_eq!(problems.text().matches(&entry).count(), 1, "{path}: {name}");
-        let mut all = ProblemType::ALL.iter();
-        let of_commands = all.find(|t| t.name() == name).unwrap().is_of_commands();
-        assert!(!of_commands, "{path}: {name}");
-        assert!(docs.text().contains(&format!("href=\"{kind}\"")), "{name}");
-    }
-    let nested = "<span class=\"pre\">items[].</span>presence";
-    assert!(docs.text().contains(nested));
-    // a name goes on on the next line at its low lines, a page is named where its words are others, and what stands
-    // between backquotes is code
-    for part in ["created_<wbr>at", "On a page: Signature."] {
-        assert!(docs.text().contains(part), "{part}");
-    }
-    assert!(!docs.text().contains("On a page: First seen"));
-    let methods = asked(addr, "/docs/methods", OPS).await;
-    for page in [&docs, &problems, &methods] {
-        let raw = page.text().find('`').map(|at| &page.text()[at..]);
-        assert!(
-            raw.is_none(),
-            "{:?}",
-            raw.map(|raw| raw.chars().take(80).collect::<String>())
-        );
-    }
-    assert_eq!(
-        json!(docs.header("content-type")),
-        "text/html; charset=utf-8"
-    );
-}
-
-// Property: `/docs` opens with five requests, before the rules, each a whole command with its answer: the answer names
-// the path of the command as its own, and the last command asks for the page after the second with the `next` of its
-// answer. Source of truth: the list of docs/spec/api.md#openapi, written here.
-#[tokio::test]
-async fn reference_opens_with_four_requests() {
-    let db = TempDb::unmigrated().await;
-    let pages = bigbrotr_serve::web::with_api(bigbrotr_serve::web::base());
-    let addr = start(bare(&db).await, http::api(), pages).await;
-    let docs = asked(addr, "/docs", OPS).await;
-    let (before_the_rules, _) = docs.text().split_once("id=\"basics\"").unwrap();
-    let text = before_the_rules
-        .replace("&#34;", "\"")
-        .replace("&#39;", "'")
-        .replace("&#60;", "<")
-        .replace("&#62;", ">")
-        .replace("&#38;", "&");
-    let commands = text.split("curl -H \"Authorization: Bearer $TOKEN\" \"$URL");
-    let found: Vec<(String, Value)> = commands
-        .skip(1)
-        .map(|rest| {
-            let (path, rest) = rest.split_once("\"</pre>").unwrap();
-            let (_, answer) = rest
-                .split_once("data-lang=\"json\" tabindex=\"0\">")
-                .unwrap();
-            let (answer, _) = answer.split_once("</pre>").unwrap();
-            (path.to_owned(), serde_json::from_str(answer).unwrap())
-        })
-        .collect();
-    let formats: Vec<&str> = found
-        .iter()
-        .map(|(_, a)| a["format"].as_str().unwrap())
-        .collect();
-    let want = [
-        "bigbrotr.event/1",
-        "bigbrotr.events/1",
-        "bigbrotr.relay/1",
-        "bigbrotr.events/1",
-    ];
-    assert_eq!(formats, want);
-    for (path, answer) in &found {
-        assert_eq!(answer["links"]["self"], path.as_str());
-    }
-    let (list, page) = (&found[1], &found[3]);
-    let next = list.1["next"].as_str().unwrap();
-    assert_eq!(page.0, format!("{}&cursor={next}", list.0));
-    assert_eq!(
-        (&page.1["next"], &page.1["read_to"]),
-        (&Value::Null, &Value::Null)
-    );
 }
 
 // Property (`openapi::diff_table`): two documents of `/openapi.json` differ by the lines that a reader of the API needs

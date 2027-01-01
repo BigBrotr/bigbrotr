@@ -1,46 +1,12 @@
-//! The web interface (docs/spec/web.md): server-rendered pages. The router of `http` mounts the routes of this module
-//! at `/`, so a page is a route here and nothing else.
-//!
-//! A page is a template that extends `templates/base.html` with a `Page` as its field `page`, made of `blocks`, the
-//! values of `fmt` and the words of `state`. Its handler takes a `Visit`, which asks the query core for the reader and
-//! makes the `Page`. A template escapes each value but an `Html`, which only a template makes.
+//! What every page of the web interface shares (docs/spec/web.md): the files that it loads, the login, the page of a
+//! problem, what a crawler may read, and the headers. The pages are the places of `place`.
 
-mod about;
-mod address;
 mod assets;
-mod author;
-pub mod avatar;
-pub mod blocks;
-pub mod chart;
-mod config;
-mod counted;
-mod coverage;
 mod crawl;
 pub(crate) mod error;
-mod event;
-mod event_relays;
-mod events;
-mod filters;
-pub mod fmt;
-mod go;
-mod go_on;
-mod head;
-mod home;
 mod html;
 mod login;
-mod once;
-mod page;
-mod person;
-mod rank;
-mod reference;
-mod relay;
-mod relay_cells;
-mod relay_facts;
-mod relay_page;
-mod relay_tabs;
-mod relays;
-pub mod state;
-pub mod status;
+mod visit;
 
 use axum::Extension;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -51,42 +17,22 @@ use crate::http::{OwnPage, Pages};
 use crate::place;
 
 pub(crate) use crawl::tag as robots_tag;
-pub use head::{Context, Share, Visit};
 pub use html::Html;
-pub use page::{Page, Place, Reader};
+pub use visit::{Context, Reader, Visit};
 
 /// The routes of the web interface.
 pub fn pages() -> Pages {
     let pages = base()
         .public(login::PATH, get(login::form).post(login::log_in))
         .public("/logout", post(login::log_out))
-        .public(home::PATH, get(home::home))
-        .public(go::PATH, get(go::go).post(go::open))
-        .public(about::PATH, get(about::about))
-        .public(author::PATH, get(author::author))
-        .public(relays::PATH, get(relays::relays))
-        .public(rank::PATH, get(rank::rank))
-        .public(relay_page::PATH, get(relay_page::relay))
-        .public(coverage::PATH, get(coverage::coverage))
-        .public(events::PATH, get(events::events).post(events::ask))
-        .public(event::PATH, get(event::event))
-        .ops(status::PATH, get(status::status))
-        .ops(config::PATH, get(config::config))
         .public("/robots.txt", get(crawl::robots))
         .public("/sitemap.xml", get(crawl::sitemap));
     place::pages(pages)
 }
 
-/// What every serve has, whatever its surfaces: the files of a page, and the meaning of each error.
+/// What every serve has, whatever its surfaces: the files of a page, which the page of a problem loads too.
 pub fn base() -> Pages {
-    Pages::default()
-        .public("/static/{build}/{*file}", get(assets::file))
-        .public("/docs/problems", get(reference::problems))
-}
-
-/// `pages` and the reference of the API, for a serve that has it.
-pub fn with_api(pages: Pages) -> Pages {
-    pages.public("/docs", get(reference::docs))
+    Pages::default().public("/static/{build}/{*file}", get(assets::file))
 }
 
 /// Whether everybody gets the raw `path`, also in `private` mode without a token (docs/spec/api.md#access): the login,
@@ -101,17 +47,13 @@ pub fn answer(status: StatusCode, page: Html) -> Response {
     (status, Extension(OwnPage), page).into_response()
 }
 
-/// The rows with which a list opens where each of them is looked up, the text of an event or the name of a key (start value,
-/// docs/spec/web.md#speed): each is a wait for the disk, and the next ones are on the next page.
-const LOOKED_UP: u16 = 25;
-
 /// The content type of a page.
 pub(crate) const HTML: &str = "text/html; charset=utf-8";
 
-/// The content security policy of docs/spec/security.md#output: a page loads nothing from another host and runs no
-/// inline style or script, whatever a stranger wrote in it.
-const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; \
-                      connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+/// The content security policy of docs/spec/security.md#output: a page has no script, loads nothing from another host and
+/// runs no inline style, whatever a stranger wrote in it.
+const POLICY: &str = "default-src 'none'; style-src 'self'; img-src 'self' data:; font-src 'self'; form-action 'self'; \
+                      frame-ancestors 'none'; base-uri 'none'";
 
 /// The headers of every HTML answer, set by the front layer, so no page can forget them.
 pub(crate) fn secure(headers: &mut HeaderMap) {

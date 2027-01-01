@@ -713,7 +713,7 @@ pub(crate) fn states() -> Vec<super::Made> {
             "away",
             Problem::NoDatabase {
                 as_of: NOW,
-                since: NOW - 1_020,
+                since: Some(NOW - 1_020),
                 live_relays: Some(1_098),
                 events_waiting: Some(31_204),
             },

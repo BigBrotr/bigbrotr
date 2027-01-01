@@ -291,10 +291,6 @@ impl Shares {
         }
     }
 
-    pub(super) fn limits(&self) -> Limits {
-        self.limits
-    }
-
     /// The rows of a minute of one site, and its requests at once.
     pub(super) fn of_site(&self) -> (u64, usize) {
         (self.limits.site_rows, self.limits.site_open)
