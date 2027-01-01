@@ -138,13 +138,14 @@ async fn steps_printed() {
             [true, true, true],
         ),
         (old(5), Class::Paged, None, "paged", [true, false, true]),
-        (Vec::new(), Class::Paged, None, "live", [true, false, false]),
+        (Vec::new(), Class::Paged, None, "live", [true, false, true]),
         (
             old(5),
             Class::Nip77(Default::default()),
             Some(Hostile::NoEose),
             "nip77",
-            [false, true, true],
+            // An answer that never ends passes no step that waits for its end.
+            [false, true, false],
         ),
     ];
     for (corpus, class, hostile, word, passed) in cases {
@@ -181,10 +182,15 @@ async fn steps_printed() {
             "{shown:?}"
         );
         let mark = |ok: bool| if ok { '✓' } else { '✗' };
+        // A relay with no event did answer: the step passed, and the class is still `live`.
+        let history = match created_at {
+            Some(_) => "REQ until now−1h limit 1 → ",
+            None => "REQ until now−1h limit 1 → answers; gave no event",
+        };
         for (label, asked, ok) in [
             ("live    ", "REQ {\"limit\":0} → ", passed[0]),
             ("nip-77  ", "NEG-OPEN last 1 h, empty set → ", passed[1]),
-            ("history ", "REQ until now−1h limit 1 → ", passed[2]),
+            ("history ", history, passed[2]),
         ] {
             let line = format!("  {label} {} {asked}", mark(ok));
             let found = shown.lines().filter(|l| l.starts_with(&line)).count();

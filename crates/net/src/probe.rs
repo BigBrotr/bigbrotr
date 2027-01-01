@@ -76,9 +76,14 @@ impl Step {
             Self::Live { end, .. } => end == End::Eose,
             Self::Nip77 { done, .. } => done.is_some(),
             // An event above `until` shows a relay that ignores it, whatever else came.
+            // One with nothing to give did answer.
             Self::History {
-                end, below, above, ..
-            } => end == End::Eose && below > 0 && above == 0,
+                end,
+                events,
+                below,
+                above,
+                ..
+            } => end == End::Eose && above == 0 && (below > 0 || events == 0),
         }
     }
 
@@ -124,7 +129,7 @@ pub struct Reconciliation {
 
 impl Probe {
     /// What the `steps` that went out say, the last one of each kind: the class is `nip77` when step 2 passed, else `paged`
-    /// when step 3 did, else `live`. One that did not go out passed nothing.
+    /// when step 3 gave an event, else `live`. One that did not go out passed nothing.
     pub(crate) fn of(steps: &[Step]) -> Probe {
         let (mut filter, mut auth_required) = (ReqFilter::All, false);
         let (mut lists, mut is_paged) = (None, false);
@@ -139,11 +144,13 @@ impl Probe {
                     }
                 }
                 Step::Nip77 { done, .. } => lists = done,
-                Step::History { asks, end, .. } => {
+                Step::History {
+                    asks, end, below, ..
+                } => {
                     if !end.is_fixed() {
                         filter = asks.filter;
                     }
-                    is_paged = step.passed();
+                    is_paged = step.passed() && below > 0;
                     if is_paged && asks.access == Access::Auth {
                         // Only pages answer a challenge: NIP-77 would leave out what the relay keeps for auth.
                         lists = None;

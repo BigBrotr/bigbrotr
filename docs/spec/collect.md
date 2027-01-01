@@ -89,8 +89,8 @@ The probe sends three requests, more only on a relay that refuses one ([the seco
 |---|---|---|
 | 1. live | `REQ {"limit":0}` | `EOSE` arrives, or an `EVENT` came and 30 s have passed since the request (start value): the step ends there with a `CLOSE`, as answered. A `CLOSED auth-required:` or `restricted:` sets `auth_required` |
 | 2. NIP-77 | `NEG-OPEN` on the last hour with an empty local set | the reconciliation completes (an empty set on the last hour is the worst case: if it passes, real windows of the same size pass) |
-| 3. history | `REQ {"until": now − 1 h, "limit": 1}` | one event arrives with `created_at` ≤ `until` (an event above `until` means the relay ignores `until`: no pass) |
-| 4. classify | — | step 2 passes → `nip77`; else step 3 passes → `paged`; else `live` |
+| 3. history | `REQ {"until": now − 1 h, "limit": 1}` | one event arrives with `created_at` ≤ `until`, and then the `EOSE` (an event above `until` means the relay ignores `until`: no pass), or an `EOSE` with no event: the relay answered, and has nothing |
+| 4. classify | — | step 2 passes → `nip77`; else step 3 passes with an event → `paged`; else `live` |
 
 Why step 1 ends at 30 s: each live event starts the silence again ([#req-walk](#req-walk), rule 8), so on a busy relay that sends no `EOSE` the step had no end, and the class and the history came late (measured on staging, 2026-12-21: 13 h after the start of collect on one relay, 3 to 9 h on five more). No later step needs its `EOSE`, and 30 s are the time in which the mark of a relay that ignores `limit:0` is measured ([#live](#live)).
 

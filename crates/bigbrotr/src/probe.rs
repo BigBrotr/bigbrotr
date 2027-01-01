@@ -159,6 +159,7 @@ pub(crate) struct StepDoc {
     pub(crate) kinds: KindsWord,
     /// `auth`: after the relay took the AUTH of the identity key.
     pub(crate) access: Access,
+    /// The relay did what the step asks. An answer with no event is one too: `class` says what the answers show.
     pub(crate) passed: bool,
     /// From the send of the request to the end of its answer.
     pub(crate) ms: u64,
@@ -1351,10 +1352,6 @@ fn step_facts(step: &StepDoc, style: &Style) -> (&'static str, Vec<String>) {
         Some(EndWord::Violation) => "invalid events",
         Some(EndWord::Lost) | None => "no answer",
     };
-    // What the relay gave, and no fault of it: an answer, with nothing in it.
-    let answered_empty = step.step == StepName::History
-        && step.end == Some(EndWord::Eose)
-        && step.events.unwrap_or(0) == 0;
     let (label, asked, answer) = match step.step {
         StepName::Live => (
             "live",
@@ -1381,7 +1378,7 @@ fn step_facts(step: &StepDoc, style: &Style) -> (&'static str, Vec<String>) {
                 }
                 Some(at) => format!("{events} ({at})"),
                 None if step.events.unwrap_or(0) > 0 => format!("{events}, none valid"),
-                None if answered_empty => format!("answers; gave no event, in {took}"),
+                None if step.passed => format!("answers; gave no event, in {took}"),
                 None => format!("{ended}, no event in {took}"),
             };
             (
@@ -1391,7 +1388,7 @@ fn step_facts(step: &StepDoc, style: &Style) -> (&'static str, Vec<String>) {
             )
         }
     };
-    let mark = if step.passed || answered_empty {
+    let mark = if step.passed {
         Mark::Done
     } else {
         Mark::Refused
