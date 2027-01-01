@@ -13,6 +13,8 @@ axum.workspace = true
 bigbrotr-core.workspace = true
 # The reconciliation of NIP-77, server side.
 bigbrotr-net.workspace = true
+# The style of the product (docs/spec/web.md#speed).
+bigbrotr-pages.workspace = true
 bigbrotr-query.workspace = true
 # The etag of a document (docs/spec/api.md#conventions), the address of the static files, the avatar of a key.
 blake3.workspace = true
