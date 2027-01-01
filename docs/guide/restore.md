@@ -95,7 +95,8 @@ same rows takes its place where there is one. Else what it had is missing, and a
 `restore` reads the files of the days and months only when it loads them, so it does not name such a file when it asks. Two things
 name it:
 
-- before: `./bigbrotr backup check` on the old installation. From then on `restore` names it too, as `damaged`.
+- before: `./bigbrotr backup check` on the old installation. `./bigbrotr backup now` there saves these files again. Without that
+  installation `restore` names them too, as `damaged`, once a check has found them.
 - after: `docker compose logs maintain | grep damaged`, when `./bigbrotr backup` shows no restore any more.
 
 When the target itself goes away, the restore waits for it and goes on.
