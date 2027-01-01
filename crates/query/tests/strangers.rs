@@ -5,6 +5,8 @@
 
 mod common;
 
+use std::slice::from_ref;
+
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::{EventId, Kind, PubKey, clock};
 use bigbrotr_pages::filter::Asked;
@@ -127,10 +129,12 @@ async fn no_event_hides_the_version_that_stands() {
         tags,
     };
     let (x, y) = ("[['d', 'x']]", "[['d', 'y']]");
+    // the old version stands in the list of `y` too
+    let both = "[['d', 'x'], ['d', 'y']]";
     let (old, new) = (id("aaaaaaaa", 1), id("aaaaaaaa", 2));
     let (stands, last) = (id("aaaaaaaa", 3), id("bbbbbbbb", MANY - 1));
     let mut rows = vec![
-        row(old, A1, T0, x),
+        row(old, A1, T0 + 5, both),
         row(new.clone(), A1, T0 + 10, x),
         row(stands.clone(), A1, T0, y),
     ];
@@ -140,8 +144,12 @@ async fn no_event_hides_the_version_that_stands() {
     let q = open(&db).await;
 
     let of = |more: &str| format!(r#"{{"authors":["{A1}"],"kinds":[30023]{more}}}"#);
-    assert_eq!(served(&q, &of(r##","#d":["x"]"##)).await, [new.clone()]);
-    assert_eq!(served(&q, &of(r##","#d":["y"]"##)).await, [stands.clone()]);
+    assert_eq!(served(&q, &of(r##","#d":["x"]"##)).await, from_ref(&new));
+    assert_eq!(served(&q, &of(r##","#d":["y"]"##)).await, from_ref(&stands));
+    assert_eq!(
+        served(&q, &of(r##","#d":["x","y"]"##)).await,
+        [new.clone(), stands.clone()]
+    );
     assert_eq!(served(&q, &of("")).await, [new.clone(), stands]);
     let all = r##"{"kinds":[30023],"#d":["x"]}"##;
     assert_eq!(served(&q, all).await, [last, new.clone()]);
@@ -239,7 +247,7 @@ async fn a_relay_has_what_it_has() {
     found_on_one(&db, &[(there.clone(), 1, T0)]).await;
     let q = open(&db).await;
     let relay = ("relay", "one.example");
-    assert_eq!(ids(&q, &[relay]).await, [there.clone()]);
+    assert_eq!(ids(&q, &[relay]).await, from_ref(&there));
     assert_eq!(ids(&q, &[relay, ("tag", "t=boat")]).await, [there]);
     assert!(ids(&q, &[relay, ("author", A1)]).await.is_empty());
 }
@@ -263,7 +271,7 @@ async fn an_index_that_lacks_events_is_told() {
     for (lacks, refused, answered) in [(Locator::Ids, relay, kind), (Locator::Lists, kind, relay)] {
         let set = async |state| {
             let row = Derived::first(lacks.as_str(), state, clock::now());
-            derived::put(&*db.postgres(), &row).await.unwrap();
+            derived::put(db.postgres(), &row).await.unwrap();
         };
         set(State::Rebuilding).await;
         let answer = asked(&q, &[refused]).await;

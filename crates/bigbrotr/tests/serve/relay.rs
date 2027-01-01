@@ -25,7 +25,7 @@ use super::common::history::days_of_last_month;
 use super::common::proxy::Proxy;
 use super::common::role::{Collect as Role, RELAYS_AT, count, env, replay, urls, wait_until};
 use super::common::strfry::Strfry;
-use super::rows::{ALL, INS, database, rebuild, run};
+use super::rows::{ALL, database, rebuild_day, run};
 use super::{Folder, installed, ops, serving, with};
 
 const HOUR: u64 = 3_600;
@@ -150,7 +150,7 @@ fn record(start: u64) -> Vec<(Event, &'static str, bool)> {
         (whole, "full", true),
         (lowered, "lean", false),
         (request, "full", true),
-        (message, "full", false),
+        (message, "full", true),
     ]);
     events
 }
@@ -160,6 +160,8 @@ impl Archive {
     async fn new(serve: &str, more: &[(&'static str, &str)], tokens: &str) -> Archive {
         let db = database().await;
         let (start, since) = days_of_last_month(&db).await;
+        // they came on the second of their days: a version that is dated days after it came is none (`can_be_newest`)
+        let came = start / DAY + 1;
         let record = record(start);
         for part in record.chunks(500) {
             let rows = part.iter().map(|(e, level, _)| {
@@ -167,7 +169,7 @@ impl Archive {
                 let tags: Vec<String> = tags.collect();
                 let content = if *level == "full" { &*e.content } else { "" };
                 format!(
-                    "({}, unhex('{}'), {}, unhex('{}'), unhex('{}'), [{}], '{content}', {}, '{level}', {INS}, {})",
+                    "({}, unhex('{}'), {}, unhex('{}'), unhex('{}'), [{}], '{content}', {}, '{level}', {came}, {})",
                     e.kind.0,
                     hex::encode(e.pubkey.0),
                     e.created_at,
@@ -189,7 +191,7 @@ impl Archive {
         let versions = "SELECT kind, pubkey, if(kind = 0, '', 'page'), max((created_at, bitNot(id))), 3 FROM events \
                         WHERE kind IN (0, 30023) GROUP BY kind, pubkey";
         run(&db, &format!("INSERT INTO current {versions}")).await;
-        rebuild(&db, &ALL).await;
+        rebuild_day(&db, &ALL, i32::try_from(came).unwrap()).await;
 
         let (folder, env) = installed(&db, serve).await;
         folder.write("secrets/serve_tokens", tokens);
@@ -361,7 +363,7 @@ async fn asked(client: &mut Ws, since: u64, mut until: u64) -> BTreeSet<String> 
 
 // Property (`relay::judged_by_collect`): the collector that judges every other relay finds nothing wrong with this one. It
 // is said to refuse nothing, its readings end well, it serves each event that it announces, and none is rejected. By NIP-77 alone, by `REQ` and live it gets exactly the events that
-// a `REQ` to the relay serves: a deleted one and one that arrives meanwhile too, and none that is hidden.
+// a `REQ` to the relay serves: a deleted one, a direct message and one that arrives meanwhile too.
 // Property (`relay::second_run_downloads_nothing`): in the first run NIP-77 brings most of the record, by its ids; in a
 // second run on the same volumes, with the readings gone, NIP-77 compares every event again and the relay is asked for no
 // body of the record.

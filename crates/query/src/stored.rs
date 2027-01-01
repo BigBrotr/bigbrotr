@@ -498,13 +498,14 @@ impl Reader<'_> {
             let of_pubkey = match most {
                 NEWEST => String::new(),
                 _ => {
+                    let starts = of_d
+                        .iter()
+                        .map(|(_, pubkey, _)| format!("unhex('{}')", hex::encode(&pubkey.0[..8])));
                     format!(
-                        " AND (created_at, kind, pk4, id4) IN (SELECT created_at, kind, pk4, id4 FROM bigbrotr.lists \
-                       WHERE name = '.' AND value IN ({}) AND created_at IN (SELECT created_at FROM bigbrotr.lists WHERE {rows}))",
-                        among(of_d.iter().map(|(_, pubkey, _)| format!(
-                            "unhex('{}')",
-                            hex::encode(&pubkey.0[..8])
-                        )))
+                        " AND (created_at, kind, pk4, id4) IN (\
+                           SELECT created_at, kind, pk4, id4 FROM bigbrotr.lists WHERE name = '.' AND value IN ({}) \
+                           AND created_at IN (SELECT created_at FROM bigbrotr.lists WHERE {rows}))",
+                        among(starts)
                     )
                 }
             };
@@ -514,42 +515,38 @@ impl Reader<'_> {
                  ORDER BY created_at DESC, id4 LIMIT {most} BY value, kind, pk4"
             );
             let found: Vec<OfAddress> = self.rows("keys of the versions", &sql).await?;
-            let mut rows: HashMap<(String, u16, [u8; 4]), usize> = HashMap::new();
-            let mut keys = BTreeSet::new();
+            let mut of: HashMap<String, HashSet<Key>> = HashMap::new();
             for row in found {
-                let OfAddress {
-                    d,
-                    created_at,
-                    kind,
-                    pk4,
-                    id4,
-                } = row;
-                *rows.entry((d, kind, pk4)).or_default() += 1;
-                keys.insert(Key {
-                    created_at,
-                    kind,
-                    pk4,
-                    id4,
-                });
+                let key = Key {
+                    created_at: row.created_at,
+                    kind: row.kind,
+                    pk4: row.pk4,
+                    id4: row.id4,
+                };
+                of.entry(row.d).or_default().insert(key);
             }
-            // an address whose rows are not all here
-            let is_cut = |(kind, pubkey, d): &&Address| {
-                let mut start = [0; 4];
-                start.copy_from_slice(&pubkey.0[..4]);
-                rows.get(&(hex::encode(d), *kind, start)) == Some(&most)
-            };
-            of_d.retain(is_cut);
+            let keys: BTreeSet<Key> = of.values().flatten().copied().collect();
             let keys: Vec<Key> = keys.into_iter().collect();
             let competes = Conditions::competes();
             let events = self.events::<Mark>(&keys, &competes, u64::MAX).await?;
-            for event in events.events {
+            // an event with a second `d` tag stands in that list too, and says nothing of the address of its first one
+            let is_here = |event: &Mark| {
+                let rows = of.get(&hex::encode(&event.d));
+                rows.is_some_and(|rows| rows.contains(&event.key()))
+            };
+            for event in events.events.into_iter().filter(is_here) {
                 let place = (event.created_at, Reverse(event.id));
                 let held = newest.entry((event.kind, event.pubkey, event.d));
                 let held = held.or_insert(place);
                 *held = (*held).max(place);
             }
-            // its newest one is before all that are not here
-            of_d.retain(|of| !newest.contains_key(*of));
+            // the newest one that was found stands before all that are not here; only an address with none goes on
+            of_d.retain(|address| {
+                let (kind, pubkey, d) = address;
+                let is_row = |key: &&Key| key.kind == *kind && pubkey.0.starts_with(&key.pk4);
+                let rows = of.get(&hex::encode(d)).into_iter().flatten();
+                !newest.contains_key(*address) && rows.filter(is_row).count() == most
+            });
             most *= MORE;
         }
         Ok(newest)
