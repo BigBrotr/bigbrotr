@@ -291,7 +291,7 @@ pub fn page(r: &Relay) -> Page {
     let mut rows = match others {
         Some(others) => {
             first.extend([
-                Part::Title("Its events on other relays"),
+                Part::Title("Its events on other relays".into()),
                 Part::Where(field(others)),
             ]);
             vec![vec![

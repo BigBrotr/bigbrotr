@@ -41,6 +41,7 @@ impl Query {
             relays,
             events: status.stored.unwrap_or(0),
             newest_ms: None,
+            events_counted: None,
             copies: None,
             pubkeys: None,
             pubkeys_in_30_days: None,
@@ -74,6 +75,7 @@ impl Query {
             let months = &cells.months(|_| true);
             answer.kinds = Some(kinds_of(&cells.kinds()));
             let all = Sum::of(months);
+            answer.events_counted = Some(all.events);
             answer.copies = Some(all.copies);
             answer.copies_per_event = all.average();
             answer.on_one_relay_only = all.share_on_one();

@@ -427,12 +427,15 @@ fn content(e: &Event) -> Vec<Part> {
         (Some(content), _) if content.trim().is_empty() => {}
         (Some(content), _) if Kind(e.event.kind).is_encrypted() => {
             parts.extend([
-                Part::Title("Encrypted text"),
+                Part::Title("Encrypted text".into()),
                 Part::Text(Text::Code(content.clone())),
             ]);
         }
         (Some(content), _) if content.starts_with(['{', '[']) => {
-            parts.extend([Part::Title("Text"), Part::Text(Text::Code(content.clone()))]);
+            parts.extend([
+                Part::Title("Text".into()),
+                Part::Text(Text::Code(content.clone())),
+            ]);
         }
         (Some(content), _) => parts.push(Part::Text(Text::Prose(content.clone()))),
         (None, Some(removed)) => {
@@ -895,7 +898,7 @@ fn cited_by(e: &Event) -> Option<Section> {
                 cited.events,
             ))];
             if cited.days.len() > 1 {
-                parts.push(Part::Title("By day"));
+                parts.push(Part::Title("By day".into()));
                 parts.push(Part::Chart(Series {
                     start: Date::from_days(cited.first_day),
                     step: Step::Day,

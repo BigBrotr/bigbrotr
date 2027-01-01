@@ -280,7 +280,7 @@ pub enum Part {
     Message(Message),
     Line(Line),
     /// A small head inside a section.
-    Title(&'static str),
+    Title(String),
     /// Links to go on, under a part.
     Ways(Line),
     /// The views of a list, each with its number; the one without a link is shown.

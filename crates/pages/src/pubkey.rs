@@ -531,12 +531,12 @@ fn relays(p: &Pubkey, list: &List<OnRelay>) -> Vec<Part> {
         true => (pages(table(named)), None),
         false => (table(named), Some(pages(table(others)))),
     };
-    let mut parts = vec![Part::Title("In the relay list"), Part::Table(named)];
+    let mut parts = vec![Part::Title("In the relay list".into()), Part::Table(named)];
     parts.extend(
         written.map(|day| Part::Line(quiet(format!("The list is of {}.", say::day(day))).into())),
     );
     if let Some(others) = others {
-        parts.extend([Part::Title("Others"), Part::Table(others)]);
+        parts.extend([Part::Title("Others".into()), Part::Table(others)]);
     }
     parts
 }

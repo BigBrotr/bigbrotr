@@ -498,8 +498,12 @@ async fn the_first_page_says_what_is_counted() {
     let doc = get(addr, "/v1/overview").await.ok();
     assert_eq!(doc["counted_to"], "2021-03-02");
     assert_eq!(
-        (&doc["copies"], &doc["copies_per_event"]),
-        (&json!(56), &json!(56.0 / 38.0))
+        (
+            &doc["events_counted"],
+            &doc["copies"],
+            &doc["copies_per_event"]
+        ),
+        (&json!(40), &json!(56), &json!(56.0 / 38.0))
     );
     let months = &doc["events_by_month"];
     assert_eq!(

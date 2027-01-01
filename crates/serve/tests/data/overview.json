@@ -184,6 +184,7 @@
   "counted_to": "2026-12-30",
   "delay_s": 1.2,
   "events": 585204118,
+  "events_counted": 584990317,
   "events_by_month": {
     "now": {
       "events": {

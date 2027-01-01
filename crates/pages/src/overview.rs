@@ -19,7 +19,7 @@ pub struct Overview {
     /// The name of this installation, and since when it runs.
     pub installation: Option<String>,
     pub since: Option<u64>,
-    /// Up to when these are counted: copies, by month, kinds.
+    /// Up to when all is counted but `relays`, `events`, `newest_ms`, `reading_back`, `changes` and `latest`, which are of now.
     pub counted_to: Option<CountedTo>,
     pub names: Names,
     /// The state of each relay, always in the same order.
@@ -28,6 +28,8 @@ pub struct Overview {
     pub relays: Option<Vec<RelayState>>,
     pub events: u64,
     pub newest_ms: Option<i64>,
+    /// By the same count as `copies`.
+    pub events_counted: Option<u64>,
     /// The events on the relays, each copy once.
     pub copies: Option<u64>,
     pub pubkeys: Option<u64>,
@@ -169,29 +171,31 @@ pub(crate) fn field(relays: &[RelayState]) -> Where {
     }
 }
 
-/// The facts, and under them of which time each is.
+/// What is of now, and under it what one count says: never a number of the one beside a number of the other.
 fn counts(o: &Overview) -> Vec<Part> {
-    let mut parts = vec![Part::Facts(facts(o))];
-    parts.extend(o.counted_to.map(|to| {
-        let of_now = match o.reading_back {
-            Some(_) => "Events and Reading back are",
-            None => "Events is",
-        };
-        let to = to.words();
-        Part::Line(quiet(format!("{of_now} of now, the others are counted to {to}.")).into())
-    }));
-    parts
-}
-
-fn facts(o: &Overview) -> Vec<Fact> {
     let newest = o.newest_ms.map(|ms| {
         quiet(format!(
             "the newest {}",
             say::ago(things::seconds(ms), o.as_of)
         ))
     });
-    let mut facts =
-        vec![Fact::number("Events", o.events, "", "").more(newest.into_iter().collect::<Line>())];
+    let newest: Line = newest.into_iter().collect();
+    let mut now = vec![Fact::number("Events now", o.events, "", "").more(newest)];
+    now.extend(o.reading_back.map(ReadingBack::fact));
+    let counted = o.counted_to.map_or("Counted".to_owned(), |to| {
+        format!("Counted to {}", to.words())
+    });
+    vec![
+        Part::Facts(now),
+        Part::Title(counted),
+        Part::Facts(facts(o)),
+    ]
+}
+
+fn facts(o: &Overview) -> Vec<Fact> {
+    let mut facts = vec![Fact::of("Events", o.events_counted, |n| {
+        Fact::new("Events", say::count(n))
+    })];
     let active = o
         .pubkeys_in_30_days
         .map(|n| quiet(format!("{} active in 30 days", say::count(n))));
@@ -229,6 +233,5 @@ fn facts(o: &Overview) -> Vec<Fact> {
             Fact::new("No longer found", to).more(quiet("30 days"))
         },
     ));
-    facts.extend(o.reading_back.map(ReadingBack::fact));
     facts
 }

@@ -159,7 +159,7 @@ pub(crate) fn in_short(c: &Changes, at: At) -> Section {
     ];
     let mut parts = vec![Part::Facts(relays)];
     for (name, counts) in [("More than usual", &c.more), ("Less than usual", &c.less)] {
-        parts.push(Part::Title(name));
+        parts.push(Part::Title(name.to_owned()));
         parts.push(match counts {
             None => Part::Line(no_data().into()),
             Some(counts) if counts.rows.is_empty() => Part::Line(text("Nothing.").into()),
