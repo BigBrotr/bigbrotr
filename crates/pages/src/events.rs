@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::event::Signed;
 use crate::filter::{Asked, Choice, KIND, choice, main};
-use crate::list::List;
+use crate::list::{List, Total};
 use crate::page::{
     AsOf, Cell, Column, Line, Message, Order, Page, Part, Role, Section, Table, no_data, quiet,
     text, whole,
@@ -108,7 +108,7 @@ pub fn page(e: &Events) -> Page {
         nothing(e)
     } else {
         let next = e.asked.next(Place::Events, &e.events.next);
-        Part::Table(table(at, &e.events.rows, true).pages(e.events.first, e.events.total, next))
+        Part::Table(table(at, &e.events.rows, true).pages(e.events.first, e.events.of(), next))
     };
     let section = Section {
         list: if e.counted.is_some() {
@@ -124,10 +124,18 @@ pub fn page(e: &Events) -> Page {
         )
     };
     let mut about: Line = Vec::new();
-    about.extend(
-        e.known
-            .map(|n| text(format!("{}. ", say::many(n, "event", "events")))),
-    );
+    let known = Total {
+        n: e.known,
+        is_about: e.known_approximate,
+    };
+    about.extend(known.words().map(|n| {
+        let events = if e.known == Some(1) {
+            "event"
+        } else {
+            "events"
+        };
+        text(format!("{} {events}. ", say::capital(&n)))
+    }));
     about.extend(e.newest_ms.map(|ms| {
         text(format!(
             "The newest came {}.",
@@ -139,7 +147,7 @@ pub fn page(e: &Events) -> Page {
         title: text("Events").into(),
         about,
         as_of: AsOf::Now,
-        rows: vec![vec![section.count(e.events.total).open()]],
+        rows: vec![vec![section.count(e.events.of()).open()]],
         groups: vec![],
     }
 }
@@ -153,10 +161,13 @@ fn nothing(e: &Events) -> Part {
         let label = label
             .map_or(one.choice, |choice| choice.label)
             .to_lowercase();
-        let events = quiet(format!(" {}", say::many(one.events, "event", "events")));
+        let events = match one.approximate {
+            true => format!(" {} events", say::about(one.events)),
+            false => format!(" {}", say::many(one.events, "event", "events")),
+        };
         vec![
             text(format!("Any {label}")).to(asked.to(Place::Events)),
-            events,
+            quiet(events),
         ]
     };
     let kinds: Vec<String> = e.not_kept.iter().map(u16::to_string).collect();

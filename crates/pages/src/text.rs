@@ -368,11 +368,11 @@ impl Out<'_> {
         let (first, total) = table
             .pages
             .as_ref()
-            .map_or((1, Some(whole(table.rows.len()))), |p| (p.first, p.total));
+            .map_or((1, whole(table.rows.len()).into()), |p| (p.first, p.total));
         let last = first + whole(shown).saturating_sub(1);
-        if total.is_none_or(|total| last < total) {
+        if total.n.is_none_or(|n| last < n) {
             let [first, last] = [first, last].map(say::count);
-            let of = total.map(|total| format!(" of {}", say::count(total)));
+            let of = total.words().map(|total| format!(" of {total}"));
             self.blank();
             self.say(
                 &format!("{first} to {last}{}; --all", of.unwrap_or_default()),

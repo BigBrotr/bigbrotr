@@ -20,6 +20,7 @@ mod follow;
 mod groups;
 mod installation;
 mod kind;
+mod latest;
 mod lists;
 pub mod live;
 mod looked_for;

@@ -174,7 +174,7 @@ pub(crate) fn many() -> Relay {
             ])
         }),
         kinds: Some(Counts {
-            total: 212,
+            total: Some(212),
             ..kinds(
                 &[
                     (1, 2_208_859),
@@ -211,7 +211,7 @@ pub(crate) fn many() -> Relay {
             1_204,
         )),
         pubkeys: Some(Counts {
-            total: 88_104,
+            total: Some(88_104),
             ..pubkeys(
                 EVENTS,
                 &[

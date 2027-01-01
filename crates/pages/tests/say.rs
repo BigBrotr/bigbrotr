@@ -29,6 +29,15 @@ fn a_number_has_its_unit() {
         ["0", "999", "1,000", "585,204,118"]
     );
     assert_eq!(
+        [7, 999, 5_004_321, 585_204_118].map(about),
+        [
+            "about 7",
+            "about 999",
+            "about 5,000,000",
+            "about 585,000,000"
+        ]
+    );
+    assert_eq!(
         [0, 1, 2].map(|n| many(n, "reply", "replies")),
         ["0 replies", "1 reply", "2 replies"]
     );

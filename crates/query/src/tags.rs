@@ -341,10 +341,10 @@ mod tests {
         };
         let all = [value("t", "ferry"), value("", "img.example")];
         let hashtags = most_used("t", &all, 800);
-        assert_eq!((hashtags.rows.len(), hashtags.total), (1, 800));
+        assert_eq!((hashtags.rows.len(), hashtags.total), (1, Some(800)));
         // of the hosts nobody counted how many they are in all
         let hosts = most_used("", &all, 0);
         assert!(matches!(&hosts.rows[0].0, Thing::Name(name) if name == "img.example"));
-        assert_eq!(hosts.total, 1);
+        assert_eq!(hosts.total, Some(1));
     }
 }

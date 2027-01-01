@@ -3,6 +3,7 @@
 use bigbrotr_core::time::Date;
 use bigbrotr_pages::events::{self, Events, Without};
 use bigbrotr_pages::filter::Asked;
+use bigbrotr_pages::list::List;
 use bigbrotr_pages::page::CountedTo;
 use bigbrotr_pages::pubkey::*;
 use bigbrotr_pages::pubkeys::{self, Pubkeys, Ranking};
@@ -244,7 +245,7 @@ fn many() -> Pubkey {
         }),
         hours: Some(hours(210)),
         kinds: Some(Counts {
-            total: 23,
+            total: Some(23),
             ..kinds(
                 &[(7, 8_102), (1, 5_889), (6, 1_438), (4, 1_118)],
                 (19, 1_657),
@@ -481,13 +482,16 @@ fn uncounted_pubkeys() -> Pubkeys {
 
 fn all_events() -> Events {
     Events {
-        known_approximate: false,
+        known_approximate: true,
         as_of: NOW,
         asked: Asked::default(),
         names: names(),
         known: Some(585_204_118),
         newest_ms: Some(1_798_750_690_000),
-        events: list(585_204_118, rows()),
+        events: List {
+            approximate: true,
+            ..list(585_204_118, rows())
+        },
         not_kept: vec![],
         without: vec![],
         counted: None,

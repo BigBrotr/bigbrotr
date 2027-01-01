@@ -494,7 +494,7 @@ pub(crate) fn kinds_of(kinds: &[Sum]) -> Counts {
         rows.push((Thing::Others(whole(others.len())), Sum::of(others).events));
     }
     Counts {
-        total: whole(kinds.len()),
+        total: Some(whole(kinds.len())),
         ..Counts::parts(EVENTS, rows, Sum::of(kinds).events)
     }
 }
@@ -579,7 +579,7 @@ mod tests {
             let all: Vec<Sum> = (0..kinds).map(sum).collect();
             let made = kinds_of(&all);
             let of = u64::from(kinds);
-            assert_eq!((made.total, made.whole), (of, Some(of)));
+            assert_eq!((made.total, made.whole), (Some(of), Some(of)));
             assert_eq!(made.rows.len(), rows, "{kinds}");
             let (_, values) = made.rows.last().unwrap();
             let is = matches!(values[..], [Value::Number(n)] if num::whole(n) == last);

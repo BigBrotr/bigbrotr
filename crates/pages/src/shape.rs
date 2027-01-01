@@ -246,8 +246,8 @@ impl Value {
 pub struct Counts {
     pub columns: Vec<Count>,
     pub rows: Vec<(Thing, Vec<Value>)>,
-    /// Of the whole list.
-    pub total: u64,
+    /// Of the whole list; `None`: there are more, and it is not known how many.
+    pub total: Option<u64>,
     /// What the first column adds up to with all rows; its rows are parts of it. `None` when they are not.
     pub whole: Option<u64>,
     /// The numbers can be too high by some events that are stored twice for a while.
@@ -262,7 +262,7 @@ impl Counts {
     pub fn parts(count: Count, rows: Vec<(Thing, u64)>, all: u64) -> Counts {
         Counts {
             columns: vec![count],
-            total: whole(rows.len()),
+            total: Some(whole(rows.len())),
             rows: rows
                 .into_iter()
                 .map(|(thing, n)| (thing, vec![n.into()]))
@@ -275,11 +275,15 @@ impl Counts {
     }
 
     /// The first rows of a list of `total`.
-    pub fn first(columns: Vec<Count>, rows: Vec<(Thing, Vec<Value>)>, total: u64) -> Counts {
+    pub fn first(
+        columns: Vec<Count>,
+        rows: Vec<(Thing, Vec<Value>)>,
+        total: impl Into<Option<u64>>,
+    ) -> Counts {
         Counts {
             columns,
             rows,
-            total,
+            total: total.into(),
             whole: None,
             approximate: false,
             first: 1,
@@ -300,7 +304,13 @@ impl Counts {
         let row = |(thing, values): &(Thing, Vec<Value>)| -> Vec<Cell> {
             let mut cells = vec![thing.line(names).into()];
             for (i, (value, count)) in values.iter().zip(&self.columns).enumerate() {
-                cells.push(value.cell(count.unit, names, as_of));
+                let cell = match value {
+                    Value::Number(n) if self.approximate => {
+                        say::count(say::rounded(num::whole(*n))).into()
+                    }
+                    value => value.cell(count.unit, names, as_of),
+                };
+                cells.push(cell);
                 match (i, self.whole, value) {
                     (0, Some(all), Value::Number(n)) => {
                         let share = n / num::float(all.max(1));
@@ -333,7 +343,10 @@ impl Counts {
             columns.push(Column {
                 right: self.rows.iter().any(is_number),
                 order: (self.whole.is_none() && order == Some(i)).then_some(Order::Down),
-                ..Column::new(count.name, role)
+                ..match self.approximate {
+                    true => Column::new(format!("{}, about", count.name), role),
+                    false => Column::new(count.name, role),
+                }
             });
             if i == 0 && self.whole.is_some() {
                 let share = Column::number("Share", Role::Main);
@@ -728,7 +741,7 @@ described! {
         "type": "object",
         "required": ["total", "first", "rows", "next"],
         "properties": {
-            "total": {"type": "integer", "description": "Of the whole list."},
+            "total": {"type": ["integer", "null"], "description": "Of the whole list; null when it is not known."},
             "whole": {"type": "integer", "description": "What the first number adds up to with all rows."},
             "approximate": {"type": "boolean", "description": "The numbers can be too high by some events that are stored twice for a while; left out where they are exact."},
             "first": {"type": "integer", "description": "The number of the first row that stands here, from 1."},

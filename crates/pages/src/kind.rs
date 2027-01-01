@@ -110,7 +110,7 @@ pub fn page(k: &Kind) -> Page {
     ];
     let more = more
         .into_iter()
-        .filter(|(_, _, _, counts)| counts.as_ref().is_none_or(|counts| counts.total > 0));
+        .filter(|(_, _, _, counts)| counts.as_ref().is_none_or(|counts| counts.total != Some(0)));
     halves.extend(more.map(|(id, name, first, counts)| at.counts(id, name, first, counts)));
     if n == 1984 {
         halves.insert(0, at.counts("reasons", "Reasons", "Reason", &k.reasons));

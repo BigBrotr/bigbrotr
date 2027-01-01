@@ -344,7 +344,7 @@ fn small_decisions() {
         ("bad_json", 0),
     ];
     let counts = not_valid(&rejected.map(|(reason, n)| (reason.to_owned(), n)));
-    assert_eq!((counts.total, counts.whole), (2, Some(5)));
+    assert_eq!((counts.total, counts.whole), (Some(2), Some(5)));
 }
 
 #[test]

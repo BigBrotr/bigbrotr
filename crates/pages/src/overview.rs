@@ -124,7 +124,7 @@ pub fn page(o: &Overview) -> Page {
         let table = |list: &List<Row>| vec![Part::Table(events::table(at, &list.rows, true))];
         Section::of("latest", "Latest events", "latest", Some(list), table).all(
             list.rows.len(),
-            list.total,
+            list.of(),
             Place::Events,
         )
     });

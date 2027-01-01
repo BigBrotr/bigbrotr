@@ -3,6 +3,7 @@
 
 use bigbrotr_core::clock;
 use bigbrotr_core::doc::Sought;
+use bigbrotr_core::filter::Filter;
 use bigbrotr_core::num;
 use bigbrotr_core::time::Date;
 use bigbrotr_pages::shape::{EVENTS, Moved};
@@ -17,6 +18,7 @@ use crate::relay::standing::seconds;
 use crate::{Budget, Query, ReadError, RowCount};
 
 const MONTH: u64 = 30 * 86_400;
+const LATEST: usize = 10;
 
 /// The events of a kind that say one month as their time.
 #[derive(Clone, Copy, Debug, Row, Deserialize)]
@@ -67,6 +69,15 @@ impl Query {
         if !is_listed(tag) {
             return Ok(answer);
         }
+        let of = Filter {
+            tags: tag
+                .chars()
+                .map(|tag| (tag, vec![value.to_owned()]))
+                .collect(),
+            ..Filter::default()
+        };
+        let latest = self.newest_events(&of, LATEST, &mut answer.names, db).await;
+        answer.latest = latest;
         let list = format!(
             "SELECT DISTINCT created_at, kind, pk4, id4 FROM bigbrotr.lists WHERE name = '{tag}' AND value = unhex('{}')",
             hex::encode(value)

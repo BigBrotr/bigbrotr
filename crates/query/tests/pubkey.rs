@@ -5,14 +5,15 @@
 
 mod common;
 
-use bigbrotr_core::PubKey;
+use bigbrotr_core::{KindRuns, PubKey};
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::pubkey::{Pubkey, Share};
 use bigbrotr_pages::shape::Counts;
 use bigbrotr_query::{PubkeyAsked, Query};
+use bigbrotr_store::ops::text_index::TextIndex;
 use bigbrotr_store::testkit::TempDb;
 
-use common::{A1, ANSWER, INS, T0, anonymous, database, done, run};
+use common::{A1, ALL, ANSWER, INS, T0, anonymous, database, done, rebuild, run};
 
 const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const A3: &str = "3333333333333333333333333333333333333333333333333333333333333333";
@@ -45,6 +46,13 @@ async fn record() -> TempDb {
         )
         .await
         .unwrap();
+    let index = TextIndex::of(db.store()).await.unwrap();
+    index.on(&KindRuns::all()).await.unwrap();
+    let ready = r#"{"text_index": {"state": "ready", "progress": 100, "kinds": [[0, 65535]], "stop": null}}"#;
+    let says = format!(
+        "INSERT INTO role_status (role, at, state, since, fields) VALUES ('maintain', now(), 'running', now(), '{ready}')"
+    );
+    db.postgres().batch_execute(&says).await.unwrap();
     let event = |n: u8, kind: u16, author: &str, after: u64, tags: &str, content: &str| {
         format!(
             "({kind}, unhex('{author}'), {}, unhex('{}'), unhex(repeat('0a', 64)), {tags}, '{content}', {}, 'full', {INS})",
@@ -87,6 +95,14 @@ async fn record() -> TempDb {
         event(22, 9735, A3, 1, &named, ""),
         event(23, 7, A2, 1, &named, "+"),
         event(24, 0, A2, 1, "[]", r#"{"name":"Oren"}"#),
+        event(
+            25,
+            0,
+            A3,
+            2,
+            "[]",
+            r#"{"name":"Ada","display_name":"Ada Marta","about":"Oren"}"#,
+        ),
     ];
     let change = |n: u8, after: u64, url: u32, number: u16| {
         format!(
@@ -121,7 +137,8 @@ async fn record() -> TempDb {
     ];
     for sql in [
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+             SETTINGS exclude_materialize_skip_indexes_on_insert = '' VALUES {}",
             events.join(", ")
         ),
         "INSERT INTO relay_of_url (relay_url_id, relay_id, version) VALUES (4, 1, 1)".to_owned(),
@@ -153,6 +170,7 @@ async fn record() -> TempDb {
     ] {
         run(&db, &sql).await;
     }
+    rebuild(&db, &ALL).await;
     for table in ["list_span", "author_counts", "current"] {
         done(&db, table, INS, "ok").await;
     }
@@ -204,7 +222,7 @@ async fn a_pubkey_has_what_the_record_says_of_it() {
         (Some(6), Some(AT), Some(AT + 3_600))
     );
     assert_eq!(p.hours.as_ref().unwrap().0.iter().sum::<u64>(), 6);
-    assert_eq!(p.kinds.as_ref().unwrap().total, 4);
+    assert_eq!(p.kinds.as_ref().unwrap().total, Some(4));
     let text = |value: &str, n| (format!("\"{value}\""), n);
     assert_eq!(
         rows(p.hashtags.as_ref().unwrap()),
@@ -289,7 +307,11 @@ async fn a_pubkey_has_what_the_record_says_of_it() {
         (rank.place, rank.of, rank.scale_of_100, rank.start_pubkeys),
         (Some(2), 3, Some(40), 1)
     );
-    assert!(p.latest.is_none(), "no list of events yet");
+    let latest = p.latest.unwrap();
+    assert_eq!(
+        (latest.total, latest.rows[0].event.created_at),
+        (Some(6), AT + 3_600)
+    );
 }
 
 // Property: of a pubkey that signed nothing here the answer says 0 and "none found", and what was not counted stays unsaid.
@@ -363,6 +385,60 @@ async fn the_pubkeys_are_those_of_the_ranking() {
         serde_json::json!({"from": 4, "to": 7, "pubkeys": 1}),
         "{rows}"
     );
+}
+
+// Property: words find a pubkey by the name that it has now, also one without a place in the ranking, and an event by its
+// text; an old name and a biography find none. Source of truth: the events that are written here.
+#[tokio::test]
+async fn words_find_names_and_texts() {
+    let db = record().await;
+    let q = anonymous(&db).await.ranking(true);
+    for (words, rank, found) in [
+        ("marta", "", &[(A1, Some(2)), (A3, None)][..]),
+        ("marta", "1000", &[(A1, Some(2))]),
+        ("marta ada", "", &[(A3, None)]),
+        ("old", "", &[]),
+        ("oren", "", &[(A2, Some(1))]),
+    ] {
+        let asked = Asked(vec![("name", words.to_owned()), ("rank", rank.to_owned())]);
+        let list = q.pubkeys(asked, 50, ANSWER).await.unwrap().pubkeys.unwrap();
+        let rows = list.rows.iter().map(|one| (one.pubkey.as_str(), one.rank));
+        assert_eq!(rows.collect::<Vec<_>>(), found, "{words}");
+    }
+    let found = Box::pin(q.search("marta", ANSWER)).await.unwrap();
+    assert_eq!(found.pubkeys.unwrap().total, Some(2));
+    assert_eq!(found.names[A1], "Marta");
+    let events = Box::pin(q.search("one", ANSWER))
+        .await
+        .unwrap()
+        .events
+        .unwrap();
+    let ids: Vec<&str> = events
+        .rows
+        .iter()
+        .map(|one| one.event.id.as_str())
+        .collect();
+    assert_eq!((ids, events.total), (vec![id(1).as_str()], Some(1)));
+}
+
+// Property: each place shows the newest events that it is about, and how many there are. Source of truth: the events that
+// are written here.
+#[tokio::test]
+async fn a_place_has_its_latest_events() {
+    let db = record().await;
+    let q = anonymous(&db).await;
+    let of_a1 = of(&q, A1).await.latest.unwrap();
+    assert_eq!(
+        (of_a1.rows[0].event.id.clone(), of_a1.total),
+        (id(2), Some(6))
+    );
+    let ferry = q.tag_value("t", "ferry", ANSWER).await.unwrap();
+    let latest = ferry.latest.unwrap();
+    assert_eq!((latest.rows.len(), latest.total), (2, Some(2)));
+    assert_eq!(latest.rows[0].found_on, Some(1));
+    assert_eq!(ferry.names[A1], "Marta");
+    let kind = q.one_kind(4, Asked::default(), ANSWER).await.unwrap();
+    assert_eq!(kind.example.unwrap().event.id, id(20));
 }
 
 // Property: a value is counted from its own list, each event once, and a tag without lists has no number.

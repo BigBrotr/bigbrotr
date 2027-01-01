@@ -237,7 +237,7 @@ impl Reader<'_> {
                 (Thing::Value(name.clone(), value.clone()), *events)
             };
             Counts {
-                total,
+                total: Some(total),
                 ..Counts::parts(EVENTS, of.iter().map(value).collect(), all)
             }
         }))

@@ -77,7 +77,7 @@ fn with_alone(rows: &[(&str, u64)], total: u64, all: u64) -> Counts {
 fn tags(rows: &[(&str, u64)], total: u64, all: u64) -> Counts {
     let row = |(name, n): &(&str, u64)| (Thing::Tag((*name).into()), *n);
     Counts {
-        total,
+        total: Some(total),
         ..Counts::parts(EVENTS, rows.iter().map(row).collect(), all)
     }
 }
@@ -361,7 +361,7 @@ fn hashtag() -> Tag {
         values_known: Some(8_104_220),
         values_in_30_days: Some(89_618),
         kinds: Some(Counts {
-            total: 77,
+            total: Some(77),
             ..kinds(
                 &[(1, 24_926_184), (30_023, 2_811_402), (20, 511_204)],
                 (74, 2_971_628),
@@ -436,7 +436,7 @@ fn photography() -> tag::Value {
             101_204,
         )),
         relays: Some(Counts {
-            total: 611,
+            total: Some(611),
             ..relays(
                 EVENTS,
                 &[("longharbor", 61_204), ("ninefold", 58_118)],

@@ -270,10 +270,11 @@ pub fn page(p: &Pubkey) -> Page {
         |list| vec![Part::Table(events::table(at, &list.rows, false))],
     );
     let latest = match &p.latest {
-        Some(list) => latest.all(list.rows.len(), list.total, of_this(Place::Events)),
+        Some(list) => latest.all(list.rows.len(), list.of(), of_this(Place::Events)),
         None => latest,
     };
-    let some = |counts: &Option<Counts>| counts.as_ref().is_none_or(|counts| counts.total > 0);
+    let some =
+        |counts: &Option<Counts>| counts.as_ref().is_none_or(|counts| counts.total != Some(0));
     let hours = Section::of("hours", "Hours", "hours", p.hours.as_ref(), |hours| {
         vec![hours.grid()]
     });
@@ -447,7 +448,9 @@ fn facts(p: &Pubkey) -> Vec<Fact> {
                 n(lost)
             ))
         });
-        Fact::new("Followers", n(followers.list.total)).more(moved.into_iter().collect::<Line>())
+        Fact::of("Followers", followers.list.total, |all| {
+            Fact::new("Followers", n(all)).more(moved.into_iter().collect::<Line>())
+        })
     }));
     facts.push(Fact::of("Follows", p.follows.as_ref(), |follows| {
         let back = follows
@@ -575,7 +578,7 @@ fn behind(p: &Pubkey, next: &Option<String>) -> Option<To> {
 fn followers(p: &Pubkey, at: At) -> Option<Section> {
     if p.followers
         .as_ref()
-        .is_some_and(|followers| followers.list.total == 0)
+        .is_some_and(|followers| followers.list.total == Some(0))
     {
         return None;
     }

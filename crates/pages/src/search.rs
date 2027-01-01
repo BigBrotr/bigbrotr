@@ -82,7 +82,7 @@ pub fn page(s: &Search) -> Page {
         ),
         ("hashtags", "Hashtags", "Hashtag", &s.hashtags, None),
     ] {
-        if was_asked && counts.as_ref().is_none_or(|counts| counts.total > 0) {
+        if was_asked && counts.as_ref().is_none_or(|counts| counts.total != Some(0)) {
             let section = match all {
                 Some(all) => at.first_of(id, name, head, counts, all),
                 None => at.counts(id, name, head, counts),
@@ -96,7 +96,7 @@ pub fn page(s: &Search) -> Page {
         let section = Section::of("events", "Events", "events", s.events.as_ref(), table);
         let all = asked(Place::Events, "search");
         let section = match &s.events {
-            Some(list) => section.all(list.rows.len(), list.total, all),
+            Some(list) => section.all(list.rows.len(), list.of(), all),
             None => section,
         };
         rows.push(vec![section.open()]);

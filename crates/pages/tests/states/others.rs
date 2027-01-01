@@ -76,7 +76,7 @@ fn overview() -> Overview {
         ])),
         changes: Some(changes()),
         kinds: Some(Counts {
-            total: 1_212,
+            total: Some(1_212),
             ..kinds(
                 &[(7, 204_236_237), (1, 134_011_743), (1_059, 51_204_411)],
                 (1_209, 195_751_727),
@@ -177,7 +177,7 @@ fn changes() -> Changes {
             1,
         )),
         no_longer_found: Some(Counts {
-            total: 902,
+            total: Some(902),
             ..relays(
                 COPIES,
                 &[("amberridge", 1_204_118), ("ninefold", 104_771)],

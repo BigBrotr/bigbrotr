@@ -1,5 +1,5 @@
 //! What a reader looks for by words: the one thing that they name, or the relays, kinds and hashtags that have them in their
-//! name. The names of pubkeys and the texts of events are not read yet.
+//! name, and the events that have them in their text.
 
 use bigbrotr_core::doc::Sought;
 use bigbrotr_core::filter::Filter;
@@ -154,6 +154,13 @@ impl Query {
     async fn by_name(&self, answer: &mut Search, budget: Budget) -> Result<(), ReadError> {
         let db = Reader::new(self, Sought::Event, budget);
         answer.relays = self.relays_named(&answer.asked, budget).await;
+        answer.pubkeys = self.pubkeys_called(answer, budget).await;
+        let of = Filter {
+            words: Some(answer.asked.clone()),
+            ..Filter::default()
+        };
+        let events = self.newest_events(&of, FIRST, &mut answer.names, db).await;
+        answer.events = events;
         let kinds = kinds_with(&answer.asked);
         let row = |kind: &u16| {
             let info = KindInfo::of(*kind);
@@ -177,6 +184,21 @@ impl Query {
         Ok(())
     }
 
+    /// The pubkeys with the words in their name, the most followers first; their names stand in `answer` then.
+    async fn pubkeys_called(&self, answer: &mut Search, budget: Budget) -> Option<Counts> {
+        let asked = Asked(vec![("name", answer.asked.clone())]);
+        let limit = u16::try_from(FIRST).unwrap_or(u16::MAX);
+        let found = Box::pin(self.pubkeys(asked, limit, budget)).await.ok()?;
+        answer.names.extend(found.names);
+        let list = found.pubkeys?;
+        let rows = list.rows.into_iter().map(|one| {
+            let values = [one.followers, one.events].map(|n| n.map_or(Value::NoData, Value::from));
+            (Thing::Pubkey(one.pubkey), values.to_vec())
+        });
+        let columns = vec![Count::new("followers", "Followers"), EVENTS];
+        Some(Counts::first(columns, rows.collect(), list.total))
+    }
+
     /// The relays with `text` in their name or URL; `None` when they could not be read.
     async fn relays_named(&self, text: &str, budget: Budget) -> Option<Counts> {
         let asked = Asked(vec![("name", text.to_owned())]);
@@ -191,6 +213,6 @@ impl Query {
             (Thing::Relay(one.relay), values)
         });
         let columns = vec![EVENTS, Count::new("state", "Now")];
-        Some(Counts::first(columns, rows.collect(), found.total?))
+        Some(Counts::first(columns, rows.collect(), found.total))
     }
 }

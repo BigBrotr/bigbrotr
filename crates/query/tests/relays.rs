@@ -407,9 +407,9 @@ async fn all_relays_are_lines_in_an_order() {
     // three ended days, and those of the three newest checks
     let checked: BTreeSet<u64> = [60, 7_260, 14_460].map(|s| (now() - s) / DAY).into();
     assert_eq!(row.days.iter().flatten().count(), 3 + checked.len());
-    assert_eq!(list.new.unwrap().total, 1);
+    assert_eq!(list.new.unwrap().total, Some(1));
     let tries = list.not_checked.unwrap();
-    assert_eq!((tries.total, tries.whole), (2, Some(2)));
+    assert_eq!((tries.total, tries.whole), (Some(2), Some(2)));
 
     let first = all(&q, &[("order", "name")], 2).await;
     assert_eq!(first.relays.next.as_deref(), Some("relays-2"));
@@ -519,7 +519,7 @@ async fn what_the_nights_counted_stands_at_its_relay() {
         json(&week.no_longer_found),
         serde_json::json!([{"relay": "wss://tidewater.example", "copies": 2}])
     );
-    let relays = |counts: &Option<Counts>| counts.as_ref().map(|all| all.total);
+    let relays = |counts: &Option<Counts>| counts.as_ref().and_then(|all| all.total);
     assert_eq!(
         (
             relays(&week.new),

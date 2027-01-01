@@ -8,6 +8,7 @@ pub(crate) mod rows;
 use std::collections::{BTreeMap, HashMap};
 
 use bigbrotr_core::doc::{RelayState as Life, Sought, declared};
+use bigbrotr_core::filter::Filter;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Date;
 use bigbrotr_core::url::canonical;
@@ -45,6 +46,7 @@ pub(crate) const RELAY_LIST: u16 = 10_002;
 const LOOKED_UP: u64 = 20_000;
 const MONTH_DAYS: u16 = 30;
 const MONTH: u64 = 30 * 86_400;
+const LATEST: usize = 10;
 /// The characters of a text that a stranger wrote.
 const LONG: usize = 2_000;
 const RANK: Count = Count::new("rank", "Rank");
@@ -154,6 +156,12 @@ impl Query {
             Some((hex::encode(pubkey.0), name))
         }));
 
+        let of = Filter {
+            authors: vec![*pubkey],
+            ..Filter::default()
+        };
+        let latest = self.newest_events(&of, LATEST, &mut names, db).await;
+
         let has = copied.as_ref().zip(relays.as_ref());
         let on = has.map(|(copied, relays)| {
             let named = named.as_deref().unwrap_or_default();
@@ -214,8 +222,7 @@ impl Query {
                 now,
             ),
             relays: on,
-            // the lists of events come with the place of the events
-            latest: None,
+            latest,
             over_time: (events > 0).then(|| over_time(kinds, now_ms)),
             hours: hours.map(Hours),
             kinds: (events > 0).then(|| kinds_of(&by_kind(kinds))),

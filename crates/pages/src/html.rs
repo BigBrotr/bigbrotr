@@ -536,9 +536,7 @@ fn table(table: &Table, out: &mut Markup) {
         let rows = crate::page::whole(table.rows.len());
         let last = pages.first + rows.saturating_sub(1);
         out.raw(r#"<p class="pager"><span>"#);
-        let of = pages
-            .total
-            .map(|total| format!(" of {}", say::count(total)));
+        let of = pages.total.words().map(|total| format!(" of {total}"));
         out.text(&format!(
             "{} to {}{}",
             say::count(pages.first),
@@ -547,7 +545,7 @@ fn table(table: &Table, out: &mut Markup) {
         ));
         out.raw("</span>");
         if let Some(next) = &pages.next {
-            let end = (last + rows).min(pages.total.unwrap_or(u64::MAX));
+            let end = (last + rows).min(pages.total.n.unwrap_or(u64::MAX));
             out.raw(r#"<a class="btn""#)
                 .attr("href", &next.address())
                 .raw(">");

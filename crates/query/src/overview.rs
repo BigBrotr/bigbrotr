@@ -2,6 +2,7 @@
 
 use bigbrotr_core::clock;
 use bigbrotr_core::doc::{RelayState as Life, Sought};
+use bigbrotr_core::filter::Filter;
 use bigbrotr_core::num;
 use bigbrotr_pages::overview::Overview;
 use bigbrotr_pages::shape::{
@@ -16,6 +17,8 @@ use crate::reader::Reader;
 use crate::relay::{day_of, standing::seconds, standing::standing};
 use crate::this_installation::{reading_back, since};
 use crate::{Budget, Query, ReadError};
+
+const LATEST: usize = 10;
 
 impl Query {
     pub async fn overview(
@@ -53,6 +56,13 @@ impl Query {
             kinds: None,
             latest: None,
         };
+        let all = Filter::default();
+        let latest = self
+            .newest_events(&all, LATEST, &mut answer.names, db)
+            .await;
+        answer.latest = latest;
+        let newest = db.part(|db| db.registry(self.store.newest_epoch())).await;
+        answer.newest_ms = newest.flatten().and_then(|ms| i64::try_from(ms).ok());
         if let Some(night) = &night {
             self.of_night(&mut answer, night, db).await;
         }

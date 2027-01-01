@@ -146,5 +146,5 @@ fn the_last_tries_that_say_the_same_are_one_line() {
         (None, 4),
     ];
     let counts = not_checked(&tries);
-    assert_eq!((counts.total, counts.whole), (2, Some(9)));
+    assert_eq!((counts.total, counts.whole), (Some(2), Some(9)));
 }

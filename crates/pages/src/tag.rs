@@ -191,7 +191,7 @@ pub fn value_page(v: &Value) -> Page {
         |list| vec![Part::Table(events::table(at, &list.rows, true))],
     );
     let latest = match (&v.latest, all) {
-        (Some(list), Some(all)) => latest.all(list.rows.len(), list.total, all),
+        (Some(list), Some(all)) => latest.all(list.rows.len(), list.of(), all),
         _ => latest,
     };
     let kinds = at.counts("kinds", "Kinds", "Kind", &v.kinds);

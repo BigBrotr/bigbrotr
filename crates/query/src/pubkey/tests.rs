@@ -165,7 +165,7 @@ fn only_what_a_newer_event_replaces_has_versions() {
         of(30_023, 202_601, 4, 4),
     ];
     let versions = versions(&kinds);
-    assert_eq!(versions.total, 1);
+    assert_eq!(versions.total, Some(1));
     let (thing, values) = &versions.rows[0];
     assert!(matches!(thing, Thing::Kind(3)));
     assert!(matches!(values[..], [Value::Number(n), Value::At(8)] if n == 5.0));

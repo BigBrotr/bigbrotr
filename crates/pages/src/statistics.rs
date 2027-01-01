@@ -10,7 +10,7 @@ use serde::{Serialize, Serializer};
 
 use crate::events::{self, Row};
 use crate::filter::{AS_OF, Asked, Choice, KIND, choice, main};
-use crate::list::List;
+use crate::list::{List, Total};
 use crate::page::{AsOf, CountedTo, Line, Page, Part, Section, Step, Table, pairs, quiet, text};
 use crate::say::Unit;
 use crate::shape::{
@@ -483,10 +483,10 @@ impl Form {
     }
 
     /// The rows that stand here, and those of the whole list.
-    fn rows(&self) -> Option<(usize, Option<u64>)> {
+    fn rows(&self) -> Option<(usize, Total)> {
         match self {
-            Form::Counts(_, counts) => Some((counts.rows.len(), Some(counts.total))),
-            Form::Events(list) => Some((list.rows.len(), list.total)),
+            Form::Counts(_, counts) => Some((counts.rows.len(), counts.total.into())),
+            Form::Events(list) => Some((list.rows.len(), list.of())),
             _ => None,
         }
     }

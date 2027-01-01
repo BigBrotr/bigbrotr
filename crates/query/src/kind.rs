@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{ProblemField, Sought};
+use bigbrotr_core::filter::Filter;
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::time::Date;
 use bigbrotr_core::{Kind, clock, num};
@@ -166,6 +167,12 @@ impl Query {
             fields: None,
             example: None,
         };
+        let of = Filter {
+            kinds: vec![kind],
+            ..Filter::default()
+        };
+        let newest = self.newest_events(&of, 1, &mut answer.names, db).await;
+        answer.example = newest.and_then(|list| list.rows.into_iter().next());
         let Some(night) = night else {
             return Ok(answer);
         };
@@ -198,7 +205,7 @@ impl Query {
         answer.tags = tags.map(|(rows, total)| {
             let rows = rows.into_iter().map(|(tag, n)| (Thing::Tag(tag), n));
             Counts {
-                total,
+                total: Some(total),
                 ..Counts::parts(EVENTS, rows.collect(), of.events)
             }
         });
@@ -277,7 +284,7 @@ fn stands_in(answer: &mut One, facets: Facets, events: u64) {
     let total = whole(words.len());
     let words = words.into_iter().take(FIRST);
     answer.reasons = Some(Counts {
-        total,
+        total: Some(total),
         ..Counts::parts(
             EVENTS,
             words.map(|(word, n)| (Thing::Name(word), n)).collect(),
@@ -288,11 +295,11 @@ fn stands_in(answer: &mut One, facets: Facets, events: u64) {
 
 const NOT_COUNTED: &str = "not counted yet on this installation";
 
-type Filter = Box<dyn Fn(&KindInfo) -> bool + Send + Sync>;
+type Choice = Box<dyn Fn(&KindInfo) -> bool + Send + Sync>;
 
 /// One condition for each choice that is not the usual one.
-fn filters(asked: &Asked) -> Result<Vec<Filter>, ReadError> {
-    let mut all: Vec<Filter> = Vec::new();
+fn filters(asked: &Asked) -> Result<Vec<Choice>, ReadError> {
+    let mut all: Vec<Choice> = Vec::new();
     for (name, value) in &asked.0 {
         let words = value.trim().to_lowercase();
         all.push(match *name {

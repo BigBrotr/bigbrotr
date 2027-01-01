@@ -129,7 +129,7 @@ pub(crate) fn pubkeys(count: Count, rows: &[(&str, u64)], others: (u64, u64), al
     let rows = rows.iter().map(|(name, n)| (Thing::Pubkey(hex(name)), *n));
     let others = (others.0 > 0).then_some((Thing::Others(others.0), others.1));
     Counts {
-        total: u64::try_from(rows.len()).unwrap() + others.as_ref().map_or(0, |_| 0),
+        total: Some(u64::try_from(rows.len()).unwrap()),
         ..Counts::parts(count, rows.chain(others).collect(), all)
     }
 }

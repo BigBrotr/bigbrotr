@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::filter::{AS_OF, Asked, Choice, choice, main};
-use crate::page::{AsOf, Page, Part, Section, no_data, pairs, text};
+use crate::page::{AsOf, Fact, Page, Part, Section, no_data, pairs, text};
 use crate::say;
 use crate::shape::{self, At, Counts, OverTime};
 use crate::things::Names;
@@ -138,10 +138,10 @@ pub(crate) fn in_short(c: &Changes, at: At) -> Section {
     let first = |name: &'static str, counts: &Option<Counts>| {
         let fact = |counts: &Counts| {
             let row = counts.rows.first().map(|(thing, _)| thing.line(at.names));
-            crate::page::Fact::new(name, say::many(counts.total, "relay", "relays"))
-                .more(row.unwrap_or_default())
+            let many = |total| Fact::new(name, say::many(total, "relay", "relays"));
+            Fact::of(name, counts.total, many).more(row.unwrap_or_default())
         };
-        crate::page::Fact::of(name, counts.as_ref(), fact)
+        Fact::of(name, counts.as_ref(), fact)
     };
     let relays = vec![
         first("New", &c.new),

@@ -27,6 +27,17 @@ pub fn count(n: u64) -> String {
     out
 }
 
+/// A count that can be too high: `about 24,000,000`, with the digits that say something.
+pub fn about(n: u64) -> String {
+    format!("about {}", count(rounded(n)))
+}
+
+/// Its first three digits, and then zeros.
+pub(crate) fn rounded(n: u64) -> u64 {
+    let step = 10_u64.pow(n.checked_ilog10().unwrap_or(0).saturating_sub(2));
+    (n + step / 2) / step * step
+}
+
 /// `1 relay`, `214 relays`
 pub fn many(n: u64, one: &str, more: &str) -> String {
     format!("{} {}", count(n), if n == 1 { one } else { more })

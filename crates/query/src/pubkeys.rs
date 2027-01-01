@@ -1,5 +1,5 @@
-//! All pubkeys of the ranking, each on one line: the newest run says their order, and the events of those on the page say the
-//! rest. A choice that needs a count that this record does not have yet is refused: a list without it would be wrong.
+//! All pubkeys of the ranking, or those with some words in their name, each on one line: the newest run says their order, and
+//! the events of those on the page say the rest. A choice that needs a count that this record does not have yet is refused: a list without it would be wrong.
 
 use std::collections::HashMap;
 
@@ -23,7 +23,7 @@ use crate::{Budget, Query, ReadError, RowCount};
 
 const NOT_COUNTED: &str = "not counted yet on this installation";
 
-/// A pubkey of a run.
+/// A pubkey of a run, or one that has the words and no place in the run: `position` is 0 then.
 #[derive(Clone, Copy, Debug, Columns, Deserialize)]
 struct Ranked {
     pubkey: [u8; 32],
@@ -37,6 +37,8 @@ struct Ranked {
 #[derive(Debug, PartialEq, Eq)]
 struct Choices {
     filter: String,
+    /// The words of a name.
+    called: Option<String>,
     order: &'static str,
 }
 
@@ -81,14 +83,22 @@ impl Query {
             let active = db.part(|db| night.volume_30_days(None, db)).await;
             answer.active_in_30_days = active.map(|all| all.iter().map(|one| one.pubkeys).sum());
         }
-        let Some(run) = self.newest_run(db).await? else {
-            return Ok(answer);
+        let run = self.newest_run(db).await?;
+        let called = match &choices.called {
+            Some(words) => Some(db.called(words).await?),
+            None => None,
+        };
+        let of_run = run.as_ref().map(|run| format!("run = {}", run.run));
+        let from = match (&called, of_run) {
+            (None, None) => return Ok(answer),
+            (None, Some(of_run)) => format!("bigbrotr.rank WHERE {of_run}"),
+            (Some(called), of_run) => from_called(&called.pubkeys, of_run.as_deref()),
         };
         let (before, limit) = pages.part("pubkeys");
         let sql = format!(
-            "SELECT pubkey, position, followers, count() OVER () AS total FROM bigbrotr.rank WHERE run = {}{} \
-             ORDER BY {} LIMIT {limit} OFFSET {before}",
-            run.run, choices.filter, choices.order
+            "SELECT pubkey, position, followers, count() OVER () AS total FROM {from}{} \
+             ORDER BY {}, pubkey LIMIT {limit} OFFSET {before}",
+            choices.filter, choices.order
         );
         let ranked: Vec<Ranked> = db.rows("pubkeys of the ranking", &sql).await?;
         let keys: Vec<Key> = ranked
@@ -114,7 +124,14 @@ impl Query {
             .zip(&keys)
             .map(|(one, key)| of_page.row(one, key));
         let total = ranked.first().map_or(0, |one| one.total);
-        answer.pubkeys = Some(pages.list("pubkeys", rows.collect(), total));
+        let mut list = pages.list("pubkeys", rows.collect(), total);
+        if called.is_some_and(|called| called.is_cut) {
+            list.total = None;
+        }
+        answer.pubkeys = Some(list);
+        let Some(run) = run else {
+            return Ok(answer);
+        };
         answer.counted_to = Some(CountedTo::Day(Date::from_days(run.as_of.into())));
         answer.ranking = Some(Ranking {
             made_at: seconds(run.ended_ms),
@@ -124,6 +141,21 @@ impl Query {
         });
         Ok(answer)
     }
+}
+
+/// The pubkeys with the words, each with its place in the run if it has one.
+fn from_called(pubkeys: &[PubKey], of_run: Option<&str>) -> String {
+    let keys = pubkeys
+        .iter()
+        .map(|key| format!("unhex('{}')", hex::encode(key.0)));
+    let keys = Vec::from_iter(keys).join(", ");
+    format!(
+        "(SELECT toFixedString(key, 32) AS pubkey, place AS position, by AS followers \
+          FROM (SELECT arrayJoin(CAST([{keys}], 'Array(String)')) AS key) AS called \
+          LEFT JOIN (SELECT toString(pubkey) AS key, position AS place, followers AS by FROM bigbrotr.rank \
+                     WHERE {} AND pubkey IN (CAST([{keys}], 'Array(String)'))) AS ranked USING key) WHERE 1",
+        of_run.unwrap_or("0")
+    )
 }
 
 /// What was read of the pubkeys of one page; `None`: it was not.
@@ -166,8 +198,8 @@ impl OfPage {
             nip05: self
                 .profile(key)
                 .and_then(|profile| declared(profile, "nip05")),
-            followers: Some(one.followers.into()),
-            rank: Some(one.position.into()),
+            followers: (one.position > 0).then(|| one.followers.into()),
+            rank: (one.position > 0).then(|| one.position.into()),
             events: events.map(|all| all.iter().map(|one| one.events).sum()),
             events_in_30_days: events.map(|all| all.iter().map(|one| one.in_30_days).sum()),
             // where the events of so many pubkeys are is not counted yet
@@ -217,6 +249,7 @@ fn refused(name: &str, reason: &str) -> ReadError {
 fn choices(asked: &Asked) -> Result<Choices, ReadError> {
     let mut choices = Choices {
         filter: String::new(),
+        called: None,
         order: "followers DESC, position",
     };
     for (name, value) in &asked.0 {
@@ -230,16 +263,11 @@ fn choices(asked: &Asked) -> Result<Choices, ReadError> {
                 Ok(Input::Author(PubKey(key)) | Input::Hex(EventId(key))) => {
                     choices.filter += &format!(" AND pubkey = unhex('{}')", hex::encode(key));
                 }
-                _ => {
-                    return Err(refused(
-                        "name",
-                        "an npub or a pubkey in hex; names are not searched here yet",
-                    ));
-                }
+                _ => choices.called = Some(value.to_owned()),
             },
             "rank" => match value {
                 "1000" | "10000" | "100000" => {
-                    choices.filter += &format!(" AND position <= {value}");
+                    choices.filter += &format!(" AND position BETWEEN 1 AND {value}");
                 }
                 "none" => return Err(refused("rank", NOT_COUNTED)),
                 _ => return Err(refused("rank", "1000, 10000, 100000 or none")),
@@ -247,7 +275,7 @@ fn choices(asked: &Asked) -> Result<Choices, ReadError> {
             "order" => {
                 choices.order = match value {
                     "followers" => choices.order,
-                    "rank" => "position",
+                    "rank" => "position = 0, position",
                     "events" | "new" => return Err(refused("order", NOT_COUNTED)),
                     _ => return Err(refused("order", "followers, rank, events or new")),
                 }
@@ -277,10 +305,10 @@ mod tests {
         let key = format!(" AND pubkey = unhex('{KEY}')");
         for (asked, filter, order) in [
             (&[][..], "", usual),
-            (&[("order", "rank")], "", "position"),
+            (&[("order", "rank")], "", "position = 0, position"),
             (
                 &[("rank", "1000"), ("name", "")],
-                " AND position <= 1000",
+                " AND position BETWEEN 1 AND 1000",
                 usual,
             ),
             (&[("name", KEY)], key.as_str(), usual),
@@ -288,9 +316,15 @@ mod tests {
             let choices = of(asked).expect("a choice of the page");
             assert_eq!((choices.filter.as_str(), choices.order), (filter, order));
         }
+        // words go to the search, never into this statement
+        for words in ["marta", "x' OR 1"] {
+            let choices = of(&[("name", words)]).expect("a name");
+            assert_eq!(
+                (choices.filter.as_str(), choices.called.as_deref()),
+                ("", Some(words))
+            );
+        }
         for asked in [
-            ("name", "marta"),
-            ("name", "x' OR 1"),
             ("rank", "1 OR 1"),
             ("rank", "none"),
             ("order", "events"),
