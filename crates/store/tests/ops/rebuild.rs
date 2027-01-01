@@ -465,7 +465,7 @@ async fn lacking_names_each_open_locator() {
         "INSERT INTO job (name, state) VALUES ('rebuild:tags', 'running'), ('rebuild:ids', 'queued'); \
          INSERT INTO derived (tbl, done_insert_day, epoch, map_version, rolled, state, updated) \
            VALUES ('by_author', 0, 1, 0, 0, 'failed', now()), ('by_time', 0, 1, 0, 0, 'rebuilding', now()), \
-             ('by_arrival', 0, 1, 0, 0, 'rebuilding', now())",
+             ('by_arrival', 0, 1, 0, 0, 'rebuilding', now()), ('lists', 0, 1, 0, 0, 'rebuilding', now())",
     )
     .await;
     assert_eq!(lacking().await, REBUILT);

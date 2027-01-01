@@ -420,6 +420,7 @@ async fn marked_form() {
         assert_eq!(kept_tables(&db).await, kept, "{level}");
         assert_eq!(marks_of().await, shown, "{level}");
         assert_eq!(copies_rows(&db).await, copies);
+        assert_eq!(db.lists_differ().await, [(0, 0); 2], "{level}");
     }
 }
 
@@ -567,7 +568,7 @@ async fn lower_by_keys() {
     assert_eq!(written().await, PARTS.map(|p| (p, in_part(p))));
     assert_eq!(marked(&db).await, marks(&["events"], &PARTS));
     let meta = confirmed(db.store(), Action::Marked(Poorer::Meta)).await;
-    assert_eq!(meta.rebuilds, ["rebuild:lists", "rebuild:tags"]);
+    assert_eq!(meta.rebuilds, ["rebuild:tags"]);
     let row = |to: &str| {
         let arg = format!(r#"{{"marked":true,"to":"{to}"}}"#);
         (

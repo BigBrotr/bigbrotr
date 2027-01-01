@@ -784,10 +784,11 @@ async fn empty(store: &Store, m: &Manifest, runs: bool, from: Option<&str>) -> R
     let again = command(&m.id, from);
     let refuse = |what: String| not_empty(store, runs, &again, what);
     let ch = store.clickhouse();
+    // `events` first: it says more to a person than an index, which has more rows.
     let (database, table, rows): (String, String, u64) = ch
         .query(
             "SELECT currentDatabase(), name, coalesce(total_rows, 0) AS n FROM system.tables \
-             WHERE database = currentDatabase() AND name NOT IN ? ORDER BY n DESC, name LIMIT 1",
+             WHERE database = currentDatabase() AND name NOT IN ? ORDER BY n = 0, name != 'events', n DESC LIMIT 1",
         )
         .bind(SEEDED.as_slice())
         .fetch_optional()

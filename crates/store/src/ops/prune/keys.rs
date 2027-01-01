@@ -88,13 +88,17 @@ impl Select {
     /// The rows of `events` that the selection finds. One id is read through `ids` (docs/spec/data.md#locators):
     /// its `(kind, created_at)` are the first columns of the key of `events`, where a read by `id` alone scans every
     /// row. The hex comes from the decoded bytes, so no text of the user reaches the SQL.
-    fn find(self) -> String {
+    pub(super) fn find(self) -> String {
         match self {
             Select::Kind { kind, before } => match before {
                 Some(m) => format!("kind = {kind} AND created_at < {}", m.start_s()),
                 None => format!("kind = {kind}"),
             },
-            Select::Author(pubkey) => format!("pubkey = unhex('{}')", hex::encode(pubkey.0)),
+            Select::Author(pubkey) => format!(
+                "pk4 = unhex('{}') AND pubkey = unhex('{}')",
+                hex::encode(&pubkey.0[..4]),
+                hex::encode(pubkey.0)
+            ),
             Select::Id(id) => {
                 let hex = hex::encode(id.0);
                 format!(
@@ -426,8 +430,8 @@ fn pointer_rows(id: u64, months: &[u32]) -> Rows {
 fn event_rows(id: u64, months: &[u32]) -> Rows {
     Rows::new(Table::Events, "id", months, |p| {
         format!(
-            "(kind, pubkey, created_at, id) IN \
-             (SELECT kind, pubkey, created_at, id FROM prune_keys WHERE run = {id} AND {})",
+            "(kind, pk4, pubkey, created_at, id) IN \
+             (SELECT kind, substring(pubkey, 1, 4), pubkey, created_at, id FROM prune_keys WHERE run = {id} AND {})",
             only(p)
         )
     })

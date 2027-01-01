@@ -18,6 +18,7 @@ pub(super) mod kept;
 pub(crate) mod keys;
 mod kinds;
 mod level;
+mod lists;
 mod marked;
 mod past;
 mod room;
@@ -31,7 +32,9 @@ use std::sync::PoisonError;
 use std::time::Duration;
 
 use bigbrotr_core::nip19::{self, AUTHOR_FORMS, Input};
+use bigbrotr_core::policy::STANDING;
 use bigbrotr_core::service::Service;
+use bigbrotr_core::time::Partition;
 use bigbrotr_core::{EventId, Level, PubKey, clock};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -39,7 +42,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) use self::keys::Select;
 use self::statistics::Seen;
 use super::backup::manifest;
-use super::{APPLY, Hooks, LOCATORS, bulk};
+use super::{APPLY, Hooks, bulk};
 use crate::calendar::date;
 use crate::disk_sync::Since;
 use crate::locator::Incomplete;
@@ -438,7 +441,7 @@ pub struct PruneDoc {
     pub id: Option<u64>,
     /// The `prune_log` ids of the actions that had stopped in the middle and that this run finished first.
     pub finished: Vec<u64>,
-    /// The jobs queued for maintain: one `rebuild:<locator>` per locator that the action changed, and for `import` one
+    /// The jobs queued for maintain: one `rebuild:<locator>` per locator that it makes new, and for `import` one
     /// `rebuild:<table>` per statistics table.
     pub rebuilds: Vec<String>,
     /// Free bytes of the record volume after the action; `null` in a dry run.
@@ -521,6 +524,8 @@ const COPIES: (Table, &str) = (
 );
 /// The tables that a form which removes events takes rows from, in the order of the steps.
 const TABLES: [&str; 2] = ["copy_changes", "events"];
+/// The locators that maintain makes new after a removal of events; from `lists` and `ids` it takes its rows itself.
+pub const REBUILDS: [Locator; 3] = [Locator::Tags, Locator::ByTime, Locator::ByAuthor];
 /// Every statement that removes a partition passes the engine's drop limits (docs/spec/data.md#drop-limits).
 const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
 /// The longest wait for the writer of collect to stop inside the pause: doctor's bound (docs/spec/collect.md#prune-pause,
@@ -1847,17 +1852,38 @@ impl Form {
         }
     }
 
-    /// The locators whose rows the action changes, which maintain rebuilds (docs/spec/data.md#prune): every one after
-    /// a removal of events; `lists` and `tags` after `--to meta`, whose rows keep only `d`; none when every event keeps its tags.
-    fn locators(&self) -> &'static [Locator] {
-        match self {
-            Form::Months(_) | Form::Keep(_) | Form::Keys(_) | Form::Import(_) => &LOCATORS,
-            Form::Level(Rewrite {
-                to: Poorer::Meta, ..
-            })
-            | Form::Marked(Poorer::Meta) => &[Locator::Lists, Locator::Tags],
-            Form::Level(_) | Form::Marked(_) => &[],
-        }
+    /// The `created_at` months whose events go, whose statistics rows stay.
+    fn whole_months(&self) -> &[u32] {
+        self.months()
+    }
+
+    /// The events of the run `id` that lose rows of `lists` and `ids`, and what; `None` when every event keeps its tags.
+    fn loses(&self, id: u64) -> Option<(lists::Of, lists::Lost)> {
+        use lists::{Lost, Of};
+        Some(match self {
+            Form::Months(_) | Form::Keep(_) => {
+                let months = self.months().iter().filter_map(|m| Partition::new(*m));
+                let seconds: Vec<_> = months.map(Partition::seconds).collect();
+                let first = seconds.iter().map(|s| *s.start()).min()?;
+                let last = seconds.iter().map(|s| *s.end()).max()?;
+                let standing = STANDING.map(|kind| kind.0.to_string()).join(", ");
+                let of =
+                    format!("created_at BETWEEN {first} AND {last} AND kind NOT IN ({standing})");
+                (Of::Where(of), Lost::All)
+            }
+            Form::Keys(Select::Author(pubkey)) => {
+                let of = format!("pk4 = unhex('{}')", hex::encode(&pubkey.0[..4]));
+                (Of::Where(of), Lost::All)
+            }
+            Form::Keys(select @ Select::Kind { .. }) => (Of::Where(select.find()), Lost::All),
+            Form::Keys(Select::Id(_)) | Form::Import(_) => (Of::Keys(id), Lost::All),
+            Form::Level(rewrite) if rewrite.to == Poorer::Meta => {
+                let (kind, before) = (rewrite.kind, rewrite.before);
+                (Of::Where(Select::Kind { kind, before }.find()), Lost::Tags)
+            }
+            Form::Marked(Poorer::Meta) => (Of::Keys(id), Lost::Tags),
+            Form::Level(_) | Form::Marked(_) => return None,
+        })
     }
 
     /// `months 2024-11 → 2024-12`, `kind 4 before 2025-01`: the form and its arguments, as doctor prints them.
@@ -2078,7 +2104,15 @@ async fn steps(
     if let Some(pause) = pause {
         pause.prove().await?;
     }
-    let mut rebuilds = queue_rebuilds(store, lock, run.id, &months, run.form.locators()).await?;
+    let mut rebuilds = Vec::new();
+    // No month: `--import` of a run whose events another source saw too, so nothing lost a row.
+    if !months.is_empty()
+        && let Some((of, lost)) = run.form.loses(run.id)
+    {
+        let mut again = lists::take(store, lock, &of, lost).await?;
+        again.extend(lost.queued());
+        rebuilds = queue_rebuilds(store, lock, run.id, &months, &again).await?;
+    }
     if let Form::Import(undo) = &mut run.form {
         import::name_left(store, run.id, undo).await?;
         let import = undo.import;
@@ -2308,9 +2342,9 @@ async fn delete_marked(
     Ok(per_partition.iter().map(|(_, n)| n).sum())
 }
 
-/// One `rebuild:<locator>` job per locator of `locators`, rebuilt by maintain after the action (docs/spec/data.md#prune,
-/// the `removed` marker), unless one is already queued: a queued rebuild has not started, so it reads the record after
-/// this action. One statement, under a proof of the lock.
+/// One `rebuild:<locator>` job per locator of `locators`, rebuilt by maintain after the action, unless one is already
+/// queued: a queued rebuild has not started, so it reads the record after this action. One statement, under a proof of
+/// the lock.
 async fn queue_rebuilds(
     store: &Store,
     lock: &Lock,
@@ -2318,10 +2352,6 @@ async fn queue_rebuilds(
     months: &[u32],
     locators: &[Locator],
 ) -> Result<Vec<String>, Error> {
-    // No month: `--import` of a run whose events another source saw too, so no locator lost a row.
-    if locators.is_empty() || months.is_empty() {
-        return Ok(Vec::new());
-    }
     let args = serde_json::json!({ "prune": id, "months": months });
     let names: Vec<String> = locators
         .iter()

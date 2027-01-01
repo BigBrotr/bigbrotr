@@ -33,6 +33,7 @@ use bigbrotr_store::writer::{
 use bigbrotr_store::{Error, Store};
 
 mod counts;
+mod lists;
 mod marked;
 mod statistics;
 
@@ -254,7 +255,7 @@ async fn before_drops_months() {
     let args = r#"{"prune": 1, "months": [202411, 202412]}"#.to_owned();
     assert_eq!(
         jobs(&db).await,
-        ["by_author", "by_time", "ids", "lists", "tags"]
+        ["by_author", "by_time", "tags"]
             .iter()
             .map(|l| (format!("rebuild:{l}"), "queued".to_owned(), args.clone()))
             .collect::<Vec<_>>()
@@ -279,7 +280,7 @@ async fn before_drops_months() {
     let again = prune_m(db.store()).await.unwrap();
     assert_eq!((again.months.len(), again.id), (0, None));
     assert_eq!(log(&db).await.len(), 1);
-    assert_eq!(jobs(&db).await.len(), LOCATORS.len());
+    assert_eq!(jobs(&db).await.len(), prune::REBUILDS.len());
     db.known_by_the_rule().await;
 }
 
@@ -537,7 +538,7 @@ async fn restart_after_crash() {
         assert_eq!(keys, 0);
         assert_eq!(record_rows(&db).await, want, "step {stop}");
         assert_eq!(log(&db).await, want_log, "step {stop}");
-        assert_eq!(jobs(&db).await.len(), LOCATORS.len());
+        assert_eq!(jobs(&db).await.len(), prune::REBUILDS.len());
         // Nothing is left to finish.
         assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
         db.known_by_the_rule().await;
@@ -694,15 +695,9 @@ async fn prune_keeps_statistics() {
     );
     assert_eq!(confirmed(db.store(), of_kind).await.kinds[0].id, Some(3));
     assert_eq!(kept_tables(&db).await, before);
+    // Nothing names the time and the kind of an event that is gone.
     for e in gone {
-        assert_eq!(
-            presence(&db, e, at).await,
-            answers(&[
-                (rq, "not_checked", "removed"),
-                (r0, "not_checked", "removed"),
-                (r1, "not_checked", "removed")
-            ])
-        );
+        assert_eq!(presence(&db, e, at).await, answers(&[]));
     }
 
     // The event arrives again on relay 0 the day after the prune: a new body and a copy with that insert day.
@@ -782,7 +777,7 @@ async fn keep_form() {
             3
         )]
     );
-    assert_eq!(jobs(&db).await.len(), LOCATORS.len());
+    assert_eq!(jobs(&db).await.len(), prune::REBUILDS.len());
     doctor_clean(&db).await;
 
     let again = prune::keep(db.store(), old).await.unwrap();
@@ -1113,7 +1108,7 @@ async fn lock_lost_at_the_end() {
         assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
         assert_eq!(before_m(&db).await, (0, 0), "torn {torn}");
         assert_eq!(log(&db).await[0].3, "done", "torn {torn}");
-        assert_eq!(jobs(&db).await.len(), LOCATORS.len(), "torn {torn}");
+        assert_eq!(jobs(&db).await.len(), prune::REBUILDS.len(), "torn {torn}");
     }
 
     let (db, _, _) = setup().await;
@@ -1134,7 +1129,7 @@ async fn lock_lost_at_the_end() {
     end_prune_holder(&db).await;
     db.postgres().batch_execute("COMMIT").await.unwrap();
     assert_lock_lost(&run.await.unwrap().unwrap_err());
-    assert_eq!(jobs(&db).await.len(), LOCATORS.len());
+    assert_eq!(jobs(&db).await.len(), prune::REBUILDS.len());
     let row = &log(&db).await[0];
     assert_eq!((row.3.as_str(), row.4), ("running", 3));
     assert_eq!(last_version(&db, 1).await, at_step_3);
@@ -1142,7 +1137,7 @@ async fn lock_lost_at_the_end() {
     // The jobs are still queued, so the finish queues no second set.
     assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
     assert_eq!(log(&db).await[0].3, "done");
-    assert_eq!(jobs(&db).await.len(), LOCATORS.len());
+    assert_eq!(jobs(&db).await.len(), prune::REBUILDS.len());
 }
 
 /// The epoch `number` with the copies `(event, relay, seen)`, sealed after the record.
@@ -2229,7 +2224,12 @@ async fn import_removes_one_run() {
     let mut want = marks(&["copy_changes"], &[202_411, 202_501, 202_503]);
     want.extend(marks(&["events"], &[202_411, 202_503]));
     assert_eq!(marked(&db).await, want);
-    assert_eq!(doc.rebuilds.len(), LOCATORS.len(), "{:?}", doc.rebuilds);
+    assert_eq!(
+        doc.rebuilds.len(),
+        prune::REBUILDS.len(),
+        "{:?}",
+        doc.rebuilds
+    );
     doctor_clean(&db).await;
 
     assert_eq!(
@@ -3502,13 +3502,7 @@ async fn author_and_id_exact() {
             .iter()
             .map(|j| j.0.clone())
             .collect::<Vec<_>>(),
-        [
-            "rebuild:by_author",
-            "rebuild:by_time",
-            "rebuild:ids",
-            "rebuild:lists",
-            "rebuild:tags"
-        ]
+        ["rebuild:by_author", "rebuild:by_time", "rebuild:tags"]
     );
     assert_eq!(
         marked(&db).await,
@@ -3546,8 +3540,8 @@ async fn naming(db: &TempDb, ids: &[[u8; 32]]) -> Vec<String> {
     naming
 }
 
-// Property: after `--id`, `--author` and `--kinds` no table of the record names an event that they removed, none names
-// the author, and every row of another event stays. A row counts once however often it is stored, in the dry run as in
+// Property: after `--id`, `--author` and `--kinds` no table of the record names an event that they removed but
+// `removed_copies`, which the next night of the counts empties, none names the author, and every row of another event stays. A row counts once however often it is stored, in the dry run as in
 // the action. Source of truth: the ids of the events, looked for in each 32-byte column of the record (`system.columns`); docs/spec/data.md#stays-removed.
 #[tokio::test]
 async fn no_table_names_a_removed_event() {
@@ -3577,7 +3571,7 @@ async fn no_table_names_a_removed_event() {
         let doc = confirmed(db.store(), action).await;
         assert_eq!((dry.unwrap().rows, doc.rows), (rows, rows), "{doc:?}");
         let ids: Vec<[u8; 32]> = takes.iter().map(|e| e.id.0).collect();
-        assert_eq!(naming(&db, &ids).await, Vec::<String>::new());
+        assert_eq!(naming(&db, &ids).await, ["removed_copies.id"]);
         gone.extend(takes);
         assert_eq!(record_rows(&db).await, without(&before, &gone));
     }
@@ -3855,11 +3849,7 @@ async fn level_rewrites_in_place() {
     let doc = confirmed(db.store(), meta.clone()).await;
     assert_eq!(
         (doc.rows, doc.kinds[0].from.clone(), doc.rebuilds.clone()),
-        (
-            12,
-            vec!["lean".to_owned()],
-            vec!["rebuild:lists".to_owned(), "rebuild:tags".to_owned()]
-        )
+        (12, vec!["lean".to_owned()], vec!["rebuild:tags".to_owned()])
     );
     let want: Vec<Body> = before.iter().map(|b| at("meta", b)).collect();
     assert_eq!(bodies(&db).await, want);

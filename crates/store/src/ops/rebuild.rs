@@ -43,7 +43,7 @@ pub(crate) struct Rows {
 }
 
 /// The key of a locator that has one row for each body, and the same of a row of `events`.
-const IDS: (&str, &str) = (
+pub(super) const IDS: (&str, &str) = (
     "id8, created_at, kind, pk4",
     "toFixedString(substring(id, 1, 8), 8), created_at, kind, toFixedString(substring(pubkey, 1, 4), 4)",
 );
@@ -211,7 +211,7 @@ pub(crate) async fn of_bodies(door: &CopyDoor, keys: &[Key]) -> Result<(), Error
 /// The blocks of a statement that reads the tags of whole events: one granule of them can be 25 MB and more, and with the
 /// query condition cache the engine reads no smaller block; and the blocks that it writes, as those of the statements of a
 /// job (docs/spec/statistics.md#tag-blocks).
-const SMALL_BLOCKS: &str = "max_block_size = 128, use_query_condition_cache = 0, \
+pub(super) const SMALL_BLOCKS: &str = "max_block_size = 128, use_query_condition_cache = 0, \
                             min_insert_block_size_rows = 262144, min_insert_block_size_bytes = 33554432";
 
 /// The rows of `events` of one part of an insert: the last condition of its filter.

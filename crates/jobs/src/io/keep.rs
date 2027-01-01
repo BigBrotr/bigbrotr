@@ -90,8 +90,8 @@ pub struct Plan {
     /// locators, by estimate. A person must act.
     pub above: Option<u64>,
     /// With a size, and the data above it: the bytes of the locators beyond the events of the record, the rows of removed
-    /// months. They go with the rebuild of the locators and not with a month, so for the months and for `above` they are
-    /// gone already. `None` under a disk guard, which holds the rebuild back: there they count as data.
+    /// months. They go with a rebuild or a merge of the locators and not with a month, so for the months and for `above`
+    /// they are gone already. `None` under a disk guard, which holds the rebuild back: there they count as data.
     pub waiting: Option<u64>,
     /// Why no month goes: the bytes of what never goes, the newest months and the kinds of `STANDING`, when they alone are
     /// above the size.
@@ -444,7 +444,7 @@ async fn by_duration(
 /// The months that go by a size, the first one in front, and the plan without them: the oldest first until the rest
 /// fits, and none while what never goes alone does not fit. A small month frees nothing that counts, so it stays, whether a
 /// round removed it before or not: with these months first, one a day, the disk fills before a month goes that frees
-/// space. A month takes its rows out of the locators too, with the rebuild that its removal queues.
+/// space. A month takes its rows out of the locators too.
 async fn by_size(job: Job<'_>, record: &Record, size: u64) -> Result<(Vec<u32>, Plan), Error> {
     let stays = record.newest_bytes + record.standing_bytes;
     let locators = Locators::read(job).await?;
@@ -478,57 +478,67 @@ async fn by_size(job: Job<'_>, record: &Record, size: u64) -> Result<(Vec<u32>, 
     Ok((go, plan))
 }
 
-/// The locators that a removal queues for a rebuild, beside the events of the record (docs/spec/data.md#locators).
-/// `by_arrival` is none of them: it keeps the rows of a removed month.
+/// The locators of `LOCATORS` beside the events of the record (docs/spec/data.md#locators). `by_arrival` is none of them:
+/// it keeps the rows of a removed month.
 struct Locators {
     /// The rows of `events`.
     events: u64,
     /// The bytes for the events of the record.
     live: u64,
-    /// The bytes for events that it no longer holds: a removed month stays in a locator until its rebuild.
+    /// The bytes for events that it no longer holds: they leave the disk with a merge of `lists` and `ids`, out of which a
+    /// removal takes its rows, and with the rebuild of the others.
     dead: u64,
 }
 
 impl Locators {
     async fn read(job: Job<'_>) -> Result<Locators, Error> {
-        const SQL: &str = "SELECT table, rows, bytes_on_disk FROM system.parts \
-                           WHERE active AND database = currentDatabase() AND has({tables:Array(String)}, table)";
-        let names = LOCATORS.map(Locator::as_str);
-        let tables = [&names[..], &["events"]].concat();
-        let parts: Vec<(String, u64, u64)> =
-            run::read(job, SQL, &[("tables", tables.into())], "keep").await?;
-        let mut events = 0;
-        let mut held = names.map(|name| (name, 0, 0));
-        for (table, rows, bytes) in parts {
-            if let Some(locator) = held.iter_mut().find(|l| l.0 == table) {
-                locator.1 += rows;
-                locator.2 += bytes;
-            } else {
-                events += rows;
-            }
-        }
-        // Each locator but `tags` has one row per event, so its rows above those of `events` are dead. `tags` has any
-        // number of rows per event, so it counts as the one of the others with the most dead rows.
-        let tags = Locator::Tags.as_str();
-        let most = held.iter().filter(|l| l.0 != tags).map(|l| l.1).max();
+        const SQL: &str = "SELECT table, sum(rows), sumIf(rows, has_lightweight_delete), sum(bytes_on_disk) FROM system.parts \
+                           WHERE active AND database = currentDatabase() AND has({tables:Array(String)}, table) GROUP BY table";
+        let tables = [&LOCATORS.map(Locator::as_str)[..], &["events"]].concat();
+        let params = [("tables", tables.into())];
+        let held: Vec<(String, u64, u64, u64)> = run::read(job, SQL, &params, "keep").await?;
+        let of = |name: &str| held.iter().find(|table| table.0 == name);
+        let events = of("events").map_or(0, |table| table.1);
+        // `tags` has any number of rows for an event, so it counts as the other one with the most dead rows.
+        let rebuilt = [Locator::ByTime, Locator::ByAuthor].map(|l| of(l.as_str()).map_or(0, |t| t.1));
+        let most = rebuilt.into_iter().max().unwrap_or(0);
         let (mut live, mut dead) = (0, 0);
-        for (name, rows, bytes) in held {
-            let rows = if name == tags {
-                most.unwrap_or(0)
-            } else {
-                rows
+        for locator in LOCATORS {
+            let name = locator.as_str();
+            let Some(&(_, rows, touched, bytes)) = of(name) else {
+                continue;
             };
-            let of_events = part(bytes, events, rows.max(events));
+            let (stay, all) = match locator {
+                Locator::Lists | Locator::Ids => {
+                    (rows - touched + stayed(job, name, touched).await?, rows)
+                }
+                Locator::Tags => (events, most),
+                Locator::ByTime | Locator::ByAuthor | Locator::ByArrival => (events, rows),
+            };
+            let of_events = part(bytes, stay, all.max(stay));
             live += of_events;
             dead += bytes - of_events;
         }
         Ok(Locators { events, live, dead })
     }
 
-    /// The bytes that the rebuild frees after a removal of `rows` events: their part of all.
+    /// The bytes of `rows` events, which a removal frees in the end: their part of all.
     fn of(&self, rows: u64) -> u64 {
         part(self.live, rows, self.events)
     }
+}
+
+/// The rows that a read finds in the parts of `table` out of which rows were deleted, which have `touched` rows in all.
+async fn stayed(job: Job<'_>, table: &str, touched: u64) -> Result<u64, Error> {
+    if touched == 0 {
+        return Ok(0);
+    }
+    let sql = format!(
+        "SELECT count() FROM {table} WHERE _part IN (SELECT name FROM system.parts \
+         WHERE active AND database = currentDatabase() AND table = '{table}' AND has_lightweight_delete)"
+    );
+    let rows: Vec<u64> = run::read(job, &sql, &[], "keep").await?;
+    Ok(rows.into_iter().sum::<u64>().min(touched))
 }
 
 /// `bytes` × `n` / `of`, for an `n` of at most `of`.

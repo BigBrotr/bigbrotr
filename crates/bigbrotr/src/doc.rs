@@ -294,7 +294,7 @@ pub(crate) struct KeepPlan {
     pub(crate) next: Option<bigbrotr_core::doc::KeepNext>,
     /// With a size: the bytes by which the data stays above it once every month that goes is gone (estimate).
     pub(crate) above_bytes: Option<u64>,
-    /// With a size: the bytes of the locators of removed months, which their rebuild frees.
+    /// With a size: the bytes of removed months that are still in the locators; a rebuild or a merge frees them.
     pub(crate) waiting_bytes: Option<u64>,
     /// The bytes of the 3 newest months and of the kinds 0, 3, 5, 62 and 10002, which never go, when they alone are above
     /// the size: no month goes.

@@ -22,7 +22,7 @@ use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::{Point, run, run_with};
 use bigbrotr_store::ops::restore::{self, Restore, RestoreDoc, SAMPLE};
-use bigbrotr_store::ops::{Hooks, LOCATORS, OpsReport, Plan, doctor, rebuild, reconcile};
+use bigbrotr_store::ops::{Hooks, LOCATORS, OpsReport, Plan, REBUILT, doctor, rebuild, reconcile};
 use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Journal, PART};
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, TempDb};
@@ -328,7 +328,12 @@ async fn backup_verify_restores_counts() {
                 "the row of the backup and two marks, and no daily backup"
             );
         } else if f.table == "derived" {
-            assert_eq!((n, f.rows), (5, 0), "one row per locator");
+            let sql = "SELECT tbl FROM derived ORDER BY tbl";
+            let states = b.postgres().query(sql, &[]).await.unwrap();
+            let states: Vec<String> = states.iter().map(|r| r.get(0)).collect();
+            let mut locators = REBUILT.map(Locator::as_str);
+            locators.sort_unstable();
+            assert_eq!((states, f.rows), (locators.map(str::to_owned).to_vec(), 0));
         } else {
             assert_eq!(u64::try_from(n).unwrap(), f.rows, "{}", f.table);
         }
@@ -457,11 +462,10 @@ async fn refuses_non_empty() {
     );
     assert_eq!(pg_rows(&b).await, before);
     assert!(!toml.exists());
-    b.clickhouse()
-        .query("TRUNCATE TABLE events")
-        .execute()
-        .await
-        .unwrap();
+    for table in ["events", "lists"] {
+        let empty = format!("TRUNCATE TABLE {table}");
+        b.clickhouse().query(&empty).execute().await.unwrap();
+    }
 
     t.case("PostgreSQL holds a row");
     b.postgres()
@@ -846,12 +850,13 @@ struct Cli {
 /// The insert day of the cut of the backups of `old_and_new`: 2026-12-10.
 const CUT: i32 = 20_797;
 
-/// A record of one profile (kind 0) that arrived 30 days before the cut and one that arrived on its day.
+/// A record of one mute list (kind 10000) that arrived 30 days before the cut and one of the next month that arrived on
+/// its day.
 async fn old_and_new() -> (TempDb, Event, Event) {
     let a = TempDb::new().await;
     let keys = keys();
-    let profile = |i: usize, at| signed(&keys[i], at, Kind(0), Vec::new(), "{}".to_owned());
-    let (old, new) = (profile(0, NOV), profile(1, DEC));
+    let list = |i: usize, at| signed(&keys[i], at, Kind(10_000), Vec::new(), String::new());
+    let (old, new) = (list(0, NOV), list(1, DEC));
     commit(&a, 1, std::slice::from_ref(&old), CUT - 30).await;
     commit(&a, 2, std::slice::from_ref(&new), CUT).await;
     clean_stop(&a).await;

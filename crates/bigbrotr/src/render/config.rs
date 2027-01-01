@@ -1307,7 +1307,7 @@ fn keep_lines(k: &KeepPlan) -> Vec<String> {
     }
     if let Some(bytes) = k.waiting_bytes {
         lines.push(format!(
-            "{} of removed months wait for the rebuild of the locators",
+            "{} of removed months are still on the disk",
             disk_size(bytes)
         ));
     }

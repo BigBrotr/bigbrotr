@@ -410,15 +410,25 @@ fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
         (coverage("wss://unserved.example", false), around),
         (coverage("wss://login.example", true), Vec::new()),
         (coverage("wss://nowhere.example", false), Vec::new()),
-        // The prune ended before the second reading began, which so says all again.
+        // A removal of a month takes none of the kinds of `STANDING`, so they have a stretch of their own, which has the
+        // month. The one of `pruned` ended before the second reading began, which so says all again.
         (
             "SELECT concat(toString(created_from), ' ', toString(created_to), ' ', toString(readings)) \
-             FROM bb.coverage(relay = 'wss://never.example', with_auth = false) ORDER BY created_from"
+             FROM bb.coverage(relay = 'wss://never.example', with_auth = false) ORDER BY created_from, created_to"
                 .to_owned(),
             if is_pruned {
-                vec![format!("0 {second} 2")]
+                vec![
+                    format!("0 {OCT} 1"),
+                    format!("0 {TO} 1"),
+                    format!("0 {second} 1"),
+                    format!("{NOV} {TO} 1"),
+                ]
             } else {
-                vec![format!("0 {OCT} 2"), format!("{NOV} {second} 2")]
+                vec![
+                    format!("0 {OCT} 2"),
+                    format!("0 {second} 2"),
+                    format!("{NOV} {second} 2"),
+                ]
             },
         ),
     ]
@@ -583,7 +593,8 @@ async fn words(db: &TempDb, events: &[Pruned]) -> BTreeMap<&'static str, Vec<Str
 }
 
 // Property: after each form of prune, an event whose copies it took is unknown with that prune as its proof, on the relay
-// that had it and on the one that was read and did not have it, and every other event keeps its answers: the first second
+// that had it and on the one that was read and did not have it, or has no answer where nothing in the record names its time
+// and its kind any more, until it comes again; and every other event keeps its answers: the first second
 // after the month, an author with the same first 4 bytes, one that only lost its body. What a relay sends again after the
 // prune is there; `--kinds` with no month and `--author` take nothing that is dated after them. A reading that begins after
 // the prunes says again what is not there. Source of truth: what each form deletes, and the events written here.
@@ -670,7 +681,13 @@ async fn what_a_prune_took_is_unknown_until_it_is_read_again() {
             want.insert(name, both(&removed, &removed));
         }
     }
-    assert_eq!(words(&db, &events).await, want);
+    let mut first = want.clone();
+    for name in ["kind_7_december", "kind_9", "author", "author_future"] {
+        first.insert(name, Vec::new());
+    }
+    assert_eq!(words(&db, &events).await, first);
+    // This one does not come again.
+    want.insert("author_future", Vec::new());
 
     // The relay sends five of them again after the last prune, and events that are new here: of the second in which
     // `--kinds 9` and `--author` started, and of the next one.
@@ -705,12 +722,12 @@ async fn what_a_prune_took_is_unknown_until_it_is_read_again() {
     }
     assert_eq!(words(&db, &events).await, want);
 
-    // Read again, by the relay that never had one. The body of `author_future` went with the day on which it came, so for
-    // the record it is there from its date on, and that is still to come.
+    // Read again, by the relay that never had one.
     write(&db, &read_all(2, ended + 5_000)).await;
+    // `id` is named by its removal alone: with its time and its kind gone, no reading says anything of it.
     for (_, on) in want
         .iter_mut()
-        .filter(|(name, _)| **name != "author_future")
+        .filter(|(name, on)| **name != "id" && !on.is_empty())
     {
         on[1] = "not_found".to_owned();
     }

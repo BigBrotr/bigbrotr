@@ -78,7 +78,11 @@ async fn of_month(door: &CopyDoor, of: &OfMonth) -> Result<u64, Error> {
         .await
         .map_err(ch_error("read the bodies in doubt"))?;
     if rows > 0 {
-        let sql = format!("INSERT INTO events SELECT DISTINCT * FROM events {filter} AND {DOUBT}");
+        // Not the richer row of an event that a prune lowered: the insert would put it back into the lists of its tags.
+        let sql = format!(
+            "INSERT INTO events SELECT DISTINCT * FROM events {filter} AND {DOUBT} \
+             AND (lowered = 1 OR id NOT IN (SELECT id FROM events {filter} AND lowered = 1))"
+        );
         let query = in_one_go(fallback::with_fields(door.ch().query(&sql), &fields));
         door.send("write the bodies in doubt again", query).await?;
     }

@@ -749,6 +749,47 @@ impl TempDb {
         }
     }
 
+    /// Of `lists` and of `ids`: the rows that no stored event gives, and those that one gives and the table lacks.
+    pub async fn lists_differ(&self) -> [(u64, u64); 2] {
+        let mut differ = [(0, 0); 2];
+        for (n, (table, columns, gives, from)) in [
+            (
+                "lists",
+                "name, value, created_at, kind, pk4, id4",
+                "l.name, l.value, created_at, kind, pk4, toFixedString(substring(id, 1, 4), 4)",
+                "events FINAL ARRAY JOIN lists AS l",
+            ),
+            (
+                "ids",
+                "id8, created_at, kind, pk4",
+                "toFixedString(substring(id, 1, 8), 8), created_at, kind, pk4",
+                "events FINAL",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (have, give) = (
+                format!("SELECT {columns} FROM {table}"),
+                format!("SELECT {gives} FROM {from}"),
+            );
+            let count = |of: &str, but: &str| {
+                // `EXCEPT` alone counts a row that is there twice until a merge as one too many.
+                format!(
+                    "(SELECT count() FROM (SELECT * FROM ({of}) EXCEPT DISTINCT SELECT * FROM ({but})))"
+                )
+            };
+            let sql = format!(
+                "SELECT assumeNotNull({}), assumeNotNull({})",
+                count(&have, &give),
+                count(&give, &have)
+            );
+            let row = self.clickhouse().query(&sql).fetch_one().await;
+            differ[n] = row.expect("compare the lists with the events");
+        }
+        differ
+    }
+
     /// The rule that the known read rests on (docs/spec/collect.md#loose-months): the read knows each body of the record, so
     /// no copy of one is written again, and each copy has its body. A test of what takes rows away, brings them back
     /// or cuts an epoch calls it at its end.

@@ -207,7 +207,8 @@ impl Lowering {
     /// far yet; `trusts` as in `Rewrite::uncopied`. The requests never are, whatever the keys name.
     pub(crate) fn missing(self, window: &str, trusts: bool) -> String {
         let keys = format!(
-            "(SELECT kind, pubkey, created_at, id FROM prune_keys WHERE run = {} AND {window})",
+            "(SELECT kind, substring(pubkey, 1, 4), pubkey, created_at, id FROM prune_keys \
+             WHERE run = {} AND {window})",
             self.run
         );
         let lowered = format!("lowered = 1 AND level <= '{}'", self.to.as_str());
@@ -215,13 +216,13 @@ impl Lowering {
             true => lowered,
             false => format!(
                 "(kind, pubkey, created_at, id) IN (SELECT kind, pubkey, created_at, id FROM events \
-                 WHERE {window} AND {lowered} AND (kind, pubkey, created_at, id) IN {keys}{})",
+                 WHERE {window} AND {lowered} AND (kind, pk4, pubkey, created_at, id) IN {keys}{})",
                 in_doubt_too(false)
             ),
         };
         format!(
             "{window} AND kind NOT IN {REQUESTS} AND NOT ({is_lowered}) \
-             AND (kind, pubkey, created_at, id) IN {keys}"
+             AND (kind, pk4, pubkey, created_at, id) IN {keys}"
         )
     }
 

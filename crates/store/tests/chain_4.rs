@@ -447,9 +447,16 @@ mod chain {
     }
 
     // Property: a body that a prune lowered between the cut of its epoch and the next start is a stored body as the others:
-    // it gets its row in each locator. Source of truth: the events of this test, the locators by SQL.
+    // it gets its row in each locator, whether the richer row is still there or not. Source of truth: the events of this
+    // test, the locators by SQL.
     #[tokio::test]
     async fn a_lowered_body_of_a_cut_epoch_gets_its_locators() {
+        for is_merged in [true, false] {
+            lowered_body(is_merged).await;
+        }
+    }
+
+    async fn lowered_body(is_merged: bool) {
         let db = TempDb::without_fsync().await;
         let relay = relays(&db, 1).await[0];
         let events = small_events();
@@ -468,15 +475,19 @@ mod chain {
             allow(&db, locator.as_str()).await;
         }
         db.lower_to(&[events[0].id], Poorer::Meta).await;
-        // As the last step of the prune, or a merge: the lowered row alone stays.
-        let merge = "OPTIMIZE TABLE events FINAL";
-        db.clickhouse().query(merge).execute().await.unwrap();
+        if is_merged {
+            let merge = "OPTIMIZE TABLE events FINAL";
+            db.clickhouse().query(merge).execute().await.unwrap();
+        }
         let mut start = db.writers().await.bulk;
         assert_eq!(start.complete_journal().await.unwrap().len(), 1);
         for locator in ["ids", "by_time", "by_author"] {
             let rows = format!("SELECT count() FROM {locator} FINAL");
             assert_eq!(ch_count(&db, &rows).await, 4, "{locator}");
         }
+        // What a tag that it lost has too many, the prune takes out (`prune::lists`).
+        let lacking = db.lists_differ().await.map(|(_, lacking)| lacking);
+        assert_eq!(lacking, [0; 2], "{is_merged}");
     }
 
     // Property (fault injection): an epoch that stopped after its bodies stays in the journal while a locator lacks a row of

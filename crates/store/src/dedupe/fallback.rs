@@ -40,7 +40,7 @@ const FIELD: usize = 128 * 1024;
 /// The bytes of a key: `kind` (2, little-endian), `pubkey` (32), `created_at` (8, little-endian), `id` (32).
 pub(crate) const KEY_BYTES: usize = 2 + 32 + 8 + 32;
 
-/// The key of `events`: `ORDER BY (kind, pubkey, created_at, id)`.
+/// The key of `events`, whose order has the first 4 bytes of the pubkey before the whole one (`pk4`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Key {
     pub kind: Kind,
@@ -280,13 +280,13 @@ fn matching(keys: &[Key], first: usize) -> (String, Vec<String>) {
         "PREWHERE id IN ({bytes} \
          SELECT toFixedString(substring(bytes, n * {KEY_BYTES} + 43, 32), 32) \
          FROM (SELECT arrayJoin(range(intDiv(length(bytes), {KEY_BYTES}))) AS n)) \
-         WHERE (kind, pubkey, created_at, id) IN ({})",
+         WHERE (kind, pk4, pubkey, created_at, id) IN ({})",
         rows_in(&bytes)
     );
     (filter, fields)
 }
 
-/// `keys`, at most `BATCH`, as a table with the columns of the key, and the parameters that it reads.
+/// `keys`, at most `BATCH`, as a table with the columns of the key of `events`, and the parameters that it reads.
 pub(crate) fn as_table(keys: &[Key]) -> (String, Vec<String>) {
     let (bytes, fields) = bytes_of(&packed(keys), 0);
     (format!("({})", rows_in(&bytes)), fields)
@@ -296,8 +296,8 @@ pub(crate) fn as_table(keys: &[Key]) -> (String, Vec<String>) {
 fn rows_in(bytes: &str) -> String {
     format!(
         "{bytes} \
-         SELECT reinterpretAsUInt16(substring(k, 1, 2)) AS kind, toFixedString(substring(k, 3, 32), 32) AS pubkey, \
-         reinterpretAsUInt64(substring(k, 35, 8)) AS created_at, toFixedString(substring(k, 43, 32), 32) AS id \
+         SELECT reinterpretAsUInt16(substring(k, 1, 2)) AS kind, toFixedString(substring(k, 3, 4), 4) AS pk4, \
+         toFixedString(substring(k, 3, 32), 32) AS pubkey, reinterpretAsUInt64(substring(k, 35, 8)) AS created_at, toFixedString(substring(k, 43, 32), 32) AS id \
          FROM (SELECT arrayJoin(arrayMap(n -> substring(bytes, n * {KEY_BYTES} + 1, {KEY_BYTES}), \
          range(intDiv(length(bytes), {KEY_BYTES})))) AS k)"
     )
