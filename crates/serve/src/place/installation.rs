@@ -43,16 +43,29 @@ impl Served for Installation {
         let about = &app.installation.about;
         let signers = app.own_signers().await?;
         answer.signs = [
-            ("66", "relays", about.nip66, Publication::Nip66),
-            ("85", "pubkeys", about.nip85, Publication::Nip85),
+            (
+                "66",
+                "relays",
+                about.nip66,
+                Publication::Nip66,
+                &about.nip66_to,
+            ),
+            (
+                "85",
+                "pubkeys",
+                about.nip85,
+                Publication::Nip85,
+                &about.nip85_to,
+            ),
         ]
-        .map(|(nip, of, is_on, publication)| {
+        .map(|(nip, of, is_on, publication, to)| {
             let of_it = signers.iter().find(|s| s.publication == publication);
             Signs {
                 nip,
                 about: of,
                 is_on,
                 pubkey: of_it.map(|signer| hex::encode(signer.pubkey)),
+                also_sent_to: if is_on { to.clone() } else { Vec::new() },
             }
         })
         .to_vec();

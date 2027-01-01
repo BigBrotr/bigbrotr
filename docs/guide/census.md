@@ -82,11 +82,11 @@ contact = "mailto:relays@example.org"
 
 ## Publish what you measure (NIP-66) { #publish }
 
-Clients and other monitors read these events to choose relays. Under `[census.publish]`:
+Clients and other monitors read these events to choose relays. Under `[monitor]`:
 
 ```toml
-enabled = true
-relays = ["wss://relay.example.org"]
+publish = true
+publish_to = ["wss://relay.example.org"]
 ```
 
 `./bigbrotr settings` then says to which relays it goes, and signed with which key. From then on there is one event an hour for
@@ -95,6 +95,6 @@ and none for a relay of your own network. What the events say, and what they do 
 [NIP-66 at BigBrotr](https://bigbrotr.com/nip66/), with [the tags of `bigbrotr-1`](https://bigbrotr.com/nip66/bigbrotr-1/). Relays
 are found and checked also when this is off. The row `publish` of `./bigbrotr status census` says what each relay took.
 
-Ask the operator of a relay before you send hundreds of events an hour to it. With `relays` empty the events are only on
+Ask the operator of a relay before you send hundreds of events an hour to it. With `publish_to` empty the events are only on
 [your own relay](outbound.md#what-it-serves). They are signed with the identity key, or with the key of `key_file` when you set
 one: `./bigbrotr key` prints its `npub`.

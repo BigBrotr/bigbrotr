@@ -1,6 +1,7 @@
 //! The query core as the commands that read have it, and what this build says of itself.
 
 use bigbrotr_core::doc::{AccessMode, ProblemField, ProblemType, Software};
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_query::meta::About;
 use bigbrotr_query::{Publication, Query, ReadError};
 use bigbrotr_serve::settings::{Access, Surface};
@@ -49,7 +50,7 @@ pub(crate) async fn on(store: Store, pg: &str, config: &Settings) -> Result<Quer
     let core = Query::new(store, coordination, collect, kinds, source).await?;
     let core = core.ranking(config.ranks());
     let publications = [
-        (Publication::Nip66, config.publish.enabled),
+        (Publication::Nip66, config.monitor.publish),
         (Publication::Nip85, config.rank.publish),
     ];
     let on = publications.into_iter().filter(|(_, on)| *on);
@@ -64,6 +65,7 @@ pub(crate) fn about(config: &Settings) -> About {
         None => (bigbrotr_net::VERSION, None),
     };
     let serves = |surface| config.serve.doors.contains(&surface);
+    let shown = |relays: &[RelayUrl]| relays.iter().map(|relay| relay.shown()).collect();
     About {
         software: Software {
             version: version.to_owned(),
@@ -78,10 +80,11 @@ pub(crate) fn about(config: &Settings) -> About {
         web: serves(Surface::Web),
         relay: serves(Surface::Relay),
         geo: config.census.geo_database.0.is_some() || config.census.asn_database.0.is_some(),
-        nip66: config.publish.enabled,
+        nip66: config.monitor.publish,
         nip85: config.rank.publish,
         nip85_served: serves(Surface::Relay),
-        nip85_relays: !config.rank.publish_to.is_empty(),
+        nip66_to: shown(&config.monitor.publish_to),
+        nip85_to: shown(&config.rank.publish_to),
     }
 }
 

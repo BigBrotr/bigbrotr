@@ -93,6 +93,7 @@
       "nip": "66",
       "about": "relays",
       "is_on": false,
+      "also_sent_to": [],
       "pubkey": null
     }
   ],

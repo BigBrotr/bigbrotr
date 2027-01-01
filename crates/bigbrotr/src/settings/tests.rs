@@ -103,11 +103,11 @@ canary = [\"wss://nos.lol\"]
 write_probe = true
 geo_database = \"places.mmdb\"
 asn_database = \"networks.mmdb\"
-[census.publish]
-enabled = true
-relays = [\"wss://nos.lol\"]
+[monitor]
+publish = true
+publish_to = [\"wss://nos.lol\"]
+place = \"u0\"
 key_file = \"secrets/census_key\"
-vantage = \"u0\"
 ";
 
 /// Every setting reads what it writes: its default, and another value, in the file of the services and in the one of a
@@ -352,6 +352,10 @@ fn what_runs_with_a_warning() {
             Some("search.kinds"),
         ),
         ("[serve]\naccess = \"public\"", Some("serve.access")),
+        (
+            "[monitor]\npublish_to = [\"wss://nos.lol\"]",
+            Some("monitor.publish_to"),
+        ),
         (
             "[rank]\npublish_to = [\"wss://nos.lol\"]",
             Some("rank.publish_to"),

@@ -375,9 +375,9 @@ texts! {
     };
 }
 
-/// Where this installation measures from, as it says itself in its census.
+/// From where this installation sees the relays, as it says itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Vantage {
+pub(crate) enum Place {
     /// The place of its address in the place database.
     #[default]
     Auto,
@@ -386,26 +386,26 @@ pub(crate) enum Vantage {
     Unsaid,
 }
 
-impl Value for Vantage {
+impl Value for Place {
     fn takes() -> String {
         "\"auto\", a geohash of 2 characters, as \"u0\", or \"\" for not said".into()
     }
-    fn read(item: &Item<'_>) -> Result<Vantage, Wrong> {
+    fn read(item: &Item<'_>) -> Result<Place, Wrong> {
         const GEOHASH: &str = "0123456789bcdefghjkmnpqrstuvwxyz";
         match string(item)? {
-            "auto" => Ok(Vantage::Auto),
-            "" => Ok(Vantage::Unsaid),
+            "auto" => Ok(Place::Auto),
+            "" => Ok(Place::Unsaid),
             cell if cell.len() == 2 && cell.chars().all(|c| GEOHASH.contains(c)) => {
-                Ok(Vantage::Cell(cell.to_owned()))
+                Ok(Place::Cell(cell.to_owned()))
             }
             _ => Err(Wrong::default()),
         }
     }
     fn write(&self) -> String {
         quoted(match self {
-            Vantage::Auto => "auto",
-            Vantage::Cell(cell) => cell,
-            Vantage::Unsaid => "",
+            Place::Auto => "auto",
+            Place::Cell(cell) => cell,
+            Place::Unsaid => "",
         })
     }
 }

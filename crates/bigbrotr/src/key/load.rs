@@ -23,7 +23,7 @@ pub(crate) const MOUNTED: &str = "/run/secrets";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum KeyFile {
     Identity,
-    /// The file of `[census.publish] key_file`.
+    /// The file of `[monitor] key_file`.
     Publish,
     Probe,
     /// The NIP-85 secret, which never signs: the service key of a view is derived from it
@@ -53,7 +53,7 @@ impl KeyFile {
     fn named(self) -> &'static str {
         match self {
             KeyFile::Identity => "the identity key",
-            KeyFile::Publish => "the key of [census.publish] key_file",
+            KeyFile::Publish => "the key of [monitor] key_file",
             KeyFile::Probe => "the probe key",
             KeyFile::Nip85 => "the NIP-85 secret",
         }
@@ -255,7 +255,7 @@ impl Needs {
                 key: match b {
                     KeyFile::Probe => "census.write_probe".into(),
                     KeyFile::Nip85 => "rank.publish".into(),
-                    _ => "census.publish.key_file".into(),
+                    _ => "monitor.key_file".into(),
                 },
                 line: None,
                 message: String::new(),

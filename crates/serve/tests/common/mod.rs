@@ -199,7 +199,8 @@ fn about() -> About {
         nip66: false,
         nip85: false,
         nip85_served: false,
-        nip85_relays: false,
+        nip66_to: Vec::new(),
+        nip85_to: Vec::new(),
     }
 }
 

@@ -32,7 +32,7 @@ use crate::monitor::{METHOD, address};
 /// The characters of the vantage: a cell of about 1,250 by 625 km (start value, docs/spec/nip66.md#monitor).
 const VANTAGE_CHARS: usize = 2;
 
-/// `[census.publish] vantage`: what the `rounds` rows say of the place that this census measures from.
+/// `[monitor] place`: what the `rounds` rows say of the place that this census measures from.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Vantage {
     /// The place of the source address of a connection to a canary relay, from the geo database.

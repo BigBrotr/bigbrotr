@@ -97,6 +97,8 @@ pub struct Signs {
     pub is_on: bool,
     /// `null` before it signs for the first time.
     pub pubkey: Option<String>,
+    /// The relays of others that get it too; its own relay always has it.
+    pub also_sent_to: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -456,6 +458,11 @@ fn its_relay(i: &Installation) -> Section {
 fn signs(i: &Installation, at: At) -> Section {
     let row = |one: &Signs| -> Vec<Cell> {
         let pubkey = one.pubkey.as_ref();
+        let mut sent: Line = Vec::new();
+        for url in &one.also_sent_to {
+            sent.extend((!sent.is_empty()).then(|| text(", ")));
+            sent.push(relay(url));
+        }
         vec![
             vec![
                 text(format!("Facts of {}", one.about)),
@@ -464,12 +471,14 @@ fn signs(i: &Installation, at: At) -> Section {
             .into(),
             if one.is_on { "on" } else { "off" }.into(),
             pubkey.map_or_else(|| vec![].into(), |key| things::pubkey(at.names, key).into()),
+            sent.into(),
         ]
     };
     let columns = vec![
         Column::new("What", Role::Name),
         Column::new("Now", Role::Main),
         Column::new("Pubkey", Role::Side),
+        Column::new("Also sent to", Role::Less),
     ];
     let table = Table::new(columns, i.signs.iter().map(row).collect());
     Section::new("signs", "What it signs", vec![Part::Table(table)])

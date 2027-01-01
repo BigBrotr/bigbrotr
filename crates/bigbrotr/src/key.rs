@@ -304,7 +304,7 @@ enum ShowFormat {
 /// One key.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 struct KeyLine {
-    /// `identity`, `key_file` (the key of `[census.publish] key_file`, only when it is set), `probe` or `nip85`.
+    /// `identity`, `key_file` (the key of `[monitor] key_file`, only when it is set), `probe` or `nip85`.
     name: String,
     /// `null` when there is no key file; the three fields of the file are then `null` too. For `nip85`, whose secret
     /// never signs, the service key of the current view, `null` with no view.
@@ -667,12 +667,10 @@ const EXPORT: (&str, &str) = ("export", "signs each folder");
 /// What stands in place of the roles of a key that no role uses with the values of the file.
 fn unused(name: &str) -> &'static str {
     match name {
-        "identity" => {
-            "used by no role: log_in in [collect] and enabled in [census.publish] are off"
-        }
+        "identity" => "used by no role: log_in in [collect] and publish in [monitor] are off",
         "probe" => "used by no role: write_probe in [census] is off",
         "nip85" => "used by no role: publish in [rank] is off",
-        _ => "used by no role: enabled in [census.publish] is off",
+        _ => "used by no role: publish in [monitor] is off",
     }
 }
 
@@ -700,7 +698,7 @@ fn show_text(doc: &ShowDoc, style: &Style) -> String {
             let made = match key.name.as_str() {
                 "probe" => "made by: bigbrotr key new probe",
                 "nip85" => "made by: bigbrotr key new nip85",
-                _ => "the file that [census.publish] key_file names is not there",
+                _ => "the file that [monitor] key_file names is not there",
             };
             if !style.tty {
                 s.row(&name, &[vec![npub, made.into()]]);
@@ -888,7 +886,7 @@ fn named_path(path: &Path) -> [String; 2] {
 /// A key file that breaks the key format: exit 2 with the rule, never a byte of the file.
 fn bad_format(path: &Path, why: BadKey, file: KeyFile) -> Failure {
     let fix = match file {
-        KeyFile::Publish => "write the key of [census.publish] key_file in that form".to_owned(),
+        KeyFile::Publish => "write the key of [monitor] key_file in that form".to_owned(),
         made => format!("bigbrotr key new {}", made.word()),
     };
     let [name, whole] = named_path(path);

@@ -24,7 +24,7 @@ flowchart LR
 | `place` | `"auto"` | where this installation looks from: the place of the address that it goes out with, by `geo_database`; a geohash of 2 letters; or `""`, which says nothing |
 | `key_file` | none | a key of its own for these events; without it the key of the installation signs |
 
-In `bigbrotr.toml` they are still `enabled`, `relays`, `vantage` and `key_file` of `[census.publish]` ([config.md](config.md)). Behind a router the address of the host is one of the home, so `"auto"` finds no place: then none goes out, the log says so once at the start, and nobody outside is asked. After a change of the key the events of the one before are removed: they speak for somebody who is no more. A restored copy publishes nothing until its user says so.
+They stand in `[monitor]` of `bigbrotr.toml`. Behind a router the address of the host is one of the home, so `"auto"` finds no place: then none goes out, the log says so once at the start, and nobody outside is asked. After a change of the key the events of the one before are removed: they speak for somebody who is no more. A restored copy publishes nothing until its user says so.
 
 Nothing is signed while the clock of the host is wrong by more than 60 s, and nothing while collect stands still: an event says that a relay answered, and nobody asked.
 

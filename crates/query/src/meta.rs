@@ -41,14 +41,16 @@ pub struct About {
     pub relay: bool,
     /// The census has a file to place relays with.
     pub geo: bool,
-    /// The census signs its measures.
+    /// Collect signs what is known of the relays.
     pub nip66: bool,
+    /// The relays that get them, as others may read them.
+    pub nip66_to: Vec<String>,
     /// maintain signs the assertions of the ranking.
     pub nip85: bool,
     /// The relay interface serves them.
     pub nip85_served: bool,
-    /// Collect sends them to `publish_to` in `[rank]`.
-    pub nip85_relays: bool,
+    /// The relays that get them, as others may read them.
+    pub nip85_to: Vec<String>,
 }
 
 /// The limits of one request with `budget`; `per_minute` and `requests_at_once` are those of its caller.
@@ -155,7 +157,7 @@ impl Query {
                 relay: about.relay,
                 search,
                 nip66: about.nip66,
-                nip85: match (about.nip85, about.nip85_served, about.nip85_relays) {
+                nip85: match (about.nip85, about.nip85_served, !about.nip85_to.is_empty()) {
                     (false, _, _) | (true, false, false) => Nip85Surface::Off,
                     (true, true, false) => Nip85Surface::Served,
                     (true, false, true) => Nip85Surface::Pushed,

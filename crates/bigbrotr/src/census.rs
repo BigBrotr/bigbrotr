@@ -41,7 +41,7 @@ use crate::key::KeyFile;
 use crate::login::User;
 use crate::machine;
 use crate::settings::seeds::Seeds;
-use crate::settings::value::{Relays, Vantage};
+use crate::settings::value::{Place, Relays};
 use crate::settings::{self, Settings};
 
 /// The `fields` of the row of the census with `transfer`: what its connections `received` in this month, on top of `month`,
@@ -243,10 +243,10 @@ pub(crate) fn places(config: &Settings) -> Places {
     Places::new(
         path(&config.census.geo_database.0),
         path(&config.census.asn_database.0),
-        match &config.publish.vantage {
-            Vantage::Auto => places::Vantage::Auto,
-            Vantage::Cell(cell) => places::Vantage::Cell(cell.clone()),
-            Vantage::Unsaid => places::Vantage::Off,
+        match &config.monitor.place {
+            Place::Auto => places::Vantage::Auto,
+            Place::Cell(cell) => places::Vantage::Cell(cell.clone()),
+            Place::Unsaid => places::Vantage::Off,
         },
     )
 }
@@ -288,7 +288,7 @@ pub(crate) fn pools(config: &Settings) -> Pools {
 pub(crate) fn outward(config: &Settings) -> status::Outward {
     status::Outward {
         probe: config.census.write_probe,
-        publish: config.publish.enabled,
+        publish: config.monitor.publish,
     }
 }
 

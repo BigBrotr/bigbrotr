@@ -246,7 +246,7 @@ impl File {
     fn across(&mut self) {
         let settings = self.settings.clone();
         let (collect, serve) = (&settings.collect, &settings.serve);
-        let (rank, publish) = (&settings.rank, &settings.publish);
+        let (rank, monitor) = (&settings.rank, &settings.monitor);
         let opens_relay = settings.opens_relay();
         let (mut errors, mut warnings) = (Vec::new(), Vec::new());
         let mut error = |key: &str, why: String| errors.push((key.to_owned(), why));
@@ -260,7 +260,7 @@ impl File {
         for (key, relays) in [
             ("collect.relays", listed),
             ("rank.publish_to", &rank.publish_to),
-            ("census.publish.relays", &publish.relays),
+            ("monitor.publish_to", &monitor.publish_to),
         ] {
             if let Some(own) = own.as_ref().filter(|own| relays.contains(own)) {
                 let why = "is the relay of this installation, which neither reads nor writes itself; remove it";
@@ -292,15 +292,21 @@ impl File {
         if rank.publish && rank.publish_to.is_empty() && !opens_relay {
             error("rank.publish", nowhere.to_owned());
         }
-        if publish.enabled && publish.relays.is_empty() && !opens_relay {
-            error("census.publish.enabled", nowhere.to_owned());
+        if monitor.publish && monitor.publish_to.is_empty() && !opens_relay {
+            error("monitor.publish", nowhere.to_owned());
         }
         if !rank.publish && !rank.publish_to.is_empty() {
             warn("rank.publish_to", "nothing goes to them: publish = false");
         }
-        if publish.enabled && !settings.names_relays() {
+        if !monitor.publish && !monitor.publish_to.is_empty() {
             warn(
-                "census.publish.enabled",
+                "monitor.publish_to",
+                "nothing goes to them: publish = false",
+            );
+        }
+        if monitor.publish && !settings.names_relays() {
+            warn(
+                "monitor.publish",
                 "relays = [] in [collect], so there is nothing to measure and to publish",
             );
         }
@@ -361,7 +367,7 @@ impl File {
     /// The keys that the values need.
     pub(crate) fn needs(&self) -> Needs {
         let settings = &self.settings;
-        let publish = match settings.publish.key_file.0 {
+        let publish = match settings.monitor.key_file.0 {
             Some(_) => KeyFile::Publish,
             None => KeyFile::Identity,
         };
@@ -374,8 +380,8 @@ impl File {
                 "to log in at a relay",
             ),
             (
-                settings.publish.enabled,
-                "census.publish.enabled",
+                settings.monitor.publish,
+                "monitor.publish",
                 publish,
                 Service::Collect,
                 "to sign what it says of the relays",
@@ -405,7 +411,7 @@ impl File {
                     error: self.finding(key, String::new()),
                 })
                 .collect(),
-            key_file: settings.publish.key_file.0.clone(),
+            key_file: settings.monitor.key_file.0.clone(),
             view: settings.view(),
         }
     }

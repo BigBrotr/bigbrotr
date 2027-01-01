@@ -17,7 +17,7 @@ use common::proxy::Proxy;
 use common::role::{
     Collect as Role, clickhouse_url, get, health, listening, postgres_url, wait_until,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 mod common;
 #[path = "serve/nip85.rs"]
@@ -527,6 +527,37 @@ async fn the_installation_is_shown_without_clickhouse() {
         locks(&db).await == 1
     })
     .await;
+}
+
+/// Property: the page says what this installation signs and to whom that goes, by the settings, and shows no secret path of a
+/// relay. Source of truth: the file written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_it_signs_is_what_the_settings_say() {
+    let db = TempDb::new().await;
+    let secret = "a1".repeat(32);
+    let monitor = format!(
+        "[monitor]\npublish = true\npublish_to = [\"wss://one.example.com\", \"wss://two.example.com/{secret}\"]\n\
+         [rank]\npublish_to = [\"wss://one.example.com\"]"
+    );
+    let (_folder, env) = installed(&db, &monitor).await;
+    let (_role, addr, _) = serving(&env).await;
+    let bearer = format!("Authorization: Bearer {}", ops());
+    let (status, _, body) = page(addr, "/v1/installation", &[&bearer]);
+    assert_eq!(status, 200, "{body}");
+    let doc: Value = serde_json::from_str(&body).unwrap();
+    let signs = doc["signs"].as_array().unwrap().iter();
+    let signs: Vec<_> = signs
+        .map(|one| (&one["nip"], &one["is_on"], &one["also_sent_to"]))
+        .collect();
+    let to = json!(["wss://one.example.com", "wss://two.example.com/…"]);
+    assert_eq!(
+        signs,
+        [
+            (&json!("66"), &json!(true), &to),
+            (&json!("85"), &json!(false), &json!([]))
+        ]
+    );
+    assert!(!body.contains(&secret));
 }
 
 /// Property: `login-link` prints the link of a serve that runs, and the link logs in, in each access mode, with a seed list or

@@ -5,7 +5,7 @@ use toml::de::{DeTable, DeValue};
 
 /// Each setting that starts a publication, and the name of it for a person.
 const PUBLICATIONS: [(&[&str], &str); 2] = [
-    (&["census", "publish", "enabled"], "NIP-66"),
+    (&["monitor", "publish"], "NIP-66"),
     (&["rank", "publish"], "NIP-85"),
 ];
 
@@ -56,7 +56,7 @@ mod tests {
     // or a text, or that is no TOML is unchanged. Source of truth: the text written by hand here.
     #[test]
     fn publications_are_off() {
-        let nip66 = ("census.publish.enabled".to_owned(), "NIP-66");
+        let nip66 = ("monitor.publish".to_owned(), "NIP-66");
         let nip85 = ("rank.publish".to_owned(), "NIP-85");
         for (before, after, on) in [
             (
@@ -67,14 +67,14 @@ mod tests {
                 vec![nip85.clone()],
             ),
             (
-                "[census.publish]\nenabled=true\n[rank]\npublish = true",
-                format!("[census.publish]\n{SAID}enabled=false\n[rank]\n{SAID}publish = false"),
+                "[monitor]\npublish=true\n[rank]\npublish = true",
+                format!("[monitor]\n{SAID}publish=false\n[rank]\n{SAID}publish = false"),
                 vec![nip66.clone(), nip85.clone()],
             ),
             (
-                "rank = { publish_to = [], publish = true }\n[census]\npublish.enabled = true\n",
+                "rank = { publish_to = [], publish = true }\nmonitor.publish = true\n",
                 format!(
-                    "{SAID}rank = {{ publish_to = [], publish = false }}\n[census]\n{SAID}publish.enabled = false\n"
+                    "{SAID}rank = {{ publish_to = [], publish = false }}\n{SAID}monitor.publish = false\n"
                 ),
                 vec![nip85, nip66],
             ),

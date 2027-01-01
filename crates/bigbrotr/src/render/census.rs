@@ -208,7 +208,7 @@ fn publications(s: &mut Screen<'_>, doc: &CensusStatusDoc, style: &Style) {
     let p = &doc.publish;
     if !p.on {
         if style.detail {
-            let off = "off ([census.publish] enabled = false)".to_owned();
+            let off = "off (publish = false in [monitor])".to_owned();
             s.row("publish", &[vec![off]]);
         }
         return;
@@ -292,12 +292,12 @@ fn answer(doc: &CensusStatusDoc, style: &Style, up: u64, active: u64) -> (String
                 0 => (why, Next::Nothing),
                 1 => {
                     let one = "One relay refuses most publications, for the reason in its row `publish`: ask its \
-                               operator, or take it out of relays in [census.publish].";
+                               operator, or take it out of publish_to in [monitor].";
                     (format!("{why} {one}"), Next::Said)
                 }
                 n => {
                     let all = "relays refuse most publications, for the reasons in their rows `publish`: ask their \
-                               operators, or take them out of relays in [census.publish].";
+                               operators, or take them out of publish_to in [monitor].";
                     (format!("{why} {n} {all}"), Next::Said)
                 }
             }

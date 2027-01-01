@@ -316,7 +316,7 @@ async fn checks_dial() {
     let mut of_file = Settings::default();
     of_file.census.geo_database.0 = database("Test-Country", &places_of);
     of_file.census.asn_database.0 = database("Test-ASN", &[(relays_at, 24, network)]);
-    of_file.publish.vantage = crate::settings::value::Vantage::Cell("u0".into());
+    of_file.monitor.place = crate::settings::value::Place::Cell("u0".into());
     // An `active` `unknown` relay is due at once, so the first round checks the three.
     let last = cycle::slice_end(now) / 1_000;
     let stop = async {

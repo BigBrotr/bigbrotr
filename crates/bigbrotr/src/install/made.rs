@@ -667,7 +667,7 @@ pub(crate) fn databases(settings: &Settings) -> Result<Vec<String>, Refusal> {
     Ok(folders)
 }
 
-/// The file of `secrets/` that `[census.publish] key_file` names. One of another place, and the file of another secret, are
+/// The file of `secrets/` that `[monitor] key_file` names. One of another place, and the file of another secret, are
 /// refused: collect would not see the first, and must not have the second.
 fn publish_key_name(path: &str) -> Result<String, Refusal> {
     let holds = |b: u8| b.is_ascii_alphanumeric() || b"._-".contains(&b);
@@ -678,7 +678,7 @@ fn publish_key_name(path: &str) -> Result<String, Refusal> {
     let name = name.filter(|name| name.bytes().all(holds) && !OWN.contains(name));
     name.map(str::to_owned).ok_or_else(|| {
         Refusal::new(
-            "key_file in [census.publish] names no key file of its own in secrets/, the one folder that collect sees",
+            "key_file in [monitor] names no key file of its own in secrets/, the one folder that collect sees",
             format!("put the key into secrets/nip66_key and write key_file = \"{MOUNTED}/nip66_key\""),
         )
     })

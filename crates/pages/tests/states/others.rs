@@ -391,6 +391,7 @@ fn installation() -> Installation {
         about,
         is_on: true,
         pubkey: Some(hex("Marta Quill")),
+        also_sent_to: vec![url("northnest"), url("longharbor")],
     };
     let error = |words: &str, n: u64, ago| {
         (
@@ -596,6 +597,7 @@ fn small_installation() -> Installation {
             about: "relays",
             is_on: false,
             pubkey: None,
+            also_sent_to: vec![],
         }],
         work: Work {
             behind_ms: None,

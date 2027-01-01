@@ -16,12 +16,12 @@ use super::fit::Parts;
 use super::kinds::{Kinds, SearchKinds};
 use super::value::{
     Auto, Contact, Database, Days, Folder, Item, KeyPath, Licence, Limit, Name, Nip05, Notify,
-    Port, Project, QuietHour, Relays, Site, Size, Target, Value, Vantage, Whole, Wrong,
+    Place, Port, Project, QuietHour, Relays, Site, Size, Target, Value, Whole, Wrong,
 };
 
 /// A table of the file.
 pub(crate) struct Table {
-    /// `census.publish`
+    /// `collect`
     pub(crate) name: &'static str,
     /// What is in it, in some words.
     pub(crate) about: &'static str,
@@ -263,15 +263,16 @@ settings! {
         /// The file of a network database, for the network of each relay.
         [rare] asn_database: Database = Database(None), ROLES;
     }
-    publish: PublishSettings = "census.publish" "What it sees of the relays, for others (NIP-66)" {
-        /// Publish which relays answer, and what they say of themselves.
-        [rare] enabled: bool = false, ROLES;
-        /// The relays that get it.
-        [rare] relays: Vec<RelayUrl> = Vec::new(), &[Collect, Serve];
-        /// A key of its own in secrets/ that signs it. Empty: the identity key.
+    monitor: MonitorSettings = "monitor" "What it says of the relays to others (NIP-66)" {
+        /// Publish what it knows of each relay that answers: one event an hour for each, signed. Your relay gives them, and
+        /// they go to `publish_to`.
+        [rare] publish: bool = false, ROLES;
+        /// The relays that get them.
+        [rare] publish_to: Vec<RelayUrl> = Vec::new(), &[Collect, Serve];
+        /// From where it sees them: "auto" by the place database, a geohash of 2 letters, or "" for not said.
+        [rare] place: Place = Place::Auto, &[Collect, Census];
+        /// A key of its own in secrets/ that signs them. Empty: the identity key.
         [rare] key_file: KeyPath = KeyPath(None), &[Collect];
-        /// From where it sees them: "auto" by the place database, a geohash of 2 characters, or "" for not said.
-        [rare] vantage: Vantage = Vantage::Auto, &[Collect];
     }
 }
 

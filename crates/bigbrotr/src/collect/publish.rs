@@ -30,7 +30,7 @@ use super::facts::places::Places;
 use super::offset::Offset;
 use crate::key::random;
 use crate::settings::Settings;
-use crate::settings::value::Vantage;
+use crate::settings::value::Place;
 
 const EVERY: Duration = Duration::from_secs(60);
 /// The relays whose record is read at once.
@@ -40,16 +40,6 @@ const LIMITS_MS: i64 = 86_400_000;
 const NO_LIMITS_MS: i64 = 3_600_000;
 /// The letters of the place that this installation looks from: a country or a part of one.
 const HERE: usize = 2;
-
-/// Where this installation looks from.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Place {
-    /// What the file of the countries says of the address that it goes out with.
-    Auto,
-    /// A geohash of the user.
-    Cell(String),
-    Unsaid,
-}
 
 /// Who signs, and what the user says of this installation.
 pub(crate) struct Monitor {
@@ -82,18 +72,14 @@ impl Publish {
         signer: Option<Arc<Signer>>,
         asked: Option<Asked>,
     ) -> Publish {
-        let (about_relays, rank) = (&config.publish, &config.rank);
-        let signer = signer.filter(|_| about_relays.enabled);
+        let (about_relays, rank) = (&config.monitor, &config.rank);
+        let signer = signer.filter(|_| about_relays.publish);
         Publish {
             monitor: signer.map(|signer| Monitor {
                 signer,
-                to: about_relays.relays.clone(),
+                to: about_relays.publish_to.clone(),
                 served_at: config.relay(),
-                place: match &about_relays.vantage {
-                    Vantage::Auto => Place::Auto,
-                    Vantage::Cell(cell) => Place::Cell(cell.clone()),
-                    Vantage::Unsaid => Place::Unsaid,
-                },
+                place: about_relays.place.clone(),
                 name: config.identity.name.0.clone(),
                 nip05: config.identity.nip05.0.clone(),
                 contact: config.identity.contact.0.clone(),

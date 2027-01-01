@@ -46,7 +46,7 @@ pub struct Addresses {
 pub struct Outward {
     /// `[census] write_probe`.
     pub probe: bool,
-    /// `[census.publish] enabled`.
+    /// `[monitor] publish`.
     pub publish: bool,
 }
 
@@ -521,7 +521,7 @@ pub struct Probe {
 }
 
 // docs/spec/nip66.md#own-events.
-/// The publication of NIP-66 events: `[census.publish] enabled`, and the events kept now, which are not those of a
+/// The publication of NIP-66 events: `[monitor] publish`, and the events kept now, which are not those of a
 /// time: a newer event replaces the one of its address, and the event of a relay leaves 3 h after it was made. Each
 /// count is null while it is off.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

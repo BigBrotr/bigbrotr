@@ -332,7 +332,7 @@ fn written<F>(format: F, source_mode: Option<&str>, notes: &[&str]) -> WrittenDo
 #[test]
 fn rows_in_a_pipe() {
     let npub = npub(&parse_key(NSEC.as_bytes()).unwrap().0);
-    let off = "used by export (signs each folder); used by no role: log_in in [collect] and enabled in [census.publish] are off";
+    let off = "used by export (signs each folder); used by no role: log_in in [collect] and publish in [monitor] are off";
     assert_eq!(
         show_text(&shown_key(), &PIPE),
         format!(

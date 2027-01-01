@@ -150,8 +150,8 @@ fn sends(settings: &Settings) -> Vec<Sent> {
         1 => "its own relay and one other".to_owned(),
         n => format!("its own relay and {n} others"),
     };
-    let (census, rank) = (&settings.publish, &settings.rank);
-    let of_census = census
+    let (monitor, rank) = (&settings.monitor, &settings.rank);
+    let of_monitor = monitor
         .key_file
         .0
         .as_deref()
@@ -164,10 +164,10 @@ fn sends(settings: &Settings) -> Vec<Sent> {
             IDENTITY,
         ),
         (
-            census.enabled,
+            monitor.publish,
             "what it sees of the relays (NIP-66)",
-            to(&census.relays),
-            of_census.unwrap_or(IDENTITY),
+            to(&monitor.publish_to),
+            of_monitor.unwrap_or(IDENTITY),
         ),
         (
             rank.publish,
