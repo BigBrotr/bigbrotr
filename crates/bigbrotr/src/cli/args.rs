@@ -1,5 +1,5 @@
-//! The arguments of the commands of lane app and deploy (docs/spec/cli.md#command-tree); the read commands of v0.4 are
-//! in `read`. Each handler is the work of its own issue; this file fixes only what each command reads.
+//! The arguments of the commands of lane app and deploy (docs/spec/cli.md#command-tree). This file fixes only what each
+//! command reads.
 
 use std::path::PathBuf;
 
@@ -8,10 +8,9 @@ use bigbrotr_query::country_code;
 use bigbrotr_store::ops::page::Page;
 use clap::{ArgGroup, Subcommand, ValueEnum};
 
+use crate::cli::Failure;
 use crate::date::Date;
 use crate::upgrade::Version;
-
-use super::read::AsFile;
 
 /// `relay list` (docs/spec/cli.md#relay): the filters and the order of `GET /v1/relays` (docs/spec/api.md).
 #[derive(clap::Args, Debug)]
@@ -66,6 +65,33 @@ pub(crate) struct RelayListArgs {
         "scope", "state", "health", "socket", "network", "nip", "software", "requires", "writes", "country", "q", "sort", "format",
     ])]
     pub(crate) candidates: bool,
+}
+
+/// The form of a list as a file, in place of the text and of `--json`.
+#[derive(clap::Args, Debug, Default)]
+pub(crate) struct AsFile {
+    /// One row per item as CSV, under one header
+    #[arg(long, value_enum, value_name = "FORM")]
+    pub(crate) format: Option<FileForm>,
+}
+
+impl AsFile {
+    /// Whether the list is asked as CSV, with `--json` or not.
+    pub(crate) fn is_csv(&self, json: bool) -> Result<bool, Failure> {
+        if json && self.format.is_some() {
+            return Err(Failure::usage(
+                "--format csv and --json are two forms of one list".into(),
+                "a command prints one form".into(),
+                vec!["leave out one of the two".into()],
+            ));
+        }
+        Ok(self.format == Some(FileForm::Csv))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum FileForm {
+    Csv,
 }
 
 /// `relay show <relay> [--readings] [--checks [--type T] [--since D] [--until D]] [--nip11]`.

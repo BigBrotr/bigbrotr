@@ -38,7 +38,6 @@ async fn every_read_without_a_token() {
         "/v1/meta",
         "/v1/relays",
         "/v1/relays?order=name",
-        "/v1/coverage",
         "/v1/events",
         "/v1/events?order=arrival",
         "/v1/events?with=relays",

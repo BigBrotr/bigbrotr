@@ -6,6 +6,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use axum::extract::{FromRequestParts, Request};
 use axum::http::request::Parts;
@@ -60,7 +61,7 @@ impl App {
             installation,
             requests: AtomicU64::new(0),
             read: Arc::new(ops.hiding_paths()),
-            rank_from: RankFrom::new(Arc::clone(&ops), 0),
+            rank_from: RankFrom::new(Arc::clone(&ops), 0, Duration::ZERO),
             ops,
             anonymous: None,
             trust: Trust::default(),
@@ -113,11 +114,12 @@ impl App {
         App { trust, ..self }
     }
 
-    /// The memory of the graph of `/v1/rank?from=`, in bytes. None without this.
+    /// The memory of the graph by which a pubkey is seen from another, in bytes, none without this, and the longest that
+    /// a request waits for that graph where its own time is shorter.
     #[must_use]
-    pub fn walking(self, bound: u64) -> App {
+    pub fn walking(self, bound: u64, patience: Duration) -> App {
         App {
-            rank_from: RankFrom::new(Arc::clone(&self.ops), bound),
+            rank_from: RankFrom::new(Arc::clone(&self.ops), bound, patience),
             ..self
         }
     }

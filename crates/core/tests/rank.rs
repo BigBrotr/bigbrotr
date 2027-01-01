@@ -100,6 +100,10 @@ mod rank {
         dangling: bool,
     }
 
+    fn exactly(n: u64) -> f64 {
+        f64::from(u32::try_from(n).unwrap())
+    }
+
     fn at(n: u32) -> usize {
         usize::try_from(n).unwrap()
     }
@@ -633,26 +637,45 @@ mod rank {
         assert_eq!(ended(1_000, threads(2)), (false, 1_000));
     }
 
-    /// Property: the first keys of an estimate: the most visits first, equal visits by node number, none without a
-    /// visit, and never more than were asked for. Source of truth: the counts written here
-    /// (docs/spec/api.md#res-rank).
+    /// Property: the place of a key in an estimate: the most visits first, equal visits by node number, none without a
+    /// visit. Source of truth: the counts written here, and a sort of random ones.
     #[test]
-    fn first_nodes_of_the_visits() {
-        let visits = Visits {
-            counts: vec![4, 9, 0, 4, 9, 1],
-            total: 27,
+    fn places_of_the_visits() {
+        let of = |counts: &[u64]| {
+            let visits = Visits {
+                counts: counts.to_vec(),
+                total: counts.iter().sum(),
+            };
+            (0..=u32::try_from(counts.len()).unwrap())
+                .map(|node| visits.place(node))
+                .collect::<Vec<_>>()
         };
-        assert_eq!(visits.first(10), [1, 4, 0, 3, 5]);
-        assert_eq!(visits.first(3), [1, 4, 0]);
-        assert_eq!(visits.first(0), Vec::<u32>::new());
-        // The whole order of random counts, by a sort of all of them.
+        assert_eq!(
+            of(&[4, 9, 0, 4, 9, 1]),
+            [Some(3), Some(1), None, Some(4), Some(2), Some(5), None]
+        );
         let mut rng = Rng(5);
-        let counts: Vec<u64> = (0..5_000).map(|_| u64::from(rng.below(40))).collect();
-        let mut sorted: Vec<(u64, u32)> = counts.iter().copied().zip(0..).collect();
+        let counts: Vec<u64> = (0..500).map(|_| u64::from(1 + rng.below(40))).collect();
+        let places = of(&counts);
+        let mut sorted: Vec<(u64, usize)> = counts.iter().copied().zip(0..).collect();
         sorted.sort_by_key(|&(count, node)| (u64::MAX - count, node));
-        let sorted: Vec<u32> = sorted.into_iter().map(|(_, node)| node).collect();
-        let visits = Visits { counts, total: 1 };
-        assert_eq!(visits.first(1_000), sorted[..1_000]);
+        for (place, (_, node)) in (1..).zip(sorted) {
+            assert_eq!(places[node], Some(place), "node {node}");
+        }
+    }
+
+    /// Property: the distance is the number of follows on the shortest way, 0 to itself, and none where no follow leads; a
+    /// caller that goes away ends the search. Source of truth: the graph written here.
+    #[test]
+    fn distance_by_follows() {
+        let graph = out_graph(6, &[(0, 1), (1, 2), (2, 3), (0, 2), (3, 0), (4, 0)]);
+        let of = |from, to| graph.distance(from, to, || true);
+        assert_eq!(
+            [of(0, 0), of(0, 1), of(0, 3), of(3, 1), of(4, 3)],
+            [Some(0), Some(1), Some(2), Some(2), Some(3)]
+        );
+        assert_eq!([of(0, 4), of(5, 0), of(9, 0), of(0, 9)], [None; 4]);
+        assert_eq!(graph.distance(0, 3, || false), None);
     }
 
     /// Property: the memory of a graph and of the counters of an estimate is what they hold: with the walks of two
@@ -685,7 +708,10 @@ mod rank {
             .collect();
         let mut reached = 0;
         for (node, &exact) in (0..NODES).zip(&exact.scores) {
-            let scores: Vec<f64> = runs.iter().map(|run| run.score(node)).collect();
+            let scores: Vec<f64> = runs
+                .iter()
+                .map(|run| exactly(run.counts[at(node)]) / exactly(run.total))
+                .collect();
             let mean = scores.iter().sum::<f64>() / 100.0;
             let variance = scores.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / 99.0;
             let error = (variance / 100.0).sqrt();

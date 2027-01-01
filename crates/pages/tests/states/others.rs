@@ -386,19 +386,11 @@ fn uncounted_groups() -> Groups {
 }
 
 fn installation() -> Installation {
-    let gap = |from, until, read_later| Gap {
-        from: NOW - from,
-        until: NOW - until,
-        read_later,
-    };
-    let signs = |nip, about, signed: Option<u64>| Signs {
+    let signs = |nip, about| Signs {
         nip,
         about,
-        is_on: signed.is_some(),
-        signed,
-        last_at: signed.map(|_| NOW - 120),
-        pubkey: signed.map(|_| hex("Marta Quill")),
-        also_sent_to: vec![url("northnest"), url("longharbor")],
+        is_on: true,
+        pubkey: Some(hex("Marta Quill")),
     };
     let error = |words: &str, n: u64, ago| {
         (
@@ -442,29 +434,19 @@ fn installation() -> Installation {
             0.96,
             0,
         )])),
-        no_data: Some(list(
-            3,
-            vec![
-                gap(4 * DAY, 4 * DAY - 7_320, Some(1.0)),
-                gap(27 * DAY, 25 * DAY, None),
-            ],
-        )),
         not_valid: Some(words(
             EVENTS,
             &[("wrong signature", 18), ("wrong id", 2)],
             20,
         )),
         relay: Some(ItsRelay {
-            url: "wss://lowmarsh.example/relay".into(),
+            url: Some("wss://lowmarsh.example/relay".into()),
             reads: None,
             writes: false,
             nips: vec![1, 11, 42, 45, 50, 66, 67, 77, 85],
             max_limit: 500,
         }),
-        signs: vec![
-            signs("66", "relays", Some(1_297)),
-            signs("85", "pubkeys", Some(68_431)),
-        ],
+        signs: vec![signs("66", "relays"), signs("85", "pubkeys")],
         work: Work {
             behind_ms: Some(1_900),
             reading_back: Some(ReadingBack {
@@ -555,6 +537,15 @@ fn for_operator() -> Installation {
     }
 }
 
+/// Its relay is on, and the settings do not say its address.
+fn no_address() -> Installation {
+    let mut installation = installation();
+    if let Some(relay) = &mut installation.relay {
+        relay.url = None;
+    }
+    installation
+}
+
 fn small_installation() -> Installation {
     let back = |name: &str, events: u64, days| {
         let values = vec![
@@ -598,17 +589,13 @@ fn small_installation() -> Installation {
         )),
         found_by_day: None,
         read_by_month: None,
-        no_data: Some(list(0, vec![])),
         not_valid: None,
         relay: None,
         signs: vec![Signs {
             nip: "66",
             about: "relays",
             is_on: false,
-            signed: None,
-            last_at: None,
             pubkey: None,
-            also_sent_to: vec![],
         }],
         work: Work {
             behind_ms: None,
@@ -665,6 +652,7 @@ fn data() -> Data {
 
 fn guide(is_relay: bool) -> Guide {
     Guide {
+        is_relay,
         relay: is_relay.then(|| "wss://lowmarsh.example/relay".into()),
         signs_relays: is_relay.then(|| hex("signs relays")),
         signs_pubkeys: is_relay.then(|| hex("signs pubkeys")),
@@ -728,6 +716,15 @@ pub(crate) fn states() -> Vec<super::Made> {
         made("data", &data(), data::page),
         made("guide", &guide(true), guide::page),
         made("guide-no-relay", &guide(false), guide::page),
+        made(
+            "guide-no-address",
+            &Guide {
+                relay: None,
+                ..guide(true)
+            },
+            guide::page,
+        ),
+        made("installation-no-address", &no_address(), installation::page),
         problem("login", Problem::LogIn),
         problem("login-wrong", Problem::WrongToken),
         problem("not-found", Problem::NoSuchPage),

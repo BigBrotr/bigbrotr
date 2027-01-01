@@ -487,11 +487,6 @@ impl Listing {
         }
     }
 
-    /// No page is printed yet, on a terminal.
-    pub(crate) fn first(&self) -> bool {
-        self.widths.is_empty()
-    }
-
     /// The rows of the next page.
     pub(crate) fn rows(
         &mut self,

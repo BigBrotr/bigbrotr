@@ -749,7 +749,7 @@ Questions: q-5 (the kinds of an author), q-7, q-75 (new authors by the first `cr
 <a id="coverage"></a>
 ### coverage_span and coverage_month
 
-The coverage that every count rests on: which windows of `created_at` each canonical relay answered completely, per access and method, and which asked windows it did not answer. One source for the event coverage line, `bb.coverage`, `bigbrotr coverage`, the coverage resource of the API and the denominators of every count by month.
+The coverage that every count rests on: which windows of `created_at` each canonical relay answered completely, per access and method, and which asked windows it did not answer. One source for the event coverage line, `bb.coverage`, the share of the relays read by month in `/installation` and the denominators of every count by month.
 
 **The denominators.** This section owns them; every other file links here.
 
@@ -2768,7 +2768,7 @@ The keys above 1/n come first in `rank`, those of `floor`: 1.2% of the keys on t
 
 Before and after each run maintain drops every partition of `rank` and `rank_edges` but those of the two newest converged runs (with the drop settings of [data.md#drop-limits](data.md#drop-limits)), and then `rank_slice` and `rank_edges_slice`. `rank_runs` is of the record: it is never truncated or rebuilt, and a backup holds it. A backup does not hold `rank` and `rank_edges`: each run fills them new, so a backup that held them would copy the whole ranking each day (494 MB a run, measured above), and a run after a restore makes it again. They are synced all the same, because the row in `rank_runs`, which comes last, says that they are whole. A run counts only while its keys are in `rank`: with the newest run gone the one before it is in force. Every surface that prints a rank prints its run: as_of, the seeds and their hash, nodes, listed, dangling, edges, passes, converged. A rank without its seeds and cut cannot be cited. Measured on the test corpus beside the rank: 94% of the kind 3 winners (6,035,340) are older than one year (`aged_lists`), and 527,115 nodes are dangling.
 
-**From another key, on request.** `GET /v1/rank?from=<pubkey>` ([api.md#res-rank](api.md#res-rank)) and `bigbrotr rank --from <key>` estimate the personalized PageRank from one key over the graph of the last converged run, by Monte Carlo walks. The rule, exact so that two implementations give the same counts:
+**From another key, on request.** `seen_from` of `/pubkey/{key}` ([api.md#res-rank](api.md#res-rank)) and `bigbrotr pubkey KEY --seen-from PUBKEY` give the place of a key in the personalized PageRank from another one over the graph of the last converged run, by Monte Carlo walks. The rule, exact so that two implementations give the same counts:
 
 1. The graph: the out-edges of each node, sorted by target number, from the rows of the run in `rank_edges`: the graph that the run itself read, whatever a prune or an import changed since. serve reads it once per run: about 230 MB for the test corpus graph (estimate: 4 B per edge and per node). With the counters of two requests, 16 B per node, it needs less than the computation of the run did, and the shares give serve that much when seeds are set ([config.md#shares](config.md#shares)).
 2. The generator is SplitMix64 on 64-bit words with wrapping arithmetic: `state += 0x9E3779B97F4A7C15; z = state; z = (z ^ (z >> 30)) × 0xBF58476D1CE4E5B9; z = (z ^ (z >> 27)) × 0x94D049BB133111EB; output z ^ (z >> 31)`.

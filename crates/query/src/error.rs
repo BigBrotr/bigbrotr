@@ -119,8 +119,6 @@ pub enum ReadError {
     NotFound { what: Sought },
     /// `404 not-found` of an event: the record has none, and those written before this second are not kept.
     NotKept { what: Sought, before: u64 },
-    /// `404 not-found`: the key is no node of the graph of this run of the ranking.
-    NotInTheGraph { run: u32 },
     /// `503 rank-unavailable`: seeds are set, and no run has converged yet: `last` is the newest, `over` the graph that
     /// needs more memory than it may have.
     RankUnavailable {
@@ -314,12 +312,6 @@ impl ReadError {
                     .flat_map(|gap| gap.fix)
                     .collect(),
             ),
-            ReadError::NotInTheGraph { run } => ProblemDoc::not_found(
-                Sought::Author,
-                "Not in the graph".to_owned(),
-                format!("not in the graph of run {run}, which has no follow of the key and none that names it"),
-                Vec::new(),
-            ),
             ReadError::RankUnavailable {
                 last,
                 failed: Some(failed),
@@ -468,7 +460,6 @@ impl ReadError {
             | ReadError::QueryTooBroad { .. } => 2,
             ReadError::NotFound { .. }
             | ReadError::NotKept { .. }
-            | ReadError::NotInTheGraph { .. }
             | ReadError::NoRelay { .. }
             | ReadError::RelayWaits { .. } => 4,
             ReadError::IndexIncomplete(_)

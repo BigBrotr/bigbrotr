@@ -35,20 +35,37 @@ impl Served for Pubkey {
     const NAMES: &'static [(&'static str, &'static str)] =
         &[("key", "The pubkey in hex, an npub or an nprofile.")];
     const SECTIONS: &'static [Section] = pubkey::SECTIONS;
+    const CHOICES: &'static [Choice] = &pubkey::CHOICES;
     type Asked = (PubKey, PubkeyAsked);
     type Answer = pubkey::Pubkey;
 
     fn asked(names: &[String], _: Option<String>, p: &mut Params) -> Result<Self::Asked, Problem> {
+        // a form sends its field also when nobody wrote in it
+        let other = p.one("seen_from", |text| match text {
+            "" => Ok(None),
+            text => named(text).map(Some),
+        });
         let asked = PubkeyAsked {
             after: after(p),
             limit: limit(p),
+            seen_from: other.flatten(),
         };
         let key = names.first().map_or("", String::as_str);
         Ok((params::part("key", key, named)?, asked))
     }
 
     async fn answer(by: By<'_>, (key, asked): &Self::Asked) -> Result<pubkey::Pubkey, Problem> {
-        Ok(by.query().pubkey(key, asked, by.budget()).await?)
+        let (query, budget) = (by.query(), by.budget());
+        // one after the other: a request has one statement at a time
+        let seen_from = match asked.seen_from {
+            Some(from) => Some(by.app.rank_from.seen(query, from, *key, budget).await?),
+            None => None,
+        };
+        let mut answer = query.pubkey(key, asked, budget).await?;
+        if let Some(rank) = &mut answer.rank {
+            rank.seen_from = seen_from;
+        }
+        Ok(answer)
     }
 
     fn page(answer: &pubkey::Pubkey, _: &Self::Asked) -> Page {

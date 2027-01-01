@@ -83,7 +83,8 @@ async fn open_to_all(db: &TempDb, user: &str) -> App {
     open(db, user, false).await
 }
 
-async fn open(db: &TempDb, user: &str, ranks: bool) -> App {
+/// `public` mode as `user`; `ranks`: the file names start pubkeys of a ranking.
+pub(crate) async fn open(db: &TempDb, user: &str, ranks: bool) -> App {
     // each on the heap: together they are more than a future of a test may hold
     let operator = Box::pin(query(db, user)).await.ranking(ranks);
     let visitor = Box::pin(query(db, user)).await.ranking(ranks);

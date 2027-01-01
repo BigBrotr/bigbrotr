@@ -3,7 +3,6 @@
 //! read and write; this module only computes, and its result is the same for any number of threads.
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -383,6 +382,32 @@ impl OutGraph {
         })
     }
 
+    /// The fewest follows that lead from `from` to `to`; `None`: none do. It takes about the memory of the
+    /// counters of an estimate, and goes on only while `go_on` says so.
+    pub fn distance(&self, from: u32, to: u32, go_on: impl Fn() -> bool) -> Option<u32> {
+        let mut is_met = vec![false; self.targets.offsets.len() - 1];
+        *is_met.get_mut(index(from))? = true;
+        let (mut nodes, mut follows) = (vec![from], 0);
+        while !nodes.is_empty() {
+            if nodes.contains(&to) {
+                return Some(follows);
+            }
+            let mut next = Vec::new();
+            for node in nodes {
+                if !go_on() {
+                    return None;
+                }
+                for &target in self.targets.row(index(node)) {
+                    if !std::mem::replace(&mut is_met[index(target)], true) {
+                        next.push(target);
+                    }
+                }
+            }
+            (nodes, follows) = (next, follows + 1);
+        }
+        None
+    }
+
     /// One walk (step 4 of the rule): `visit` gets each node it is at, `draw` gives r₁ and r₂.
     fn walk(&self, source: u32, mut draw: impl FnMut() -> u64, mut visit: impl FnMut(usize)) {
         let mut node = index(source);
@@ -436,27 +461,14 @@ impl Visits {
         nodes.saturating_mul(8)
     }
 
-    /// The first `limit` nodes by position: the most visits first, equal visits by number, which is the byte order of
-    /// the keys. A node that no walk visited has no place.
-    pub fn first(&self, limit: usize) -> Vec<u32> {
-        // The last of the kept ones on top, so the memory is that of the answer and not of the graph.
-        let mut kept = BinaryHeap::with_capacity(limit.min(self.counts.len()) + 1);
-        for (node, &count) in (0..).zip(&self.counts) {
-            if count > 0 {
-                kept.push((Reverse(count), node));
-                if kept.len() > limit {
-                    kept.pop();
-                }
-            }
-        }
-        let kept = kept.into_sorted_vec().into_iter();
-        kept.map(|(_, node)| node).collect()
-    }
-
-    /// The estimated score of a node: its visits over all visits.
-    #[allow(clippy::as_conversions)] // visits are far below 2⁵³, so both are exact
-    pub fn score(&self, node: u32) -> f64 {
-        self.counts[index(node)] as f64 / self.total as f64
+    /// The place of `node`, 1 for the most visited: equal visits by number, which is the byte order of the keys. A node
+    /// that no walk visited has none.
+    pub fn place(&self, node: u32) -> Option<u32> {
+        let visits = *self.counts.get(index(node)).filter(|visits| **visits > 0)?;
+        let is_before =
+            |(other, count): &(u32, &u64)| (Reverse(**count), *other) < (Reverse(visits), node);
+        let before = (0..).zip(&self.counts).filter(is_before).count();
+        u32::try_from(before + 1).ok()
     }
 }
 

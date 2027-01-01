@@ -58,8 +58,6 @@ const GROUPS: [(&str, &[&str]); 8] = [
             "search",
             "statistics",
             "statistic",
-            "coverage",
-            "rank",
             "sql",
             "data",
         ],
@@ -328,6 +326,10 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         &[
             ("pubkey npub1…", ""),
             ("pubkey npub1… --followers", "who follows it"),
+            (
+                "pubkey npub1… --rank --seen-from npub1…",
+                "its place as another pubkey sees it",
+            ),
         ],
     ),
     ("tags", &[("tags", "")]),
@@ -368,21 +370,6 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         &[("guide --checks", "what a check of a relay asks")],
     ),
     ("data", &[("data --tables", "the tables of sql")]),
-    (
-        "coverage",
-        &[
-            ("coverage", "each relay"),
-            ("coverage --by month --since 2026-01", ""),
-        ],
-    ),
-    (
-        "rank",
-        &[
-            ("rank", "the first keys, with the run and its seeds"),
-            ("rank npub1…", "one key"),
-            ("rank --from npub1…", "the ranking as seen from that key"),
-        ],
-    ),
     (
         "sql",
         &[

@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::events::{self, Latest};
+use crate::filter::{Asked, Choice, choice, main};
 use crate::list::List;
 use crate::page::groups;
 use crate::page::{
@@ -198,6 +199,10 @@ pub struct SeenFrom {
     pub place: Option<u64>,
     pub distance: Option<u64>,
 }
+
+const SEEN_FROM: &str = "seen_from";
+/// What a reader can ask of it beside its name.
+pub const CHOICES: [Choice; 1] = [main(choice("Seen from another pubkey", SEEN_FROM, &[]))];
 
 /// The sections of its page, each with the list of the answer that stands in it.
 pub const SECTIONS: &[(&str, &str)] = &[
@@ -697,8 +702,13 @@ fn rank(p: &Pubkey) -> Option<Section> {
             section: "rank",
             ..To::from(Place::Guide)
         };
+        let from = rank
+            .seen_from
+            .iter()
+            .map(|seen| (SEEN_FROM, things::npub_whole(&seen.pubkey)));
         vec![
             Part::Facts(facts),
+            Asked(from.collect()).form(&CHOICES),
             Part::Ways(text("How it is made").to(guide).into()),
         ]
     });

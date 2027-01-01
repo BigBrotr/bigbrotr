@@ -13,7 +13,6 @@ bigbrotr-core.workspace = true
 bigbrotr-pages.workspace = true
 bigbrotr-store.workspace = true
 # The filter hash of a cursor (docs/spec/api.md#pagination).
-blake3.workspace = true
 # The read paths, as the ClickHouse user of the caller (docs/spec/code.md#dependency-rules, rule 7).
 clickhouse.workspace = true
 hex.workspace = true

@@ -217,6 +217,7 @@ fn a_link_asks_only_what_its_place_takes() {
             "groups" => &groups::CHOICES,
             "kind" => &kind::CHOICES,
             "kinds" => &kinds::CHOICES,
+            "pubkey" => &pubkey::CHOICES,
             "pubkeys" => &pubkeys::CHOICES,
             "relay" => &relay::CHOICES,
             "relays" => &relays::CHOICES,
@@ -294,4 +295,17 @@ fn before_the_first_count_one_sentence_stands_for_all_that_waits() {
     let page = |name: &str| &seen.iter().find(|(of, _)| *of == name).unwrap().1;
     assert!(page("kind-uncounted").contains("NIP-10"));
     assert!(page("statistics-small").contains("/statistic/copies-per-event"));
+}
+
+// Property: where the address of its own relay is not known, the installation and the guide say that the relay is on and
+// which setting gives the address, and never that there is no relay. Source of truth: the two answers with no address.
+#[test]
+fn a_relay_with_no_address_is_still_a_relay() {
+    let all = states::every_place();
+    for name in ["installation-no-address", "guide-no-address"] {
+        let state = all.iter().find(|state| state.name == name).unwrap();
+        let printed = screens(state, &SCREEN).concat();
+        assert!(printed.contains("[serve]"), "{name}: {printed}");
+        assert!(!printed.contains("is no relay"), "{name}: {printed}");
+    }
 }

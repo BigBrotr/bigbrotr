@@ -370,8 +370,7 @@ fn exist_where_printed() {
 }
 
 // fixes::rank_has_its_own_repair. Property: an installation with no ranking says what to set and how to apply
-// it, with the steps that the setup gap of `status` gives; each of its commands is one that this build runs, and no
-// problem of `rank` offers `rank`, which has just failed. Source of truth: docs/spec/deploy.md#setup-gaps,
+// it, with the steps that the setup gap of `status` gives; each of its commands is one that this build runs. Source of truth: docs/spec/deploy.md#setup-gaps,
 // docs/spec/cli.md#repairs, and the command tree of clap.
 #[test]
 fn rank_has_its_own_repair() {
@@ -397,7 +396,6 @@ fn rank_has_its_own_repair() {
     for problem in [none.problem(), no_run.problem()] {
         assert!(!problem.fix.is_empty());
         for fix in problem.fix {
-            assert!(!fix.contains("bigbrotr rank"), "{fix}");
             if fix.starts_with("bigbrotr ") || fix.starts_with("docker compose ") {
                 assert_eq!(wrong(&fix), None, "{fix}");
             }

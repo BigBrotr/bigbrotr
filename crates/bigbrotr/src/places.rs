@@ -27,6 +27,8 @@ static PLACES: LazyLock<Vec<Known>> = LazyLock::new(place::all);
 const AGAIN: Duration = Duration::from_secs(1);
 /// The time between two screens of `--watch`.
 const WATCH: Duration = Duration::from_secs(2);
+/// The longest wait for the graph of the ranking, which each command reads anew.
+const FOR_THE_GRAPH: Duration = Duration::from_secs(600);
 /// The rows of a page of `--all` and of `--follow`, the most that a place gives.
 const MOST: &str = "500";
 
@@ -435,6 +437,7 @@ pub(crate) fn command(cmd: &PlaceCmd, global: &Global, out: &Out) -> u8 {
         // the tokens are of serve: where this process cannot read them, the answer has none
         let tokens = open::read(&open::file(|name| std::env::var(name).ok())).unwrap_or_default();
         let app = App::private(Access::new(tokens, [0; 32]), query, installation);
+        let app = app.walking(fit.split.graph, FOR_THE_GRAPH);
         print(cmd, known, asked, &app, out).await
     };
     match runtime.block_on(interrupt::until(interrupt::ctrl_c(), answered)) {

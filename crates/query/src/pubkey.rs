@@ -58,6 +58,9 @@ pub struct PubkeyAsked {
     pub after: Option<String>,
     /// The rows of each list.
     pub limit: u16,
+    /// The pubkey from which its place is asked too. The answer has the name of this one: the walk is of the caller, who
+    /// holds the graph.
+    pub seen_from: Option<PubKey>,
 }
 
 /// The relays of this installation, and the addresses that lead to each.
@@ -86,13 +89,14 @@ impl Query {
         let lists = ["relays", "followers.list", "follows.list"];
         let pages = Pages::of(asked.after.as_deref(), asked.limit, &lists)?;
         let db = Reader::new(self, Sought::Author, budget);
-        let read = Box::pin(self.pubkey_in(pubkey, &pages, db));
+        let read = Box::pin(self.pubkey_in(pubkey, asked.seen_from, &pages, db));
         RowCount::measured(budget.max_rows_to_read, read).await.0
     }
 
     async fn pubkey_in(
         &self,
         pubkey: &PubKey,
+        seen_from: Option<PubKey>,
         pages: &Pages,
         db: Reader<'_>,
     ) -> Result<Pubkey, ReadError> {
@@ -155,6 +159,9 @@ impl Query {
             let name = of.name.clone()?;
             Some((hex::encode(pubkey.0), name))
         }));
+        if let Some(other) = seen_from {
+            names.extend(db.names_beside([other.0].into_iter()).await);
+        }
 
         let of = Filter {
             authors: vec![*pubkey],

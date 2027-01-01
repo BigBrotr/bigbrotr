@@ -4,11 +4,13 @@
 use std::sync::Arc;
 
 use axum::extract::State;
-use bigbrotr_core::doc::{MetaDoc, StatusDoc, StatusHoursDoc};
+use bigbrotr_core::doc::{Last, MetaDoc, StatusDoc, StatusHoursDoc, words};
 use bigbrotr_query::config::ConfigDoc;
+use utoipa::IntoParams;
+use utoipa::openapi::path::{Parameter, ParameterBuilder, ParameterIn};
+use utoipa::openapi::schema::{ObjectBuilder, Type};
 
 use super::Answer;
-use super::given::HowFar;
 use crate::http::params::{self, Params};
 use crate::http::{App, Caller, Document, Routes};
 
@@ -37,6 +39,26 @@ async fn meta(caller: Caller, State(app): State<Arc<App>>, p: Params) -> Answer<
 async fn status(State(app): State<Arc<App>>, p: Params) -> Answer<StatusDoc> {
     p.done()?;
     Ok(Document(app.status().await?))
+}
+
+/// The parameter `last` of the hours, as `/openapi.json` tells it.
+struct HowFar;
+
+impl IntoParams for HowFar {
+    fn into_params(_: impl Fn() -> Option<ParameterIn>) -> Vec<Parameter> {
+        let word = ObjectBuilder::new()
+            .schema_type(Type::String)
+            .title(Some("How far back"))
+            .enum_values(Some(words::<Last>()));
+        let meaning = "The last 24 hours by hour, the last 30 days by day, or the last 392 days by two weeks. Without \
+                       it: `day`.";
+        let last = ParameterBuilder::new()
+            .name("last")
+            .parameter_in(ParameterIn::Query)
+            .description(Some(meaning))
+            .schema(Some(word));
+        vec![last.build()]
+    }
 }
 
 /// What the installation received and used over time, from the hourly rows of maintain; also with ClickHouse down

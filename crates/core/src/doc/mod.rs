@@ -35,7 +35,6 @@ macro_rules! format_word {
     };
 }
 
-mod coverage;
 mod cut;
 mod failed;
 mod fields;
@@ -46,15 +45,11 @@ mod meta;
 mod page;
 mod problem;
 mod profile;
-mod rank;
 mod relay;
 mod relay_facts;
 mod status;
 mod status_hours;
 
-pub use coverage::{
-    CoverageDoc, CoverageFormat, CoverageItems, MonthRelays, RelayCoverage, Window,
-};
 pub use cut::{
     Cut, Denominator, FirstCount, METHODS, Period, Source, sats, share, slug, thousands,
 };
@@ -75,10 +70,6 @@ pub use problem::{
     Quota, Sought, quoted,
 };
 pub use profile::declared;
-pub use rank::{
-    AuthorRankRun, EstimateMeaning, EstimateRun, EstimatedKey, RankDoc, RankEstimateDoc,
-    RankEstimateFormat, RankFormat, RankedKey,
-};
 pub use relay::{
     AddressCounts, Asked, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection, DayEvents,
     Discovered, DnsCheck, GeoCheck, HealthDay, History, HttpCheck, KindRange, Latency, Latest,
@@ -172,21 +163,6 @@ pub const DOCUMENTS: &[Document] = &[
         name: "problem",
         major: 1,
         schema: schema_of::<ProblemDoc>,
-    },
-    Document {
-        name: "coverage",
-        major: 1,
-        schema: schema_of::<CoverageDoc>,
-    },
-    Document {
-        name: "rank",
-        major: 1,
-        schema: schema_of::<RankDoc>,
-    },
-    Document {
-        name: "rank_estimate",
-        major: 1,
-        schema: schema_of::<RankEstimateDoc>,
     },
 ];
 

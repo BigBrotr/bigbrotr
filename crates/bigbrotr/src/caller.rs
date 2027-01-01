@@ -57,9 +57,9 @@ pub(crate) const OWN: [(&str, &[&str]); 4] = [
     ),
 ];
 /// The options with which a read needs a container of its own: a file of the install folder; a command that runs
-/// until Ctrl-C; and `rank --from`, which reads the whole graph into its memory, up to the share that `serve` has for it,
+/// until Ctrl-C; and `pubkey --seen-from`, which reads the whole graph into its memory, up to the share that `serve` has for it,
 /// more than the service `reader` has.
-pub(crate) const NOT_WITH: [&str; 5] = ["-c", "--config", "--from", "--out", "--watch"];
+pub(crate) const NOT_WITH: [&str; 5] = ["-c", "--config", "--out", "--seen-from", "--watch"];
 
 /// The longest read: the most that a statement of the ClickHouse user `reader` can ask for (`max_execution_time`).
 const LONGEST: Duration = Duration::from_secs(3600);
@@ -287,11 +287,10 @@ mod tests {
 
     /// The commands that write nothing, need no file of the install folder but `bigbrotr.toml`, and log in as the readers
     /// of the two engines. A new command is a word here or in `OWN`.
-    const READS: [&str; 29] = [
+    const READS: [&str; 27] = [
         "changes",
         "compare",
         "completions",
-        "coverage",
         "data",
         "event",
         "events",
@@ -304,7 +303,6 @@ mod tests {
         "overview",
         "pubkey",
         "pubkeys",
-        "rank",
         "relay list",
         "relay normalize",
         "relay show",

@@ -52,16 +52,13 @@ impl Served for Installation {
                 nip,
                 about: of,
                 is_on,
-                signed: None,
-                last_at: None,
                 pubkey: of_it.map(|signer| hex::encode(signer.pubkey)),
-                also_sent_to: Vec::new(),
             }
         })
         .to_vec();
-        if let Some(url) = own_relay(by) {
+        if about.relay {
             answer.relay = Some(ItsRelay {
-                url,
+                url: own_relay(by),
                 reads: (about.access_mode == AccessMode::Private)
                     .then(|| "who has a token".to_owned()),
                 writes: false,

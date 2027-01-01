@@ -14,7 +14,7 @@ use utoipa::openapi::request_body::RequestBodyBuilder;
 use utoipa::openapi::response::{Response, ResponseBuilder};
 use utoipa::openapi::schema::Type;
 use utoipa::openapi::security::SecurityRequirement;
-use utoipa::openapi::{AllOfBuilder, ArrayBuilder, ObjectBuilder, OneOfBuilder};
+use utoipa::openapi::{AllOfBuilder, ArrayBuilder, ObjectBuilder};
 use utoipa::openapi::{ContentBuilder, InfoBuilder, OpenApi, Ref, RefOr, Schema};
 
 use super::routes::name;
@@ -39,26 +39,6 @@ pub(super) fn answer(format: &str) -> Response {
     }
 }
 
-/// The answer `200` with one of two documents, which the parameters choose. The first gives the name.
-pub(super) fn either(formats: [String; 2]) -> Response {
-    let names: Vec<&str> = formats
-        .iter()
-        .filter_map(|format| name_of(format))
-        .collect();
-    let one = names.iter().fold(OneOfBuilder::new(), |one, name| {
-        one.item(Ref::from_schema_name(*name))
-    });
-    let example = names.iter().find_map(|name| example(name));
-    let example = example.and_then(|text| serde_json::from_str::<Value>(text).ok());
-    let content = ContentBuilder::new()
-        .schema(Some(Schema::from(one)))
-        .example(example);
-    ResponseBuilder::new()
-        .description(formats.join(" or "))
-        .content("application/json", content.build())
-        .build()
-}
-
 /// An answer with this document: the golden file of its type, which a test holds equal to it.
 pub(crate) fn example(name: &str) -> Option<&'static str> {
     macro_rules! golden {
@@ -71,7 +51,7 @@ pub(crate) fn example(name: &str) -> Option<&'static str> {
         };
     }
     golden! {
-        "coverage" "index" "meta" "rank" "rank_estimate" "status" "status.hours"
+        "index" "meta" "status" "status.hours"
     }
 }
 
@@ -268,7 +248,7 @@ fn problems(
         (
             path.contains('{')
                 || takes("relay")
-                || matches!(group, "resolve" | "rank")
+                || group == "resolve"
                 || *method == HttpMethod::Post,
             ProblemType::NotFound,
         ),
@@ -282,7 +262,7 @@ fn problems(
         (group == "status", ProblemType::NoStatus),
         (names_event, ProblemType::IndexIncomplete),
         (searches, ProblemType::SearchBuilding),
-        (group == "rank", ProblemType::RankUnavailable),
+        (takes("seen_from"), ProblemType::RankUnavailable),
         (access == RouteAccess::Public, ProblemType::Busy),
         (
             group != "config" && !group.is_empty(),

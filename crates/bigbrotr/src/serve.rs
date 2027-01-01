@@ -204,7 +204,10 @@ async fn run(
         url: config.serve.url.relay(),
     };
     let split = &start.fit.split;
-    let app = app.trusting(trust).allowing(origins).walking(split.graph);
+    let app = app
+        .trusting(trust)
+        .allowing(origins)
+        .walking(split.graph, Duration::ZERO);
     let app = app.measured(metrics);
     let app = Arc::new(app.relaying(relay, relay::Limits::with_sessions_in(split.sessions)));
     let listener = TcpListener::bind(addr).await.map_err(|e| {

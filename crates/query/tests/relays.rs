@@ -14,9 +14,8 @@ use bigbrotr_pages::relay::NoDocument;
 use bigbrotr_pages::relays::Relays;
 use bigbrotr_pages::shape::Counts;
 use bigbrotr_pages::things::RelayState;
-use bigbrotr_query::{By, CoverageFilter, Query, ReadError, RelayAsked};
+use bigbrotr_query::{Query, ReadError, RelayAsked};
 use bigbrotr_store::testkit::TempDb;
-use serde_json::json;
 
 use common::{ANSWER, anonymous, database, now, query, run};
 
@@ -498,37 +497,6 @@ async fn all_relays_are_lines_in_an_order() {
         (names(&silent), silent.known),
         (vec!["wss://tidewatr.example"], 5)
     );
-}
-
-// Property: the coverage of the relays of a state is that of the relays that stand so now.
-// Source of truth: the standings and the readings that the record of this file writes.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_coverage_takes_the_relays_of_a_state() {
-    let db = record().await;
-    let q = query(&db).await;
-    for (state, relays) in [
-        (
-            vec![],
-            json!(["wss://tidewater.example", "wss://tidewatr.example"]),
-        ),
-        (vec![RelayState::Online], json!(["wss://tidewater.example"])),
-        (
-            vec![RelayState::NoAnswer, RelayState::Error],
-            json!(["wss://tidewatr.example"]),
-        ),
-        (vec![RelayState::Refuses], json!([])),
-    ] {
-        let words = format!("{state:?}");
-        let filter = CoverageFilter {
-            state,
-            ..CoverageFilter::default()
-        };
-        let doc = q.coverage(By::Relay, &filter, 50, None, ANSWER).await;
-        let doc = serde_json::to_value(doc.unwrap()).unwrap();
-        let items = doc["items"].as_array().unwrap();
-        let found: Vec<_> = items.iter().map(|item| item["relay"].clone()).collect();
-        assert_eq!(json!(found), relays, "{words}");
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -40,8 +40,6 @@ pub struct Installation {
     pub found_by_day: Option<OverTime>,
     /// The share of the relays that are read, by month of the events.
     pub read_by_month: Option<OverTime>,
-    /// The times in which it was not running.
-    pub no_data: Option<List<Gap>>,
     /// The events that relays gave and that are not valid, by reason, in 24 hours.
     pub not_valid: Option<Counts>,
     pub relay: Option<ItsRelay>,
@@ -80,17 +78,10 @@ pub struct LooksAt {
     pub traffic_limit_a_month: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
-pub struct Gap {
-    pub from: u64,
-    pub until: u64,
-    /// The share of its relays that were read for this time later.
-    pub read_later: Option<f64>,
-}
-
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct ItsRelay {
-    pub url: String,
+    /// `null` where the settings do not say it and no browser asked.
+    pub url: Option<String>,
     pub reads: Option<String>,
     pub writes: bool,
     pub nips: Vec<u16>,
@@ -104,10 +95,8 @@ pub struct Signs {
     /// `relays`, `pubkeys`
     pub about: &'static str,
     pub is_on: bool,
-    pub signed: Option<u64>,
-    pub last_at: Option<u64>,
+    /// `null` before it signs for the first time.
     pub pubkey: Option<String>,
-    pub also_sent_to: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -208,7 +197,6 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("reading", "reading"),
     ("found-by-day", "found_by_day"),
     ("read-by-month", "read_by_month"),
-    ("no-data", "no_data"),
     ("not-valid", "not_valid"),
     ("relay", ""),
     ("signs", ""),
@@ -263,7 +251,6 @@ pub fn page(i: &Installation) -> Page {
         .push(months.note(
             "Share of the relays read to their first event, by month; this month up to now.",
         ));
-    trust.push(no_data(i));
     trust.push(
         at.counts(
             "not-valid",
@@ -429,45 +416,6 @@ fn bytes(n: u64) -> String {
     say::amount(bigbrotr_core::num::float(n), Unit::Bytes)
 }
 
-fn no_data(i: &Installation) -> Section {
-    let section = Section::of(
-        "no-data",
-        "No data",
-        "no_data",
-        i.no_data.as_ref(),
-        |gaps| {
-            if gaps.rows.is_empty() {
-                return vec![Part::Line(text("None: it was always running.").into())];
-            }
-            let row = |gap: &Gap| -> Vec<Cell> {
-                vec![
-                    say::minute(gap.from, i.as_of).into(),
-                    say::minute(gap.until, i.as_of).into(),
-                    say::span(gap.until.saturating_sub(gap.from) * 1000).into(),
-                    gap.read_later
-                        .map_or_else(|| "not yet".to_owned(), say::share)
-                        .into(),
-                ]
-            };
-            let columns = vec![
-                Column::new("From", Role::Name),
-                Column::new("Until", Role::Side),
-                Column::number("Time", Role::Main),
-                Column::number("Read later", Role::Side),
-            ];
-            vec![Part::Table(Table::new(
-                columns,
-                gaps.rows.iter().map(row).collect(),
-            ))]
-        },
-    );
-    let section = match &i.no_data {
-        Some(gaps) => section.count(gaps.total),
-        None => section,
-    };
-    section.note("This installation was not running.")
-}
-
 fn its_relay(i: &Installation) -> Section {
     let guide = To {
         section: "in-a-client",
@@ -479,8 +427,12 @@ fn its_relay(i: &Installation) -> Section {
         )],
         Some(one) => {
             let nips: Vec<String> = one.nips.iter().map(u16::to_string).collect();
+            let address = match &one.url {
+                Some(url) => code(url.clone()),
+                None => text("not known: set `url` under `[serve]`"),
+            };
             vec![Part::Facts(vec![
-                Fact::new("Address", code(one.url.clone())),
+                Fact::new("Address", address),
                 Fact::new(
                     "Reads",
                     one.reads.clone().unwrap_or_else(|| "open".to_owned()),
@@ -501,38 +453,21 @@ fn its_relay(i: &Installation) -> Section {
 
 fn signs(i: &Installation, at: At) -> Section {
     let row = |one: &Signs| -> Vec<Cell> {
-        let mut sent: Line = Vec::new();
-        for url in &one.also_sent_to {
-            sent.extend((!sent.is_empty()).then(|| text(", ")));
-            sent.push(relay(url));
-        }
+        let pubkey = one.pubkey.as_ref();
         vec![
             vec![
                 text(format!("Facts of {}", one.about)),
                 quiet(format!(" {}", things::nip(one.nip))),
             ]
             .into(),
-            match one.signed {
-                _ if !one.is_on => quiet("off"),
-                Some(signed) => text(say::count(signed)),
-                None => crate::page::no_data(),
-            }
-            .into(),
-            one.last_at
-                .map_or(String::new(), |last| say::near(last, at.now))
-                .into(),
-            one.pubkey
-                .as_ref()
-                .map_or_else(|| vec![].into(), |key| things::pubkey(at.names, key).into()),
-            sent.into(),
+            if one.is_on { "on" } else { "off" }.into(),
+            pubkey.map_or_else(|| vec![].into(), |key| things::pubkey(at.names, key).into()),
         ]
     };
     let columns = vec![
         Column::new("What", Role::Name),
-        Column::number("Signed", Role::Main),
-        Column::number("Last", Role::Side),
+        Column::new("Now", Role::Main),
         Column::new("Pubkey", Role::Side),
-        Column::new("Also sent to", Role::Less),
     ];
     let table = Table::new(columns, i.signs.iter().map(row).collect());
     Section::new("signs", "What it signs", vec![Part::Table(table)])

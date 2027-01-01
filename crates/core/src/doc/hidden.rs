@@ -1,7 +1,7 @@
 //! The documents for a reader who sees no secret relay path (docs/spec/api.md#access): every caller of serve without an
 //! `ops` token. What an event holds stays as its author signed it.
 
-use super::{ChecksDoc, CoverageItems, Nip11VersionsDoc, ReadingsDoc, RelayDoc, RelaysDoc};
+use super::{ChecksDoc, Nip11VersionsDoc, ReadingsDoc, RelayDoc, RelaysDoc};
 use crate::url::canonical;
 
 /// A document that names relays.
@@ -69,14 +69,6 @@ impl NamesRelays for Nip11VersionsDoc {
     fn hide_paths(&mut self) {
         if hide(&mut self.relay) {
             self.links.self_ = None;
-        }
-    }
-}
-
-impl NamesRelays for CoverageItems {
-    fn hide_paths(&mut self) {
-        if let CoverageItems::Relays(items) = self {
-            hide_all(items.iter_mut().map(|i| &mut i.relay));
         }
     }
 }

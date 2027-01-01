@@ -6,10 +6,9 @@ use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
-use bigbrotr_core::doc::{DEFAULT_LIMIT, ProblemField};
-use bigbrotr_core::filter::{Filter, MAX_LIMIT};
+use bigbrotr_core::doc::ProblemField;
+use bigbrotr_core::filter::Filter;
 use bigbrotr_core::near::near;
-use bigbrotr_core::time::{Date, End};
 use bigbrotr_core::url::{RelayUrl, reference};
 use bigbrotr_query::meta::MAX_BODY;
 use bigbrotr_query::{ReadError, invalid};
@@ -98,32 +97,6 @@ impl Params {
         self.take(name)
     }
 
-    /// The values of the list `name`: with commas, repeated, or both. An empty list is the parameter left out.
-    pub fn list<T>(&mut self, name: &str, read: impl Fn(&str) -> Result<T, String>) -> Vec<T> {
-        let values = self.take(name);
-        let of = |v: &str| read(v).map_err(|reason| ProblemField::of(name, v, &reason));
-        let values = values.iter().flat_map(|v| v.split(',')).map(of).collect();
-        self.kept(values).unwrap_or_default()
-    }
-
-    /// `since` and `until`, or `month` in place of both; `read` gives each end of a value.
-    pub fn range<T>(
-        &mut self,
-        read: impl Fn(&str, End) -> Result<T, String>,
-    ) -> (Option<T>, Option<T>) {
-        self.apart("month", &["since", "until"]);
-        let month = self.one("month", |text| {
-            Date::parse_month(text).ok_or("not a month 2026-11")?;
-            Ok((read(text, End::First)?, read(text, End::Last)?))
-        });
-        let since = self.one("since", |text| read(text, End::First));
-        let until = self.one("until", |text| read(text, End::Last));
-        match month {
-            Some((first, last)) => (Some(first), Some(last)),
-            None => (since, until),
-        }
-    }
-
     /// Refuses `name` for its place, whatever its value.
     pub fn refuse(&mut self, name: &str, reason: &str) {
         self.errors.push(ProblemField::new(name, reason.to_owned()));
@@ -148,25 +121,6 @@ impl Params {
     pub(crate) fn values(&self, name: &str) -> Vec<&str> {
         let of_name = self.pairs.iter().filter(|(n, _)| n == name);
         of_name.map(|(_, value)| value.as_str()).collect()
-    }
-
-    /// `limit` and `cursor`.
-    pub fn page(&mut self) -> Page {
-        self.page_of(0, MAX_LIMIT)
-    }
-
-    /// The same where a page has from `least` to `most` items.
-    pub fn page_of(&mut self, least: u16, most: u16) -> Page {
-        let limit = self.one("limit", |text| {
-            let digits = text.bytes().all(|b| b.is_ascii_digit());
-            let limit = text.parse().ok();
-            let limit = limit.filter(|n| digits && (least..=most).contains(n));
-            limit.ok_or_else(|| format!("not a number from 1 to {most}"))
-        });
-        Page {
-            limit: limit.unwrap_or(DEFAULT_LIMIT),
-            cursor: self.one("cursor", |text| Ok(text.to_owned())),
-        }
     }
 
     /// The names that were looked for so far.
@@ -211,30 +165,6 @@ impl Params {
 
     fn kept<T>(&mut self, value: Result<T, ProblemField>) -> Option<T> {
         value.map_err(|refused| self.errors.push(refused)).ok()
-    }
-}
-
-/// The page that a list is asked for.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Page {
-    pub limit: u16,
-    cursor: Option<String>,
-}
-
-impl Default for Page {
-    /// The first page of a request that names none.
-    fn default() -> Page {
-        Page {
-            limit: DEFAULT_LIMIT,
-            cursor: None,
-        }
-    }
-}
-
-impl Page {
-    /// The `next` of the page before.
-    pub fn after(&self) -> Option<&str> {
-        self.cursor.as_deref()
     }
 }
 

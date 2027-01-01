@@ -10,9 +10,7 @@ use crate::cli::Style;
 
 pub(crate) mod census;
 pub(crate) mod checked;
-pub(crate) mod coverage;
 pub(crate) mod doctor;
-pub(crate) mod facts;
 pub(crate) mod form;
 pub(crate) mod host;
 pub(crate) mod inert;
@@ -21,7 +19,6 @@ pub(crate) mod migrate;
 mod ops;
 pub(crate) mod plan;
 mod prune;
-pub(crate) mod rank;
 pub(crate) mod reference;
 pub(crate) mod relay;
 pub(crate) mod relay_facts;
@@ -29,6 +26,17 @@ pub(crate) mod screen;
 pub(crate) mod sql;
 pub(crate) mod status;
 pub(crate) mod upgrade;
+
+/// The clause of a problem as a sentence.
+pub(crate) fn sentence(clause: &str) -> String {
+    let mut chars = clause.chars();
+    let first = chars.next().map(char::to_uppercase);
+    let mut said: String = first.into_iter().flatten().chain(chars).collect();
+    if !said.ends_with('.') {
+        said.push('.');
+    }
+    said
+}
 
 #[cfg(test)]
 pub(crate) mod screens;

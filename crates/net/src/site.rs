@@ -5,7 +5,7 @@
 pub const HOME: &str = crate::site!();
 
 /// The page that lists them all, then each page, and its section, that a text can name.
-const PAGES: [&str; 13] = [
+const PAGES: [&str; 12] = [
     "",
     "alerts",
     "backup",
@@ -18,7 +18,6 @@ const PAGES: [&str; 13] = [
     "restore#rollback",
     "setup",
     "setup#passwords",
-    "setup#rank",
 ];
 
 /// The address of `page` in the documentation of the release `version`: `https://bigbrotr.com/docs/0.5/setup`.

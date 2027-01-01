@@ -333,7 +333,6 @@ dependencies = [
  "bigbrotr-core",
  "bigbrotr-pages",
  "bigbrotr-store",
- "blake3",
  "clickhouse",
  "futures-util",
  "hex",

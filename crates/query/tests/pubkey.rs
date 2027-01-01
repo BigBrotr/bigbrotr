@@ -181,6 +181,7 @@ async fn of(q: &Query, hex: &str) -> Pubkey {
     let asked = PubkeyAsked {
         after: None,
         limit: 50,
+        seen_from: None,
     };
     Box::pin(q.pubkey(&key(hex), &asked, ANSWER)).await.unwrap()
 }

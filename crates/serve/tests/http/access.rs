@@ -15,8 +15,7 @@ use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_query::{
-    Budget, By, CheckFilter, CoverageFilter, EventAsked, Query, ReadError, ReadingFilter,
-    RelayFilter, Scope, Sort,
+    Budget, CheckFilter, EventAsked, Query, ReadError, ReadingFilter, RelayFilter, Scope, Sort,
 };
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{
@@ -344,7 +343,7 @@ fn paid(key: &str) -> String {
 
 /// A record in which relays with a secret path stand wherever a document names a relay: 2 and 3 are two relays of one
 /// host, 4 is another address of 1, and 6 is an open address of 2. All of them have the note, and the two relays are in
-/// the list of the author and in the coverage.
+/// the list of the author.
 async fn paid_relays() -> TempDb {
     let db = database().await;
     let relays = [
@@ -442,12 +441,11 @@ fn budget(caller: &Caller) -> Budget {
 }
 
 /// The reads of one relay, those of a list of relays, and those of the record.
-const OF_RELAY: [&str; 4] = ["relay", "checks", "readings", "coverage-relay"];
-const LISTS: [&str; 6] = [
+const OF_RELAY: [&str; 3] = ["relay", "checks", "readings"];
+const LISTS: [&str; 5] = [
     "relays",
     "relays-by-events",
     "relays-by-check",
-    "coverage",
     "events-with-relays",
     "events",
 ];
@@ -509,17 +507,10 @@ async fn document(
         )
     };
     let (checks, readings) = (CheckFilter::default(), ReadingFilter::default());
-    let of_relay = CoverageFilter {
-        relay: Some(url.clone()),
-        ..CoverageFilter::default()
-    };
     let doc = match what {
         "relay" => serde_json::to_value(q.relay(&url, b).await?),
         "checks" => serde_json::to_value(q.checks(&url, &checks, 2, after, b).await?),
         "readings" => serde_json::to_value(q.readings(&url, &readings, 2, after, b).await?),
-        "coverage-relay" => {
-            serde_json::to_value(q.coverage(By::Relay, &of_relay, 2, after, b).await?)
-        }
         "events-relay" => {
             let asked = asked(&[("relay", url.as_str()), ("kind", "1")]);
             serde_json::to_value(q.all_events(asked, None, 1, b).await?)
@@ -541,10 +532,6 @@ async fn document(
                 ..EventAsked::default()
             };
             serde_json::to_value(q.event(&note, &every, b).await?)
-        }
-        "coverage" => {
-            let filter = CoverageFilter::default();
-            serde_json::to_value(q.coverage(By::Relay, &filter, 2, after, b).await?)
         }
         "events-with-relays" => {
             let asked = asked(&[("kind", "1"), ("with", "relays")]);
@@ -743,11 +730,9 @@ async fn public_hides_secret_paths() {
         named,
         [
             "relay",
-            "coverage-relay",
             "relays",
             "relays-by-events",
             "relays-by-check",
-            "coverage",
             "events-with-relays",
             "events",
             "note",

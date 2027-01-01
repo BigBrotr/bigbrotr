@@ -54,12 +54,6 @@
     "ddab0143dd75c9c0ff255649c86ee6c60a083de3f946c2e89bf4e619930af543": "Oren Vale"
   },
   "newest_ms": 1798750690000,
-  "no_data": {
-    "first": 1,
-    "next": null,
-    "rows": [],
-    "total": 0
-  },
   "not_valid": null,
   "operator": null,
   "public": false,
@@ -99,10 +93,7 @@
       "nip": "66",
       "about": "relays",
       "is_on": false,
-      "also_sent_to": [],
-      "last_at": null,
-      "pubkey": null,
-      "signed": null
+      "pubkey": null
     }
   ],
   "since": 1798721891,

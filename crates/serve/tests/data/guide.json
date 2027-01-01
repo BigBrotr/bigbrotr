@@ -10,6 +10,7 @@
     "waits_for": null,
     "waits_until": null
   },
+  "is_relay": true,
   "pubkeys_signed": 68431,
   "relay": "wss://lowmarsh.example/relay",
   "signs_pubkeys": "7ead981d4ba112a851dde2190fd327166b58aeb077236437ff9d0be52d10213b",

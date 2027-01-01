@@ -8,7 +8,6 @@ pub mod config;
 mod cost;
 mod counted;
 mod coverage;
-mod cursor;
 mod data;
 mod doors;
 mod error;
@@ -54,7 +53,7 @@ mod words;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bigbrotr_core::doc::{NamesRelays, Sought, Source};
+use bigbrotr_core::doc::{NamesRelays, ProblemField, Sought, Source};
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
@@ -69,7 +68,6 @@ pub use bigbrotr_store::lookup::{
     CheckFilter, Collect, ReadingFilter, RelayFilter, Relays, Scope, Socket, Sort,
 };
 pub use bigbrotr_store::reading::RowCount;
-pub use coverage::{By, CoverageFilter};
 pub use doors::{Rest, checks_by_hand, country_code};
 pub use error::{NoSearch, ReadError, TooBroad, invalid};
 pub use event::EventAsked;
@@ -78,7 +76,7 @@ pub use installation::{Installation, Shown};
 pub use lists::{Found, Page, Place};
 pub use prunes::open_prune;
 pub use pubkey::PubkeyAsked;
-pub use rank::{MOST_ESTIMATED, RankAsk, Walked, Walks, walk};
+pub use rank::{Walked, walk};
 pub use relay::{Address, CHECK_LIVE_MS, RelayAsked};
 pub use served::ServedCount;
 pub use sightings::sightings;
@@ -300,7 +298,10 @@ fn from_lookup(e: LookupError, what: Sought) -> ReadError {
             what: Sought::Relay,
         },
         LookupError::Cursor => ReadError::CursorFilterMismatch,
-        LookupError::NoCursor => cursor::not_one(),
+        LookupError::NoCursor => error::invalid(vec![ProblemField::new(
+            "cursor",
+            "not a cursor of a page".to_owned(),
+        )]),
         LookupError::IndexIncomplete(gap) => gap.into(),
         LookupError::Row { view, detail } => ReadError::Row { view, detail },
         LookupError::Store(e) => ReadError::Store(e),

@@ -17,7 +17,6 @@ use bigbrotr_store::lookup;
 use serde_json::Value;
 
 use crate::config::ConfigDoc;
-use crate::coverage::{By, CoverageFilter};
 use crate::installation::Installation;
 use crate::reader::{Reader, whole};
 use crate::relay::{not_valid, standing::seconds};
@@ -27,7 +26,7 @@ const DAY_MS: u64 = 86_400_000;
 /// So many excluded relays stand on the page.
 const EXCLUDED: usize = 50;
 /// The months of the share that was read.
-const MONTHS: u16 = 24;
+const MONTHS: usize = 24;
 
 impl Query {
     /// What `from` is and how it is. `is_operator`: with what only the operator sees.
@@ -56,9 +55,11 @@ impl Query {
         answer.counted_to = night.map(|night| night.to());
         answer.not_valid = db.part(|db| db.rejected(status.as_of_ms)).await;
         answer.work.checks_in_24_hours = db.part(|db| db.checks_in_a_day(status.as_of_ms)).await;
-        let every = CoverageFilter::default();
-        let read = db.part(|_| self.coverage(By::Month, &every, MONTHS, None, budget));
-        answer.read_by_month = read.await.and_then(|read| by_month(read.items));
+        let read = db.part(|db| async move {
+            let read = self.read_by_month(MONTHS, db.rest).await;
+            read.map_err(|e| db.refused(e))
+        });
+        answer.read_by_month = read.await.and_then(|read| by_month(&read));
         Ok(answer)
     }
 }
@@ -119,7 +120,6 @@ fn of(
         reading: None,
         found_by_day: None,
         read_by_month: None,
-        no_data: None,
         not_valid: None,
         relay: None,
         signs: Vec::new(),
@@ -302,17 +302,9 @@ fn disk(disk: &bigbrotr_core::doc::Disk) -> place::Disk {
 }
 
 /// The share of the relays whose events of a month were read; the newest month comes last.
-fn by_month(items: bigbrotr_core::doc::CoverageItems) -> Option<OverTime> {
-    let bigbrotr_core::doc::CoverageItems::Months(mut months) = items else {
-        return None;
-    };
-    months.reverse();
-    let start = Date::parse_month(&months.first()?.month)?;
-    let share = |month: &bigbrotr_core::doc::MonthRelays| {
-        (month.relays_collected > 0)
-            .then(|| num::float(month.relays_covered) / num::float(month.relays_collected))
-    };
-    let values: Vec<Option<f64>> = months.iter().map(share).collect();
+fn by_month(months: &[(Date, Option<f64>)]) -> Option<OverTime> {
+    let start = months.first()?.0;
+    let values: Vec<Option<f64>> = months.iter().map(|(_, share)| *share).collect();
     Some(OverTime {
         start,
         step: Step::Month,

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bigbrotr_core::keep::{Events, Keep, Since};
 use bigbrotr_serve::http::{self, App};
@@ -792,5 +793,103 @@ async fn a_search_opens_the_one_thing_that_it_names() {
         let answer = get(addr, &format!("{path}{secret}")).await;
         assert_eq!(answer.status, 200);
         assert!(!answer.text().contains(&secret), "{path}");
+    }
+}
+
+// Property: a pubkey has its place as another one sees it: by the walks from that one, with the fewest follows between the
+// two, and none where no follow leads or a key is not in the graph. An empty field of the form asks nothing. A graph over
+// its part of the memory is not read, and with no start pubkeys there is no graph. Source of truth: the follows written here,
+// a ring of three in which each step is less visited than the one before.
+#[tokio::test]
+async fn a_pubkey_as_another_one_sees_it() {
+    let db = story("mara", "a text").await;
+    let [first, second, alone] = [1, 2, 3].map(|n: u8| hex::encode([n; 32]));
+    for sql in [
+        format!(
+            "INSERT INTO rank_runs (run, as_of, started, ended, seeds, nodes, listed, edges, converged) \
+             VALUES (7, 20785, now64(3), now64(3), [unhex('{first}')], 4, 3, 3, 1)"
+        ),
+        format!(
+            "INSERT INTO rank (run, pubkey, node, position, rank) VALUES (7, unhex('{first}'), 0, 1, 100), \
+             (7, unhex('{second}'), 1, 2, 60), (7, unhex('{alone}'), 2, 4, 0), (7, unhex('{AUTHOR}'), 3, 3, 40)"
+        ),
+        "INSERT INTO rank_edges VALUES (7, 0, 1), (7, 1, 3), (7, 3, 0)".to_owned(),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let reader = db.reader().await;
+    let serve = async |ranks: bool, bound: u64| {
+        let app = crate::common::open(&db, &reader, ranks).await;
+        let app = app.walking(bound, Duration::from_secs(60));
+        start(Arc::new(app), http::api(), web::pages()).await
+    };
+    let addr = serve(true, 1 << 20).await;
+    let stranger = "04".repeat(32);
+    for (from, place, distance) in [
+        (&first, json!(3), json!(2)),
+        (&second, json!(2), json!(1)),
+        (&AUTHOR.to_owned(), json!(1), json!(0)),
+        (&alone, Value::Null, Value::Null),
+        (&stranger, Value::Null, Value::Null),
+    ] {
+        let asked = format!("/v1/pubkey/{AUTHOR}?seen_from={from}");
+        let rank = get(addr, &asked).await.ok()["rank"].clone();
+        let seen = json!({"pubkey": from, "place": place, "distance": distance});
+        assert_eq!((&rank["place"], &rank["seen_from"]), (&json!(3), &seen));
+    }
+    let page = get(addr, &format!("/pubkey/{AUTHOR}?seen_from={first}")).await;
+    assert!(page.text().contains("2 follows"), "{}", page.text());
+    let doc = get(addr, &format!("/v1/pubkey/{AUTHOR}?seen_from="))
+        .await
+        .ok();
+    assert_eq!(doc["rank"]["seen_from"], Value::Null);
+
+    let asked = format!("/v1/pubkey/{AUTHOR}?seen_from={first}");
+    for (ranks, bound, status, state) in [
+        (true, 0, 503, json!("over_memory_bound")),
+        (false, 1 << 20, 404, Value::Null),
+    ] {
+        let refused = get(serve(ranks, bound).await, &asked).await;
+        assert_eq!((refused.status, &refused.json()["state"]), (status, &state));
+    }
+}
+
+// Property: the installation has the share of its relays that were read, for each of the last 24 months, the newest last: a
+// relay counts in a month that its readings got through. Source of truth: three relays that are written here, one read for
+// the two whole months before this one, one for the last of them, and one that refused.
+#[tokio::test]
+async fn what_was_read_of_each_month() {
+    let db = story("mara", "text").await;
+    collect_runs(&db).await;
+    let ago = |months: u8| {
+        format!("toUnixTimestamp(toStartOfMonth(now('UTC')) - INTERVAL {months} MONTH, 'UTC')")
+    };
+    // from, and how far it came: one that is complete came to its first second
+    let now = || "toUnixTimestamp(now())".to_owned();
+    let rows = [
+        (1, ago(2), ago(2), "complete", ""),
+        (2, ago(1), ago(1), "complete", ""),
+        (3, ago(2), now(), "refused", "blocked"),
+    ];
+    db.clickhouse()
+        .query("TRUNCATE TABLE readings")
+        .execute()
+        .await
+        .unwrap();
+    for (relay, from, back_to, outcome, reason) in rows {
+        let sql = format!(
+            "INSERT INTO readings (relay_url_id, started_at, looks_at, kinds, created_from, created_to, read_back_to, \
+                                   ended_at, outcome, reason) \
+             SELECT {relay}, now() - 20, 'past', [(0, 65535)], {from}, {}, {back_to}, now() - 10, '{outcome}', '{reason}'",
+            now()
+        );
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let doc = get(open(&db).await, "/v1/installation").await.ok();
+    let months = doc["read_by_month"]["counts"][0]["values"].as_array();
+    let months: Vec<f64> = months.unwrap().iter().filter_map(Value::as_f64).collect();
+    assert_eq!(months.len(), 24, "{doc}");
+    for (month, share) in [(20, 0.0), (21, 1.0 / 3.0), (22, 2.0 / 3.0)] {
+        assert!((months[month] - share).abs() < 0.001, "{month}: {months:?}");
     }
 }

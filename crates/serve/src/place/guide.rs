@@ -16,7 +16,8 @@ const HOUR_MS: i64 = 3_600_000;
 pub(crate) struct Guide;
 pub(crate) struct Data;
 
-/// The address of the relay of this installation; `None` when it is none.
+/// The address of the relay of this installation; `None` when it is none, or when neither a browser nor `[serve] url` says
+/// the address.
 pub(super) fn own_relay(by: By<'_>) -> Option<String> {
     // `https` becomes `wss`, and `http` becomes `ws`
     let origin = by.origin?.replacen("http", "ws", 1);
@@ -55,6 +56,7 @@ impl Served for Guide {
             found.map(|signer| hex::encode(signer.pubkey))
         };
         Ok(guide::Guide {
+            is_relay: about.relay,
             relay: own_relay(by),
             signs_relays: signer(Publication::Nip66, about.nip66),
             signs_pubkeys: signer(Publication::Nip85, about.nip85),

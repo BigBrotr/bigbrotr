@@ -35,7 +35,6 @@ use crate::settings::show::SettingsArgs;
 pub(crate) mod args;
 mod fail;
 pub(crate) mod help;
-pub(crate) mod read;
 mod reference;
 
 pub(crate) use args::{
@@ -46,7 +45,6 @@ pub(crate) use args::{
 pub(crate) use fail::{
     Action, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, LIVE_COMES_FIRST, out_of_sight,
 };
-use read::{CoverageArgs, RankArgs};
 pub(crate) use reference::{relay_named, relay_reference};
 
 #[derive(Parser, Debug)]
@@ -197,10 +195,6 @@ pub(crate) enum Command {
     Relay(RelayArgs),
     #[command(flatten)]
     Place(PlaceCmd),
-    /// What was collected per relay and month, and what is unknown
-    Coverage(CoverageArgs),
-    /// The newest ranking run, one key in it, or --from a key
-    Rank(RankArgs),
     /// The references that come from the code
     #[command(subcommand)]
     Schema(SchemaCmd),

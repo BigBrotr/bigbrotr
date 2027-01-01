@@ -224,8 +224,6 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::LoginLink { token } => ended(open::command(token.as_deref(), global, out), out),
         Command::Notify => alerts::notify::by_hand::command(global, out),
         // #702: the documents of the query core.
-        Command::Coverage(args) => read::coverage(&args, global, out),
-        Command::Rank(args) => read::rank(&args, global, out),
         Command::Import(args) => import::command(&args, global, out),
         Command::Export(args) => export::command(&args, global, out),
         Command::Maintain => maintain::role(global, out),

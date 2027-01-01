@@ -17,7 +17,8 @@ use crate::to::{Place, To};
 /// What the guide needs to know of this installation.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Guide {
-    /// `wss://lowmarsh.example/relay`; `null` when it is no relay.
+    pub is_relay: bool,
+    /// `wss://lowmarsh.example/relay`; `null` when it is no relay, or where its address is not known.
     pub relay: Option<String>,
     /// The pubkeys that sign the facts of relays (NIP-66) and of pubkeys (NIP-85), hex; `null` when it signs none.
     pub signs_relays: Option<String>,
@@ -293,7 +294,11 @@ fn errors() -> Section {
 
 fn in_a_client(g: &Guide) -> Vec<Section> {
     let Some(relay) = &g.relay else {
-        let words = line("This installation is no relay: its operator did not turn that on.");
+        let words = line(if g.is_relay {
+            "The relay of this installation is on. Its address is not known here: set `url` under `[serve]`."
+        } else {
+            "This installation is no relay: its operator did not turn that on."
+        });
         return vec![Section::new("in-a-client", "In a client", vec![words]).open()];
     };
     let mut asks = vec![relay.clone()];
@@ -372,6 +377,7 @@ mod tests {
     #[test]
     fn each_error_has_its_row() {
         let guide = Guide {
+            is_relay: false,
             relay: None,
             signs_relays: None,
             signs_pubkeys: None,

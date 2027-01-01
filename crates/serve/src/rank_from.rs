@@ -1,15 +1,15 @@
-//! The ranking from one key (docs/spec/api.md#res-rank): the graph of the newest converged run, in memory once for every
-//! request, and the few estimates at once over it. The graph is read in the name of the installation. What it needs is
-//! counted against its bound before the read: one that does not fit is refused, and the graph of a new run stands beside
-//! the old one only where the two fit.
+//! The place of one key as another sees it: the graph of the newest converged run, in memory once for every request, and
+//! the few estimates at once over it. The graph is read in the name of the installation. What it needs is counted against
+//! its bound before the read: one that does not fit is refused, and the graph of a new run stands beside the old one only
+//! where the two fit.
 
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use bigbrotr_core::PubKey;
-use bigbrotr_core::doc::RankEstimateDoc;
-use bigbrotr_core::rank::OutGraph;
+use bigbrotr_core::rank::{OutGraph, Source};
+use bigbrotr_pages::pubkey::SeenFrom;
 use bigbrotr_query::{Budget, Query, ReadError, Walked, walk};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::time::{Instant, sleep_until, timeout};
@@ -28,32 +28,35 @@ const KIB: u64 = 1_024;
 /// The estimates of one serve.
 pub(crate) struct RankFrom {
     bound: u64,
+    /// The longest wait for the graph, where the time of the request is shorter.
+    patience: Duration,
     places: Arc<Semaphore>,
     graphs: Arc<Graphs>,
 }
 
 impl RankFrom {
     /// The graphs and the counters over them take at most `bound` bytes. `core` reads the graphs.
-    pub(crate) fn new(core: Arc<Query>, bound: u64) -> RankFrom {
+    pub(crate) fn new(core: Arc<Query>, bound: u64, patience: Duration) -> RankFrom {
         let read = move |run| -> Reading {
             let core = Arc::clone(&core);
             Box::pin(async move { core.out_graph(run).await })
         };
         RankFrom {
             bound,
+            patience,
             places: Arc::new(Semaphore::new(AT_ONCE.into())),
             graphs: Graphs::new(Box::new(read), bound, IDLE),
         }
     }
 
-    /// The ranking from `from`, its first `limit` keys. `core` and `budget` are those of the caller.
-    pub(crate) async fn estimate(
+    /// The place of `key` in the ranking from `from`. `core` and `budget` are those of the caller.
+    pub(crate) async fn seen(
         &self,
         core: &Query,
         from: PubKey,
-        limit: u16,
+        key: PubKey,
         budget: Budget,
-    ) -> Result<RankEstimateDoc, Problem> {
+    ) -> Result<SeenFrom, Problem> {
         // Before any read, so a flood of these costs the engines nothing.
         let place = Arc::clone(&self.places).try_acquire_owned();
         let place = place.map_err(|_| Problem::too_many_estimates(RETRY_S))?;
@@ -70,19 +73,29 @@ impl RankFrom {
         if held.as_ref().is_some_and(|held| held.run != newest) {
             self.graphs.read(newest);
         }
-        // Before the graph: a key that is not in it makes nobody read one.
         let run = held.as_ref().map_or(newest, |held| held.run);
-        let from = core.walk_source(run, from, budget).await?;
+        let seen = |place: Option<u32>, distance: Option<u32>| SeenFrom {
+            pubkey: hex::encode(from.0),
+            place: place.map(u64::from),
+            distance: distance.map(u64::from),
+        };
+        // Before the graph: a key that is not in it makes nobody read one.
+        let [Some(node), Some(of)] = core.nodes(run, [from, key], budget).await? else {
+            return Ok(seen(None, None));
+        };
         let graph = match held {
             Some(held) => held,
-            None => self.graphs.wait(newest, budget.max_time).await?,
+            None => {
+                let most = budget.max_time.max(self.patience);
+                self.graphs.wait(newest, most).await?
+            }
         };
         let walking = Walking {
             graph,
             _place: place,
         };
-        let walks = walk(walking, run, from, limit).await?;
-        Ok(core.estimated(&walks, budget).await?)
+        let (place, distance) = walk(walking, run, Source { node, key: from }, of).await?;
+        Ok(seen(place, distance))
     }
 }
 

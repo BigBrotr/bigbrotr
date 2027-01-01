@@ -1,194 +1,15 @@
-//! The read commands of the query core: `coverage` and `rank`. Each refuses what no
-//! retry can change before it reaches an engine.
+//! The query core as the commands that read have it, and what this build says of itself.
 
-use bigbrotr_core::PubKey;
-use bigbrotr_core::doc::{
-    AccessMode, ProblemDoc, ProblemField, ProblemType, RankEstimateDoc, Software, Sought,
-};
-use bigbrotr_core::nip19::{AUTHOR_FORMS, Input, decode};
-use bigbrotr_core::time::DayOrMonth;
+use bigbrotr_core::doc::{AccessMode, ProblemField, ProblemType, Software};
 use bigbrotr_query::meta::About;
-use bigbrotr_query::{Budget, By, CoverageFilter, Publication, Query, RankAsk, ReadError, walk};
+use bigbrotr_query::{Publication, Query, ReadError};
 use bigbrotr_serve::settings::{Access, Surface};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 
-use crate::cli::read::{CoverageArgs, Range, RankArgs};
-use crate::cli::{self, Class, Failure, Global, Out, Style, relay_named};
-use crate::date::Date;
+use crate::cli::{Class, Failure, Out};
 use crate::login::User;
-use crate::render;
 use crate::settings::Settings;
-
-/// The items of a page with no `--limit`, as in the API.
-const PAGE: u16 = 100;
-
-/// `rank`: the pages of `bigbrotr.rank/1`, or with `--from` one `bigbrotr.rank_estimate/1`.
-pub(crate) fn rank(args: &RankArgs, global: &Global, out: &Out) -> u8 {
-    let (ask, from) = match ranking(args) {
-        Ok(asked) => asked,
-        Err(failure) => return failure.print(out),
-    };
-    let (config, fit) = crate::settings_to_read(global);
-    let limit = args.page.limit.unwrap_or(PAGE);
-    let read = async |core: Query| {
-        if let Some(from) = from {
-            // The part of the memory that serve has for the same graph, so the two answer alike.
-            let doc = estimate(&core, from, limit, fit.split.graph, out).await;
-            let doc = doc.map_err(|e| unranked(&e))?;
-            unlisted(out, || render::rank::estimate_notes(&doc, out.style()));
-            return Ok(out.document(&doc, |style| render::rank::estimate(&doc, style)));
-        }
-        let mut is_first = true;
-        out.pages(
-            &args.page,
-            |_| "no key is in this ranking".to_owned(),
-            async |after| {
-                let doc = core.rank(&ask, limit, after, Budget::OPERATOR).await;
-                let doc = doc.map_err(|e| unranked(&e))?;
-                if std::mem::take(&mut is_first) {
-                    unlisted(out, || render::rank::notes(&doc, out.style()));
-                }
-                Ok(doc)
-            },
-            |doc| doc.page.next.as_ref(),
-            render::rank::rank,
-        )
-        .await
-    };
-    with_core(&config, out, async |core| {
-        or_the_first_day(out, false, read(core).await)
-    })
-}
-
-/// What `rank` asks, and the key of `--from`, or the refusal of what no retry can change.
-fn ranking(args: &RankArgs) -> Result<(RankAsk, Option<PubKey>), Failure> {
-    if let Some(day) = args.as_of {
-        return Err(last_state(day, "bigbrotr rank".to_owned(), "rank"));
-    }
-    let key = |text: &Option<String>| text.as_deref().map(author_reference).transpose();
-    let ask = RankAsk {
-        pubkey: key(&args.pubkey)?,
-        min_rank: args.min_rank,
-        as_of: None,
-    };
-    Ok((ask, key(&args.from)?))
-}
-
-/// The ranking from `from` over the graph of the newest converged run, which this process reads for the one answer: at
-/// most `bound` bytes, counted before the read.
-async fn estimate(
-    core: &Query,
-    from: PubKey,
-    limit: u16,
-    bound: u64,
-    out: &Out,
-) -> Result<RankEstimateDoc, ReadError> {
-    let budget = Budget::OPERATOR;
-    let runs = core.walked(budget).await?;
-    let run = *runs.first().ok_or(ReadError::RankUnavailable {
-        last: None,
-        over: None,
-        first: None,
-        failed: None,
-    })?;
-    let need = run.need_bytes(1);
-    if need > bound {
-        return Err(core.too_large(run, (need, bound), budget).await);
-    }
-    let from = core.walk_source(run, from, budget).await?;
-    if out.style().tty {
-        out.step(|style| render::rank::reading(&run, style));
-    }
-    let graph = core.out_graph(run).await?;
-    let walks = walk(graph, run, from, limit).await?;
-    core.estimated(&walks, budget).await
-}
-
-/// A refusal of the ranking: with no seeds, the page that says how to set them too.
-fn unranked(e: &ReadError) -> Failure {
-    let mut failure = Failure::read(e);
-    let ranking = Sought::Ranking;
-    if matches!(e, ReadError::NotFound { what } if *what == ranking) {
-        let page = crate::site::here("setup#rank");
-        failure.problem.fix.push(page);
-    }
-    failure
-}
-
-/// The facts of a document that are no rows of its list, on stderr where stdout has the rows alone.
-fn unlisted(out: &Out, notes: impl FnOnce() -> Vec<String>) {
-    let style = out.style();
-    if !(out.json() || style.tty || style.quiet) {
-        for line in notes() {
-            out.line(&line);
-        }
-    }
-}
-
-/// `coverage`: the pages of `bigbrotr.coverage/1`.
-pub(crate) fn coverage(args: &CoverageArgs, global: &Global, out: &Out) -> u8 {
-    let (by, filter) = match covered(args) {
-        Ok(asked) => asked,
-        Err(failure) => return failure.print(out),
-    };
-    on_core(global, out, async |core| {
-        out.pages(
-            &args.page,
-            |_| "no relay and no month matches".to_owned(),
-            async |after| {
-                let limit = args.page.limit.unwrap_or(PAGE);
-                let doc = core.coverage(by, &filter, limit, after, Budget::OPERATOR);
-                doc.await.map_err(|e| Failure::read(&e))
-            },
-            |doc| doc.page.next.as_ref(),
-            render::coverage::coverage,
-        )
-        .await
-    })
-}
-
-fn covered(args: &CoverageArgs) -> Result<(By, CoverageFilter), Failure> {
-    range_in_order(&args.range)?;
-    let relay = args.relay.as_deref().map(relay_named).transpose()?;
-    let (since, until) = ends(&args.range);
-    let second = |ms: i64| u64::try_from(ms / 1_000).unwrap_or(0);
-    let filter = CoverageFilter {
-        relay,
-        network: args
-            .network
-            .iter()
-            .map(|n| crate::relay::network(*n))
-            .collect(),
-        state: args.state.clone(),
-        since: since.map(|day| second(day.first().start_ms())),
-        // the last second of the day
-        until: until.map(|day| second(day.last().start_ms()) + 86_399),
-    };
-    let by = match args.by {
-        cli::read::By::Relay => By::Relay,
-        cli::read::By::Month => By::Month,
-    };
-    Ok((by, filter))
-}
-
-/// The ends of a range, `--month` as both.
-fn ends(range: &Range) -> (Option<DayOrMonth>, Option<DayOrMonth>) {
-    match range.month {
-        Some(month) => (
-            Some(DayOrMonth::Month(month)),
-            Some(DayOrMonth::Month(month)),
-        ),
-        None => (range.since, range.until),
-    }
-}
-
-/// Runs `ask` on the query core, as `reader` when the URL names no user.
-fn on_core(global: &Global, out: &Out, ask: impl AsyncFnOnce(Query) -> Result<u8, Failure>) -> u8 {
-    // The file says which kinds the record holds: an empty answer about the others would read as "none exist".
-    let (config, _) = crate::settings_to_read(global);
-    with_core(&config, out, ask)
-}
 
 /// Runs `work` on the query core of the engines of the environment, as `reader` when the URL names no user.
 pub(crate) fn with_core(
@@ -264,57 +85,6 @@ pub(crate) fn about(config: &Settings) -> About {
     }
 }
 
-/// What `read` gives; before the first counted day the text says when that is, and nothing is wrong. A program that asked
-/// for a document gets the problem, as over HTTP, and so does everybody when that count failed.
-fn or_the_first_day(out: &Out, is_csv: bool, read: Result<u8, Failure>) -> Result<u8, Failure> {
-    let failure = match read {
-        // `-q` in a pipe has no text that could say it
-        Err(failure) if !out.json() && !is_csv && (out.style().tty || !out.style().quiet) => {
-            failure
-        }
-        read => return read,
-    };
-    let first = failure.problem.first_count.as_ref();
-    let Some(first) = first.filter(|first| first.failed.is_none()) else {
-        return Err(failure);
-    };
-    let is_rank = failure.problem.is(ProblemType::RankUnavailable);
-    let text = |style: &Style| match is_rank {
-        true => render::rank::first_day(&failure.problem.detail),
-        false => render::facts::first_day(first, style),
-    };
-    if out.style().tty {
-        return Ok(out.document(first, text));
-    }
-    out.line(text(out.style()).trim_end());
-    Ok(0)
-}
-
-/// The key that `rank` is asked for: a key, never an event. The reason of a refusal never holds the input: it can be a
-/// secret key (docs/spec/security.md#output).
-fn author_reference(text: &str) -> Result<PubKey, Failure> {
-    let reason = match decode(text.trim()) {
-        Ok(Input::Author(key)) => return Ok(key),
-        // 64 hex characters are an event or an author: the command says which.
-        Ok(Input::Hex(id)) => return Ok(PubKey(id.0)),
-        Ok(Input::Event(_) | Input::Address(_)) => "the reference names an event".to_owned(),
-        Err(bad) => bad.words(text.trim(), AUTHOR_FORMS),
-    };
-    Err(Failure::usage(
-        "the author reference is not valid".into(),
-        reason,
-        vec!["write the author as hex, npub1… or nprofile1…".into()],
-    ))
-}
-
-fn range_in_order(range: &Range) -> Result<(), Failure> {
-    let (since, until) = (
-        range.since.map(DayOrMonth::first),
-        range.until.map(DayOrMonth::last),
-    );
-    in_order(since, until, ["since", "until"])
-}
-
 /// Refuses `since` after `until` (docs/spec/api.md#time-values); `names` are the two parameters.
 pub(crate) fn in_order<T: Ord>(
     since: Option<T>,
@@ -350,14 +120,4 @@ fn invalid_filter(
     );
     failure.problem.errors = vec![ProblemField::new(field, reason)];
     failure
-}
-
-/// The refusal of `--as-of` where only the last state is kept; `ask`: the command that answers; `block`: the word of the question on the page "How it is
-/// counted".
-fn last_state(day: Date, ask: String, block: &str) -> Failure {
-    let problem = ProblemDoc::cut_not_kept(day.to_string(), None, ask, block);
-    Failure {
-        class: Class::Usage,
-        problem: Box::new(problem),
-    }
 }

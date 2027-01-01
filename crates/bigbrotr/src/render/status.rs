@@ -22,7 +22,6 @@ use bigbrotr_core::path::KEEP_MS;
 use bigbrotr_core::service::{self, Service, only_reads};
 use bigbrotr_store::applied::left;
 
-use super::facts::sentence;
 use super::form::{
     age, age_between, bytes, count, counted, disk_size, few, float, gap, gb, gb1, hour_minute,
     minute, or_dash, rounded, rounded_up, thousands, word,
@@ -30,6 +29,7 @@ use super::form::{
 use super::inert::{inert, inert_cut, inert_line};
 use super::mark::Mark;
 use super::screen::Screen;
+use super::sentence;
 use crate::alerts;
 use crate::cli::Style;
 use crate::settings::size;
