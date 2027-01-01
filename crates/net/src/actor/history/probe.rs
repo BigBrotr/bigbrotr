@@ -14,7 +14,7 @@ use bigbrotr_core::{Access, EventId, Kind, KindPolicy, Level, Window};
 use tokio::sync::oneshot;
 
 use super::lists::Listed;
-use super::{Answer, History, Login};
+use super::{Answer, Auth, History};
 use crate::actor::live::EOSE_WAIT;
 use crate::actor::status::{NoLive, ReqFilter};
 use crate::actor::{Running, created_at, unix_s};
@@ -159,8 +159,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             return Ok(None);
         }
         let mut stored = None;
-        match self.login().await {
-            Login::Yes => {
+        match self.authenticate().await {
+            Auth::Yes => {
                 let mut tries = self.ctx.history.tries();
                 stored = Some(self.live(&mut tries, Access::Auth, steps).await?);
                 // A new socket reads anonymously, so step 3 goes out on this one or not at all.
@@ -169,8 +169,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
             }
             // What the relay lets the key read is not known.
-            Login::Untold => return Err(NoResult),
-            Login::No => {}
+            Auth::Untold => return Err(NoResult),
+            Auth::No => {}
         }
         // After `OK false` the socket reads as before: the steps that are left go out on it, with no second connection.
         if self.nip42.may_be_in() {
@@ -334,7 +334,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let end = match answer {
             Answer::Whole => End::Eose,
             Answer::Broken(Reason::Said(word)) | Answer::Halt(Reason::Said(word)) => End::Closed {
-                access: word.wants_login(),
+                access: word.wants_auth(),
                 blocked: word == Closed::Blocked,
             },
             Answer::Halt(Reason::BadEvents) => End::Violation,

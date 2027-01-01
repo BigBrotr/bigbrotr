@@ -434,9 +434,9 @@ impl Crew {
         let probes = self.parts.store.probes(&new).await?;
         self.refuses.extend(new.into_iter().map(|r| (r, None)));
         for p in probes {
-            let login = !self.listed.auth && p.probe.auth_required == Some(true);
+            let wants_auth = !self.listed.auth && p.probe.auth_required == Some(true);
             let broad = p.probe.broad_filters_refused == Some(true);
-            let why = login.then_some(NoLive::AuthRequired);
+            let why = wants_auth.then_some(NoLive::AuthRequired);
             let why = why.or(broad.then_some(NoLive::BroadFiltersRefused));
             self.refuses.insert(p.relay, why);
         }

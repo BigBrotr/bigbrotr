@@ -59,9 +59,9 @@ impl Reason {
         )
     }
 
-    /// The relay reads this only to who is logged in.
-    pub fn wants_login(self) -> bool {
-        matches!(self, Reason::Said(word) if word.wants_login())
+    /// The relay gives this only after auth (NIP-42).
+    pub fn wants_auth(self) -> bool {
+        matches!(self, Reason::Said(word) if word.wants_auth())
     }
 
     /// Its word in the record. A text of the relay never gets there, only a word that we know.

@@ -1656,6 +1656,7 @@ pub(crate) mod tests {
                 created_at: e.created_at,
                 id: e.id,
                 kind: e.kind,
+                pubkey: Some(e.pubkey),
                 seq: 0,
                 method: Method::Req,
                 noticed_ms: now,

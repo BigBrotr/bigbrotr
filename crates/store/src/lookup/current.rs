@@ -345,7 +345,7 @@ impl Reads<'_> {
                     .iter()
                     .map(|v| format!("({}, {})", v.created_at, unhex(&v.id)));
                 let sql = format!(
-                    "SELECT id, toUnixTimestamp64Milli(min(noticed_at)) AS ms FROM bigbrotr.copy_changes \
+                    "SELECT id, toUnixTimestamp64Milli(min(first).noticed_at) AS ms FROM bigbrotr.copy_changes \
                      WHERE (created_at, id) IN ({}) GROUP BY id",
                     keys.collect::<Vec<_>>().join(", ")
                 );

@@ -357,9 +357,9 @@ async fn mixed() -> (TempDb, u64) {
          (2, 'wss://r2.example.com', 'clearnet', 2, now64(3), 'test')"
             .to_owned(),
         format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
              SELECT created_at, id, arrayJoin(if(cityHash64(id) % 100 = 0, [1, 2], [1])), 'live', 0, \
-             fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events"
+             ({INS}, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ''), kind FROM events"
         ),
     ] {
         run(&db, &sql).await;
@@ -917,9 +917,9 @@ async fn limits_run() {
     run(
         &db,
         &format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
-             SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(if(created_at > {T0} + 300000, \
-             {T0} * 1000, created_at * 1000 + 500))), {INS}, kind FROM events WHERE pubkey = unhex('{A5}')"
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
+             SELECT created_at, id, 1, 'live', 0, ({INS}, fromUnixTimestamp64Milli(toInt64(if(created_at > {T0} + 300000, \
+             {T0} * 1000, created_at * 1000 + 500))), ''), kind FROM events WHERE pubkey = unhex('{A5}')"
         ),
     )
     .await;

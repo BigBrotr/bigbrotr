@@ -86,14 +86,14 @@ async fn relays(db: &TempDb) {
             "INSERT INTO config_log (at, provenance, levels, since) VALUES ({day}, 'all', '{{\"default\":\"full\"}}', 0)"
         ),
         format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
-             SELECT created_at, id, number, 'req', fromUnixTimestamp64Milli({}), {D}, kind \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) \
+             SELECT created_at, id, number, 'req', ({D}, fromUnixTimestamp64Milli({}), ''), kind \
              FROM events, numbers(1, 2) AS n WHERE id = unhex('{}')",
             (day + 3_600) * 1_000,
             id(1)
         ),
         format!(
-            "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome) \
+            "INSERT INTO readings (relay_url_id, started_at, looks_at, with_auth, kinds, created_from, created_to, read_back_to, ended_at, outcome) \
              SELECT number, {day} + 100, 'past', false, [(0, 65535)], 1793491200, 1796860000, 1793491200, {day} + 200, 'complete' \
              FROM numbers(1, 2)"
         ),

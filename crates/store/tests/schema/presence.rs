@@ -237,13 +237,13 @@ fn reading(
 ) -> String {
     let (outcome, reason) = end;
     format!(
-        r#"{{"reading":{{"with_login":false,"started_ms":{started_ms},"ended_ms":{ended_ms},"created_from":{from},"created_to":{to},"read_back_to":{read_back_to},"listed":{listed},"outcome":"{outcome}","reason":"{reason}"}}}}"#
+        r#"{{"reading":{{"with_auth":false,"started_ms":{started_ms},"ended_ms":{ended_ms},"created_from":{from},"created_to":{to},"read_back_to":{read_back_to},"listed":{listed},"outcome":"{outcome}","reason":"{reason}"}}}}"#
     )
 }
 
-fn change(method: &str, with_login: bool, import_id: &str, noticed_ms: i64) -> String {
+fn change(method: &str, with_auth: bool, import_id: &str, noticed_ms: i64) -> String {
     format!(
-        r#"{{"change":{{"method":"{method}","with_login":{with_login},"import_id":{import_id},"noticed_ms":{noticed_ms}}}}}"#
+        r#"{{"change":{{"method":"{method}","with_auth":{with_auth},"import_id":{import_id},"noticed_ms":{noticed_ms}}}}}"#
     )
 }
 
@@ -302,10 +302,10 @@ fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
              at = fromUnixTimestamp64Milli({AT}, 'UTC'), event = (SELECT facts FROM bigbrotr.event_facts(id = '{E1}')))"
         )
     };
-    let coverage = |url: &str, with_login: bool| {
+    let coverage = |url: &str, with_auth: bool| {
         format!(
             "SELECT concat(toString(toInt64(created_from) - {C1}), ' ', toString(toInt64(created_to) - {C1}), ' ', toString(kinds), ' ', \
-             toString(readings)) FROM bb.coverage(relay = '{url}', with_login = {with_login}) ORDER BY created_from"
+             toString(readings)) FROM bb.coverage(relay = '{url}', with_auth = {with_auth}) ORDER BY created_from"
         )
     };
     let stretch = |from: u64, to: u64, kinds: &str, readings: u64| {
@@ -347,7 +347,7 @@ fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
         (
             format!(
                 "SELECT concat(relay, ' ', if(url = relay, '-', url), ' ', toString(change_number), ' ', state, ' ', method, ' ', \
-                 toString(with_login), ' ', ifNull(toString(import_id), '-'), ' ', toString(toUnixTimestamp64Milli(noticed_at) - {S0}), ' ', \
+                 toString(with_auth), ' ', ifNull(toString(import_id), '-'), ' ', toString(toUnixTimestamp64Milli(noticed_at) - {S0}), ' ', \
                  ifNull(toString(delay_ms), '-')) FROM bb.copy_changes_of(id = '{E1}') \
                  WHERE relay IN ('wss://live.example', 'wss://twin.example', 'wss://import.example') ORDER BY relay, url, change_number"
             ),
@@ -416,7 +416,7 @@ fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
         // The prune ended before the second reading began, which so says all again.
         (
             "SELECT concat(toString(created_from), ' ', toString(created_to), ' ', toString(readings)) \
-             FROM bb.coverage(relay = 'wss://never.example', with_login = false) ORDER BY created_from"
+             FROM bb.coverage(relay = 'wss://never.example', with_auth = false) ORDER BY created_from"
                 .to_owned(),
             if is_pruned {
                 vec![format!("0 {second} 2")]
@@ -542,7 +542,9 @@ async fn arrive(db: &TempDb, events: &[Pruned], seen: i64) {
         )
     });
     let changes = rows(&|id, (_, _, kind, at)| {
-        format!("({at}, unhex('{id}'), 1, 'req', fromUnixTimestamp64Milli({seen}), {day}, {kind})")
+        format!(
+            "({at}, unhex('{id}'), 1, 'req', ({day}, fromUnixTimestamp64Milli({seen}), ''), {kind})"
+        )
     });
     for sql in [
         format!(
@@ -550,7 +552,7 @@ async fn arrive(db: &TempDb, events: &[Pruned], seen: i64) {
         ),
         format!("INSERT INTO id_index VALUES {locators}"),
         format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) VALUES {changes}"
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) VALUES {changes}"
         ),
     ] {
         write(db, &sql).await;
@@ -560,7 +562,7 @@ async fn arrive(db: &TempDb, events: &[Pruned], seen: i64) {
 /// A complete reading of every kind and second by `relay`, that began at `at` ms and took a minute.
 fn read_all(relay: u32, at: i64) -> String {
     format!(
-        "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome, insert_day) \
+        "INSERT INTO readings (relay_url_id, started_at, looks_at, with_auth, kinds, created_from, created_to, read_back_to, ended_at, outcome, insert_day) \
          SELECT {relay}, fromUnixTimestamp64Milli({at}), 'past', false, [(0, 65535)], 0, {}, 0, \
            fromUnixTimestamp64Milli({at} + 60000), 'complete', {}",
         u64::MAX,
@@ -761,20 +763,20 @@ async fn an_answer_does_not_grow_with_what_stands_beside_it() {
         "INSERT INTO current SELECT kind, pubkey, tags[1][2], (created_at, bitNot(id)), 1 FROM events".to_owned(),
         "INSERT INTO derived_state (tbl, done_insert_day, state, updated) VALUES ('current', 20758, 'ok', now64(3))".to_owned(),
         format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
-             SELECT {C1}, SHA256(toString(number % 200000)), 1 + intDiv(number, 200000), 'req', fromUnixTimestamp64Milli({F1}), 20758, 30023 \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) \
+             SELECT {C1}, SHA256(toString(number % 200000)), 1 + intDiv(number, 200000), 'req', (20758, fromUnixTimestamp64Milli({F1}), ''), 30023 \
              FROM numbers(1000000)"
         ),
         // The last event is on every relay but one, which was read, and one of them lost it.
         format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
-             SELECT {C1}, SHA256('200000'), number + 1, 'req', fromUnixTimestamp64Milli({F1}), 20758, 30023 FROM numbers(20000)"
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) \
+             SELECT {C1}, SHA256('200000'), number + 1, 'req', (20758, fromUnixTimestamp64Milli({F1}), ''), 30023 FROM numbers(20000)"
         ),
         format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, noticed_at, insert_day, kind) \
-             VALUES ({C1}, SHA256('200000'), 20000, 1, 'req', fromUnixTimestamp64Milli({S0}), {DEC}, 30023)"
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, first, kind) \
+             VALUES ({C1}, SHA256('200000'), 20000, 1, 'req', ({DEC}, fromUnixTimestamp64Milli({S0}), ''), 30023)"
         ),
-        "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome, insert_day) \
+        "INSERT INTO readings (relay_url_id, started_at, looks_at, with_auth, kinds, created_from, created_to, read_back_to, ended_at, outcome, insert_day) \
          SELECT if(number < 300000, 2, 7), toDateTime64('2026-11-02 00:00:00', 3, 'UTC') + number, 'past', false, [(0, 65535)], 0, 1793577600, 0, \
            toDateTime64('2026-11-02 00:00:01', 3, 'UTC') + number, 'complete', 20759 + intDiv(number, 86400) FROM numbers(300001)"
             .to_owned(),

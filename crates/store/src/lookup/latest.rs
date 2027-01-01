@@ -91,8 +91,8 @@ pub fn latest(day: u16, of: &Keys<'_>) -> String {
              SELECT created_at, id FROM (\
                SELECT created_at, id, NULL AS seen, (toInt64(insert_day) + 1) * {DAY_MS} AS stored FROM ahead \
                UNION ALL \
-               SELECT created_at, id, toUnixTimestamp64Milli(noticed_at), NULL FROM bigbrotr.copy_changes \
-               WHERE (created_at, id) IN (SELECT created_at, id FROM ahead)) \
+               SELECT created_at, id, toUnixTimestamp64Milli(min(first).noticed_at), NULL FROM bigbrotr.copy_changes \
+               WHERE (created_at, id) IN (SELECT created_at, id FROM ahead) GROUP BY created_at, id) \
              GROUP BY created_at, id \
              HAVING created_at > intDiv(coalesce(min(seen), min(stored)) + {FUTURE_MS}, 1000))) \
          GROUP BY kind, pubkey, d",

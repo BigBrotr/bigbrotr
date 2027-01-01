@@ -347,7 +347,7 @@ struct Change {
     relay: u32,
     seq: u16,
     method: &'static str,
-    with_login: bool,
+    with_auth: bool,
     import_id: u16,
     noticed_ms: i64,
 }
@@ -358,12 +358,12 @@ fn changes() -> Vec<Change> {
         relay,
         seq,
         method,
-        with_login: false,
+        with_auth: false,
         import_id: 0,
         noticed_ms,
     };
     let login = |id, relay, noticed_ms| Change {
-        with_login: true,
+        with_auth: true,
         ..ours(id, relay, 0, "req", noticed_ms)
     };
     let import = |id, relay, seq, noticed_ms| Change {
@@ -425,7 +425,7 @@ fn changes() -> Vec<Change> {
 struct Reading {
     relay: u32,
     looks_at: &'static str,
-    with_login: bool,
+    with_auth: bool,
     kinds: &'static str,
     t_from: u64,
     t_to: u64,
@@ -451,7 +451,7 @@ fn readings() -> Vec<Reading> {
     let whole = |relay, started_ms, ended_ms| Reading {
         relay,
         looks_at: "past",
-        with_login: false,
+        with_auth: false,
         kinds: "[(0, 65535)]",
         t_from: FROM,
         t_to: TO,
@@ -619,21 +619,21 @@ fn statements() -> Vec<String> {
     let changes = changes().into_iter().map(|c| {
         let body = BODIES.iter().find(|b| b.id == c.id).unwrap();
         format!(
-            "({}, unhex('{}'), {}, {}, '{}', {}, {}, {}, {}, {})",
+            "({}, unhex('{}'), {}, {}, '{}', {}, {}, ({}, {}, ''), {})",
             body.created_at,
             c.id,
             c.relay,
             c.seq,
             c.method,
-            c.with_login,
+            c.with_auth,
             c.import_id,
-            time(c.noticed_ms),
             c.noticed_ms / DAY,
+            time(c.noticed_ms),
             body.kind
         )
     });
     out.push(format!(
-        "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, with_login, import_id, noticed_at, insert_day, kind) \
+        "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, with_auth, import_id, first, kind) \
          VALUES {}",
         list(changes.collect())
     ));
@@ -654,7 +654,7 @@ fn statements() -> Vec<String> {
                 r.relay,
                 time(r.started_ms),
                 r.looks_at,
-                r.with_login,
+                r.with_auth,
                 r.kinds,
                 r.t_from,
                 r.t_to,
@@ -670,7 +670,7 @@ fn statements() -> Vec<String> {
         })
     });
     out.push(format!(
-        "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome, reason, \
+        "INSERT INTO readings (relay_url_id, started_at, looks_at, with_auth, kinds, created_from, created_to, read_back_to, ended_at, outcome, reason, \
            listed, ids_not_given, incomplete_created_at, insert_day) VALUES {}",
         list(readings.collect())
     ));

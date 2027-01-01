@@ -371,7 +371,7 @@ fn no_plan(url: &RelayUrl, why: Reason, no: NoClass, again: &str) -> Failure {
             format!("{url} does not compare a window of this age"),
             "it answered NEG-ERR for the age of the window".to_owned(),
         ),
-        (why, _) if why.wants_login() => (
+        (why, _) if why.wants_auth() => (
             ProblemType::RelayRefused,
             format!("{url} asks for a login"),
             "a dry run answers no challenge".to_owned(),

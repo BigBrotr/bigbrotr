@@ -66,8 +66,8 @@ async fn envelope_schema() {
          (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')"
             .to_owned(),
         format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
-             SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
+             SELECT created_at, id, 1, 'live', 0, ({INS}, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ''), kind \
              FROM events"
         ),
     ] {
@@ -385,8 +385,8 @@ async fn not_found_and_limit() {
     run(
         &db,
         &format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
-             SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
+             SELECT created_at, id, 1, 'live', 0, ({INS}, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ''), kind \
              FROM events WHERE kind = 30023"
         ),
     )
@@ -1025,9 +1025,9 @@ mod events {
         }
         let sighted = |relay: u8, method: &str, src: u8, ms: u32, insert_day: i32, cond: &str| {
             format!(
-                "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
+                "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
                  SELECT created_at, id, {relay}, '{method}', {src}, \
-                 fromUnixTimestamp64Milli(toInt64(created_at) * 1000 + {ms}), {insert_day}, kind FROM events WHERE {cond}"
+                 ({insert_day}, fromUnixTimestamp64Milli(toInt64(created_at) * 1000 + {ms}), ''), kind FROM events WHERE {cond}"
             )
         };
         for sql in [
@@ -1164,9 +1164,9 @@ mod events {
             run(
                 &db,
                 &format!(
-                    "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
+                    "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
                      SELECT created_at, id, n, '{method}', 0, \
-                     fromUnixTimestamp64Milli(toInt64(created_at) * 1000 + n), {INS}, kind \
+                     ({INS}, fromUnixTimestamp64Milli(toInt64(created_at) * 1000 + n), ''), kind \
                      FROM events CROSS JOIN (SELECT number AS n FROM numbers(1, 6000)) AS r WHERE {of}"
                 ),
             )
@@ -1232,12 +1232,12 @@ mod events {
                 .to_owned(),
             // 4,000 rows of other events in each second: one granule for each event of the page, 204,800 rows for 100
             format!(
-                "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
-                 SELECT {T0} + number % 200, SHA256(toString(number)), 1, 'live', 0, now64(3), {INS}, 1 FROM numbers(800000)"
+                "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
+                 SELECT {T0} + number % 200, SHA256(toString(number)), 1, 'live', 0, ({INS}, now64(3), ''), 1 FROM numbers(800000)"
             ),
             format!(
-                "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
-                 SELECT created_at, id, created_at % 7 + 1, 'live', 0, now64(3), {INS}, kind FROM events"
+                "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
+                 SELECT created_at, id, created_at % 7 + 1, 'live', 0, ({INS}, now64(3), ''), kind FROM events"
             ),
         ] {
             run(&db, &sql).await;

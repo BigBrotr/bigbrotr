@@ -44,16 +44,16 @@ WITH
       WHERE e.created_at <= a.asked
       GROUP BY n, asked, kind)),
   copies AS (
-    SELECT created_at, id, relay_url_id, last.1 % 2 = 0 AS is_there, last.2 AS noticed, needs_login
+    SELECT created_at, id, relay_url_id, last.1 % 2 = 0 AS is_there, last.2 AS noticed, needs_auth
     FROM (
       SELECT created_at, id, relay_url_id, max((change_number, toUnixTimestamp64Milli(noticed_at))) AS last,
-             min(with_login) AS needs_login
+             min(with_auth) AS needs_auth
       FROM bigbrotr.copy_changes
       WHERE (created_at, id) IN (SELECT created_at, id FROM wanted)
         AND relay_url_id IN (SELECT id FROM bigbrotr.relay_urls WHERE network != 'import')
       GROUP BY created_at, id, relay_url_id)),
   looks AS (
-    SELECT relay_url_id, with_login, kinds, read_back_to, created_to, incomplete_created_at,
+    SELECT relay_url_id, with_auth, kinds, read_back_to, created_to, incomplete_created_at,
            toUnixTimestamp64Milli(started_at) AS began
     FROM bigbrotr.readings FINAL
     WHERE looks_at = 'past' AND relay_url_id IN (SELECT relay_url_id FROM copies) AND copies_unanswered = 0
@@ -67,7 +67,7 @@ WITH
     INNER JOIN copies AS c ON c.created_at = n.created_at AND c.id = n.id
     INNER JOIN looks AS l ON l.relay_url_id = c.relay_url_id
     WHERE c.is_there AND l.read_back_to <= n.created_at AND n.created_at < l.created_to
-      AND (l.with_login OR NOT c.needs_login) AND NOT has(l.incomplete_created_at, n.created_at)
+      AND (l.with_auth OR NOT c.needs_auth) AND NOT has(l.incomplete_created_at, n.created_at)
       AND arrayExists(k -> n.kind BETWEEN k.1 AND k.2, l.kinds)
     GROUP BY n, url),
   -- one row for each relay, whatever its URLs

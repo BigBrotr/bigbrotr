@@ -138,7 +138,7 @@ mod chain {
         relay_url_id: u32,
         change_number: u16,
         method: i8,
-        with_login: i8,
+        with_auth: i8,
         import_id: u16,
         noticed_ms: i64,
         insert_day: u16,
@@ -149,7 +149,7 @@ mod chain {
     async fn copies_final(db: &TempDb) -> Vec<CopyOf> {
         db.clickhouse()
             .query(
-                "SELECT created_at, hex(id) AS id, relay_url_id, change_number, toInt8(method) AS method, toInt8(with_login) AS with_login, \
+                "SELECT created_at, hex(id) AS id, relay_url_id, change_number, toInt8(method) AS method, toInt8(with_auth) AS with_auth, \
                  import_id, toUnixTimestamp64Milli(noticed_at) AS noticed_ms, insert_day, kind \
                  FROM copy_changes FINAL ORDER BY ALL",
             )
@@ -169,14 +169,14 @@ mod chain {
         let mut out: Vec<_> = first
             .values()
             .map(
-                |&(kind, _, created_at, id, relay_url_id, method, with_login, noticed_ms, _)| {
+                |&(kind, _, created_at, id, relay_url_id, method, with_auth, noticed_ms, _)| {
                     CopyOf {
                         created_at,
                         id: hex::encode_upper(id),
                         relay_url_id,
                         change_number: 0,
                         method,
-                        with_login,
+                        with_auth,
                         import_id: 0,
                         noticed_ms,
                         insert_day,
@@ -191,7 +191,7 @@ mod chain {
 
     // Property: with the writer held after its `events` step (INSERT on `copy_changes` refused), `epoch_journal` holds one
     // row of the epoch with one entry per copy whose id has a body row in the epoch: the `events` key of the body,
-    // relay, method, with_login, noticed_at, the level of the body, and the epoch's `insert_day`; a copy of an id stored by an earlier
+    // relay, method, with_auth, noticed_at, the level of the body, and the epoch's `insert_day`; a copy of an id stored by an earlier
     // epoch is not in it. A second try of the same epoch leaves the same one row. After the transaction no row is left,
     // and none after the epoch is sent again after its ack. An epoch with no body row, held after the same step, writes
     // none; that of an epoch with provenance `off` (bodies, no copy) names each body once with relay 0, for its

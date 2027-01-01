@@ -50,7 +50,7 @@ async fn world() -> TempDb {
         run(
             &db,
             &format!(
-                "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome, \
+                "INSERT INTO readings (relay_url_id, started_at, looks_at, with_auth, kinds, created_from, created_to, read_back_to, ended_at, outcome, \
                  reason, insert_day) VALUES \
                  ({relay}, fromUnixTimestamp({DEC} + {n}), 'past', false, [(0, 65535)], {from}, {to}, {read_back_to}, \
                   fromUnixTimestamp({DEC} + 600), '{outcome}', '{reason}', 20788)"

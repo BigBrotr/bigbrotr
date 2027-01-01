@@ -288,9 +288,9 @@ async fn page_ends_at_its_bytes() {
     // each event on one of the two, when it was made: no version is from the future (data.md#current-state)
     run(
         &db,
-        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
+        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
          SELECT created_at, id, 1 + cityHash64(id) % 2, 'live', 0, \
-         fromUnixTimestamp64Milli(toInt64(created_at) * 1000), insert_day, kind FROM events",
+         (insert_day, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ''), kind FROM events",
     )
     .await;
     rebuild(&db, &ALL).await;

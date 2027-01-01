@@ -70,7 +70,7 @@ mod chain {
     /// What the record must hold after the epochs of `announced_needs_known_id`.
     #[derive(Default)]
     struct Model {
-        /// `(id, relay, with_login)` of every announcement written through a `KnownId`.
+        /// `(id, relay, with_auth)` of every announcement written through a `KnownId`.
         neg: HashSet<(String, u32, bool)>,
         /// The announcements of ids that the map did not know: no row.
         unknown: usize,
@@ -163,7 +163,7 @@ mod chain {
             .block_on(
                 db.clickhouse()
                     .query(
-                        "SELECT hex(id), relay_url_id, with_login FROM copy_changes FINAL WHERE method = 'neg'",
+                        "SELECT hex(id), relay_url_id, with_auth FROM copy_changes FINAL WHERE method = 'neg'",
                     )
                     .fetch_all::<(String, u32, bool)>(),
             )

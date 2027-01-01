@@ -36,7 +36,7 @@ pub struct Entry {
     pub relay_url_id: u32,
     /// The stored number of `copy_changes`.
     pub method: i8,
-    pub with_login: bool,
+    pub with_auth: bool,
     /// Milliseconds.
     pub noticed_at: i64,
     /// The `events.level` of the body when it is the first one of its id or a richer one: once `events` holds that
@@ -173,7 +173,7 @@ impl Packed for Entry {
         out.extend_from_slice(&self.id);
         out.extend_from_slice(&self.relay_url_id.to_le_bytes());
         out.extend_from_slice(&self.method.to_le_bytes());
-        out.push(u8::from(self.with_login));
+        out.push(u8::from(self.with_auth));
         out.extend_from_slice(&self.noticed_at.to_le_bytes());
         out.extend_from_slice(&self.level.to_le_bytes());
     }
@@ -186,7 +186,7 @@ impl Packed for Entry {
             id: c.next(),
             relay_url_id: u32::from_le_bytes(c.next()),
             method: i8::from_le_bytes(c.next()),
-            with_login: u8::from_le_bytes(c.next()) != 0,
+            with_auth: u8::from_le_bytes(c.next()) != 0,
             noticed_at: i64::from_le_bytes(c.next()),
             level: i8::from_le_bytes(c.next()),
         }

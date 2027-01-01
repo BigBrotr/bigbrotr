@@ -192,7 +192,7 @@ pub async fn dry_run(store: &Store, password: &str, statement: &str) -> Result<S
 }
 
 fn reader(store: &Store, password: &str) -> Client {
-    store.clickhouse().with_login(USER, password)
+    store.clickhouse().with_auth(USER, password)
 }
 
 /// The two settings of docs/spec/api.md#budget, neither a limit. The server answers once the query has ended (its

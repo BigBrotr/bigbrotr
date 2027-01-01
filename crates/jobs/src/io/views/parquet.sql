@@ -68,8 +68,8 @@ FROM folder.change_row AS c LEFT JOIN folder.canonical AS r ON r.url = c.url WHE
 -- how that was noticed. A copy whose rows were removed and that was read again is in two folders: its first time counts.
 CREATE OR REPLACE VIEW bb.copy_changes AS
 SELECT c.id, c.created_at, any_value(c.kind) AS kind, c.relay, c.url, c.change_number,
-       folder.state(c.change_number) AS state, c.method, c.with_login, c.import_id,
-       min(c.noticed_at) AS noticed_at, min(c.insert_day) AS insert_day
+       folder.state(c.change_number) AS state, c.method, c.with_auth, c.import_id,
+       arg_min(c.noticed_at, (c.insert_day, c.noticed_at)) AS noticed_at, min(c.insert_day) AS insert_day
 FROM folder.change AS c
-GROUP BY c.id, c.created_at, c.relay, c.url, c.change_number, c.method, c.with_login, c.import_id;
+GROUP BY c.id, c.created_at, c.relay, c.url, c.change_number, c.method, c.with_auth, c.import_id;
 

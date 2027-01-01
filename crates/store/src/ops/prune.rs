@@ -541,7 +541,7 @@ pub enum PruneFormat {
 /// (step 2).
 const COPIES: (Table, &str) = (
     Table::CopyChanges,
-    "created_at, id, relay_url_id, change_number, method, with_login, import_id",
+    "created_at, id, relay_url_id, change_number, method, with_auth, import_id",
 );
 /// The tables that a form which removes events takes rows from, in the order of the steps.
 const TABLES: [&str; 2] = ["copy_changes", "events"];

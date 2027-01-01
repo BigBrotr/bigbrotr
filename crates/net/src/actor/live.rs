@@ -159,9 +159,9 @@ enum Cause {
     PauseLimit,
     /// The actor sent `CLOSE`: `Handle::live`, or the no-thrash hour.
     LiveClosed,
-    /// It goes on as another one: a new subscription after `RENEW`, or the relay took a login.
+    /// It goes on as another one: a new subscription after `RENEW`, or the relay took the auth.
     Renewal,
-    Login,
+    Auth,
     /// The program ends as it should (`Stop::Clean`).
     End,
 }
@@ -184,7 +184,7 @@ impl Cause {
             | Cause::PauseLimit
             | Cause::LiveClosed
             | Cause::Renewal
-            | Cause::Login
+            | Cause::Auth
             | Cause::End => None,
         }
     }
@@ -201,7 +201,7 @@ impl Cause {
             Cause::Closed(word) => Reason::Said(word),
             Cause::MachineSlept | Cause::PauseLimit | Cause::LiveClosed => Reason::Paused,
             Cause::BroadFiltersRefused | Cause::Stop => Reason::Stopped,
-            Cause::Renewal | Cause::Login | Cause::End => return None,
+            Cause::Renewal | Cause::Auth | Cause::End => return None,
         })
     }
 }
@@ -222,7 +222,7 @@ impl std::fmt::Display for Cause {
             Cause::PauseLimit => "pause_limit",
             Cause::LiveClosed => "live_closed",
             Cause::Renewal => "renewal",
-            Cause::Login => "login",
+            Cause::Auth => "auth",
             Cause::End => "end",
         };
         f.write_str(name)

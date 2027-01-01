@@ -577,8 +577,8 @@ async fn page_ends_at_its_bytes() {
                  VALUES (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')";
     run(&db, relay).await;
     let sightings = format!(
-        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
-         SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), insert_day, kind \
+        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
+         SELECT created_at, id, 1, 'live', 0, (insert_day, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ''), kind \
          FROM events WHERE created_at <= {T0} + 10"
     );
     run(&db, &sightings).await;
@@ -913,8 +913,8 @@ async fn search_with_fields() {
     run(
         &db,
         &format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
-             SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64({T0}000)), insert_day, kind FROM events \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
+             SELECT created_at, id, 1, 'live', 0, (insert_day, fromUnixTimestamp64Milli(toInt64({T0}000)), ''), kind FROM events \
              WHERE id IN (unhex(repeat('02', 32)), unhex(repeat('03', 32)))"
         ),
     )

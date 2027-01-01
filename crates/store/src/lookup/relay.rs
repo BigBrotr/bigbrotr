@@ -612,7 +612,7 @@ impl Readings {
                    sum(arraySum(mapValues(events_rejected))) AS rejected, sum(ids_not_given) AS unserved, \
                    {} AS login_7d, {} AS rate_7d, {} AS payment_7d, {} AS blocked_7d, \
                    toUnixTimestamp64Milli(maxIf(started_at, looks_at = 'live')) AS live_ms, \
-                   argMaxIf(with_login, started_at, looks_at = 'live') AS admitted, \
+                   argMaxIf(with_auth, started_at, looks_at = 'live') AS admitted, \
                    toUnixTimestamp64Milli(maxIf(ended_at, outcome = 'refused' AND reason IN ({login}))) AS login_ms, \
                    toUnixTimestamp64Milli(maxIf(ended_at, events_received > 0 OR outcome = 'complete')) AS gave_ms \
                  FROM bb.readings WHERE relay_url_id = ?",

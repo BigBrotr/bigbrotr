@@ -82,6 +82,7 @@ fn copy_of(e: &Event, noticed_ms: i64) -> PresenceChange {
         created_at: e.created_at,
         id: e.id,
         kind: e.kind,
+        pubkey: Some(e.pubkey),
         seq: 0,
         method: Method::Req,
         noticed_ms,
@@ -312,7 +313,7 @@ async fn rows_and_batches() {
         let mut rows = db
             .clickhouse()
             .query(
-                "SELECT lower(hex(id)), relay_url_id, change_number, toString(method), with_login, import_id, \
+                "SELECT lower(hex(id)), relay_url_id, change_number, toString(method), with_auth, import_id, \
                    toUnixTimestamp64Milli(noticed_at), insert_day FROM copy_changes FINAL",
             )
             .fetch_all()

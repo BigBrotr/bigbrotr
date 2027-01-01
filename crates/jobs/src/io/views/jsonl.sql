@@ -19,12 +19,12 @@ SELECT DISTINCT ON (e.id) e.* FROM folder.event_row AS e WHERE NOT folder.one();
 -- how that was noticed. The newest folder says the relay of a URL.
 CREATE OR REPLACE VIEW bb.copy_changes AS
 SELECT c.id, c.created_at, any_value(c.kind) AS kind, coalesce(r.relay, c.relay) AS relay, c.url, c.change_number,
-       folder.state(c.change_number) AS state, c.method, c.with_login, c.import_id,
+       folder.state(c.change_number) AS state, c.method, c.with_auth, c.import_id,
        make_timestamptz(min(c.noticed_ms) * 1000) AS noticed_at, CAST(NULL AS DATE) AS insert_day
 FROM read_json(folder.files('copy_changes/**/*.jsonl.zst'), format = 'newline_delimited', hive_partitioning = false,
                columns = {id: 'VARCHAR', created_at: 'UBIGINT', kind: 'USMALLINT', url: 'VARCHAR', relay: 'VARCHAR',
-                          change_number: 'USMALLINT', method: 'VARCHAR', with_login: 'BOOLEAN', import_id: 'USMALLINT',
+                          change_number: 'USMALLINT', method: 'VARCHAR', with_auth: 'BOOLEAN', import_id: 'USMALLINT',
                           noticed_ms: 'BIGINT'}) AS c
 LEFT JOIN folder.canonical AS r ON r.url = c.url
-GROUP BY c.id, c.created_at, coalesce(r.relay, c.relay), c.url, c.change_number, c.method, c.with_login, c.import_id;
+GROUP BY c.id, c.created_at, coalesce(r.relay, c.relay), c.url, c.change_number, c.method, c.with_auth, c.import_id;
 

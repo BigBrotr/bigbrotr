@@ -291,11 +291,11 @@ async fn first_day_so_far() {
         record::change(&db, e, relay, first + at).await;
     }
     // Event 0 again on relay 1 by a second method; relay 3 becomes an alias of relay 2, and event 0 is on both.
-    ch("INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
-        SELECT created_at, id, relay_url_id, 'neg', noticed_at + 5, insert_day, kind FROM copy_changes WHERE relay_url_id = 1 LIMIT 1")
+    ch("INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) \
+        SELECT created_at, id, relay_url_id, 'neg', (insert_day, noticed_at + 5, ''), kind FROM copy_changes WHERE relay_url_id = 1 LIMIT 1")
     .await;
-    ch("INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
-        SELECT created_at, id, 3, method, noticed_at + 5, insert_day, kind FROM copy_changes WHERE relay_url_id = 2")
+    ch("INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) \
+        SELECT created_at, id, 3, method, (insert_day, noticed_at + 5, ''), kind FROM copy_changes WHERE relay_url_id = 2")
         .await;
     ch("INSERT INTO relay_of_url (relay_url_id, relay_id, version) SELECT 3, 2, max(version) + 1 FROM relay_of_url").await;
     ch("SYSTEM RELOAD DICTIONARY relay_of_url_now").await;
@@ -303,8 +303,8 @@ async fn first_day_so_far() {
     ch("INSERT INTO relay_urls (id, url, network, host, norm_version, secret_path, discovered_at, discovered_source) \
         VALUES (9, 'import:x', 'import', 0, 1, 0, now64(3), 'import:1')")
     .await;
-    ch("INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
-        SELECT created_at, id, 9, 'import', 1, noticed_at - 86400, insert_day, kind FROM copy_changes WHERE relay_url_id = 1")
+    ch("INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
+        SELECT created_at, id, 9, 'import', 1, (insert_day, noticed_at - 86400, ''), kind FROM copy_changes WHERE relay_url_id = 1")
         .await;
     let times = json!([first, first + 9_250, 9]);
     let want = so_far(4, 2, times);
@@ -329,9 +329,9 @@ async fn first_day_so_far() {
     let few = scans().await;
     assert!(few > 0, "no read of the pairs in the log");
 
-    let many = "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
+    let many = "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) \
                 SELECT 1700000000 + number % 50, toFixedString(toString(number), 32), 1, 'live', \
-                now64(3), 1, 1 FROM numbers(2000000)";
+                (1, now64(3), ''), 1 FROM numbers(2000000)";
     ch(many).await;
     surfaces.all_have(&none("not_yet"), "sightings not counted yet");
     ch("ALTER TABLE relay_urls DELETE WHERE id = 9 SETTINGS mutations_sync = 2").await;

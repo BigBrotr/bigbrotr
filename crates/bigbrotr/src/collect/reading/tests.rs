@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use bigbrotr_core::{Access, EventId, Kind, KindRuns, Method, Window};
+use bigbrotr_core::{Access, EventId, Kind, KindRuns, Method, PubKey, Window};
 use bigbrotr_store::presence::{Copy, Place};
 use bigbrotr_store::writer::PresenceChange;
 
@@ -10,6 +10,7 @@ const NOTE: Kind = Kind(1);
 const PROFILE: Kind = Kind(0);
 const LETTER: Kind = Kind(4);
 const START: i64 = 1_000_000;
+const AUTHOR: PubKey = PubKey([7; 32]);
 const NOW: i64 = START + 500;
 
 fn place(second: u64, n: u64) -> Place {
@@ -243,13 +244,17 @@ fn the_record_says_what_the_reading_saw() {
         let mut unanswered = HashSet::new();
         let mut judged = window.t_to;
         let serves = |past: &mut Past, record: &mut Record, e: &Made| {
-            let how = if e.is_stored { How::Served } else { How::New };
+            let how = match e.is_stored {
+                true => How::Served(AUTHOR),
+                false => How::New,
+            };
             past.came(e.place, e.kind, how, NOW);
             if how == How::New {
                 let row = PresenceChange {
                     created_at: e.place.0,
                     id: e.place.1,
                     kind: e.kind,
+                    pubkey: Some(AUTHOR),
                     seq: 0,
                     method: Method::Req,
                     noticed_ms: NOW,

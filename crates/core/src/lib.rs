@@ -152,8 +152,8 @@ impl Access {
         }
     }
 
-    pub fn of_login(with_login: bool) -> Access {
-        match with_login {
+    pub fn of_auth(with_auth: bool) -> Access {
+        match with_auth {
             true => Access::Auth,
             false => Access::Anon,
         }

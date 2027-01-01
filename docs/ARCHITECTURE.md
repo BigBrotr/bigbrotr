@@ -13,7 +13,7 @@ Why each item is costly to change later; its checks and proofs are in [spec/data
 |---|---|
 | The set of engines: ClickHouse 26.8 holds the record and answers reads; PostgreSQL 18 coordinates | 4.8 to 14.4 TB in ClickHouse (estimate); megabytes in PostgreSQL |
 | `events`: columns, types, key `(kind, pubkey, created_at, id)`, the values and the version rule of `level`, and the rule of a lowered row ([spec/data.md#levels](spec/data.md#levels)) | 2.8 to 11.5 TB; a rewrite takes about 8.5 h plus 14.3 h of merge (estimate from 328,600 rows/s measured) |
-| `copy_changes`: columns, types, key `(created_at, id, relay_url_id, change_number, method, with_login, import_id)`; `relay_url_id` is the URL that was read; a row for each time that it changed whether the relay gives the event (0 found, 1 not found, 2 found again) | the largest table: one row for each copy that was found once and stays; a rewrite is the longest one |
+| `copy_changes`: columns, types, key `(created_at, id, relay_url_id, change_number, method, with_auth, import_id)`; `relay_url_id` is the URL that was read; a row for each time that it changed whether the relay gives the event (0 found, 1 not found, 2 found again) | the largest table: one row for each copy that was found once and stays; a rewrite is the longest one |
 | `insert_day`: the first insert day (UTC) of a row, in `events` and `copy_changes`; time units: `created_at` UInt64 seconds, `noticed_at` DateTime64(3) | every statistic, export delta and rebuild selects by it |
 | The meaning of `readings`: what was looked at, how far down it was read, why it ended, and `listed` (NULL: the relay gave no list) | every answer that says that an event was not found: unknown is not zero |
 | Relay identity: canonical URL with path, the URL rules, ids never reused, one `relay_url_id` per URL in every row; the whole relay (`relay_id`) applied at read time through the relay map ([spec/data.md#canonical](spec/data.md#canonical)) | the URL is in the key of every copy; alias decisions live in the map, never in the record |
@@ -53,7 +53,7 @@ flowchart LR
 | Table | One row is | Key | Rows per event |
 |---|---|---|---|
 | `events` | a signed event at the level of its kind | `(kind, pubkey, created_at, id)` | 1 |
-| `copy_changes` | one change of one copy: the event was found at a URL, was not found any more, or was found again | `(created_at, id, relay_url_id, change_number, method, with_login, import_id)` | 9.69 per relay, 23.08 per URL (measured, test corpus) |
+| `copy_changes` | one change of one copy: the event was found at a URL, was not found any more, or was found again | `(created_at, id, relay_url_id, change_number, method, with_auth, import_id)` | 9.69 per relay, 23.08 per URL (measured, test corpus) |
 | `readings` | one reading of a URL: live or a past time, how far it got, why it ended | `(relay_url_id, started_at, looks_at)` | ≪ 1 |
 | `relay_of_url` | one version of the relay that a URL belongs to | `(relay_url_id, version)` | — |
 | `checks` | one census check of one subject in one round | `(type, written_by, host, relay_url_id, at)` | — |

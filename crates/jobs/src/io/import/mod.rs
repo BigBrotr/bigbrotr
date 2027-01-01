@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime};
 use bigbrotr_core::doc::thousands;
 use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::time::{at_second, unix_ms};
-use bigbrotr_core::{EventId, Kind, KindPolicy, Level, RelayId, clock};
+use bigbrotr_core::{EventId, Kind, KindPolicy, Level, PubKey, RelayId, clock};
 use bigbrotr_store::governor::{self, Bulk};
 use bigbrotr_store::ops::stop::Stop as MayStop;
 use bigbrotr_store::writer::{Block, BlockAck, Checkpoint, ImportWriter, Turn};
@@ -900,7 +900,7 @@ impl<'s> Work<'s> {
         if !events.is_empty() {
             let relay = self.placeholder(pg, placeholder).await?;
             for e in events {
-                let event = (EventId(e.key), e.created_at, Kind(e.kind));
+                let event = (EventId(e.key), e.created_at, Kind(e.kind), PubKey(e.pubkey));
                 push_placeholder(&mut block, event, relay, self.progress.started_ms);
             }
         }

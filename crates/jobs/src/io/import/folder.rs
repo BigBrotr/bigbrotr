@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use bigbrotr_core::url::HIDDEN_PATH;
 use bigbrotr_core::verify::Reject;
-use bigbrotr_core::{Access, EventId, Kind, Level, Method};
+use bigbrotr_core::{Access, EventId, Kind, Level, Method, PubKey};
 use bigbrotr_store::client::{Query, RowStream};
 use bigbrotr_store::ops::prune::Poorer;
 use bigbrotr_store::writer::{Block, PresenceChange};
@@ -516,6 +516,7 @@ pub(super) struct Unseen {
     pub(super) key: [u8; 32],
     pub(super) created_at: u64,
     pub(super) kind: u16,
+    pub(super) pubkey: [u8; 32],
 }
 
 /// The rows of a file of changes by what its block cannot say.
@@ -617,15 +618,17 @@ impl Source {
             created_at: u64,
             kind: u16,
             url: String,
-            with_login: Option<bool>,
+            with_auth: Option<bool>,
             noticed_ms: i64,
             change_number: Option<u16>,
             second_hand: bool,
-            stored: bool,
+            /// `None`: the record does not hold the event.
+            pubkey: Option<[u8; 32]>,
         }
         let sql = format!(
-            "SELECT n, whole, key, created_at, kind, url, with_login, noticed_ms, change_number, second_hand, {STORED} AS stored \
-             FROM rows AS r ORDER BY n"
+            "SELECT n, whole, key, r.created_at AS created_at, r.kind AS kind, url, with_auth, noticed_ms, change_number, \
+                    second_hand, e.pubkey AS pubkey \
+             FROM rows AS r ANY LEFT JOIN ({STORED}) AS e ON {IS_STORED} ORDER BY n"
         );
         let loaded = self.load(job, file, &CHANGES, "import.changes").await?;
         let mut rows = loaded.cursor::<Change>(&sql)?;
@@ -639,7 +642,7 @@ impl Source {
             // First what is wrong in the row itself, then what the folder and this installation do not have for it.
             let wrong = [
                 (
-                    !c.whole || c.change_number.is_none() || c.with_login.is_none(),
+                    !c.whole || c.change_number.is_none() || c.with_auth.is_none(),
                     "bad_field",
                 ),
                 (!(0..self.end_ms).contains(&c.noticed_ms), "bad_time"),
@@ -649,7 +652,7 @@ impl Source {
                 rejects.row(&file.path, c.n, why, None)?;
                 continue;
             }
-            let (Some(seq), Some(with_login)) = (c.change_number, c.with_login) else {
+            let (Some(seq), Some(with_auth)) = (c.change_number, c.with_auth) else {
                 continue;
             };
             if c.url.ends_with(HIDDEN_PATH) {
@@ -665,18 +668,22 @@ impl Source {
             }
             match relays.id(&c.url) {
                 Err(why) => *counts.left_out.entry(why).or_default() += 1,
-                Ok(_) if !c.stored => *counts.left_out.entry("no_event").or_default() += 1,
                 Ok(relay) => {
+                    let Some(pubkey) = c.pubkey else {
+                        *counts.left_out.entry("no_event").or_default() += 1;
+                        continue;
+                    };
                     counts.on_placeholder += u64::from(c.url == placeholder);
                     let change = PresenceChange {
                         created_at: c.created_at,
                         id: EventId(c.key),
                         kind: Kind(c.kind),
+                        pubkey: Some(PubKey(pubkey)),
                         seq,
                         method: Method::Import,
                         noticed_ms: c.noticed_ms,
                     };
-                    block.push_change(change, relay, Access::of_login(with_login));
+                    block.push_change(change, relay, Access::of_auth(with_auth));
                 }
             }
         }
@@ -693,8 +700,8 @@ impl Source {
         run: NonZeroU16,
     ) -> Result<Vec<Unseen>, Stop> {
         let sql = format!(
-            "SELECT key, created_at, kind FROM rows AS r WHERE whole AND {STORED} \
-               AND (r.created_at, r.key) NOT IN (SELECT created_at, id FROM copy_changes \
+            "SELECT key, r.created_at AS created_at, r.kind AS kind, assumeNotNull(e.pubkey) AS pubkey \
+             FROM rows AS r ANY INNER JOIN ({STORED}) AS e ON {IS_STORED} WHERE whole AND (r.created_at, r.key) NOT IN (SELECT created_at, id FROM copy_changes \
                  WHERE created_at BETWEEN {SPAN} AND import_id IN (0, {run}) AND id IN (SELECT key FROM rows WHERE whole))"
         );
         let loaded = self.load(job, file, &PLACES, "import.unseen").await?;
@@ -705,11 +712,13 @@ impl Source {
 /// The span of `created_at` of the loaded rows: a row that names no event says nothing of it.
 const SPAN: &str =
     "(SELECT minIf(created_at, whole) FROM rows) AND (SELECT maxIf(created_at, whole) FROM rows)";
-/// Whether the record holds the event of a row `r`: its id with the same `created_at` and kind. The span of the file and
-/// its kinds are the part of the key that `events` is read by.
-const STORED: &str = "(r.kind, r.created_at, r.key) IN (SELECT kind, created_at, id FROM events \
+/// The events of the record that rows of the loaded file name. The span of the file and its kinds are the part of the key
+/// that `events` is read by.
+const STORED: &str = "SELECT kind, created_at, id, toNullable(pubkey) AS pubkey FROM events \
        WHERE created_at BETWEEN (SELECT minIf(created_at, whole) FROM rows) AND (SELECT maxIf(created_at, whole) FROM rows) \
-         AND kind IN (SELECT kind FROM rows WHERE whole) AND id IN (SELECT key FROM rows WHERE whole))";
+         AND kind IN (SELECT kind FROM rows WHERE whole) AND id IN (SELECT key FROM rows WHERE whole)";
+/// Whether `e`, one of them, is the event of the row `r`.
+const IS_STORED: &str = "e.kind = r.kind AND e.created_at = r.created_at AND e.id = r.key";
 
 /// `table` names no more relay URLs than `URLS_MAX`.
 fn bounded(table: &str, urls: usize) -> Result<(), Stop> {

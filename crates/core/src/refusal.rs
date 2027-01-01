@@ -170,8 +170,8 @@ impl Closed {
             .map_or(Closed::Other, |&(_, closed)| closed)
     }
 
-    /// The relay reads only to who is logged in (NIP-42), or not to this key.
-    pub fn wants_login(self) -> bool {
+    /// The relay gives events only after auth (NIP-42), or not to this key.
+    pub fn wants_auth(self) -> bool {
         matches!(self, Closed::AuthRequired | Closed::Restricted)
     }
 

@@ -17,7 +17,7 @@ const KEYS: [(&str, &[&str]); 3] = [
             "relay_url_id",
             "change_number",
             "method",
-            "with_login",
+            "with_auth",
             "import_id",
         ],
     ),
@@ -250,7 +250,7 @@ fn plain_counts_are_refused() {
          const A: &str = \"SELECT kind, count() FROM events \\\n    GROUP BY kind\";\n\
          const B: &str = \"SELECT uniq(id) FROM copy_changes WHERE created_at > 0\";\n\
          const C: &str = \"SELECT count() FROM events FINAL\";\n\
-         const D: &str = \"SELECT count() FROM (SELECT 1 FROM copy_changes GROUP BY created_at, id, relay_url_id, change_number, method, with_login, import_id)\";\n\
+         const D: &str = \"SELECT count() FROM (SELECT 1 FROM copy_changes GROUP BY created_at, id, relay_url_id, change_number, method, with_auth, import_id)\";\n\
          const E: &str = \"SELECT uniqExact(created_at, id) FROM copy_changes\";\n\
          const F: &str = \"SELECT count() FROM readings AS s FINAL\";\n\
          #[cfg(test)]\n\

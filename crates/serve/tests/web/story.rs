@@ -63,7 +63,7 @@ pub(crate) fn event(
 /// The note came to `relay`, noticed `ms` after it was made.
 fn appeared(relay: u32, method: &str, ms: u64) -> String {
     format!(
-        "({MADE}, unhex('{}'), {relay}, '{method}', fromUnixTimestamp64Milli({}), {D}, 1)",
+        "({MADE}, unhex('{}'), {relay}, '{method}', ({D}, fromUnixTimestamp64Milli({}), ''), 1)",
         id(NOTE),
         MADE * 1_000 + ms
     )
@@ -97,7 +97,7 @@ pub(crate) async fn story(name: &str, content: &str) -> TempDb {
         event(AUTHOR, FIRST, 30_023, MADE, &article, "a first version", "full"),
         event(AUTHOR, VERSION, 30_023, MADE + 600, &article, "a second version", "full"),
         format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) VALUES {}",
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) VALUES {}",
             [
                 appeared(1, "live", 412),
                 appeared(2, "live", 4_100),
@@ -139,7 +139,7 @@ pub(crate) async fn story(name: &str, content: &str) -> TempDb {
     ] {
         let (from, to) = if method == "live" { (0, 0) } else { (FROM, TO) };
         rows.push(format!(
-            "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome, reason) \
+            "INSERT INTO readings (relay_url_id, started_at, looks_at, with_auth, kinds, created_from, created_to, read_back_to, ended_at, outcome, reason) \
              VALUES ({relay}, {ended} - 60, '{method}', false, [(0, 65535)], {from}, {to}, {reached}, {ended}, '{outcome}', \
              '{reason}')"
         ));

@@ -102,7 +102,7 @@ fn by_event(run: NonZeroU16, p: u32) -> String {
     format!(
         "SELECT created_at, id, min(import_id) = {run} AND max(import_id) = {run} AS only, \
            only AND (created_at, id) IN (SELECT created_at, id FROM events WHERE {window} AND {local}) AS local, \
-           uniqExactIf((relay_url_id, change_number, method, with_login), import_id = {run}) AS n \
+           uniqExactIf((relay_url_id, change_number, method, with_auth), import_id = {run}) AS n \
          FROM copy_changes WHERE {window} GROUP BY created_at, id",
         local = local(p),
     )

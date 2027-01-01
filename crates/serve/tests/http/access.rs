@@ -364,7 +364,7 @@ async fn paid_relays() -> TempDb {
         )
         .await;
         let read = format!(
-            "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome) \
+            "INSERT INTO readings (relay_url_id, started_at, looks_at, with_auth, kinds, created_from, created_to, read_back_to, ended_at, outcome) \
              VALUES ({relay}, fromUnixTimestamp64Milli({at}), 'past', false, [(0, 65535)], {AT}, {AT} + 86400, {AT}, \
              fromUnixTimestamp64Milli({at} + 10000), 'complete')"
         );
@@ -387,9 +387,9 @@ async fn paid_relays() -> TempDb {
              (10002, unhex('{author}'), {AT}, unhex('{list}'), unhex(repeat('00', 64)), {tags}, '', 0, 'full', {INS})"
         ),
         format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) \
              SELECT {AT}, unhex('{note}'), arrayJoin([4, 2, 3, 5]) AS r, 'req', \
-                    fromUnixTimestamp64Milli(toInt64({AT} * 1000 + intDiv(r, 2))), {INS}, 1"
+                    ({INS}, fromUnixTimestamp64Milli(toInt64({AT} * 1000 + intDiv(r, 2))), ''), 1"
         ),
         format!(
             "INSERT INTO write_relay_span (pubkey, url, marker, valid_from, list, valid_to, tags_known) \

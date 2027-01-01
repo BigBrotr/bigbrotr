@@ -49,7 +49,7 @@
       "proof": {
         "change": {
           "method": "req",
-          "with_login": false,
+          "with_auth": false,
           "import_id": null,
           "noticed_ms": 1796224200000
         }
@@ -65,7 +65,7 @@
       "transitions": [],
       "proof": {
         "reading": {
-          "with_login": false,
+          "with_auth": false,
           "started_ms": 1796302790118,
           "ended_ms": 1796302818004,
           "created_from": 1795824000,

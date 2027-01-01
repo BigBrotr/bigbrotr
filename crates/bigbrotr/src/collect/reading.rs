@@ -8,7 +8,7 @@ mod tests;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use bigbrotr_core::{Access, EventId, Kind, KindRuns, Method, Window, reading};
+use bigbrotr_core::{Access, EventId, Kind, KindRuns, Method, PubKey, Window, reading};
 use bigbrotr_store::presence::{Copy, Place};
 use bigbrotr_store::writer::{Judged, PresenceChange};
 
@@ -34,7 +34,8 @@ pub(crate) struct Asked {
 pub(crate) enum How {
     /// The relay announced it and was not asked for it, as its body is stored.
     Announced,
-    Served,
+    /// Of this author.
+    Served(PubKey),
     /// Served, and its body was new: the row that says so goes with the body.
     New,
 }
@@ -50,7 +51,14 @@ impl Came {
     fn method(self) -> Method {
         match self.how {
             How::Announced => Method::Neg,
-            How::Served | How::New => Method::Req,
+            How::Served(_) | How::New => Method::Req,
+        }
+    }
+
+    fn pubkey(self) -> Option<PubKey> {
+        match self.how {
+            How::Served(pubkey) => Some(pubkey),
+            How::Announced | How::New => None,
         }
     }
 }
@@ -257,6 +265,7 @@ impl Past {
             created_at,
             id,
             kind: came.kind,
+            pubkey: came.pubkey(),
             seq: 0,
             method: came.method(),
             noticed_ms: came.at_ms,
@@ -338,6 +347,7 @@ impl Asked {
     /// What the record lacks of a known copy that is there.
     fn is_there(&self, k: &Copy, came: Came) -> Option<PresenceChange> {
         Some(PresenceChange {
+            pubkey: came.pubkey(),
             seq: k.came(came.method(), self.access)?,
             method: came.method(),
             noticed_ms: came.at_ms,
@@ -346,12 +356,13 @@ impl Asked {
     }
 }
 
-/// The last change of `k`.
+/// The last change of `k`, which is known by its id.
 fn change(k: &Copy) -> PresenceChange {
     PresenceChange {
         created_at: k.created_at,
         id: k.id,
         kind: k.kind,
+        pubkey: None,
         seq: k.seq,
         method: Method::Req,
         noticed_ms: k.noticed_ms,

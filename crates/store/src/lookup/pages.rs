@@ -194,7 +194,7 @@ fn serde_word<T: Serialize>(v: &T) -> String {
 #[derive(clickhouse::Row, Deserialize)]
 struct ReadingRow {
     looks_at: String,
-    with_login: bool,
+    with_auth: bool,
     kinds: Vec<(u16, u16)>,
     created_from: Option<u64>,
     created_to: Option<u64>,
@@ -250,7 +250,7 @@ pub(super) async fn readings(
     }
     let rows: Vec<ReadingRow> = reads
         .query(&format!(
-            "SELECT looks_at, with_login, CAST(kinds, 'Array(Tuple(UInt16, UInt16))') AS kinds, created_from, created_to, read_back_to, incomplete_created_at, \
+            "SELECT looks_at, with_auth, CAST(kinds, 'Array(Tuple(UInt16, UInt16))') AS kinds, created_from, created_to, read_back_to, incomplete_created_at, \
                toUnixTimestamp64Milli(started_at) AS started_ms, toUnixTimestamp64Milli(ended_at) AS ended_ms, \
                toString(outcome) AS outcome, reason, events_received, copies_compared, listed, ids_not_given \
              FROM bb.readings WHERE relay_url_id = ?{cond} \
@@ -273,7 +273,7 @@ pub(super) async fn readings(
         .map(|s| {
             Ok(ReadingItem {
                 looks_at: word(&s.looks_at, at)?,
-                access: Access::of_login(s.with_login),
+                access: Access::of_auth(s.with_auth),
                 kinds: s.kinds,
                 t_from: s.created_from,
                 t_to: s.created_to,

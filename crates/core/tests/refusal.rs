@@ -66,7 +66,7 @@ fn the_word_of_a_closed() {
         let text = &text[..text.len().min(40)];
         assert_eq!(of, (Closed::Other, CheckReason::Error, "other"), "{text:?}");
     };
-    for (word, reason, wants_login, is_fixed) in [
+    for (word, reason, wants_auth, is_fixed) in [
         ("auth-required", CheckReason::AuthRequired, true, true),
         (
             "payment-required",
@@ -92,7 +92,7 @@ fn the_word_of_a_closed() {
         ] {
             let c = Closed::parse(&text);
             assert_eq!((c.reason(), c.label()), (reason, word));
-            assert_eq!((c.wants_login(), c.is_fixed()), (wants_login, is_fixed));
+            assert_eq!((c.wants_auth(), c.is_fixed()), (wants_auth, is_fixed));
             let any = (word == "rate-limited").then_some(ClosedRateLimited);
             let read = (word == "blocked").then_some(ClosedBlocked).or(any);
             assert_eq!(Refusal::from_closed(&text), any, "{word}");

@@ -367,8 +367,8 @@ async fn a_read_opens_no_statistics() {
     run("SYSTEM STOP MERGES copy_changes").await;
     for n in 1..=3 {
         let sql = format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
-             SELECT 1700000000, SHA256(toString({n})), 1, 'live', now64(3), 20000, 1"
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) \
+             SELECT 1700000000, SHA256(toString({n})), 1, 'live', (20000, now64(3), ''), 1"
         );
         run(&sql).await;
     }

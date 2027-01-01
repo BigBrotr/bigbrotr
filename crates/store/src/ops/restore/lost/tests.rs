@@ -85,7 +85,7 @@ async fn put(db: &TempDb, rows: &[Row]) {
         })
         .collect();
     let sql = format!(
-        "INSERT INTO readings (relay_url_id, started_at, ended_at, looks_at, with_login, created_from, created_to, read_back_to, outcome, reason, \
+        "INSERT INTO readings (relay_url_id, started_at, ended_at, looks_at, with_auth, created_from, created_to, read_back_to, outcome, reason, \
            events_received, events_rejected) SETTINGS optimize_on_insert = 0 VALUES {}",
         rows.join(", ")
     );

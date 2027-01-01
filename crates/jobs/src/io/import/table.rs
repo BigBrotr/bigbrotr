@@ -185,24 +185,24 @@ pub(super) const CHANGES: Table = Table {
         must("created_at", Holds::Whole),
         must("kind", Holds::Whole),
         must("url", Holds::Text),
-        must("with_login", Holds::Truth),
+        must("with_auth", Holds::Truth),
         must("noticed_at", Holds::Time),
         may("change_number", Holds::Whole, "0"),
         may("import_id", Holds::Whole, NO_NUMBER),
     ],
     columns: concat!(
         place!(columns),
-        ", url String, with_login Nullable(Bool), noticed_ms Int64, change_number Nullable(UInt16), second_hand Bool"
+        ", url String, with_auth Nullable(Bool), noticed_ms Int64, change_number Nullable(UInt16), second_hand Bool"
     ),
     of_parquet: concat!(
         place!(parquet),
-        ", toValidUTF8(ifNull(toString(url), '')), with_login, \
+        ", toValidUTF8(ifNull(toString(url), '')), with_auth, \
          ifNull(toUnixTimestamp64Milli(toDateTime64(noticed_at, 3, 'UTC')), -1), accurateCastOrNull(change_number, 'UInt16'), \
          import_id IS NOT NULL"
     ),
     of_lines: Some(concat!(
         place!(lines),
-        ", toValidUTF8(JSONExtractString(line, 'url')), JSONExtract(line, 'with_login', 'Nullable(Bool)'), \
+        ", toValidUTF8(JSONExtractString(line, 'url')), JSONExtract(line, 'with_auth', 'Nullable(Bool)'), \
          ifNull(JSONExtract(line, 'noticed_ms', 'Nullable(Int64)'), -1), \
          if(JSONHas(line, 'change_number'), JSONExtract(line, 'change_number', 'Nullable(UInt16)'), 0), \
          JSONExtract(line, 'import_id', 'Nullable(UInt16)') IS NOT NULL"

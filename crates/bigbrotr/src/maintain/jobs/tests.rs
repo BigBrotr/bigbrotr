@@ -2094,6 +2094,7 @@ fn seen(events: &[Event], relay: RelayId) -> Block {
             created_at: e.created_at,
             id: e.id,
             kind: e.kind,
+            pubkey: Some(e.pubkey),
             seq: 0,
             method: Method::Import,
             noticed_ms: i64::try_from(e.created_at).unwrap() * 1000,

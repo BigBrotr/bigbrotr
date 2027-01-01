@@ -327,10 +327,10 @@ const METHOD: Column = col(
     "VARCHAR",
     "How it was noticed: live as it came, req by a reading, neg by its id in a list of the relay (NIP-77) with no event given, import by an import.",
 );
-const WITH_LOGIN: Column = col(
-    "with_login",
+const WITH_AUTH: Column = col(
+    "with_auth",
     "BOOLEAN",
-    "Whether it was noticed after a login (NIP-42).",
+    "Whether it was noticed after auth (NIP-42).",
 );
 const IMPORT_ID: Column = col(
     "import_id",
@@ -492,9 +492,9 @@ pub const TABLES: [Table; 6] = [
                 "live: it heard what came from started_at to ended_at; past: it asked for a time of created_at.",
             ),
             col(
-                "with_login",
+                "with_auth",
                 "BOOLEAN",
-                "Whether it was done after a login (NIP-42).",
+                "Whether it was done after auth (NIP-42).",
             ),
             col(
                 "kinds",
@@ -762,7 +762,7 @@ pub const TABLES: [Table; 6] = [
             RELAY,
             CHANGE_NUMBER,
             METHOD,
-            WITH_LOGIN,
+            WITH_AUTH,
             IMPORT_ID,
             col(
                 "noticed_at",
@@ -779,7 +779,7 @@ pub const TABLES: [Table; 6] = [
             RELAY,
             CHANGE_NUMBER,
             METHOD,
-            WITH_LOGIN,
+            WITH_AUTH,
             IMPORT_ID,
             col(
                 "noticed_ms",

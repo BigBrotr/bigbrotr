@@ -704,7 +704,7 @@ async fn event_relays_items() {
     };
     let appeared = |at: i64, method: &str| json!({ "change": "appeared", "at_ms": at, "cause": null, "method": method });
     let vanished = |at: i64| json!({ "change": "vanished", "at_ms": at, "cause": "unexplained", "method": null });
-    let proof = |method: &str, import: Option<u16>, at: i64| json!({ "change": { "method": method, "with_login": false, "import_id": import, "noticed_ms": at } });
+    let proof = |method: &str, import: Option<u16>, at: i64| json!({ "change": { "method": method, "with_auth": false, "import_id": import, "noticed_ms": at } });
     let served = |relay: &str, first: i64, sightings: Value, moves: Value, proof: Value| {
         json!({ "relay": relay, "presence": "served", "reason": null, "absent_as_of_ms": null, "first_seen_ms": first,
                 "sightings": sightings, "transitions": moves, "proof": proof })
@@ -779,7 +779,7 @@ async fn event_relays_items() {
                 "sightings": [], "transitions": [], "proof": proof })
     };
     let reading = |started: i64, read_back_to: u64, outcome: &str, reason: &str| {
-        json!({ "reading": { "with_login": false, "started_ms": started, "ended_ms": started + HOUR, "listed": null,
+        json!({ "reading": { "with_auth": false, "started_ms": started, "ended_ms": started + HOUR, "listed": null,
                              "created_from": from, "created_to": to, "read_back_to": read_back_to, "outcome": outcome, "reason": reason } })
     };
     let mut gone = of(

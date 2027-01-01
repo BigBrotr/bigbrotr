@@ -86,7 +86,7 @@ fn seconds(mut windows: Vec<Range>) -> u64 {
 }
 
 impl Relay {
-    /// Its readings got through 90% of `asked`, whatever the method and with a login or without: a second that one of them
+    /// Its readings got through 90% of `asked`, whatever the method and with auth or without: a second that one of them
     /// read is read. `counts`: the sets of kinds that hold every kind that is asked for, by their numbers.
     fn gave(&self, asked: Window, counts: &[bool]) -> bool {
         let whole = u128::from(asked.t_to - asked.t_from);

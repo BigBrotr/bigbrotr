@@ -103,6 +103,7 @@ fn change(e: &Event, seq: u16, noticed_ms: i64) -> PresenceChange {
         created_at: e.created_at,
         id: e.id,
         kind: e.kind,
+        pubkey: Some(e.pubkey),
         seq,
         method: Method::Req,
         noticed_ms,
@@ -472,6 +473,49 @@ async fn an_event_is_where_its_last_change_says() {
     }
 }
 
+// Property: of a copy that is written twice the row that came first stands, whole, on both sides of a merge: what the
+// record says of a past moment does not change. Source of truth: the two writes, by hand. The second one knows the author
+// and an earlier time, as a copy that waited while the same one came again.
+#[tokio::test]
+async fn a_copy_written_twice_is_the_first() {
+    const DAY: i64 = 24 * HOUR;
+    let db = TempDb::without_fsync().await;
+    let relays = relays(&db, 2).await;
+    let e = &synthetic(1)[0];
+    let mut writer = db.writers().await.bulk;
+    let first = PresenceChange {
+        pubkey: None,
+        ..change(e, 0, NOON + 2 * HOUR)
+    };
+    for (number, c, day) in [(1, first, 0), (2, change(e, 0, NOON + HOUR), 3)] {
+        let mut epoch = testkit::epoch(number);
+        epoch.push(copy(e, relays[1], Method::Live, NOON), Seen::New);
+        epoch.push_change(c, relays[0], Access::Anon);
+        testkit::commit(&mut writer, &mut seal(epoch, NOON + 3 * HOUR + day * DAY))
+            .await
+            .unwrap();
+    }
+    let rows = "SELECT count() FROM copy_changes WHERE relay_url_id = 1";
+    assert_eq!(number(&db, rows).await, 2);
+    for when in ["before the merge", "after it"] {
+        let row = "SELECT toString((toDate(f.insert_day), dateDiff('hour', toDateTime64('2026-12-09 12:00:00', 3, 'UTC'), \
+                     f.noticed_at), hex(f.pubkey8))) \
+                   FROM (SELECT min(first) AS f FROM copy_changes WHERE relay_url_id = 1 GROUP BY id)";
+        let row: String = db.clickhouse().query(row).fetch_one().await.unwrap();
+        assert_eq!(row, "('2026-12-09',2,'0000000000000000')", "{when}");
+        for (at_ms, want) in [
+            (NOON + HOUR + HOUR / 2, "not_checked"),
+            (NOON + 3 * HOUR, "found"),
+        ] {
+            let (said, ..) = answer(&db, 0, e, at_ms).await.unwrap();
+            assert_eq!(said, want, "{when}, at {at_ms}");
+        }
+        let merge = "OPTIMIZE TABLE copy_changes FINAL";
+        db.clickhouse().query(merge).execute().await.unwrap();
+    }
+    assert_eq!(number(&db, rows).await, 1);
+}
+
 // Property: what a start reads back is what was written: each stretch once, as far as it got, and what live heard. A row
 // written again as its reading goes on replaces the one before. Source of truth: the readings of the test.
 #[tokio::test]
@@ -567,7 +611,7 @@ async fn a_day_with_provenance_off_proves_nothing() {
 }
 
 // Property: what a relay has is, for each event of the window, its last change, by `created_at` and id: when it was
-// noticed first, `auth` only when no row of it came without a login, and announced only when no row of it was served; an
+// noticed first, `auth` only when no row of it came without auth, and announced only when no row of it was served; an
 // import and another relay say nothing of it, in parts that no merge has joined. Only the rows of the relay leave
 // ClickHouse. Source of truth: the same rows judged one by one here.
 #[tokio::test]
@@ -621,7 +665,7 @@ async fn what_a_relay_has_is_the_last_change_of_each_event() {
                 };
                 format!(
                     "({}, unhex('{}'), {relay}, {seq}, '{method}', {is_auth}, {run}, \
-                     fromUnixTimestamp64Milli({NOON} + {ms}), 20796, {})",
+                     (20796, fromUnixTimestamp64Milli({NOON} + {ms}), ''), {})",
                     at(n),
                     hex::encode(id(n)),
                     kind(n)
@@ -630,7 +674,7 @@ async fn what_a_relay_has_is_the_last_change_of_each_event() {
             .collect();
         let sql = format!(
             "INSERT INTO copy_changes \
-             (created_at, id, relay_url_id, change_number, method, with_login, import_id, noticed_at, insert_day, kind) VALUES {}",
+             (created_at, id, relay_url_id, change_number, method, with_auth, import_id, first, kind) VALUES {}",
             values.join(", ")
         );
         db.clickhouse().query(&sql).execute().await.unwrap();

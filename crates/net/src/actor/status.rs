@@ -52,7 +52,7 @@ impl Socket {
 /// Why the live part has no live socket and dials none until a probe of the relay passes: the relay refuses what live asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoLive {
-    /// It lets nobody read without a login, or not this key.
+    /// It lets nobody read without auth, or not this key.
     AuthRequired,
     /// It closed the last live `REQ` with `blocked:`, on the open filter, the only one that the kind levels ask (the same
     /// rule). One answer can be of the moment: collect stores none, so a new start asks again.
@@ -174,7 +174,7 @@ pub struct Status {
     pub credit_bytes: u64,
     /// The last probe flagged the relay `broad filters refused`; `None` before a probe gave a result.
     pub broad_filters_refused: Option<bool>,
-    /// The relay refused to be read without a login: the last live `REQ` of each filter, or step 1 of the last probe.
+    /// The relay refused to be read without auth: the last live `REQ` of each filter, or step 1 of the last probe.
     /// `None` before either said something.
     pub auth_required: Option<bool>,
     /// `None`: the live part has its socket, or goes for one.
@@ -182,7 +182,7 @@ pub struct Status {
     /// The relay ignores `limit:0` (`Ctx::limit_zero_ignored`): each live `REQ` to it asks from now, so live misses the
     /// events that come late, and the daily walk brings them (#recent-walk).
     pub limit_zero_ignored: bool,
-    /// Since when live reads the relay with no break and no login: a live subscription with no `since` is open that the
+    /// Since when live reads the relay with no break and no auth: a live subscription with no `since` is open that the
     /// relay answered with its `EOSE`, on a socket that is not authenticated, and no recovery is left to ask. `None` in
     /// every other case. Also a renewal is a break: an event that comes late between its `CLOSE` and its `REQ` is in no
     /// recovery.

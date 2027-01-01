@@ -153,7 +153,7 @@ enum Carved {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Login {
+enum Auth {
     /// The relay took it.
     Yes,
     No,
@@ -369,42 +369,42 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.nip42 = Nip42::default();
     }
 
-    /// The one login of the socket, after the relay asked for it. Every other frame is read past until its `OK`.
-    async fn login(&mut self) -> Login {
+    /// The one auth (NIP-42) of the socket, after the relay asked for it. Every other frame is read past until its `OK`.
+    async fn authenticate(&mut self) -> Auth {
         let Some(identity) = self.ctx.shared.auth.as_ref() else {
-            return Login::No;
+            return Auth::No;
         };
         let Some(signer) = identity.signer() else {
             if !self.nip42.can_answer() {
-                return Login::No;
+                return Auth::No;
             }
             self.ctx.own.unsigned();
-            return Login::Untold;
+            return Auth::Untold;
         };
         let Some(mut socket) = self.socket.take() else {
-            return Login::No;
+            return Auth::No;
         };
         let now_ms = self.ctx.shared.clock.unix_ms();
         let Some(frame) = self.nip42.answer(signer, &self.ctx.url, now_ms) else {
             self.keep(socket);
-            return Login::No;
+            return Auth::No;
         };
         if write(&mut socket, Message::text(frame)).await.is_err() {
-            return Login::No;
+            return Auth::No;
         }
         let mut deadline = self.ctx.shared.clock.now() + auth::OK_WAIT;
         while self.nip42.waits() {
             match self.read(&mut socket, None, &mut None, &mut deadline).await {
                 Read::Text(..) => {}
                 Read::Silent => break,
-                Read::NoCredit | Read::Stopped => return Login::Untold,
-                Read::Closed | Read::Limit | Read::Unsent(_) => return Login::No,
+                Read::NoCredit | Read::Stopped => return Auth::Untold,
+                Read::Closed | Read::Limit | Read::Unsent(_) => return Auth::No,
             }
         }
         self.keep(socket);
         match self.nip42.accepted() {
-            true => Login::Yes,
-            false => Login::No,
+            true => Auth::Yes,
+            false => Auth::No,
         }
     }
 
@@ -492,7 +492,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     broken = None;
                     rule.answered();
                 }
-                Answer::Halt(reason) if !reason.wants_login() => break Some(reason),
+                Answer::Halt(reason) if !reason.wants_auth() => break Some(reason),
                 Answer::Broken(reason) | Answer::Halt(reason) => {
                     broken = Some(reason);
                     rule.broken();
@@ -784,7 +784,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             .ctx
             .refused(&refused::Answer::Closed { message, params })
             .await;
-        match is_refusal || word.wants_login() {
+        match is_refusal || word.wants_auth() {
             true => Answer::Halt(Reason::Said(word)),
             false => Answer::Broken(Reason::Said(word)),
         }

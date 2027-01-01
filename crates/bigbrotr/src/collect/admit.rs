@@ -915,6 +915,7 @@ impl Stage {
         let how = by.decided(seen);
         let e = p.copy.event();
         let (relay, id, at, kind) = (p.copy.relay(), e.id, e.created_at, e.kind);
+        let pubkey = e.pubkey;
         self.shares.copy(
             relay,
             &id,
@@ -941,7 +942,11 @@ impl Stage {
         self.tally.copy(now, p.copy.recv_ms(), how);
         if let Of::Past(of) = p.of {
             let is_new = seen == Seen::New;
-            let came = if is_new { How::New } else { How::Served };
+            let came = if is_new {
+                How::New
+            } else {
+                How::Served(pubkey)
+            };
             self.readings
                 .came(of, (at, id), kind, came, p.copy.recv_ms());
             if !is_new {

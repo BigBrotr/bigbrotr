@@ -1563,7 +1563,7 @@ fn copies(row: &Journal, of: impl Fn(&epoch_journal::Entry) -> bool) -> usize {
         .entries
         .iter()
         .filter(|e| e.has_relay() && of(e))
-        .map(|e| (e.id, e.relay_url_id, e.method, e.with_login))
+        .map(|e| (e.id, e.relay_url_id, e.method, e.with_auth))
         .collect();
     of.len()
 }

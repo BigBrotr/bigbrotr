@@ -410,7 +410,7 @@ pub enum Proof {
 pub struct ProofChange {
     /// `neg`: the relay lists the id and did not give the event.
     pub method: Method,
-    pub with_login: bool,
+    pub with_auth: bool,
     /// The import run that brought it; null for this installation.
     pub import_id: Option<u16>,
     pub noticed_ms: i64,
@@ -418,7 +418,7 @@ pub struct ProofChange {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProofReading {
-    pub with_login: bool,
+    pub with_auth: bool,
     pub started_ms: i64,
     pub ended_ms: i64,
     /// The `created_at` that it asked for, `[created_from, created_to)`.

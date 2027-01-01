@@ -216,7 +216,7 @@ async fn identity_until_aliases() {
     let raw: Vec<(String, u64)> = db
         .clickhouse()
         .query(
-            "SELECT r.url, count() FROM (SELECT DISTINCT id, relay_url_id, change_number, method, with_login, import_id FROM copy_changes) AS s \
+            "SELECT r.url, count() FROM (SELECT DISTINCT id, relay_url_id, change_number, method, with_auth, import_id FROM copy_changes) AS s \
              JOIN relay_urls AS r ON r.id = s.relay_url_id GROUP BY r.url ORDER BY r.url",
         )
         .fetch_all()

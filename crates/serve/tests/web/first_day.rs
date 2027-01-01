@@ -90,8 +90,8 @@ pub(crate) async fn first_hour() -> TempDb {
     );
     ch(&db, &log).await;
     let sighted = format!(
-        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
-         SELECT created_at, id, 1, 'live', now64(3), {D}, kind FROM events"
+        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) \
+         SELECT created_at, id, 1, 'live', ({D}, now64(3), ''), kind FROM events"
     );
     ch(&db, &sighted).await;
     recorded::located(&db).await;

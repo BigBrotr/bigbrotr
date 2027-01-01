@@ -6,7 +6,9 @@ use bigbrotr_core::Access;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::policy::Removed;
 use bigbrotr_core::verify::{self, Admitted, Reject, admit};
-use bigbrotr_core::{Event, EventId, Kind, KindPolicy, Level, Method, Received, RelayId, parse};
+use bigbrotr_core::{
+    Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, parse,
+};
 use bigbrotr_store::ops::prune::Poorer;
 use bigbrotr_store::writer::{Block, PresenceChange};
 
@@ -65,7 +67,7 @@ impl Row {
 /// Gives `block` a copy of an event on `relay`, the placeholder relay of its source.
 pub(super) fn push_placeholder(
     block: &mut Block,
-    (id, created_at, kind): (EventId, u64, Kind),
+    (id, created_at, kind, pubkey): (EventId, u64, Kind, PubKey),
     relay: RelayId,
     noticed_ms: i64,
 ) {
@@ -73,6 +75,7 @@ pub(super) fn push_placeholder(
         created_at,
         id,
         kind,
+        pubkey: Some(pubkey),
         seq: 0,
         method: Method::Import,
         noticed_ms,

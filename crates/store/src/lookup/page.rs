@@ -91,7 +91,7 @@ fn each_once(words: &[PresenceWord]) -> Vec<&'static str> {
 pub(super) struct Row {
     relay: String,
     pub(super) method: String,
-    with_login: bool,
+    with_auth: bool,
     pub(super) import_id: Option<u16>,
     pub(super) first_seen_ms: i64,
     delay_ms: Option<i64>,
@@ -205,11 +205,11 @@ impl WordRow {
 pub(super) async fn seen(reads: &Reads<'_>, id: &str) -> Result<Vec<Row>, Error> {
     reads
         .query(&format!(
-            "SELECT relay, method, with_login, import_id, toUnixTimestamp64Milli(min(noticed_at)) AS first_seen_ms, \
+            "SELECT relay, method, with_auth, import_id, toUnixTimestamp64Milli(min(noticed_at)) AS first_seen_ms, \
                     argMin(tuple(delay_ms), (noticed_at, url != relay, url)).1 AS delay_ms, \
                     argMin(url, (noticed_at, url != relay, url)) AS address \
-             FROM {} WHERE state != 'not_found' GROUP BY relay, method, with_login, import_id \
-             ORDER BY first_seen_ms, relay, method, with_login, import_id",
+             FROM {} WHERE state != 'not_found' GROUP BY relay, method, with_auth, import_id \
+             ORDER BY first_seen_ms, relay, method, with_auth, import_id",
             view("bb.copy_changes_of", &[("id", &format!("'{id}'"))])
         ))
         .fetch_all()
@@ -459,7 +459,7 @@ fn items(sightings: &Sightings<'_>, page: &[&Answer]) -> Result<Vec<EventRelay>,
     let sighting = |r: &&Row| -> Result<RelaySighting, LookupError> {
         Ok(RelaySighting {
             method: method(&r.method)?,
-            access: Access::of_login(r.with_login),
+            access: Access::of_auth(r.with_auth),
             import_id: r.import_id,
             first_seen_ms: r.first_seen_ms,
             delay_ms: r.delay_ms,

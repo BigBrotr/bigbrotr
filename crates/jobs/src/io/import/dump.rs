@@ -184,7 +184,7 @@ impl Lines {
             match row {
                 Ok(row) => {
                     let e = row.push(&mut block, &mut tally);
-                    let of = (e.id, e.created_at, e.kind);
+                    let of = (e.id, e.created_at, e.kind, e.pubkey);
                     push_placeholder(&mut block, of, relay, noticed_ms);
                 }
                 Err((why, raw)) => {

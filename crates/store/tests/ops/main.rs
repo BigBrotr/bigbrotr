@@ -56,8 +56,8 @@ pub const SHARE_8GB: u64 = clickhouse_part(8);
 /// 21.44 GB.
 pub const SHARE_32GB: u64 = clickhouse_part(32);
 
-/// The columns of a copy that this installation saw appear without a login, for one planted with SQL: the others are 0.
-pub const COPY: &str = "(created_at, id, relay_url_id, method, noticed_at, insert_day, kind)";
+/// The columns of a copy that this installation saw appear without auth, for one planted with SQL: the others are 0.
+pub const COPY: &str = "(created_at, id, relay_url_id, method, first, kind)";
 
 fn policy() -> &'static KindPolicy {
     static POLICY: OnceLock<KindPolicy> = OnceLock::new();

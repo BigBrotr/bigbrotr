@@ -1193,6 +1193,7 @@ pub fn announced(id: KnownId, noticed_ms: i64) -> PresenceChange {
         created_at: id.created_at(),
         id: id.id(),
         kind: id.kind(),
+        pubkey: None,
         seq: 0,
         method: Method::Neg,
         noticed_ms,

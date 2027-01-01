@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::thread;
 
 use bigbrotr_core::reading::{End, Reason};
-use bigbrotr_core::{Access, EventId, Kind, KindRuns, Window};
+use bigbrotr_core::{Access, EventId, Kind, KindRuns, PubKey, Window};
 use bigbrotr_net::by_id::{self, ById};
 use bigbrotr_net::reading::{self, EVENTS, Fate, Question, Reading};
 use bigbrotr_store::presence::{Copy, Place};
@@ -440,7 +440,7 @@ impl Run<'_> {
     fn came(&mut self, past: &mut Past, e: &Event) {
         let place = (e.created_at, e.id);
         let how = match self.record.copies.contains_key(&place) {
-            true => How::Served,
+            true => How::Served(PubKey([1; 32])),
             false => How::New,
         };
         past.came(place, Kind(1), how, ms(self.t));

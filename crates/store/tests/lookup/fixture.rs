@@ -98,7 +98,7 @@ impl Sg {
 pub(crate) struct Rd {
     pub(crate) relay: u32,
     pub(crate) looks_at: &'static str,
-    pub(crate) with_login: bool,
+    pub(crate) with_auth: bool,
     /// The ids that the relay listed; `None`: it gave no list.
     pub(crate) listed: Option<u32>,
     /// The runs of the kinds that were asked.
@@ -122,7 +122,7 @@ impl Rd {
         Rd {
             relay,
             looks_at: "past",
-            with_login: false,
+            with_auth: false,
             listed: None,
             kinds: vec![(0, u16::MAX)],
             t_from,
@@ -181,7 +181,7 @@ fn insert_readings(all: &[Rd]) -> String {
             r.relay,
             ms(r.started),
             r.looks_at,
-            r.with_login,
+            r.with_auth,
             kinds.join(", "),
             r.t_from,
             r.t_to,
@@ -198,7 +198,7 @@ fn insert_readings(all: &[Rd]) -> String {
     };
     let rows: Vec<String> = all.iter().map(row).collect();
     format!(
-        "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome, \
+        "INSERT INTO readings (relay_url_id, started_at, looks_at, with_auth, kinds, created_from, created_to, read_back_to, ended_at, outcome, \
          reason, events_received, copies_compared, events_rejected, ids_not_given, listed, insert_day) VALUES {}",
         rows.join(", ")
     )
@@ -322,26 +322,25 @@ impl Rec {
                 .sightings
                 .iter()
                 .map(|s| {
-                    let (method, with_login) = match s.method.strip_suffix("_auth") {
+                    let (method, with_auth) = match s.method.strip_suffix("_auth") {
                         Some(method) => (method, true),
                         None => (s.method, false),
                     };
                     format!(
-                        "({}, unhex('{}'), {}, {}, '{method}', {with_login}, {}, {}, {}, {})",
+                        "({}, unhex('{}'), {}, {}, '{method}', {with_auth}, {}, ({}, {}, ''), {})",
                         s.created_at,
                         s.id,
                         s.relay,
                         s.seq,
                         s.import_id,
-                        ms(s.noticed_at),
                         s.insert_day,
+                        ms(s.noticed_at),
                         s.kind
                     )
                 })
                 .collect();
             out.push(format!(
-                "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, with_login, import_id, noticed_at, \
-                 insert_day, kind) VALUES {}",
+                "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, with_auth, import_id, first, kind) VALUES {}",
                 rows.join(", ")
             ));
         }

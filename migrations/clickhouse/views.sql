@@ -90,7 +90,7 @@ CREATE OR REPLACE VIEW bb.copy_changes (
   change_number UInt16     COMMENT '0: the event was found at the URL; each change after it adds one.',
   state      String        COMMENT 'The state of the copy since this change: found, not_found or found_again.',
   method     String        COMMENT 'How it was noticed: live as it came, req by a reading, neg by its id in a list of the relay (NIP-77) with no event given, import by an import. A change that was noticed in two ways has two rows.',
-  with_login Bool          COMMENT 'Whether it was noticed after a login (NIP-42).',
+  with_auth Bool          COMMENT 'Whether it was noticed after auth (NIP-42).',
   import_id  Nullable(UInt16) COMMENT 'The import that brought the row; NULL for what this installation noticed.',
   noticed_at DateTime64(3) COMMENT 'When it was noticed first, UTC milliseconds. The change itself can be older: bb.readings says when nobody looked.',
   insert_day Date          COMMENT 'The UTC day on which the first such row entered.'
@@ -98,13 +98,13 @@ CREATE OR REPLACE VIEW bb.copy_changes (
 -- grouped by numbers, and the names joined after it: a group with a text takes twice the CPU and spills sooner
 SELECT lower(hex(g.id)) AS id, g.created_at AS created_at, g.kind AS kind, r.relay AS relay, r.url AS url, g.change_number AS change_number,
        multiIf(g.change_number = 0, 'found', g.change_number % 2 = 1, 'not_found', 'found_again') AS state,
-       toString(g.method) AS method, g.with_login AS with_login,
+       toString(g.method) AS method, g.with_auth AS with_auth,
        nullIf(g.import_id, 0) AS import_id, CAST(g.noticed_at AS DateTime64(3)) AS noticed_at, toDate(g.insert_day) AS insert_day
 FROM (SELECT p.created_at AS created_at, p.id AS id, p.relay_url_id AS relay_url_id, p.change_number AS change_number, p.method AS method,
-             p.with_login AS with_login, p.import_id AS import_id, CAST(any(p.kind) AS UInt16) AS kind, min(p.noticed_at) AS noticed_at,
-             min(p.insert_day) AS insert_day
+             p.with_auth AS with_auth, p.import_id AS import_id, CAST(any(p.kind) AS UInt16) AS kind, min(p.first) AS f,
+             f.noticed_at AS noticed_at, f.insert_day AS insert_day
       FROM bigbrotr.copy_changes AS p
-      GROUP BY p.created_at, p.id, p.relay_url_id, p.change_number, p.method, p.with_login, p.import_id) AS g
+      GROUP BY p.created_at, p.id, p.relay_url_id, p.change_number, p.method, p.with_auth, p.import_id) AS g
 INNER JOIN bigbrotr.relay_names AS r USING (relay_url_id)
 COMMENT 'One row for each time that a copy, one event at one URL of a relay, was found, not found any more, or found again, by how that was noticed. What is known of it at some moment is bb.copy_at. Slow: give a kind and a created_at range; one event is bb.copy_changes_of. Exact: grouped by the key.';
 
@@ -164,7 +164,7 @@ CREATE OR REPLACE VIEW bb.readings (
   started_at   DateTime64(3)                 COMMENT 'When the reading began, UTC milliseconds.',
   ended_at     DateTime64(3)                 COMMENT 'When it ended, or the last time that it was written while it went on.',
   looks_at     String                        COMMENT 'live: it heard what came from started_at to ended_at; past: it asked for a time of created_at.',
-  with_login   Bool                          COMMENT 'Whether it was done after a login (NIP-42).',
+  with_auth   Bool                          COMMENT 'Whether it was done after auth (NIP-42).',
   kinds        Array(Tuple(first UInt16, last UInt16)) COMMENT 'The kinds that were asked, as runs (first, last), both included.',
   created_from Nullable(UInt64)              COMMENT 'past: start of the created_at that was asked, included, Unix seconds.',
   created_to   Nullable(UInt64)              COMMENT 'past: its end, excluded.',
@@ -182,7 +182,7 @@ CREATE OR REPLACE VIEW bb.readings (
   bytes_received  UInt64                     COMMENT 'Bytes received.'
 ) AS
 SELECT r.url AS url, s.relay_url_id AS relay_url_id, s.started_at AS started_at, s.ended_at AS ended_at, toString(s.looks_at) AS looks_at,
-       s.with_login AS with_login, CAST(s.kinds, 'Array(Tuple(first UInt16, last UInt16))') AS kinds,
+       s.with_auth AS with_auth, CAST(s.kinds, 'Array(Tuple(first UInt16, last UInt16))') AS kinds,
        if(s.looks_at = 'live', NULL, s.created_from) AS created_from, if(s.looks_at = 'live', NULL, s.created_to) AS created_to,
        if(s.looks_at = 'live', NULL, s.read_back_to) AS read_back_to, s.incomplete_created_at AS incomplete_created_at,
        s.listed AS listed, s.outcome AS outcome, nullIf(toString(s.reason), '') AS reason, s.events_received AS events_received,
@@ -680,8 +680,8 @@ WITH
                 max(if(state = 'running', toDateTime64('2299-12-31 00:00:00', 3, 'UTC'), updated)) AS ended
          FROM bigbrotr.prune_log FINAL
          WHERE what IN ('months', 'provenance', 'keep') GROUP BY m)) AS removed
-SELECT relay_url_id, started_at, with_login, kinds, piece.1 AS created_from, piece.2 AS created_to, incomplete_created_at
-FROM (SELECT relay_url_id, started_at, with_login, kinds, incomplete_created_at, read_back_to AS a,
+SELECT relay_url_id, started_at, with_auth, kinds, piece.1 AS created_from, piece.2 AS created_to, incomplete_created_at
+FROM (SELECT relay_url_id, started_at, with_auth, kinds, incomplete_created_at, read_back_to AS a,
              least(created_to, toUInt64(toUnixTimestamp(started_at)) + 1) AS b,
              arrayFilter(x -> x.3 >= started_at AND x.2 > a AND x.1 < b, removed) AS cuts
       FROM bigbrotr.readings FINAL
@@ -700,14 +700,14 @@ WITH
              FROM bigbrotr.read_pieces
              WHERE relay_url_id IN (SELECT relay_url_id FROM bigbrotr.relay_names
                              WHERE relay IN (SELECT relay FROM bigbrotr.relay_names WHERE url = {relay:String}))
-               AND with_login = {with_login:Bool}),
+               AND with_auth = {with_auth:Bool}),
   -- a piece that starts after every earlier end starts a new stretch
   ordered AS (SELECT *, max(b) OVER (PARTITION BY asked ORDER BY a, b ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS reach
               FROM pieces)
 SELECT min(a) AS created_from, max(b) AS created_to, CAST(asked, 'Array(Tuple(first UInt16, last UInt16))') AS kinds, uniqExact(relay_url_id, started_at) AS readings
 FROM (SELECT *, countIf(a > reach) OVER (PARTITION BY asked ORDER BY a, b ROWS UNBOUNDED PRECEDING) AS stretch FROM ordered)
 GROUP BY asked, stretch
-COMMENT 'The stretches of created_at that readings of the relay {relay} got through, by login and the kinds that they asked. An event of such a time and kind that bb.copy_changes does not name was not found when it was read, but for one whose id the relay listed and that it did not give (ids_not_given of bb.readings). A month that an operator removed counts again from the next reading on.';
+COMMENT 'The stretches of created_at that readings of the relay {relay} got through, with auth or without, by the kinds that they asked. An event of such a time and kind that bb.copy_changes does not name was not found when it was read, but for one whose id the relay listed and that it did not give (ids_not_given of bb.readings). A month that an operator removed counts again from the next reading on.';
 
 CREATE OR REPLACE VIEW bb.copy_changes_of (
   id         String           COMMENT 'Event id, lower-case hex.',
@@ -716,7 +716,7 @@ CREATE OR REPLACE VIEW bb.copy_changes_of (
   change_number UInt16        COMMENT '0: the event was found at the URL; each change after it adds one.',
   state      String        COMMENT 'The state of the copy since this change: found, not_found or found_again.',
   method     String           COMMENT 'live, req, neg (the relay lists the id and did not give the event) or import.',
-  with_login Bool             COMMENT 'Whether it was noticed after a login (NIP-42).',
+  with_auth Bool             COMMENT 'Whether it was noticed after auth (NIP-42).',
   import_id  Nullable(UInt16) COMMENT 'The import that brought the row; NULL for what this installation noticed.',
   noticed_at DateTime64(3)    COMMENT 'When it was noticed first, UTC milliseconds.',
   delay_ms   Nullable(Int64)  COMMENT 'noticed_at - created_at in milliseconds, for an event that first came live here; else NULL.'
@@ -725,16 +725,16 @@ WITH loc AS (SELECT created_at FROM bigbrotr.id_index
              WHERE id8 = substring(unhex({id:String}), 1, 8))   -- every id8 match: prefixes collide
 SELECT lower({id:String}) AS id, r.relay AS relay, r.url AS url, g.change_number AS change_number,
        multiIf(g.change_number = 0, 'found', g.change_number % 2 = 1, 'not_found', 'found_again') AS state,
-       toString(g.method) AS method, g.with_login AS with_login, nullIf(g.import_id, 0) AS import_id,
+       toString(g.method) AS method, g.with_auth AS with_auth, nullIf(g.import_id, 0) AS import_id,
        CAST(g.noticed_at AS DateTime64(3)) AS noticed_at,
        -- a created_at from year 10000 on has no delay that fits: NULL
        if(g.method = 'live' AND g.change_number = 0 AND g.created_at < 253402300800,
           toUnixTimestamp64Milli(g.noticed_at) - toInt64(g.created_at) * 1000, NULL) AS delay_ms
-FROM (SELECT p.relay_url_id AS relay_url_id, p.change_number AS change_number, p.method AS method, p.with_login AS with_login,
-             p.import_id AS import_id, any(p.created_at) AS created_at, min(p.noticed_at) AS noticed_at
+FROM (SELECT p.relay_url_id AS relay_url_id, p.change_number AS change_number, p.method AS method, p.with_auth AS with_auth,
+             p.import_id AS import_id, any(p.created_at) AS created_at, min(p.first).noticed_at AS noticed_at
       FROM bigbrotr.copy_changes AS p
       WHERE p.created_at IN (SELECT created_at FROM loc) AND p.id = unhex({id:String})
-      GROUP BY p.relay_url_id, p.change_number, p.method, p.with_login, p.import_id) AS g
+      GROUP BY p.relay_url_id, p.change_number, p.method, p.with_auth, p.import_id) AS g
 INNER JOIN bigbrotr.relay_names AS r USING (relay_url_id)
 COMMENT 'Where the event {id} was found, and where it was not found any more, URL by URL. No row when provenance was off: config_log tells not recorded from no relay.';
 
@@ -1010,18 +1010,18 @@ WITH
   -- it removes, so a row that is still here was written after it; beside one that runs only those written after its day
   -- count.
   changes AS (SELECT dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(relay_url_id), relay_url_id) AS relay_id,
-                     relay_url_id, change_number, import_id, method, with_login,
-                     CAST(min(p.noticed_at) AS DateTime64(3)) AS noticed
+                     relay_url_id, change_number, import_id, method, with_auth,
+                     min(p.first) AS f, CAST(f.noticed_at AS DateTime64(3)) AS noticed
               FROM bigbrotr.copy_changes AS p
               WHERE created_at = ca AND id = eid AND known = 1
-              GROUP BY relay_url_id, change_number, import_id, method, with_login
-              HAVING noticed <= t AND min(p.insert_day) > removal.2),
-  -- each change once, with the way that says most: one with the event, then one that needs no login; whether it is the
+              GROUP BY relay_url_id, change_number, import_id, method, with_auth
+              HAVING noticed <= t AND f.insert_day > removal.2),
+  -- each change once, with the way that says most: one with the event, then one that needs no auth; whether it is the
   -- last one of its URL by this installation or by one import; and whether its word counts
   steps AS (SELECT relay_id, relay_url_id, import_id, change_number, change_number % 2 = 0 AS is_found, min(noticed) AS first,
                    max(noticed) AS changed,
-                   argMin((toString(method), with_login, nullIf(import_id, 0), toUnixTimestamp64Milli(noticed), noticed),
-                          (method = 'neg', with_login, noticed)) AS best,
+                   argMin((toString(method), with_auth, nullIf(import_id, 0), toUnixTimestamp64Milli(noticed), noticed),
+                          (method = 'neg', with_auth, noticed)) AS best,
                    change_number = max(change_number) OVER (PARTITION BY relay_url_id, import_id) AS is_last,
                    import_id = 0 OR min(import_id) OVER (PARTITION BY relay_id) > 0 AS counts
             FROM changes GROUP BY relay_id, relay_url_id, import_id, change_number),
@@ -1056,7 +1056,7 @@ WITH
   repl AND (winner > version
             OR winner != version
                AND (ca > (toUInt64(event.8) + 2) * 86400
-                    OR (SELECT count() FROM bigbrotr.copy_changes
+                    OR (SELECT count() FROM bigbrotr.copy_changes FINAL
                         WHERE repl AND created_at = ca AND id = eid AND change_number % 2 = 0
                           AND ca > toUInt64(toUnixTimestamp(noticed_at)) + 86400 AND relay_url_id NOT IN (SELECT id FROM bigbrotr.relay_urls WHERE network = 'import')) > 0)) AS replaced,
   -- a relay gives the newest version alone, so its silence says nothing of a version that the record knows to be
@@ -1084,10 +1084,10 @@ WITH
                       AND insert_day NOT IN (SELECT off FROM bigbrotr.off_days)
                       -- an id that the relay listed and whose event it did not give has no row when the record did not hold it yet
                       AND (ids_not_given = 0 OR event.8 BETWEEN 1 AND toUInt16(toDate(started_at, 'UTC')) - 1)
-                      -- a copy that only a login gets, or of which the relay only lists the id: a reading without a login, or
+                      -- a copy that only auth gets, or of which the relay only lists the id: a reading without auth, or
                       -- without a list, is silent on it
-                      AND (with_login OR NOT g.has.1.2) AND (listed IS NOT NULL OR g.has.1.1 != 'neg') AS proves,
-                    (with_login, toUnixTimestamp64Milli(started_at), toUnixTimestamp64Milli(ended_at), created_from, created_to,
+                      AND (with_auth OR NOT g.has.1.2) AND (listed IS NOT NULL OR g.has.1.1 != 'neg') AS proves,
+                    (with_auth, toUnixTimestamp64Milli(started_at), toUnixTimestamp64Milli(ended_at), created_from, created_to,
                      read_back_to, listed, toString(outcome), toString(reason)) AS row
              FROM (SELECT *, dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(relay_url_id), relay_url_id) AS relay_id
                    FROM bigbrotr.readings FINAL
@@ -1099,8 +1099,8 @@ WITH
                    countIf(is_read) AS reads, argMaxIf(row, started_at, is_read) AS last_read,
                    countIf(is_refused AND NOT is_read) AS refusals, argMaxIf(row, started_at, is_refused AND NOT is_read) AS refused
             FROM looked GROUP BY relay_id),
-  'Tuple(change Tuple(method String, with_login Bool, import_id Nullable(UInt16), noticed_ms Int64))' AS change_json,
-  'Tuple(reading Tuple(with_login Bool, started_ms Int64, ended_ms Int64, created_from UInt64, created_to UInt64, read_back_to UInt64, listed Nullable(UInt32), outcome String, reason String))'
+  'Tuple(change Tuple(method String, with_auth Bool, import_id Nullable(UInt16), noticed_ms Int64))' AS change_json,
+  'Tuple(reading Tuple(with_auth Bool, started_ms Int64, ended_ms Int64, created_from UInt64, created_to UInt64, read_back_to UInt64, listed Nullable(UInt32), outcome String, reason String))'
     AS reading_json,
   -- the fact that stands beside a copy that was not found any more at this instant
   w -> multiIf(replaced, 'superseded', deleted OR hasAny(forgetting, [0, u.relay_id]), 'deleted',
@@ -1111,7 +1111,7 @@ WITH
           notEmpty(g.lost.1.1) AND (empty(g.has.1.1) OR g.lost.2 > last_found), 'no_longer_found',
           is_missed, 'not_found', 'not_checked') AS state,
   if(state = 'no_longer_found', g.lost.1, g.has.1) AS shown
-SELECT lower({id:String}) AS id, u.url AS relay, state, state = 'found' AND g.has.1.1 = 'neg' AS id_only,
+SELECT lower({id:String}) AS id, u.url AS relay, state, toBool(state = 'found' AND g.has.1.1 = 'neg') AS id_only,
        multiIf(state != 'not_checked', NULL, removed > 0, 'removed', f.reads > 0, 'not_provable',
                f.refusals > 0, 'refused', 'not_asked') AS reason,
        multiIf(state = 'no_longer_found', shown.5, state = 'not_found', f.missed.1, NULL) AS not_found_at,
@@ -1234,10 +1234,10 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'Which events have this single-letter tag with this value?',
    'ms up to 100 authors; with more it reads the kinds and months of the events',
    'SELECT kind, count() AS events FROM bb.tagged(name = ''t'', value = ''bitcoin'') GROUP BY kind ORDER BY events DESC'),
-  ('bb.coverage', 'lookup', 'relay String, with_login Bool',
+  ('bb.coverage', 'lookup', 'relay String, with_auth Bool',
    'Which stretches of created_at did the readings of this relay get through?',
    'ms: the readings of one relay',
-   'SELECT created_from, created_to, kinds, readings FROM bb.coverage(relay = ''wss://relay.damus.io'', with_login = false) ORDER BY created_from'),
+   'SELECT created_from, created_to, kinds, readings FROM bb.coverage(relay = ''wss://relay.damus.io'', with_auth = false) ORDER BY created_from'),
   ('bb.author_kinds', 'statistics', NULL,
    'How many events of each kind does each key have, and since when?',
    'seconds: one row per key and kind',

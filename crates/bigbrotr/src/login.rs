@@ -65,7 +65,7 @@ pub(crate) fn clickhouse(
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<Option<String>, Refused> {
     let user = user.name();
-    with_login(env, "BIGBROTR_CLICKHOUSE_URL", "ch", |login| {
+    with_auth(env, "BIGBROTR_CLICKHOUSE_URL", "ch", |login| {
         login.is_none().then_some(user)
     })
 }
@@ -95,13 +95,13 @@ fn first_of(users: &[User], env: &impl Fn(&str) -> Option<String>) -> Option<Str
 /// `BIGBROTR_POSTGRES_URL` of `env`, with its password when it names a user of the installation and no password.
 pub(crate) fn postgres(env: &impl Fn(&str) -> Option<String>) -> Result<Option<String>, Refused> {
     let user = |login: Option<&str>| POSTGRES.into_iter().find(|user| login == Some(*user));
-    with_login(env, "BIGBROTR_POSTGRES_URL", "pg", user)
+    with_auth(env, "BIGBROTR_POSTGRES_URL", "pg", user)
 }
 
 /// The URL of `variable`. `user`: whose password a URL with this login, as the release Compose file writes it, gets from
 /// the file `<engine>_<user>`; `None`: the URL holds its login. A text that is no URL stays as it is: the engine client
 /// says what is wrong with it.
-fn with_login<'a>(
+fn with_auth<'a>(
     env: &impl Fn(&str) -> Option<String>,
     variable: &str,
     engine: &str,

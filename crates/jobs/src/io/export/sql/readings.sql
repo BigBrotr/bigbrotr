@@ -18,7 +18,7 @@ SELECT
   r.started_at AS started_at,
   r.ended_at AS ended_at,
   toString(r.looks_at) AS looks_at,
-  r.with_login AS with_login,
+  r.with_auth AS with_auth,
   CAST(r.kinds, 'Array(Tuple(first UInt16, last UInt16))') AS kinds,
   if(r.looks_at = 'live', NULL, r.created_from) AS created_from,
   if(r.looks_at = 'live', NULL, r.created_to) AS created_to,

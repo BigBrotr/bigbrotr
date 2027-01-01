@@ -404,9 +404,9 @@ async fn doors_have_the_budget() {
         .unwrap();
     // of the event and of its month more rows than one, which is the budget that no door fits
     for sql in [
-        "INSERT INTO copy_changes (created_at, kind, id, relay_url_id, method, insert_day, noticed_at) \
-         SELECT created_at, kind, id, 1 + number, 'live', insert_day, toDateTime64(created_at, 3) FROM events, numbers(3) AS n",
-        "INSERT INTO readings (relay_url_id, with_login, looks_at, started_at, ended_at, outcome) \
+        "INSERT INTO copy_changes (created_at, kind, id, relay_url_id, method, first) \
+         SELECT created_at, kind, id, 1 + number, 'live', (insert_day, toDateTime64(created_at, 3), '') FROM events, numbers(3) AS n",
+        "INSERT INTO readings (relay_url_id, with_auth, looks_at, started_at, ended_at, outcome) \
          SELECT 1 + number, false, 'live', 1796000000, 1796000600, 'complete' FROM numbers(3)",
     ] {
         run(&db, sql).await;

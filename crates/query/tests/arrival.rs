@@ -570,9 +570,9 @@ async fn a_batch_that_fills_a_page_with_no_item() {
     run(
         &db,
         &format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
              SELECT created_at, id, if(created_at < {T0} + 2000, 2, 1), 'live', 0, \
-             fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events"
+             ({INS}, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ''), kind FROM events"
         ),
     )
     .await;
@@ -741,8 +741,8 @@ async fn an_item_for_each_body() {
     run(
         &db,
         &format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
-             SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
+             SELECT created_at, id, 1, 'live', 0, ({INS}, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ''), kind \
              FROM events"
         ),
     )

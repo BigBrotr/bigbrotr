@@ -107,7 +107,7 @@ async fn what_a_relay_gives_live() {
     ] {
         db.clickhouse()
             .query(&format!(
-                "INSERT INTO readings (relay_url_id, started_at, ended_at, looks_at, with_login, kinds, outcome, bytes_received, events_received) VALUES \
+                "INSERT INTO readings (relay_url_id, started_at, ended_at, looks_at, with_auth, kinds, outcome, bytes_received, events_received) VALUES \
                  ({relay}, {}, {}, '{method}', false, [(0, 65535)], 'complete', {bytes}, {bytes})",
                 now_s - from * 60,
                 now_s - to * 60

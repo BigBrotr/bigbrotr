@@ -587,9 +587,9 @@ async fn counts_split_wide_hours() {
     // event at the last second that a relay can send. Outside the count: an insert day before and one after.
     let changes = |day: u16, first: u64, step: u64, n: u64| {
         format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, insert_day, kind) \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) \
              SELECT {first} + number * {step}, reinterpretAsFixedString(toUInt256(number + {first} * 1000)), 1, 'live', \
-             {day}, 1 FROM numbers({n})"
+             ({day}, 0, ''), 1 FROM numbers({n})"
         )
     };
     let events = |insert_day: u16, first: u64, n: u64| {

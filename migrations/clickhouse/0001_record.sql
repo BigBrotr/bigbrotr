@@ -56,20 +56,27 @@ CREATE TABLE IF NOT EXISTS copy_changes (
   relay_url_id  UInt32       CODEC(Delta, ZSTD(3)), -- relay_urls.id: the URL that was read
   change_number UInt16       CODEC(ZSTD(1)),        -- 0 found, 1 not found, 2 found again, and so on: written twice, it is one
   method     Enum8('live' = 1, 'req' = 2, 'neg' = 3, 'import' = 4) CODEC(ZSTD(1)), -- neg: the relay lists the id (NIP-77) and did not give the event
-  with_login Bool            CODEC(ZSTD(1)),        -- noticed after a login
+  with_auth  Bool            CODEC(ZSTD(1)),        -- noticed after auth (NIP-42)
   import_id  UInt16          CODEC(ZSTD(1)),        -- 0: this installation; N: imports.id
-  noticed_at SimpleAggregateFunction(min, DateTime64(3)) CODEC(ZSTD(3)),
-  insert_day SimpleAggregateFunction(min, UInt16)        CODEC(ZSTD(1)),
-  kind       SimpleAggregateFunction(any, UInt16)        CODEC(ZSTD(1)),
+  -- Of a key that is written twice the first row stands, whole: with a minimum for each column a merge would put the day of
+  -- one row beside the time of the other, and change what the record says of a past day.
+  first      SimpleAggregateFunction(min, Tuple(
+               insert_day UInt16,
+               noticed_at DateTime64(3),
+               pubkey8    FixedString(8))) CODEC(ZSTD(3)),  -- the first 8 bytes of the pubkey; zeros: only the id was known
+  kind       SimpleAggregateFunction(any, UInt16) CODEC(ZSTD(1)),
+  insert_day UInt16         ALIAS first.insert_day,
+  noticed_at DateTime64(3)  ALIAS first.noticed_at,
+  pubkey8    FixedString(8) ALIAS first.pubkey8,
   state      Enum8('found' = 0, 'not_found' = 1, 'found_again' = 2)
     ALIAS CAST(toInt8(multiIf(change_number = 0, 0, change_number % 2 = 1, 1, 2)), 'Enum8(\'found\' = 0, \'not_found\' = 1, \'found_again\' = 2)'),
-  INDEX insert_day_mm insert_day TYPE minmax GRANULARITY 1,
+  INDEX insert_day_mm first.insert_day TYPE minmax GRANULARITY 1,
   INDEX relay_url_set relay_url_id TYPE set(0) GRANULARITY 1,  -- a read of one URL skips the granules without it
   CONSTRAINT import_has_a_run CHECK (method = 'import') = (import_id != 0)
 ) ENGINE = AggregatingMergeTree
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
-ORDER BY (created_at, id, relay_url_id, change_number, method, with_login, import_id)
+ORDER BY (created_at, id, relay_url_id, change_number, method, with_auth, import_id)
 PRIMARY KEY (created_at, id)
 SETTINGS index_granularity = 2048,           -- collect asks for the relays of single ids
          fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
@@ -85,7 +92,7 @@ CREATE TABLE IF NOT EXISTS readings (
   relay_url_id UInt32 CODEC(Delta, ZSTD(1)),            -- relay_urls.id: the URL that was read
   started_at DateTime64(3) CODEC(Delta, ZSTD(1)),
   looks_at   Enum8('live' = 1, 'past' = 2) CODEC(ZSTD(1)), -- what comes from started_at to ended_at, or a created_at that is asked
-  with_login Bool CODEC(ZSTD(1)),
+  with_auth Bool CODEC(ZSTD(1)),
   kinds      Array(Tuple(UInt16, UInt16)) CODEC(ZSTD(1)), -- the kinds that were asked, as runs [first, last]
   -- past: the created_at that was asked, [created_from, created_to), and down to where all was read; 0 in a live one
   created_from UInt64 CODEC(ZSTD(1)),

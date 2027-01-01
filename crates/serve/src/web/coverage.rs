@@ -610,7 +610,7 @@ fn sql(item: &RelayCoverage) -> Option<String> {
     let is_text = item.relay.contains(['\'', '\\', '…']);
     (!is_text).then(|| {
         format!(
-            "SELECT created_from, created_to, kinds, readings\nFROM bb.coverage(relay = '{}', with_login = false)\nORDER BY created_from",
+            "SELECT created_from, created_to, kinds, readings\nFROM bb.coverage(relay = '{}', with_auth = false)\nORDER BY created_from",
             item.relay
         )
     })

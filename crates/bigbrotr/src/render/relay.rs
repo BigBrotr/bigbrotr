@@ -598,7 +598,7 @@ fn standing(r: &RelayItem) -> Standing<'_> {
         silent_since_ms: r.down_since_ms,
         refused,
         // a socket that is connected again keeps its last error, which says nothing about now
-        login: live.is_some_and(|l| {
+        auth_required: live.is_some_and(|l| {
             let asks = matches!(
                 l.last_error.as_deref(),
                 Some("auth-required" | "restricted")
@@ -741,11 +741,11 @@ fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
         copy_of: doc.alias_of.as_deref(),
         silent_since_ms: doc.down_since_ms,
         refused: doc.refused.since_ms.map(|since| (since, said.as_str())),
-        login: doc.refused.login_ms.is_some(),
+        auth_required: doc.refused.login_ms.is_some(),
         failing: doc.failing,
     };
     let mut says = inert_line(&sentence(&of));
-    let is_unsaid = of.refused.is_none() && !of.login && of.not_asked.is_none();
+    let is_unsaid = of.refused.is_none() && !of.auth_required && of.not_asked.is_none();
     if doc.health.is_none() && doc.state == RelayState::Active && is_unsaid {
         says = format!("{says}: {}", missing::START_CENSUS);
     }

@@ -18,7 +18,7 @@ pub enum OwnFault {
     /// The canary of the census says that the network of this host takes no new connection (`Table::path`). The sockets
     /// that are open go on.
     Path,
-    /// The relay asks for a login, and the clock of the host is wrong, so no `AUTH` goes out (`auth::Identity`).
+    /// The relay asks for auth, and the clock of the host is wrong, so no `AUTH` goes out (`auth::Identity`).
     Clock,
 }
 

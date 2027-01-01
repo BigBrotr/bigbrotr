@@ -107,9 +107,9 @@ async fn scanned(db: &TempDb, n: u64) {
         "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
          SELECT number % 5, unhex(repeat(hex(toUInt8(number % 7)), 32)), 1798761600 + number * 200, \
                 SHA256(toString(number)), unhex(repeat('ab', 64)), [], '', 13, 'full', 20819 FROM numbers(?)",
-        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, kind, noticed_at, insert_day) \
+        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, kind, first) \
          SELECT 1798761600 + number * 200, SHA256(toString(number)), 1, 'live', number % 5, \
-                fromUnixTimestamp64Milli(toInt64(1798761600000 + number * 200000)), 20819 FROM numbers(?)",
+                (20819, fromUnixTimestamp64Milli(toInt64(1798761600000 + number * 200000)), '') FROM numbers(?)",
     ] {
         db.clickhouse()
             .query(insert)

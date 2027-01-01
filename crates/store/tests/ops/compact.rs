@@ -113,8 +113,8 @@ async fn write(db: &TempDb, table: Table, at: u64, from: u64, n: u64) {
              20000 FROM numbers(?, ?)"
         }
         Table::CopyChanges => {
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
-             SELECT ? + number, SHA256(toString(number)), 1, 'req', now64(3), 20000, 1 FROM numbers(?, ?)"
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) \
+             SELECT ? + number, SHA256(toString(number)), 1, 'req', (20000, now64(3), ''), 1 FROM numbers(?, ?)"
         }
     };
     db.clickhouse()

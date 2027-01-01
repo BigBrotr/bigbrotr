@@ -14,8 +14,8 @@ async fn a_first_day() -> (TempDb, Store) {
     let db = TempDb::new().await;
     let loader = format!("GRANT SELECT ON {}.relay_of_url TO canon_loader", db.name());
     let rows = format!(
-        "INSERT INTO copy_changes SELECT 1700000000 + number, toFixedString(toString(number), 32), 1, 'live', 0, \
-         now64(3), 1, 1 FROM numbers({PAIRS})"
+        "INSERT INTO copy_changes SELECT 1700000000 + number, toFixedString(toString(number), 32), 1, 0, 'live', false, 0, \
+         (1, now64(3), ''), 1 FROM numbers({PAIRS})"
     );
     // the user of the dictionary of the relay map (docs/spec/security.md#secrets), which every test makes
     let user = "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'";

@@ -37,7 +37,7 @@ CREATE OR REPLACE MACRO bb.event_by_id(id) AS TABLE
 SELECT e.* FROM bb.events AS e WHERE e.id = lower(id);
 
 CREATE OR REPLACE MACRO bb.copy_changes_of(id) AS TABLE
-SELECT c.id, c.relay, c.url, c.change_number, c.state, c.method, c.with_login, c.import_id, c.noticed_at,
+SELECT c.id, c.relay, c.url, c.change_number, c.state, c.method, c.with_auth, c.import_id, c.noticed_at,
        -- a created_at from year 10000 on has no delay that fits: NULL
        CASE WHEN c.method = 'live' AND c.change_number = 0 AND c.created_at < 253402300800
             THEN epoch_ms(c.noticed_at) - CAST(c.created_at AS BIGINT) * 1000 END AS delay_ms

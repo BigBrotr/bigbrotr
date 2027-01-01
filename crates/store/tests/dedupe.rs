@@ -660,8 +660,8 @@ async fn known_read_equals_the_record() {
     // 400 ids over 100 s; the first 100 in two parts, from another relay by another method.
     for (relay, method, n) in [(1, "req", 400), (2, "live", 100)] {
         ch.query(&format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, with_login, noticed_at, insert_day, kind) \
-             SELECT {FROM} + number % 100, SHA256(toString(number)), {relay}, '{method}', false, now64(3), 20796, \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, with_auth, first, kind) \
+             SELECT {FROM} + number % 100, SHA256(toString(number)), {relay}, '{method}', false, (20796, now64(3), ''), \
              number % 7 FROM numbers({n})"
         ))
         .execute()
@@ -744,8 +744,8 @@ async fn a_crowded_second_costs_the_others_nothing() {
     for (rows, at) in [(200_000, "0"), (3_600, "number")] {
         let from = if at == "0" { CROWDED } else { NOW };
         let sql = format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, with_login, noticed_at, insert_day, kind) \
-             SELECT {from} + {at}, SHA256(toString({from} + number)), 1, 'live', false, now64(3), 20796, 1 \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, with_auth, first, kind) \
+             SELECT {from} + {at}, SHA256(toString({from} + number)), 1, 'live', false, (20796, now64(3), ''), 1 \
              FROM numbers({rows})"
         );
         db.clickhouse().query(&sql).execute().await.unwrap();
@@ -814,8 +814,8 @@ async fn a_need_list_reads_the_shorter_way() {
     let db = TempDb::new().await;
     for (table, row) in [
         (
-            "copy_changes (created_at, id, relay_url_id, method, with_login, noticed_at, insert_day, kind)",
-            "at, SHA256(toString(number)), 1, 'live', false, now64(3), 20796, 1",
+            "copy_changes (created_at, id, relay_url_id, method, with_auth, first, kind)",
+            "at, SHA256(toString(number)), 1, 'live', false, (20796, now64(3), ''), 1",
         ),
         // The last id of the month has no row.
         (
@@ -891,8 +891,8 @@ async fn a_need_list_has_one_answer_for_every_piece() {
                 "INSERT INTO id_index SELECT substring(id, 1, 8), at, kind, 'abcd' FROM ({events}) WHERE number % 3 = {part}"
             ),
             format!(
-                "INSERT INTO copy_changes (created_at, id, relay_url_id, method, with_login, noticed_at, insert_day, kind) \
-                 SELECT at, id, relay_url_id, 'req', false, now64(3), 20796, kind FROM ({events}) \
+                "INSERT INTO copy_changes (created_at, id, relay_url_id, method, with_auth, first, kind) \
+                 SELECT at, id, relay_url_id, 'req', false, (20796, now64(3), ''), kind FROM ({events}) \
                  ARRAY JOIN range(1, 2 + number % 3) AS relay_url_id WHERE number % 7 != 0 AND (number + relay_url_id) % 3 = {part}"
             ),
         ] {
@@ -998,8 +998,8 @@ async fn a_need_list_reads_no_range_of_many_months() {
         "toUInt64(toUnixTimestamp(addMonths(toDateTime(1754006400, 'UTC'), number % 16)) + number)";
     for (table, row) in [
         (
-            "copy_changes (created_at, id, relay_url_id, method, with_login, noticed_at, insert_day, kind)",
-            "SHA256(toString(number)), 1, 'req', false, now64(3), 20796, 1",
+            "copy_changes (created_at, id, relay_url_id, method, with_auth, first, kind)",
+            "SHA256(toString(number)), 1, 'req', false, (20796, now64(3), ''), 1",
         ),
         (
             "id_index (created_at, id8, kind, pk4)",

@@ -268,7 +268,7 @@ impl Client {
     }
 
     #[must_use]
-    pub(crate) fn with_login(&self, user: &str, password: &str) -> Client {
+    pub(crate) fn with_auth(&self, user: &str, password: &str) -> Client {
         self.change(|ch| ch.with_user(user).with_password(password))
     }
 
@@ -367,8 +367,10 @@ impl Client {
         settings: &[(&str, &str)],
     ) -> Result<()> {
         self.sent(|| async {
-            let mut insert = self.ch.insert::<T>(table).await?;
-            // On the insert, not on the client: its first one asks for the columns of the table, a statement beside it.
+            // The check of the types that the client library does first knows no tuple with names (`copy_changes.first`). The
+            // names of the columns go in the statement, and a wrong type is seen where a test reads back what it wrote.
+            let ch = (*self.ch).clone().with_validation(false);
+            let mut insert = ch.insert::<T>(table).await?;
             for (name, value) in settings {
                 insert = insert.with_setting(*name, *value);
             }

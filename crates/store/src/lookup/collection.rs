@@ -28,7 +28,7 @@ pub struct Collections {
     pub declared_by: Part<DeclaredBy>,
     /// What the audits measured of each relay, with nothing `declared`; a relay that none compared is not here.
     pub keeps: HashMap<u32, RelayKeeps>,
-    /// The direct messages that each relay gave with no login.
+    /// The direct messages that each relay gave without auth.
     pub dm_without_auth: Part<DmWithoutAuth>,
     /// Those of a relay that no list names, with the day of the lists.
     pub no_author: Option<DeclaredBy>,

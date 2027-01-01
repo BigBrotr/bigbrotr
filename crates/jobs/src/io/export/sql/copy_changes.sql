@@ -5,7 +5,7 @@ WITH
 {{urls}}
   )) AS urls
 SELECT
-  p.created_at AS k1, p.id AS k2, p.relay_url_id AS k3, p.change_number AS k4, toInt8(p.method) AS k5, toInt8(p.with_login) AS k6,
+  p.created_at AS k1, p.id AS k2, p.relay_url_id AS k3, p.change_number AS k4, toInt8(p.method) AS k5, toInt8(p.with_auth) AS k6,
   p.import_id AS k7,
   200 AS weight,
   p.import_id AS src,
@@ -16,7 +16,7 @@ SELECT
   transform(dictGetOrDefault('relay_of_url_now', 'relay_id', toUInt64(p.relay_url_id), p.relay_url_id), urls.1, urls.2, '') AS relay,
   p.change_number AS change_number,
   toString(p.method) AS method,
-  p.with_login AS with_login,
+  p.with_auth AS with_auth,
   nullIf(p.import_id, 0) AS import_id,
   p.noticed_at AS noticed_at,
   toUnixTimestamp64Milli(p.noticed_at) AS noticed_ms,

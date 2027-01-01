@@ -110,7 +110,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 // The next filter goes out (`list_refused`): this is no answer of the relay to a read.
                 let next = match Closed::parse(&message) {
                     Closed::RateLimited => false,
-                    word if word.wants_login() => self.ctx.shared.auth.is_none(),
+                    word if word.wants_auth() => self.ctx.shared.auth.is_none(),
                     _ => true,
                 };
                 if next && c.live.listed.is_some() {
@@ -386,8 +386,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         }
         let closed = Closed::parse(message);
         let is_slow = closed == Closed::RateLimited;
-        // The socket stays while its one login waits for its answer.
-        let auth = closed.wants_login() && self.answer_auth(c, closed).await;
+        // The socket stays while its one auth waits for its answer.
+        let auth = closed.wants_auth() && self.answer_auth(c, closed).await;
         c.live.unanswered = 0;
         c.live.subscribed = false;
         c.want_live = false;
@@ -428,23 +428,23 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let reason = closed.reason();
         self.ctx.note(|s| s.last_error = Some(reason.into()));
         self.close_socket(c).await;
-        let login = closed.wants_login();
+        let wants_auth = closed.wants_auth();
         if self.refuses_reader(c, closed) {
             return After::Refused;
         }
         // Also of a filter that the relay had taken: the clock is no refusal of it.
-        if login && c.unsigned {
+        if wants_auth && c.unsigned {
             self.ctx.own.unsigned();
             return After::Own(OwnFault::Clock);
         }
         // A `blocked:` here refuses the open filter, the only one that the policy has.
-        if !login && closed != Closed::Blocked || c.live.taken && !self.refused_late(c) {
+        if !wants_auth && closed != Closed::Blocked || c.live.taken && !self.refused_late(c) {
             return After::Failure;
         }
-        if login {
+        if wants_auth {
             self.ctx.note(|s| s.auth_required = Some(true));
         }
-        let why = if login {
+        let why = if wants_auth {
             NoLive::AuthRequired
         } else {
             NoLive::Blocked

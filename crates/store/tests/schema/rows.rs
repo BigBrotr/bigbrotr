@@ -1172,7 +1172,7 @@ async fn collect_user_writes() {
         (1_000, 2, "complete", ""),
     ] {
         let sql = format!(
-            "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome, reason) \
+            "INSERT INTO readings (relay_url_id, started_at, looks_at, with_auth, kinds, created_from, created_to, read_back_to, ended_at, outcome, reason) \
              SELECT 1, toDateTime64({DAY_START}, 3), 'past', false, [(0, 65535)], 1000, 9000, {reached}, \
                     toDateTime64({DAY_START}, 3) + INTERVAL {minutes} MINUTE, '{outcome}', '{reason}'"
         );
@@ -1194,7 +1194,7 @@ pub(crate) fn entry(b: u8, relay: u32) -> Entry {
         id: id(b),
         relay_url_id: relay,
         method: 7,
-        with_login: true,
+        with_auth: true,
         noticed_at: -1 - i64::from(b),
         level: 30,
     }

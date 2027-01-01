@@ -75,7 +75,7 @@ async fn plant(db: &TempDb, fault: &str, relays: &[RelayId]) {
         "copy with no event" => ch
             .query(&format!(
                 "INSERT INTO copy_changes {COPY} \
-                 VALUES (1700000000, unhex(repeat('ab', 32)), ?, 'req', now64(3), 20797, 1)"
+                 VALUES (1700000000, unhex(repeat('ab', 32)), ?, 'req', (20797, now64(3), ''), 1)"
             ))
             .bind(relay)
             .execute()
@@ -140,6 +140,7 @@ async fn finds_seeded_faults() {
         created_at: events[0].created_at,
         id: events[0].id,
         kind: events[0].kind,
+        pubkey: Some(events[0].pubkey),
         seq: 0,
         method: Method::Import,
         noticed_ms: W_MS - 1_000,
@@ -481,7 +482,7 @@ async fn epoch_between_its_steps_is_no_fault() {
 
 /// The row of live on `relay` up to `until_ms`, as the `readings` step of an epoch writes it.
 async fn heard(db: &TempDb, relay: RelayId, until_ms: i64) {
-    let sql = "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, ended_at) \
+    let sql = "INSERT INTO readings (relay_url_id, started_at, looks_at, with_auth, ended_at) \
                SELECT ?, fromUnixTimestamp64Milli(?), 'live', false, fromUnixTimestamp64Milli(?)";
     let row = db.clickhouse().query(sql).bind(relay.0);
     row.bind(until_ms - 60_000)
@@ -774,7 +775,7 @@ async fn lone_copy(db: &TempDb, insert_day: Day, byte: u8) {
     db.clickhouse()
         .query(&format!(
             "INSERT INTO copy_changes {COPY} \
-             VALUES (1700000000, unhex(repeat(?, 32)), 1, 'req', now64(3), ?, 1)"
+             VALUES (1700000000, unhex(repeat(?, 32)), 1, 'req', (?, now64(3), ''), 1)"
         ))
         .bind(format!("{byte:02x}"))
         .bind(insert_day)
@@ -2228,7 +2229,7 @@ async fn keyed(db: &TempDb, n: u64, relays: &[RelayId], (per_s, first): (u64, &s
     .unwrap();
     ch.query(&format!(
         "INSERT INTO copy_changes {COPY} \
-         SELECT 1700000000 + intDiv(k, {per_s}), {id}, [{relays}][number % {per} + 1], 'req', now64(3), {D}, 1 \
+         SELECT 1700000000 + intDiv(k, {per_s}), {id}, [{relays}][number % {per} + 1], 'req', ({D}, now64(3), ''), 1 \
          FROM (SELECT number, intDiv(number, {per}) AS k, {h} FROM numbers({n} * {per}))"
     ))
     .execute()
@@ -2444,7 +2445,7 @@ async fn open_day(db: &TempDb, epochs: u64, per: u64) {
         ),
         format!(
             "INSERT INTO copy_changes {COPY} \
-             SELECT created_at, id, 1, 'req', fromUnixTimestamp64Milli(epoch), {D}, 1 FROM ({rows})"
+             SELECT created_at, id, 1, 'req', ({D}, fromUnixTimestamp64Milli(epoch), ''), 1 FROM ({rows})"
         ),
     ] {
         db.clickhouse().query(&sql).execute().await.unwrap();
@@ -2948,7 +2949,7 @@ fn entry(created_at: u64, id: [u8; 32], relay: RelayId, noticed_at: i64) -> Entr
         id,
         relay_url_id: relay.0,
         method: 1,
-        with_login: false,
+        with_auth: false,
         noticed_at,
         level: 30,
     }
@@ -2981,7 +2982,7 @@ async fn journal_row_hides_only_its_cut_bodies() {
             ..entry(1_700_000_000, [0xe2; 32], relays[0], W_MS)
         },
         Entry {
-            with_login: true,
+            with_auth: true,
             ..entry(1_700_000_000, [0xe2; 32], relays[0], W_MS)
         },
         entry(1_700_000_000, [0xe3; 32], relays[1], W_MS),
@@ -3116,16 +3117,16 @@ async fn start_between_the_reads_is_no_fault() {
     for e in &row.entries {
         db.clickhouse()
             .query(
-                "INSERT INTO copy_changes (created_at, id, relay_url_id, method, with_login, noticed_at, insert_day, kind) \
-                 VALUES (?, unhex(?), ?, ?, ?, fromUnixTimestamp64Milli(?), ?, ?)",
+                "INSERT INTO copy_changes (created_at, id, relay_url_id, method, with_auth, first, kind) \
+                 VALUES (?, unhex(?), ?, ?, ?, (?, fromUnixTimestamp64Milli(?), ''), ?)",
             )
             .bind(e.created_at)
             .bind(hex::encode(e.id))
             .bind(e.relay_url_id)
             .bind(e.method)
-            .bind(e.with_login)
-            .bind(e.noticed_at)
+            .bind(e.with_auth)
             .bind(row.insert_day)
+            .bind(e.noticed_at)
             .bind(e.kind)
             .execute()
             .await
@@ -3178,7 +3179,7 @@ pub(crate) async fn insert_of_a_dead_client(
         async move {
             ch.query(&format!(
                 "INSERT INTO copy_changes {COPY} \
-                 SELECT ? + number, SHA256(toString(number)), 99, 'req', now64(3), 20797, 1 FROM numbers(180000) \
+                 SELECT ? + number, SHA256(toString(number)), 99, 'req', (20797, now64(3), ''), 1 FROM numbers(180000) \
                  WHERE number < 10 OR sleepEachRow(0.01) != 0"
             ))
             .bind(created_at)

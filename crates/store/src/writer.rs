@@ -50,7 +50,7 @@ pub(crate) use level::{lower, lower_to};
 pub(crate) use live::journals as live_journals;
 pub use live::whole_journal;
 use live::{Kept, Unsynced};
-use presence::{ChangeKey, ChangeRow, ReadingRow};
+use presence::{ChangeKey, ChangeRow, First, ReadingRow, pubkey8};
 pub use presence::{Judged, Looked, LookedAt, PresenceChange, Reading, ReadingRows, Stop, What};
 pub(crate) use stopped::{Leaving, Runs};
 
@@ -228,6 +228,7 @@ impl Epoch {
             created_at: e.created_at,
             id: e.id,
             kind: e.kind,
+            pubkey: Some(e.pubkey),
             seq: 0,
             method: a.method(),
             noticed_ms: a.recv_ms(),
@@ -326,7 +327,7 @@ impl Epoch {
     fn change(&mut self, row: ChangeRow) {
         self.changes
             .entry(row.key())
-            .and_modify(|c| c.noticed_at = c.noticed_at.min(row.noticed_at))
+            .and_modify(|c| c.first = c.first.min(row.first))
             .or_insert(row);
     }
 
@@ -416,7 +417,7 @@ impl Epoch {
             b.row.insert_day = b.stored.unwrap_or(self.insert_day);
         }
         for c in self.changes.values_mut() {
-            c.insert_day = self.insert_day;
+            c.first.insert_day = self.insert_day;
         }
         for r in &mut self.readings {
             r.insert_day = self.insert_day;
@@ -501,8 +502,8 @@ impl Epoch {
                     id: b.id,
                     relay_url_id: c.relay_url_id,
                     method: c.method,
-                    with_login: c.with_login,
-                    noticed_at: c.noticed_at,
+                    with_auth: c.with_auth,
+                    noticed_at: c.first.noticed_at,
                     level: level(body),
                 })
             })
@@ -516,7 +517,7 @@ impl Epoch {
             id: b.row.id,
             relay_url_id: epoch_journal::NO_RELAY,
             method: 0,
-            with_login: false,
+            with_auth: false,
             noticed_at: 0,
             level: level(b),
         }));
@@ -1004,15 +1005,18 @@ impl Writer {
                 relay_url_id: e.relay_url_id,
                 change_number: 0,
                 method: e.method,
-                with_login: e.with_login,
+                with_auth: e.with_auth,
                 import_id: 0,
-                noticed_at: e.noticed_at,
-                insert_day: row.insert_day,
+                first: First {
+                    insert_day: row.insert_day,
+                    noticed_at: e.noticed_at,
+                    pubkey8: pubkey8(&e.pubkey),
+                },
                 kind: e.kind,
             };
             copies
                 .entry(c.key())
-                .and_modify(|old| old.noticed_at = old.noticed_at.min(c.noticed_at))
+                .and_modify(|old| old.first = old.first.min(c.first))
                 .or_insert(c);
         }
         let stored: Found = fallback::stored_by_month(&self.ch, &journal_keys(row))

@@ -14,7 +14,7 @@ use bigbrotr_core::{Access, EventId, Kind, Window};
 use tokio::sync::oneshot;
 
 use super::lists::Listed;
-use super::{Answer, Given, History, Login, Seen, Sub};
+use super::{Answer, Auth, Given, History, Seen, Sub};
 use crate::actor::{Began, Ended, Order, Report, Running, Verdict, begins, stop_signal};
 use crate::dial::Resolve;
 use crate::listing::{self, Compared, Listing};
@@ -64,9 +64,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     pub(super) async fn past(&mut self, mut order: Order) {
         let mut ended = self.reads(&order, Access::Anon).await;
         if let End::Short { reached, reason } = ended.end
-            && reason.wants_login()
+            && reason.wants_auth()
         {
-            ended.is_last = self.login().await != Login::Yes;
+            ended.is_last = self.authenticate().await != Auth::Yes;
             order.window.t_to = reached;
         }
         let goes_on = !ended.is_last;
@@ -238,7 +238,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         })
                         .await;
                     match answer {
-                        Err(reason) if !reason.wants_login() => return Err(reason),
+                        Err(reason) if !reason.wants_auth() => return Err(reason),
                         Ok(Ok(())) => {
                             if let Some(settled) = listing.answered() {
                                 p.counts();

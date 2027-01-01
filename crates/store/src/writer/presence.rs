@@ -2,19 +2,21 @@
 //! vanished only where a reading looked, so such a row goes out with its reading, never alone.
 
 use bigbrotr_core::reading::{self, End, Reason};
-use bigbrotr_core::{Access, EventId, Kind, KindRuns, Method, RelayId, Window};
+use bigbrotr_core::{Access, EventId, Kind, KindRuns, Method, PubKey, RelayId, Window};
 use serde::{Deserialize, Serialize};
 
 use super::day;
 use crate::Error;
 
-/// A copy of an event appeared on a relay, vanished, or appeared again. Whose relay it is, and if a login was needed, says
-/// the reading that noticed it.
+/// A copy of an event appeared on a relay, vanished, or appeared again. Whose relay it is, and if it took auth, says the
+/// reading that noticed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PresenceChange {
     pub created_at: u64,
     pub id: EventId,
     pub kind: Kind,
+    /// Who signed the event; `None`: only its id was at hand.
+    pub pubkey: Option<PubKey>,
     /// 0: it appeared; each change after it adds one, so an odd number says that it vanished.
     pub seq: u16,
     /// `Neg`, of a copy that is there: the relay announced it and was not asked for it, or did not serve it.
@@ -155,6 +157,39 @@ impl ReadingRows {
     }
 }
 
+/// What stands once for a key, whole from the row that came first: the day of one row beside the time of another is a change
+/// that nobody noticed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(from = "(u16, i64, [u8; 8])", into = "(u16, i64, [u8; 8])")]
+pub(super) struct First {
+    pub(super) insert_day: u16,
+    /// Unix milliseconds.
+    pub(super) noticed_at: i64,
+    /// The start of the pubkey; zeros: only the id was known.
+    pub(super) pubkey8: [u8; 8],
+}
+
+impl From<(u16, i64, [u8; 8])> for First {
+    fn from((insert_day, noticed_at, pubkey8): (u16, i64, [u8; 8])) -> First {
+        First {
+            insert_day,
+            noticed_at,
+            pubkey8,
+        }
+    }
+}
+
+impl From<First> for (u16, i64, [u8; 8]) {
+    fn from(f: First) -> (u16, i64, [u8; 8]) {
+        (f.insert_day, f.noticed_at, f.pubkey8)
+    }
+}
+
+/// The first 8 bytes of `pubkey`.
+pub(super) fn pubkey8(pubkey: &[u8; 32]) -> [u8; 8] {
+    std::array::from_fn(|n| pubkey[n])
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, clickhouse::Row, Serialize, Deserialize)]
 pub(super) struct ChangeRow {
     pub(super) created_at: u64,
@@ -162,10 +197,9 @@ pub(super) struct ChangeRow {
     pub(super) relay_url_id: u32,
     pub(super) change_number: u16,
     pub(super) method: i8,
-    pub(super) with_login: bool,
+    pub(super) with_auth: bool,
     pub(super) import_id: u16,
-    pub(super) noticed_at: i64,
-    pub(super) insert_day: u16,
+    pub(super) first: First,
     pub(super) kind: u16,
 }
 
@@ -183,12 +217,12 @@ impl ChangeRow {
             self.relay_url_id,
             self.change_number,
             self.method,
-            self.with_login,
+            self.with_auth,
         )
     }
 
     pub(super) fn access(&self) -> Access {
-        Access::of_login(self.with_login)
+        Access::of_auth(self.with_auth)
     }
 
     /// Live brought it, `LATE_MS` or more after the event was made, and nobody compared it with the record yet.
@@ -198,7 +232,7 @@ impl ChangeRow {
             .saturating_mul(1_000);
         self.method == method_value(Method::Live)
             && self.change_number == 0
-            && self.noticed_at.saturating_sub(made_ms) >= LATE_MS
+            && self.first.noticed_at.saturating_sub(made_ms) >= LATE_MS
     }
 }
 
@@ -220,11 +254,14 @@ impl ChangeRow {
             relay_url_id: relay.0,
             change_number: c.seq,
             method: method_value(c.method),
-            with_login: access == Access::Auth,
+            with_auth: access == Access::Auth,
             import_id: 0,
-            noticed_at: c.noticed_ms,
-            // The seal sets it.
-            insert_day: day(c.noticed_ms),
+            first: First {
+                // The seal sets it.
+                insert_day: day(c.noticed_ms),
+                noticed_at: c.noticed_ms,
+                pubkey8: c.pubkey.map_or([0; 8], |p| pubkey8(&p.0)),
+            },
             kind: c.kind.0,
         }
     }
@@ -239,7 +276,7 @@ pub(super) struct ReadingRow {
     pub(super) relay_url_id: u32,
     started_at: i64,
     looks_at: i8,
-    with_login: bool,
+    with_auth: bool,
     kinds: KindRuns,
     created_from: u64,
     created_to: u64,
@@ -286,7 +323,7 @@ impl From<&Reading> for ReadingRow {
             relay_url_id: r.relay.0,
             started_at: r.started_ms,
             looks_at,
-            with_login: r.access == Access::Auth,
+            with_auth: r.access == Access::Auth,
             kinds: r.kinds.clone(),
             created_from: asked.t_from,
             created_to: asked.t_to,
@@ -330,7 +367,7 @@ impl ReadingRow {
     pub(super) fn looked(&self) -> Looked {
         Looked {
             relay: RelayId(self.relay_url_id),
-            access: Access::of_login(self.with_login),
+            access: Access::of_auth(self.with_auth),
             kinds: self.kinds.clone(),
             at: if self.looks_at == LIVE {
                 LookedAt::Heard {

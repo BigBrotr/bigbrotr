@@ -531,7 +531,7 @@ impl Cold {
             .waiting
             .iter()
             .filter(|w| w.row.relay_url_id == relay.0);
-        cold.chain(waiting.map(|w| w.row.noticed_at)).min()
+        cold.chain(waiting.map(|w| w.row.first.noticed_at)).min()
     }
 
     /// The receive time of the oldest cold row of each relay that has one.
@@ -539,7 +539,7 @@ impl Cold {
         let shares = self.buffers.values().flat_map(|b| &b.relays);
         let cold = shares.map(|(&relay, s)| (relay, s.oldest_ms));
         let waiting = self.waiting.iter();
-        let waiting = waiting.map(|w| (RelayId(w.row.relay_url_id), w.row.noticed_at));
+        let waiting = waiting.map(|w| (RelayId(w.row.relay_url_id), w.row.first.noticed_at));
         let mut out: HashMap<RelayId, i64> = HashMap::new();
         for (relay, at) in cold.chain(waiting) {
             out.entry(relay)

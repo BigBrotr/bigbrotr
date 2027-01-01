@@ -14,7 +14,7 @@ use crate::auth;
 use crate::dial::Resolve;
 
 impl<R: Resolve + Send + Sync + 'static> Actor<R> {
-    /// The relay refused the live `REQ` with `refused`, which asks for a login: the one `AUTH` of the socket goes out now.
+    /// The relay refused the live `REQ` with `refused`, which asks for auth: the one `AUTH` of the socket goes out now.
     /// Whether the `REQ` goes out once more after `OK true`; no key, a clock that stops it (`Conn::unsigned`), no challenge
     /// or an `AUTH` that has its answer already: no.
     pub(super) async fn answer_auth(&mut self, c: &mut Conn, refused: Closed) -> bool {
@@ -43,12 +43,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         true
     }
 
-    /// `OK true`: from here on the relay can send what it keeps for a login, which never mixes with what anyone may read. A
+    /// `OK true`: from here on the relay can send what it keeps for auth, which never mixes with what anyone may read. A
     /// reading that runs goes on as another one at the same instant.
     pub(super) async fn auth_ok(&mut self, c: &mut Conn, at: i64) {
         c.access = Access::Auth;
         let was_heard = c.live.is_heard;
-        self.ends(c, at, Cause::Login).await;
+        self.ends(c, at, Cause::Auth).await;
         c.s.access = Access::Auth;
         if was_heard {
             self.starts(c, at).await;
@@ -56,7 +56,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         c.want_live |= c.auth_wait.take().is_some();
     }
 
-    /// The relay did not accept the login, so the live `REQ` stays refused: one that lists kinds gets the next filter, any
+    /// The relay did not accept the auth, so the live `REQ` stays refused: one that lists kinds gets the next filter, any
     /// other ends the socket (`closed_socket`).
     pub(super) async fn auth_failed(&mut self, c: &mut Conn) -> Option<After> {
         let closed = c.auth_wait.take()?.refused;

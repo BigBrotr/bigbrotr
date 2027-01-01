@@ -187,7 +187,7 @@ pub(crate) async fn fixture() -> TempDb {
         }
         for relay in on {
             sightings.push(format!(
-                "({}, unhex('{}'), {relay}, 'live', 0, fromUnixTimestamp64Milli({}), {INS}, {})",
+                "({}, unhex('{}'), {relay}, 'live', 0, ({INS}, fromUnixTimestamp64Milli({}), ''), {})",
                 e.created_at,
                 e.id,
                 // seen half a second after it was made: no version is from the future (data.md#current-state)
@@ -199,7 +199,7 @@ pub(crate) async fn fixture() -> TempDb {
     run(
         &db,
         &format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) VALUES {}",
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) VALUES {}",
             sightings.join(", ")
         ),
     )

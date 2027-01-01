@@ -24,7 +24,7 @@ pub struct Copy {
     pub seq: u16,
     /// When that change was noticed first, Unix milliseconds.
     pub noticed_ms: i64,
-    /// `Auth`: the relay gave it only after a login.
+    /// `Auth`: the relay gave it only after auth (NIP-42).
     pub access: Access,
     /// The relay announced it by NIP-77 and never served it.
     pub is_only_announced: bool,
@@ -36,7 +36,7 @@ impl Copy {
     }
 
     /// `other`: another row of this copy, of its last change or of an earlier one. Of the last change one that was served, and
-    /// one that needs no login, says more than the others.
+    /// one that took no auth, says more than the others.
     fn adds(&mut self, other: &Copy) {
         if other.seq == self.seq {
             self.noticed_ms = self.noticed_ms.min(other.noticed_ms);
@@ -62,7 +62,7 @@ impl Copy {
 /// What the last change of each event on a relay says, over the rows of `p`: as `Copy::adds`.
 const LAST: &str = "any(p.kind) AS kind, max(p.change_number) AS change_number, \
    toUnixTimestamp64Milli(argMin(p.noticed_at, (-toInt32(p.change_number), p.noticed_at))) AS noticed_ms, \
-   argMin(p.with_login, (-toInt32(p.change_number), p.with_login)) AS with_login, \
+   argMin(p.with_auth, (-toInt32(p.change_number), p.with_auth)) AS with_auth, \
    argMin(p.method, (-toInt32(p.change_number), p.method = 'neg')) = 'neg' AS id_only";
 
 /// A place in the order of the copies. Under it come the older ones, and those of its second with a smaller id.
@@ -124,12 +124,12 @@ pub async fn newest(
     Ok((copies, is_cut))
 }
 
-/// The `most` events of `window` that most relays gave this installation without a login. None is of a kind with versions:
+/// The `most` events of `window` that most relays gave this installation without auth. None is of a kind with versions:
 /// a relay can lack an old one and hide nothing.
 pub async fn most_held(store: &Store, window: Window, most: usize) -> Result<Vec<EventId>, Error> {
     let sql = format!(
         "SELECT id FROM copy_changes WHERE created_at >= ? AND created_at < ? AND import_id = 0 AND change_number = 0 \
-           AND NOT with_login AND method != 'neg' \
+           AND NOT with_auth AND method != 'neg' \
            AND NOT (kind IN (0, 3) OR kind >= 10000 AND kind < 20000 OR kind >= 30000 AND kind < 40000) \
          GROUP BY created_at, id ORDER BY uniqExact(relay_url_id) DESC, id LIMIT {most} \
          SETTINGS optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 1000000"
@@ -200,7 +200,7 @@ fn changes(
     let limit = most.map_or(String::new(), |most| format!("LIMIT {most} "));
     let sql = format!(
         "SELECT p.created_at, p.id, p.kind, p.change_number, toUnixTimestamp64Milli(p.noticed_at) AS noticed_ms, \
-           p.with_login, p.method = 'neg' AS id_only \
+           p.with_auth, p.method = 'neg' AS id_only \
          FROM copy_changes AS p \
          WHERE p.created_at >= ? AND (p.created_at, p.id) < (?, unhex(?)) AND p.relay_url_id = ? AND p.import_id = 0{of_kinds} \
          ORDER BY p.created_at DESC, p.id DESC, p.relay_url_id DESC, p.change_number DESC {limit}\
@@ -220,7 +220,7 @@ struct Change {
     kind: u16,
     change_number: u16,
     noticed_ms: i64,
-    with_login: bool,
+    with_auth: bool,
     id_only: bool,
 }
 
@@ -232,7 +232,7 @@ impl Change {
             kind: Kind(self.kind),
             seq: self.change_number,
             noticed_ms: self.noticed_ms,
-            access: Access::of_login(self.with_login),
+            access: Access::of_auth(self.with_auth),
             is_only_announced: self.id_only,
         }
     }
@@ -246,7 +246,7 @@ struct Last {
     kind: u16,
     change_number: u16,
     noticed_ms: i64,
-    with_login: bool,
+    with_auth: bool,
     id_only: bool,
 }
 
@@ -258,7 +258,7 @@ impl Last {
             kind: Kind(self.kind),
             seq: self.change_number,
             noticed_ms: self.noticed_ms,
-            access: Access::of_login(self.with_login),
+            access: Access::of_auth(self.with_auth),
             is_only_announced: self.id_only,
         }
     }
@@ -309,7 +309,7 @@ pub fn looked(store: &Store) -> impl Stream<Item = Result<Looked, Error>> + use<
     struct Row {
         relay_url_id: u32,
         is_live: bool,
-        with_login: bool,
+        with_auth: bool,
         started_ms: i64,
         ended_ms: i64,
         read_back_to: u64,
@@ -317,7 +317,7 @@ pub fn looked(store: &Store) -> impl Stream<Item = Result<Looked, Error>> + use<
         kinds: KindRuns,
     }
     // The last row of a reading got furthest: no FINAL.
-    let sql = "SELECT relay_url_id, looks_at = 'live' AS is_live, max(r.with_login) AS with_login, \
+    let sql = "SELECT relay_url_id, looks_at = 'live' AS is_live, max(r.with_auth) AS with_auth, \
                  toUnixTimestamp64Milli(started_at) AS started_ms, \
                  max(toUnixTimestamp64Milli(ended_at)) AS ended_ms, \
                  argMax(r.read_back_to, r.ended_at) AS read_back_to, any(r.created_to) AS created_to, \
@@ -328,7 +328,7 @@ pub fn looked(store: &Store) -> impl Stream<Item = Result<Looked, Error>> + use<
     let rows = store.clickhouse().query(sql).fetch::<Row>();
     let looked = |r: Row| Looked {
         relay: RelayId(r.relay_url_id),
-        access: Access::of_login(r.with_login),
+        access: Access::of_auth(r.with_auth),
         kinds: r.kinds,
         at: if r.is_live {
             LookedAt::Heard {

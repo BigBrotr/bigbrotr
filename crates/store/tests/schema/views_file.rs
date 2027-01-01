@@ -90,8 +90,8 @@ async fn record(db: &TempDb) {
     for sql in [
         "INSERT INTO events (kind, pubkey, created_at, id, level, insert_day) \
          VALUES (1, repeat('a', 32), 1700000000, repeat('b', 32), 'full', 20796)",
-        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
-         VALUES (1700000000, repeat('b', 32), 1, 'live', now64(3), 20796, 1)",
+        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) \
+         VALUES (1700000000, repeat('b', 32), 1, 'live', (20796, now64(3), ''), 1)",
         "INSERT INTO write_relay_span (url, insert_day) VALUES ('wss://a.example', 20796)",
     ] {
         ch(db, sql).await;

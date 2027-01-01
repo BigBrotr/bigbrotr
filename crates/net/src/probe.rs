@@ -202,7 +202,7 @@ impl Answers {
                     // that failed admission is no pass, and no empty answer either.
                     answers.history = if below > 0 && above == 0 && end == End::Eose {
                         if asks.access == Access::Auth {
-                            // Only a walk answers a challenge: NIP-77 would leave out what the relay keeps for a login.
+                            // Only a walk answers a challenge: NIP-77 would leave out what the relay keeps for auth.
                             answers.nip77 = None;
                         }
                         History::Passed

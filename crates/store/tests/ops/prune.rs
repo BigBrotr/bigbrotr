@@ -73,7 +73,7 @@ pub(crate) async fn changed(db: &TempDb, relay: RelayId, changes: &[(&Event, u16
     for (e, n) in changes {
         rows.extend((1..=*n).map(|seq| {
             format!(
-                "({}, unhex('{}'), {}, {seq}, 'req', fromUnixTimestamp64Milli({}), 20797, {})",
+                "({}, unhex('{}'), {}, {seq}, 'req', (20797, fromUnixTimestamp64Milli({}), ''), {})",
                 e.created_at,
                 hex::encode(e.id.0),
                 relay.0,
@@ -84,7 +84,7 @@ pub(crate) async fn changed(db: &TempDb, relay: RelayId, changes: &[(&Event, u16
     }
     db.clickhouse()
         .query(&format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, noticed_at, insert_day, kind) VALUES {}",
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, first, kind) VALUES {}",
             rows.join(", ")
         ))
         .execute()
@@ -1205,7 +1205,7 @@ async fn killed_between_drop_and_log() {
 /// The copies before `M`: every stored row, and the keys.
 async fn copies_before_m(db: &TempDb) -> (u64, u64) {
     db.clickhouse()
-        .query("SELECT count(), uniqExact(created_at, id, relay_url_id, change_number, method, with_login, import_id) FROM copy_changes WHERE created_at < ?")
+        .query("SELECT count(), uniqExact(created_at, id, relay_url_id, change_number, method, with_auth, import_id) FROM copy_changes WHERE created_at < ?")
         .bind(m_start())
         .fetch_one()
         .await
@@ -1897,6 +1897,7 @@ fn seen(e: &Event) -> PresenceChange {
         created_at: e.created_at,
         id: e.id,
         kind: e.kind,
+        pubkey: Some(e.pubkey),
         seq: 0,
         method: Method::Req,
         noticed_ms: W_MS,
@@ -2976,7 +2977,7 @@ async fn import_goes_on_after_a_stop() {
         let e = &two[0];
         let copy = format!(
             "INSERT INTO copy_changes {COPY} \
-             SELECT {}, unhex('{}'), 1, 'live', now64(3), 20799, {}",
+             SELECT {}, unhex('{}'), 1, 'live', (20799, now64(3), ''), {}",
             e.created_at,
             hex::encode(e.id.0),
             e.kind.0
@@ -4095,7 +4096,7 @@ async fn many_of_one_kind(db: &TempDb) {
             ),
             format!(
                 "INSERT INTO copy_changes {COPY} \
-                 SELECT {from} + number, SHA256(toString({from} + number)), 1, 'live', now64(3), 20000, 4 FROM numbers(100000)"
+                 SELECT {from} + number, SHA256(toString({from} + number)), 1, 'live', (20000, now64(3), ''), 4 FROM numbers(100000)"
             ),
         ] {
             db.clickhouse().query(&sql).execute().await.unwrap();

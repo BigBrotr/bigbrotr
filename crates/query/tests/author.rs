@@ -83,8 +83,8 @@ async fn seen(db: &TempDb, n: u8, relay: u32, insert_day: u16) {
     run(
         db,
         &format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
-             SELECT created_at, id, {relay}, 'req', 0, fromUnixTimestamp64Milli({}), {insert_day}, kind FROM events \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
+             SELECT created_at, id, {relay}, 'req', 0, ({insert_day}, fromUnixTimestamp64Milli({}), ''), kind FROM events \
              WHERE id = unhex(repeat('{n:02x}', 32))",
             (u64::from(insert_day) * DAY + DAY / 2) * 1_000
         ),
@@ -674,8 +674,8 @@ async fn notes(db: &TempDb, key: [u8; 32], (list, days): (u8, u64), n: u64, tie:
                     'full', {D} FROM numbers({n})"
         ),
         format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
-             SELECT created_at, id, 1, 'req', 0, fromUnixTimestamp64Milli({last}000), {D}, kind FROM events \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
+             SELECT created_at, id, 1, 'req', 0, ({D}, fromUnixTimestamp64Milli({last}000), ''), kind FROM events \
              WHERE pubkey = unhex('{key}') AND kind = 1 AND cityHash64(id) % 3 = 0"
         ),
     ] {
@@ -1244,7 +1244,7 @@ async fn where_a_deleted_event_is_found() {
     event(&db, 5, A, 5, asked, &tags).await;
     let change = |relay: u32, number: u16, days: u64| {
         format!(
-            "({written}, unhex(repeat('04', 32)), {relay}, {number}, 'req', 0, fromUnixTimestamp64Milli({}), {D}, 1)",
+            "({written}, unhex(repeat('04', 32)), {relay}, {number}, 'req', 0, ({D}, fromUnixTimestamp64Milli({}), ''), 1)",
             ago(days) * 1_000
         )
     };
@@ -1260,7 +1260,7 @@ async fn where_a_deleted_event_is_found() {
         change(7, 1, 8), //
         change(7, 2, 3), //
     ];
-    let columns = "created_at, id, relay_url_id, change_number, method, import_id, noticed_at, insert_day, kind";
+    let columns = "created_at, id, relay_url_id, change_number, method, import_id, first, kind";
     let sql = format!(
         "INSERT INTO copy_changes ({columns}) VALUES {}",
         changes.join(", ")

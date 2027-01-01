@@ -488,10 +488,10 @@ pub(crate) async fn relay_month() -> TempDb {
         run(
             &db,
             &format!(
-                "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
+                "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
                  SELECT created_at, id, \
                  arrayJoin(arrayConcat([if(intDiv(created_at, 2) % 2 = 0, 1, 9)], range(2, 9))), 'live', 0, \
-                 fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events \
+                 ({INS}, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ''), kind FROM events \
                  WHERE id IN (SELECT SHA256(concat('{part}', toString(number))) FROM numbers(100000))"
             ),
         )

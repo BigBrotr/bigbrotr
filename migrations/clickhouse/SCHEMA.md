@@ -121,7 +121,7 @@ SELECT relay, uniqExact(id) AS events FROM bb.copy_changes WHERE change_number =
 | change_number | UInt16 | 0: the event was found at the URL; each change after it adds one. |
 | state | String | The state of the copy since this change: found, not_found or found_again. |
 | method | String | How it was noticed: live as it came, req by a reading, neg by its id in a list of the relay (NIP-77) with no event given, import by an import. A change that was noticed in two ways has two rows. |
-| with_login | Bool | Whether it was noticed after a login (NIP-42). |
+| with_auth | Bool | Whether it was noticed after auth (NIP-42). |
 | import_id | Nullable(UInt16) | The import that brought the row; NULL for what this installation noticed. |
 | noticed_at | DateTime64(3) | When it was noticed first, UTC milliseconds. The change itself can be older: bb.readings says when nobody looked. |
 | insert_day | Date | The UTC day on which the first such row entered. |
@@ -148,23 +148,23 @@ SELECT relay, state, method, noticed_at FROM bb.copy_changes_of(id = '9d2dc522bf
 | change_number | UInt16 | 0: the event was found at the URL; each change after it adds one. |
 | state | String | The state of the copy since this change: found, not_found or found_again. |
 | method | String | live, req, neg (the relay lists the id and did not give the event) or import. |
-| with_login | Bool | Whether it was noticed after a login (NIP-42). |
+| with_auth | Bool | Whether it was noticed after auth (NIP-42). |
 | import_id | Nullable(UInt16) | The import that brought the row; NULL for what this installation noticed. |
 | noticed_at | DateTime64(3) | When it was noticed first, UTC milliseconds. |
 | delay_ms | Nullable(Int64) | noticed_at - created_at in milliseconds, for an event that first came live here; else NULL. |
 
 ## bb.coverage
 
-Lookup view. Parameters: relay String, with_login Bool.
+Lookup view. Parameters: relay String, with_auth Bool.
 
-The stretches of created_at that readings of the relay {relay} got through, by login and the kinds that they asked. An event of such a time and kind that bb.copy_changes does not name was not found when it was read, but for one whose id the relay listed and that it did not give (ids_not_given of bb.readings). A month that an operator removed counts again from the next reading on.
+The stretches of created_at that readings of the relay {relay} got through, with auth or without, by the kinds that they asked. An event of such a time and kind that bb.copy_changes does not name was not found when it was read, but for one whose id the relay listed and that it did not give (ids_not_given of bb.readings). A month that an operator removed counts again from the next reading on.
 
 Answers: Which stretches of created_at did the readings of this relay get through?
 
 Cost: ms: the readings of one relay.
 
 ```sql
-SELECT created_from, created_to, kinds, readings FROM bb.coverage(relay = 'wss://relay.damus.io', with_login = false) ORDER BY created_from
+SELECT created_from, created_to, kinds, readings FROM bb.coverage(relay = 'wss://relay.damus.io', with_auth = false) ORDER BY created_from
 ```
 
 | Column | Type | Comment |
@@ -626,7 +626,7 @@ SELECT looks_at, outcome, reason, count() AS readings FROM bb.readings WHERE rel
 | started_at | DateTime64(3) | When the reading began, UTC milliseconds. |
 | ended_at | DateTime64(3) | When it ended, or the last time that it was written while it went on. |
 | looks_at | String | live: it heard what came from started_at to ended_at; past: it asked for a time of created_at. |
-| with_login | Bool | Whether it was done after a login (NIP-42). |
+| with_auth | Bool | Whether it was done after auth (NIP-42). |
 | kinds | Array(Tuple(first UInt16, last UInt16)) | The kinds that were asked, as runs (first, last), both included. |
 | created_from | Nullable(UInt64) | past: start of the created_at that was asked, included, Unix seconds. |
 | created_to | Nullable(UInt64) | past: its end, excluded. |

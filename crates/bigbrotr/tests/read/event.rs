@@ -186,8 +186,8 @@ mod event_relays {
         };
         record::event(&db, &e).await;
         record::change(&db, &e, 1, now - 2 * DAY + 1_500).await;
-        let announced = "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
-                         SELECT created_at, id, 2, 'neg', noticed_at, insert_day, kind FROM copy_changes WHERE relay_url_id = 1";
+        let announced = "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) \
+                         SELECT created_at, id, 2, 'neg', (insert_day, noticed_at, ''), kind FROM copy_changes WHERE relay_url_id = 1";
         record::ch(&db, announced).await;
         // the relays 1 to 3 asked the time of the event, the relay 4 another one
         read_each(&db, 3, (created - 3_600, created + 3_600), now - DAY).await;

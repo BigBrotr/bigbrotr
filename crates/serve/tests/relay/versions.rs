@@ -132,16 +132,16 @@ async fn insert(db: &TempDb, versions: &[Version]) {
     .await;
     let seen = versions.iter().map(|v| {
         format!(
-            "({}, unhex('{}'), 1, 'live', 0, {}, {}, {})",
+            "({}, unhex('{}'), 1, 'live', 0, ({}, {}, ''), {})",
             v.at,
             v.id,
-            v.seen(),
             v.insert_day,
+            v.seen(),
             v.kind
         )
     });
     let seen: Vec<String> = seen.collect();
-    let columns = "created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind";
+    let columns = "created_at, id, relay_url_id, method, import_id, first, kind";
     run(
         db,
         &format!(

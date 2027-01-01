@@ -732,7 +732,7 @@ fn says(r: &Relay, checks: &[Round]) -> String {
         copy_of: Some("wss://real.example"),
         silent_since_ms: tried.iter().find(|c| c.1).map(|c| c.0),
         refused: r.refused_since_ms.map(|since| (since, "HTTP 402")),
-        login: false,
+        auth_required: false,
         failing: Failing::of(&tried),
     })
 }
@@ -773,7 +773,7 @@ fn not_asked_has_one_word() {
                 copy_of: None,
                 silent_since_ms: was_asked.then_some(T0),
                 refused: Some((T0, "HTTP 403")),
-                login: true,
+                auth_required: true,
                 failing: None,
             });
             assert_eq!(said, why.says(Network::Tor));
@@ -864,7 +864,7 @@ fn three_words() {
         copy_of: None,
         silent_since_ms: None,
         refused: None,
-        login: false,
+        auth_required: false,
         failing: None,
     });
     assert_eq!(census_off, "its health is not measured here");
@@ -878,7 +878,7 @@ fn three_words() {
             copy_of: None,
             silent_since_ms: None,
             refused: None,
-            login: true,
+            auth_required: true,
             failing: None,
         };
         sentence(&of)
@@ -898,7 +898,7 @@ fn three_words() {
             copy_of: None,
             silent_since_ms,
             refused: None,
-            login: false,
+            auth_required: false,
             failing: None,
         })
     };

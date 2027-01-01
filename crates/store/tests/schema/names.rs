@@ -18,13 +18,12 @@ const DUCKDB_WORDS: &str = "all analyse analyze and any array as asc asymmetric 
     try_cast tuple unpack verbose";
 
 /// The columns of a view whose type is not the one that their name has in the other views: the state of a derived table is
-/// never missing; a key can have reactions and no event; a list itself has a row, and the newest list has no end; a live
+/// never missing; a key can have reactions and no event; a list itself has a row; a live
 /// reading asks no time.
 const OTHER_TYPES: &[(&str, &str)] = &[
     ("author_counts", "first_created_at"),
     ("derived_state", "state"),
     ("follow_spans", "followed"),
-    ("follow_spans", "valid_to"),
     ("rank", "first_created_at"),
     ("relay_health_day", "state"),
     ("relay_urls", "state"),
@@ -33,7 +32,6 @@ const OTHER_TYPES: &[(&str, &str)] = &[
     ("readings", "listed"),
     ("write_relay_spans", "url"),
     ("write_relay_spans", "relay"),
-    ("write_relay_spans", "valid_to"),
 ];
 
 /// `ty` with the values of an enum left out: `Nullable(Enum8('a' = 1))` is `Nullable(Enum8)`.

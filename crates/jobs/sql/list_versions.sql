@@ -29,9 +29,10 @@ WITH
   arrived AS (
     SELECT p.created_at AS created_at, p.id AS id, min(p.noticed_at) AS fs
     FROM (
-      SELECT created_at, id, noticed_at, insert_day FROM copy_changes
+      SELECT created_at, id, min(first) AS f, f.noticed_at AS noticed_at, f.insert_day AS insert_day FROM copy_changes
       WHERE {every:Bool} AND change_number = 0 AND kind IN {kinds:Array(UInt16)} AND (created_at, id) IN (SELECT created_at, id FROM doubtful)
-        AND relay_url_id NOT IN (SELECT id FROM relay_urls WHERE network = 'import')) AS p
+        AND relay_url_id NOT IN (SELECT id FROM relay_urls WHERE network = 'import')
+      GROUP BY created_at, id, relay_url_id, change_number, method, with_auth, import_id) AS p
     INNER JOIN doubtful AS s ON s.created_at = p.created_at AND s.id = p.id
     WHERE p.insert_day <= s.fi
     GROUP BY p.created_at, p.id HAVING max(p.insert_day) = any(s.fi)),

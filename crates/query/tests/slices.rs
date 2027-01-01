@@ -24,8 +24,8 @@ async fn seen_on_one_relay(db: &TempDb) {
          (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')"
             .to_owned(),
         format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) SELECT created_at, id, 1, \
-             'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events"
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) SELECT created_at, id, 1, \
+             'live', 0, ({INS}, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ''), kind FROM events"
         ),
     ] {
         run(db, &sql).await;
@@ -50,9 +50,9 @@ async fn fixture() -> TempDb {
     run(
         &db,
         &format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
              SELECT created_at, id, arrayJoin([1, 2, 3]), 'live', 0, \
-             fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events"
+             ({INS}, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ''), kind FROM events"
         ),
     )
     .await;
@@ -549,8 +549,8 @@ async fn the_sightings_of_a_page_leave_room_for_its_bodies() {
         run(
             &db,
             &format!(
-                "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
-                 SELECT {T0} - number * 13, SHA256(concat('{part} ', toString(number))), 1, 'live', 0, now64(3), {INS}, 1 \
+                "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
+                 SELECT {T0} - number * 13, SHA256(concat('{part} ', toString(number))), 1, 'live', 0, ({INS}, now64(3), ''), 1 \
                  FROM numbers(28000)"
             ),
         )
@@ -582,8 +582,8 @@ async fn a_second_full_of_sightings_is_read_by_id() {
     bodies(&db, "few", 5, ["1", &author, &T0.to_string(), "[]"]).await;
     seen_on_one_relay(&db).await;
     let others = format!(
-        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
-         SELECT {T0}, SHA256(concat('other ', toString(number))), 1, 'live', 0, now64(3), {INS}, 1 FROM numbers(60000)"
+        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
+         SELECT {T0}, SHA256(concat('other ', toString(number))), 1, 'live', 0, ({INS}, now64(3), ''), 1 FROM numbers(60000)"
     );
     run(&db, &others).await;
     rebuild(&db, &ALL).await;
@@ -795,8 +795,8 @@ async fn quiet_relay_reads_its_granules() {
     run(
         &db,
         &format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
-             SELECT created_at, id, 4, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
+             SELECT created_at, id, 4, 'live', 0, ({INS}, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ''), kind \
              FROM events WHERE {quiet}"
         ),
     )

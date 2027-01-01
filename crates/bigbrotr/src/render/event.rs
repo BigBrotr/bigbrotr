@@ -401,7 +401,7 @@ fn proof(item: &EventRelay, style: &Style) -> String {
         }
         (Some(Proof::Reading(p)), _) => format!(
             "a reading{} from {} read {} → {}, {}",
-            if p.with_login { " after a login" } else { "" },
+            if p.with_auth { " after a login" } else { "" },
             milli(p.started_ms),
             day(secs_ms(p.read_back_to)),
             day(secs_ms(p.created_to)),

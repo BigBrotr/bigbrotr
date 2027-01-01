@@ -355,9 +355,9 @@ const FAST: [(&str, &str, u64); 4] = [
         10_000,
     ),
     (
-        "copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
+        "copy_changes (created_at, id, relay_url_id, method, first, kind) \
          SELECT 1577836800 + number % 100 * 86400 + intDiv(number, 100) % 1000, SHA256(toString(number)), 10 + number % 200, \
-                'req', now64(3), 18262, 1",
+                'req', (18262, now64(3), ''), 1",
         "bb.copy_changes WHERE created_at BETWEEN 1578009600 AND 1578095999 AND relay = 'wss://r2.example'",
         2_000,
     ),
@@ -705,7 +705,7 @@ async fn feed_exact_at_any_copy_count() {
 }
 
 // Property: bb.coverage joins stretches that overlap or touch, over the addresses of a relay, and leaves a hole of one
-// second; readings that asked other kinds, another access or another method stand apart; a removed month is out, before 2020
+// second; readings that asked other kinds, and those with auth, stand apart; a removed month is out, before 2020
 // and from 2040 too, for the readings that began before its removal ended, also when it cuts one stretch in three; a prune
 // by kind, author or id takes nothing out. Source of truth: the readings written here.
 #[tokio::test]
@@ -731,7 +731,7 @@ async fn coverage_joins_what_was_read() {
     // each began one minute after the one before it, on 2100-01-01
     let one = "[(1, 1)]";
     let every = "[(0, 65535)]";
-    for (n, (relay, with_login, kinds, from, to)) in [
+    for (n, (relay, with_auth, kinds, from, to)) in [
         (1, false, every, T, T + 100),
         (2, false, every, T + 50, T + 200),
         (1, false, every, T + 200, T + 300),
@@ -746,16 +746,16 @@ async fn coverage_joins_what_was_read() {
     .enumerate()
     {
         run(&format!(
-            "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome, insert_day) \
-             SELECT {relay}, toDateTime64('2100-01-01 00:00:00', 3, 'UTC') + {n} * 60 AS s, 'past', {with_login}, {kinds}, {from}, \
+            "INSERT INTO readings (relay_url_id, started_at, looks_at, with_auth, kinds, created_from, created_to, read_back_to, ended_at, outcome, insert_day) \
+             SELECT {relay}, toDateTime64('2100-01-01 00:00:00', 3, 'UTC') + {n} * 60 AS s, 'past', {with_auth}, {kinds}, {from}, \
                     {to}, {from}, s + 1, 'complete', 47482"
         ))
         .await;
     }
-    let of = async |relay: &str, with_login: bool| {
+    let of = async |relay: &str, with_auth: bool| {
         let sql = format!(
             "SELECT concat(toString(created_from), ' ', toString(created_to), ' ', toString(kinds), ' ', toString(readings)) \
-             FROM bb.coverage(relay = '{relay}', with_login = {with_login}) ORDER BY created_from, kinds DESC"
+             FROM bb.coverage(relay = '{relay}', with_auth = {with_auth}) ORDER BY created_from, kinds DESC"
         );
         fixture::rows(&db, &sql).await
     };
@@ -802,7 +802,7 @@ async fn coverage_joins_what_was_read() {
         of("wss://b.example", false).await,
         [line(y2020, october.0, 1), line(october.1, y2040, 1)]
     );
-    assert_eq!(of("wss://a.example", false).await.len(), 1);
+    assert_eq!(of("wss://a.example", false).await.len(), 4);
 }
 
 /// The arguments that let a reader name the columns of each parametric view.
@@ -812,7 +812,7 @@ pub(crate) const ARGS: [(&str, &str); 9] = [
     ("events_of", "(author = '00', kinds = [])"),
     ("feed", "(kind = 1)"),
     ("tagged", "(name = 't', value = 'x')"),
-    ("coverage", "(relay = 'x', with_login = false)"),
+    ("coverage", "(relay = 'x', with_auth = false)"),
     (
         "copy_at",
         "(relay = '', id = '00', at = '2026-12-01 00:00:00.000')",

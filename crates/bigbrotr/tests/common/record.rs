@@ -466,12 +466,12 @@ pub(crate) async fn change(db: &TempDb, e: &Ev, relay: u32, noticed: i64) {
     ch(
         db,
         &format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) VALUES \
-             ({}, unhex('{}'), {relay}, 'live', {}, {}, {})",
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) VALUES \
+             ({}, unhex('{}'), {relay}, 'live', ({}, {}, ''), {})",
             e.created_at,
             e.id,
-            ch_ms(noticed),
             noticed.div_euclid(DAY),
+            ch_ms(noticed),
             e.kind
         ),
     )
@@ -494,7 +494,7 @@ pub(crate) async fn reading(
     ch(
         db,
         &format!(
-            "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome, \
+            "INSERT INTO readings (relay_url_id, started_at, looks_at, with_auth, kinds, created_from, created_to, read_back_to, ended_at, outcome, \
                reason, events_received, insert_day) \
              VALUES ({relay}, {}, 'past', false, [(0, 65535)], {t_from}, {t_to}, {reached}, {}, '{outcome}', '{}', \
                {received}, {})",

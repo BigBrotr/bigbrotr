@@ -363,8 +363,8 @@ async fn arrives(db: &TempDb, day: u64) {
                 ch(
                     db,
                     &format!(
-                        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
-                         VALUES ({at}, unhex(repeat('{id}', 32)), {relay}, '{method}', {of}, toDateTime64({noticed}, 3, 'UTC'), {day}, {kind})"
+                        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, first, kind) \
+                         VALUES ({at}, unhex(repeat('{id}', 32)), {relay}, '{method}', {of}, ({day}, toDateTime64({noticed}, 3, 'UTC'), ''), {kind})"
                     ),
                 )
                 .await;

@@ -99,12 +99,12 @@ async fn login_wall_is_named() {
     assert_eq!(open["refused"]["by"]["blocked"], 1);
 }
 
-/// The live reading of `relay`, `with_login` or not, which began 5 h before `now` and goes on.
-async fn live(db: &TempDb, relay: u32, with_login: bool, now: i64) {
+/// The live reading of `relay`, `with_auth` or not, which began 5 h before `now` and goes on.
+async fn live(db: &TempDb, relay: u32, with_auth: bool, now: i64) {
     record::status(db, relay, ("connected", now), None, None).await;
     let row = format!(
-        "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, ended_at, outcome, reason, events_received, insert_day) \
-         VALUES ({relay}, {}, 'live', {with_login}, [(0, 65535)], {}, 'interrupted', 'open', 0, {})",
+        "INSERT INTO readings (relay_url_id, started_at, looks_at, with_auth, kinds, ended_at, outcome, reason, events_received, insert_day) \
+         VALUES ({relay}, {}, 'live', {with_auth}, [(0, 65535)], {}, 'interrupted', 'open', 0, {})",
         record::ch_ms(now - 5 * HOUR),
         record::ch_ms(now),
         now / DAY

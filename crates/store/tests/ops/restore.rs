@@ -532,7 +532,7 @@ async fn backup_verify_restores_counts() {
 async fn an_alias_counts_with_its_relay() {
     let a = seeded().await;
     for sql in [
-        "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, ended_at) \
+        "INSERT INTO readings (relay_url_id, started_at, looks_at, with_auth, ended_at) \
          SELECT number, now64(3), 'live', false, now64(3) FROM numbers(4000000001, 2)",
         "INSERT INTO relay_of_url (relay_url_id, relay_id, version) VALUES (4000000002, 4000000001, 4294967295)",
     ] {
@@ -1019,7 +1019,7 @@ async fn a_large_day_after_the_cut() {
         ),
         format!(
             "INSERT INTO copy_changes {COPY} \
-             SELECT {DEC}, SHA256(toString(number)), 1, 'live', now64(3), {cut} - 1 + number % 3, 1 \
+             SELECT {DEC}, SHA256(toString(number)), 1, 'live', ({cut} - 1 + number % 3, now64(3), ''), 1 \
              FROM numbers({EVENTS}) WHERE number % 100000 != 7"
         ),
     ] {
@@ -2171,7 +2171,7 @@ async fn open_numbers_of_both_lanes() {
                 id: Sha256::digest(created_at.to_le_bytes()).into(),
                 relay_url_id: relays[0].0,
                 method: 1,
-                with_login: false,
+                with_auth: false,
                 noticed_at: W_MS,
                 level: 30,
             })

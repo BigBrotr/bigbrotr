@@ -135,7 +135,7 @@ fn state(plan: &ReadingPlan, left: &[Window]) -> HistoryState {
         _ if left.is_empty() => HistoryState::Done,
         Some((Reason::TooOld, _)) => HistoryState::RefusedAge,
         Some((Reason::TooLarge, _)) => HistoryState::RefusedSize,
-        Some((why, _)) if why.wants_login() => HistoryState::RefusedAuth,
+        Some((why, _)) if why.wants_auth() => HistoryState::RefusedAuth,
         _ => HistoryState::Asking,
     }
 }

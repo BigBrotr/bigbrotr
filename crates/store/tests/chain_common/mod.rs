@@ -199,6 +199,7 @@ pub(crate) fn change(e: &Event, seq: u16, nth: i64) -> PresenceChange {
         created_at: e.created_at,
         id: e.id,
         kind: e.kind,
+        pubkey: Some(e.pubkey),
         seq,
         method: Method::Req,
         noticed_ms: STARTED_MS + nth + LASTED_MS,
