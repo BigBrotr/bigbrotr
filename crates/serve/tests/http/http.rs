@@ -182,12 +182,7 @@ async fn relay_path_vs_subresource() {
         .public(__path_docs, docs)
         .public(__path_version, version)
         .public(__path_counts, counts);
-    // the web form of a relay page: the same path, no sub-resource (docs/spec/web.md#pages)
-    let web = Pages::default().public(
-        "/relays/{relay}",
-        axum::routing::get(async |Relay(relay): Relay| relay.as_str().to_owned()),
-    );
-    let addr = start(bare(&db).await, api, web).await;
+    let addr = start(bare(&db).await, api, Pages::default()).await;
 
     let mut paths = BTreeSet::new();
     for url in &stored {
@@ -206,8 +201,6 @@ async fn relay_path_vs_subresource() {
             assert_eq!(answer["url"], json!(url), "{path}");
             assert!(paths.insert(path.to_owned()), "two meanings: {path}");
         }
-        let page = get(addr, &link("/relays", &relay, None)).await;
-        assert_eq!(page.text(), url);
     }
 
     // a literal route beside the relays, and what is no relay: never another relay, never another route
@@ -229,7 +222,6 @@ async fn relay_path_vs_subresource() {
         "/v1/relays/wss/example.com/-/checks/",
         "/v1/relays/wss/example.com/-",
         "/v1/relays/wss/example.com/-/counts",
-        "/relays/wss/example.com/-/checks",
     ] {
         let answer = get(addr, absent).await;
         assert_eq!(answer.status, 404, "{absent}: {}", answer.text());

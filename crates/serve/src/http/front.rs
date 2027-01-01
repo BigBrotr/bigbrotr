@@ -41,8 +41,8 @@ const ROBOTS_TAG: HeaderName = HeaderName::from_static("x-robots-tag");
 /// The time of the data of an answer, from its `as_of_ms`.
 pub(super) const AS_OF: HeaderName = HeaderName::from_static("x-bigbrotr-as-of-ms");
 
-/// The paths that hold a relay URL below them (docs/spec/api.md#relay-path).
-const RELAY_PREFIXES: [&str; 2] = ["/v1/relays/", "/relays/"];
+/// The path that holds a relay URL below it (docs/spec/api.md#relay-path).
+const RELAYS: &str = "/v1/relays/";
 /// The one segment that stands for the relay when the router matches: `/v1/relays/{relay}/-/checks`.
 const PLACEHOLDER: &str = "relay";
 
@@ -64,19 +64,14 @@ impl<S: Sync> FromRequestParts<S> for Relay {
 
 /// `/v1/relays/damus`: the list that has the relays with this word in their URL.
 fn no_relay(path: &str) -> Problem {
-    let word = RELAY_PREFIXES.iter().find_map(|of| path.strip_prefix(of));
+    let word = path.strip_prefix(RELAYS);
     let word = word.and_then(|tail| tail.split('/').next());
     let word = word.filter(|word| {
         let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
         !word.is_empty() && word.chars().all(is_plain)
     });
-    let list = if path.starts_with("/v1/") {
-        "/v1/relays"
-    } else {
-        "/relays"
-    };
     Problem::no_route("the path names no relay URL")
-        .with_fix(word.map(|word| format!("GET {list}?name={word}")))
+        .with_fix(word.map(|word| format!("GET /v1/relays?name={word}")))
 }
 
 /// On an answer with an error status whose page a handler wrote itself (`web::answer`).
@@ -447,10 +442,7 @@ fn refused(request: &Request) -> Option<Problem> {
 /// Takes the relay out of the raw path, before any percent-decoding, so that the router matches one segment for it and
 /// the segments of a stranger's URL never meet a route.
 fn take_relay(request: &mut Request) -> Option<Problem> {
-    let path = request.uri().path();
-    let (prefix, tail) = RELAY_PREFIXES
-        .iter()
-        .find_map(|prefix| Some((prefix, path.strip_prefix(prefix)?)))?;
+    let tail = request.uri().path().strip_prefix(RELAYS)?;
     let absent = || Some(Problem::no_route("the path holds no canonical relay URL"));
     let Some((relay, sub)) = relay_path::split(tail) else {
         // any other word is a route of its own, or none
@@ -462,7 +454,7 @@ fn take_relay(request: &mut Request) -> Option<Problem> {
         .map(|q| format!("?{q}"))
         .unwrap_or_default();
     let sub = sub.map(|s| format!("/-/{s}")).unwrap_or_default();
-    let Ok(target) = PathAndQuery::try_from(format!("{prefix}{PLACEHOLDER}{sub}{query}")) else {
+    let Ok(target) = PathAndQuery::try_from(format!("{RELAYS}{PLACEHOLDER}{sub}{query}")) else {
         return absent();
     };
     *request.uri_mut() = Uri::from(target);
