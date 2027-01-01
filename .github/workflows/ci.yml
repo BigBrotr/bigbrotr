@@ -319,11 +319,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: tail -n +1 "$RUNNER_TEMP"/site-?.log || true
 
-  # The dependencies of the jobs above, saved for every later run: the push run of dev may skip those jobs, and a cache
-  # of another branch serves no other run and takes room from dev's. With an entry for the key (a full match) the job
-  # restores it and ends; without one it builds what its key holds, and rust-cache saves it at the end of the job.
+  # The dependencies of the jobs above, saved for every later run of the branch: of dev, whose push run may skip those jobs,
+  # and of next, whose Cargo.lock is another one (with the cache of dev a share compiled for 290 to 380 s, with its own
+  # for 98 to 122 s). With an entry for the key (a full match) the job restores it and ends; without one it builds what its
+  # key holds, and rust-cache saves it at the end of the job.
   caches:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.ref == 'refs/heads/train/try-next'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     strategy:

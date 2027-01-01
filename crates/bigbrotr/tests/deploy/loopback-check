@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # loopback-check IMAGE [test-dial]: the dial guard of a build, on the engines of compose.yaml.
 # The guard of a release refuses a host name that resolves to loopback with blocked-address, at dial time, and writes no
-# session; URL rule R10 refuses a literal loopback URL before. With `test-dial`, a build with that feature dials the
+# row of relay_checks; URL rule R10 refuses a literal loopback URL before. With `test-dial`, a build with that feature dials the
 # name: the same run logs a failed dial and no blocked-address, so the check does tell the two builds apart.
 # collect runs on the Compose network and reaches the engines by name, so no engine address is loopback: the guard
 # refuses an engine address before the test-dial rule, and on the host network a test-dial build also logged
@@ -38,11 +38,10 @@ if [ "$build" = test-dial ]; then
   exit 0
 fi
 [ "$blocked" = yes ] || fail "no blocked-address for wss://loopback.bigbrotr.test"
-n=$(ch "SELECT count() FROM $db.sessions")
-[ "$n" = 0 ] || fail "$n session rows: a dial reached loopback"
+n=$(ch "SELECT count() FROM $db.relay_checks")
+[ "$n" = 0 ] || fail "$n rows of relay_checks: a dial reached loopback"
 rc=0; "${run[@]}" -c /ci/literal.toml collect 2> "$tmp/literal.log" || rc=$?
 cat "$tmp/literal.log"
-# The line is text, or the msg of a JSON log line, where each quote has a backslash.
-if [ "$rc" != 2 ] || ! grep -qE '"wss://127\.0\.0\.1\\?": the URL rules refuse it: loopback address' "$tmp/literal.log"; then
+if [ "$rc" != 2 ] || ! grep -q "relays in \[collect\]: .* is not right: loopback address" "$tmp/literal.log"; then
   fail "wss://127.0.0.1 was not refused by the URL rules (exit $rc)"
 fi

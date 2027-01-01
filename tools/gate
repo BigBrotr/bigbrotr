@@ -250,7 +250,7 @@ engines() {
 # WEIGHTS: the test seconds of each unit on a hosted runner (4 cores), every test of the unit summed, under nextest at
 # 8 tests at a time, those of 5 s or more; tools/gate weights prints them from a log (cat the logs of the share jobs
 # into one). A unit not listed weighs 1. A share takes about its weight / 8 seconds, and at least the seconds of its
-# slowest test. Here: the mean of the runs 52498138724 and 52499103195 (2026-12-29). One unit takes up to 1.5 times
+# slowest test. Here: the run 53129485585 of next (2027-01-01). One unit takes up to 1.5 times
 # as long on another runner.
 # BESIDE: what the job of share 1 does beside its tests, as a weight: the self-tests of the seed list tool (ci.yml),
 # 202 s for a runner that has 8 tests at a time. Without it share 1 was the last one in each of four runs of 2026-12-29:
@@ -259,8 +259,7 @@ engines() {
 # hosted), and again when units grow: stale weights gave shares of 106, 218, 274 and 467 s, and
 # on 2026-12-23 one of 985 s beside five of 260 to 430 s, which dropped a green PR from the train by its time limit.
 # CUTS: a unit that is longer than a share is two units: the tests whose name starts with a letter of the set, and all
-# the others. The second is the complement of the first, so no test is in none or in both. "--test deploy" runs
-# 3 tests at a time (.config/nextest.toml), so alone it took 19 min.
+# the others. The second is the complement of the first, so no test is in none or in both. None needs it now.
 # The other units are not cut by test (cargo nextest run --partition): measured on 2026-12-20 on hosted runners, the slowest share took
 # 471, 521 and 612 s (runs 50662873293, 50664081215 and 50665471100: by position, by position, by a hash of the test
 # name) against 444 and 435 s by test binary (runs 50661960866 and 50667027669). Each share then builds every test
@@ -268,67 +267,77 @@ engines() {
 # PostgreSQL starts, 137 to 262 s) runs it beside 1/N of every other test. A cut by test pays when no test takes
 # minutes.
 BESIDE=1616
-CUTS='
---test deploy [a-g]
-'
+CUTS=''
 WEIGHTS='
---bin bigbrotr 4723
---test ops 3901
---test serve 2518
---test deploy [^a-g] 1860
---test deploy [a-g] 1296
---test relay 942
---test life 878
---test schema 849
---test arrival 750
---test read 665
---test rebuild 570
---test http 526
---test chain_3 352
---test probe 266
---test chain_1 257
---lib 228
---test chain_5 226
---test chain_4 212
---test coverage 193
---test chain_2 182
---test collect_lock 148
---test generate 144
---test migrate 134
---test event 129
---test census_epoch 112
---test memory 100
---test governor 98
---test registry 89
---test bandwidth 86
---test nip11 84
---test dedupe 80
---test validate 78
---test testkit 77
---test memory 58
---test logs 50
---test canon 46
---test sql 46
---test neg 42
---test run 38
---test verify 38
---test pg 34
---test rank 34
---test census_doors 32
---test maintain 29
---test coordination 28
---test live 19
---test url 18
---test user_agent 18
---test differential 16
---test disk 16
---test disk_sync 16
---test window 16
---test places 14
---test config_log 10
---test endpoints 10
---test kinds 6
---test layers 5
+--bin bigbrotr 1667
+--test ops 978
+--test schema 876
+--test relay 635
+--test http 562
+--lib 492
+--test chain_5 474
+--test counts 335
+--test arrival 328
+--test deploy 275
+--test save 265
+--test memory 259
+--test past 259
+--test census_epoch 226
+--test generate 226
+--test serve 219
+--test relay_checks 209
+--test files 172
+--test chain_1 164
+--test chain_4 163
+--test chain_2 144
+--test events 124
+--test names 123
+--test chain_3 117
+--test collect_lock 116
+--test registry 109
+--test verify 108
+--test maintain 101
+--test tail 98
+--test migrate 85
+--test served 84
+--test disk_sync 79
+--test life 75
+--test read 74
+--test dedupe 66
+--test days 64
+--test testkit 63
+--test canon 62
+--test sql 53
+--test presence 49
+--test neg 47
+--test governor 45
+--test pg 38
+--test run 36
+--test logs 36
+--test rank 31
+--test rebuild 30
+--test pubkey 28
+--test strangers 24
+--test places 24
+--test lists 23
+--test coordination 23
+--test bandwidth 22
+--test addr 22
+--test differential 19
+--test install 14
+--test relays 14
+--test one_event 14
+--test url 11
+--test kinds 11
+--test disk 11
+--test census_doors 9
+--test replay 8
+--test compare 8
+--test search 8
+--test endpoints 7
+--test layers 6
+--test config_log 6
+--test coverage 6
 '
 
 # $1: list N | part I N | covered FILE (the JSON lines of cargo, see covered) | weights LOG | flaky LOG | failed LOG |

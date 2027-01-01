@@ -1885,7 +1885,7 @@ def self_test():
                 os.environ, FILES=files, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/train/x", GITHUB_SHA="0", GH_REPO="o/r", GITHUB_OUTPUT="/dev/null")).stdout
             assert "release=%s\n" % says in out and "tests=true\n" in out, "a train that changes %r (none: dev alone)\n%s" % (files, out)
         assert all("needs.changed.outputs.tests != 'false'" == when(j) for j in TRAIN_JOBS) and when("release-build") == "needs.changed.outputs.release != 'false'", "the jobs that a run may skip"
-        assert when("caches") == "github.event_name == 'push'" and "save-if: false" in job("tests") and "save-if: false" in job("checks"), "one job saves the caches"
+        assert when("caches").startswith("github.event_name == 'push'") and "save-if: false" in job("tests") and "save-if: false" in job("checks"), "one job saves the caches"
         reported = re.search(r"^    needs: \[(.*)\]$", job("report"), re.M).group(1).split(", ")
         assert all(re.search(r"^  %s:$" % j, yml, re.M) and j in reported for j in TRAIN_JOBS), "each job of TRAIN_JOBS has its reporter issue"
         print("--- a cancelled run with a job that failed is red; a run that a newer push cancelled has no verdict")
