@@ -97,14 +97,24 @@ async fn reader_cannot_write() {
     }
     assert_eq!(count().await, before);
 
-    // Each user gets every event: no kind is hidden.
+    // Each user gets every event: no kind is hidden. A stranger writes no SQL, and no answer reads `bb.events`: only the
+    // reader has it.
     let ids: BTreeSet<&str> = fixture::BODIES.iter().map(|body| body.id).collect();
     let rows = u64::try_from(ids.len()).unwrap();
     for (role, user) in &users {
-        for from in ["bb.events", "bigbrotr.events FINAL"] {
-            let events: u64 = db
-                .clickhouse_as(user)
-                .query(&fixture::views(&db, &format!("SELECT count() FROM {from}")))
+        for from in ["bigbrotr.events FINAL", "bb.events"] {
+            let sql = format!("SELECT count() FROM {from}");
+            if (*role, from) == ("reader_public", "bb.events") {
+                let e = run_as(&db, user, &sql).await;
+                assert!(
+                    refused(e.as_deref(), "ACCESS_DENIED"),
+                    "{role}: {from}: {e:?}"
+                );
+                continue;
+            }
+            let client = db.clickhouse_as(user);
+            let events: u64 = client
+                .query(&fixture::views(&db, &sql))
                 .fetch_one()
                 .await
                 .unwrap();

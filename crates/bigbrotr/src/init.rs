@@ -251,7 +251,7 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
             "init writes over nothing; to go on with it, or to make another one:".to_owned(),
             vec![
                 APPLY.to_owned(),
-                "mkdir ../bigbrotr-2 && cd ../bigbrotr-2".to_owned(),
+                "mkdir ../bigbrotr2 && cd ../bigbrotr2".to_owned(),
             ],
         ));
     }
