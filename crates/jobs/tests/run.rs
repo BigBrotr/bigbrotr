@@ -70,19 +70,15 @@ async fn collect(db: &TempDb) -> Client {
 async fn governor(pg: &Client, bulk: Bulk) {
     let row = row::Governor {
         at: SystemTime::now(),
-        credit: 0,
-        cap: 1,
+        history: row::History::Goes,
+        history_since: SystemTime::now(),
         live: Live::Reading,
         bulk,
         guard: Disk::None,
-        p: None,
-        m: None,
-        l: None,
-        delayed: 0,
+        parts: None,
         rejected: 0,
         disk_free: 1,
         wanted: 0,
-        reason: "test".to_owned(),
         stages: serde_json::json!({}),
     };
     row::upsert(pg, &row).await.unwrap();

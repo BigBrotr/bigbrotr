@@ -61,7 +61,6 @@ use crate::client::Client;
 use crate::dedupe::fallback::{self, Key, Stored};
 use crate::dedupe::{Seen, known};
 use crate::disk_sync::{DiskSync, Ended, Since};
-use crate::governor::ChainTimes;
 use crate::locator::Locator;
 use crate::metrics::{LaneLabel, StepLabel, StoreMetrics, TableLabel};
 use crate::ops::rebuild;
@@ -680,8 +679,6 @@ pub struct Writer {
     pub(crate) cold: watch::Sender<ColdBytes>,
     /// The time at which `chain::run` took the epoch in flight; `None` while no epoch is in flight.
     pub(crate) taken: watch::Sender<Option<SystemTime>>,
-    /// The chain times of the epochs that `chain::run` acknowledged.
-    pub(crate) times: watch::Sender<ChainTimes>,
     /// The query ids of the inserts of the chain of collect that have no deadline (docs/spec/data.md#writer-stopped).
     chain: ChainIds,
     /// The query ids of the inserts of the census epoch (docs/spec/data.md#writer-stopped, "The census ids").
@@ -873,7 +870,6 @@ impl Writer {
             provenance: Provenance::All,
             cold: watch::Sender::new(ColdBytes::default()),
             taken: watch::Sender::new(None),
-            times: watch::Sender::new(ChainTimes::default()),
             census: chain.of(Form::Census),
             chain,
         })
@@ -1094,14 +1090,9 @@ impl Writer {
     /// The time at which the chain of this writer (`chain::run`) took the epoch in flight, on the clock of its
     /// inputs; `None` at its acknowledgement, when the chain ends on `CollectLocked`, and while no epoch is in flight. A
     /// chain that ends on `ProvenanceOffRow` with an epoch in flight leaves the time of that take: collect exits then.
-    /// An epoch sent again after a failure keeps the time of its first take. The governor reads the age of the chain from it (`Governor::new`).
+    /// An epoch sent again after a failure keeps the time of its first take. collect tells from it how long the epoch in flight takes.
     pub fn chain_running(&self) -> watch::Receiver<Option<SystemTime>> {
         self.taken.subscribe()
-    }
-
-    /// The times of the last chains of this writer (`chain::run`), each from before `chain_running` ends its flight.
-    pub fn chain_times(&self) -> watch::Receiver<ChainTimes> {
-        self.times.subscribe()
     }
 
     pub(crate) fn metrics(&self) -> &StoreMetrics {
@@ -1980,6 +1971,19 @@ fn tag_rows(epoch: &Epoch, found: &Found) -> Vec<TagRow> {
         .collect()
 }
 
+/// The nearest-rank `percent` percentile of `times`: the smallest time with at least `percent`% of the times at or
+/// below it; 0 with no time. The limit of the epoch transaction (`writer::commit_limit`) uses it.
+fn nearest_rank(times: &VecDeque<Duration>, percent: usize) -> Duration {
+    let mut sorted: Vec<Duration> = times.iter().copied().collect();
+    sorted.sort_unstable();
+    (sorted.len() * percent)
+        .div_ceil(100)
+        .checked_sub(1)
+        .and_then(|i| sorted.get(i))
+        .copied()
+        .unwrap_or_default()
+}
+
 /// The time limit of the next epoch transaction after the transaction times `commits` (docs/spec/flow.md#commit-limit):
 /// `COMMIT_FACTOR` × their p99 (the nearest rank), between `COMMIT_FLOOR` and `COMMIT_CEILING`. Under 100 times the
 /// p99 is the slowest one, so one transaction that did not answer raises the limit of the next at once: with a fixed
@@ -1987,8 +1991,7 @@ fn tag_rows(epoch: &Epoch, found: &Found) -> Vec<TagRow> {
 /// rounded up: PostgreSQL takes its `statement_timeout` in milliseconds, and it must not end a statement before the
 /// writer's own wait ends (`commit_time`).
 fn commit_limit(commits: &VecDeque<Duration>) -> Duration {
-    let limit = (crate::governor::nearest_rank(commits, 99) * COMMIT_FACTOR)
-        .clamp(COMMIT_FLOOR, COMMIT_CEILING);
+    let limit = (nearest_rank(commits, 99) * COMMIT_FACTOR).clamp(COMMIT_FLOOR, COMMIT_CEILING);
     Duration::from_millis(u64::try_from(limit.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX))
 }
 

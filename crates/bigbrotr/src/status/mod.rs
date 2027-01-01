@@ -74,7 +74,7 @@ pub(crate) struct RelayNow {
     /// How long the reading of the relay was paused, in milliseconds; null when it was not measured.
     pub(crate) read_pause_ms: Option<i64>,
     /// The bytes that the relay may still send for history; null when none was given.
-    pub(crate) credit_bytes: Option<i64>,
+    pub(crate) history_bytes: Option<i64>,
     /// The rows of the relay that wait in memory for an old month, in bytes; null when none was measured.
     pub(crate) cold_bytes: Option<i64>,
     /// The most such bytes of one relay, in live and in history each; null before the first tick of collect.
@@ -158,7 +158,7 @@ impl RelayNow {
             live_filter: t.live_filter.map(|f| f.as_str().to_owned()),
             bucket: t.bucket,
             read_pause_ms: t.read_pause_ms,
-            credit_bytes: t.credit_bytes,
+            history_bytes: t.history_bytes,
             cold_bytes: t.cold_bytes,
             cold_per_relay_bytes: cold_per_relay,
             wanted: t.wanted,

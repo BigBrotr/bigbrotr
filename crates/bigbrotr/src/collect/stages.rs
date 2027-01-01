@@ -271,8 +271,8 @@ pub(super) enum Wait {
     Memory,
     /// Nothing of its own: no place of the history pool is free.
     Place,
-    /// History has no credit: a disk guard, the quota of the day, or the governor.
-    Credit,
+    /// History itself waits: for the governor, or for its rows of old months.
+    History,
     /// A fault of this installation.
     Fault(OwnFault),
 }
@@ -312,7 +312,7 @@ impl Progress {
                 Wait::Relay => &mut waits.relay_wait,
                 Wait::Memory => &mut waits.memory,
                 Wait::Place => &mut waits.sockets,
-                Wait::Credit => &mut waits.credit,
+                Wait::History => &mut waits.history,
                 Wait::Fault(_) => &mut waits.own_fault,
             };
             *n += 1;

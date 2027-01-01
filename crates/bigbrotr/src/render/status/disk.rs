@@ -399,10 +399,10 @@ fn months(s: &mut Screen<'_>, style: &Style, months: Option<&Months>) {
     if style.tty {
         s.line(title);
     }
-    let mut row = |name: &str, events: u64, sightings: u64| {
+    let mut row = |name: &str, events: u64, copies: u64| {
         let facts = [
             format!("events {}", disk_size(events)),
-            format!("sightings {}", disk_size(sightings)),
+            format!("copies {}", disk_size(copies)),
         ];
         if style.tty {
             s.line(&format!("  {name:<11}  {}", facts.join(DOT)));
@@ -410,20 +410,20 @@ fn months(s: &mut Screen<'_>, style: &Style, months: Option<&Months>) {
             s.line(&format!("month\t{name}\t{}", facts.join("\t")));
         }
     };
-    let (mut events, mut sightings) = (m.events_bytes, m.sightings_bytes);
+    let (mut events, mut copies) = (m.events_bytes, m.copies_bytes);
     for month in &m.oldest {
         row(
             &inert_line(&month.month),
             month.events_bytes,
-            month.sightings_bytes,
+            month.copies_bytes,
         );
         events = events.saturating_sub(month.events_bytes);
-        sightings = sightings.saturating_sub(month.sightings_bytes);
+        copies = copies.saturating_sub(month.copies_bytes);
     }
     let named = u64::try_from(m.oldest.len()).unwrap_or(u64::MAX);
     if m.count > named {
         let more = format!("{} more", count(style, m.count - named));
-        row(&more, events, sightings);
+        row(&more, events, copies);
     }
 }
 

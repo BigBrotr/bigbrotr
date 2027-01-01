@@ -9,7 +9,7 @@ use bigbrotr_core::doc::HistoryState;
 use bigbrotr_core::refusal::{RateWord, Refusal};
 use bigbrotr_store::Error;
 use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Held, Journal, PART};
-use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
+use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, History, Live};
 use bigbrotr_store::pg::rows::own_events::{
     self, OwnEvent, Publication, Send, Signer, Try, Wanted,
 };
@@ -73,19 +73,15 @@ fn id(b: u8) -> [u8; 32] {
 pub(crate) fn gov(at: u64) -> Governor {
     Governor {
         at: t(at),
-        credit: 1 << 30,
-        cap: 1 << 31,
+        history: History::Goes,
+        history_since: t(at),
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,
-        p: Some(0.25),
-        m: Some(0.5),
-        l: None,
-        delayed: 0,
+        parts: Some(0),
         rejected: 0,
         disk_free: 500 << 30,
         wanted: 12_408,
-        reason: "start".to_owned(),
         stages: json!({"chain": {"p95_ms": 352}, "wanted": 12408}),
     }
 }
@@ -105,19 +101,15 @@ async fn governor_upsert_keeps_one_row() {
 
     let second = Governor {
         at: t(DAY_START + 10),
-        credit: 0,
-        cap: 1,
+        history: History::Goes,
+        history_since: t(DAY_START + 10),
         live: Live::Reading,
         bulk: Bulk::Stop,
         guard: Guard::Collection,
-        p: None,
-        m: None,
-        l: Some(0.75),
-        delayed: 7,
+        parts: None,
         rejected: 3,
         disk_free: 1,
         wanted: 5_000_001,
-        reason: "disk guard".to_owned(),
         stages: json!([]),
     };
     governor::upsert(pg, &second).await.unwrap();
@@ -130,8 +122,8 @@ async fn governor_upsert_keeps_one_row() {
     assert_eq!(rows, 1);
     let e = pg
         .execute(
-            "INSERT INTO governor SELECT 2, at, credit, cap, live, bulk, guard, p, m, l, delayed, rejected, disk_free, \
-               wanted, reason, stages FROM governor",
+            "INSERT INTO governor SELECT 2, at, history, history_since, live, bulk, guard, parts, rejected, disk_free, \
+               wanted, stages FROM governor",
             &[],
         )
         .await
@@ -355,7 +347,7 @@ pub(crate) fn full_tick(relay: i32) -> Tick {
         live_filter: Some(ReqFilter::Known),
         bucket: Some(0.5),
         read_pause_ms: Some(250),
-        credit_bytes: Some(1 << 20),
+        history_bytes: Some(1 << 20),
         served_today: Some(1 << 24),
         cold_bytes: Some(1 << 10),
         wanted: Some(3634),

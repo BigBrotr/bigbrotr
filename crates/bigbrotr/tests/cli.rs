@@ -1933,9 +1933,8 @@ fn status_parts_parse() {
     for args in [
         "status --stages",
         "status --why disk",
-        "status --why credit",
         "census status",
-        "status credit",
+        "status governor",
         "status collect disk",
         "status relay",
     ] {

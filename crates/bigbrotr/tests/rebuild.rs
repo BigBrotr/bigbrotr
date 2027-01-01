@@ -15,7 +15,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::pg::CollectLock;
-use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
+use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, History, Live};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
@@ -166,19 +166,15 @@ async fn state(db: &TempDb) -> (BTreeSet<String>, BTreeSet<String>, Vec<String>)
 fn go_ahead() -> Governor {
     Governor {
         at: SystemTime::now(),
-        credit: 0,
-        cap: 1,
+        history: History::Goes,
+        history_since: SystemTime::now(),
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,
-        p: None,
-        m: None,
-        l: None,
-        delayed: 0,
+        parts: None,
         rejected: 0,
         disk_free: 1,
         wanted: 0,
-        reason: "test".to_owned(),
         stages: serde_json::json!({}),
     }
 }
@@ -486,9 +482,9 @@ async fn interrupted_then_again() {
     db.postgres()
         .batch_execute(
             "ALTER TABLE governor RENAME TO governor_row; CREATE SEQUENCE asks; \
-             CREATE VIEW governor AS SELECT id, now() AS at, credit, cap, live, \
-               CASE WHEN nextval('asks') = 1 THEN bulk ELSE 'pause' END AS bulk, guard, p, m, l, delayed, \
-               rejected, disk_free, wanted, reason, stages FROM governor_row",
+             CREATE VIEW governor AS SELECT id, now() AS at, history, history_since, live, \
+               CASE WHEN nextval('asks') = 1 THEN bulk ELSE 'pause' END AS bulk, guard, parts, rejected, \
+               disk_free, wanted, stages FROM governor_row",
         )
         .await
         .unwrap();

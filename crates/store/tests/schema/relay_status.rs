@@ -155,7 +155,7 @@ async fn list_equals_read() {
            refused_until, refused_wait, refused_daily, refused_since, outcome, outcome_reason, outcome_at, failed_run, \
            conns_full, day, conns_day, requests_day, refusals_day, \
            broad_filters_refused, attempts, next_attempt, last_error, live_rate, live_event_at, \
-           bucket, read_pause_ms, credit_bytes, served_today, cold_bytes, wanted, invalid, \
+           bucket, read_pause_ms, history_bytes, served_today, cold_bytes, wanted, invalid, \
            silence_closes, seen_on_no_other) \
          VALUES ($1, '9999-12-31 23:59:59.999999+00', 'revisit', '0001-01-01 00:00:00+00', false, '1969-12-31 23:59:59+00', -2147483648, true, '9999-12-31 00:00:00+00', 'failed', \
            'tls: ''quoted'' \"double\" ü 🦀', '0001-01-01 00:00:00+00', 32767, '0001-01-01 00:00:00+00', \

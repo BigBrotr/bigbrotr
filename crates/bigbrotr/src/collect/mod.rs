@@ -300,7 +300,7 @@ struct Started {
     bottom: Option<u64>,
 }
 
-/// The byte pools of the actors and the room of their NIP-77 lists, the limits of the governor that sets their credit,
+/// The byte pools of the actors and the room of their NIP-77 lists, the limits of the governor,
 /// `bandwidth` with the key `new_connections_per_second`, and the collect share with what it holds for the relays of the
 /// file or of the seed list.
 type Pools = (
@@ -487,7 +487,7 @@ impl Inputs<'_> {
         });
         let chain_out = flow::ChainOut::of(&writers, share.cold_per_relay.clone());
         let (to_chains, items) = chain::queues(&writers);
-        // The credit starts at 0; its rise wakes the history runner.
+        // History waits at the start; the runner is woken when it goes.
         let (wake, waked) = watch::channel(());
         let mut chain = tokio::spawn(chain::run(items, writers, acks, told));
         let shares = flow::Shares::default();
@@ -601,7 +601,7 @@ impl Inputs<'_> {
                 shares,
                 toward,
                 acked,
-                credit: share.pool.credit(),
+                pool: share.pool.clone(),
                 wake: waked,
                 account: share.account.clone(),
                 tally,
@@ -939,13 +939,10 @@ pub(super) fn shared<R>(
     }
 }
 
-/// The governor of the role over the credit of the pool of `summary`, with its limits, and its inputs: the cold bytes,
-/// the acknowledgements, the chain times and the chain in flight of the writer (`chain`). Its credit starts at 0; a rise from
-/// 0 wakes the runner of history on `wake`.
-/// `rows` writes the relay status rows of its tick and the pause of each relay that `refused` names, in a task of its
-/// own. It builds the `collect` part of the row at each tick from `summary`. The bytes that
-/// the sockets received, as the counters of `summary` give them, go into its monthly transfer before each tick
-///.
+/// The governor of the role with its limits, and what it steers: history in the pools of `summary`, whose runner it wakes
+/// on `wake`, and live in `actors`. `rows` writes the relay status rows of its tick and the pause of each relay that
+/// `refused` names, in a task of its own. It builds the `collect` part of the row at each tick from `summary`. The bytes
+/// that the sockets received, as the counters of `summary` give them, go into its monthly transfer before each tick.
 fn governed_flow(
     limits: governor::Limits,
     actors: flow::Actors,
@@ -954,26 +951,16 @@ fn governed_flow(
     metrics: &StoreMetrics,
     summary: flow::Summary,
 ) -> flow::Flow {
-    let wanted = summary.share.wanted.credit();
     // No value before the first tick of collect: the governor writes no `collect` key until then.
     let (collect, collect_rx) = watch::channel(serde_json::Value::Null);
     let received = Received::default();
     let transfer = flow::Transfer::new(received.clone(), &summary.net);
-    let governor = Governor::new(
-        wanted.clone(),
-        limits,
-        received,
-        chain.times,
-        chain.running.bulk.clone(),
-        collect_rx,
-        metrics.clone(),
-    );
+    let governor = Governor::new(limits, received, collect_rx, metrics.clone());
     let account = summary.share.account.clone();
     flow::Flow {
         governor,
         steer: flow::Steer::new(
-            summary.share.pool.credit(),
-            wanted,
+            summary.share.pool.clone(),
             wake,
             actors,
             chain.cold_per_relay,

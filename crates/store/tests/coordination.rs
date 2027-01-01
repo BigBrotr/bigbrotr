@@ -14,7 +14,7 @@ use bigbrotr_store::coordination::{Coordination, RelayLookup, Snapshot};
 use bigbrotr_store::migrations::SchemaLock;
 use bigbrotr_store::ops::prune::{Waiting, statistics};
 use bigbrotr_store::pg::rows::batch::Batch;
-use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
+use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, History, Live};
 use bigbrotr_store::pg::rows::job::{self, SyncRow};
 use bigbrotr_store::pg::rows::open_epoch::BodyWriter;
 use bigbrotr_store::pg::rows::relay_status::{self, Socket, Tick};
@@ -34,19 +34,15 @@ fn t(ms: u64) -> SystemTime {
 fn gov(v: u64) -> Governor {
     Governor {
         at: t(v),
-        credit: 1 << 30,
-        cap: 1 << 31,
+        history: History::Goes,
+        history_since: t(v),
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,
-        p: Some(12.0),
-        m: Some(0.25),
-        l: Some(0.1),
-        delayed: 0,
+        parts: Some(12),
         rejected: 0,
         disk_free: 1 << 40,
         wanted: 3,
-        reason: "start".to_owned(),
         stages: json!({"transfer": {"day": 20800}, "store": {"tables_bytes": 7}, "collect": {"at_ms": v}}),
     }
 }

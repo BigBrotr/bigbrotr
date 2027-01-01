@@ -28,17 +28,17 @@ pub use bigbrotr_store::applied::STALE_MS;
 use bigbrotr_store::applied::{Applied, File};
 use bigbrotr_store::coordination::{Coordination, Ledger};
 use bigbrotr_store::disk::{self, Guards, TableSize, Volume};
+use bigbrotr_store::governor::{Months, PartitionBytes, PartitionName};
 use bigbrotr_store::lookup::Relays;
 use bigbrotr_store::ops::apply_steps;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State as AlertState};
 use bigbrotr_store::pg::rows::batch::Batch;
-use bigbrotr_store::pg::rows::governor::{Governor, Live};
+use bigbrotr_store::pg::rows::governor::{Governor, History, Live};
 use bigbrotr_store::pg::rows::job::{self, BackupStatus};
 use bigbrotr_store::pg::rows::role_status::{REMOVAL, Role, RoleStatus, Sessions, State};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::transfer::MonthCount;
 use bigbrotr_store::writer::{Lane, Lanes};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -50,7 +50,7 @@ use roles::{
     CAUSES, COLLECT, COLLECTION_PAUSED, Life, MAINTAIN, ROLE_DOWN, ROLE_LATE, RoleRow, down_fix,
     of_part,
 };
-use stages::{Collect, Cut, Inputs, LIVE_LAG_S, Limit, at_bandwidth};
+use stages::{Collect, Inputs, LIVE_LAG_S, Limit, at_bandwidth};
 
 /// The roles that the file of an installation runs (`runs`) and whose process does not live, by the sessions of one read.
 /// While a `migrate` lives they wait for it.
@@ -679,18 +679,11 @@ impl View {
 #[derive(Clone, Debug, PartialEq)]
 pub struct GovernorRow {
     pub at_ms: i64,
-    pub credit: u64,
-    pub cap: u64,
-    pub parts: Option<f64>,
-    pub merges: Option<f64>,
-    pub chain: Option<f64>,
-    /// Delayed inserts in the last governor tick, from `stages.store.delayed_inserts`; `None` when the key is absent:
-    /// the first tick of a governor and a tick that could not read the counter measured nothing
-    /// (docs/spec/flow.md#status).
-    pub delayed: Option<u64>,
-    /// Rejected inserts in the last governor tick, from `stages.store.rejected_inserts`; `None` when the key is absent,
-    /// as for `delayed`.
-    pub rejected: Option<u64>,
+    pub history: History,
+    /// Since when `history` is what it is, Unix ms.
+    pub history_since_ms: i64,
+    /// The most active parts in one partition; `None` when the last tick could not read the engine.
+    pub parts: Option<u64>,
     /// The limit of the epoch transaction of the writer of collect, from `stages.store.commit_limit_ms`; `None` when
     /// the key is absent (no transaction yet, or a governor with no writer) or holds no whole number of ms
     /// (docs/spec/flow.md#commit-limit).
@@ -705,8 +698,6 @@ pub struct GovernorRow {
     pub wanted_max: u64,
     /// `none`, `history` or `collection`.
     pub guard: String,
-    /// The reason of the governor's last change.
-    pub reason: String,
     pub tables_bytes: u64,
     /// `disk_free_min` of the last governor tick, the one source of the disk thresholds (`guards`): the file gives
     /// `"auto"` only its floor.
@@ -714,49 +705,11 @@ pub struct GovernorRow {
     /// The engine refusal is off on a disk under `disk_free_min` (docs/spec/flow.md#disk).
     pub refusal_off: bool,
     /// What the governor adds to the sizes when it knows it; each `None` when the row does not hold it.
-    pub credit_zero_since_ms: Option<i64>,
-    /// What lowered the credit last, while it is below its cap (docs/spec/flow.md#credit-cut).
-    pub credit_cut: Option<Cut>,
     pub largest_partition: Option<PartitionBytes>,
     pub most_parts: Option<PartitionName>,
-    pub months: Option<MonthsRow>,
+    pub months: Option<Months>,
     /// The largest first.
     pub tables: Option<Vec<TableSize>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct PartitionName {
-    pub table: String,
-    /// The name of the partition.
-    pub partition: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct PartitionBytes {
-    pub table: String,
-    /// The name of the partition.
-    pub partition: String,
-    /// The size of the partition on the disk, in bytes.
-    pub bytes: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct MonthBytes {
-    /// `YYYY-MM`, or `before 2020`.
-    pub month: String,
-    /// The bytes of its events.
-    pub events_bytes: u64,
-    /// The bytes of its sightings.
-    pub sightings_bytes: u64,
-}
-
-/// The months of the `store` part of the governor row, as the governor writes them.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct MonthsRow {
-    pub count: u64,
-    pub events_bytes: u64,
-    pub sightings_bytes: u64,
-    pub oldest: Vec<MonthBytes>,
 }
 
 /// What the file gives `status`: the limits that the rule and the text compare with, in bytes, and the alert rules.
@@ -1085,25 +1038,18 @@ fn governor_row(g: &Governor, limits: &Limits, now_ms: i64) -> Result<GovernorRo
     };
     Ok(GovernorRow {
         at_ms,
-        credit: unsigned(g.credit),
-        cap: unsigned(g.cap),
-        parts: g.p.map(f64::from),
-        merges: g.m.map(f64::from),
-        chain: g.l.map(f64::from),
-        delayed: store("delayed_inserts"),
-        rejected: store("rejected_inserts"),
+        history: g.history,
+        history_since_ms: unix_ms(g.history_since),
+        parts: g.parts.map(unsigned),
         commit_limit_ms: store("commit_limit_ms"),
         disk,
         disk_ms,
         wanted: unsigned(g.wanted),
         wanted_max: store("wanted_max").unwrap_or(0),
         guard: g.guard.as_str().to_owned(),
-        reason: g.reason.clone(),
         tables_bytes: size("tables_bytes")?,
         disk_free_min_bytes: size("disk_free_min_bytes")?,
         refusal_off: read_part(&g.stages, "store", "refusal_off").unwrap_or(false),
-        credit_zero_since_ms: read_part(&g.stages, "store", "credit_zero_since_ms"),
-        credit_cut: read_part(&g.stages, "store", "credit_cut"),
         largest_partition: read_part(&g.stages, "store", "largest_partition"),
         most_parts: read_part(&g.stages, "store", "most_parts"),
         months: read_part(&g.stages, "store", "months"),
@@ -1163,17 +1109,13 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
             auth_clock_off_s,
         } = collect_now(c, judge("collect"), g.live, now_ms);
         let governor_doc = GovernorDoc {
-            credit_share: governor.credit_share(),
-            parts_max: governor
-                .parts
-                .map(|p| u32::try_from(whole(p)).unwrap_or(u32::MAX)),
-            merge_pool_share: governor.merges,
+            history: governor.history.as_str().to_owned(),
+            history_since_ms: governor.history_since_ms,
+            parts_max: governor.parts.map(|p| u32::try_from(p).unwrap_or(u32::MAX)),
             wanted: governor.wanted,
-            delayed_inserts: governor.delayed,
         };
         let left = work_left(&c.relays, &governor_doc);
-        let of_file = (limits, transfer, now_ms);
-        let rule = inputs(c, state, governor, &lag, of_file, left);
+        let rule = inputs(c, state, governor, &lag, limits.bandwidth, left);
         CollectStatus {
             state,
             config_applied: None,
@@ -1355,11 +1297,6 @@ fn traffic(count: Option<MonthCount>, cap: u64) -> Traffic {
 }
 
 impl GovernorRow {
-    /// The credit as a share of the cap; `None` when the cap is 0, so no share exists.
-    pub fn credit_share(&self) -> Option<f64> {
-        (self.cap > 0).then(|| (float(self.credit) / float(self.cap)).clamp(0.0, 1.0))
-    }
-
     /// The free space at `now_ms`; `None` when nobody read it in the last 3 ticks.
     pub fn free_now(&self, now_ms: i64) -> Option<u64> {
         (now_ms.saturating_sub(self.disk_ms) <= STALE_MS).then_some(self.disk.free)
@@ -1377,32 +1314,22 @@ fn work_left(relays: &CollectRelays, governor: &GovernorDoc) -> bool {
     relays.history_done < relays.history || governor.wanted > 0
 }
 
-/// The values of the bottleneck rule, with `state` of collect: the credit of the row is collect's only while its part
-/// is fresh.
+/// The values of the bottleneck rule, with `state` of collect: what the row says of history is of collect only while its
+/// part is fresh.
 fn inputs(
     c: &Collect,
     state: RoleState,
     g: &GovernorRow,
     lag: &Lag,
-    (limits, transfer, now_ms): (&Limits, Option<MonthCount>, i64),
+    bandwidth: Option<u64>,
     work_left: bool,
 ) -> Inputs {
-    let waits = transfer
-        .zip(limits.transfer_per_month)
-        .is_some_and(|(count, cap)| count.waits(cap, instant(now_ms)));
-    let stops = [
-        (Limit::Disk, g.guard != "none"),
-        (Limit::Transfer, waits),
-        (Limit::Memory, c.history.memory_hold),
-    ];
     Inputs {
         work_left,
         history_bytes_60s: c.stages.sockets.history_bytes_60s,
-        bandwidth: limits.bandwidth,
-        parts: g.parts,
-        merges: g.merges,
-        delayed: g.delayed,
-        chain: g.chain,
+        bandwidth,
+        history: (state != RoleState::Stale).then_some(g.history),
+        memory_hold: c.history.memory_hold,
         live_chain_s: lag.chain_s,
         live_late: stages::above(lag.live_p95_s, LIVE_LAG_S),
         cold_holds: c.stages.writer.cold_holds,
@@ -1413,12 +1340,7 @@ fn inputs(
         live_bytes: c.stages.permits.live_bytes,
         live_pool: c.sizes.live_pool_bytes,
         history_bytes: c.stages.permits.history_bytes,
-        credit: (state != RoleState::Stale).then_some(g.credit),
-        credit_cap: g.cap,
-        credit_cut: g.credit_cut,
-        stopped: stops
-            .into_iter()
-            .find_map(|(limit, holds)| holds.then_some(limit)),
+        history_pool: c.sizes.history_pool_bytes,
         waits: c.history.waits,
     }
 }
@@ -1471,7 +1393,7 @@ impl View {
             role.state,
             self.governor.as_ref()?,
             &self.doc.lag,
-            (&self.limits, self.transfer, self.doc.as_of_ms),
+            self.limits.bandwidth,
             work_left(&role.relays, &role.governor),
         ))
     }

@@ -380,9 +380,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             .map(|sent| u64::try_from(now.saturating_sub(sent).as_millis()).unwrap_or(u64::MAX))
     }
 
-    /// A step may go out: no `stop`, no pause of the host, and history credit.
+    /// A step may go out: no `stop`, no pause of the host, and history goes.
     fn may_go(&self) -> Result<(), NoResult> {
-        if self.stopping() || self.paused() || self.ctx.pool.credit().get() == 0 {
+        if self.stopping() || self.paused() || !self.ctx.pool.history_goes() {
             return Err(NoResult);
         }
         Ok(())

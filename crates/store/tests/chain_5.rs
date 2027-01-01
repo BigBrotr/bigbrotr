@@ -179,7 +179,7 @@ mod chain {
             Lane::Bulk => PoolKind::History,
         };
         let pool = Pool::new(1 << 20, 1 << 20, 0);
-        pool.credit().set(1 << 20);
+        pool.let_history(true);
         pool.try_take(kind, 1 << 20).unwrap()
     }
 

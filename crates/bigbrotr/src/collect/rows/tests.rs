@@ -85,7 +85,7 @@ fn snapshot(socket: Socket, outcome: Outcome) -> Status {
         live_since_ms: None,
         live_filter: None,
         bucket: 0.0,
-        credit_bytes: 0,
+        history_bytes: 0,
         broad_filters_refused: None,
         auth_required: None,
         no_live: None,

@@ -11,8 +11,8 @@ use bigbrotr_store::pg::rows::refetch::{ATTEMPTS, Row};
 
 /// The ids of one request to a relay (start value).
 const REQUEST: usize = 500;
-/// An id loses its row when none of the relays that owe an answer for it could be asked for this long, of the time with credit
-/// (start value): a relay that never comes back would hold the job for ever.
+/// An id loses its row when none of the relays that owe an answer for it could be asked for this long, of the time in which history
+/// goes (start value): a relay that never comes back would hold the job for ever.
 const WAIT: Duration = Duration::from_secs(3_600);
 
 #[derive(Default)]
@@ -20,10 +20,10 @@ pub(super) struct Refetch {
     ids: BTreeMap<EventId, Asks>,
     /// The ids of the open request of each relay.
     pub(super) asked: HashMap<RelayId, Vec<EventId>>,
-    /// How long the plan has had credit, step by step, and the time of the last step when it had some: at credit 0
-    /// nothing is asked, so that time is no wait for a relay.
-    credited: Duration,
-    credit_at: Option<SystemTime>,
+    /// How long history went, step by step, and the time of the last step when it did: while it waits nothing is asked, so
+    /// that time is no wait for a relay.
+    went: Duration,
+    goes_at: Option<SystemTime>,
 }
 
 /// An id with a row.
@@ -33,7 +33,7 @@ struct Asks {
     relays: Vec<RelayId>,
     /// The relay of each answer without it.
     answers: Vec<RelayId>,
-    /// The value of `credited` at the first step of those in a row that found no relay to ask.
+    /// The value of `went` at the first step of those in a row that found no relay to ask.
     unasked: Option<Duration>,
     /// A request has it, or its body came and waits for its epoch.
     out: bool,
@@ -73,12 +73,12 @@ pub(super) struct Step {
 }
 
 impl Refetch {
-    /// The plan step at `now`, which has credit or not.
-    pub(super) fn credited(&mut self, now: SystemTime, credit: bool) {
-        if let Some(at) = self.credit_at {
-            self.credited += now.duration_since(at).unwrap_or_default();
+    /// The plan step at `now`, when history goes or waits.
+    pub(super) fn history(&mut self, now: SystemTime, goes: bool) {
+        if let Some(at) = self.goes_at {
+            self.went += now.duration_since(at).unwrap_or_default();
         }
-        self.credit_at = credit.then_some(now);
+        self.goes_at = goes.then_some(now);
     }
 
     /// The rows of now: an id with none is asked no more.
@@ -105,7 +105,7 @@ impl Refetch {
         by_relay
     }
 
-    /// The requests of a step with credit, `REQUEST` ids each: an id goes to the first relay of its `order` that `can` be
+    /// The requests of a step, `REQUEST` ids each: an id goes to the first relay of its `order` that `can` be
     /// asked, when `take` has a place for its request.
     pub(super) fn step(
         &mut self,
@@ -118,8 +118,8 @@ impl Refetch {
         for (id, a) in self.ids.iter_mut().filter(|(_, a)| !a.out) {
             let mut askable = a.order().into_iter().filter(|r| can(*r)).peekable();
             if askable.peek().is_none() {
-                let since = *a.unasked.get_or_insert(self.credited);
-                if self.credited.saturating_sub(since) >= WAIT {
+                let since = *a.unasked.get_or_insert(self.went);
+                if self.went.saturating_sub(since) >= WAIT {
                     step.lost.push(*id);
                 }
                 continue;
@@ -283,17 +283,16 @@ mod tests {
         }
     }
 
-    // Property: an id whose relays cannot be asked loses its row after an hour of steps with credit; a step that finds a
-    // relay, also one with no place for it, starts that wait anew, and the time at credit 0 is no part of it. Source of
-    // truth: docs/spec/collect.md#refetch.
+    // Property: an id whose relays cannot be asked loses its row after an hour in which history goes; a step that finds a
+    // relay, also one with no place for it, starts that wait anew, and the time in which history waits is no part of it.
     #[test]
     fn no_relay_for_an_hour() {
         let mut r = Refetch::default();
         r.rows(rows(1, &[1]));
         let mut now = SystemTime::UNIX_EPOCH;
-        let mut pass = |r: &mut Refetch, by: Duration, credit: bool| {
+        let mut pass = |r: &mut Refetch, by: Duration, goes: bool| {
             now += by;
-            r.credited(now, credit);
+            r.history(now, goes);
         };
         pass(&mut r, Duration::ZERO, true);
         assert_eq!(step(&mut r, &[1]), Step::default());

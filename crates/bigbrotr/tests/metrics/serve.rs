@@ -420,10 +420,8 @@ fn handles_reach_the_role() {
         let StoreMetrics {
             chain_seconds,
             epoch_rows_total,
-            governor_credit_ratio,
+            history_goes,
             parts_max,
-            merge_pool_ratio,
-            inserts_delayed_total,
             inserts_rejected_total,
             wanted_ids,
             cold_bytes,
@@ -445,10 +443,8 @@ fn handles_reach_the_role() {
             })
             .observe(0.25);
         epoch_rows_total.get_or_create(&events).inc_by(21);
-        governor_credit_ratio.set(0.5);
+        history_goes.set(1);
         parts_max.get_or_create(&events).set(23);
-        merge_pool_ratio.set(0.125);
-        inserts_delayed_total.inc_by(24);
         inserts_rejected_total.inc_by(25);
         wanted_ids.set(26);
         cold_bytes.set(28);
@@ -544,10 +540,8 @@ fn handles_reach_the_role() {
                 0.25,
             ),
             ("bb_store_epoch_rows_total{table=\"events\"}", 21.0),
-            ("bb_store_governor_credit_ratio", 0.5),
+            ("bb_store_history_goes", 1.0),
             ("bb_store_parts_max{table=\"events\"}", 23.0),
-            ("bb_store_merge_pool_ratio", 0.125),
-            ("bb_store_inserts_delayed_total", 24.0),
             ("bb_store_inserts_rejected_total", 25.0),
             ("bb_store_wanted_ids", 26.0),
             ("bb_store_cold_bytes", 28.0),

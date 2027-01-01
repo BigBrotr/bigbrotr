@@ -563,16 +563,16 @@ impl Rows {
         let places = self.board.revisit_of().clone();
         let of = |(relay, s): &(RelayId, Status)| {
             let why = no_live(s, places.get(relay).copied());
-            (*relay, s.socket, why, s.credit_bytes, s.host_wait)
+            (*relay, s.socket, why, s.history_bytes, s.host_wait)
         };
         let refused = |relay: &RelayId| (*relay, Socket::Refused, None, 0, false);
         let relays = snapshots.iter().map(of).chain(out.iter().map(refused));
-        for (relay, socket, why, credit_bytes, host_wait) in relays {
+        for (relay, socket, why, history_bytes, host_wait) in relays {
             let run = i32::try_from(relay.0)
                 .ok()
                 .and_then(|k| since.get(&k).copied());
             seen.states.count(socket, why, run, at_ms);
-            if credit_bytes > 0 {
+            if history_bytes > 0 {
                 seen.requests += 1;
             }
             if let Some(url) = self.board.url(relay) {
@@ -829,7 +829,7 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
     }
     t.bucket = Some(real(s.bucket));
     t.read_pause_ms = Some(i64::try_from(s.read_pause.as_millis()).unwrap_or(i64::MAX));
-    t.credit_bytes = Some(int(s.credit_bytes));
+    t.history_bytes = Some(int(s.history_bytes));
     t.served_today = Some(int(s.served_today));
     t.silence_closes = Some(i32::try_from(s.silence_closes).unwrap_or(i32::MAX));
     t.cold_bytes = Some(int(ours.cold));

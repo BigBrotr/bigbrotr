@@ -23,7 +23,7 @@ use bigbrotr_net::addr::Clock;
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic_at};
 use bigbrotr_replay::tap::{Play, Tap, Up};
 use bigbrotr_replay::{Hostile, Refusal};
-use common::actor::{POOL_BYTES, Read, Record, Run, Spawn, config, identity, replay};
+use common::actor::{Read, Record, Run, Spawn, config, identity, replay};
 use common::raw::{Raw, frame, number};
 
 const DAY: u64 = 86_400;
@@ -310,14 +310,14 @@ async fn ends_half_way(lists: bool) {
             for n in 0.. {
                 assert!(n < 5, "{name}: it never ends");
                 let order = record.order(left, lists);
-                let credit = run.pool.credit().clone();
+                let pool = run.pool.clone();
                 let breaks = |actor: &Handle, _: &Report| {
                     reports += 1;
                     if reports == at {
                         match how {
                             Break::Stop => actor.stop(Stop::Clean),
                             Break::Cut => drop(tokio::spawn(cut(net.clone()))),
-                            Break::Room => _ = credit.set(0),
+                            Break::Room => pool.let_history(false),
                         }
                     }
                 };
@@ -331,7 +331,7 @@ async fn ends_half_way(lists: bool) {
                         run = Spawn::of(&net, 0).history().start();
                     }
                     (Some(Reason::Paused), Break::Room) => {
-                        run.pool.credit().set(POOL_BYTES);
+                        run.pool.let_history(true);
                     }
                     (Some(Reason::ConnectionLost), Break::Cut) => {}
                     (reason, _) => panic!("{name}: {reason:?}"),

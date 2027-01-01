@@ -551,9 +551,8 @@ fn a_problem_is_named_once() {
 }
 
 /// The words of the program for its own parts.
-const OF_THE_BUILDER: [&str; 10] = [
-    "bucket", "canary", "chain", "cold", "credit", "dedupe", "epoch", "governor", "permits",
-    "wanted",
+const OF_THE_BUILDER: [&str; 9] = [
+    "bucket", "canary", "chain", "cold", "dedupe", "epoch", "governor", "permits", "wanted",
 ];
 
 // Property: a screen that is not asked with `-v` has no word for a part of the program. Source of truth:

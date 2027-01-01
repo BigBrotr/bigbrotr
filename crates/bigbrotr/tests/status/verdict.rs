@@ -280,7 +280,7 @@ async fn a_start_beside_a_dead_engine_is_no_restart() {
     assert_eq!(started_twice(&alive).await, [], "no role ran before");
     let now = SystemTime::now();
     rows(&db, now, ms(now)).await;
-    other_roles(&db, now, [("PartsHigh", 1), ("ChainSlow", 1)]).await;
+    other_roles(&db, now, [("PartsHigh", 1), ("DiscoveryFailed", 1)]).await;
     assert_eq!(started_twice(&dead).await, []);
     let each = ROLES.map(|role| (role.to_owned(), 2));
     assert_eq!(started_twice(&alive).await, each);

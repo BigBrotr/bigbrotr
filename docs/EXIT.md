@@ -39,11 +39,11 @@ Which of them come before `0.1.0` is the list of #2095. The rest come before `1.
 | Live | over the first hour, or from 48 h over the last 24 h, five relays with a second reader, each with at least one pair that both of its sockets got: 0 missing of those pairs inside a covered window, and at least 90% of the pairs covered ([code.md](spec/code.md#acceptance)) |
 | Engines | each container is the one of the start, never restarted, with `oom_kill` 0; no insert rejected; copies resolved in RAM at least 99% and repeated bodies at most 1%, in each sample; a sample with bytes of a cold month |
 | Memory of collect | from 6 h: the last hour at most 1.1 × hour 3; at 7 days: day 7 at most 1.1 × day 2 |
-| Credit and history | credit settles within 5 min inside 25% ([flow.md](spec/flow.md#credit-settles)); history at least 90% of `bandwidth` while work is left, or a stage is named that holds it back ([flow.md](spec/flow.md#status)) |
+| History | history at least 90% of `bandwidth` while work is left, or a stage is named that holds it back ([flow.md](spec/flow.md#status)) |
 | Disk | free space above the history guard, by `status` and by `df` |
 | Census | no change of health from an unknown or refused round; `relay_state_log` equals the states that the oracle computes again from the checks ([census.md](spec/census.md#life-cycle)); new connections inside the budget of [collect.md](spec/collect.md#limits); no event of the write probe in `own_events` |
 | Refusals | from 24 h: at most 5% of the relays refused over 10% of the attempts of a day |
-| Alerts | each alert that fired has its fix; a time with no history credit has the text of `status history` beside it |
+| Alerts | each alert that fired has its fix; a time in which history waits has the text of `status history` beside it |
 | At 7 days | each check of the census reached 1,500 relays; no role opened a connection to an address that is no relay, no engine and nothing the operator set ([security.md](spec/security.md#outbound)) |
 
 Reported: refusals, session ends and flags per family, connections that reached nothing, the bytes of `sessions` a day.

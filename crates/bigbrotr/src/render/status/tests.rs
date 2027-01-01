@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{
     RefetchOpen, Refetches, RoleState, Sightings, StatusDoc,
 };
 use bigbrotr_store::ops::APPLY;
-use bigbrotr_store::pg::rows::governor::Guard;
+use bigbrotr_store::pg::rows::governor::{Guard, History};
 use bigbrotr_store::pg::rows::job::TargetRoom;
 use bigbrotr_store::pg::rows::seen::Seen;
 use serde_json::{Value, json};
@@ -403,8 +403,7 @@ pub(in crate::render) fn stages() -> CollectDoc {
     stages["permits"]["history_bytes"] = json!(612_000_000);
     stages["dedupe"]["entries"] = json!(6_120_334);
     stages["wanted"]["fetch_per_s"] = json!(2_400.0);
-    let mut g = governor(NOW - 3_000, Some(p));
-    g.stages["store"]["delayed_inserts"] = json!(0);
+    let g = governor(NOW - 3_000, Some(p));
     let mut doc = build(&rows(g), &derived().limits(), NOW)
         .unwrap()
         .collect_part()
@@ -598,7 +597,7 @@ fn what_ends_a_stopped_prune() {
 
 /// The memory of history is full, and a history whose collect is late.
 fn full_memory(is_late: bool) -> HistoryDoc {
-    let mut doc = history_with_credit();
+    let mut doc = full_speed(|_| {});
     doc.memory_bytes = doc.memory_limit_bytes.map(|limit| limit / 100 * 93);
     doc.held_by = vec![Input::Memory];
     let h = &mut doc.collect.as_mut().unwrap().history;
@@ -620,7 +619,7 @@ fn history_of_profiles() -> HistoryDoc {
         (h["reached"], h["ends"]) = (Value::Null, Value::Null);
         h["present"] = json!({ "before": "2026-11-13", "relays": 12, "alone": true });
         h["waits"] = json!({ "asked": 9, "host_pace": 2, "hourly_connections": 0,
-                             "relay_wait": 1, "memory": 0, "sockets": 0, "credit": 0, "own_fault": 0, "own_fault_clock": 0, "own_fault_path": 0 });
+                             "relay_wait": 1, "memory": 0, "sockets": 0, "history": 0, "own_fault": 0, "own_fault_clock": 0, "own_fault_path": 0 });
     });
     doc.since = Some("2026-11-13".to_owned());
     doc
@@ -628,8 +627,7 @@ fn history_of_profiles() -> HistoryDoc {
 
 /// History at its full speed, with no relay done.
 fn first_history() -> HistoryDoc {
-    let mut doc = history_with_credit();
-    doc.credit_bytes = doc.credit_cap_bytes;
+    let mut doc = full_speed(|_| {});
     let c = doc.collect.as_mut().unwrap();
     c.relays.history_done = 0;
     c.since_ms = NOW - 40 * 60_000;
@@ -666,7 +664,7 @@ fn history_at_the_pace() -> HistoryDoc {
     full_speed(|p| {
         p["history"]["waits"] = json!({
             "asked": 38, "host_pace": 412, "hourly_connections": 12,
-            "relay_wait": 138, "memory": 0, "sockets": 1, "credit": 0, "own_fault": 0, "own_fault_clock": 0, "own_fault_path": 0
+            "relay_wait": 138, "memory": 0, "sockets": 1, "history": 0, "own_fault": 0, "own_fault_clock": 0, "own_fault_path": 0
         });
     })
 }
@@ -676,7 +674,7 @@ fn history_behind_a_broken_path() -> HistoryDoc {
     let mut doc = full_speed(|p| {
         p["history"]["waits"] = json!({
             "asked": 38, "host_pace": 0, "hourly_connections": 0,
-            "relay_wait": 138, "memory": 0, "sockets": 0, "credit": 0, "own_fault": 425,
+            "relay_wait": 138, "memory": 0, "sockets": 0, "history": 0, "own_fault": 425,
             "own_fault_clock": 0, "own_fault_path": 425
         });
     });
@@ -696,32 +694,15 @@ fn no_relay_asked() -> HistoryDoc {
     doc
 }
 
-/// History under way: the credit is half its cap and no input holds it.
-fn history_with_credit() -> HistoryDoc {
-    let mut g = governor(NOW, None);
-    g.credit = g.cap / 2;
-    // History uses all of what it has.
-    let mut p = part(NOW);
-    p["stages"]["permits"]["history_bytes"] = json!(g.credit);
-    g.stages["collect"] = p;
-    let mut doc = build(&rows(g), &derived().limits(), NOW)
-        .unwrap()
-        .history_part()
-        .unwrap();
-    doc.cold_quota_bytes = Some(512_000_000);
-    doc
-}
-
 /// `status history` with merges behind the inserts for 41 min.
 pub(in crate::render) fn slow_history() -> HistoryDoc {
     let mut g = governor(NOW, Some(part(NOW)));
-    (g.p, g.m, g.l) = (Some(412.0), Some(0.94), Some(0.36));
-    (g.credit, g.wanted, g.disk_free) = (0, 38_104, 3_100_000_000_000);
+    (g.history, g.parts) = (History::Parts, Some(612));
+    g.history_since = at(NOW - 41 * 60_000);
+    (g.wanted, g.disk_free) = (38_104, 3_100_000_000_000);
     let store = &mut g.stages["store"];
     store["disk_free_min_bytes"] = json!(31_000_000_000_u64);
-    store["delayed_inserts"] = json!(0);
     store["wanted_max"] = json!(2_308_752);
-    store["credit_zero_since_ms"] = json!(NOW - 41 * 60_000);
     store["most_parts"] = json!({ "table": "sightings", "partition": "202705" });
     let mut doc = build(&rows(g), &derived().limits(), NOW)
         .unwrap()
@@ -735,14 +716,14 @@ pub(in crate::render) fn slow_history() -> HistoryDoc {
 pub(in crate::render) fn full_disk() -> DiskDoc {
     let mut g = governor(NOW, Some(part(NOW)));
     (g.disk_free, g.guard) = (41_000_000_000, Guard::Collection);
-    let month = |month: &str, events: u64, sightings: u64| json!({ "month": month, "events_bytes": events, "sightings_bytes": sightings });
+    let month = |month: &str, events: u64, copies: u64| json!({ "month": month, "events_bytes": events, "copies_bytes": copies });
     g.stages["store"] = json!({
         "tables_bytes": 412_004_118_000_u64,
         "volume_bytes": 466_000_000_000_u64,
         "disk_free_min_bytes": 31_000_000_000_u64,
         "largest_partition": { "table": "events", "partition": "202705", "bytes": 26_000_000_000_u64 },
         "months": {
-            "count": 6, "events_bytes": 139_000_000_000_u64, "sightings_bytes": 31_000_000_000_u64,
+            "count": 6, "events_bytes": 139_000_000_000_u64, "copies_bytes": 31_000_000_000_u64,
             "oldest": [
                 month("2026-11", 22_100_000_000, 4_900_000_000),
                 month("2026-12", 23_400_000_000, 5_200_000_000),
@@ -808,7 +789,7 @@ pub(in crate::render) fn relay_now() -> RelayNow {
     serde_json::from_value(json!({
         "at_ms": NOW - 5_000, "attempts": 0, "next_attempt_ms": null, "last_error": null, "live_rate": 412.0,
         "live_filter": "known", "bucket": 1840.0, "read_pause_ms": 41_000,
-        "credit_bytes": 2_100_000, "cold_bytes": 6_200_000,
+        "history_bytes": 2_100_000, "cold_bytes": 6_200_000,
         "cold_per_relay_bytes": 32_000_000, "pinned_ms": NOW - 241_000, "wanted": 0, "invalid": {},
         "silence_closes": 0, "seen_on_no_other": 0.004,
         "host": {
@@ -1538,7 +1519,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ),
         ("status/history-profiles", "", history_of_profiles()),
         ("status/history-no-relay", "", no_relay_asked()),
-        ("status/history-with-credit", "", history_with_credit()),
+        ("status/history-goes", "", full_speed(|_| {})),
         ("status/history-memory", "", full_memory(false)),
         ("status/history-late", "", full_memory(true)),
         ("status/history-largest", "", largest_history()),
@@ -1782,7 +1763,7 @@ fn largest_first_screen() -> StatusDoc {
     doc.alerts = Some(vec![
         alert("CollectionPaused", &"a value of many words ".repeat(12)),
         alert("BackupVerifyFailed", "x"),
-        alert("HistoryCreditZero", "x"),
+        alert("HistoryWaits", "x"),
         alert("TextIndexStopped", "x"),
         alert("RecordPartBroken", "x"),
     ]);
@@ -1865,7 +1846,6 @@ fn largest_stages() -> CollectDoc {
         .map(str::to_owned)
         .to_vec();
     doc.epoch = i64::try_from(LARGEST).ok();
-    doc.credit_bytes = 1;
     let collect = doc.collect.as_mut().unwrap();
     collect.governor.wanted = LARGEST;
     collect.auth_clock_off_s = Some(-1_815_125_760);
@@ -1968,7 +1948,6 @@ fn what_holds_history_and_the_key() {
         ("hourly_connections", &[]),
         ("relay_wait", &[]),
         ("sockets", &["bandwidth", "memory", "connections"]),
-        ("credit", &[]),
         ("own_fault", &[]),
     ] {
         let said = of(Some(word));
@@ -2043,7 +2022,7 @@ fn largest_history() -> HistoryDoc {
         relay_wait: u32::MAX,
         memory: u32::MAX,
         sockets: u32::MAX,
-        credit: u32::MAX,
+        history: u32::MAX,
         own_fault: u32::MAX,
         own_fault_clock: u32::MAX / 3,
         own_fault_path: u32::MAX / 3,
@@ -2796,7 +2775,8 @@ fn a_record_of_one_relay() {
 }
 
 // Property: what a person can do about each input that holds history is a larger value in the file and the one way to
-// apply it, but for the disk, whose ways stand on its own screen, and the ids to fetch, which do not hold the speed; no input that was not read is marked ok. Source of
+// apply it, but for the disk, whose ways stand on its own screen, for ClickHouse that did not answer, and the ids to
+// fetch, which do not hold all of history; no input that was not read is marked ok. Source of
 // truth: docs/spec/flow.md#governor (the inputs).
 #[test]
 fn each_hold_has_its_fix() {
@@ -2813,9 +2793,7 @@ fn each_hold_has_its_fix() {
     let of_collect = "a higher memory under [resources] or collect under [resources.memory_parts] in bigbrotr.toml";
     for (input, edit) in [
         (Input::Parts, Some(memory)),
-        (Input::Merges, Some(memory)),
-        (Input::Delayed, Some(memory)),
-        (Input::Chain, Some(memory)),
+        (Input::Engine, None),
         (Input::Wanted, None),
         (Input::Disk, None),
         (Input::Cold, Some(of_collect)),
@@ -2844,9 +2822,9 @@ fn each_hold_has_its_fix() {
         "{transfer}"
     );
     doc.held_by.clear();
-    (doc.parts_max, doc.merge_pool_share, doc.cold_bytes) = (None, None, None);
+    (doc.parts_max, doc.cold_bytes) = (None, None);
     let text = history(&doc, &detailed(PIPE));
-    for input in ["parts", "merges", "old months"] {
+    for input in ["parts", "old months"] {
         let row = lines_of(&text, &format!("{input}\t"));
         assert!(
             row[0].contains("\tnot read\t") && !row[0].ends_with("ok"),
@@ -2941,68 +2919,6 @@ fn collect_says_what_limits_it() {
     }
 }
 
-// Property: a minute after a start, on an engine at rest, both screens say in the same sentence that history gets faster,
-// and none blames the database. Source of truth: docs/spec/flow.md#governor, the credit of six calm ticks from 0.
-#[test]
-fn a_rising_credit_blames_no_database() {
-    let mut p = part(NOW);
-    p["since_ms"] = json!(NOW - 60_000);
-    p["stages"]["permits"]["history_bytes"] = json!(190_000_000);
-    let mut g = governor(NOW, Some(p));
-    g.credit = g.cap / 20 * 6;
-    let v = build(&rows(g), &derived().limits(), NOW).unwrap();
-    let held_by = &v.doc.roles.collect.as_ref().unwrap().history.held_by;
-    assert_eq!(held_by.as_deref(), Some("credit"));
-    let says = "History goes on at 30 % of its full speed and gets faster.";
-    for screen in [
-        collect(&v.collect_part().unwrap(), &PIPE),
-        super::history::history(&v.history_part().unwrap(), &PIPE),
-    ] {
-        assert!(screen.contains(says), "{screen}");
-        assert!(!screen.contains("database writes"), "{screen}");
-    }
-}
-
-// Property: a credit below its cap that no signal lets rise is said to stand, on both screens, with the first signal that
-// keeps it there: between the calm and the hot limit of each, and while the engine is not read. At a calm tick it gets
-// faster. Source of truth: the dead band of docs/spec/flow.md#governor.
-#[test]
-fn a_credit_that_stands_gets_no_faster() {
-    type Signals = (Option<f32>, Option<f32>, Option<f32>);
-    let says = |(p, m, l): Signals, sentence: &str| {
-        let mut c = part(NOW);
-        c["stages"]["permits"]["history_bytes"] = json!(190_000_000);
-        let mut g = governor(NOW, Some(c));
-        g.credit = g.cap / 20 * 6;
-        (g.p, g.m, g.l) = (p, m, l);
-        let v = build(&rows(g), &derived().limits(), NOW).unwrap();
-        for screen in [
-            collect(&v.collect_part().unwrap(), &PIPE),
-            super::history::history(&v.history_part().unwrap(), &PIPE),
-        ] {
-            assert!(screen.contains(sentence), "{sentence}: {screen}");
-        }
-    };
-    says(
-        (Some(149.0), Some(1.0), Some(0.24)),
-        "History goes on at 30 % of its full speed and gets faster.",
-    );
-    let stays = "History is held at 30 % of its full speed until the database is calmer: ";
-    for (signals, why) in [
-        (
-            (Some(150.0), Some(0.9), Some(0.5)),
-            "150 parts, not under 150.",
-        ),
-        (
-            (Some(149.0), Some(1.0), Some(0.25)),
-            "its writes take 25 % of the time, not under 25 %.",
-        ),
-        ((None, None, Some(0.1)), "it did not answer the last tick."),
-    ] {
-        says(signals, &format!("{stays}{why}"));
-    }
-}
-
 // render::what_comes_after_the_notes. Property: with the months of every relay done and the second range open, the row
 // `end` says so, with the day and the relays, and the first screen does not leave the relays that are not done with no
 // reason; while months are left it stands after the days, which do not count it; with nothing of it left the row is as
@@ -3063,7 +2979,7 @@ fn what_comes_after_the_notes() {
 #[test]
 fn the_end_has_its_limit_or_its_reason() {
     let row = |change: &dyn Fn(&mut CollectStatus)| {
-        let mut doc = history_with_credit();
+        let mut doc = full_speed(|_| {});
         change(doc.collect.as_mut().unwrap());
         let screen = super::history::history(&doc, &PIPE);
         let row = screen.lines().find_map(|l| l.strip_prefix("end\t"));
@@ -3083,7 +2999,6 @@ fn the_end_has_its_limit_or_its_reason() {
         ("sockets", "the number of its places"),
         ("database", "the database"),
         ("processor", "the processor"),
-        ("credit", "the speed of history"),
     ] {
         assert_eq!(
             set_by(word),
@@ -3093,7 +3008,7 @@ fn the_end_has_its_limit_or_its_reason() {
     let hours = row(&|c| (c.history.days_left, c.history.end) = (Some(0), Some("sockets".into())));
     assert!(hours.starts_with("at least some hours left\t"), "{hours}");
     // Only what a restart left above the range of the relays: no end to tell.
-    let mut doc = history_with_credit();
+    let mut doc = full_speed(|_| {});
     doc.months_done = doc.months;
     let screen = super::history::history(&doc, &PIPE);
     assert!(!screen.contains("\nend\t"), "{screen}");

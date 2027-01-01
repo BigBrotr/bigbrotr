@@ -2,7 +2,7 @@
 
 use bigbrotr_core::doc::VerdictState;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::pg::rows::governor as row;
+use bigbrotr_store::pg::rows::governor::{self as row, History};
 use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, Sessions};
 use bigbrotr_store::testkit::TempDb;
 
@@ -51,27 +51,27 @@ async fn tick(c: &mut Coordination, beside: &Beside, prev: &Previous, now_ms: i6
     e
 }
 
-/// The `governor` row of a collect that ticks at `ms`, with `credit` and the limit of the epoch transaction; the same
+/// The `governor` row of a collect that ticks at `ms`, with `history` and the limit of the epoch transaction; the same
 /// collect runs since an hour before `NOW`, so no tick is a restart.
-fn ticking(ms: i64, credit: i64, limit_ms: u64) -> row::Governor {
+fn ticking(ms: i64, history: History, limit_ms: u64) -> row::Governor {
     let mut p = part(ms);
     p["since_ms"] = (NOW - 3_600_000).into();
     let mut g = governor(ms, Some(p));
-    g.credit = credit;
+    g.history = history;
     g.stages["store"]["commit_limit_ms"] = limit_ms.into();
     g
 }
 
 // alerts::state_rows_follow_rules. Property: over 45 min of injected time at 10 s ticks, from the rows in PostgreSQL to
 // the rows of `alert_state`:
-// credit 0 for 29 min 50 s fires nothing, and at 30 min fires `HistoryCreditZero` with the verdict `warn`; an epoch
+// history that waits for 29 min 50 s fires nothing, and at 30 min fires `HistoryWaits` with the verdict `warn`; an epoch
 // transaction limit of 15 s fires `CommitSlow` after 10 min and not before; `since` of a firing rule never moves; each
 // cleared condition makes its row `resolved` with `resolved_at` at the first tick it fails, and the verdict `ok` again;
 // a collect status row 31 s old (a job's tick renews the `governor` row, not the part) fires `RoleDown` and the verdict
 // `fail`, whose reason is `RoleDown` while a `warn` rule fires too; a backup target with the last backup 27 h old fires
 // `BackupLate`; without a target the rule has no row. The rules fed by the `governor` row hold nothing on a row older
-// than 3 ticks: the race of a collect that stopped with the limit high. Credit 0 in the rows of a job for 30 min 10 s
-// after collect stopped is not collect's credit and fires no `HistoryCreditZero`. Source of truth:
+// than 3 ticks: the race of a collect that stopped with the limit high. What the rows of a job say of history for 30
+// min 10 s after collect stopped is not of collect and fires no `HistoryWaits`. Source of truth:
 // docs/spec/flow.md#alerts (the conditions with their hold times, "only while collect ticks", the alert state, severity
 // and verdict) and #status (`at_ms` older than 30 s is stale), the rows written here.
 #[tokio::test]
@@ -87,7 +87,7 @@ async fn state_rows_follow_rules() {
     let mut ms = t0;
     let mut since = None;
     while ms <= t0 + 30 * MIN {
-        row::upsert(db.postgres(), &ticking(ms, 0, 15_000))
+        row::upsert(db.postgres(), &ticking(ms, History::Traffic, 15_000))
             .await
             .unwrap();
         let e = tick(&mut c, &none, &prev, ms).await;
@@ -98,7 +98,7 @@ async fn state_rows_follow_rules() {
             want.push("CommitSlow");
         }
         if elapsed >= 30 * MIN {
-            want.insert(0, "HistoryCreditZero");
+            want.insert(0, "HistoryWaits");
         }
         assert_eq!(firing(&prev), want, "at +{} s", elapsed / 1000);
         let state = if want.is_empty() {
@@ -119,17 +119,14 @@ async fn state_rows_follow_rules() {
         ms += 10_000;
     }
     assert_eq!(since, Some(Some(at(t0 + 10 * MIN))));
-    assert_eq!(
-        row(&prev, "HistoryCreditZero").since,
-        Some(at(t0 + 30 * MIN))
-    );
+    assert_eq!(row(&prev, "HistoryWaits").since, Some(at(t0 + 30 * MIN)));
     assert_eq!(
         row(&prev, "CommitSlow").value.as_deref(),
         Some("a commit gets up to 15.0 s, 5 s is usual")
     );
 
-    // Credit back and the limit at its floor: both resolve at the first tick, the verdict is ok.
-    row::upsert(db.postgres(), &ticking(ms, 1, 5_000))
+    // History goes and the limit is at its floor: both resolve at the first tick, the verdict is ok.
+    row::upsert(db.postgres(), &ticking(ms, History::Goes, 5_000))
         .await
         .unwrap();
     let e = tick(&mut c, &none, &prev, ms).await;
@@ -137,7 +134,7 @@ async fn state_rows_follow_rules() {
     assert_eq!(firing(&prev), Vec::<&str>::new());
     assert_eq!(e.verdict.state, VerdictState::Ok);
     let names: Vec<&str> = e.changes.iter().map(|c| c.rule.name).collect();
-    assert_eq!(names, ["HistoryCreditZero", "CommitSlow"]);
+    assert_eq!(names, ["HistoryWaits", "CommitSlow"]);
     for name in names {
         let r = row(&prev, name);
         assert_eq!(
@@ -149,12 +146,12 @@ async fn state_rows_follow_rules() {
 
     // collect stops with the limit high; a job's tick renews the row and keeps the part.
     let stopped = ms + 10_000;
-    row::upsert(db.postgres(), &ticking(stopped, 0, 15_000))
+    row::upsert(db.postgres(), &ticking(stopped, History::Traffic, 15_000))
         .await
         .unwrap();
     for (now, down) in [(stopped + 30_000, false), (stopped + 31_000, true)] {
         let mut job = governor(now, None);
-        job.credit = 0;
+        job.history = History::Engine;
         row::upsert(db.postgres(), &job).await.unwrap();
         let e = tick(&mut c, &none, &prev, now).await;
         prev = e.next;
@@ -178,21 +175,24 @@ async fn state_rows_follow_rules() {
             );
         }
     }
-    // The job goes on alone past the 30 min of `HistoryCreditZero`: its credit 0 is not collect's.
+    // The job goes on alone past the 30 min of `HistoryWaits`: what it says of history is not of collect.
     let mut now = stopped + 31_000;
     while now < stopped + 31_000 + 30 * MIN + 10_000 {
         now += 10_000;
         let mut job = governor(now, None);
-        job.credit = 0;
+        job.history = History::Engine;
         row::upsert(db.postgres(), &job).await.unwrap();
         prev = tick(&mut c, &none, &prev, now).await.next;
         assert_eq!(firing(&prev), ["RoleDown"], "at +{} ms", now - stopped);
     }
-    // collect's last row, itself 31 s old, with credit 0 and the limit high: no rule of the row holds on it.
+    // collect's last row, itself 31 s old, with history that waits and the limit high: no rule of the row holds on it.
     let late = now + 100_000;
-    row::upsert(db.postgres(), &ticking(late - 31_000, 0, 15_000))
-        .await
-        .unwrap();
+    row::upsert(
+        db.postgres(),
+        &ticking(late - 31_000, History::Traffic, 15_000),
+    )
+    .await
+    .unwrap();
     let i = inputs(
         &read(&mut c, at(late)).await.unwrap(),
         &[],
@@ -202,13 +202,13 @@ async fn state_rows_follow_rules() {
     )
     .unwrap();
     assert_eq!(
-        (i.credit, i.commit_limit_ms, i.disk_free, i.parts),
+        (i.history, i.commit_limit_ms, i.disk_free, i.parts),
         (None, None, None, None)
     );
     assert_eq!(firing(&evaluate(&i, &prev, late).next), ["RoleDown"]);
 
     // A backup target: no row before, `BackupLate` at 27 h, resolved at 1 h.
-    row::upsert(db.postgres(), &ticking(late, 1, 0))
+    row::upsert(db.postgres(), &ticking(late, History::Goes, 0))
         .await
         .unwrap();
     let mut prev = Previous::default();
@@ -319,7 +319,7 @@ async fn disk_low_follows_the_governor() {
     #[allow(clippy::as_conversions)]
     let [.., history, alert] = crate::config::tests::disk_column(1).map(|gb| (gb * 1e9) as i64);
     let at_free = |ms: i64, free: i64| {
-        let mut g = auto_180(ticking(ms, 1, 0));
+        let mut g = auto_180(ticking(ms, History::Goes, 0));
         g.disk_free = free;
         g
     };
@@ -638,8 +638,7 @@ fn nothing_live_through_a_restart() {
 // alerts::live_ends_with_its_collect. Property: `LiveStopped` goes on over a clean stop of collect and a start within 10
 // min; 10 min after a stop with no start it ends, and the verdict is `fail` no more; it ends at the first tick with no
 // copy that waits, also when no relay is live. Refused inserts explain it: an hour of them with live as far behind
-// starts one rule that sends, and when they have ended it starts. `ChainSlow`, which reads the chain of collect, ends 10
-// min after the stop too. Source of truth: docs/spec/flow.md#who-watches ("After
+// starts one rule that sends, and when they have ended it starts. Source of truth: docs/spec/flow.md#who-watches ("After
 // a clean stop of collect no rule fires") and #one-message, the parts written here.
 #[test]
 fn live_ends_with_its_collect() {
@@ -691,15 +690,6 @@ fn live_ends_with_its_collect() {
     assert_eq!(said.len(), 2, "{said:?}");
     assert_eq!((said[1].0, said[1].2), (51, ends));
 
-    let mut prev = Previous::default();
-    for k in 0..=142 {
-        let mut i = of(k, k.min(80), 0.0, k > 80, 1_642);
-        i.chain = Some(0.9);
-        prev = evaluate(&i, &prev, NOW + k * 10_000).next;
-        let fires = (60..=140).contains(&k);
-        assert_eq!(firing(&prev).contains(&"ChainSlow"), fires, "tick {k}");
-    }
-
     // an insert is refused each 5 min for an hour, and live stands still for longer
     let said = run(480, &|k| {
         let mut i = of(k, k, 2_000.0, false, 1_642);
@@ -735,8 +725,8 @@ fn a_cause_speaks_alone() {
     }
     let all = |i: &mut Inputs| {
         (i.live, i.live_lag_p95_s) = (Some((0, 3)), Some(9_000.0));
-        (i.credit, i.rejected_total) = (Some(0), Some(9));
-        (i.parts, i.chain) = (Some(400.0), Some(0.9));
+        (i.history, i.rejected_total) = (Some(History::Parts), Some(9));
+        i.parts = Some(400);
         i.commit_limit_ms = Some(15_000);
         i.behind = whole_but(&[("tags", 90_000_000)]);
         i.roles = vec![crate::alerts::tests::role("collect", 60_000)];
@@ -1068,7 +1058,7 @@ fn backup(age_ms: Option<i64>, chain_bad: Option<u64>) -> Option<Backup> {
 
 /// Each rule whose value can be missing at a tick that evaluates: the input that fires it, that input not read, and
 /// read with nothing wrong. `DiskLow` has two inputs, one for each clause.
-const INPUTS: [(&str, Edit, Edit, Edit); 21] = [
+const INPUTS: [(&str, Edit, Edit, Edit); 20] = [
     (
         "LiveLagHigh",
         |i| i.live_lag_p95_s = Some(9.0),
@@ -1083,10 +1073,10 @@ const INPUTS: [(&str, Edit, Edit, Edit); 21] = [
         |i| i.live = Some((1, 3)),
     ),
     (
-        "HistoryCreditZero",
-        |i| i.credit = Some(0),
-        |i| i.credit = None,
-        |i| i.credit = Some(1),
+        "HistoryWaits",
+        |i| i.history = Some(History::Parts),
+        |i| i.history = None,
+        |i| i.history = Some(History::Goes),
     ),
     (
         "InsertRejected",
@@ -1176,15 +1166,9 @@ const INPUTS: [(&str, Edit, Edit, Edit); 21] = [
     ),
     (
         "PartsHigh",
-        |i| i.parts = Some(400.0),
+        |i| i.parts = Some(400),
         |i| i.parts = None,
-        |i| i.parts = Some(87.0),
-    ),
-    (
-        "ChainSlow",
-        |i| i.chain = Some(0.6),
-        |i| i.chain = None,
-        |i| i.chain = Some(0.1),
+        |i| i.parts = Some(87),
     ),
     (
         "StatisticFailed",

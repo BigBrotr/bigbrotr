@@ -149,7 +149,7 @@ pub struct CollectPlan {
     pub pool_floor_bytes: u64,
     /// The byte permits of live: 1/8 of the rest.
     pub live_pool_bytes: u64,
-    /// The cap of the history credit: 1/4 of the rest.
+    /// The memory for the messages of history: 1/4 of the rest.
     pub history_cap_bytes: u64,
     /// The total cold buffer quota: 1/8 of the rest, half of it for each lane, live and history.
     pub cold_total_bytes: u64,

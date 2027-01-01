@@ -107,7 +107,7 @@ async fn nothing_measured_is_no_result() {
     }
     let net = relay(None, None).await;
     assert_eq!(probe(&net, |s| s.at = None).await.0, None);
-    let no_room = |s: &mut Spawn| _ = s.pool.credit().set(0);
+    let no_room = |s: &mut Spawn| s.pool.let_history(false);
     assert_eq!(probe(&net, no_room).await.0, None);
     let net = relay(None, Some(Hostile::NoEose)).await;
     let run = Spawn::of(&net, 0).history().start();

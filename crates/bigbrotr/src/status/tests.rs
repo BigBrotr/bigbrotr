@@ -10,7 +10,7 @@ use bigbrotr_store::coordination::Ledger;
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bigbrotr_store::pg::rows::batch::Batch;
-use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
+use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, History, Live};
 use bigbrotr_store::pg::rows::job::{self, BackupRun, BackupStatus};
 use bigbrotr_store::pg::rows::relay_status::{self, Socket, Tick};
 use bigbrotr_store::pg::rows::role_status::{
@@ -121,9 +121,9 @@ pub(crate) fn part(at_ms: i64) -> Value {
                      "received": { "events": 8_604_118_000u64, "bytes": 9_104_000_000_000u64 },
                      "bytes_per_s_1h": 2.1e6, "reached": "2024-03-01",
                      "waits": { "asked": 214, "host_pace": 96, "hourly_connections": 12,
-                                "relay_wait": 138, "memory": 0, "sockets": 141, "credit": 0, "own_fault": 0, "own_fault_clock": 0, "own_fault_path": 0 },
+                                "relay_wait": 138, "memory": 0, "sockets": 141, "history": 0, "own_fault": 0, "own_fault_clock": 0, "own_fault_path": 0 },
                      "ends": { "slowest": { "host": "relay.example.com", "days": 19.2 }, "all_days": 6.4 } },
-        "sizes": { "live_connections": 1812, "history_connections": 400, "live_pool_bytes": 152000000,
+        "sizes": { "live_connections": 1812, "history_connections": 400, "live_pool_bytes": 152000000, "history_pool_bytes": 640000000,
                    "cold_quota_bytes": 152000000, "cold_per_relay_bytes": 9500000 },
         "stages": {
             "sockets": { "live": 1744, "live_bytes_per_s": 10.2e6, "read_pause_s": 0.0, "out_of_live": 0,
@@ -153,19 +153,15 @@ pub(crate) fn governor(row_ms: i64, collect: Option<Value>) -> Governor {
     }
     Governor {
         at: at(row_ms),
-        credit: 640_000_000,
-        cap: 640_000_000,
+        history: History::Goes,
+        history_since: at(row_ms),
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,
-        p: Some(87.0),
-        m: Some(0.31),
-        l: Some(0.16),
-        delayed: 0,
+        parts: Some(87),
         rejected: 0,
         disk_free: 3_190_000_000_000,
         wanted: 12_408,
-        reason: "calm: credit up".to_owned(),
         stages,
     }
 }
@@ -398,7 +394,7 @@ async fn stale_collect() {
 }
 
 // Property: `status` prints and judges `wanted`, the ids that wait for a body, against the most that the memory of the
-// governor row holds: from 90 % of it on they are the bottleneck, and never lower the credit; below they are not. A row
+// governor row holds: from 90 % of it on they are the bottleneck, and history goes on; below they are not. A row
 // with no such number judges nothing. Source of truth: docs/spec/flow.md#status ("The bottleneck", step 2); the numbers
 // here.
 #[test]
@@ -406,13 +402,9 @@ fn wanted_against_the_memory_of_the_row() {
     const HOLDS: &str =
         " It fetches the ids that it knows before it asks for more. Nothing to do.\n";
     let d = derived();
-    let full = governor(NOW, None).credit;
-    let at = |most: Option<u64>, wanted: i64, credit: i64| {
-        let mut p = part(NOW);
-        // Below its cap history uses all of the credit.
-        p["stages"]["permits"]["history_bytes"] = json!(if credit < full { credit } else { 0 });
-        let mut g = governor(NOW, Some(p));
-        (g.wanted, g.credit) = (wanted, credit);
+    let at = |most: Option<u64>, wanted: i64| {
+        let mut g = governor(NOW, Some(part(NOW)));
+        g.wanted = wanted;
         let store = g.stages["store"].as_object_mut().unwrap();
         match most {
             Some(ids) => store.insert("wanted_max".to_owned(), json!(ids)),
@@ -420,42 +412,36 @@ fn wanted_against_the_memory_of_the_row() {
         };
         let v = build(&rows(g), &d.limits(), NOW).unwrap();
         let stages = text::collect(&v.collect_part().unwrap(), &PIPE);
-        let credit = text::history(&v.history_part().unwrap(), &PIPE);
-        (v.doc.roles.collect.unwrap().bottleneck, stages, credit)
+        let history = text::history(&v.history_part().unwrap(), &PIPE);
+        (v.doc.roles.collect.unwrap().bottleneck, stages, history)
     };
     let full_speed = "answer\tHistory is as fast as the relays answer. No setting makes it faster.";
-    let (bottleneck, stages, credit) = at(Some(1_000_000), 900_000, full);
+    let (bottleneck, stages, history) = at(Some(1_000_000), 900_000);
     assert_eq!(bottleneck, "wanted");
     assert!(stages.contains("of 1000000"), "{stages}");
     let line = "to fetch\t900000 known ids\tthe memory holds 1000000\twarning:";
-    assert!(credit.contains(line), "{credit}");
+    assert!(history.contains(line), "{history}");
     assert!(
-        credit.starts_with(&format!("{full_speed}{HOLDS}")),
-        "{credit}"
+        history.starts_with(&format!("{full_speed}{HOLDS}")),
+        "{history}"
     );
-    // A low speed beside it has another cause: the last climb.
-    let (_, _, credit) = at(Some(1_000_000), 900_000, full / 2);
-    let half = "answer\tHistory goes on at 50 % of its full speed and gets faster.";
-    assert!(credit.starts_with(&format!("{half}{HOLDS}")), "{credit}");
-
     for (most, wanted) in [(Some(1_000_000), 899_999), (None, 899_999)] {
-        let (bottleneck, _, credit) = at(most, wanted, full);
+        let (bottleneck, _, history) = at(most, wanted);
         assert_eq!(bottleneck, "sockets");
         assert!(
-            credit.starts_with(&format!("{full_speed} Nothing to do.\n")),
-            "{credit}"
+            history.starts_with(&format!("{full_speed} Nothing to do.\n")),
+            "{history}"
         );
     }
 }
 
-// Property: `status history` marks exactly the inputs past their threshold, and gives for each cause a sentence and a
-// command; with the cold total of history at its quota it names the old months. Source of truth: the thresholds of
-// docs/spec/flow.md#governor (parts 412 and merges 0.94 are past them, the writes, the ids and the disk not) and docs/spec/flow.md#cold-quota.
+// Property: `status history` marks exactly the inputs that hold it, and gives for each cause a sentence and a
+// command; with the cold total of history at its quota it names the old months.
 #[test]
 fn history_part_names_what_holds() {
     let d = derived();
     let mut g = governor(NOW, Some(part(NOW)));
-    (g.p, g.m, g.credit) = (Some(412.0), Some(0.94), 0);
+    (g.history, g.parts) = (History::Parts, Some(612));
     let v = build(&rows(g), &d.limits(), NOW).unwrap();
     let out = text::history(&v.history_part().unwrap(), &PIPE);
     let marked: Vec<&str> = out
@@ -463,15 +449,14 @@ fn history_part_names_what_holds() {
         .filter(|l| l.ends_with("\twarning:"))
         .map(|l| l.split('\t').next().unwrap())
         .collect();
-    assert_eq!(marked, ["parts", "merges"], "{out}");
+    assert_eq!(marked, ["parts"], "{out}");
     let checked = out.lines().filter(|l| l.ends_with("\tok")).count();
-    assert_eq!(checked, 5, "{out}");
+    assert_eq!(checked, 4, "{out}");
     assert!(
         out.starts_with(
             "answer\tHistory waits: the database cannot keep up with the writes, mostly because of a slow disk or too \
              little memory. It goes on by itself; a higher memory under [resources] in bigbrotr.toml gives it more, \
-             once the file is applied. Full speed comes back below 150 parts and 25 % of \
-             the time of a write.\nfix\tbigbrotr config env && docker compose up -d\n"
+             once the file is applied. It goes on at 300 parts.\nfix\tbigbrotr config env && docker compose up -d\n"
         ),
         "{out}"
     );
@@ -535,30 +520,28 @@ fn work_left_from_the_document() {
     assert_eq!(left.doc.roles.collect.unwrap().bottleneck, "sockets");
 }
 
-// Property: with collect stopped, the credit 0 that the tick of a job writes into the row is not read as collect's: a
+// Property: with collect stopped, what the tick of a job says of history is not read as of collect: a
 // stale part of collect with no stage at its limit gives `none` with no history work left and `sockets` with work left,
-// and the last line of `status collect` says so; the same row with a fresh part and credit 0 gives `permits`. A part
-// exactly 30 s old is fresh, 1 ms more is stale. Source of truth: docs/spec/flow.md#status, "The bottleneck", step 2
-// ("while the `collect` part is fresh") and step 4, and #governor (the tick of a job: credit 0 and cap 0); the rows
-// written here.
+// and the last line of `status collect` says so; the same row with a fresh part gives `engine`. A part
+// exactly 30 s old is fresh, 1 ms more is stale. Source of truth: docs/spec/flow.md#status, "The bottleneck", step 2.
 #[test]
-fn bottleneck_reads_collects_credit_only() {
+fn bottleneck_reads_the_history_of_collect_only() {
     let d = derived();
     let gone = "bottleneck now: not known, collect does not run.\n";
-    let ours = "bottleneck now: permits.\n";
+    let ours = "bottleneck now: engine.\n";
     for (age_ms, work_left, want, says) in [
         (31_000, false, "none", gone),
         (30_001, false, "none", gone),
         (31_000, true, "sockets", gone),
-        (30_000, false, "permits", ours),
-        (1_000, false, "permits", ours),
+        (30_000, false, "engine", ours),
+        (1_000, false, "engine", ours),
     ] {
         let mut p = part(NOW - age_ms);
         if !work_left {
             p["relays"]["history_done"] = p["relays"]["history"].clone();
         }
         let mut job = governor(NOW, Some(p));
-        (job.credit, job.cap, job.wanted, job.l) = (0, 0, 0, Some(0.0));
+        (job.history, job.wanted) = (History::Engine, 0);
         let v = build(&rows(job), &d.limits(), NOW).unwrap();
         let stages = text::collect(&v.collect_part().unwrap(), &PIPE);
         assert!(
@@ -1018,7 +1001,7 @@ async fn renders_from_document() {
     let relay_url = hostile_relay(&db).await;
     for at_ms in [NOW - 2_000, NOW - 120_000] {
         let mut g = governor(NOW - 1_000, Some(part(at_ms)));
-        g.p = Some(412.0);
+        g.parts = Some(412);
         row::upsert(db.postgres(), &g).await.unwrap();
         let (collect, _) = relay_now(&url, &relay_url, false, NOW).await.unwrap();
         let ticks = collect.unwrap().state == RoleState::Running;
@@ -1265,7 +1248,7 @@ async fn one_tick_per_read() {
         p["relays"]["live"] = json!(v);
         p["memory"]["used_bytes"] = json!(v);
         let mut g = governor(NOW + v, Some(p));
-        (g.credit, g.wanted) = (v, v);
+        (g.parts, g.wanted) = (Some(v), v);
         g
     };
     row::upsert(db.postgres(), &write(0)).await.unwrap();
@@ -1295,7 +1278,7 @@ async fn one_tick_per_read() {
             let role = v.doc.roles.collect.unwrap();
             let version = i64::from(role.relays.live);
             let governor = v.governor.unwrap();
-            assert_eq!(governor.credit, version.unsigned_abs());
+            assert_eq!(governor.parts, Some(version.unsigned_abs()));
             assert_eq!(governor.wanted, version.unsigned_abs());
             assert_eq!(
                 v.doc.memory.collect.used_bytes,
@@ -1396,10 +1379,10 @@ async fn thresholds_of_the_governor_row() {
         for at in [alert, history, collection, refuse] {
             assert!(why.contains(&format!("\nbelow\t{at}\t")), "{name}: {why}");
         }
-        let credit = text::history(&v.history_part().unwrap(), &PIPE);
+        let history = text::history(&v.history_part().unwrap(), &PIPE);
         assert!(
-            credit.contains("\thistory stops below 300 GB\t"),
-            "{name}: {credit}"
+            history.contains("\thistory stops below 300 GB\t"),
+            "{name}: {history}"
         );
     }
 }
@@ -1453,20 +1436,17 @@ async fn chain_row_shows_the_seal_time() {
 }
 
 // Property: a value that the rows do not give is `null` in the document, `—` in the lines of `status collect` that
-// print it and "not read" in `status history`, never 0 and never past its threshold: `p` and `m` NULL (the governor
-// could not read the engine), `l` NULL, a cap of 0, no `batch` row, no months. The same values read give numbers.
+// print it and "not read" in `status history`, never 0 and never past its threshold: the parts (the governor could
+// not read the engine), no `batch` row, no months. The same values read give numbers.
 // Source of truth: docs/spec/api.md#res-status ("Not read is null").
 #[test]
 fn not_read_lines() {
     let d = derived();
     let mut g = governor(NOW, Some(part(NOW)));
-    (g.p, g.m, g.l, g.cap) = (None, None, None, 0);
+    g.parts = None;
     let v = build(&rows(g), &d.limits(), NOW).unwrap();
     let doc = &v.doc.roles.collect.as_ref().unwrap().governor;
-    assert_eq!(
-        (doc.credit_share, doc.parts_max, doc.merge_pool_share),
-        (None, None, None)
-    );
+    assert_eq!(doc.parts_max, None);
     assert_eq!(v.doc.lag.chain_s, None);
     let line = |out: &str, label: &str| {
         out.lines()
@@ -1475,11 +1455,10 @@ fn not_read_lines() {
             .replace('\t', " · ")
     };
     let stages = text::collect(&v.collect_part().unwrap(), &PIPE);
-    assert!(stages.contains("\nchain\thistory\t—\t—\t—\n"), "{stages}");
     for (label, want) in [
         (
             "governor",
-            "governor · credit — · parts — · merges — · wanted 12408",
+            "governor · history goes · parts — · wanted 12408",
         ),
         ("chain", "chain · live — of its 2 s epoch (—)"),
     ] {
@@ -1492,13 +1471,8 @@ fn not_read_lines() {
     );
     let history = v.history_part().unwrap();
     assert_eq!(history.held_by, []);
-    let credit = text::history(&history, &PIPE);
-    for input in ["parts", "merges", "writes", "slowed"] {
-        assert!(
-            line(&credit, input).contains("not read"),
-            "{input}: {credit}"
-        );
-    }
+    let history = text::history(&history, &PIPE);
+    assert!(line(&history, "parts").contains("not read"), "{history}");
     let disk = text::disk(&v.disk_part(DiskFreeMin::Auto).unwrap(), &PIPE);
     assert!(disk.contains("whole months to drop: not read"), "{disk}");
     assert!(disk.contains("\ngrowth\tnot known yet\n"), "{disk}");
@@ -1518,7 +1492,7 @@ fn not_read_lines() {
     for (label, want) in [
         (
             "governor",
-            "governor · credit 100 % · parts 87 · merges 31 % · wanted 12408",
+            "governor · history goes · parts 87 · wanted 12408",
         ),
         ("chain", "chain · live 0.31 s of its 2 s epoch (16 %)"),
     ] {
@@ -1742,7 +1716,7 @@ async fn alert_targets() {
                     Some(sent),
                     Some((sent - 5, failed)),
                 ),
-                alert("ChainSlow", None, None, None),
+                alert("DiscoveryFailed", None, None, None),
             ],
             delivery(true, Some(sent), None),
             "on\tlast alert sent 08:44 UTC",
@@ -1756,7 +1730,7 @@ async fn alert_targets() {
                     Some((sent - 60_000, None)),
                 ),
                 alert(
-                    "ChainSlow",
+                    "DiscoveryFailed",
                     Some(sent - 9),
                     Some(sent + 5),
                     Some((sent + 5, failed)),
@@ -2259,9 +2233,9 @@ fn alerts_of_the_rows() {
         firing("PartsHigh", NOW - 9 * hour, "412 parts"),
         firing("NoRuleOfThisBuild", NOW - 9 * hour, "x"),
         ended("RefusedHigh", 24 * hour),
-        ended("HistoryCreditZero", 24 * hour + 1),
+        ended("HistoryWaits", 24 * hour + 1),
         ended("ListedRelayDown", hour),
-        ended("ChainSlow", hour),
+        ended("DiscoveryFailed", hour),
     ]);
     let names = |list: &Option<Vec<AlertDoc>>| -> Vec<String> {
         list.iter().flatten().map(|a| a.name.clone()).collect()
@@ -2314,7 +2288,7 @@ fn alerts_of_the_rows() {
         text.starts_with("verdict\twarn\tBackupLate: last \\u{001b}[31mbackup\\u{202e} 31 h ago\tsince 07:54 UTC\n"),
         "{text}"
     );
-    let warned = of(vec![firing("ChainSlow", NOW - hour, "1.9 s")]);
+    let warned = of(vec![firing("DiscoveryFailed", NOW - hour, "1.9 s")]);
     assert_eq!(warned.verdict.state, VerdictState::Warn);
     assert_eq!(names(&warned.alerts), Vec::<String>::new());
 }
@@ -2531,20 +2505,17 @@ fn starts_of_a_clock_ahead() {
 // status::a_lane_that_stands_still_says_so. Property: collect ticks, no live copy waits and the last epochs were fast.
 // An epoch of live open for more than 5 s is the lag of live, in the document and in the rule `LiveLagHigh`, and the
 // time of its chain: `status collect` says that collect is behind because of the database, and names the chain. An epoch
-// of history open for as long is no lag of live: its share L names the chain, holds `ChainSlow`, and is on the line of
-// history. A write of live of more than a minute can be one that the database refuses: the answer says how long it takes
+// of history open for as long is no lag of live. A write of live of more than a minute can be one that the database refuses: the answer says how long it takes
 // and names the log of collect, no faster disk. An epoch at the bound, one sealed after this instant (a clock that was set back) and one of a collect whose
 // process is gone, which `RoleDown` judges, change no number. Source of truth: docs/spec/flow.md#status (the
 // bottleneck, step 2), docs/spec/api.md#res-status (`lag`); the ages written here, one ms at each side of the bound.
 #[test]
 fn a_lane_that_stands_still_says_so() {
     const CALM: &str = "Collect keeps up: a new event is stored 310 ms after it arrives.";
-    let of = |open: Lanes<Option<i64>>, share: f32, alive: bool| {
+    let of = |open: Lanes<Option<i64>>, alive: bool| {
         let mut part = part(NOW);
         part["lag"]["live_p95_s"] = json!(0.31);
-        let mut g = governor(NOW, Some(part));
-        g.l = Some(share);
-        let mut rows = rows(g);
+        let mut rows = rows(governor(NOW, Some(part)));
         rows.epochs = vec![Batch {
             epoch: NOW - 60_000,
             w: at(NOW - 60_000),
@@ -2572,7 +2543,7 @@ fn a_lane_that_stands_still_says_so() {
         bulk: None,
     };
 
-    let (lag, answer, screen, holds) = of(live(40_000), 0.16, true);
+    let (lag, answer, screen, holds) = of(live(40_000), true);
     assert_eq!((lag.live_p95_s, lag.chain_s), (Some(40.0), Some(40.0)));
     assert!(
         answer.contains(
@@ -2584,7 +2555,7 @@ fn a_lane_that_stands_still_says_so() {
     assert!(screen.ends_with("bottleneck now: chain.\n"), "{screen}");
     assert_eq!(holds, ["LiveLagHigh"]);
     for (age_ms, refused) in [(60_000, false), (60_001, true)] {
-        let (_, answer, screen, _) = of(live(age_ms), 0.16, true);
+        let (_, answer, screen, _) = of(live(age_ms), true);
         let takes = "take too long. One takes 1 min. When the database refuses it, collect sends it again by itself";
         assert_eq!(answer.contains(takes), refused, "{answer}");
         assert_eq!(answer.contains("faster disk"), !refused, "{answer}");
@@ -2596,47 +2567,42 @@ fn a_lane_that_stands_still_says_so() {
         live: None,
         bulk: Some(NOW - 40_000),
     };
-    let (lag, answer, screen, holds) = of(bulk, 2.0, true);
-    assert_eq!((lag.live_p95_s, lag.chain_s), (Some(0.31), Some(0.31)));
-    assert!(answer.contains(CALM), "{answer}");
-    assert!(screen.ends_with("bottleneck now: chain.\n"), "{screen}");
-    assert!(screen.contains("\nchain\thistory\t"), "{screen}");
-    assert!(screen.contains("200 % of 10 s"), "{screen}");
-    assert_eq!(holds, ["ChainSlow"]);
-
     for (open, alive) in [
+        (bulk, true),
         (live(5_000), true),
         (live(-3_600_000), true),
         (live(40_000), false),
     ] {
-        let (lag, answer, _, holds) = of(open, 0.16, alive);
+        let (lag, answer, _, holds) = of(open, alive);
         assert_eq!((lag.live_p95_s, lag.chain_s), (Some(0.31), Some(0.31)));
         assert!(answer.contains(CALM), "{open:?}: {answer}");
         assert_eq!(holds, [""; 0], "{open:?}");
     }
-    let (lag, ..) = of(live(5_001), 0.16, true);
+    let (lag, ..) = of(live(5_001), true);
     assert_eq!((lag.live_p95_s, lag.chain_s), (Some(5.001), Some(5.001)));
 }
 
 // status::a_late_live_has_one_reason_everywhere. Property: with live late, `bottleneck` of the document, the sentence of
 // `status collect` and the value of `LiveLagHigh`, which every reader of the alerts shows, name one reason: the writes of
-// the database when the governor cut history for them, and then no setting of the memory; the memory when the pool of
-// live is full; none when the credit is low for another reason, or when the row does not say why. Source of truth:
-// docs/spec/flow.md#late-stage; the numbers of staging, where the pool of history was full and that of live at 2 %.
+// the database when they are slow, and then no setting of the memory; the memory when the pool of live is full; none when
+// only the pool of history is. The numbers of staging, where that one was full and that of live at 2 %.
 #[test]
 fn a_late_live_has_one_reason_everywhere() {
-    let of = |live_bytes: u64, cut: Option<&str>| {
+    let of = |live_bytes: u64, chain_ms: i32| {
         let mut part = part(NOW);
         part["lag"]["live_p95_s"] = json!(9.7);
         part["sizes"]["live_pool_bytes"] = json!(25_000_000);
+        part["sizes"]["history_pool_bytes"] = json!(30_000_000);
         part["stages"]["permits"] =
             json!({ "live_bytes": live_bytes, "history_bytes": 28_000_000 });
-        let mut g = governor(NOW, Some(part));
-        (g.credit, g.cap) = (30_000_000, 50_000_000);
-        if let Some(cut) = cut {
-            g.stages["store"]["credit_cut"] = json!(cut);
-        }
-        let rows = rows(g);
+        let mut rows = rows(governor(NOW, Some(part)));
+        rows.epochs = vec![Batch {
+            epoch: 1,
+            w: at(NOW),
+            ins: 0,
+            rows: 1,
+            chain_ms,
+        }];
         let v = build(&rows, &derived().limits(), NOW).unwrap();
         let i = alerts::inputs(&rows, &[], &derived(), &alerts::Beside::default(), NOW).unwrap();
         let mut rules = alerts::RULES.iter();
@@ -2645,12 +2611,10 @@ fn a_late_live_has_one_reason_everywhere() {
         let word = v.doc.roles.collect.unwrap().bottleneck;
         (word, (rule.condition)(&i).unwrap(), screen)
     };
-    let unknown = "Nothing here is at its limit, so the cause is not known. If it lasts: doctor looks at the rest.";
-    let doctor = "more\tbigbrotr doctor";
-    for (live_bytes, cut, word, value, says, next) in [
+    for (live_bytes, chain_ms, word, value, says, next) in [
         (
             500_000,
-            Some("database"),
+            4_000,
             "chain",
             "live lag 9.70 s: the writes of the database take too long",
             "The writes of the database take too long. ",
@@ -2658,7 +2622,7 @@ fn a_late_live_has_one_reason_everywhere() {
         ),
         (
             23_000_000,
-            Some("start"),
+            310,
             "permits",
             "live lag 9.70 s: the memory for the events on their way is full",
             "The memory for the events on their way is full. ",
@@ -2666,34 +2630,17 @@ fn a_late_live_has_one_reason_everywhere() {
         ),
         (
             500_000,
-            Some("start"),
+            310,
             "sockets",
             "live lag 9.70 s",
-            unknown,
-            doctor,
+            "Nothing here is at its limit, so the cause is not known. If it lasts: doctor looks at the rest.",
+            "more\tbigbrotr doctor",
         ),
-        (
-            500_000,
-            Some("disk"),
-            "sockets",
-            "live lag 9.70 s",
-            unknown,
-            doctor,
-        ),
-        (
-            500_000,
-            Some("transfer"),
-            "sockets",
-            "live lag 9.70 s",
-            unknown,
-            doctor,
-        ),
-        (500_000, None, "sockets", "live lag 9.70 s", unknown, doctor),
     ] {
-        let (found, alert, screen) = of(live_bytes, cut);
-        assert_eq!((&*found, &*alert), (word, value), "{cut:?}");
-        assert!(screen.contains(says), "{cut:?}: {screen}");
-        assert_eq!(screen.lines().nth(1).unwrap(), next, "{cut:?}: {screen}");
+        let (found, alert, screen) = of(live_bytes, chain_ms);
+        assert_eq!((&*found, &*alert), (word, value));
+        assert!(screen.contains(says), "{word}: {screen}");
+        assert_eq!(screen.lines().nth(1).unwrap(), next, "{word}: {screen}");
         assert_eq!(
             screen.contains("a higher memory"),
             word == "permits",

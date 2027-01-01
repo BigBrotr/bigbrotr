@@ -19,7 +19,7 @@ use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::go_ahead;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, Severity};
 use bigbrotr_store::pg::rows::collect_stop;
-use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
+use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, History, Live};
 use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::pg::rows::relay_status::{self, NoLive, ReqFilter, Socket, Tick};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
@@ -88,9 +88,9 @@ fn part(at_ms: i64) -> Value {
                      "received": { "events": 1_204_113, "bytes": 1_911_402_733u64 },
                      "bytes_per_s_1h": 1.0e6, "reached": "2026-11-01",
                      "waits": { "asked": 4, "host_pace": 12, "host_pace_at_key": 1, "hourly_connections": 0,
-                                "relay_wait": 0, "memory": 0, "sockets": 3, "credit": 0, "own_fault": 0, "own_fault_clock": 0, "own_fault_path": 0 },
+                                "relay_wait": 0, "memory": 0, "sockets": 3, "history": 0, "own_fault": 0, "own_fault_clock": 0, "own_fault_path": 0 },
                      "ends": { "slowest": { "host": "relay.example.org", "days": 3.2 }, "all_days": 1.1 } },
-        "sizes": { "live_connections": 19, "history_connections": 19, "live_pool_bytes": 16000000,
+        "sizes": { "live_connections": 19, "history_connections": 19, "live_pool_bytes": 16000000, "history_pool_bytes": 64000000,
                    "cold_quota_bytes": 16000000, "cold_per_relay_bytes": 2097152 },
         "stages": {
             "sockets": { "live": 18, "live_bytes_per_s": 1.0e5, "read_pause_s": 0.0, "out_of_live": 0,
@@ -111,19 +111,15 @@ fn part(at_ms: i64) -> Value {
 async fn rows(db: &TempDb, at: SystemTime, at_ms: i64) {
     let g = Governor {
         at,
-        credit: 1 << 29,
-        cap: 1 << 30,
+        history: History::Goes,
+        history_since: at,
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,
-        p: Some(7.0),
-        m: Some(0.03),
-        l: Some(0.04),
-        delayed: 0,
+        parts: Some(7),
         rejected: 0,
         disk_free: 212_118_002_176,
         wanted: 1204,
-        reason: "calm: credit up".to_owned(),
         stages: json!({ "transfer": {}, "store": { "tables_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
                                                    "disk_free_min_bytes": 10_000_000_000u64 },
                         "collect": part(at_ms) }),
@@ -242,7 +238,7 @@ async fn document_from_rows() {
     assert_eq!(collect["ingest"], part(0)["ingest"]);
     assert_eq!(collect["relays"], part(0)["relays"]);
     assert_eq!(collect["governor"]["wanted"], 1204);
-    assert_eq!(collect["governor"]["credit_share"], 0.5);
+    assert_eq!(collect["governor"]["history"], "goes");
     // The most relays with history left wait for the pace of their host.
     assert_eq!(collect["bottleneck"], "hosts");
     let (history, of) = (&collect["history"], &part(0)["history"]);
@@ -942,19 +938,15 @@ async fn problems_when_rows_cannot_answer() {
     bad["relays"]["history_done"] = json!("twenty");
     let g = Governor {
         at: SystemTime::now(),
-        credit: 0,
-        cap: 1,
+        history: History::Goes,
+        history_since: SystemTime::now(),
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,
-        p: None,
-        m: None,
-        l: None,
-        delayed: 0,
+        parts: None,
         rejected: 0,
         disk_free: 0,
         wanted: 0,
-        reason: "start".to_owned(),
         stages: json!({ "collect": bad }),
     };
     row::upsert(db.postgres(), &g).await.unwrap();
@@ -1480,19 +1472,15 @@ fn unread_row(at: SystemTime, collect: Option<Value>) -> Governor {
     }
     Governor {
         at,
-        credit: 0,
-        cap: 0,
+        history: History::Goes,
+        history_since: at,
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,
-        p: None,
-        m: None,
-        l: None,
-        delayed: 0,
+        parts: None,
         rejected: 0,
         disk_free: 212_118_002_176,
         wanted: 0,
-        reason: "start".to_owned(),
         stages,
     }
 }
@@ -1557,23 +1545,12 @@ async fn not_read_is_null() {
         .unwrap();
     let doc = json(&with_part);
     null_at(&doc, NEVER_READ);
-    null_at(
-        &doc,
-        &[
-            "/roles/collect/governor/credit_share",
-            "/roles/collect/governor/parts_max",
-            "/roles/collect/governor/merge_pool_share",
-            "/roles/collect/governor/delayed_inserts",
-            "/lag/chain_s",
-        ],
-    );
+    null_at(&doc, &["/roles/collect/governor/parts_max", "/lag/chain_s"]);
     assert_eq!(doc["lag"]["live_p95_s"], 1.8);
     assert_eq!(doc["memory"]["collect"]["used_bytes"], 402_653_184u64);
     let text = history(&with_part);
-    for input in ["parts", "merges", "writes", "slowed"] {
-        let line = text.lines().find(|l| l.starts_with(input)).unwrap();
-        assert!(line.contains("\tnot read\t"), "{input}: {text}");
-    }
+    let line = text.lines().find(|l| l.starts_with("parts")).unwrap();
+    assert!(line.contains("\tnot read\t"), "{text}");
 
     let no_part = TempDb::postgres_only().await;
     row::upsert(no_part.postgres(), &unread_row(now, None))
@@ -1793,80 +1770,6 @@ async fn schema_and_memory_keys() {
             .contains("read the PostgreSQL schema version"),
         "{problem}"
     );
-}
-
-// Property: the delayed inserts of the last governor tick are null when `stages.store` has no `delayed_inserts` key
-// (the first tick of a governor, a tick that could not read the counter) and when the value is no count, never a
-// false 0: `status collect -v` prints `delayed inserts —`, `status history -v` "not read", `--json` has
-// `roles.collect.governor.delayed_inserts` null (the key stays: the committed schema refuses the document without it),
-// and its bottleneck is not `engine` for them. The key 0 prints 0, and the key 3 prints 3, is 3 in `--json` and makes
-// the engine the bottleneck. The rows are
-// changed by SQL on the table, not by the governor code. Source of truth: docs/spec/flow.md#status (`delayed_inserts`:
-// "no key at the first tick ... so no reader takes an unmeasured 0"; the engine is hot at "a delayed insert in the last
-// tick") and docs/spec/api.md#res-status ("Not read is null").
-#[tokio::test]
-async fn delayed_inserts_not_read_without_key() {
-    let db = TempDb::postgres_only().await;
-    let now = SystemTime::now();
-    rows(&db, now, ms(now)).await;
-    let pg = db.postgres_url();
-    let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
-    let line = |args: &[&str], start: &str| -> String {
-        let text = stdout(&bigbrotr(args, &env));
-        text.lines()
-            .find(|l| l.starts_with(start))
-            .unwrap_or_else(|| panic!("no line {start}: {text}"))
-            .to_owned()
-    };
-    // The bottleneck and `delayed_inserts` of the governor that `--json` prints.
-    let json = || -> (Value, Value) {
-        let doc: Value =
-            serde_json::from_str(&stdout(&bigbrotr(&["status", "--json"], &env))).unwrap();
-        assert_valid(&doc);
-        let mut without = doc.clone();
-        let governor = without["roles"]["collect"]["governor"]
-            .as_object_mut()
-            .unwrap();
-        assert!(governor.remove("delayed_inserts").is_some(), "{doc:#}");
-        assert!(
-            !schema_errors(&without).is_empty(),
-            "the schema requires delayed_inserts"
-        );
-        let collect = &doc["roles"]["collect"];
-        (
-            collect["bottleneck"].clone(),
-            collect["governor"]["delayed_inserts"].clone(),
-        )
-    };
-    let pg_client = db.postgres();
-    let set = |value: Option<&'static str>| async move {
-        let sql = match value {
-            None => "UPDATE governor SET stages = stages #- '{store,delayed_inserts}'".to_owned(),
-            Some(v) => format!(
-                "UPDATE governor SET stages = jsonb_set(stages, '{{store,delayed_inserts}}', '{v}'::jsonb)"
-            ),
-        };
-        assert_eq!(pg_client.execute(sql.as_str(), &[]).await.unwrap(), 1);
-    };
-
-    for value in [None, Some("\"3\""), Some("-1")] {
-        set(value).await;
-        let engine = line(&["status", "collect", "-v"], "engine");
-        assert!(engine.ends_with("delayed inserts —"), "{value:?}: {engine}");
-        let delayed = line(&["status", "history", "-v"], "slowed");
-        assert!(delayed.contains("\tnot read\t"), "{value:?}: {delayed}");
-        assert_eq!(json(), (json!("hosts"), Value::Null), "{value:?}");
-    }
-
-    set(Some("0")).await;
-    assert!(line(&["status", "collect", "-v"], "engine").ends_with("delayed inserts 0"));
-    assert!(line(&["status", "history", "-v"], "slowed").contains("0 writes in the last tick"));
-    assert_eq!(json(), (json!("hosts"), json!(0)));
-
-    set(Some("3")).await;
-    assert!(line(&["status", "collect", "-v"], "engine").ends_with("delayed inserts 3"));
-    assert!(line(&["status", "history", "-v"], "slowed").contains("3 writes in the last tick"));
-    assert_eq!(json(), (json!("engine"), json!(3)));
 }
 
 // Property (#2955): `status collect` says how many connections of live and of history are open, and how many there may be

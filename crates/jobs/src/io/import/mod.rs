@@ -1261,7 +1261,7 @@ impl fmt::Display for Plan {
         }
         writeln!(
             f,
-            "pace      starts only when governor credit is high;\n          live collection is never slowed"
+            "pace      waits while the database merges;\n          live collection is never slowed"
         )?;
         writeln!(
             f,

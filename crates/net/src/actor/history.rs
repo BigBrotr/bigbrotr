@@ -8,10 +8,9 @@ mod probe;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::task::Poll;
 use std::time::Duration;
 
-use bigbrotr_core::permit::{Permit, PoolKind};
+use bigbrotr_core::permit::{NoPermit, Permit, PoolKind};
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::reading::{LooksAt, Reason};
 use bigbrotr_core::refusal::{Closed, Pause};
@@ -123,8 +122,8 @@ enum Read {
     Closed,
     /// A message that cannot be read, or that all of the history pool cannot hold.
     Limit,
-    /// The credit is 0, and what was reserved does not cover the message.
-    NoCredit,
+    /// History waits, and what was reserved does not cover the message.
+    Waits,
     Stopped,
     /// The relay had closed the socket before the question, which did not go out again.
     Unsent(Answer),
@@ -137,19 +136,11 @@ impl Read {
             Read::Text(..) | Read::Limit => Answer::Broken(Reason::BadEvents),
             Read::Silent => Answer::Broken(Reason::NoAnswer),
             Read::Closed => Answer::Broken(Reason::ConnectionLost),
-            Read::NoCredit => Answer::Halt(Reason::Paused),
+            Read::Waits => Answer::Halt(Reason::Paused),
             Read::Stopped => Answer::Halt(Reason::Stopped),
             Read::Unsent(answer) => answer,
         }
     }
-}
-
-/// The room of one message. No wait for it outlasts the credit.
-enum Carved {
-    Permit(Permit),
-    /// Larger than the whole history pool.
-    TooLarge,
-    NoCredit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,7 +148,7 @@ enum Auth {
     /// The relay took it.
     Yes,
     No,
-    /// It was not tried to its end: the clock of this host is wrong, or a stop or the credit came first.
+    /// It was not tried to its end: the clock of this host is wrong, or a stop came first, or history waits.
     Untold,
 }
 
@@ -234,7 +225,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// The work until its end, and beside it the report of each bucket at its end: a walk can wait past it for
-    /// credit, a request slot, a permit or a frame.
+    /// room, a request slot or a frame.
     pub(super) async fn run(self) {
         let delivered = Arc::clone(&self.delivered);
         let (clock, sink) = (Arc::clone(&self.ctx.shared.clock), self.ctx.sink.clone());
@@ -260,7 +251,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             if self.nip42.sent() {
                 self.leave_auth().await;
             }
-            self.credit(&None);
+            self.holds(&None);
             self.deliveries_done().await;
         }
         self.close().await;
@@ -397,7 +388,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             match self.read(&mut socket, None, &mut None, &mut deadline).await {
                 Read::Text(..) => {}
                 Read::Silent => break,
-                Read::NoCredit | Read::Stopped => return Auth::Untold,
+                Read::Waits | Read::Stopped => return Auth::Untold,
                 Read::Closed | Read::Limit | Read::Unsent(_) => return Auth::No,
             }
         }
@@ -522,8 +513,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         measured.min(self.page_room()).max(least)
     }
 
-    /// The most that one page reserves for events above the start value: 1/20 of the pool, the first step of the
-    /// credit, as a part of the traffic quota can end within that step. The first page of a relay and any two messages
+    /// The most that one page reserves for events above the start value: 1/20 of the pool, so that
+    /// as many readings go on beside each other. The first page of a relay and any two messages
     /// fit in it all the same.
     fn page_room(&self) -> usize {
         let part = self.ctx.pool.size(PoolKind::History) / 20;
@@ -588,7 +579,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// Room for `bytes`, at most the whole pool, waited for as long as there is credit.
+    /// Room for `bytes`, at most the whole pool, waited for as long as history goes.
     async fn reserve(&mut self, bytes: usize) -> Result<Permit, Reason> {
         let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
         loop {
@@ -599,10 +590,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 taken = self.ctx.take(bytes.min(size)) => taken,
             };
             match taken {
-                Carved::Permit(permit) => return Ok(permit),
+                Ok(permit) => return Ok(permit),
                 // The pool got smaller since its size was read.
-                Carved::TooLarge if self.ctx.pool.size(PoolKind::History) < size => {}
-                Carved::TooLarge | Carved::NoCredit => return Err(Reason::Paused),
+                Err(NoPermit::TooLarge) if self.ctx.pool.size(PoolKind::History) < size => {}
+                Err(_) => return Err(Reason::Paused),
             }
         }
     }
@@ -634,7 +625,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             .exchange(text, events, sub, s, &mut reserve, fate)
             .await;
         drop(reserve);
-        self.credit(&None);
+        self.holds(&None);
         let came = usize::try_from(s.received.saturating_sub(received)).unwrap_or(0);
         if came > 0 && matches!(answer, Answer::Whole) {
             self.measured(came, s.bytes.saturating_sub(bytes));
@@ -800,7 +791,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     ) -> Result<Socket, Answer> {
         let is_neg = r.method == Method::Neg;
         let socket = loop {
-            self.credit(reserve);
+            self.holds(reserve);
             let mut socket = self.open(reserve).await?;
             let stood = std::mem::take(&mut self.stood);
             let received = self.ctx.shared.table.metrics().received(r.method);
@@ -816,8 +807,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 self.keep(socket);
                 return Err(Answer::Halt(Reason::Paused));
             };
-            // The credit can be gone since. A question with no room of its own would then read nothing of its answer.
-            if (is_neg || reserved == 0) && self.ctx.pool.credit().get() == 0 {
+            // History can wait since. A question with no room of its own would then read nothing of its answer.
+            if (is_neg || reserved == 0) && !self.ctx.pool.history_goes() {
                 self.keep(socket);
                 return Err(Answer::Halt(Reason::Paused));
             }
@@ -896,7 +887,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         deadline: &mut Duration,
     ) -> Read {
         let clock = self.ctx.shared.clock.clone();
-        self.credit(reserve);
+        self.holds(reserve);
         let silent = self.ctx.silent();
         let (text, at) = loop {
             let wait = deadline.saturating_sub(clock.now());
@@ -940,9 +931,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         *deadline += clock.now().saturating_sub(before);
         match permit {
-            Carved::Permit(permit) => Read::Text(text, permit, at),
-            Carved::TooLarge => Read::Limit,
-            Carved::NoCredit => Read::NoCredit,
+            Ok(permit) => Read::Text(text, permit, at),
+            Err(NoPermit::TooLarge) => Read::Limit,
+            Err(NoPermit::HistoryWaits) => Read::Waits,
         }
     }
 
@@ -1063,7 +1054,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             return Err(Answer::Halt(Reason::ConnectionLost));
         }
         let held = reserve.take().map(|p| p.bytes());
-        self.credit(&None);
+        self.holds(&None);
         let socket = self.dial().await?;
         let Some(bytes) = held else {
             return Ok(socket);
@@ -1074,7 +1065,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         {
             Ok(permit) => {
                 *reserve = Some(permit);
-                self.credit(reserve);
+                self.holds(reserve);
                 Ok(socket)
             }
             Err(reason) => {
@@ -1122,10 +1113,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }))
     }
 
-    /// The room that the actor holds now (`Status::credit_bytes`).
-    fn credit(&self, reserve: &Option<Permit>) {
+    /// The room that the actor holds now (`Status::history_bytes`).
+    fn holds(&self, reserve: &Option<Permit>) {
         let held = reserve.as_ref().map_or(0, Permit::bytes);
-        self.ctx.note(|s| s.credit_bytes = held);
+        self.ctx.note(|s| s.history_bytes = held);
     }
 
     /// The history socket closes; its place in the per-address table returns when it drops.
@@ -1141,31 +1132,20 @@ impl<R> Ctx<R> {
         self.note(|s| s.silence_closes = s.silence_closes.saturating_add(1));
     }
 
-    /// The room of a message of `len` bytes out of that of its question, which needs no credit: an answer in flight is read
-    /// at credit 0 too. A message that the rest does not cover gives the rest back and waits for all of its size.
-    async fn carve(&self, reserve: &mut Option<Permit>, len: usize) -> Carved {
+    /// The room of a message of `len` bytes out of that of its question, so an answer in flight is read also when
+    /// history waits. A message that the rest does not cover gives the rest back and waits for all of its size.
+    async fn carve(&self, reserve: &mut Option<Permit>, len: usize) -> Result<Permit, NoPermit> {
         let bytes = u64::try_from(len).unwrap_or(u64::MAX);
         if let Some(permit) = reserve.as_mut().and_then(|r| r.split(bytes)) {
-            return Carved::Permit(permit);
+            return Ok(permit);
         }
         drop(reserve.take());
         self.take(bytes).await
     }
 
-    /// `bytes` of the history pool, waited for until the credit is 0; a fall of the credit wakes the wait.
-    async fn take(&self, bytes: u64) -> Carved {
-        let spent = || self.pool.credit().get() == 0;
-        std::future::poll_fn(|cx| {
-            if spent() {
-                return Poll::Ready(Carved::NoCredit);
-            }
-            match self.pool.poll_take(PoolKind::History, bytes, cx) {
-                // A fall between the read above and `poll_take` woke no one: this waker was not in the list yet.
-                Poll::Pending if spent() => Poll::Ready(Carved::NoCredit),
-                p => p.map(|p| p.map_or(Carved::TooLarge, Carved::Permit)),
-            }
-        })
-        .await
+    /// `bytes` of the history pool, waited for as long as history goes.
+    async fn take(&self, bytes: u64) -> Result<Permit, NoPermit> {
+        std::future::poll_fn(|cx| self.pool.poll_take(PoolKind::History, bytes, cx)).await
     }
 }
 

@@ -26,7 +26,7 @@ use bigbrotr_serve::http::{self, App, Limits, Pages, Routes, Trust};
 use bigbrotr_serve::tokens;
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::pg::rows::governor::{Bulk, Governor, Guard, Live};
+use bigbrotr_store::pg::rows::governor::{Bulk, Governor, Guard, History, Live};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -298,19 +298,15 @@ fn loaded() -> Loaded {
 pub(crate) fn tick() -> Governor {
     Governor {
         at: SystemTime::now(),
-        credit: 1 << 29,
-        cap: 1 << 30,
+        history: History::Goes,
+        history_since: SystemTime::now(),
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,
-        p: Some(7.0),
-        m: None,
-        l: None,
-        delayed: 0,
+        parts: Some(7),
         rejected: 0,
         disk_free: 212_118_002_176,
         wanted: 0,
-        reason: "calm: credit up".to_owned(),
         stages: json!({ "store": { "tables_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
                                    "disk_free_min_bytes": 10_000_000_000u64 } }),
     }

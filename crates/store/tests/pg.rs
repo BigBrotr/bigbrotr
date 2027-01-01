@@ -9,13 +9,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::asks::Asks;
-use bigbrotr_core::permit::Pool;
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{EventId, RelayId, unix_ms};
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::disk::DiskFreeMin;
-use bigbrotr_store::governor::{self as gov, ChainTimes, Governor, Limits};
+use bigbrotr_store::governor::{self as gov, Governor, Limits};
 use bigbrotr_store::metrics::{LaneLabel, StoreMetrics};
 use bigbrotr_store::pg::Probe;
 use bigbrotr_store::pg::rows::refetch;
@@ -516,7 +515,7 @@ async fn probe_fields_read_and_write() {
                refused_until, refused_wait, refused_daily, refused_since, outcome, outcome_reason, outcome_at, failed_run, \
                conns_full, day, conns_day, requests_day, refusals_day, \
                broad_filters_refused, attempts, next_attempt, last_error, live_rate, live_event_at, \
-               bucket, read_pause_ms, credit_bytes, served_today, cold_bytes, wanted, invalid, \
+               bucket, read_pause_ms, history_bytes, served_today, cold_bytes, wanted, invalid, \
                silence_closes, seen_on_no_other, history_filter) \
              VALUES ($1, '2026-12-01 00:00:00+00', 'connected', '1900-01-01 00:00:00+00', true, '2026-12-02 00:00:00+00', 60, true, '2026-12-01 00:00:00+00', 'refused', \
                'rate-limited: slow down', '2026-12-01 00:00:01+00', 7, '2026-12-01 00:25:00+00', \
@@ -884,19 +883,13 @@ async fn reopens_after_terminate() {
 
     // The governor: a row at the first tick, none while the database takes no new connection, a row at the first
     // tick after it takes them again.
-    let pool = Pool::new(1 << 20, 1 << 30, 1 << 20);
-    let (_ended, ended_rx) = watch::channel(ChainTimes::default());
-    let (_running, running_rx) = watch::channel(None);
     let (_collect, collect_rx) = watch::channel(serde_json::Value::Null);
     let mut governor = Governor::new(
-        pool.credit(),
         Limits {
             disk_free_min: DiskFreeMin::Bytes(0),
             transfer_per_month: 0,
         },
         Received::default(),
-        ended_rx,
-        running_rx,
         collect_rx,
         StoreMetrics::default(),
     );
@@ -1442,19 +1435,13 @@ fn limit_of(m: &StoreMetrics) -> f64 {
 async fn governor_row_carries_the_commit_limit() {
     let db = TempDb::new().await;
     let m = StoreMetrics::default();
-    let pool = Pool::new(1_000_000, 1_000_000_000, 1_000_000);
-    let (_ended, ended) = watch::channel(ChainTimes::default());
-    let (_running, running) = watch::channel(None);
     let (_collect, collect) = watch::channel(serde_json::Value::Null);
     let mut g = Governor::new(
-        pool.credit(),
         Limits {
             disk_free_min: DiskFreeMin::Bytes(0),
             transfer_per_month: 0,
         },
         Received::default(),
-        ended,
-        running,
         collect,
         m.clone(),
     );

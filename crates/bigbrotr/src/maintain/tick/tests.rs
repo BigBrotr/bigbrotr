@@ -402,22 +402,15 @@ async fn collection_paused_is_critical() {
         (2, 13_900_000_000, true, None),
         (3, 21_000_000_000, false, Some(Kind::Resolved)),
     ] {
-        let signals = governor::Signals {
+        let look = governor::Look {
             parts: 87,
-            merge_pool: 0.3,
-            chain_ratio: 0.1,
-            delayed_inserts: 0,
-            rejected_inserts: 0,
             disk_free: free,
         };
-        state = governor::decide(&signals, &state, 640_000_000, &guards);
+        state = governor::decide(Some((look, guards)), state, false);
         let now = NOW + tick * 300_000;
         let mut g = collect(now, now);
-        (g.live, g.bulk, g.guard) = (state.live, state.bulk, state.disk);
-        (g.credit, g.disk_free) = (
-            i64::try_from(state.credit).unwrap(),
-            i64::try_from(free).unwrap(),
-        );
+        (g.live, g.bulk, g.guard) = (state.live(), state.bulk, state.disk);
+        (g.history, g.disk_free) = (state.history, i64::try_from(free).unwrap());
         row::upsert(db.postgres(), &g).await.unwrap();
         m.tick(at(now)).await;
         while !all_answered(&m.courier) {
@@ -1446,47 +1439,30 @@ async fn two_maintains_write_whole_ticks() {
     unlock(b).await;
 }
 
-// alerts::warnings_wake_nobody. Property: with a webhook on, no change of a warning is posted: `ChainSlow` that an
-// earlier maintain left firing with no post, `PartsHigh` that starts after its 10 min, and the end of both; their rows
-// are written as those of an alert. A tick of a governor whose engine did not answer (P and L are NULL in a fresh row)
-// ends neither. An alert of the next tick is posted, so the webhook was on. Source of truth: docs/spec/flow.md#alerts
+// alerts::warnings_wake_nobody. Property: with a webhook on, no change of a warning is posted, not its start after
+// 10 min and not its end; its row is written as that of an alert. A tick of a governor whose engine did not answer does
+// not end it. An alert of the next tick is posted, so the webhook was on. Source of truth: docs/spec/flow.md#alerts
 // ("Three warnings wake nobody"; a value that was not read), the requests the receiver read, the rows by SQL.
 #[tokio::test]
 async fn warnings_wake_nobody() {
     let db = TempDb::new().await;
     let url = db.postgres_url();
-    let left = Alert {
-        alert: "ChainSlow".to_owned(),
-        severity: alert_state::Severity::Warn,
-        state: alert_state::State::Firing,
-        since: Some(at(NOW - 60_000)),
-        value: Some("chain of history 60% of its epoch".to_owned()),
-        resolved_at: None,
-        notified_at: None,
-        notify_error: None,
-        last_count: None,
-    };
     let (hook, mut got) = receiver(Answering::Status(200)).await;
     let mut m = maintain(&db, &url, courier(Some(hook), None)).await;
-    m.coordination.put_alerts(&[left]).await.unwrap();
-    let both: &[&str] = &["ChainSlow", "PartsHigh"];
-    for (ms, p, l, fires) in [
-        (NOW, Some(400.0), Some(0.6), &both[..1]),
-        (NOW + 600_000, Some(400.0), Some(0.6), both),
-        (NOW + 610_000, None, None, both),
-        (NOW + 620_000, Some(87.0), Some(0.16), &[]),
+    let fires: &[&str] = &["PartsHigh"];
+    for (ms, parts, firing_now) in [
+        (NOW, Some(400), &fires[..0]),
+        (NOW + 600_000, Some(400), fires),
+        (NOW + 610_000, None, fires),
+        (NOW + 620_000, Some(87), &[]),
     ] {
         let mut g = collect(ms, ms);
-        (g.p, g.l) = (p, l);
+        g.parts = parts;
         row::upsert(db.postgres(), &g).await.unwrap();
         m.tick(at(ms)).await;
-        assert_eq!(firing(&db).await, fires, "at {ms}");
+        assert_eq!(firing(&db).await, firing_now, "at {ms}");
         assert!(idle(&m.courier), "a post of a warning at {ms}");
     }
-    assert_eq!(
-        stored_row(&db, "ChainSlow").await.since,
-        Some(at(NOW - 60_000))
-    );
     let last = NOW + 630_000;
     ticks(&db, last, 0, 120).await;
     m.tick(at(last)).await;
@@ -2338,10 +2314,10 @@ pub(in crate::maintain) fn log_lines() -> Vec<String> {
 async fn a_tick_writes_only_the_alerts_that_change() {
     let db = TempDb::new().await;
     let url = db.postgres_url();
-    let tick = async |m: &mut Maintain<'_>, n: i64, p: f32| {
+    let tick = async |m: &mut Maintain<'_>, n: i64, parts: i64| {
         let now = NOW + n * 10_000;
         let mut g = collect(now, now);
-        g.p = Some(p);
+        g.parts = Some(parts);
         row::upsert(db.postgres(), &g).await.unwrap();
         m.tick(at(now)).await;
         let sql =
@@ -2359,25 +2335,25 @@ async fn a_tick_writes_only_the_alerts_that_change() {
         names.map(|(name, _)| name.clone()).collect()
     };
     let mut m = maintain(&db, &url, courier(None, None)).await;
-    let first = tick(&mut m, 0, 87.0).await;
+    let first = tick(&mut m, 0, 87).await;
     assert!(first.len() > 20, "{first:?}");
-    assert_eq!(tick(&mut m, 1, 87.0).await, first);
+    assert_eq!(tick(&mut m, 1, 87).await, first);
     unlock(m).await;
 
     let mut m = maintain(&db, &url, courier(None, None)).await;
-    assert_eq!(tick(&mut m, 2, 87.0).await, first);
+    assert_eq!(tick(&mut m, 2, 87).await, first);
     // `PartsHigh` fires after 10 min of it.
-    assert_eq!(tick(&mut m, 3, 400.0).await, first);
-    let fires = tick(&mut m, 63, 400.0).await;
+    assert_eq!(tick(&mut m, 3, 400).await, first);
+    let fires = tick(&mut m, 63, 400).await;
     assert_eq!(changed(&first, &fires), ["PartsHigh"]);
     assert_eq!(firing(&db).await, ["PartsHigh"]);
-    assert_eq!(tick(&mut m, 64, 400.0).await, fires);
+    assert_eq!(tick(&mut m, 64, 400).await, fires);
 
     db.postgres()
         .execute("DELETE FROM alert_state WHERE alert = 'PartsHigh'", &[])
         .await
         .unwrap();
-    let back = tick(&mut m, 65, 400.0).await;
+    let back = tick(&mut m, 65, 400).await;
     assert_eq!(changed(&fires, &back), ["PartsHigh"]);
     assert_eq!(back.len(), fires.len());
     unlock(m).await;

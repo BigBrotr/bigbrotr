@@ -2,10 +2,9 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::permit::Pool;
 use bigbrotr_store::Store;
 use bigbrotr_store::disk::{self, DiskFreeMin};
-use bigbrotr_store::governor::{ChainTimes, Governor, Limits};
+use bigbrotr_store::governor::{Governor, Limits};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::ops::{OpsCmd, OpsReport};
 use bigbrotr_store::pg::rows::governor as row;
@@ -368,7 +367,6 @@ async fn collect_runs_doctor() {
 // ACCESS_DENIED (issue #1185).
 #[tokio::test]
 async fn collect_runs_governor() {
-    const GB: u64 = 1_000_000_000;
     const BLOCKS: u16 = 20;
     let db = TempDb::new().await;
     let ch = db.clickhouse();
@@ -398,18 +396,12 @@ async fn collect_runs_governor() {
             .unwrap();
     }
     let collect = store_as(&db, "collect").await;
-    let pool = Pool::new(GB, GB, GB);
-    let (_ended, ended_rx) = watch::channel(ChainTimes::default());
-    let (_running, running_rx) = watch::channel(None);
     let mut g = Governor::new(
-        pool.credit(),
         Limits {
             disk_free_min: DiskFreeMin::Bytes(0),
             transfer_per_month: 0,
         },
         Received::default(),
-        ended_rx,
-        running_rx,
         watch::channel(serde_json::Value::Null).1,
         StoreMetrics::default(),
     );
@@ -426,8 +418,7 @@ async fn collect_runs_governor() {
         })
         .await;
     assert_eq!(r.at, at);
-    assert_eq!(r.p, Some(f32::from(BLOCKS)));
-    assert!(r.m.is_some() && r.l == Some(0.0), "{:?} {:?}", r.m, r.l);
+    assert_eq!(r.parts, Some(i64::from(BLOCKS)));
     // The bytes of the tables, read as collect, are those of the active parts of every table as the admin user reads
     // them, `flood` of the default policy included.
     let bytes: u64 = ch

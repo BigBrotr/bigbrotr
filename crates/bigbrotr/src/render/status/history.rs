@@ -9,9 +9,7 @@ use bigbrotr_net::actor::OwnFault;
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::transfer::is_used;
 
-use super::super::form::{
-    age_between, bytes, count, disk_size, hour_minute, minute, percent_whole, ratio, rounded,
-};
+use super::super::form::{age_between, bytes, count, disk_size, hour_minute, minute, rounded};
 use super::super::inert::inert;
 use super::super::screen::Screen;
 use super::{LABEL, NO_COLLECT, Next, days_left, history_done, late, over, relays, runs};
@@ -19,9 +17,7 @@ use crate::cli::Style;
 use crate::config::size;
 use crate::status::PRUNE;
 use crate::status::parts::{DayTransfer, HistoryDoc, Input};
-use crate::status::stages::{
-    CHAIN_CALM, CHAIN_HOT, MERGES_HOT, PARTS_CALM, PARTS_HOT, PARTS_STOP, shared_limit,
-};
+use crate::status::stages::{PARTS_CALM, PARTS_MOST, shared_limit};
 
 /// The command of the screen.
 const OWN: &str = "bigbrotr status history";
@@ -49,23 +45,12 @@ pub(crate) fn history(doc: &HistoryDoc, style: &Style) -> String {
     if let Some(c) = &doc.collect {
         progress(&mut s, doc, c, style);
     }
-    let mut speed = vec![if doc.credit_cap_bytes == 0 {
-        "not known: the last tick is of a job, not of collect".to_owned()
-    } else {
-        let share = percent_whole(speed(doc));
-        match doc.credit_zero_since_ms {
-            Some(since) => format!("{share} for {}", age_between(since, doc.as_of_ms)),
-            None => share,
-        }
-    }];
-    if style.detail {
-        speed.push(format!(
-            "credit {} of {}",
-            bytes(doc.credit_bytes),
-            bytes(doc.credit_cap_bytes)
-        ));
-    }
-    s.row("speed", &[speed]);
+    let word = match doc.held_by.iter().all(|i| *i == Input::Wanted) {
+        true => "goes",
+        false => "waits",
+    };
+    let long = age_between(doc.since_ms, doc.as_of_ms);
+    s.row("now", &[vec![format!("{word}, for {long}")]]);
     if !style.detail {
         s.more("bigbrotr status history -v");
         return s.end();
@@ -132,7 +117,7 @@ fn progress(s: &mut Screen<'_>, doc: &HistoryDoc, c: &CollectStatus, style: &Sty
         (w.relay_wait, "failed, asked again later"),
         (w.memory, "without memory"),
         (w.sockets, "without a free place"),
-        (w.credit, "held until history goes on"),
+        (w.history, "held until history goes on"),
         (by_proxy(w), "held by the Tor proxy"),
         (w.own_fault_clock, "held by the clock of this host"),
         (w.own_fault_path, "held by the network of this host"),
@@ -191,13 +176,11 @@ pub(super) fn asks_nobody(c: &CollectStatus, asks: bool) -> Option<&'static str>
 }
 
 /// How fast history is and why no faster, by the limit that holds it, with the key that changes it or that none does
-/// (docs/spec/flow.md#history-limit). `bandwidth`: the limit of the configuration, bytes a second; `chain`: the time of
-/// the chain of history as a share of its epoch; `connections`: those of history that are open, and the most; `broken`:
+/// (docs/spec/flow.md#history-limit). `bandwidth`: the limit of the configuration, bytes a second; `connections`: those of history that are open, and the most; `broken`:
 /// over which addresses the network takes no new connection.
 pub(super) fn why_no_faster(
     c: &CollectStatus,
     bandwidth: Option<u64>,
-    chain: Option<f64>,
     connections: Option<(u32, u32)>,
     broken: Option<Broken>,
     style: &Style,
@@ -222,20 +205,6 @@ pub(super) fn why_no_faster(
         Some("database") => {
             format!("History is as fast as the database writes. A faster disk helps. {MEMORY}")
         }
-        Some("credit") => match c.governor.credit_share.filter(|share| *share > 0.0) {
-            Some(share) => {
-                let share = percent_whole(share);
-                match not_calm(c, chain, style) {
-                    None => {
-                        format!("History goes on at {share} of its full speed and gets faster.")
-                    }
-                    Some(why) => format!(
-                        "History is held at {share} of its full speed until the database is calmer: {why}."
-                    ),
-                }
-            }
-            None => "History waits until the database is calm, and then goes on.".to_owned(),
-        },
         Some("processor") => {
             "History is as fast as the processor checks signatures. More cores make it faster."
                 .to_owned()
@@ -294,27 +263,6 @@ pub(super) fn why_no_faster(
     }
 }
 
-/// The first signal of the governor that is not calm, with its value: the credit does not rise, though none is past its
-/// limit (docs/spec/flow.md#governor). `None`: it rises.
-fn not_calm(c: &CollectStatus, chain: Option<f64>, style: &Style) -> Option<String> {
-    let g = &c.governor;
-    let (Some(parts), Some(chain)) = (g.parts_max, chain) else {
-        return Some("it did not answer the last tick".to_owned());
-    };
-    let share = percent_whole;
-    if f64::from(parts) >= PARTS_CALM {
-        let parts = count(style, parts.into());
-        Some(format!("{parts} parts, not under {PARTS_CALM:.0}"))
-    } else if chain >= CHAIN_CALM {
-        let (now, calm) = (share(chain), share(CHAIN_CALM));
-        Some(format!(
-            "its writes take {now} of the time, not under {calm}"
-        ))
-    } else {
-        None
-    }
-}
-
 /// Of the relays that a fault of this host holds, those that wait for its proxy.
 fn by_proxy(w: &HistoryWaits) -> u32 {
     let others = w.own_fault_clock.saturating_add(w.own_fault_path);
@@ -359,11 +307,6 @@ fn reached(doc: &HistoryDoc) -> Vec<String> {
         .collect()
 }
 
-/// The credit as a share of the most that it can be.
-fn speed(doc: &HistoryDoc) -> f64 {
-    ratio(doc.credit_bytes, doc.credit_cap_bytes)
-}
-
 fn done(doc: &HistoryDoc, style: &Style) -> Vec<String> {
     match &doc.collect {
         Some(c) => history_done(style, c),
@@ -389,7 +332,6 @@ fn months(doc: &HistoryDoc, style: &Style) -> Vec<String> {
 /// Each input with its name, its value (`None`: not read) and its threshold.
 fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<String>, String)> {
     let n = |v: u64| count(style, v);
-    let share = percent_whole;
     let place = doc.most_parts.as_ref().map_or_else(String::new, |p| {
         format!(" in {}/{}", inert(&p.table), inert(&p.partition))
     });
@@ -398,37 +340,7 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
             Input::Parts,
             "parts",
             doc.parts_max.map(|parts| format!("{}{place}", n(parts))),
-            format!("half speed above {PARTS_HOT:.0}, none above {PARTS_STOP:.0}"),
-        ),
-        (
-            Input::Merges,
-            "merges",
-            doc.merge_pool_share
-                .map(|m| format!("{} of their threads busy", share(m))),
-            format!(
-                "half speed above {} at {PARTS_CALM:.0} parts",
-                share(MERGES_HOT)
-            ),
-        ),
-        (
-            Input::Chain,
-            "writes",
-            doc.chain_share.map(|chain| {
-                format!(
-                    "{:.2} s of each {} s, {}",
-                    chain * doc.epoch_s,
-                    doc.epoch_s,
-                    share(chain)
-                )
-            }),
-            format!("half speed above {}", share(CHAIN_HOT)),
-        ),
-        (
-            Input::Delayed,
-            "slowed",
-            doc.delayed_inserts
-                .map(|d| format!("{} writes in the last tick", n(d))),
-            "half speed above 0".to_owned(),
+            format!("history waits above {PARTS_MOST}, until {PARTS_CALM}"),
         ),
         (
             Input::Wanted,
@@ -512,8 +424,7 @@ enum Way {
 }
 use Way::{Look, Raise};
 
-/// Why the speed is below its most, one reason for each limit that holds it, and the way on. `Wanted` holds the NIP-77
-/// lists, not the speed.
+/// Why history waits, one reason for each thing that holds it, and the way on. `Wanted` holds the NIP-77 lists alone.
 fn held(doc: &HistoryDoc) -> Vec<(String, Way)> {
     let held = |input| doc.held_by.contains(&input);
     let mut why = Vec::new();
@@ -523,8 +434,13 @@ fn held(doc: &HistoryDoc) -> Vec<(String, Way)> {
             Look("bigbrotr status disk"),
         ));
     }
-    let slow = [Input::Parts, Input::Merges, Input::Chain, Input::Delayed];
-    if slow.into_iter().any(held) {
+    if held(Input::Engine) {
+        why.push((
+            "ClickHouse did not answer".to_owned(),
+            Look("bigbrotr status"),
+        ));
+    }
+    if held(Input::Parts) {
         why.push((
             "the database cannot keep up with the writes, mostly because of a slow disk or too little memory"
                 .to_owned(),
@@ -573,14 +489,6 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
     }
     let why = held(doc);
     if !why.is_empty() {
-        let stopped = [Input::Disk, Input::Cold, Input::Memory, Input::Transfer]
-            .iter()
-            .any(|input| doc.held_by.contains(input));
-        let how = if stopped || doc.credit_bytes == 0 {
-            "History waits"
-        } else {
-            "History is slow"
-        };
         let reasons: Vec<&str> = why.iter().map(|(reason, _)| reason.as_str()).collect();
         let mut ways: Vec<String> = Vec::new();
         let mut raise: Vec<&str> = Vec::new();
@@ -612,18 +520,10 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
             );
             ways.push(APPLY.to_owned());
         }
-        if style.detail
-            && [Input::Parts, Input::Merges, Input::Chain]
-                .iter()
-                .any(|i| doc.held_by.contains(i))
-        {
-            let _ = write!(
-                more,
-                " Full speed comes back below {PARTS_CALM:.0} parts and {:.0} % of the time of a write.",
-                CHAIN_CALM * 100.0
-            );
+        if style.detail && doc.held_by.contains(&Input::Parts) {
+            let _ = write!(more, " It goes on at {PARTS_CALM} parts.");
         }
-        let why = format!("{how}: {}.{more}", reasons.join("; "));
+        let why = format!("History waits: {}.{more}", reasons.join("; "));
         return (why, Next::Run(ways));
     }
     if c.relays.history_done >= c.relays.history {
@@ -639,7 +539,6 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
     let speed = why_no_faster(
         c,
         doc.bandwidth_bytes_per_s,
-        doc.chain_share,
         doc.connections.zip(doc.connections_max),
         broken,
         style,

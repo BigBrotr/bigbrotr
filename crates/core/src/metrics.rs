@@ -51,7 +51,7 @@ pub fn register(r: &mut Registry) -> PermitMetrics {
     );
     r.register(
         "capacity_bytes",
-        "Size of each pool; for history its cap, the credit is bb_store_governor_credit_ratio",
+        "Size of each pool",
         m.permits_capacity_bytes.clone(),
     );
     m

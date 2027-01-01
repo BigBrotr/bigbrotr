@@ -22,8 +22,6 @@ pub(super) struct Share {
     /// The pools of the actors, and the room of their NIP-77 lists: those of the process.
     pub(super) pool: Pool,
     pub(super) lists: ListRoom,
-    /// The register of the governor's credit: a history pool that no actor takes from (`flow::Steer::wanted`).
-    pub(super) wanted: Pool,
     pub(super) map: SharedMap,
     pub(super) account: Account,
     /// Of each lane.
@@ -38,7 +36,6 @@ impl Share {
     pub(super) fn new(of: CollectShare, sizes: Collect, (pool, lists): (Pool, ListRoom)) -> Share {
         let share = Share {
             of,
-            wanted: Pool::new(0, pool.size(PoolKind::History), 0),
             pool,
             lists,
             map: Arc::new(RwLock::new(Recent::new(sizes.map_bytes))),
@@ -96,6 +93,7 @@ impl Share {
             live_connections: count(now.live),
             history_connections: count(now.history_pool),
             live_pool_bytes: now.live_bytes,
+            history_pool_bytes: now.history_cap,
             cold_quota_bytes: now.cold_total,
             cold_per_relay_bytes: now.cold_per_relay,
         }
@@ -103,7 +101,6 @@ impl Share {
 
     fn resize(&self, sizes: &Collect) {
         self.pool.resize(sizes.live_bytes, sizes.history_cap);
-        self.wanted.resize(0, sizes.history_cap);
         self.lists.resize(sizes.rest);
         write_map(&self.map).resize(sizes.map_bytes);
         self.account.resize(sizes.lists);
@@ -136,7 +133,8 @@ mod tests {
         let pools = (Pool::new(0, 0, 0), ListRoom::of_rest(0));
         let share = Share::new(of, first, pools);
         let live = share.pool.try_take(PoolKind::Live, first.live_bytes);
-        let history = share.pool.try_take_past_credit(first.history_cap);
+        share.pool.let_history(true);
+        let history = share.pool.try_take(PoolKind::History, first.history_cap);
         // Readings without lists, until no room is left.
         let mut lists: Vec<_> = std::iter::from_fn(|| share.account.charge(false)).collect();
         let held = first.lists / READING * READING;

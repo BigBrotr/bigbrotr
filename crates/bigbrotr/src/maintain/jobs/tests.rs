@@ -1531,9 +1531,9 @@ async fn queued_locator_is_rebuilt() {
     db.postgres()
         .batch_execute(
             "ALTER TABLE governor RENAME TO governor_row; \
-             CREATE VIEW governor AS SELECT id, now() AS at, credit, cap, live, \
+             CREATE VIEW governor AS SELECT id, now() AS at, history, history_since, live, \
                CASE WHEN EXISTS (SELECT 1 FROM derived WHERE state = 'rebuilding') THEN 'pause' ELSE bulk END AS bulk, \
-               guard, p, m, l, delayed, rejected, disk_free, wanted, reason, stages FROM governor_row",
+               guard, parts, rejected, disk_free, wanted, stages FROM governor_row",
         )
         .await
         .unwrap();

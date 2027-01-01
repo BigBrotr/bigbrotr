@@ -3,6 +3,7 @@
 
 use bigbrotr_core::doc::{CollectRelays, HistoryWaits, Ingest, PresentLeft, every_key_required};
 use bigbrotr_core::path::Opens;
+use bigbrotr_store::governor;
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
@@ -61,6 +62,8 @@ pub struct Sizes {
     pub history_connections: u32,
     /// The memory for live messages, in bytes.
     pub live_pool_bytes: u64,
+    /// The memory for the messages of history, in bytes.
+    pub history_pool_bytes: u64,
     /// The most rows that wait in memory for an old month, in bytes.
     pub cold_quota_bytes: u64,
     /// The part of them that one relay may hold in each lane, live and history.
@@ -228,7 +231,7 @@ pub struct Hosts {
 pub struct Permits {
     /// Bytes of the live pool in use.
     pub live_bytes: u64,
-    /// History credit in flight, bytes.
+    /// Bytes of the history pool in use.
     pub history_bytes: u64,
 }
 
@@ -397,15 +400,7 @@ impl Collect {
 
 /// At most this many ids wait for the known read (docs/spec/flow.md#path).
 pub const DEDUPE_WAITING: u64 = 50_000;
-/// The governor's thresholds of docs/spec/flow.md#governor: P halves above 300 and stops above 600, M halves above
-/// 0.9 from 150 parts (`merges_behind`), L above 0.5; calm below 150 parts and 0.25 of the epoch.
-pub const PARTS_HOT: f64 = 300.0;
-pub const PARTS_STOP: f64 = 600.0;
-pub const PARTS_CALM: f64 = 150.0;
-pub const MERGES_HOT: f64 = 0.9;
-pub const CHAIN_HOT: f64 = 0.5;
-pub const CHAIN_CALM: f64 = 0.25;
-pub use bigbrotr_store::governor::{Cut, LIVE_LAG_S};
+pub use bigbrotr_store::governor::{LIVE_LAG_S, PARTS_CALM, PARTS_MOST};
 
 /// The answer of the rule: a name of the `STAGE` column of `status collect` (`derived` is in the column but never
 /// an answer: it is past the writer), or one of the two answers that are no stage.
@@ -486,8 +481,6 @@ pub enum Limit {
     /// The engine takes the writes no faster, or answers the reads of history no faster.
     Database,
     Processor,
-    /// The credit of history rises again, and no signal of the governor is hot.
-    Credit,
     Bandwidth,
     Sockets,
     HostPace,
@@ -501,13 +494,12 @@ pub enum Limit {
 
 /// What all relays share, in the words of a person: one that ends gives its part to the others
 /// (docs/spec/flow.md#history-days).
-const SHARED: [(Limit, &str); 8] = [
+const SHARED: [(Limit, &str); 7] = [
     (Limit::Disk, "the disk"),
     (Limit::Transfer, "transfer_per_month"),
     (Limit::Memory, "memory"),
     (Limit::Database, "the database"),
     (Limit::Processor, "the processor"),
-    (Limit::Credit, "the speed of history"),
     (Limit::Bandwidth, "bandwidth"),
     (Limit::Sockets, "the number of its places"),
 ];
@@ -527,7 +519,6 @@ impl Limit {
             Limit::Memory => "memory",
             Limit::Database => "database",
             Limit::Processor => "processor",
-            Limit::Credit => "credit",
             Limit::Bandwidth => "bandwidth",
             Limit::Sockets => "sockets",
             Limit::HostPace => "host_pace",
@@ -551,7 +542,6 @@ impl Limit {
             (Limit::RelayWait, waits.relay_wait),
             (Limit::Memory, waits.memory),
             (Limit::Sockets, waits.sockets),
-            (Limit::Credit, waits.credit),
             (Limit::OwnFault, waits.own_fault),
         ];
         let most = counts.into_iter().rev().max_by_key(|(_, relays)| *relays);
@@ -567,13 +557,10 @@ pub struct Inputs {
     pub history_bytes_60s: u64,
     /// Bytes a second; `None` for `bandwidth = "0"`.
     pub bandwidth: Option<u64>,
-    /// P and M; `None` when the governor could not read the engine.
-    pub parts: Option<f64>,
-    pub merges: Option<f64>,
-    /// Delayed inserts in the last governor tick; `None` when the tick did not measure them.
-    pub delayed: Option<u64>,
-    /// L, of the chain of history.
-    pub chain: Option<f64>,
+    /// What the governor says of history; `None` while the part of collect is stale, as the row is of a job then.
+    pub history: Option<governor::History>,
+    /// The memory of collect holds history.
+    pub memory_hold: bool,
     /// The time of the chain of live, seconds (`lag.chain_s`).
     pub live_chain_s: Option<f64>,
     /// A new event waits longer than the target (`lag.live_p95_s` above `LIVE_LAG_S`).
@@ -589,15 +576,7 @@ pub struct Inputs {
     pub live_bytes: u64,
     pub live_pool: u64,
     pub history_bytes: u64,
-    /// The history credit of collect, bytes; `None` while its part is stale: the tick of a job writes credit 0 then
-    /// (docs/spec/flow.md#governor).
-    pub credit: Option<u64>,
-    /// The most that the credit can be; below it the governor holds history back for the engine.
-    pub credit_cap: u64,
-    /// What lowered the credit last, while it is below its cap; `None` too for a row that does not say.
-    pub credit_cut: Option<Cut>,
-    /// What stops all of history: the disk, the traffic of the day or the memory of collect.
-    pub stopped: Option<Limit>,
+    pub history_pool: u64,
     pub waits: HistoryWaits,
 }
 
@@ -611,14 +590,9 @@ pub fn wanted_full(wanted: u64, most: u64) -> bool {
     most > 0 && ninety(wanted, most)
 }
 
-/// An input that was read and is past its threshold.
-pub fn above(input: Option<f64>, limit: f64) -> bool {
-    input.is_some_and(|v| v > limit)
-}
-
-/// The merges fall behind: their pool is full while parts pile up. A full pool alone is one that waits for the disk.
-pub fn merges_behind(parts: Option<f64>, merges: Option<f64>) -> bool {
-    above(merges, MERGES_HOT) && parts.is_some_and(|p| p >= PARTS_CALM)
+/// A value that was measured and is above `limit`.
+pub fn above(value: Option<f64>, limit: f64) -> bool {
+    value.is_some_and(|v| v > limit)
 }
 
 /// Step 1 of the rule: the history bytes of the last minute are at `bandwidth`, bytes a second. With no limit they
@@ -630,19 +604,20 @@ pub fn at_bandwidth(history_bytes_60s: u64, bandwidth: Option<u64>) -> bool {
 }
 
 impl Inputs {
-    pub fn engine_hot(&self) -> bool {
-        above(self.parts, PARTS_HOT)
-            || merges_behind(self.parts, self.merges)
-            || self.delayed.is_some_and(|d| d > 0)
+    /// What stops all of history.
+    fn stopped(&self) -> Option<Limit> {
+        match self.history {
+            Some(governor::History::Disk) => Some(Limit::Disk),
+            Some(governor::History::Traffic) => Some(Limit::Transfer),
+            _ if self.memory_hold => Some(Limit::Memory),
+            Some(governor::History::Parts | governor::History::Engine) => Some(Limit::Database),
+            Some(governor::History::Goes) | None => None,
+        }
     }
 
     /// The chain of live alone makes live late.
     fn live_chain_hot(&self) -> bool {
         above(self.live_chain_s, LIVE_LAG_S)
-    }
-
-    pub fn chain_hot(&self) -> bool {
-        above(self.chain, CHAIN_HOT) || self.live_chain_hot()
     }
 
     /// The queue of the known read is at its bound.
@@ -654,20 +629,13 @@ impl Inputs {
         self.verify_busy.is_some_and(|busy| busy >= 0.9)
     }
 
-    /// The requests of history take all of its credit, or it has none.
     fn history_pool_full(&self) -> bool {
-        self.credit
-            .is_some_and(|c| c == 0 || ninety(self.history_bytes, c))
+        self.history_pool > 0 && ninety(self.history_bytes, self.history_pool)
     }
 
     /// One chain of live is in flight, and an event waits for it and then for its own: both take longer than the target.
     fn chain_makes_live_late(&self) -> bool {
         above(self.live_chain_s.map(|s| 2.0 * s), LIVE_LAG_S)
-    }
-
-    /// The governor cut the credit for the engine, and it is not back at its cap.
-    fn slowed_by_the_engine(&self) -> bool {
-        self.credit_cut == Some(Cut::Database) && self.credit.is_some_and(|c| c < self.credit_cap)
     }
 
     /// Step 1.
@@ -682,10 +650,16 @@ impl Inputs {
         let late = self.live_late;
         let live_pool_full = self.live_pool > 0 && ninety(self.live_bytes, self.live_pool);
         let checks = [
-            (Stage::Engine, self.engine_hot()),
+            (
+                Stage::Engine,
+                matches!(
+                    self.history,
+                    Some(governor::History::Parts | governor::History::Engine)
+                ),
+            ),
             (
                 Stage::Chain,
-                self.chain_hot() || late && self.chain_makes_live_late(),
+                self.live_chain_hot() || late && self.chain_makes_live_late(),
             ),
             (Stage::Writer, !late && self.cold_holds),
             (Stage::Dedupe, !late && self.known_read_full()),
@@ -694,12 +668,9 @@ impl Inputs {
                 Stage::Wanted,
                 !late && wanted_full(self.wanted, self.wanted_max),
             ),
-            // A cut lasts for hours in the dead band of the governor, so it is no reason before a stage that is at its
-            // limit now, but for the live pool, which slow writes fill.
-            (Stage::Chain, late && self.slowed_by_the_engine()),
             (
                 Stage::Permits,
-                live_pool_full || !late && self.history_pool_full(),
+                live_pool_full || !late && (self.history_pool_full() || self.stopped().is_some()),
             ),
         ];
         checks.into_iter().find(|(_, hit)| *hit).map(|(s, _)| s)
@@ -731,23 +702,15 @@ impl Inputs {
         if !self.work_left {
             return None;
         }
-        let database =
-            self.engine_hot() || self.chain_hot() || self.cold_holds || self.known_read_full();
+        let database = self.live_chain_hot() || self.cold_holds || self.known_read_full();
         let of_all = [
             (Limit::Bandwidth, self.bandwidth_full()),
             (Limit::Database, database),
             (Limit::Processor, self.verify_full()),
-            (
-                if self.credit.is_some_and(|c| c < self.credit_cap) {
-                    Limit::Credit
-                } else {
-                    Limit::Memory
-                },
-                self.history_pool_full(),
-            ),
+            (Limit::Memory, self.history_pool_full()),
         ];
         let first = of_all.into_iter().find(|(_, full)| *full);
-        let of_all = self.stopped.or(first.map(|(limit, _)| limit));
+        let of_all = self.stopped().or(first.map(|(limit, _)| limit));
         Some(of_all.unwrap_or_else(|| Limit::of_most(&self.waits)))
     }
 }
@@ -766,10 +729,8 @@ mod tests {
             work_left: true,
             history_bytes_60s: 600 * MB,
             bandwidth: Some(60 * MB),
-            parts: Some(87.0),
-            merges: Some(0.31),
-            delayed: Some(0),
-            chain: Some(0.16),
+            history: Some(governor::History::Goes),
+            memory_hold: false,
             live_chain_s: Some(0.31),
             live_late: false,
             cold_holds: false,
@@ -780,10 +741,7 @@ mod tests {
             live_bytes: 4 * MB,
             live_pool: 152 * MB,
             history_bytes: 100 * MB,
-            credit: Some(640 * MB),
-            credit_cap: 640 * MB,
-            credit_cut: None,
-            stopped: None,
+            history_pool: 640 * MB,
             waits: HistoryWaits {
                 asked: 214,
                 ..HistoryWaits::default()
@@ -833,42 +791,22 @@ mod tests {
                 false,
             ),
             (
-                "engine and permits at their limit",
+                "history waits for the parts, and its pool is full",
                 Inputs {
-                    parts: Some(412.0),
-                    credit: Some(0),
+                    history: Some(governor::History::Parts),
+                    history_bytes: 640 * MB,
                     ..calm()
                 },
                 Stage::Engine,
                 false,
             ),
             (
-                "merges 0.94 with 150 parts",
+                "the engine did not answer",
                 Inputs {
-                    parts: Some(150.0),
-                    merges: Some(0.94),
+                    history: Some(governor::History::Engine),
                     ..calm()
                 },
                 Stage::Engine,
-                false,
-            ),
-            (
-                "a delayed insert",
-                Inputs {
-                    delayed: Some(1),
-                    ..calm()
-                },
-                Stage::Engine,
-                false,
-            ),
-            (
-                "chain 0.51 and permits",
-                Inputs {
-                    chain: Some(0.51),
-                    credit: Some(0),
-                    ..calm()
-                },
-                Stage::Chain,
                 false,
             ),
             (
@@ -955,27 +893,27 @@ mod tests {
                 false,
             ),
             (
-                "credit 0",
+                "history waits for its traffic",
                 Inputs {
-                    credit: Some(0),
+                    history: Some(governor::History::Traffic),
                     ..calm()
                 },
                 Stage::Permits,
                 false,
             ),
             (
-                "credit 0, no work left",
+                "history waits for the disk, no work left",
                 Inputs {
-                    credit: Some(0),
+                    history: Some(governor::History::Disk),
                     ..none_left
                 },
                 Stage::Permits,
                 false,
             ),
             (
-                "a stale part: no credit of collect",
+                "a stale part",
                 Inputs {
-                    credit: None,
+                    history: None,
                     ..calm()
                 },
                 Stage::Sockets,
@@ -984,7 +922,7 @@ mod tests {
             (
                 "a stale part with the live pool 90% in use",
                 Inputs {
-                    credit: None,
+                    history: None,
                     live_bytes: 137 * MB,
                     ..calm()
                 },
@@ -992,7 +930,7 @@ mod tests {
                 false,
             ),
             (
-                "history credit 90% in use",
+                "history pool 90% in use",
                 Inputs {
                     history_bytes: 576 * MB,
                     ..calm()
@@ -1057,17 +995,6 @@ mod tests {
                 Stage::None,
                 false,
             ),
-            (
-                "engine unread: P and M unknown",
-                Inputs {
-                    parts: None,
-                    merges: None,
-                    chain: None,
-                    ..calm()
-                },
-                Stage::Sockets,
-                false,
-            ),
         ];
         for (name, input, stage, by_bandwidth) in cases {
             let at_bandwidth = at_bandwidth(input.history_bytes_60s, input.bandwidth);
@@ -1079,124 +1006,72 @@ mod tests {
         }
     }
 
-    // Property: while live is late the rule names a stage that a live copy goes through: the live pool, not the pool of
-    // history, whose fill says nothing; and the writes of the database while the credit is low because the governor cut it
-    // for the engine, not when it is low for another reason or when the row does not say. In time, all is as before.
-    // Source of truth: docs/spec/flow.md#late-stage, with the numbers seen on staging (live pool at 2 % of 25 MB, 28 of
-    // 30 MB of history, the credit cut to 60 %).
+    // Property: while live is late the rule names a stage that a live copy goes through: the live pool and the writes, and
+    // nothing that only history fills. The numbers were seen on staging: live pool at 2 % of 25 MB, history with 28 of 30 MB.
     #[test]
     fn a_late_live_names_its_own_stage() {
-        let staging = |live_mb: u64, cut| Inputs {
+        let late = Inputs {
             live_late: true,
             live_chain_s: Some(1.5),
-            live_bytes: live_mb * MB,
+            live_bytes: MB,
             live_pool: 25 * MB,
             history_bytes: 28 * MB,
-            credit: Some(30 * MB),
-            credit_cap: 50 * MB,
-            credit_cut: cut,
+            history_pool: 30 * MB,
             ..calm()
         };
-        let slow = Some(Cut::Database);
-        let full = Inputs {
-            credit_cap: 30 * MB,
-            ..staging(1, None)
-        };
         let cases = [
-            ("a full pool of history", staging(1, slow), Stage::Chain),
-            ("both pools full", staging(23, slow), Stage::Chain),
+            ("a full pool of history", late, Stage::Sockets),
             (
-                "both pools full, the credit at its cap",
+                "both pools full",
                 Inputs {
                     live_bytes: 23 * MB,
-                    ..full
+                    ..late
                 },
                 Stage::Permits,
             ),
             (
-                "a full pool of live",
+                "all that holds history alone",
                 Inputs {
-                    live_late: true,
-                    live_bytes: 137 * MB,
-                    ..calm()
-                },
-                Stage::Permits,
-            ),
-            (
-                "neither",
-                Inputs {
-                    live_late: true,
-                    ..calm()
-                },
-                Stage::Sockets,
-            ),
-            ("a credit at its cap, all in use", full, Stage::Sockets),
-            ("a row of an older build", staging(1, None), Stage::Sockets),
-            (
-                "the rise after a start",
-                staging(1, Some(Cut::Start)),
-                Stage::Sockets,
-            ),
-            ("a full disk", staging(1, Some(Cut::Disk)), Stage::Sockets),
-            (
-                "the quota of the day",
-                staging(1, Some(Cut::Transfer)),
-                Stage::Sockets,
-            ),
-            (
-                "a stale part: no credit of collect",
-                Inputs {
-                    credit: None,
-                    ..staging(1, slow)
-                },
-                Stage::Sockets,
-            ),
-            (
-                "the limits of history alone",
-                Inputs {
-                    live_late: true,
                     history_bytes_60s: 60 * 60 * MB,
                     cold_holds: true,
                     waiting: DEDUPE_WAITING,
                     wanted: 1_142_086,
-                    ..calm()
+                    history: Some(governor::History::Traffic),
+                    memory_hold: true,
+                    ..late
                 },
                 Stage::Sockets,
             ),
             (
-                "the same, with no work left",
+                "the same pool, with no work left",
                 Inputs {
                     work_left: false,
-                    ..full
+                    ..late
                 },
                 Stage::None,
             ),
             (
-                "the engine before the cut credit",
+                "too many parts",
                 Inputs {
-                    parts: Some(412.0),
-                    ..staging(1, slow)
+                    history: Some(governor::History::Parts),
+                    ..late
                 },
                 Stage::Engine,
             ),
             (
-                "the processor, with a cut of hours ago and a calm chain",
+                "the processor",
                 Inputs {
-                    chain: Some(0.3),
-                    live_chain_s: Some(0.31),
                     verify_busy: Some(0.95),
-                    ..staging(1, slow)
+                    ..late
                 },
                 Stage::Admission,
             ),
             (
-                "writes of 4 s with history done, so no chain of history and no cut",
+                "writes of 4 s: an event waits for one and then for its own",
                 Inputs {
                     work_left: false,
-                    chain: Some(0.0),
                     live_chain_s: Some(4.0),
-                    history_bytes: 0,
-                    ..staging(1, Some(Cut::Transfer))
+                    ..late
                 },
                 Stage::Chain,
             ),
@@ -1205,29 +1080,19 @@ mod tests {
                 Inputs {
                     work_left: false,
                     live_chain_s: Some(2.5),
-                    ..staging(1, None)
+                    ..late
                 },
                 Stage::None,
-            ),
-            (
-                "history at its bandwidth, and the writes slow",
-                Inputs {
-                    history_bytes_60s: 60 * 60 * MB,
-                    ..staging(1, slow)
-                },
-                Stage::Chain,
             ),
         ];
         for (name, late, stage) in cases {
             assert_eq!(late.bottleneck(), stage, "{name}");
         }
-        for cut in [slow, None] {
-            let in_time = Inputs {
-                live_late: false,
-                ..staging(1, cut)
-            };
-            assert_eq!(in_time.bottleneck(), Stage::Permits);
-        }
+        let in_time = Inputs {
+            live_late: false,
+            ..late
+        };
+        assert_eq!(in_time.bottleneck(), Stage::Permits);
     }
 
     // status::names_what_holds_history. Property: what holds all of history is named before what holds a relay; else the
@@ -1242,7 +1107,7 @@ mod tests {
             relay_wait: 2,
             memory: 1,
             sockets: 1,
-            credit: 0,
+            history: 0,
             own_fault: 1,
             own_fault_clock: 0,
             own_fault_path: 0,
@@ -1273,7 +1138,7 @@ mod tests {
             (
                 "database",
                 Inputs {
-                    parts: Some(301.0),
+                    history: Some(governor::History::Parts),
                     ..calm
                 },
             ),
@@ -1298,34 +1163,6 @@ mod tests {
                     ..calm
                 },
             ),
-            // A credit that rises again after a start, and history has all of it: nothing says that the engine is slow.
-            (
-                "credit",
-                Inputs {
-                    history_bytes: 80 * MB,
-                    credit: Some(80 * MB),
-                    ..calm
-                },
-            ),
-            (
-                "database",
-                Inputs {
-                    history_bytes: 80 * MB,
-                    credit: Some(80 * MB),
-                    merges: Some(0.95),
-                    parts: Some(150.0),
-                    ..calm
-                },
-            ),
-            // Most of a cut credit is free: it holds nothing.
-            (
-                "answers",
-                Inputs {
-                    history_bytes: 10 * MB,
-                    credit: Some(80 * MB),
-                    ..calm
-                },
-            ),
             // The ids that wait for a body, and the pool of live, hold no walk.
             (
                 "answers",
@@ -1339,15 +1176,22 @@ mod tests {
             (
                 "disk",
                 Inputs {
-                    stopped: Some(Limit::Disk),
-                    parts: Some(301.0),
+                    history: Some(governor::History::Disk),
+                    waiting: DEDUPE_WAITING,
                     ..calm
                 },
             ),
             (
                 "transfer",
                 Inputs {
-                    stopped: Some(Limit::Transfer),
+                    history: Some(governor::History::Traffic),
+                    ..calm
+                },
+            ),
+            (
+                "memory",
+                Inputs {
+                    memory_hold: true,
                     ..calm
                 },
             ),
@@ -1364,70 +1208,51 @@ mod tests {
 
     fn inputs() -> impl Strategy<Value = Inputs> {
         let big = || prop_oneof![0..1_000u64, any::<u64>()];
-        let share = || prop_oneof![Just(None), (0.0..2.0f64).prop_map(Some)];
+        let measured = |most: f64| prop_oneof![Just(None), (0.0..most).prop_map(Some)];
+        let history = prop_oneof![
+            Just(None),
+            proptest::sample::select(vec![
+                governor::History::Goes,
+                governor::History::Disk,
+                governor::History::Parts,
+                governor::History::Traffic,
+                governor::History::Engine,
+            ])
+            .prop_map(Some)
+        ];
         (
-            (
-                any::<bool>(),
-                big(),
-                prop_oneof![Just(None), big().prop_map(Some)],
-            ),
-            (
-                prop_oneof![Just(None), (0.0..1_000.0f64).prop_map(Some)],
-                share(),
-                prop_oneof![Just(None), (0..3u64).prop_map(Some)],
-                share(),
-                prop_oneof![Just(None), (0.0..10.0f64).prop_map(Some)],
-            ),
-            (
-                any::<bool>(),
-                0..100_000u64,
-                share(),
-                (big(), 0..=5_000_000u64),
-            ),
-            (
-                big(),
-                big(),
-                big(),
-                prop_oneof![Just(None), big().prop_map(Some)],
-                0..3u32,
-            ),
-            (
-                any::<bool>(),
-                prop_oneof![
-                    Just(None),
-                    Just(Some(Cut::Start)),
-                    Just(Some(Cut::Database))
-                ],
-            ),
+            (big(), prop_oneof![Just(None), big().prop_map(Some)]),
+            (history, any::<[bool; 3]>()),
+            (measured(10.0), measured(2.0)),
+            (0..100_000u64, big(), 0..=5_000_000u64),
+            (big(), big(), big(), big()),
+            0..3u32,
         )
-            .prop_map(|(a, b, c, d, e)| Inputs {
-                work_left: a.0,
-                history_bytes_60s: a.1,
-                bandwidth: a.2,
-                parts: b.0,
-                merges: b.1,
-                delayed: b.2,
-                chain: b.3,
-                live_chain_s: b.4,
-                live_late: e.0,
-                cold_holds: c.0,
-                waiting: c.1,
-                verify_busy: c.2,
-                wanted: c.3.0,
-                wanted_max: c.3.1,
-                live_bytes: d.0,
-                live_pool: d.1,
-                history_bytes: d.2,
-                credit: d.3,
-                credit_cap: 640 * MB,
-                credit_cut: e.1,
-                stopped: None,
-                waits: HistoryWaits {
-                    asked: 1,
-                    host_pace: d.4,
-                    ..HistoryWaits::default()
+            .prop_map(
+                |(rate, (history, is), (chain, busy), wait, pools, host_pace)| Inputs {
+                    work_left: true,
+                    history_bytes_60s: rate.0,
+                    bandwidth: rate.1,
+                    history,
+                    memory_hold: is[0],
+                    live_chain_s: chain,
+                    live_late: is[1],
+                    cold_holds: is[2],
+                    waiting: wait.0,
+                    verify_busy: busy,
+                    wanted: wait.1,
+                    wanted_max: wait.2,
+                    live_bytes: pools.0,
+                    live_pool: pools.1,
+                    history_bytes: pools.2,
+                    history_pool: pools.3,
+                    waits: HistoryWaits {
+                        asked: 1,
+                        host_pace,
+                        ..HistoryWaits::default()
+                    },
                 },
-            })
+            )
     }
 
     proptest! {

@@ -564,9 +564,8 @@ async fn census_not_announced() {
     assert_eq!(silent(true).await, 100, "no tick of collect");
     let tick = |at_ms: i64| {
         format!(
-            "INSERT INTO governor (id, at, credit, cap, live, bulk, guard, delayed, rejected, disk_free, wanted, reason, \
-               stages) \
-             VALUES (1, {}, 0, 0, 'reading', 'may_start', 'none', 0, 0, 0, 0, '', '{{\"collect\": {{\"at_ms\": {at_ms}}}}}') \
+            "INSERT INTO governor (id, at, history, history_since, live, bulk, guard, rejected, disk_free, wanted, stages) \
+             VALUES (1, {0}, 'goes', {0}, 'reading', 'may_start', 'none', 0, 0, 0, '{{\"collect\": {{\"at_ms\": {at_ms}}}}}') \
              ON CONFLICT (id) DO UPDATE SET stages = EXCLUDED.stages",
             at(at_ms)
         )

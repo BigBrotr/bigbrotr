@@ -72,8 +72,6 @@ fn spec_rows(flow: &str) -> Vec<SpecRow> {
 enum Start {
     Above(f64),
     Below(f64),
-    /// "credit 0": holds at 0.
-    Zero,
     /// "any rejected insert": holds from 1.
     Any,
 }
@@ -93,7 +91,7 @@ fn clause(cell: &str, index: usize, disk_free_min: f64) -> (Start, u64) {
     if clause.starts_with("any ") {
         return (Start::Any, hold_s);
     }
-    let compared = ["> ", " > ", " above ", " older than ", " below "]
+    let (op, value) = ["> ", " > ", " above ", " older than ", " below "]
         .iter()
         .find_map(|op| {
             let at = if *op == "> " {
@@ -102,11 +100,8 @@ fn clause(cell: &str, index: usize, disk_free_min: f64) -> (Start, u64) {
                 clause.find(op)?
             };
             Some((op.trim(), &clause[at + op.len()..]))
-        });
-    let Some((op, value)) = compared else {
-        assert!(clause.ends_with(" 0"), "no start value in {clause:?}");
-        return (Start::Zero, hold_s);
-    };
+        })
+        .unwrap_or_else(|| panic!("no start value in {clause:?}"));
     let words: Vec<&str> = value.split_whitespace().collect();
     let number = |w: &str| -> f64 {
         match w.strip_suffix('%') {
@@ -165,10 +160,9 @@ pub(super) fn late(role: &'static str, age_ms: i64) -> RoleRow {
 /// v0.3 (#1895) and `DiskSyncLate`. The clause of its condition cell that the rule holds, and the input that the clause
 /// names, set in the units of `Start`.
 type Set = fn(&mut Inputs, f64);
-const PROBES: [(&str, usize, Set); 12] = [
+const PROBES: [(&str, usize, Set); 10] = [
     ("LiveStopped", 0, |i, v| i.live_lag_p95_s = Some(v)),
     ("LiveLagHigh", 0, |i, v| i.live_lag_p95_s = Some(v)),
-    ("HistoryCreditZero", 0, |i, v| i.credit = Some(v as u64)),
     ("InsertRejected", 0, |i, v| {
         i.refused = (v > 0.0).then_some(v as u64)
     }),
@@ -182,8 +176,7 @@ const PROBES: [(&str, usize, Set); 12] = [
     ("RoleDown", 0, |i, v| {
         i.roles = vec![role("collect", (v * 1000.0) as i64)]
     }),
-    ("PartsHigh", 0, |i, v| i.parts = Some(v)),
-    ("ChainSlow", 0, |i, v| i.chain = Some(v)),
+    ("PartsHigh", 0, |i, v| i.parts = Some(v.ceil() as u64)),
     ("CommitSlow", 0, |i, v| {
         i.commit_limit_ms = Some((v * 1000.0) as u64)
     }),
@@ -236,7 +229,12 @@ pub(super) fn calm() -> Inputs {
 /// reads: the start value of each, written here by hand from the cell, as an input at it (`under`) and one past it
 /// (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 21] = [
+const BY_HAND: [(&str, Edit, Edit); 22] = [
+    (
+        "HistoryWaits",
+        |i| i.history = Some(History::Goes),
+        |i| i.history = Some(History::Engine),
+    ),
     (
         "CollectionPaused",
         |i| i.paused = Some(false),
@@ -461,6 +459,7 @@ fn busy_names_the_roles_and_the_users() {
 fn hold_by_hand(name: &str) -> u64 {
     match name {
         "DerivedLag" => 3_600,
+        "HistoryWaits" => 1_800,
         "ListedRelayDown" => 300,
         "NothingLive" => 600,
         "RoleLate" => 60,
@@ -519,12 +518,7 @@ fn rules_match_spec() {
         .collect();
     assert_eq!(
         warnings,
-        BTreeSet::from([
-            "ChainSlow",
-            "DiscoveryFailed",
-            "PartsHigh",
-            "StatisticFailed"
-        ])
+        BTreeSet::from(["DiscoveryFailed", "PartsHigh", "StatisticFailed"])
     );
 
     let base = calm();
@@ -561,7 +555,6 @@ fn rules_match_spec() {
         let (under, over) = match start {
             Start::Above(v) => (v, v * 1.01),
             Start::Below(v) => (v, v * 0.99),
-            Start::Zero => (1.0, 0.0),
             Start::Any => (0.0, 1.0),
         };
         let mut i = base.clone();
@@ -620,10 +613,7 @@ fn anchor_is_kebab() {
     let version: Vec<&str> = env!("CARGO_PKG_VERSION").split('.').take(2).collect();
     let page = format!("https://bigbrotr.com/docs/{}/alerts", version.join("."));
     assert_eq!(anchor("DiskLow"), format!("{page}#disk-low"));
-    assert_eq!(
-        anchor("HistoryCreditZero"),
-        format!("{page}#history-credit-zero")
-    );
+    assert_eq!(anchor("HistoryWaits"), format!("{page}#history-waits"));
     assert_eq!(anchor("BackupLate"), format!("{page}#backup-late"));
     let all: BTreeSet<String> = RULES.iter().map(|r| anchor(r.name)).collect();
     assert_eq!(all.len(), RULES.len());
@@ -638,7 +628,7 @@ fn anchor_is_kebab() {
 #[test]
 fn conditions_at_start_values() {
     type Edit = fn(&mut Inputs);
-    let cases: [(&str, Edit, Edit, &str); 14] = [
+    let cases: [(&str, Edit, Edit, &str); 16] = [
         (
             "LiveStopped",
             |i| i.live_lag_p95_s = Some(1_800.01),
@@ -652,10 +642,28 @@ fn conditions_at_start_values() {
             "live lag 5.01 s",
         ),
         (
-            "HistoryCreditZero",
-            |i| i.credit = Some(0),
-            |i| i.credit = Some(1),
-            "history speed 0 %",
+            "HistoryWaits",
+            |i| i.history = Some(History::Disk),
+            |i| i.history = Some(History::Goes),
+            "history waits for free disk",
+        ),
+        (
+            "HistoryWaits",
+            |i| i.history = Some(History::Parts),
+            |i| i.history = Some(History::Goes),
+            "history waits for the merges of ClickHouse",
+        ),
+        (
+            "HistoryWaits",
+            |i| i.history = Some(History::Traffic),
+            |i| i.history = Some(History::Goes),
+            "history waits for the traffic of this month",
+        ),
+        (
+            "HistoryWaits",
+            |i| i.history = Some(History::Engine),
+            |i| i.history = Some(History::Goes),
+            "history waits for an answer of ClickHouse",
         ),
         (
             "InsertRejected",
@@ -701,15 +709,9 @@ fn conditions_at_start_values() {
         ),
         (
             "PartsHigh",
-            |i| i.parts = Some(301.0),
-            |i| i.parts = Some(300.0),
+            |i| i.parts = Some(301),
+            |i| i.parts = Some(300),
             "parts 301",
-        ),
-        (
-            "ChainSlow",
-            |i| i.chain = Some(0.51),
-            |i| i.chain = Some(0.5),
-            "chain of history 51% of its epoch",
         ),
         (
             "CommitSlow",
@@ -738,7 +740,7 @@ fn conditions_at_start_values() {
     }
     let unread = Inputs {
         live_lag_p95_s: None,
-        credit: None,
+        history: None,
         disk_free: None,
         refused: None,
         clock_offset_s: None,
@@ -747,7 +749,6 @@ fn conditions_at_start_values() {
         live: None,
         paused: None,
         parts: None,
-        chain: None,
         commit_limit_ms: None,
         unsynced: None,
         ..base
@@ -759,20 +760,16 @@ fn conditions_at_start_values() {
 // engine counter since its start, and compares it with the reading of the tick before: the first reading fires nothing,
 // and one more refused insert fires the rule. The refusals of one fault, that come in bursts with ticks between them,
 // give one `firing`, with their sum, and one `resolved`, 10 min after the last one and not before. A counter below the
-// last one is a server restart, and its value counts whole. The key `stages.store.rejected_inserts` of one governor
-// tick is never read: a job's tick with no key, or a key of 0, loses no refusal that the column holds. Race: a maintain
+// last one is a server restart, and its value counts whole. Race: a maintain
 // that starts again while the rule fires goes on with it and counts its 10 min from its own first tick. Source of
 // truth: docs/spec/flow.md#alerts (`InsertRejected`), #status (the column is the counter since the start) and #governor
 // (a value below the last one: the new value); the counters written here.
 #[test]
 fn one_refusal_one_message() {
     const TICK: i64 = 10_000;
-    let at = |now: i64, rejected: i64, key: Option<u64>| {
+    let at = |now: i64, rejected: i64| {
         let mut g = governor(now, Some(part(now)));
         g.rejected = rejected;
-        if let Some(n) = key {
-            g.stages["store"]["rejected_inserts"] = n.into();
-        }
         inputs(&rows(g), &[], &derived(), &Beside::default(), now).unwrap()
     };
     let value = |p: &Previous| {
@@ -791,8 +788,7 @@ fn one_refusal_one_message() {
     };
     for k in 0..=110 {
         let now = NOW + k * TICK;
-        let key = [None, Some(1), Some(0)][usize::try_from(k % 3).unwrap()];
-        let e = evaluate(&at(now, counter(k), key), &prev, now);
+        let e = evaluate(&at(now, counter(k)), &prev, now);
         said.extend(e.changes.iter().map(|c| (k, c.rule.name, c.row.state)));
         prev = e.next;
         match k {
@@ -805,12 +801,12 @@ fn one_refusal_one_message() {
     let name = "InsertRejected";
     assert_eq!(said, [(1, name, firing), (100, name, resolved)]);
 
-    let e = evaluate(&at(NOW, 4, None), &Previous::default(), NOW);
-    let e = evaluate(&at(NOW, 5, None), &e.next, NOW);
+    let e = evaluate(&at(NOW, 4), &Previous::default(), NOW);
+    let e = evaluate(&at(NOW, 5), &e.next, NOW);
     let mut prev = Previous::restore(e.next.rows().into_iter().cloned().collect());
     for k in 1..=61 {
         let now = NOW + k * TICK;
-        prev = evaluate(&at(now, 5, None), &prev, now).next;
+        prev = evaluate(&at(now, 5), &prev, now).next;
         assert_eq!(prev.firing().contains(&name), k < 61, "tick {k}");
     }
 }
@@ -949,8 +945,8 @@ async fn rows_of_the_rules_are_enough() {
     assert_eq!(of_needed, of_every);
 }
 
-// Property: from the status rows in PostgreSQL, read by a login that may only read, a `governor` row with credit 0, an
-// engine counter of 1 rejected insert and an epoch transaction limit of 15 s gives inputs on which `HistoryCreditZero`
+// Property: from the status rows in PostgreSQL, read by a login that may only read, a `governor` row of a history that waits, an
+// engine counter of 1 rejected insert and an epoch transaction limit of 15 s gives inputs on which `HistoryWaits`
 // and `CommitSlow` hold and no other rule, with the counter read from the column, and no `alert_state` row is written:
 // relay shares of NULL (not measured), of NaN and of 0.4% hold nothing. Source of truth: docs/spec/flow.md#alerts (the
 // rules; the inputs write nothing) and #status (the column `rejected`), the rows written here.
@@ -958,9 +954,8 @@ async fn rows_of_the_rules_are_enough() {
 async fn inputs_from_status_rows() {
     let db = TempDb::new().await;
     let mut g = governor(NOW - 1_000, Some(part(NOW - 2_000)));
-    g.credit = 0;
+    g.history = History::Disk;
     g.rejected = 1;
-    g.stages["store"]["rejected_inserts"] = 1.into();
     g.stages["store"]["commit_limit_ms"] = 15_000.into();
     row::upsert(db.postgres(), &g).await.unwrap();
     stopped(&db, Role::Census).await;
@@ -1011,7 +1006,7 @@ async fn inputs_from_status_rows() {
         )
     );
     // The counter alone holds no rule: `InsertRejected` needs the reading of a tick before (`Previous`).
-    assert_eq!(holding(&i), ["HistoryCreditZero", "CommitSlow"]);
+    assert_eq!(holding(&i), ["HistoryWaits", "CommitSlow"]);
     let written: i64 = db
         .postgres()
         .query_one("SELECT count(*) FROM alert_state", &[])
@@ -1188,7 +1183,7 @@ fn rules_of_collect_end_with_it() {
     let fired = [
         ("LiveStopped", "live 9 h behind"),
         ("LiveLagHigh", "live lag 9.00 s"),
-        ("HistoryCreditZero", "history speed 0 %"),
+        ("HistoryWaits", "history waits for free disk"),
         ("SeenOnNoOtherHigh", "relay 7: seen on no other 90.0%"),
     ];
     let stored = fired.map(|(name, value)| alert_state::Alert {

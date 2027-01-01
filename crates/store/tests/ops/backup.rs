@@ -1061,19 +1061,15 @@ async fn live_is_late(db: &TempDb, late: bool) {
     let stages = serde_json::json!({ "store": { "gives_way": late.then_some("may_start") } });
     let row = governor::Governor {
         at: SystemTime::now(),
-        credit: 0,
-        cap: 1,
+        history: governor::History::Goes,
+        history_since: SystemTime::now(),
         live: governor::Live::Reading,
         bulk: governor::Bulk::MayStart,
         guard: governor::Guard::None,
-        p: None,
-        m: None,
-        l: None,
-        delayed: 0,
+        parts: None,
         rejected: 0,
         disk_free: 0,
         wanted: 0,
-        reason: "test".to_owned(),
         stages,
     };
     governor::upsert(db.postgres(), &row).await.unwrap();

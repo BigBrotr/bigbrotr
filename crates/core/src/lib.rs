@@ -21,7 +21,6 @@ pub mod relay_lines;
 pub mod relay_state;
 pub mod retry;
 pub mod service;
-pub mod session;
 mod shell;
 pub mod sign;
 pub mod time;

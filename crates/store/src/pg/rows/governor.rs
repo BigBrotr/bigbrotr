@@ -13,6 +13,21 @@ use crate::governor::ROW_FRESH;
 use crate::{Error, pg_error};
 
 text_enum! {
+    /// Whether history goes, or what it waits for.
+    History {
+        Goes = "goes",
+        /// The free space is under a disk guard.
+        Disk = "disk",
+        /// One partition has too many active parts.
+        Parts = "parts",
+        /// History used what has come of the traffic of the day.
+        Traffic = "traffic",
+        /// ClickHouse did not answer the last look.
+        Engine = "engine",
+    }
+}
+
+text_enum! {
     /// The live readers.
     Live {
         Reading = "reading",
@@ -43,24 +58,18 @@ text_enum! {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Governor {
     pub at: SystemTime,
-    /// History credit, bytes.
-    pub credit: i64,
-    pub cap: i64,
+    pub history: History,
+    /// Since when `history` is what it is.
+    pub history_since: SystemTime,
     pub live: Live,
     pub bulk: Bulk,
     pub guard: Guard,
-    /// The signals P, M and L of docs/spec/flow.md.
-    pub p: Option<f32>,
-    pub m: Option<f32>,
-    pub l: Option<f32>,
-    /// Engine `DelayedInserts`, last value.
-    pub delayed: i64,
-    /// Engine `RejectedInserts`, last value.
+    /// The most active parts in one partition; `None` when ClickHouse did not answer the last look.
+    pub parts: Option<i64>,
+    /// The inserts that ClickHouse refused since its start, last value.
     pub rejected: i64,
     pub disk_free: i64,
     pub wanted: i64,
-    /// The reason of the last change.
-    pub reason: String,
     /// The stage summary of `status collect`: `transfer` and `store` from the governor, `collect` from the tick of
     /// collect.
     pub stages: serde_json::Value,
@@ -90,33 +99,28 @@ impl Governor {
 pub async fn upsert(c: &impl GenericClient, g: &Governor) -> Result<(), Error> {
     let stages = json_text(Some(&g.stages));
     c.execute(
-        "INSERT INTO governor (id, at, credit, cap, live, bulk, guard, p, m, l, delayed, rejected, \
-           disk_free, wanted, reason, stages) \
-         VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::text::jsonb) \
-         ON CONFLICT (id) DO UPDATE SET at = EXCLUDED.at, credit = EXCLUDED.credit, cap = EXCLUDED.cap, \
-           live = EXCLUDED.live, bulk = EXCLUDED.bulk, guard = EXCLUDED.guard, \
-           p = EXCLUDED.p, m = EXCLUDED.m, l = EXCLUDED.l, delayed = EXCLUDED.delayed, \
-           rejected = EXCLUDED.rejected, disk_free = EXCLUDED.disk_free, wanted = EXCLUDED.wanted, \
-           reason = EXCLUDED.reason, \
+        "INSERT INTO governor (id, at, history, history_since, live, bulk, guard, parts, rejected, disk_free, \
+           wanted, stages) \
+         VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::text::jsonb) \
+         ON CONFLICT (id) DO UPDATE SET at = EXCLUDED.at, history = EXCLUDED.history, \
+           history_since = EXCLUDED.history_since, live = EXCLUDED.live, bulk = EXCLUDED.bulk, \
+           guard = EXCLUDED.guard, parts = EXCLUDED.parts, rejected = EXCLUDED.rejected, \
+           disk_free = EXCLUDED.disk_free, wanted = EXCLUDED.wanted, \
            stages = CASE WHEN jsonb_typeof(EXCLUDED.stages) = 'object' AND NOT EXCLUDED.stages ? 'collect' \
                       AND jsonb_typeof(governor.stages) = 'object' AND governor.stages ? 'collect' \
                     THEN EXCLUDED.stages || jsonb_build_object('collect', governor.stages -> 'collect') \
                     ELSE EXCLUDED.stages END",
         &[
             &g.at,
-            &g.credit,
-            &g.cap,
+            &g.history.as_str(),
+            &g.history_since,
             &g.live.as_str(),
             &g.bulk.as_str(),
             &g.guard.as_str(),
-            &g.p,
-            &g.m,
-            &g.l,
-            &g.delayed,
+            &g.parts,
             &g.rejected,
             &g.disk_free,
             &g.wanted,
-            &g.reason,
             &stages,
         ],
     )
@@ -160,13 +164,13 @@ pub async fn start_collect(c: &impl GenericClient, at_ms: i64, counts: bool) -> 
     Ok(())
 }
 
-/// The row, or `None` before the first upsert. A reader treats a row older than 30 s as "no headroom".
+/// The row, or `None` before the first upsert. A row older than 30 s is no go-ahead.
 pub async fn read(c: &impl GenericClient) -> Result<Option<Governor>, Error> {
     let at = "read the governor row";
     let row = c
         .query_opt(
-            "SELECT at, credit, cap, live, bulk, guard, p, m, l, delayed, rejected, disk_free, wanted, \
-               reason, stages FROM governor WHERE id = 1",
+            "SELECT at, history, history_since, live, bulk, guard, parts, rejected, disk_free, wanted, stages \
+             FROM governor WHERE id = 1",
             &[],
         )
         .await
@@ -174,19 +178,15 @@ pub async fn read(c: &impl GenericClient) -> Result<Option<Governor>, Error> {
     let Some(r) = row else { return Ok(None) };
     Ok(Some(Governor {
         at: get(&r, 0, at)?,
-        credit: get(&r, 1, at)?,
-        cap: get(&r, 2, at)?,
+        history: get(&r, 1, at)?,
+        history_since: get(&r, 2, at)?,
         live: get(&r, 3, at)?,
         bulk: get(&r, 4, at)?,
         guard: get(&r, 5, at)?,
-        p: get(&r, 6, at)?,
-        m: get(&r, 7, at)?,
-        l: get(&r, 8, at)?,
-        delayed: get(&r, 9, at)?,
-        rejected: get(&r, 10, at)?,
-        disk_free: get(&r, 11, at)?,
-        wanted: get(&r, 12, at)?,
-        reason: get(&r, 13, at)?,
-        stages: get::<Json>(&r, 14, at)?.0,
+        parts: get(&r, 6, at)?,
+        rejected: get(&r, 7, at)?,
+        disk_free: get(&r, 8, at)?,
+        wanted: get(&r, 9, at)?,
+        stages: get::<Json>(&r, 10, at)?.0,
     }))
 }

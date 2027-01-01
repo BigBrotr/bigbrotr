@@ -22,7 +22,7 @@ use bigbrotr_query::search::TEXT_INDEX;
 use bigbrotr_store::disk::Guards;
 use bigbrotr_store::lookup::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH, SEEN_ON_NO_OTHER_OF};
 use bigbrotr_store::pg::rows::alert_state::Alert;
-use bigbrotr_store::pg::rows::governor::Live;
+use bigbrotr_store::pg::rows::governor::{History, Live};
 use bigbrotr_store::pg::rows::relay_status::Listed;
 use bigbrotr_store::pg::rows::role_status::{PRUNE_PAUSE, Role};
 
@@ -30,7 +30,7 @@ use crate::config::FromKeys;
 use crate::date::unix_ms;
 use crate::render::form::{age, few, mb, size};
 use crate::site::here;
-use crate::status::stages::{CHAIN_HOT, LIVE_LAG_S, Late, PARTS_HOT};
+use crate::status::stages::{LIVE_LAG_S, Late, PARTS_CALM};
 use crate::status::{self, FAILED, GovernorRow, PRUNE, Rows, STALE_MS, Unread};
 
 pub(crate) use bigbrotr_query::status::Severity;
@@ -226,9 +226,8 @@ pub(crate) struct Inputs {
     pub(crate) live_lag_p95_s: Option<f64>,
     /// Why live is late, by `roles.collect.bottleneck` of the document; `None` when no stage of live is at its limit.
     pub(crate) late: Option<Late>,
-    /// The history credit of collect, bytes; `None` without a fresh part of collect: the tick of a job writes credit 0
-    /// into a fresh row (docs/spec/flow.md#governor).
-    pub(crate) credit: Option<u64>,
+    /// What the governor says of history; `None` without a fresh part of collect, as the row is of a job then.
+    pub(crate) history: Option<History>,
     /// When each engine last started, as maintain read it at this tick; `None` while it was not read.
     pub(crate) postgres_started_ms: Option<i64>,
     pub(crate) clickhouse_started_ms: Option<i64>,
@@ -264,8 +263,7 @@ pub(crate) struct Inputs {
     /// collect where the file runs it, from its part of the `governor` row, and each other role with a status row.
     pub(crate) roles: Vec<RoleRow>,
     /// P and L of the `governor` row; `None` when its tick could not read the engine.
-    pub(crate) parts: Option<f64>,
-    pub(crate) chain: Option<f64>,
+    pub(crate) parts: Option<u64>,
     /// The limit of the epoch transaction, ms (`stages.store.commit_limit_ms` of the `governor` row); `None` before
     /// the first transaction of a writer, and on a key that is no whole number of ms.
     pub(crate) commit_limit_ms: Option<u64>,
@@ -586,19 +584,27 @@ pub(crate) const RULES: &[Rule] = &[
         fix: "`bigbrotr status collect` says what to do; with parts high, `bigbrotr status history`",
     },
     Rule {
-        name: "HistoryCreditZero",
+        name: "HistoryWaits",
         severity: Severity::Warn,
         sends: false,
         tells: &[],
-        when: "the history credit is 0 for 30 min",
-        condition: |i| (i.credit? == 0).then(|| "history speed 0 %".to_owned()),
+        when: "history has waited for 30 min",
+        condition: |i| {
+            let waits_for = match i.history? {
+                History::Goes => return None,
+                History::Disk => "free disk",
+                History::Parts => "the merges of ClickHouse",
+                History::Traffic => "the traffic of this month",
+                History::Engine => "an answer of ClickHouse",
+            };
+            Some(format!("history waits for {waits_for}"))
+        },
         hold_s: 30 * 60,
         at_once: None,
         exists: while_collect_runs,
         because: &CAUSES,
-        read: |i, _| i.credit.is_some(),
-        says: "history has had no credit for half an hour: the engine is saturated (parts, merges or disk) or cannot be \
-               read, or the day's share of the monthly transfer limit is spent",
+        read: |i, _| i.history.is_some(),
+        says: "history has asked nothing for half an hour; the value says what it waits for. Live goes on",
         fix: "`bigbrotr status history`",
     },
     Rule {
@@ -1039,8 +1045,8 @@ pub(crate) const RULES: &[Rule] = &[
         tells: &[],
         when: "the parts of one partition above 300 for 10 min",
         condition: |i| {
-            let p = i.parts.filter(|p| *p > PARTS_HOT)?;
-            Some(format!("parts {p:.0}"))
+            let p = i.parts.filter(|p| *p > PARTS_CALM)?;
+            Some(format!("parts {p}"))
         },
         hold_s: 10 * 60,
         at_once: None,
@@ -1082,24 +1088,6 @@ pub(crate) const RULES: &[Rule] = &[
         says: "relays that some events name are not found; the other events are read",
         fix: "`docker compose logs census --tail 50` has the error of the engine; `bigbrotr status disk` when the disk has \
               no room; when the memory is not enough at each try, a larger memory in [resources] of bigbrotr.toml",
-    },
-    Rule {
-        name: "ChainSlow",
-        severity: Severity::Warning,
-        sends: false,
-        tells: &[],
-        when: "the chain of history above 50% of its epoch for 10 min",
-        condition: |i| {
-            let l = i.chain.filter(|l| *l > CHAIN_HOT)?;
-            Some(format!("chain of history {:.0}% of its epoch", l * 100.0))
-        },
-        hold_s: 10 * 60,
-        at_once: None,
-        exists: while_collect_runs,
-        because: &CAUSES,
-        read: |i, _| i.chain.is_some(),
-        says: "the chain of history uses more than half of each epoch: the engine or the disk slows the writer",
-        fix: "`bigbrotr status history` (writes and parts lines)",
     },
 ];
 
@@ -1266,7 +1254,7 @@ pub(crate) fn inputs(
             lag.or((c.relays.live > 0 || !is_young).then_some(0.0))
         }),
         late: collect_doc.and_then(|c| Late::of(&c.bottleneck)),
-        credit: collect.and(g).map(|g| g.credit),
+        history: collect.and(g).map(|g| g.history),
         rejected_total: rows
             .governor
             .as_ref()
@@ -1290,7 +1278,6 @@ pub(crate) fn inputs(
         refused_hosts: refused_hosts(relays, now_ms),
         roles,
         parts: g.and_then(|g| g.parts),
-        chain: g.and_then(|g| g.chain),
         commit_limit_ms: g.and_then(|g| g.commit_limit_ms),
         unsynced: collect_lives.then_some(beside.unsynced),
         backup: beside.backup.clone(),

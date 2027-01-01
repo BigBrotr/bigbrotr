@@ -35,9 +35,9 @@ pub(crate) fn collect(at_ms: i64) -> Value {
         "memory": { "used_bytes": 402_653_184u64, "limit_bytes": 1_638_924_288u64 },
         "history": { "since": "all", "months": 85, "months_done": 7,
                      "waits": { "asked": 4, "host_pace": 2, "host_pace_at_key": 1, "hourly_connections": 0,
-                                "relay_wait": 1, "memory": 0, "sockets": 12, "credit": 0, "own_fault": 0, "own_fault_clock": 0, "own_fault_path": 0 },
+                                "relay_wait": 1, "memory": 0, "sockets": 12, "history": 0, "own_fault": 0, "own_fault_clock": 0, "own_fault_path": 0 },
                      "ends": { "slowest": null, "all_days": 9.0 } },
-        "sizes": { "live_connections": 19, "history_connections": 19, "live_pool_bytes": 16000000,
+        "sizes": { "live_connections": 19, "history_connections": 19, "live_pool_bytes": 16000000, "history_pool_bytes": 64000000,
                    "cold_quota_bytes": 16000000, "cold_per_relay_bytes": 2097152 },
         "stages": {
             "sockets": { "live": 18, "live_bytes_per_s": 1.0e5, "read_pause_s": 0.0, "out_of_live": 0,

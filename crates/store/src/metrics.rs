@@ -54,12 +54,10 @@ fn step_histogram() -> Histogram {
 pub struct StoreMetrics {
     pub chain_seconds: Family<StepLabel, Histogram, fn() -> Histogram>,
     pub epoch_rows_total: Family<TableLabel, Counter>,
-    pub governor_credit_ratio: Gauge<f64, AtomicU64>,
+    pub history_goes: Gauge,
     pub epoch_commit_limit_seconds: Family<LaneLabel, Gauge<f64, AtomicU64>>,
     pub unsynced_bytes: Gauge,
     pub parts_max: Family<TableLabel, Gauge>,
-    pub merge_pool_ratio: Gauge<f64, AtomicU64>,
-    pub inserts_delayed_total: Counter,
     pub inserts_rejected_total: Counter,
     pub wanted_ids: Gauge,
     pub cold_bytes: Gauge,
@@ -77,12 +75,10 @@ impl Default for StoreMetrics {
         StoreMetrics {
             chain_seconds: Family::new_with_constructor(step_histogram),
             epoch_rows_total: Family::default(),
-            governor_credit_ratio: Gauge::default(),
+            history_goes: Gauge::default(),
             epoch_commit_limit_seconds: Family::default(),
             unsynced_bytes: Gauge::default(),
             parts_max: Family::default(),
-            merge_pool_ratio: Gauge::default(),
-            inserts_delayed_total: Counter::default(),
             inserts_rejected_total: Counter::default(),
             wanted_ids: Gauge::default(),
             cold_bytes: Gauge::default(),
@@ -111,9 +107,9 @@ pub fn register(r: &mut Registry) -> StoreMetrics {
         m.epoch_rows_total.clone(),
     );
     r.register(
-        "governor_credit_ratio",
-        "The history credit set by the governor, as a part of the history cap",
-        m.governor_credit_ratio.clone(),
+        "history_goes",
+        "1 when history goes, 0 when it waits for the disk, the parts, the traffic of the day or the engine",
+        m.history_goes.clone(),
     );
     r.register(
         "epoch_commit_limit_seconds",
@@ -130,17 +126,7 @@ pub fn register(r: &mut Registry) -> StoreMetrics {
         "The most active parts in one partition of the table, at the last governor tick",
         m.parts_max.clone(),
     );
-    r.register(
-        "merge_pool_ratio",
-        "The use of the ClickHouse merge pool, 0 to 1, at the last governor tick",
-        m.merge_pool_ratio.clone(),
-    );
     // The text encoder adds `_total` to a counter name.
-    r.register(
-        "inserts_delayed",
-        "Inserts that ClickHouse delayed (DelayedInserts) since the start of the governor",
-        m.inserts_delayed_total.clone(),
-    );
     r.register(
         "inserts_rejected",
         "Inserts that ClickHouse refused for too many parts (RejectedInserts) or for free disk (NOT_ENOUGH_SPACE) \
