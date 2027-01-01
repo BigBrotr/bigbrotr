@@ -2,9 +2,8 @@
 //! `ops` token. What an event holds stays as its author signed it.
 
 use super::{
-    AuthorDoc, ChecksDoc, CoverageItems, DeletionComplianceDoc, EventRelay, EventRelaysDoc,
-    EventsDoc, Nip11VersionDoc, Nip11VersionsDoc, OneGroupDoc, OverlapDoc, ReadingsDoc, RelayDoc,
-    RelayReachDoc, RelaysDoc, SelectiveAbsenceDoc, SpotChecksDoc, StatsRelayDoc,
+    AuthorDoc, ChecksDoc, CoverageItems, EventRelay, EventRelaysDoc, EventsDoc, Nip11VersionDoc,
+    Nip11VersionsDoc, ReadingsDoc, RelayDoc, RelaysDoc,
 };
 use crate::url::canonical;
 
@@ -123,62 +122,5 @@ impl NamesRelays for CoverageItems {
         if let CoverageItems::Relays(items) = self {
             hide_all(items.iter_mut().map(|i| &mut i.relay));
         }
-    }
-}
-
-impl NamesRelays for StatsRelayDoc {
-    fn hide_paths(&mut self) {
-        if hide(&mut self.relay) {
-            self.links.self_ = None;
-        }
-        hide_all(self.overlap.iter_mut().flatten().map(|o| &mut o.relay));
-        hide_all(self.reach.iter_mut().map(|reach| &mut reach.relay));
-    }
-}
-
-impl NamesRelays for OverlapDoc {
-    fn hide_paths(&mut self) {
-        for pair in self.items.iter_mut().flatten() {
-            hide_all([&mut pair.relay_a, &mut pair.relay_b]);
-        }
-        for month in &mut self.groups.months {
-            for group in &mut month.joined {
-                hide_all(&mut *group);
-                group.sort_unstable();
-            }
-            month.joined.sort_unstable();
-        }
-    }
-}
-
-impl NamesRelays for SpotChecksDoc {
-    fn hide_paths(&mut self) {
-        hide_all(self.relays_mut());
-    }
-}
-
-impl NamesRelays for DeletionComplianceDoc {
-    fn hide_paths(&mut self) {
-        hide_all(self.relays_mut());
-    }
-}
-
-impl NamesRelays for SelectiveAbsenceDoc {
-    fn hide_paths(&mut self) {
-        hide_all(self.relays_mut());
-    }
-}
-
-impl NamesRelays for RelayReachDoc {
-    fn hide_paths(&mut self) {
-        hide_all(self.relays_mut());
-    }
-}
-
-/// A relay of which the property is not known is a group of its own, under its URL.
-impl NamesRelays for OneGroupDoc {
-    fn hide_paths(&mut self) {
-        let items = self.items.iter_mut().flatten();
-        hide_all(items.filter_map(|group| group.name.as_mut()));
     }
 }

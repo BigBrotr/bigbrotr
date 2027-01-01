@@ -54,7 +54,6 @@ mod problem;
 mod rank;
 mod relay;
 mod relay_facts;
-mod stats;
 mod status;
 mod status_hours;
 
@@ -62,7 +61,7 @@ pub use author::{
     AuthorCounts, AuthorDoc, AuthorEvents, AuthorFormat, AuthorMarked, AuthorRank, AuthorRankRun,
     CHECKED_EVENTS, DeclaredRelay, DeletionRequest, DeletionRequests, DeletionTarget,
     FollowsChange, FoundOn, KindEvents, Marker, MonthEvents, OutboxReason, Profile, RankState,
-    RelaysPerEvent, declared,
+    RelaysBucket, RelaysPerEvent, declared,
 };
 pub use count::{
     Behind, CountBasis, CountCoverage, CountDoc, CountFormat, CountGroup, DayCount, GroupBy,
@@ -72,8 +71,7 @@ pub use coverage::{
     CoverageDoc, CoverageFormat, CoverageItems, MonthRelays, RelayCoverage, Window,
 };
 pub use cut::{
-    AnswerRange, Citation, Cited, Complete, CountBy, Cut, Denominator, FirstCount, KeptMonth,
-    METHODS, Question, Rebuilding, Source, sats, slug, thousands,
+    Cut, Denominator, FirstCount, METHODS, Period, Source, sats, share, slug, thousands,
 };
 
 pub use event::{
@@ -91,15 +89,14 @@ pub use index::{
     ResolvedType, RouteAccess,
 };
 pub use kinds::{KindItem, KindsDoc, KindsFormat, kinds_named, kinds_of_registry};
-pub use links::{Link, Links, MAX_TARGET, SelfLink, StatsLinks};
+pub use links::{Link, Links, MAX_TARGET, SelfLink};
 pub use meta::{
     BudgetLimits, CallerLimits, CensusSurface, CollectPeriod, CollectionOf, CollectionRole,
     CollectionScope, EngineSchemas, IdentityWords, ImportRun, LevelRule, MetaDoc, MetaFormat,
     Nip85Surface, PageLimits, QuotaLimits, QuotaUnit, RankSurface, RecordSpan, SearchAnalyzer,
     SearchSurface, Software, StatisticsState, Surfaces,
 };
-pub use page::{Cost, Costed, DEFAULT_LIMIT, Page, StatsPage};
-use presence::sum;
+pub use page::{Cost, Costed, DEFAULT_LIMIT, Page};
 pub use presence::{
     CountError, GoneByCause, Presence, PresenceCounts, UnknownByReason, WriteRelayCounts,
     WriteRelays,
@@ -126,37 +123,6 @@ pub use relay::{
 pub use relay_facts::{
     ArrivedFirst, Asks, DeclaredBy, DmWithoutAuth, HistoryReach, HistoryState, KindKept, ProbeRead,
     ProbeWrite, RelayAccess, RelayKeeps, RelayWrites, Written, software_name,
-};
-pub use stats::{
-    AUTHOR_SHARE, Against, AnnouncedAnswers, ArrivalDelay, ArrivalSpread, ArrivalSpreadDoc,
-    ArrivalSpreadFormat, ArrivalSpreadMeaning, AuthorCell, AuthorVolume, AuthorVolumeDoc,
-    AuthorVolumeFormat, AuthorVolumeMeaning, AuthorVolumeNumbers, AuthorVolumeThen, AuthorsDoc,
-    AuthorsFormat, AuthorsMeaning, AuthorsPerPeriod, AuthorsThen, Axis, Built, By, ByParams,
-    CensusFact, CensusScope, Change, CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams,
-    ClaimedAbsentAnswers, Common, Compare, CompareParams, Compared, ContentGroups, Counted, Delay,
-    DelayBounds, DelayBoundsFields, DelayBucket, DelayMeaning, DeletionCompliance,
-    DeletionComplianceDoc, DeletionComplianceFormat, DeletionComplianceMeaning, Deletions,
-    DeletionsDoc, DeletionsFormat, DeletionsMeaning, DeletionsThen, EventsMeaning, EventsNumbers,
-    EventsParams, EventsPerPeriod, EventsThen, Explanation, Explanations, Form, GROUP_CONTAINMENT,
-    GROUP_MIN_SHARED, Grain, Headline, IndexItem, IndexOfStatsLinks, IndexParam, KBand, KeptState,
-    KindGroup, KindMonth, LEFT_OUT, Late, MIN_ANSWERS, MIN_CHECKS, Marked, MonthCoverage,
-    MonthGroups, MonthKindCoverage, Moved, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFormat,
-    NoHolderLeftMeaning, NoParams, NotStored, Now, Number, OneGroup, OneGroupDoc, OneGroupFormat,
-    OneGroupMeaning, OneGroupParams, Only, OverlapDoc, OverlapFormat, OverlapMeaning, OverlapPair,
-    OverlapParams, ParamValue, Period, PeriodParams, QUESTIONS, QuestionLinks, REACH_DAYS,
-    RELAY_SHARE, Reference, RelayCensus, RelayCensusDoc, RelayCensusFormat, RelayCensusMeaning,
-    RelayCensusParams, RelayMeaning, RelayOverlap, RelayReach, RelayReachDoc, RelayReachFormat,
-    RelayReachMeaning, RelayReachParams, RelaysBucket, Replication, ReplicationDoc,
-    ReplicationFormat, ReplicationMeaning, ReplicationNumbers, ReplicationThen, SUMMARY_ASKS,
-    SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceFormat, SelectiveAbsenceMeaning,
-    SelectiveAbsenceParams, Shown, ShownCoverage, SpotCheckCounts, SpotChecks, SpotChecksDoc,
-    SpotChecksFormat, SpotChecksMeaning, SpotChecksParams, SpreadBounds, SpreadBucket,
-    SpreadEvents, StatedLimit, StatsDelayDoc, StatsDelayFormat, StatsEventsDoc, StatsEventsFormat,
-    StatsIndexDoc, StatsIndexFormat, StatsQuestion, StatsRelayDoc, StatsRelayFormat,
-    StatsSummaryDoc, StatsSummaryFormat, SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams,
-    Targets, Theme, Unit, Unverified, VolumeBucket, ZapClass, ZapTarget, Zaps, ZapsDoc, ZapsFormat,
-    ZapsMeaning, known_removed, known_share, not_audited, params_slot, questions_of_the_build,
-    share, top_shares,
 };
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, Broken, CensusRelays, CensusStatus,
@@ -281,106 +247,6 @@ pub const DOCUMENTS: &[Document] = &[
         name: "coverage",
         major: 1,
         schema: schema_of::<CoverageDoc>,
-    },
-    Document {
-        name: "stats",
-        major: 1,
-        schema: schema_of::<StatsIndexDoc>,
-    },
-    Document {
-        name: "stats.summary",
-        major: 1,
-        schema: schema_of::<StatsSummaryDoc>,
-    },
-    Document {
-        name: "stats.events",
-        major: 1,
-        schema: schema_of::<StatsEventsDoc>,
-    },
-    Document {
-        name: "stats.replication",
-        major: 1,
-        schema: schema_of::<ReplicationDoc>,
-    },
-    Document {
-        name: "stats.author_volume",
-        major: 1,
-        schema: schema_of::<AuthorVolumeDoc>,
-    },
-    Document {
-        name: "stats.authors",
-        major: 1,
-        schema: schema_of::<AuthorsDoc>,
-    },
-    Document {
-        name: "stats.cited",
-        major: 1,
-        schema: schema_of::<CitedDoc>,
-    },
-    Document {
-        name: "stats.delay",
-        major: 1,
-        schema: schema_of::<StatsDelayDoc>,
-    },
-    Document {
-        name: "stats.deletions",
-        major: 1,
-        schema: schema_of::<DeletionsDoc>,
-    },
-    Document {
-        name: "stats.overlap",
-        major: 1,
-        schema: schema_of::<OverlapDoc>,
-    },
-    Document {
-        name: "stats.relay",
-        major: 1,
-        schema: schema_of::<StatsRelayDoc>,
-    },
-    Document {
-        name: "stats.arrival_spread",
-        major: 1,
-        schema: schema_of::<ArrivalSpreadDoc>,
-    },
-    Document {
-        name: "stats.spot_checks",
-        major: 1,
-        schema: schema_of::<SpotChecksDoc>,
-    },
-    Document {
-        name: "stats.deletion_compliance",
-        major: 1,
-        schema: schema_of::<DeletionComplianceDoc>,
-    },
-    Document {
-        name: "stats.no_holder_left",
-        major: 1,
-        schema: schema_of::<NoHolderLeftDoc>,
-    },
-    Document {
-        name: "stats.selective_absence",
-        major: 1,
-        schema: schema_of::<SelectiveAbsenceDoc>,
-    },
-    Document {
-        name: "stats.relay_reach",
-        major: 1,
-        schema: schema_of::<RelayReachDoc>,
-    },
-    Document {
-        name: "stats.relay_census",
-        major: 1,
-        schema: schema_of::<RelayCensusDoc>,
-    },
-    Document {
-        name: "stats.one_group",
-        major: 1,
-        schema: schema_of::<OneGroupDoc>,
-    },
-    Document {
-        name: "stats.zaps",
-        major: 1,
-        schema: schema_of::<ZapsDoc>,
     },
     Document {
         name: "rank",

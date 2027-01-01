@@ -33,18 +33,6 @@ pub struct Links {
     pub self_: Option<String>,
 }
 
-/// The paths of a statistics document.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct StatsLinks {
-    /// The path that asks for this document again: with `as_of`, so with the same numbers, for a question that is kept per
-    /// insert day. Null for a relay whose path you may not see.
-    #[schemars(title = "This document")]
-    #[serde(rename = "self")]
-    pub self_: Option<String>,
-    /// How the question is counted.
-    pub methods: String,
-}
-
 /// A path of `/v1` with its parameters, in the order in which they are given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link(String);

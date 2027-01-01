@@ -15,6 +15,7 @@ mod tests;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::clock;
 use bigbrotr_core::policy::STANDING;
 use bigbrotr_core::time::Partition;
 use bigbrotr_store::ops::doctor;
@@ -345,13 +346,21 @@ async fn one(
     };
     let run =
         async |file: &str, more: &[(&str, Value)]| run_sql(sql::load(file)?, file, more).await;
+    let end = async |wrong: u64| {
+        let ended = clock::now_ms();
+        run(
+            "counts_end",
+            &[("wrong", wrong.into()), ("ended", ended.into())],
+        )
+        .await
+    };
 
     forget(job, session).await?;
     if let Count::Fold(_) = count {
         for (table, ..) in RESULTS {
             statement(job, session, &fold(table), &params, "counts_fold").await?;
         }
-        run("counts_end", &[("wrong", 0.into())]).await?;
+        end(0).await?;
         return Ok(Some(Vec::new()));
     }
     run("counts_touched", &[]).await?;
@@ -445,7 +454,7 @@ async fn one(
         return Ok(None);
     }
     let rows: u64 = wrong.iter().map(|(_, n)| n).sum();
-    run("counts_end", &[("wrong", rows.into())]).await?;
+    end(rows).await?;
     statement(
         job,
         session,

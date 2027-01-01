@@ -7,7 +7,7 @@ use std::num::NonZeroU64;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Links, Missing, RelaysBucket, Stored};
+use super::{Links, Missing, Stored};
 
 format_word!(AuthorFormat, "bigbrotr.author/1");
 
@@ -393,4 +393,15 @@ pub struct DeclaredRelay {
     /// The `created_at` of the first stored list version, of the current run of versions, that names the relay
     /// (`write_relay_span`); null for a relay of the `read` marker, which that table does not hold.
     pub declared_since: Option<u64>,
+}
+
+/// The events held by `relays_min` to `relays_max` relays, both included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RelaysBucket {
+    /// The fewest relays of an event of the bucket.
+    pub relays_min: u32,
+    /// The most relays of an event of the bucket.
+    pub relays_max: u32,
+    /// The events of the bucket.
+    pub events: u64,
 }
