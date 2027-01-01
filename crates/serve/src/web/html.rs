@@ -32,6 +32,14 @@ impl Html {
         Html::of(&Text { text })
     }
 
+    /// A page of `bigbrotr-pages`, whose printer escapes each text.
+    pub(crate) fn printed(page: &bigbrotr_pages::page::Page) -> Html {
+        Html(bigbrotr_pages::html::page(
+            page,
+            &format!("{}/style", *super::assets::BASE),
+        ))
+    }
+
     /// Markup of a file of the design system, embedded in the binary.
     pub(super) fn embedded(markup: &'static str) -> Html {
         Html(markup.to_owned())

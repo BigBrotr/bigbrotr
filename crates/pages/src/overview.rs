@@ -1,5 +1,6 @@
 //! The first page: what is held, how it moves, what changed.
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::changes::{self, Changes};
@@ -12,7 +13,7 @@ use crate::things::{self, Names, RelayState};
 use crate::to::{Place, To};
 
 /// The answer of `/v1/overview`. A new installation has `null` for what needs more days.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Overview {
     pub as_of: u64,
     /// The name of this installation, and since when it runs.
@@ -21,6 +22,7 @@ pub struct Overview {
     pub names: Names,
     /// The state of each relay, always in the same order.
     #[serde(serialize_with = "shape::numbers")]
+    #[schemars(with = "Option<std::collections::BTreeMap<RelayState, u64>>")]
     pub relays: Option<Vec<RelayState>>,
     pub events: u64,
     pub newest_ms: Option<i64>,
@@ -43,7 +45,7 @@ pub struct Overview {
     pub latest: Option<List<Row>>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct ReadingBack {
     pub done: f64,
     pub left_ms: Option<u64>,

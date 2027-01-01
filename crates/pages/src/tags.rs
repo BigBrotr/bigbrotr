@@ -1,6 +1,7 @@
 //! All names of tags, and the values that are asked for most: hashtags, clients, other protocols, hosts of files.
 
 use bigbrotr_core::time::Date;
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::filter::{AS_OF, Asked, Choice, KIND, choice, main};
@@ -11,10 +12,11 @@ use crate::things::Names;
 use crate::to::{Place, To};
 
 /// The answer of `/v1/tags`.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Tags {
     pub as_of: u64,
     #[serde(serialize_with = "shape::day")]
+    #[schemars(with = "String")]
     pub counted_to: Date,
     pub asked: Asked,
     /// Of the whole record, whatever was asked.

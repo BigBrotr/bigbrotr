@@ -1,0 +1,226 @@
+//! The places of `bigbrotr-pages`. Each is served from one answer: as a page at its address, and behind `/v1` as data,
+//! whole as JSON or one list of it, also as a file. The address, the parameters and the schema of a place stand in its
+//! `Served` and in its answer, and `/openapi.json` is made from them.
+
+mod event;
+mod today;
+
+use std::future::Future;
+
+use axum::body::Body;
+use axum::extract::RawPathParams;
+use axum::http::{HeaderValue, Uri, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use bigbrotr_core::doc::{Link, slug};
+use bigbrotr_pages::lists::{self, JsonSchema};
+use bigbrotr_pages::page::Page;
+use bigbrotr_query::{Budget, Query, ReadError};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::http::params::{self, Params};
+use crate::http::{Caller, Document, Pages, Problem, Routes};
+use crate::web::{Html, Visit};
+
+/// The most rows of a list in one answer.
+const MOST: u16 = 500;
+
+/// A place: what names it, what a reader can ask of it, its answer and its page.
+pub(crate) trait Served: 'static {
+    /// Its address as the router has it, `/event/{id}`.
+    const PATH: &'static str;
+    /// The word for its answer in `/openapi.json`.
+    const NAME: &'static str;
+    /// What it answers, in one line.
+    const SAYS: &'static str;
+    /// What each name in the address is.
+    const NAMES: &'static [(&'static str, &'static str)];
+    type Asked: Send + Sync;
+    type Answer: Serialize + JsonSchema + Send + Sync;
+
+    /// The question, from the names in the address, the list that the reader came for and the parameters. It takes each
+    /// parameter before it judges a name.
+    fn asked(
+        names: &[String],
+        list: Option<String>,
+        p: &mut Params,
+    ) -> Result<Self::Asked, Problem>;
+
+    fn answer(
+        query: &Query,
+        asked: &Self::Asked,
+        budget: Budget,
+    ) -> impl Future<Output = Result<Self::Answer, ReadError>> + Send;
+
+    fn page(answer: &Self::Answer, asked: &Self::Asked) -> Page;
+
+    /// The signed Nostr event that the place is about, where it has one.
+    fn signed(_: &Self::Answer) -> Option<Value> {
+        None
+    }
+}
+
+pub(crate) fn pages(pages: Pages) -> Pages {
+    let pages = page_of::<event::Event>(pages);
+    let pages = page_of::<event::Copies>(pages);
+    today::pages(pages)
+}
+
+pub(crate) fn routes(routes: Routes) -> Routes {
+    routes.place::<event::Event>().place::<event::Copies>()
+}
+
+fn page_of<P: Served>(pages: Pages) -> Pages {
+    pages.public(P::PATH, get(page::<P>))
+}
+
+/// What a parameter does, the same at each place.
+pub(crate) fn says(parameter: &str) -> &'static str {
+    match parameter {
+        "after" => "The `next` of a list: the rows behind the ones of that answer.",
+        "at" => "What was known then: Unix seconds, or a time as 2026-12-09T10:00:00Z.",
+        "format" => {
+            "`json`, the start value; `csv` or `tsv` with `list`: its rows as a file; `signed`: the Nostr event alone."
+        }
+        "limit" => "The rows of each list, 1 to 500; 50 when it is left out.",
+        "list" => "This list of the answer alone, beside `as_of`.",
+        "state" => "The relays with this state alone.",
+        _ => "",
+    }
+}
+
+/// The names in the address of a request, in their order.
+fn names(path: &RawPathParams) -> Vec<String> {
+    path.iter().map(|(_, name)| name.to_owned()).collect()
+}
+
+async fn page<P: Served>(
+    visit: Visit,
+    path: RawPathParams,
+    mut p: Params,
+) -> Result<Html, Problem> {
+    let list = list::<P>(&mut p).map(|(name, _)| name);
+    let asked = P::asked(&names(&path), list, &mut p);
+    p.done()?;
+    let asked = asked?;
+    let answer = P::answer(visit.query(), &asked, visit.budget()).await?;
+    Ok(Html::printed(&P::page(&answer, &asked)))
+}
+
+/// The parameter `list`: the name of a list of the answer, with its columns.
+fn list<P: Served>(p: &mut Params) -> Option<(String, Vec<String>)> {
+    p.one("list", |name| {
+        let found = lists::find::<P::Answer>(name);
+        found.ok_or_else(|| {
+            let lists = lists::of::<P::Answer>();
+            let names: Vec<&str> = lists.iter().map(|(list, _)| list.as_str()).collect();
+            format!("no such list here; the lists are {}", names.join(", "))
+        })
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Json,
+    Csv,
+    Tsv,
+    Signed,
+}
+
+fn form(p: &mut Params, has_list: bool) -> Form {
+    let form = p.one("format", |word| match word {
+        "json" => Ok(Form::Json),
+        "csv" | "tsv" if !has_list => Err("a file has one list: name it with list=".to_owned()),
+        "csv" => Ok(Form::Csv),
+        "tsv" => Ok(Form::Tsv),
+        "signed" => Ok(Form::Signed),
+        _ => Err("not json, csv, tsv or signed".to_owned()),
+    });
+    form.unwrap_or(Form::Json)
+}
+
+pub(crate) async fn data<P: Served>(
+    caller: Caller,
+    uri: Uri,
+    path: RawPathParams,
+    mut p: Params,
+) -> Result<Response, Problem> {
+    let list = list::<P>(&mut p);
+    let form = form(&mut p, list.is_some());
+    let asked = P::asked(
+        &names(&path),
+        list.as_ref().map(|(name, _)| name.clone()),
+        &mut p,
+    );
+    p.done()?;
+    let asked = asked?;
+    let answer = P::answer(caller.query(), &asked, caller.budget()).await?;
+    if form == Form::Signed {
+        let signed = P::signed(&answer).ok_or_else(|| {
+            let reason = "this installation does not keep the whole event";
+            Problem::from(params::refused("format", reason))
+        })?;
+        return Ok(Document(signed).into_response());
+    }
+    let Some(list) = list else {
+        return Ok(Document(answer).into_response());
+    };
+    let failed = |_| Problem::internal();
+    let alone = lists::json(&answer, &list.0).map_err(failed)?;
+    let next = alone[&list.0]["next"].as_str().map(str::to_owned);
+    let mut response = Document(alone).into_response();
+    let (separator, media, end) = match form {
+        Form::Csv => (',', "text/csv; charset=utf-8", "csv"),
+        Form::Tsv => ('\t', "text/tab-separated-values; charset=utf-8", "tsv"),
+        Form::Json | Form::Signed => return Ok(response),
+    };
+    *response.body_mut() = Body::from(lists::file(&answer, &list, separator).map_err(failed)?);
+    let place = slug(uri.path().trim_start_matches("/v1/"), 80);
+    let name = format!(
+        "attachment; filename=\"bigbrotr-{place}-{}.{end}\"",
+        slug(&list.0, 40)
+    );
+    let more = next.map(|next| {
+        let given = params::pairs(uri.query().unwrap_or_default()).unwrap_or_default();
+        let given = given.iter().filter(|(name, _)| name != "after");
+        let same = given.fold(Link::to(uri.path()), |link, (name, value)| {
+            link.with(name, value)
+        });
+        format!("<{}>; rel=\"next\"", same.with("after", &next))
+    });
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(media));
+    let text = |text: String| HeaderValue::try_from(text).ok();
+    headers.extend(text(name).map(|name| (header::CONTENT_DISPOSITION, name)));
+    headers.extend(more.and_then(text).map(|more| (header::LINK, more)));
+    Ok(response)
+}
+
+/// The parameters that the place takes: those that its question looks for when nothing is asked.
+pub(crate) fn parameters<P: Served>() -> Vec<String> {
+    let mut p = Params::given(Vec::new());
+    list::<P>(&mut p);
+    form(&mut p, false);
+    // with no name there is no question, but each parameter was looked for
+    let _ = P::asked(&[], None, &mut p);
+    p.known().to_vec()
+}
+
+pub(crate) fn schema<P: Served>() -> Value {
+    lists::schema::<P::Answer>().to_value()
+}
+
+/// The rows of each list.
+fn limit(p: &mut Params) -> u16 {
+    let limit = p.one("limit", |text| {
+        let n = params::number::<u16>(text).ok();
+        let n = n.filter(|n| (1..=MOST).contains(n));
+        n.ok_or_else(|| format!("not a number from 1 to {MOST}"))
+    });
+    limit.unwrap_or(50)
+}
+
+fn after(p: &mut Params) -> Option<String> {
+    p.one("after", |after| Ok(after.to_owned()))
+}

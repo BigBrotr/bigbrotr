@@ -1,5 +1,8 @@
 //! What a reader chose for a list, in the words of its address, and the form in which they choose it.
 
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
 use serde::{Serialize, Serializer};
 
 use crate::page::{Field, Input, Order, Part};
@@ -7,7 +10,8 @@ use crate::things;
 use crate::to::{Place, To};
 
 /// The choices that are not the usual ones: `kind`, `30023`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, JsonSchema)]
+#[schemars(with = "BTreeMap<String, String>")]
 pub struct Asked(pub Vec<(&'static str, String)>);
 
 impl Serialize for Asked {

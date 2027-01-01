@@ -1,7 +1,10 @@
 //! The statistics. Each is a line in `STATISTICS`: its name, its question and how it is counted; the Guide prints the
 //! same lines. A new one is a line here and its blocks in the answer, never a page of code.
 
+use std::collections::BTreeMap;
+
 use bigbrotr_core::time::Date;
+use schemars::JsonSchema;
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 
@@ -230,10 +233,11 @@ pub(crate) fn how(slug: &'static str) -> Line {
 }
 
 /// The answer of `/v1/statistics`: one number of each, by month.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct All {
     pub as_of: u64,
     #[serde(serialize_with = "shape::day")]
+    #[schemars(with = "String")]
     pub counted_to: Date,
     pub asked: Asked,
     #[serde(flatten)]
@@ -242,10 +246,11 @@ pub struct All {
 }
 
 /// Each statistic of the list, whatever is known of it. It is made by asking for every one, so none can be left out.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Each {
     /// By its word: `counted`, `not_yet` with the day of its first number, `no_data`.
     #[serde(serialize_with = "by_word")]
+    #[schemars(with = "BTreeMap<String, Stands>")]
     statistics: Vec<(&'static str, Stands)>,
     /// Each statistic under its word, in the same months.
     over_time: OverTime,
@@ -264,12 +269,13 @@ pub enum Stand {
 }
 
 /// The same without the numbers, which stand in the months.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
 enum Stands {
     Counted,
     NotYet {
         #[serde(serialize_with = "some_day")]
+        #[schemars(with = "Option<String>")]
         from: Option<Date>,
     },
     NoData,
@@ -396,10 +402,11 @@ pub fn all(s: &All) -> Page {
 }
 
 /// The answer of `/v1/statistics/NAME`.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct One {
     pub as_of: u64,
     #[serde(serialize_with = "shape::day")]
+    #[schemars(with = "String")]
     pub counted_to: Date,
     pub asked: Asked,
     /// Its word, one of the list.
@@ -409,6 +416,7 @@ pub struct One {
     pub over_time: Option<OverTime>,
     /// The first one answers the question.
     #[serde(serialize_with = "by_id")]
+    #[schemars(with = "BTreeMap<String, Form>")]
     pub blocks: Vec<Block>,
 }
 
@@ -424,7 +432,7 @@ pub struct Block {
     pub all: Option<To>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Form {
     /// The head of the column with the names, and the numbers.

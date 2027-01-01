@@ -1,6 +1,7 @@
 //! Events in a list, and the page with all of them.
 
 use bigbrotr_core::{Kind, num};
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::event::Signed;
@@ -16,7 +17,7 @@ use crate::things::{self, Names};
 use crate::to::Place;
 
 /// The answer of `/v1/events`.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Events {
     pub as_of: u64,
     pub asked: Asked,
@@ -32,13 +33,13 @@ pub struct Events {
     pub counted: Option<crate::shape::Counts>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Without {
     pub choice: &'static str,
     pub events: u64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Row {
     pub event: Signed,
     /// So many relays have it now.

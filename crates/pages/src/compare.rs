@@ -1,6 +1,7 @@
 //! Two to four relays, side by side.
 
 use bigbrotr_core::time::Date;
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::filter::{AS_OF, Asked, Choice, choice, main};
@@ -12,10 +13,11 @@ use crate::things::{self, Names};
 use crate::to::{Place, To};
 
 /// The answer of `/v1/compare?relay=A&relay=B`.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Compare {
     pub as_of: u64,
     #[serde(serialize_with = "shape::day")]
+    #[schemars(with = "String")]
     pub counted_to: Date,
     pub asked: Asked,
     /// Each as `/v1/relay/URL` has it.

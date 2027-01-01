@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::nip19::{self, Input, short};
 use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::url::HIDDEN_PATH;
 use bigbrotr_core::{EventId, Kind, PubKey};
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::page::{Bit, Line, Sign, care, quiet, sign, text};
@@ -34,7 +36,12 @@ pub(crate) fn npub_whole(key: &str) -> String {
 
 /// A relay by its address: a name can be the same for many, and a relay can take any.
 pub(crate) fn relay(url: &str) -> Bit {
-    text(address(url)).to(Place::Relay(url.to_owned()))
+    let address = text(address(url));
+    // who may not see the whole address has no page of the relay
+    if url.ends_with(HIDDEN_PATH) {
+        return address;
+    }
+    address.to(Place::Relay(url.to_owned()))
 }
 
 pub(crate) fn address(url: &str) -> &str {
@@ -97,7 +104,7 @@ pub(crate) fn nip(nip: &str) -> String {
 }
 
 /// What the NIPs say of a kind, in the words of the pages.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct KindInfo {
     pub kind: u16,
     /// Empty for a kind that no NIP defines, as is `nip`.
@@ -204,14 +211,14 @@ pub(crate) fn value_of(tag: &str, of: &str) -> Line {
 }
 
 /// How a relay stands at its last check.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct Standing {
     pub state: RelayState,
     /// Since when, for the states that are not "online"; `null` for a relay that never answered.
     pub since: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RelayState {
     Online,

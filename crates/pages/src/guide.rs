@@ -1,5 +1,6 @@
 //! What the words mean, how the numbers are made, and how to use this installation from elsewhere.
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::page::{
@@ -12,7 +13,7 @@ use crate::things::npub;
 use crate::to::{Place, To};
 
 /// What the guide needs to know of this installation.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Guide {
     /// `wss://lowmarsh.example/relay`; `null` when it is no relay.
     pub relay: Option<String>,

@@ -1,6 +1,7 @@
 //! All kinds of events, and their sums by family and by NIP.
 
 use bigbrotr_core::time::Date;
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::filter::{AS_OF, Asked, Choice, choice, main};
@@ -11,10 +12,11 @@ use crate::things::Names;
 use crate::to::Place;
 
 /// The answer of `/v1/kinds`.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Kinds {
     pub as_of: u64,
     #[serde(serialize_with = "shape::day")]
+    #[schemars(with = "String")]
     pub counted_to: Date,
     pub asked: Asked,
     pub known: u64,

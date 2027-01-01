@@ -1,6 +1,7 @@
 //! One tag, and one value of a tag.
 
 use bigbrotr_core::time::Date;
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::events::{self, Row};
@@ -13,10 +14,11 @@ use crate::things::{self, Names, tag_meaning};
 use crate::to::{Place, To};
 
 /// The answer of `/v1/tag/NAME`.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Tag {
     pub as_of: u64,
     #[serde(serialize_with = "shape::day")]
+    #[schemars(with = "String")]
     pub counted_to: Date,
     pub asked: Asked,
     pub tag: String,
@@ -99,10 +101,11 @@ pub fn page(t: &Tag) -> Page {
 }
 
 /// The answer of `/v1/tag/NAME/VALUE`.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Value {
     pub as_of: u64,
     #[serde(serialize_with = "shape::day")]
+    #[schemars(with = "String")]
     pub counted_to: Date,
     pub asked: Asked,
     pub tag: String,

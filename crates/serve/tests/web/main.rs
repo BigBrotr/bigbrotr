@@ -14,6 +14,7 @@ mod go;
 mod installation;
 mod links;
 mod markup;
+mod place;
 mod public;
 mod rank;
 #[allow(dead_code)]

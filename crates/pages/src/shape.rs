@@ -1,12 +1,14 @@
 //! The forms of data that many answers share: a table of numbers about some things, counts over time, a picture of two
 //! things against each other. Each is one JSON form and one table, so a new count is a line, not a page.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use bigbrotr_core::Kind;
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::num;
 use bigbrotr_core::time::Date;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use serde_json::{Value as Json, json};
@@ -397,7 +399,7 @@ impl Serialize for Counts {
 }
 
 /// A number now and at the time before: the 30 days before these, the last month that is over.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct Moved {
     pub now: f64,
     pub before: Option<f64>,
@@ -440,7 +442,7 @@ pub struct OverTime {
 
 /// The relays of which all events of the last whole month were read, and how much these weigh: a relay weighs its share
 /// of the copies found in the last 30 days.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct ReadFrom {
     pub relays: u64,
     pub of: u64,
@@ -567,7 +569,7 @@ impl Serialize for OverTime {
 }
 
 /// Events by hour of the week, UTC: 168 numbers, the first is Monday, 00:00 to 01:00.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Hours(pub Vec<u64>);
 
 const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -682,6 +684,62 @@ impl Serialize for Measure {
     }
 }
 
+/// Each is written by hand, as its rows have the names of what was counted: the description says what stands in all of them.
+macro_rules! described {
+    ($($name:ident: $schema:tt;)*) => {$(
+        impl JsonSchema for $name {
+            fn schema_name() -> Cow<'static, str> {
+                stringify!($name).into()
+            }
+
+            fn json_schema(_: &mut SchemaGenerator) -> Schema {
+                json_schema!($schema)
+            }
+        }
+    )*};
+}
+
+described! {
+    Counts: {
+        "type": "object",
+        "required": ["total", "first", "rows", "next"],
+        "properties": {
+            "total": {"type": "integer", "description": "Of the whole list."},
+            "whole": {"type": "integer", "description": "What the first number adds up to with all rows."},
+            "first": {"type": "integer", "description": "The number of the first row that stands here, from 1."},
+            "rows": {"type": "array", "items": {"type": "object", "properties": {}}},
+            "next": {
+                "type": ["string", "null"],
+                "description": "What to ask for as `after` to get the rows behind these; `null` at the end.",
+            },
+        },
+    };
+    OverTime: {
+        "type": "object",
+        "required": ["now", "open", "read_from", "rows"],
+        "properties": {
+            "now": {"type": "object", "description": "Each number now and at the time before."},
+            "open": {"type": "boolean", "description": "The last day or month is not over."},
+            "read_from": {"type": ["object", "null"], "description": "From which relays these are, where that matters."},
+            "rows": {
+                "type": "array",
+                "description": "A day or a month, and its numbers; `null` is a time without data.",
+                "items": {"type": "object", "properties": {}},
+            },
+        },
+    };
+    Matrix: {"type": "array", "items": {"type": "object", "properties": {}}};
+    Measure: {
+        "type": "object",
+        "required": ["name", "now", "before"],
+        "properties": {
+            "name": {"type": "string"},
+            "now": {"type": ["number", "null"]},
+            "before": {"type": ["number", "null"]},
+        },
+    };
+}
+
 /// What a table needs to print its things: the names of the pubkeys, and the time from which `3 h ago` counts.
 #[derive(Clone, Copy)]
 pub(crate) struct At<'a> {
@@ -753,7 +811,7 @@ impl Listed<'_> {
 }
 
 /// The event that this installation signed about the thing of the page (NIP-66, NIP-85).
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Signed {
     pub event: crate::event::Signed,
     /// The relay of this installation, where clients read it.
@@ -825,7 +883,7 @@ pub(crate) fn numbers<T: State, S: Serializer>(
 }
 
 /// Whether a relay has one event or more of a kind, of a tag.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Has {
     Found,

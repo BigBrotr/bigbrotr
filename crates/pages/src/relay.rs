@@ -1,5 +1,6 @@
 //! One relay: how it answers, what it states and what was found, which events it has.
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::list::List;
@@ -14,7 +15,7 @@ use crate::things::{Names, RelayState, Standing, address, pubkey, relay, standin
 use crate::to::{Place, To};
 
 /// The answer of `/v1/relay/URL`. `null` is "no data"; what the relay does not state is `null` in `stated`.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Relay {
     pub as_of: u64,
     pub url: String,
@@ -63,13 +64,13 @@ pub struct Relay {
     pub signed: Option<Signed>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct OtherAddress {
     pub url: String,
     pub since: u64,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, JsonSchema)]
 pub struct Stated {
     pub name: Option<String>,
     pub description: Option<String>,
@@ -91,7 +92,7 @@ pub struct Stated {
 }
 
 /// What its answers showed. `null` where nothing was found out.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, JsonSchema)]
 pub struct Found {
     /// It asked for a proof of a pubkey (NIP-42).
     pub auth_asked: Option<bool>,
@@ -120,7 +121,7 @@ pub struct Found {
     pub certificate_until: Option<u64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Events {
     pub total: u64,
     /// Its place among the relays by events, and how many have events.
@@ -137,11 +138,12 @@ pub struct Events {
     pub first: Option<f64>,
     /// How much of its events each relay has, always in the same order.
     #[serde(serialize_with = "crate::shape::numbers")]
+    #[schemars(with = "Option<std::collections::BTreeMap<Common, u64>>")]
     pub on_other_relays: Option<Vec<Common>>,
 }
 
 /// How much of the events of the page another relay has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Common {
     OverHalf,
@@ -159,7 +161,7 @@ impl State for Common {
     ];
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Check {
     pub at: u64,
     pub now: RelayState,
@@ -171,7 +173,7 @@ pub struct Check {
     pub steps: Option<Steps>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct Steps {
     pub name_ms: u64,
     pub connection_ms: u64,
@@ -179,7 +181,7 @@ pub struct Steps {
     pub upgrade_ms: u64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct ReadBack {
     /// The month up to which all was read, and whether that is its first event.
     pub to: Option<u64>,
@@ -194,7 +196,7 @@ pub struct ReadBack {
     pub refused_at: Option<u64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct NotWhole {
     /// The first second of the month.
     pub month: u64,
@@ -204,7 +206,7 @@ pub struct NotWhole {
 }
 
 /// A change of its own document.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Change {
     pub at: u64,
     /// The name in NIP-11: `max_message_length`.
@@ -214,7 +216,7 @@ pub struct Change {
 }
 
 /// How this installation reads it.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct HowWeRead {
     /// The name that it gives itself: `bigbrotr/0.5.0 (+https://…)`.
     pub user_agent: String,

@@ -1,6 +1,7 @@
 //! What changed in a week or a month: relays that came and went, days and kinds that are not as usual.
 
 use bigbrotr_core::time::Date;
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::filter::{Asked, Choice, choice, main};
@@ -11,13 +12,15 @@ use crate::things::Names;
 use crate::to::{Place, To};
 
 /// The answer of `/v1/changes`.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Changes {
     pub as_of: u64,
     pub asked: Asked,
     #[serde(serialize_with = "shape::day")]
+    #[schemars(with = "String")]
     pub from: Date,
     #[serde(serialize_with = "shape::day")]
+    #[schemars(with = "String")]
     pub to: Date,
     pub names: Names,
     /// Relays, each with the time of the change.

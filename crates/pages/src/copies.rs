@@ -1,5 +1,6 @@
 //! An event on each relay: when that was checked, how, and what the relay answered.
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::event::{Method, State, title_of};
@@ -13,7 +14,7 @@ use crate::things::{self, Names, seconds};
 use crate::to::{Place, To};
 
 /// The answer of `/v1/event/ID/relays`.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Copies {
     pub as_of: u64,
     pub asked: Asked,
@@ -24,11 +25,12 @@ pub struct Copies {
     pub names: Names,
     /// The state on each relay, always in the same order; the JSON has the number of each state.
     #[serde(serialize_with = "crate::shape::numbers")]
+    #[schemars(with = "Option<std::collections::BTreeMap<State, u64>>")]
     pub copies: Option<Vec<State>>,
     pub relays: List<Copy>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Copy {
     pub relay: String,
     pub state: State,
@@ -41,7 +43,7 @@ pub struct Copy {
 }
 
 /// One question to a relay, and what came.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Question {
     pub at_ms: i64,
     pub method: Method,
@@ -185,12 +187,13 @@ fn how(check: &Question, now: u64) -> String {
         Method::Past => format!("all events{time}"),
         Method::Ids => format!("list of ids (NIP-77){time}"),
         Method::Id => "by its id".to_owned(),
+        Method::Import => "by an import".to_owned(),
     }
 }
 
 fn answer(check: &Question) -> Cell {
     match (check.method, check.came) {
-        (Method::Live, _) => vec![].into(),
+        (Method::Live | Method::Import, _) => vec![].into(),
         (_, 0) => quiet("empty").into(),
         (Method::Ids, n) => say::many(n, "id", "ids").into(),
         (_, n) => say::many(n, "event", "events").into(),

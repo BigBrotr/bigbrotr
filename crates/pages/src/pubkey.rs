@@ -1,6 +1,7 @@
 //! One pubkey: who signs with it says so in its user metadata; what it signed, and on which relays that is.
 
 use bigbrotr_core::num;
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::events::{self, Row};
@@ -16,7 +17,7 @@ use crate::things::{self, Names, Standing, npub, relay, standing};
 use crate::to::{Place, To};
 
 /// The answer of `/v1/pubkey/KEY`. `null` is "no data", an empty list is "none".
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Pubkey {
     pub as_of: u64,
     /// Hex.
@@ -31,6 +32,7 @@ pub struct Pubkey {
     pub events: Option<u64>,
     /// How much of its events each relay has, always in the same order.
     #[serde(serialize_with = "crate::shape::numbers")]
+    #[schemars(with = "Option<std::collections::BTreeMap<Share, u64>>")]
     pub on_relays: Option<Vec<Share>>,
     pub on_one_relay_only: Option<u64>,
     pub on_no_relay: Option<u64>,
@@ -58,7 +60,7 @@ pub struct Pubkey {
     pub signed: Option<Signed>,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, JsonSchema)]
 pub struct Metadata {
     pub name: Option<String>,
     pub about: Option<String>,
@@ -70,7 +72,7 @@ pub struct Metadata {
     pub lightning_address: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Share {
     Over90,
@@ -91,7 +93,7 @@ impl State for Share {
 }
 
 /// The newest relay list (kind 10002).
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct RelayList {
     /// The event, and when it was written; `null` when none was found.
     pub id: Option<String>,
@@ -102,7 +104,7 @@ pub struct RelayList {
     pub events_found: Option<f64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct OnRelay {
     pub relay: String,
     pub now: Standing,
@@ -119,7 +121,7 @@ pub struct OnRelay {
 }
 
 /// What others signed about it, and what it signed. `null` is "no data".
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct Traffic {
     pub reactions_received: Option<u64>,
     pub reactions_sent: Option<u64>,
@@ -137,7 +139,7 @@ pub struct Traffic {
     pub muted_by: Option<u64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Followers {
     pub new_in_30_days: Option<u64>,
     pub lost_in_30_days: Option<u64>,
@@ -145,27 +147,27 @@ pub struct Followers {
     pub list: Counts,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Follows {
     pub follow_back: Option<u64>,
     /// In the order of its follow list, and whether each follows back.
     pub list: List<Followed>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Followed {
     pub pubkey: String,
     pub follows_back: Option<bool>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct DeletionRequests {
     pub requests: u64,
     /// The events that they name, by where these are now.
     pub events: Option<Counts>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Vanish {
     pub id: String,
     pub created_at: u64,
@@ -176,7 +178,7 @@ pub struct Vanish {
     pub still_found_on: Option<u64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Rank {
     /// `null` when no walk along the follow lists comes to it.
     pub place: Option<u64>,
@@ -190,7 +192,7 @@ pub struct Rank {
     pub seen_from: Option<SeenFrom>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct SeenFrom {
     pub pubkey: String,
     pub place: Option<u64>,

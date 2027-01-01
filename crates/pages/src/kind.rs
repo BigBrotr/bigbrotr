@@ -1,6 +1,7 @@
 //! One kind of events: how many there are, where, from whom, and what stands in them.
 
 use bigbrotr_core::time::Date;
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::events::{Row, start};
@@ -12,10 +13,11 @@ use crate::things::{self, KindInfo, Names};
 use crate::to::{Place, To};
 
 /// The answer of `/v1/kind/N`. `null` is "no data"; a list without rows is for a kind that has nothing of the sort.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Kind {
     pub as_of: u64,
     #[serde(serialize_with = "shape::day")]
+    #[schemars(with = "String")]
     pub counted_to: Date,
     pub asked: Asked,
     #[serde(flatten)]
@@ -32,6 +34,7 @@ pub struct Kind {
     pub first_event: Option<u64>,
     /// Whether each relay has one, always in the same order.
     #[serde(serialize_with = "shape::numbers")]
+    #[schemars(with = "Option<std::collections::BTreeMap<Has, u64>>")]
     pub on_relays: Option<Vec<Has>>,
     pub over_time: Option<OverTime>,
     pub relays: Option<Counts>,

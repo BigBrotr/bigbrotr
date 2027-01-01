@@ -550,10 +550,10 @@ async fn document(
                     .await?,
             )
         }
-        "note" => serde_json::to_value(q.event(&Input::Hex(note), None, b).await?),
+        "note" => serde_json::to_value(q.event_doc(&Input::Hex(note), None, b).await?),
         "list" => {
             let list = Input::Hex(EventId([LIST; 32]));
-            serde_json::to_value(q.event(&list, None, b).await?)
+            serde_json::to_value(q.event_doc(&list, None, b).await?)
         }
         "author" => serde_json::to_value(q.author(&PubKey(AUTHOR), b).await?),
         other => panic!("{other}"),
@@ -860,7 +860,7 @@ async fn list(caller: Caller) -> Result<Document<Value>, Problem> {
 #[utoipa::path(get, path = "/v1/probe/by-id/{id}")]
 async fn by_id(caller: Caller, Path(id): Path<String>) -> Result<Document<Value>, Problem> {
     let id = Input::Hex(EventId(hex::decode(id).unwrap().try_into().unwrap()));
-    let doc = caller.query().event(&id, None, budget(&caller)).await?;
+    let doc = caller.query().event_doc(&id, None, budget(&caller)).await?;
     Ok(Document(serde_json::to_value(doc).unwrap()))
 }
 

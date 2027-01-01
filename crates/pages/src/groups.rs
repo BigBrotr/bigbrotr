@@ -1,6 +1,7 @@
 //! Groups of relays: what is found only with one hosting company, country, software or operator.
 
 use bigbrotr_core::time::Date;
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::filter::{AS_OF, Asked};
@@ -12,12 +13,14 @@ use crate::things::Names;
 use crate::to::{Place, To};
 
 /// The answer of `/v1/groups-of-relays`. The events are those of the last full month.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Groups {
     pub as_of: u64,
     #[serde(serialize_with = "shape::day")]
+    #[schemars(with = "String")]
     pub counted_to: Date,
     #[serde(serialize_with = "shape::month")]
+    #[schemars(with = "String")]
     pub month: Date,
     pub asked: Asked,
     pub names: Names,

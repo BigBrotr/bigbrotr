@@ -44,6 +44,13 @@ fn a_section_has_an_address_of_its_own_and_names_its_list_in_the_json() {
             let rows = rows.unwrap_or_else(|| panic!("{}: no {}", state.name, section.list));
             let is_list = rows.is_array() || rows["rows"].is_array();
             assert!(is_list, "{}: {}", state.name, section.list);
+            let file = (state.file)(&section.list);
+            let file = file.unwrap_or_else(|| panic!("{}: {}", state.name, section.list));
+            let rows = rows.as_array().or(rows["rows"].as_array()).unwrap();
+            // the rows of a tag have no names, so no head stands over them
+            let lines = file.lines().count();
+            let has_rows = (rows.len()..=rows.len() + 1).contains(&lines);
+            assert!(has_rows, "{}: {file}", state.name);
         }
     }
 }

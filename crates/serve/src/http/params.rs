@@ -253,6 +253,11 @@ impl Params {
         }
     }
 
+    /// The names that were looked for so far.
+    pub(crate) fn known(&self) -> &[String] {
+        &self.known
+    }
+
     /// Ends the reading of the parameters: the refusal of every one that was not taken or not read.
     pub fn done(self) -> Result<(), Problem> {
         Ok(self.read()?)
@@ -353,7 +358,7 @@ pub fn relay(text: &str) -> Result<RelayUrl, String> {
 }
 
 /// `400 invalid-filter` on one parameter.
-pub(super) fn refused(field: &str, reason: &str) -> ReadError {
+pub(crate) fn refused(field: &str, reason: &str) -> ReadError {
     invalid(vec![ProblemField::new(field, reason.to_owned())])
 }
 

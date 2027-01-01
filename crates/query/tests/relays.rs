@@ -5,6 +5,8 @@
 
 mod common;
 
+use std::collections::BTreeSet;
+
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::relays::Relays;
@@ -223,8 +225,8 @@ async fn readings(db: &TempDb) {
     );
     run(db, &sql).await;
     let copies = format!(
-        "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, with_login, noticed_at, insert_day, kind) VALUES \
-         (5, unhex(repeat('01', 32)), 1, 0, 'req', 0, {0}, 1, 1), ({first}, unhex(repeat('02', 32)), 2, 0, 'req', 0, {0}, 1, 1)",
+        "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, first, kind) VALUES \
+         (5, unhex(repeat('01', 32)), 1, 0, 'req', (1, {0}, unhex(repeat('0a', 8))), 1), ({first}, unhex(repeat('02', 32)), 2, 0, 'req', (1, {0}, unhex(repeat('0a', 8))), 1)",
         ago(8_000)
     );
     run(db, &copies).await;
@@ -387,7 +389,9 @@ async fn all_relays_are_lines_in_an_order() {
         (Some("open"), Some(500))
     );
     assert_eq!(row.country.as_deref(), Some("FI"));
-    assert_eq!(row.days.iter().flatten().count(), 4);
+    // three ended days, and those of the three newest checks
+    let checked: BTreeSet<u64> = [60, 7_260, 14_460].map(|s| (now() - s) / DAY).into();
+    assert_eq!(row.days.iter().flatten().count(), 3 + checked.len());
     assert_eq!(list.new.unwrap().total, 1);
     let tries = list.not_checked.unwrap();
     assert_eq!((tries.total, tries.whole), (2, Some(2)));

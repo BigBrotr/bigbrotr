@@ -1,10 +1,15 @@
 //! The OpenAPI document (docs/spec/api.md#openapi): what the annotation of each handler says, what the place of its
 //! route adds, and the schema of each document from its Rust type, the one that `bigbrotr schema json` prints.
 
+use std::collections::BTreeMap;
+
 use bigbrotr_core::doc::{DOCUMENTS, ProblemType, RouteAccess};
 use bigbrotr_query::config;
 use serde_json::{Map, Value, json};
-use utoipa::openapi::path::{HttpMethod, Operation, Paths};
+use utoipa::openapi::Required;
+use utoipa::openapi::path::{
+    HttpMethod, Operation, OperationBuilder, ParameterBuilder, ParameterIn, Paths,
+};
 use utoipa::openapi::response::{Response, ResponseBuilder};
 use utoipa::openapi::schema::Type;
 use utoipa::openapi::security::SecurityRequirement;
@@ -12,6 +17,7 @@ use utoipa::openapi::{AllOfBuilder, ObjectBuilder, OneOfBuilder};
 use utoipa::openapi::{ContentBuilder, InfoBuilder, OpenApi, Ref, RefOr, Schema};
 
 use super::routes::name;
+use crate::place::{self, Served};
 
 /// The name of the token in the security of an operation.
 const BEARER: &str = "bearer";
@@ -87,6 +93,44 @@ pub(crate) fn example(name: &str) -> Option<&'static str> {
 /// `event` of `bigbrotr.event/1`.
 fn name_of(format: &str) -> Option<&str> {
     Some(format.strip_prefix("bigbrotr.")?.split_once('/')?.0)
+}
+
+/// What a place says of its data. Its name is its path: `getEventRelays`.
+pub(super) fn place<P: Served>() -> Operation {
+    let of_path = P::NAMES.iter().map(|(name, says)| {
+        let parameter = ParameterBuilder::new().name(*name).required(Required::True);
+        parameter
+            .parameter_in(ParameterIn::Path)
+            .description(Some(*says))
+    });
+    let names = place::parameters::<P>();
+    let of_query = names.iter().map(|name| {
+        let parameter = ParameterBuilder::new().name(name).required(Required::False);
+        let parameter = parameter.parameter_in(ParameterIn::Query);
+        parameter.description(Some(place::says(name)))
+    });
+    let text = || Some(Schema::from(ObjectBuilder::new().schema_type(Type::String)));
+    let parameters = of_path.chain(of_query).map(|of| of.schema(text()).build());
+    let whole = ContentBuilder::new().schema(Some(Ref::from_schema_name(P::NAME)));
+    let answer = ResponseBuilder::new()
+        .description(P::NAME)
+        .content("application/json", whole.build());
+    let answer = ["text/csv", "text/tab-separated-values"]
+        .into_iter()
+        .fold(answer, |answer, media| {
+            answer.content(media, ContentBuilder::new().schema(text()).build())
+        });
+    let words = P::PATH.split('/').filter(|word| !word.starts_with('{'));
+    let id = words.fold("get".to_owned(), |id, word| {
+        let (first, rest) = word.split_at(word.len().min(1));
+        id + &first.to_uppercase() + rest
+    });
+    OperationBuilder::new()
+        .operation_id(Some(id))
+        .summary(Some(P::SAYS))
+        .parameters(Some(parameters))
+        .response("200", answer)
+        .build()
 }
 
 /// `operation` with what its place says: its name, who may ask, and the errors that it can answer.
@@ -178,7 +222,7 @@ fn problems(
     let group = path.split('/').nth(2).unwrap_or_default();
     // The rest is about this process, and asks ClickHouse nothing or answers without it.
     let reads_record = !matches!(group, "" | "meta" | "status" | "config");
-    let names_event = matches!(group, "events" | "resolve");
+    let names_event = matches!(group, "event" | "events" | "resolve");
     let searches = takes("search") || (group == "events" && *method == HttpMethod::Post);
     let when = [
         (true, ProblemType::InvalidFilter),
@@ -215,7 +259,7 @@ fn problems(
 }
 
 /// The document of `paths`: for people too, so one value a line.
-pub(super) fn text(paths: Paths) -> String {
+pub(super) fn text(paths: Paths, answers: BTreeMap<&'static str, Value>) -> String {
     let info = InfoBuilder::new()
         .title("BigBrotr")
         .description(Some(
@@ -226,7 +270,7 @@ pub(super) fn text(paths: Paths) -> String {
     let mut document = serde_json::to_value(OpenApi::new(info, paths)).unwrap_or_default();
     // The types of utoipa hold a part of JSON Schema; the schemas of the documents use all of it.
     document["components"] = json!({
-        "schemas": schemas(),
+        "schemas": schemas(answers),
         "securitySchemes": { BEARER: {
             "type": "http",
             "scheme": "bearer",
@@ -241,10 +285,11 @@ pub(super) fn text(paths: Paths) -> String {
 
 /// The schema of each document by its name, and beside them the types that they share: a client generator looks for a
 /// type there and nowhere else.
-fn schemas() -> Map<String, Value> {
+fn schemas(answers: BTreeMap<&'static str, Value>) -> Map<String, Value> {
     let mut all = Map::new();
-    for document in DOCUMENTS.iter().chain([&config::DOCUMENT]) {
-        let mut schema = Value::from((document.schema)());
+    let documents = DOCUMENTS.iter().chain([&config::DOCUMENT]);
+    let documents = documents.map(|document| (document.name, Value::from((document.schema)())));
+    for (name, mut schema) in documents.chain(answers) {
         to_components(&mut schema);
         if let Value::Object(schema) = &mut schema {
             // the names of a document that stands alone
@@ -254,7 +299,7 @@ fn schemas() -> Map<String, Value> {
                 all.extend(shared);
             }
         }
-        all.insert(document.name.to_owned(), schema);
+        all.insert(name.to_owned(), schema);
     }
     all
 }

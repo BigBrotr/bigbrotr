@@ -1,6 +1,7 @@
 //! This installation: whether its numbers can be trusted, its own relay, and, for the operator, whether it is well.
 
 use bigbrotr_core::time::Date;
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::list::List;
@@ -15,7 +16,7 @@ use crate::things::{self, Names, relay, seconds};
 use crate::to::{Place, To};
 
 /// The answer of `/v1/installation`.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Installation {
     pub as_of: u64,
     pub name: Option<String>,
@@ -29,6 +30,7 @@ pub struct Installation {
     pub copies: Option<u64>,
     pub newest_ms: Option<i64>,
     #[serde(serialize_with = "day")]
+    #[schemars(with = "String")]
     pub counted_to: Option<Date>,
     pub looks_at: LooksAt,
     /// Of an installation with few relays: each, and how far back it is read.
@@ -60,7 +62,7 @@ fn day<S: serde::Serializer>(day: &Option<Date>, out: S) -> Result<S::Ok, S::Err
 }
 
 /// What it was told to look at.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct LooksAt {
     pub relays: u64,
     pub live: u64,
@@ -81,7 +83,7 @@ pub struct LooksAt {
     pub traffic_limit_a_month: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct Gap {
     pub from: u64,
     pub until: u64,
@@ -89,7 +91,7 @@ pub struct Gap {
     pub read_later: Option<f64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct ItsRelay {
     pub url: String,
     pub reads: Option<String>,
@@ -99,7 +101,7 @@ pub struct ItsRelay {
 }
 
 /// The facts that it signs for clients: NIP-66 of relays, NIP-85 of pubkeys.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Signs {
     pub nip: &'static str,
     /// `relays`, `pubkeys`
@@ -111,7 +113,7 @@ pub struct Signs {
     pub also_sent_to: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Work {
     /// The newest events wait so long to be stored.
     pub behind_ms: Option<u64>,
@@ -123,18 +125,19 @@ pub struct Work {
     pub parts: Vec<Running>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Running {
     pub name: String,
     pub is_well: bool,
     pub last_at: u64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Backup {
     /// `null` before the first one.
     pub last_at: Option<u64>,
     #[serde(serialize_with = "day")]
+    #[schemars(with = "String")]
     pub goes_to: Option<Date>,
     pub was_checked: bool,
     pub failed_at: Option<u64>,
@@ -145,7 +148,7 @@ pub struct Backup {
     pub target: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct Disk {
     pub free: u64,
     pub total: u64,
@@ -157,7 +160,7 @@ pub struct Disk {
     pub collecting_stops_at: u64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Operator {
     pub to_do: Vec<ToDo>,
     pub readers: Readers,
@@ -167,7 +170,7 @@ pub struct Operator {
 }
 
 /// Something that only the operator can put right.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct ToDo {
     pub title: String,
     pub words: String,
@@ -177,7 +180,7 @@ pub struct ToDo {
 }
 
 /// In 24 hours.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct Readers {
     pub pages: u64,
     pub api: u64,
@@ -185,7 +188,7 @@ pub struct Readers {
     pub searches: u64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Token {
     pub name: String,
     /// `everything`, `read`, `SQL`

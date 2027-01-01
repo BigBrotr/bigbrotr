@@ -9,7 +9,7 @@ use bigbrotr_query::{Budget, EventRelayFilter, Query, ReadError};
 
 pub(crate) trait Whole {
     /// The document of the event that `input` names.
-    async fn event(
+    async fn event_doc(
         &self,
         input: &Input,
         at_ms: Option<i64>,
@@ -29,7 +29,7 @@ pub(crate) trait Whole {
 }
 
 impl Whole for Query {
-    async fn event(
+    async fn event_doc(
         &self,
         input: &Input,
         at_ms: Option<i64>,

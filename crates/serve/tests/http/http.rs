@@ -89,7 +89,10 @@ async fn event(
     Path(id): Path<String>,
 ) -> Result<Document<bigbrotr_core::doc::EventDoc>, Problem> {
     let input = decode(&id).unwrap();
-    let doc = caller.query().event(&input, None, Budget::OPERATOR).await?;
+    let doc = caller
+        .query()
+        .event_doc(&input, None, Budget::OPERATOR)
+        .await?;
     Ok(Document(doc))
 }
 
@@ -1226,7 +1229,9 @@ async fn csv_file_names_differ() {
     // a new parameter that takes any text needs a pair above, and its place in `ANY_TEXT`
     let document = crate::openapi::document();
     let mut texts = BTreeSet::new();
-    for route in document["paths"].as_object().unwrap().values() {
+    let paths = document["paths"].as_object().unwrap().iter();
+    // a file of a place has the whole question in its name
+    for (_, route) in paths.filter(|(path, _)| !path.starts_with("/v1/event/")) {
         let given = route["get"]["parameters"].as_array().into_iter().flatten();
         let given: Vec<&Value> = given.collect();
         if !given.iter().any(|p| p["name"] == "format") {

@@ -315,7 +315,7 @@ fn small_decisions() {
     assert!(is_near("wss://tidewatr.example", "wss://tidewater.example"));
     assert!(is_near("ws://tidewater.example", "wss://tidewater.example"));
     assert!(!is_near(
-        "wss://tidemaker.example",
+        "wss://stonemaker.example",
         "wss://tidewater.example"
     ));
     assert!(

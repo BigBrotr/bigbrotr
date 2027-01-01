@@ -114,7 +114,7 @@ const NOT_SCANNED: [(&str, MissingWord); 3] = [
 ];
 
 async fn get(q: &Query, n: u8) -> EventDoc {
-    q.event(&input(n), None, ANSWER).await.unwrap()
+    q.event_doc(&input(n), None, ANSWER).await.unwrap()
 }
 
 // Property: a deleted, a vanished, an expired and a replaced event have their mark and no other, by id and, for the
@@ -218,7 +218,7 @@ async fn marks_and_references() {
         pubkey: PubKey(bytes(A1)),
         d: "a".to_owned(),
     });
-    let current = q.event(&address, None, ANSWER).await.unwrap();
+    let current = q.event_doc(&address, None, ANSWER).await.unwrap();
     assert_eq!(current.event.id, id(5));
     assert_eq!(current.marks, marks(false, false, false, false));
     let of = |cited_by_notes, reactions, reposts, zaps| {
@@ -243,7 +243,7 @@ async fn marks_and_references() {
     )
     .await;
     assert_eq!(get(&q, 6).await.references, of(2, 50_003, 3, 1));
-    let cut = q.event(&input(6), None, budget(20_000)).await.unwrap();
+    let cut = q.event_doc(&input(6), None, budget(20_000)).await.unwrap();
     assert_eq!(missing(&cut), [("references", MissingWord::OverBudget)]);
     let whole = get(&q, 6).await;
     assert_eq!((cut.references, cut.marks), (None, whole.marks));
@@ -758,7 +758,7 @@ async fn deletion_of_today() {
         }
     }
     assert!(get(&q, 7).await.deletion_request.is_some());
-    let none = visitor.event(&input(99), None, ANSWER).await;
+    let none = visitor.event_doc(&input(99), None, ANSWER).await;
     assert!(matches!(none, Err(ReadError::NotFound { .. })), "{none:?}");
     let asked = get(&q, 1).await.asked();
     let said = format!(
@@ -949,7 +949,7 @@ mod lookup {
         run(&db, &citing(7, "'aaaa'")).await;
         done(&db, "deletion", INS, "ok").await;
         let q = query(&db).await;
-        let cut = q.event(&input(1), None, budget(20_000)).await.unwrap();
+        let cut = q.event_doc(&input(1), None, budget(20_000)).await.unwrap();
         let over_budget = |field| (field, MissingWord::OverBudget);
         assert_eq!(missing(&cut), [over_budget("references")]);
         assert_eq!(
@@ -971,6 +971,6 @@ mod lookup {
         let many = get(&q, 1).await;
         assert_eq!(many.marks.deletion_requested, Some(true));
         assert_eq!(missing(&many), [over_budget(request)]);
-        common::too_broad(&q.event(&input(1), None, budget(1)).await.unwrap_err());
+        common::too_broad(&q.event_doc(&input(1), None, budget(1)).await.unwrap_err());
     }
 }

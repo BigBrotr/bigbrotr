@@ -1,5 +1,6 @@
 //! What a search found. One hit alone is not here: it opens at once.
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::events::{self, Row};
@@ -10,7 +11,7 @@ use crate::things::Names;
 use crate::to::{Place, To};
 
 /// The answer of `/v1/search?q=WORDS`.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Search {
     pub as_of: u64,
     /// Empty when nothing was asked, and when a secret key was: that is not written anywhere.

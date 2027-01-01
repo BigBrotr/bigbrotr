@@ -1,8 +1,9 @@
 //! The one form of a list in an answer.
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct List<T> {
     /// Of the whole list.
     pub total: u64,

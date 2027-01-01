@@ -1,6 +1,7 @@
 //! All pubkeys, each on one line, and how the ranking was made.
 
 use bigbrotr_core::time::Date;
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::filter::{Asked, Choice, choice, main};
@@ -15,11 +16,12 @@ use crate::things::{self, Names};
 use crate::to::{Place, To};
 
 /// The answer of `/v1/pubkeys`.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Pubkeys {
     pub as_of: u64,
     /// The day up to which all is counted.
     #[serde(serialize_with = "crate::shape::day")]
+    #[schemars(with = "String")]
     pub counted_to: Date,
     pub asked: Asked,
     pub names: Names,
@@ -31,7 +33,7 @@ pub struct Pubkeys {
     pub distance: Option<Counts>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Row {
     pub pubkey: String,
     /// As its user metadata states it.
@@ -47,12 +49,13 @@ pub struct Row {
     pub relay_list_no_answer: u64,
     /// Its events by month.
     #[serde(serialize_with = "crate::shape::month")]
+    #[schemars(with = "String")]
     pub first_month: Date,
     pub by_month: Vec<Option<u64>>,
 }
 
 /// How the ranking of today was made.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Ranking {
     pub made_at: u64,
     pub start_pubkeys: u64,

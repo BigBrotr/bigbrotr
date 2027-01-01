@@ -194,7 +194,7 @@ impl Reader<'_> {
     pub(super) async fn cut_short(self, urls: &[u32]) -> Result<Vec<CutShort>, ReadError> {
         let sql = format!(
             "SELECT toUnixTimestamp64Milli(ended_at) AS ended_ms, created_from, read_back_to, toString(reason) \
-             FROM bigbrotr.readings FINAL WHERE relay_url_id IN {urls:?} AND looks_at = 'past' AND outcome != 'complete' \
+             FROM bigbrotr.readings FINAL WHERE relay_url_id IN {urls:?} AND looks_at = 'past' AND outcome IN ('interrupted', 'refused') \
              ORDER BY ended_ms DESC LIMIT {CUT_SHORT}"
         );
         self.rows("readings cut short", &sql).await

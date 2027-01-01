@@ -8,7 +8,7 @@ mod states;
 
 use bigbrotr_pages::page::{Page, Section};
 use bigbrotr_pages::text::Screen;
-use bigbrotr_pages::{event, html, say, text};
+use bigbrotr_pages::{event, html, lists, say, text};
 use serde_json::Value;
 
 const SCREEN: Screen = Screen {
@@ -67,6 +67,55 @@ fn page_screen_and_json_have_the_same_numbers() {
                 "{name}: {number} on the page"
             );
             assert!(is_there(&screens), "{name}: {number} on the screen");
+        }
+    }
+}
+
+#[test]
+fn a_list_is_a_file_with_a_row_for_each_thing() {
+    let (_, event) = states::all()
+        .into_iter()
+        .find(|(name, _)| *name == "event")
+        .unwrap();
+    let file = |name: &str| {
+        let list = lists::find::<event::Event>(name).unwrap();
+        lists::file(&event, &list, ',').unwrap()
+    };
+    assert_eq!(
+        file("cited_by.kinds"),
+        "\"kind\",\"events\"\r\n7,2402\r\n6,388\r\n9735,61\r\n1,53\r\n"
+    );
+    let thread = file("thread");
+    assert!(thread.starts_with(
+        "\"depth\",\"id\",\"event.pubkey\",\"event.created_at\",\"event.text\"\r\n0,"
+    ));
+    assert!(file("event.tags").starts_with("\""));
+    assert!(
+        file("versions").ends_with("\"tags\"\r\n"),
+        "no data: the names stand alone"
+    );
+
+    let alone = lists::json(&event, "cited_by.kinds").unwrap();
+    assert_eq!(alone["cited_by.kinds"][0]["kind"], 7);
+    assert_eq!(alone["as_of"], event.as_of);
+}
+
+#[test]
+fn the_relays_of_an_event_are_shown_by_state() {
+    for (name, event) in states::all() {
+        for state in [None].into_iter().chain(event::ALL.map(Some)) {
+            let page = event::all_relays(&event, state);
+            let html = html::page(&page, "style");
+            let shown = event.relays.as_ref().map_or(0, |list| list.rows.len());
+            assert_eq!(
+                html.matches("<tr").count(),
+                if shown == 0 { 0 } else { shown + 1 },
+                "{name}"
+            );
+            let here = state.map_or(0, |_| 1);
+            let tabs = html.split("<nav class=\"tabs\"").nth(1);
+            let tabs = tabs.map_or("", |rest| rest.split("</nav>").next().unwrap());
+            assert!(tabs.matches("aria-current").count() <= here, "{name}");
         }
     }
 }

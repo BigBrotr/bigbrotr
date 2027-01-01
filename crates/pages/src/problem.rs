@@ -1,5 +1,6 @@
 //! Pages that say one thing: log in, no such page, a failure, no data now.
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::page::{Fact, Message, Page, Part, Section, code, text};
@@ -7,7 +8,7 @@ use crate::say;
 use crate::to::Place;
 
 /// The one form of a problem, on every route: `{"problem": "failed", "number": "7f3a-20c1"}`.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(tag = "problem", rename_all = "snake_case")]
 pub enum Problem {
     /// Only somebody who logged in can read this.

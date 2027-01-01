@@ -1,6 +1,7 @@
 //! Everything as files, from the API and with SQL.
 
 use bigbrotr_core::time::Date;
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::list::List;
@@ -13,13 +14,14 @@ use crate::shape;
 use crate::to::{Place, To};
 
 /// What the page of the data needs to know of this installation.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Data {
     /// Where it stands, for the commands: `https://lowmarsh.example`.
     pub address: String,
     pub name: String,
     pub version: String,
     #[serde(serialize_with = "shape::day")]
+    #[schemars(with = "String")]
     pub counted_to: Date,
     pub relay: Option<String>,
     /// Questions a second of one reader.
@@ -33,14 +35,14 @@ pub struct Data {
     pub result: Option<SqlResult>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct File {
     pub name: String,
     pub what: String,
     pub size: u64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct DataTable {
     pub name: String,
     /// `one event on one relay`
@@ -49,7 +51,7 @@ pub struct DataTable {
     pub columns: u64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct SqlResult {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<String>>,

@@ -1,5 +1,6 @@
 //! All relays, each on one line.
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::filter::{Asked, Choice, KIND, choice, main};
@@ -12,7 +13,7 @@ use crate::things::{self, Names, Standing, standing};
 use crate::to::Place;
 
 /// The answer of `/v1/relays`.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Relays {
     pub as_of: u64,
     pub asked: Asked,
@@ -26,7 +27,7 @@ pub struct Relays {
     pub not_checked: Option<Counts>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Row {
     pub relay: String,
     pub now: Standing,
