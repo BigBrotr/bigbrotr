@@ -2964,7 +2964,7 @@ fn keep_lines() {
     let doc = check("1KB", live);
     let keep = doc.keep.as_ref().unwrap();
     assert!(
-        keep.newest_bytes.unwrap() > 1_000 && keep.next.is_none(),
+        keep.stays_bytes.unwrap() > 1_000 && keep.next.is_none(),
         "{keep:?}"
     );
     let warned: Vec<(&str, _)> = doc
@@ -2976,7 +2976,7 @@ fn keep_lines() {
     assert!(
         doc.warnings[0]
             .message
-            .contains("keep = \"1KB\" is below the 3 newest months")
+            .contains("keep = \"1KB\" is below what is never removed")
     );
     assert_eq!(doc.exit(), 3);
 

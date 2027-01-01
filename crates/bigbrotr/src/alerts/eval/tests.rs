@@ -302,7 +302,7 @@ fn time_left_disk_low() {
     }
 }
 
-// alerts::disk_low_follows_the_governor. Property: with `"auto"` in the file and a largest record partition of 150 GB,
+// alerts::disk_low_follows_the_governor. Property: with `"auto"` in the file and a largest month of 150 GB,
 // `DiskLow` fires after 10 min of free space 1 B below the alert threshold of the governor (360 GB), not at it, and at
 // once when the growth reaches the history guard of the governor (300 GB) in 13 days, not in 15: the 10 GB floor of the
 // file gives neither. A prune that writes every second row (no `largest_partition`, no part of collect) does not start

@@ -325,8 +325,8 @@ async fn a_piece_is_restored_once() {
     let target = target(&db).await;
     db.clickhouse()
         .query(
-            "INSERT INTO events (created_at) \
-             SELECT toUnixTimestamp(addMonths(toDateTime('2022-01-01 00:00:00', 'UTC'), number % 31)) + number \
+            "INSERT INTO events (kind, created_at) \
+             SELECT 1, toUnixTimestamp(addMonths(toDateTime('2022-01-01 00:00:00', 'UTC'), number % 31)) + number \
              FROM numbers(62)",
         )
         .execute()

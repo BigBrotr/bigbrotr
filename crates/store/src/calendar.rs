@@ -1,8 +1,6 @@
 //! The UTC calendar of the store: days since 1970-01-01 to dates and back (H. Hinnant, "chrono-Compatible Low-Level
-//! Date Algorithms", proleptic Gregorian), the insert day of a time, the partition of a `created_at`, and the month
-//! `YYYY-MM` of `prune` and of the monthly transfer.
-
-use bigbrotr_core::time::Partition;
+//! Date Algorithms", proleptic Gregorian), the insert day of a time, and the month `YYYY-MM` of `prune` and of the
+//! monthly transfer.
 
 const DAY_S: u64 = 86_400;
 
@@ -104,61 +102,6 @@ pub(crate) fn day(ms: i64) -> u16 {
     u16::try_from(ms.div_euclid(DAY_MS).clamp(0, i64::from(u16::MAX))).unwrap_or(u16::MAX)
 }
 
-/// The one partition of every `created_at` before 2020.
-pub(crate) const BEFORE_2020: u32 = Partition::BEFORE_2020.value();
-/// The one partition of every `created_at` from 2040.
-pub(crate) const FROM_2040: u32 = Partition::FROM_2040.value();
-
-/// The partition of `events` and `copy_changes`: `mon(created_at)` of docs/spec/data.md#conventions.
-pub(crate) fn partition(created_at: u64) -> u32 {
-    Partition::of(created_at).value()
-}
-
-/// The name of a partition value: `before 2020`, `from 2040` or `YYYY-MM`.
-pub(crate) fn partition_name(v: u32) -> String {
-    match v {
-        BEFORE_2020 => "before 2020".to_owned(),
-        FROM_2040 => "from 2040".to_owned(),
-        _ => Month::of_value(v).to_string(),
-    }
-}
-
-/// The name of a partition value in a sentence: `before 2020`, `from 2040` or `March 2026`.
-pub(crate) fn partition_words(v: u32) -> String {
-    const MONTHS: [&str; 12] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ];
-    let month = usize::try_from(v % 100).unwrap_or(0).wrapping_sub(1);
-    match MONTHS.get(month) {
-        Some(month) if v != FROM_2040 => format!("{month} {}", v / 100),
-        _ => partition_name(v),
-    }
-}
-
-/// The seconds `[from, to)` of `created_at` that a partition value holds.
-pub(crate) fn partition_bounds(v: u32) -> (u64, u64) {
-    let (first, last) = (Month::new(2020, 1).start_s(), Month::new(2040, 1).start_s());
-    match v {
-        BEFORE_2020 => (0, first),
-        FROM_2040 => (last, u64::MAX),
-        _ => {
-            let month = Month::of_value(v);
-            (month.start_s(), month.next().start_s())
-        }
-    }
-}
-
 /// A month, `YYYY-MM`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Month {
@@ -243,30 +186,8 @@ impl std::fmt::Display for Month {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use proptest::prelude::*;
-
-    use super::{
-        Month, civil, date, day, days, days_from_civil, days_in_month, partition, partition_bounds,
-        partition_words, utc,
-    };
+    use super::{Month, civil, date, day, days, days_from_civil, days_in_month, utc};
     use crate::testkit::TempDb;
-
-    // Property: each partition value has its words and its seconds, the two that are no month too, and the seconds of the
-    // next one begin where it ends. Source of truth: docs/spec/data.md#partitions, and `date -u +%s` of the first days.
-    #[test]
-    fn a_partition_in_words_and_seconds() {
-        assert_eq!(partition_words(202603), "March 2026");
-        assert_eq!(partition_words(202012), "December 2020");
-        assert_eq!(partition_words(0), "before 2020");
-        assert_eq!(partition_words(1), "from 2040");
-        assert_eq!(partition_bounds(0), (0, 1_577_836_800));
-        assert_eq!(partition_bounds(1), (2_208_988_800, u64::MAX));
-        assert_eq!(partition_bounds(202612), (1_796_083_200, 1_798_761_600));
-        for v in [0, 1, 202001, 202612, 203912] {
-            let (from, to) = partition_bounds(v);
-            assert_eq!((partition(from), partition(to - 1)), (v, v));
-        }
-    }
 
     // Property: the day number gives the UTC calendar date, and each month its length, leap years included.
     // Source of truth: the dates of `date -u -d @<seconds>` for the day numbers below (seconds / 86,400), and the
@@ -373,41 +294,6 @@ mod tests {
         ] {
             assert!(Month::parse(bad).is_err(), "{bad}");
         }
-    }
-
-    // Property: `partition` gives the partition of the events DDL for every created_at, the two overflow values and
-    // the month edges included. Source of truth: the PARTITION BY expression of migrations/clickhouse/0001_record.sql,
-    // run by ClickHouse.
-    #[tokio::test]
-    async fn partition_equals_the_ddl() {
-        let db = TempDb::new().await;
-        let mut values: Vec<u64> = vec![
-            0,
-            1_577_836_799,
-            1_577_836_800,
-            1_582_934_400, // 2020-02-29
-            1_583_020_799,
-            1_583_020_800,
-            1_700_000_000,
-            2_208_988_799,
-            2_208_988_800,
-            u64::MAX,
-        ];
-        let mut runner = proptest::test_runner::TestRunner::deterministic();
-        let any = (1_500_000_000u64..2_300_000_000).boxed();
-        values.extend((0..2_000).map(|_| any.new_tree(&mut runner).unwrap().current()));
-        let ddl: Vec<u32> = db
-            .clickhouse()
-            .query(
-                "SELECT arrayMap(c -> toUInt32(multiIf(c < 1577836800, 0, c >= 2208988800, 1, \
-                 toYYYYMM(toDateTime(least(c, 4294967295))))), ?)",
-            )
-            .bind(&values)
-            .fetch_one()
-            .await
-            .unwrap();
-        let ours: Vec<u32> = values.iter().map(|&c| partition(c)).collect();
-        assert_eq!(ours, ddl);
     }
 
     // Property: `day` is the UTC day number of a time in milliseconds, also at the last millisecond of a day.

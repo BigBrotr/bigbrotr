@@ -55,7 +55,7 @@ pub use presence::{Judged, Looked, LookedAt, PresenceChange, Reading, ReadingRow
 pub(crate) use stopped::{Leaving, Runs};
 
 use self::doubt::DOUBT;
-use crate::calendar::{day, partition};
+use crate::calendar::day;
 use crate::chain::Inputs;
 use crate::client::Client;
 use crate::dedupe::fallback::{self, Key, Stored};
@@ -64,6 +64,7 @@ use crate::disk_sync::{DiskSync, Ended, Since};
 use crate::locator::Locator;
 use crate::metrics::{LaneLabel, StepLabel, StoreMetrics, TableLabel};
 use crate::ops::rebuild;
+use crate::partition::partition;
 use crate::pg::rows::epoch_journal::{self, Entry, Held, Journal};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::{live_journal, repeats, seen};
@@ -553,7 +554,7 @@ impl Epoch {
             .collect()
     }
 
-    /// The rows of the bodies of stored ids, by month partition: each repeats a stored `events` key
+    /// The rows of the bodies of stored ids, by partition: each repeats a stored `events` key
     /// (docs/spec/data.md#compaction).
     fn stored_bodies(&self, found: &Found) -> BTreeMap<u32, u64> {
         let mut out = BTreeMap::new();
@@ -561,7 +562,8 @@ impl Epoch {
             .written(found)
             .filter(|b| b.stored.is_some() || found.contains_key(&b.row.id))
         {
-            *out.entry(partition(b.row.created_at)).or_default() += 1;
+            *out.entry(partition(Kind(b.row.kind), b.row.created_at))
+                .or_default() += 1;
         }
         out
     }
@@ -783,7 +785,7 @@ impl Written {
         self.step(table.as_str(), Some(out))
     }
 
-    /// The rows that this epoch writes again over stored keys, by table and month partition: the bodies of stored ids,
+    /// The rows that this epoch writes again over stored keys, by table and partition: the bodies of stored ids,
     /// the `Unsure` bodies whose key the store held, and every row of a record step that an earlier attempt sent and
     /// that failed (docs/spec/data.md#compaction).
     fn repeated(&self, epoch: &Epoch) -> Vec<(repeats::Table, i32, u64)> {
@@ -791,14 +793,18 @@ impl Written {
         let mut changes: BTreeMap<u32, u64> = BTreeMap::new();
         if self.failed.contains("events") {
             for b in epoch.written(&self.found) {
-                *events.entry(partition(b.row.created_at)).or_default() += 1;
+                *events
+                    .entry(partition(Kind(b.row.kind), b.row.created_at))
+                    .or_default() += 1;
             }
         } else {
             events = epoch.stored_bodies(&self.found);
         }
         if self.failed.contains("copy_changes") {
             for c in epoch.changes.values() {
-                *changes.entry(partition(c.created_at)).or_default() += 1;
+                *changes
+                    .entry(partition(Kind(c.kind), c.created_at))
+                    .or_default() += 1;
             }
         }
         let rows = |tbl: repeats::Table, parts: BTreeMap<u32, u64>| {

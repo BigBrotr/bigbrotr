@@ -526,9 +526,9 @@ async fn leave_no_copy(db: &TempDb, case: &str, e: &Event) {
             e.created_at
         ),
         "prune --import that kept it" => format!(
-            "INSERT INTO prune_kept VALUES (20000, {}, unhex('{}'))",
-            e.created_at,
-            hex::encode(e.id.0)
+            "INSERT INTO prune_kept SELECT {month}, 20000, c, unhex('{}') FROM (SELECT toUInt64({}) AS c)",
+            hex::encode(e.id.0),
+            e.created_at
         ),
         _ => {
             let job = "INSERT INTO job (name, state) VALUES ('import:7', 'running')";

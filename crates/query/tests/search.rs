@@ -12,7 +12,7 @@ use bigbrotr_query::live::{Arrived, Lane, Watch};
 use bigbrotr_query::search::analyzer::v1;
 use bigbrotr_query::{Budget, Filter, Newest, Query, ReadError};
 use bigbrotr_store::locator::Locator;
-use bigbrotr_store::ops::text_index::{TextIndex, start_of};
+use bigbrotr_store::ops::text_index::{TextIndex, place};
 use bigbrotr_store::testkit::TempDb;
 use common::{ANSWER, T0, filter, run};
 use serde_json::json;
@@ -1087,7 +1087,7 @@ async fn build_to(db: &TempDb, at: u64) -> u64 {
     while built.is_none_or(|from| from > at) {
         let (left, _) = index.left(built).await.unwrap();
         index.build(&left[0].0).await.unwrap();
-        built = Some(start_of(&left[0].0));
+        built = Some(place(&left[0].0));
     }
     let says = json!({ "state": "building", "progress": 41, "from": built, "kinds": [[0, 65_535]], "stop": null });
     maintain_says(db, &says.to_string()).await;

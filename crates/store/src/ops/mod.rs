@@ -542,8 +542,8 @@ pub(crate) const PER_PARTITION: &str = "SETTINGS do_not_merge_across_partitions_
 /// The insert days on which collect ran with provenance `off`, whole or in part, as the column `off`.
 const OFF_DAYS: &str = "SELECT off FROM off_days";
 
-/// The bodies that have a copy by their insert day and their month, as a filter of `events`: collect writes none on
-/// a day of `OFF_DAYS`, and `prune --provenance` removed those of its months (docs/spec/data.md#write-chain). The ones
+/// The bodies that have a copy by their insert day and their partition, as a filter of `events`: collect writes none on
+/// a day of `OFF_DAYS`, and `prune --provenance` removed those of its partitions (docs/spec/data.md#write-chain). The ones
 /// that a prune left with none all the same are in `prune_kept` (`prune::kept`).
 fn must_have_copy() -> String {
     format!(

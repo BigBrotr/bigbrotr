@@ -203,21 +203,16 @@ fn drop_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
             vec![tables.to_owned()],
         ],
     );
-    // What stays of a month is counted, and its bytes are not.
-    let about = match doc.what == "months" && !doc.months.is_empty() {
-        true => "about ",
-        false => "",
-    };
     s.row(
         "frees",
-        &[vec![format!("{about}{} at once", disk_size(doc.bytes))]],
+        &[vec![format!("{} at once", disk_size(doc.bytes))]],
     );
     if !doc.months.is_empty() {
         let mut keeps = Vec::new();
         if doc.what == "months" {
             keeps.extend([
-                vec!["the newest profile, contact list and relay list of each author,".to_owned()],
-                vec!["and the requests to delete or to vanish that name one;".to_owned()],
+                vec!["every profile, contact list and relay list,".to_owned()],
+                vec!["and every request to delete or to vanish;".to_owned()],
             ]);
         }
         keeps.push(vec![

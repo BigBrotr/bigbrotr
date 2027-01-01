@@ -251,13 +251,18 @@ fn tables_of_a_step_are_no_growth() {
     assert_eq!(disk::table_bytes(&[&stay[..], &step].concat()), 60 * GB);
 }
 
-// Property: `"auto"` is max(10 GB, 1.2 × the largest partition of a record table); a derived table's partition does
-// not count; a partition that grows between two ticks moves the guards at the second.
-// Source of truth: docs/spec/flow.md#disk (the 150 GB column of its table: 180, 240, 300 GB), docs/spec/config.md
-// (a month of 25.7 GB gives about 31 GB, the history guard about 52 GB), the 10 GB floor (start value).
+// Property: `"auto"` is max(10 GB, 1.2 × the largest month of a record table); a derived table's partition does not
+// count, nor the one of the kinds that stand apart, which grows with the whole record; a partition that grows between
+// two ticks moves the guards at the second. Source of truth: docs/spec/flow.md#disk (the 150 GB column of its table:
+// 180, 240, 300 GB), docs/spec/config.md (a month of 25.7 GB gives about 31 GB, the history guard about 52 GB), the 10
+// GB floor (start value).
 #[test]
 fn auto_value() {
     let mb = 1_000_000;
+    let standing = PartitionSize {
+        partition: "2".to_owned(),
+        ..partition("events", 500 * GB, true)
+    };
     // (partitions, disk_free_min; bytes)
     let cases = [
         (vec![], 10 * GB),
@@ -276,6 +281,7 @@ fn auto_value() {
             vec![
                 partition("events", 100 * GB, true),
                 partition("tags", 500 * GB, false),
+                standing,
             ],
             120 * GB,
         ),

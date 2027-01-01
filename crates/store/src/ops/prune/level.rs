@@ -6,8 +6,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Beside, Copied, Lock, Month, Plan, Poorer, Stop, delete_marked, freed, room, window};
+use super::{Beside, Copied, Lock, Month, Plan, Poorer, Stop, delete_marked, freed, room};
 use crate::ops::{PER_PARTITION, bulk};
+use crate::partition::only;
 use crate::pg::rows::repeats::Table;
 use crate::writer::Rewrite;
 use crate::{Error, Store, ch_error};
@@ -147,13 +148,13 @@ pub(super) async fn next(
     step: u8,
     copied: &Copied,
 ) -> Result<Option<u32>, Error> {
-    let uncopied = |p| rewrite.uncopied(&window(p), copied.has(p));
+    let uncopied = |p| rewrite.uncopied(&only(p), copied.has(p));
     if step < 2
         && let Some(&p) = left(store, rewrite, uncopied).await?.first()
     {
         return Ok(Some(p));
     }
-    Ok(left(store, rewrite, |p| rewrite.copied(&window(p)))
+    Ok(left(store, rewrite, |p| rewrite.copied(&only(p)))
         .await?
         .first()
         .copied())
@@ -170,7 +171,7 @@ pub(super) async fn insert(
     copied: &mut Copied,
 ) -> Result<(), Stop> {
     for p in left(store, rewrite, |p| {
-        rewrite.uncopied(&window(p), copied.has(p))
+        rewrite.uncopied(&only(p), copied.has(p))
     })
     .await?
     {
@@ -201,13 +202,13 @@ pub(super) async fn delete(store: &Store, lock: &Lock, rewrite: Rewrite) -> Resu
 
 async fn delete_copied(store: &Store, lock: &Lock, rewrite: Rewrite) -> Result<u64, Stop> {
     let mut deleted = 0;
-    for p in left(store, rewrite, |p| rewrite.copied(&window(p))).await? {
+    for p in left(store, rewrite, |p| rewrite.copied(&only(p))).await? {
         room::check(store, "events", p, None).await?;
         deleted += delete_marked(
             store,
             lock,
             Table::Events,
-            &rewrite.copied(&window(p)),
+            &rewrite.copied(&only(p)),
             "id",
             Beside::Collect,
         )
@@ -224,21 +225,13 @@ pub(super) async fn months(store: &Store, rewrite: Rewrite) -> Result<Vec<u32>, 
 #[cfg(test)]
 mod tests {
     use crate::calendar::Month;
-    use crate::ops::prune::{Poorer, window};
+    use crate::ops::prune::Poorer;
     use crate::writer::Rewrite;
 
-    // Property: the window of a partition holds exactly its created_at: before 2020, from 2040, or the month, and the
-    // rows of `--to meta` are those of the two richer levels. Source of truth: the partition expression of
-    // docs/spec/data.md#events (1577836800 = 2020-01-01, 2208988800 = 2040-01-01, 1730419200 = 2024-11-01 and
-    // 1733011200 = 2024-12-01, `date -u -d <day> +%s`) and docs/spec/data.md#levels.
+    // Property: `--to meta` takes the rows of the two richer levels, and with `--before` only those of the months before.
+    // Source of truth: docs/spec/data.md#levels, and 2025-01-01 by `date -u +%s`.
     #[test]
-    fn windows_and_levels() {
-        assert_eq!(window(0), "created_at < 1577836800");
-        assert_eq!(window(1), "created_at >= 2208988800");
-        assert_eq!(
-            window(202_411),
-            "created_at >= 1730419200 AND created_at < 1733011200"
-        );
+    fn the_rows_above_a_level() {
         let meta = Rewrite {
             kind: 4,
             to: Poorer::Meta,

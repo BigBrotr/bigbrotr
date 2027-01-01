@@ -15,14 +15,12 @@ WITH
     WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}))
 SELECT kind, pubkey, created_at, id, level, tags, d, fi,
        if(x = 0, toDateTime64(toDate(fi) + 1, 3, 'UTC'), fs) AS arrival,
-       has({removed_ev:Array(UInt32)},
-           multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
-                   toYYYYMM(toDateTime(least(created_at, 4294967295))))) AS readded,
+       has({removed_ev:Array(UInt32)}, part) AS readded,
        facets
 FROM (
   SELECT e.*, a.x AS x, a.fs AS fs
   FROM (
-    SELECT kind, pubkey, created_at, id, level, tags, d, facets, insert_day AS fi FROM day_bodies
+    SELECT kind, pubkey, created_at, id, level, tags, d, facets, part, insert_day AS fi FROM day_bodies
     WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
       AND insert_day >= {d1:UInt16} AND (created_at, id) NOT IN more) AS e
   LEFT JOIN arrivals AS a ON a.created_at = e.created_at AND a.id = e.id AND a.x = e.fi
@@ -31,7 +29,7 @@ FROM (
   FROM (
     SELECT kind, pubkey, created_at, id, argMax(b.level, ver) AS level,
            argMax(b.tags, ver) AS tags, argMax(b.d, ver) AS d, argMax(b.facets, ver) AS facets,
-           min(insert_day) AS fi
+           any(part) AS part, min(insert_day) AS fi
     FROM day_bodies AS b
     WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
       AND (created_at, id) IN more

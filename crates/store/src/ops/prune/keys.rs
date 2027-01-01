@@ -7,14 +7,14 @@
 use bigbrotr_core::{EventId, PubKey};
 use serde::{Deserialize, Serialize};
 
-use super::{
-    Beside, COPIES, Form, Lock, Month, Plan, Run, Stop, delete_marked, freed, npub, room, window,
-};
+use super::{Beside, COPIES, Form, Lock, Month, Plan, Run, Stop, delete_marked, freed, npub, room};
 use crate::locator::Locator;
 use crate::locator::{Incomplete, Look};
 use crate::migrations::Target;
 use crate::ops::bulk;
+use crate::partition::only;
 use crate::pg::rows::repeats::Table;
+use crate::writer::doubt::in_one_go;
 use crate::{Error, Store, ch_error};
 
 /// Which events a form by key removes.
@@ -117,12 +117,12 @@ impl Select {
     }
 }
 
-/// The keys of the run `id` with a `created_at` of the partition `p`, as a filter of `events` and of what points to
+/// The keys of the run `id` in the partition `p`, as a filter of `events` and of what points to
 /// them.
 pub(super) fn keys(id: u64, p: u32) -> String {
     format!(
         "(created_at, id) IN (SELECT created_at, id FROM prune_keys WHERE run = {id} AND {})",
-        window(p)
+        only(p)
     )
 }
 
@@ -263,12 +263,9 @@ pub(super) async fn waits(store: &Store, run: &Run) -> Result<bool, Error> {
 pub(super) async fn write(store: &Store, lock: &Lock, id: u64, select: Select) -> Result<(), Stop> {
     lock.prove().await?;
     let before = look(store, select).await?;
-    bulk::limited(store.clickhouse())
-        .query(&format!(
-            "INSERT INTO prune_keys (run, kind, pubkey, created_at, id) \
-             SELECT {id}, kind, pubkey, created_at, id FROM events WHERE {}",
-            select.find()
-        ))
+    let ch = bulk::limited(store.clickhouse());
+    let keys = format!("SELECT {id}, {KEY} FROM events WHERE {}", select.find());
+    in_one_go(ch.query(&format!("INSERT INTO prune_keys {COLUMNS} {keys}")))
         .execute()
         .await
         .map_err(ch_error("write the keys of the prune"))?;
@@ -296,7 +293,7 @@ impl Rows {
         partitions: &[u32],
         filter: impl Fn(u32) -> String,
     ) -> Rows {
-        let of = |&p: &u32| (p, format!("{} AND {}", window(p), filter(p)));
+        let of = |&p: &u32| (p, format!("{} AND {}", only(p), filter(p)));
         Rows {
             table,
             key,
@@ -381,7 +378,7 @@ fn event_rows(id: u64, months: &[u32]) -> Rows {
         format!(
             "(kind, pubkey, created_at, id) IN \
              (SELECT kind, pubkey, created_at, id FROM prune_keys WHERE run = {id} AND {})",
-            window(p)
+            only(p)
         )
     })
 }
@@ -444,16 +441,16 @@ pub(super) async fn gone(store: &Store, table: &'static str, filter: &str) -> Re
     Ok(())
 }
 
-/// The partition of `events` and `COPIES` that holds a `created_at` (docs/spec/data.md#partitions), as SQL.
-pub(super) const PARTITION: &str = "toUInt32(multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1, \
-                                    toYYYYMM(toDateTime(least(created_at, 4294967295)))))";
+/// The columns of `prune_keys`, and what a row of `events` gives those after `run`.
+pub(crate) const COLUMNS: &str = "(run, part, kind, pubkey, created_at, id)";
+pub(crate) const KEY: &str = "toUInt32(_partition_id), kind, pubkey, created_at, id";
 
 /// The partitions of the keys of the run `id`, for the rebuild jobs of the locators.
 pub(super) async fn months(store: &Store, id: u64) -> Result<Vec<u32>, Error> {
     bulk::limited(store.clickhouse())
-        .query(&format!(
-            "SELECT DISTINCT {PARTITION} AS p FROM prune_keys WHERE run = ? ORDER BY p"
-        ))
+        .query(
+            "SELECT DISTINCT toUInt32(_partition_id) AS p FROM prune_keys WHERE run = ? ORDER BY p",
+        )
         .bind(id)
         .fetch_all()
         .await

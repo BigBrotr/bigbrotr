@@ -249,7 +249,7 @@ pub(crate) struct Disk {
     /// The same two of the text index beside the record; 0 with search off, or with no bytes of text in the seed list.
     pub(crate) index_month: u64,
     pub(crate) index_history: u64,
-    /// The free space at which inserts are refused and the one at which history stops, when the largest partition is a
+    /// The free space at which inserts are refused and the one at which history stops, when the largest month is a
     /// month of these events. A percent of the volume counts as `"auto"`: the volume is not known here.
     pub(crate) refuse: u64,
     pub(crate) guard: u64,
@@ -484,7 +484,7 @@ fn events_since(seeds: &Seeds, load: &Load, config: &Config, today: Date) -> u64
 
 fn present_events(seeds: &Seeds, load: &Load, config: &Config, today: Date) -> u64 {
     let is_asked = matches!(config.asks(today), Window::From(_));
-    if !is_asked || config.kinds.policy().present().is_empty() {
+    if !is_asked || config.kinds.policy().below_since().is_empty() {
         return 0;
     }
     let all = all_history(seeds, load);

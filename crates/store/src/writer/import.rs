@@ -21,11 +21,11 @@ use super::{
     by_author_rows, by_time_rows, content_len, copied_ids, id_index_rows, insert_client,
     level_value, registry_rows, row_bytes, send, tag_rows,
 };
-use crate::calendar::partition;
 use crate::chain::{Clock, RETRY_FIRST, Wall, again};
 use crate::dedupe::fallback::{self, Key, Stored};
 use crate::disk_sync::{DiskSync, Since};
 use crate::ops::prune::Poorer;
+use crate::partition::partition;
 use crate::pg::lock::{self, JobLock};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::{batch, repeats, richer};
@@ -241,10 +241,10 @@ impl Epoch {
         count(self.bodies.iter().filter(new).count())
     }
 
-    /// The keys of the bodies, by month: a release of the cut block reads each month for itself.
+    /// The keys of the bodies, by partition: a release of the cut block reads each one for itself.
     fn keys(&self) -> Vec<Key> {
         let mut keys: Vec<Key> = self.bodies.iter().map(|b| b.row.key()).collect();
-        keys.sort_unstable_by_key(|key| (partition(key.created_at), *key));
+        keys.sort_unstable_by_key(|key| (partition(key.kind, key.created_at), *key));
         keys
     }
 }

@@ -8,7 +8,9 @@ use crate::calendar::Month;
 #[cfg(feature = "testkit")]
 use crate::ch_error;
 use crate::ops::PER_PARTITION;
-use crate::ops::prune::{Poorer, window};
+use crate::ops::prune::Poorer;
+use crate::ops::prune::keys::{COLUMNS, KEY};
+use crate::partition::only;
 use crate::{Error, Store};
 
 /// Writes the `meta` row of the stored event `id` with `lowered = 1` and its `insert_day`, as a mark leaves it
@@ -38,8 +40,7 @@ pub(crate) async fn lower_to(
     let ids: Vec<String> = ids.iter().map(|id| hex::encode(id.0)).collect();
     let run = u64::MAX;
     ch.query(&format!(
-        "INSERT INTO prune_keys (run, kind, pubkey, created_at, id) \
-         SELECT DISTINCT {run}, kind, pubkey, created_at, id FROM events WHERE has(?, lower(hex(id)))"
+        "INSERT INTO prune_keys {COLUMNS} SELECT DISTINCT {run}, {KEY} FROM events WHERE has(?, lower(hex(id)))"
     ))
     .bind(&ids)
     .execute()
@@ -52,7 +53,7 @@ pub(crate) async fn lower_to(
         .await
         .map_err(ch_error(at))?;
     for p in partitions {
-        Lowering { run, to }.copy(store, &window(p), true).await?;
+        Lowering { run, to }.copy(store, &only(p), true).await?;
     }
     ch.query(&format!("DELETE FROM prune_keys WHERE run = {run}"))
         .execute()
@@ -186,7 +187,7 @@ impl Rewrite {
     ) -> Result<(), Error> {
         let to = self.to.as_str();
         let level = format!("'{to}'");
-        let filter = self.uncopied(&window(partition), trusts);
+        let filter = self.uncopied(&only(partition), trusts);
         let at = format!("write the {to} rows of kind {}", self.kind);
         copy_rows(store, self.to, &level, "lowered", &filter, at).await
     }

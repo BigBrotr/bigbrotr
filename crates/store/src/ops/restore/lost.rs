@@ -1,12 +1,14 @@
-//! What a damaged backup costs a restore (docs/spec/deploy.md#damaged-backup). A month that is damaged costs
-//! that month: the newest older piece of it that passes stands in its place, else it stays empty, and the record says
-//! nothing of it any more that it cannot prove (`settle`). A table with no month has no such way: the restore stops
+//! What a damaged backup costs a restore (docs/spec/deploy.md#damaged-backup). A partition that is damaged costs that
+//! partition: the newest older piece of it that passes stands in its place, else it stays empty, and the record says
+//! nothing of it any more that it cannot prove (`settle`). A table with one partition has no such way: the restore stops
 //! (`hopeless`).
 
 use std::collections::BTreeSet;
 
-use bigbrotr_core::clock;
+use bigbrotr_core::policy::STANDING;
 use bigbrotr_core::reading::Reason;
+use bigbrotr_core::time::Partition;
+use bigbrotr_core::{Kind, KindRuns, clock};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -18,16 +20,16 @@ use super::super::backup::verify::NO_DROP_LIMIT;
 use super::super::must_have_copy;
 use super::super::prune::kept;
 use super::command;
-use crate::calendar::{BEFORE_2020, FROM_2040, partition_bounds, partition_words};
 use crate::client::Client;
+use crate::partition::{self, OF_STANDING, only};
 use crate::pg::rows::backup_proof::{self, Outcome, Proof};
 use crate::{Error, Store, ch_error, pg_error};
 
 /// The partition of a table with no `PARTITION BY`.
 pub(crate) const WHOLE: &str = "all";
 
-/// The tables whose partition is a month of `created_at` and that name an event: a row of them without its body would
-/// say of an event that it is here.
+/// The tables with the partitions of `events` that name an event: a row of them without its body would say of an event
+/// that it is here.
 const OF_AN_EVENT: [&str; 2] = ["copy_changes", "prune_kept"];
 
 /// One part of the record that the backup does not give back as it was written.
@@ -36,7 +38,7 @@ pub struct Damaged {
     pub table: String,
     /// The name of the partition, as the manifest has it.
     pub partition: String,
-    /// The partition in words: `March 2026`, `before 2020`.
+    /// The partition in words: `March 2026`, `before 2020`, `kinds 0, 3, 5, 62 and 10002`.
     pub name: String,
     /// What the target lacks, or the step that failed: `file`, `restore`, `count`, `checksum`, with what it found.
     pub detail: String,
@@ -47,7 +49,7 @@ pub struct Damaged {
 /// A partition in words.
 pub(crate) fn words(partition: &str) -> String {
     match partition.parse() {
-        Ok(value) => partition_words(value),
+        Ok(p) => partition::words(p),
         Err(_) => partition.to_owned(),
     }
 }
@@ -158,13 +160,13 @@ pub(super) async fn missing_whole(
 /// Makes the restored record say only what it can prove once the parts `damaged` of the backup `m` are replaced or empty,
 /// before `reconcile` reads it:
 ///
-/// 1. a month whose tables come from two backups holds what a prune between the two left: an event of an older piece with
+/// 1. a partition whose tables come from two backups holds what a prune between the two left: an event of an older piece with
 ///    no copy in the newer ones is a removed one, and goes again;
 /// 2. no row names an event whose body is gone, and no journal of a cut epoch brings such a copy back at the next
 ///    start of collect;
 /// 3. an event that lost its copies stays, named in `prune_kept`: a relay may have deleted it since;
-/// 4. the month proves nothing: no reading holds a second of it, so an answer says "unknown", never "absent", and collect
-///    reads it again from each relay (`forget`);
+/// 4. the partition proves nothing: no reading holds a second of a month, or asked a kind of `STANDING`, so an answer says
+///    "unknown", never "absent", and collect reads it again from each relay (`forget`);
 /// 5. the proof of each damaged piece failed, so the next backup copies that partition whole.
 pub(super) async fn settle(
     store: &Store,
@@ -172,19 +174,19 @@ pub(super) async fn settle(
     m: &Manifest,
     damaged: &[Damaged],
 ) -> Result<(), Error> {
-    let months = |tables: &[&str]| -> BTreeSet<u32> {
+    let partitions = |tables: &[&str]| -> BTreeSet<u32> {
         let of = damaged
             .iter()
             .filter(|d| tables.contains(&d.table.as_str()));
         of.filter_map(|d| d.partition.parse().ok()).collect()
     };
-    let (bodies, copies) = (months(&["events"]), months(&["copy_changes", "prune_kept"]));
-    for &month in bodies.difference(&copies) {
-        remove_without_copy(store, month).await?;
+    let (bodies, copies) = (partitions(&["events"]), partitions(&OF_AN_EVENT));
+    for &p in bodies.difference(&copies) {
+        remove_without_copy(store, p).await?;
     }
-    for month in months(&["events"]).union(&months(&OF_AN_EVENT)) {
+    for &p in bodies.union(&copies) {
         for table in OF_AN_EVENT {
-            remove_without_body(store, table, *month).await?;
+            remove_without_body(store, table, p).await?;
         }
     }
     if !bodies.is_empty() {
@@ -192,11 +194,11 @@ pub(super) async fn settle(
             .await
             .map_err(pg_error("empty the journal of the cut epochs"))?;
     }
-    for month in copies {
-        name_without_copy(store, month).await?;
+    for p in copies {
+        name_without_copy(store, p).await?;
     }
-    for month in months(&["events", "copy_changes"]) {
-        forget(store, month).await?;
+    for p in partitions(&["events", "copy_changes"]) {
+        forget(store, p).await?;
     }
     for d in damaged {
         let piece = m
@@ -221,72 +223,81 @@ pub(super) async fn settle(
     Ok(())
 }
 
-/// The filters on `created_at` that part the partition `month` into pieces whose keys fit in memory: a day of a month; the
-/// two that are no month hold few rows, as one.
-fn days(month: u32) -> Vec<String> {
+/// The rows of the partition `p` in pieces whose keys fit in memory, as filters of a table that has the partitions of
+/// `events`: a day of a month; a month of the one that has all times; the two that are no month hold few rows, as one.
+fn pieces(p: u32) -> Vec<String> {
     const DAY: u64 = 86_400;
-    let (from, to) = partition_bounds(month);
-    let window = |from: u64, to: u64| format!("created_at >= {from} AND created_at < {to}");
-    match month {
-        BEFORE_2020 | FROM_2040 => vec![window(from, to)],
-        _ => (0..(to - from) / DAY)
-            .map(|day| window(from + day * DAY, from + (day + 1) * DAY))
+    let of_time = |(first, last): (u64, u64)| {
+        format!("{} AND created_at BETWEEN {first} AND {last}", only(p))
+    };
+    if p == OF_STANDING {
+        let months = Partition::all().map(|month| of_time(month.seconds().into_inner()));
+        return months.collect();
+    }
+    match partition::month(p) {
+        None => vec![only(p)],
+        Some(month) => (month.start_s()..month.next().start_s())
+            .step_by(86_400)
+            .map(|day| of_time((day, day + DAY - 1)))
             .collect(),
     }
 }
 
-/// Deletes the rows of `table` in the partition `month` whose event has no body, a day at a time; the whole partition when
-/// the month has no event.
-async fn remove_without_body(store: &Store, table: &str, month: u32) -> Result<(), Error> {
+/// Deletes the rows of `table` in the partition `p` whose event has no body, a piece at a time; the whole partition when
+/// it has no event.
+async fn remove_without_body(store: &Store, table: &str, p: u32) -> Result<(), Error> {
     let ch = store.clickhouse();
     let event: Option<u8> = ch
-        .query("SELECT 1 FROM events WHERE _partition_id = ? LIMIT 1")
-        .bind(month.to_string())
+        .query(&format!("SELECT 1 FROM events WHERE {} LIMIT 1", only(p)))
         .fetch_optional()
         .await
-        .map_err(ch_error("look for an event of the month"))?;
+        .map_err(ch_error("look for an event of the partition"))?;
     if event.is_none() {
-        return empty(ch, table, &month.to_string()).await;
+        return empty(ch, table, &p.to_string()).await;
     }
-    for day in days(month) {
+    for piece in pieces(p) {
         let gone = format!(
-            "{day} AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {day})"
+            "{piece} AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {piece})"
         );
-        delete(ch, table, month, &gone).await?;
+        delete(ch, table, p, &gone).await?;
     }
     Ok(())
 }
 
-/// Deletes the events of the partition `month` that have no copy and no other reason for it, a day at a time.
-async fn remove_without_copy(store: &Store, month: u32) -> Result<(), Error> {
-    for day in days(month) {
-        delete(store.clickhouse(), "events", month, &without_copy(&day)).await?;
+/// Deletes the events of the partition `p` that have no copy and no other reason for it, a piece at a time.
+async fn remove_without_copy(store: &Store, p: u32) -> Result<(), Error> {
+    for piece in pieces(p) {
+        delete(store.clickhouse(), "events", p, &without_copy(&piece)).await?;
     }
     Ok(())
 }
 
-/// Deletes the rows `gone` of the partition `month` of `table`; no row, no statement that writes.
-async fn delete(ch: &Client, table: &str, month: u32, gone: &str) -> Result<(), Error> {
-    let at = || ch_error(format!("remove the rows of {table} that the month lost"));
+/// Deletes the rows `gone` of the partition `p` of `table`; no row, no statement that writes.
+async fn delete(ch: &Client, table: &str, p: u32, gone: &str) -> Result<(), Error> {
+    let at = || {
+        ch_error(format!(
+            "remove the rows of {table} that the partition lost"
+        ))
+    };
     let row: Option<u8> = ch
         .query(&format!("SELECT 1 FROM {table} WHERE {gone} LIMIT 1"))
         .fetch_optional()
         .await
         .map_err(at())?;
     if row.is_some() {
-        let sql = format!("DELETE FROM {table} IN PARTITION ID '{month}' WHERE {gone}");
+        let sql = format!("DELETE FROM {table} IN PARTITION ID '{p}' WHERE {gone}");
         ch.query(&sql).execute().await.map_err(at())?;
     }
     Ok(())
 }
 
-/// The events of `day`, a filter on `created_at`, that have no copy and no other reason for it
-/// (docs/spec/data.md#prune-kept), as a filter of `events`.
-fn without_copy(day: &str) -> String {
+/// The events of `piece` that have no copy and no other reason for it (docs/spec/data.md#prune-kept), as a filter of
+/// `events`.
+fn without_copy(piece: &str) -> String {
     format!(
-        "{day} AND {} AND {} AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes WHERE {day})",
+        "{piece} AND {} AND {} AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes WHERE {piece})",
         must_have_copy(),
-        kept::unnamed(day)
+        kept::unnamed(piece)
     )
 }
 
@@ -300,12 +311,13 @@ pub(crate) async fn empty(ch: &Client, table: &str, partition: &str) -> Result<(
     .map_err(ch_error(format!("empty {table}/{partition}")))
 }
 
-/// Names in `prune_kept` the events of the partition `month` that have no copy now.
-async fn name_without_copy(store: &Store, month: u32) -> Result<(), Error> {
-    for day in days(month) {
+/// Names in `prune_kept` the events of the partition `p` that have no copy now.
+async fn name_without_copy(store: &Store, p: u32) -> Result<(), Error> {
+    for piece in pieces(p) {
         let sql = format!(
-            "INSERT INTO prune_kept (insert_day, created_at, id) SELECT DISTINCT insert_day, created_at, id FROM events WHERE {}",
-            without_copy(&day)
+            "INSERT INTO prune_kept (part, insert_day, created_at, id) \
+             SELECT DISTINCT {p}, insert_day, created_at, id FROM events WHERE {}",
+            without_copy(&piece)
         );
         let named = store.clickhouse().query(&sql).execute().await;
         named.map_err(ch_error("name the events that lost their copies"))?;
@@ -313,22 +325,51 @@ async fn name_without_copy(store: &Store, month: u32) -> Result<(), Error> {
     Ok(())
 }
 
-/// Takes `month` out of what the readings looked at: a time that no reading holds is due by itself. A reading of the past
-/// keeps the part above the month, or the one below it when it has none above; one of live is parted around it. So less is
-/// claimed than was read, never more. A second run finds nothing to do, or the same rows.
-async fn forget(store: &Store, month: u32) -> Result<(), Error> {
-    for sql in forgetting(month) {
+/// Takes the partition `p` out of what the readings looked at, so less is claimed than was read, never more. A second run
+/// finds nothing to do, or the same rows.
+async fn forget(store: &Store, p: u32) -> Result<(), Error> {
+    let statements = match Partition::new(p) {
+        Some(month) => forgetting(month).to_vec(),
+        None => forgetting_kinds().to_vec(),
+    };
+    for sql in statements {
         let done = store.clickhouse().query(&sql).execute().await;
-        done.map_err(ch_error("take the damaged month out of the readings"))?;
+        done.map_err(ch_error("take the damaged partition out of the readings"))?;
     }
     Ok(())
 }
 
-/// The statements of `forget`: after a stop behind any of them, all of them again end in the same rows.
-fn forgetting(month: u32) -> [String; 4] {
+/// The statements of `forget` for the partition of `STANDING`: no reading asked these kinds, and of the others each one
+/// says what it said. One that asked no other kind goes.
+fn forgetting_kinds() -> [String; 2] {
+    let others = (0..=u16::MAX).map(Kind).filter(|k| !STANDING.contains(k));
+    let others: KindRuns = others.collect();
+    let others: Vec<(u16, u16)> = others.runs().iter().map(|&[a, b]| (a, b)).collect();
+    let kinds = format!(
+        "arrayFilter(run -> run.1 <= run.2, arrayFlatten(arrayMap( \
+           asked -> arrayMap(other -> (greatest(asked.1, other.1), least(asked.2, other.2)), {others:?}), kinds)))"
+    );
+    let asked = STANDING.map(|k| format!("(run.1 <= {0} AND run.2 >= {0})", k.0));
+    let asked = format!("arrayExists(run -> {}, kinds)", asked.join(" OR "));
+    [
+        format!(
+            "ALTER TABLE readings DELETE WHERE {asked} AND empty({kinds}) SETTINGS mutations_sync = 2"
+        ),
+        format!(
+            "ALTER TABLE readings UPDATE kinds = CAST({kinds}, 'Array(Tuple(UInt16, UInt16))') WHERE {asked} \
+             SETTINGS mutations_sync = 2"
+        ),
+    ]
+}
+
+/// The statements of `forget` for a month, or for the time before the first or after the last one: a time that no reading
+/// holds is due by itself. A reading of the past keeps the part above the month, or the one below it when it has none
+/// above; one of live is parted around it. After a stop behind any of them, all of them again end in the same rows.
+fn forgetting(month: Partition) -> [String; 4] {
     // The last second that a `DateTime64(3)` holds; the last partition has no end.
     const LAST: u64 = 10_413_791_999;
-    let (from, to) = partition_bounds(month);
+    let (from, last) = month.seconds().into_inner();
+    let to = last.saturating_add(1);
     let instant = |s: u64| format!("fromUnixTimestamp64Milli({}, 'UTC')", s.min(LAST) * 1_000);
     let (from_at, to_at) = (instant(from), instant(to));
     let lost = Reason::Lost.word();

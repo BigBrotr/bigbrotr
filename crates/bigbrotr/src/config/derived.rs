@@ -173,7 +173,7 @@ fn clock(text: &str) -> Option<i64> {
 /// `disk_free_min` as written: `"auto"`, a size, or a percent of the volume (docs/spec/config.md#resources).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DiskFreeMin {
-    /// max(10 GB, 1.2 × the largest record partition), computed again at each governor tick; before the first
+    /// max(10 GB, 1.2 × the largest month of the record), computed again at each governor tick; before the first
     /// partition, the floor.
     Auto,
     Bytes(u64),

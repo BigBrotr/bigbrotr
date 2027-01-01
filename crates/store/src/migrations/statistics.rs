@@ -15,6 +15,7 @@ use crate::client::Client;
 use crate::disk::OF_A_STEP;
 use crate::ops::prune::statistics::copies;
 use crate::ops::rebuild::{self, Left};
+use crate::partition;
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::{derived, job};
 use crate::problem::OLD_RELEASE;
@@ -179,7 +180,7 @@ pub(super) async fn check(
             continue;
         }
         let months: Vec<String> = (copies(store, &table).await?.iter())
-            .map(|copy| rebuild::shown(&copy.month.to_string()))
+            .map(|copy| partition::name(copy.month))
             .collect();
         let months = match months.as_slice() {
             [first, .., last] => format!("{} months, {first} to {last}", months.len()),

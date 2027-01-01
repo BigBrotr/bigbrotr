@@ -45,16 +45,6 @@ impl Session {
     fn start(&self) -> String {
         format!("copy:{}:", self.installation.database)
     }
-
-    /// Sends `query`, which writes stored rows again, with an id, after a proof that the session holds the lock. An error
-    /// is one of the step `at`.
-    async fn send(&self, at: &str, query: Query) -> Result<(), Error> {
-        self.lock.prove(at).await?;
-        let n = self.sent.fetch_add(1, Ordering::Relaxed);
-        let id = format!("{}{}:{n}{}", self.start(), self.id, self.installation.end());
-        let sent = query.with_setting("query_id", id).execute().await;
-        sent.map_err(|e| self.installation.error(at, e))
-    }
 }
 
 /// The right to write stored rows again, until it goes: no row is removed meanwhile. A removal waits for it, so it is held
@@ -89,8 +79,16 @@ impl CopyDoor {
         &self.0.lock.pg
     }
 
+    /// Sends `query`, which writes stored rows again, with an id, after a proof that the session holds the lock. An error
+    /// is one of the step `at`.
     pub(crate) async fn send(&self, at: &str, query: Query) -> Result<(), Error> {
-        self.0.send(at, query).await
+        let session = &self.0;
+        session.lock.prove(at).await?;
+        let n = session.sent.fetch_add(1, Ordering::Relaxed);
+        let (start, end) = (session.start(), session.installation.end());
+        let id = format!("{start}{}:{n}{end}", session.id);
+        let sent = query.with_setting("query_id", id).execute().await;
+        sent.map_err(|e| session.installation.error(at, e))
     }
 }
 
@@ -128,11 +126,6 @@ impl RemovalDoor {
         let done = done?;
         held?;
         Ok(done)
-    }
-
-    /// Sends a removal that also writes stored rows again, inside `alone`: a partition that takes the place of another one.
-    pub(crate) async fn send(&self, at: &str, query: Query) -> Result<(), Error> {
-        self.session.send(at, query).await
     }
 
     /// Takes the lock alone while no copy runs. It never waits for a copy in the queue of the lock or with the lock in hand:

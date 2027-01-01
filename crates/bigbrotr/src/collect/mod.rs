@@ -39,9 +39,8 @@ use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::{CollectRelays, ProblemType, Provenance};
 use bigbrotr_core::path::collect_gap;
 use bigbrotr_core::permit::Pool;
-use bigbrotr_core::policy::BELOW_SINCE;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{Kind, KindPolicy, KindRuns, Level, RelayId, clock};
+use bigbrotr_core::{KindPolicy, KindRuns, RelayId, clock};
 use bigbrotr_net::actor::{self, Fingerprints, Limits, Shared, status as net_status};
 use bigbrotr_net::addr::{Clock, Part, Table, TokioClock};
 use bigbrotr_net::auth::Identity;
@@ -208,12 +207,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         auth: config.auth,
         provenance: config.provenance,
     };
-    let kept = |kinds: &[Kind]| -> Vec<Kind> {
-        let kept = kinds.iter().copied();
-        kept.filter(|k| config.kinds.policy().level(*k) != Level::Skip)
-            .collect()
-    };
-    let present = kept(&BELOW_SINCE);
+    let present = config.kinds.policy().below_since();
     let setup = history::Setup {
         since,
         keep: config.keep.clone(),

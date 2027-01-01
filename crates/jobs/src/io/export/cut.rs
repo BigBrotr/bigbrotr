@@ -3,6 +3,7 @@
 
 use bigbrotr_core::doc::FirstCount;
 use bigbrotr_core::time::at_second;
+use bigbrotr_store::partition;
 
 use crate::io::Error;
 use crate::io::time::date;
@@ -92,7 +93,7 @@ pub(super) async fn prunes(job: Job<'_>, last: u64) -> Result<(u64, Option<Strin
         return Ok((0, None));
     };
     let months: Vec<u32> = serde_json::from_str(&arg).unwrap_or_default();
-    let name = |month: &u32| super::month(&month.to_string()).map_or(arg.clone(), |m| m.0);
+    let name = |p: &u32| partition::name(*p);
     let arg = match &months[..] {
         [] => arg,
         [month] => name(month),

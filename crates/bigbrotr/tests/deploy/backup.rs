@@ -111,7 +111,7 @@ fn on_a_full_disk(release: &Release, target: &Target) {
     let insert = |month: u64, from: u64, rows: u64| {
         let id = "toFixedString(concat(sipHash128(number), sipHash128(number, 1)), 32)";
         events(&format!(
-            "INSERT INTO events (id, created_at) SELECT {id}, {month} + intDiv(number, 10) FROM numbers({from}, {rows}) \
+            "INSERT INTO events (kind, id, created_at) SELECT 1, {id}, {month} + intDiv(number, 10) FROM numbers({from}, {rows}) \
              SETTINGS max_block_size = 250000, min_insert_block_size_rows = 250000"
         ));
     };
@@ -263,8 +263,8 @@ fn a_damaged_file_ends_no_server() {
     // 40 months from 2021-01 on, 20 rows in each, in parts as an installation with search off has them: with the index
     // `search_text` in a part, its load reads `skp_idx.packed` first, at a place that catches the error.
     release.admin(
-        "INSERT INTO bigbrotr.events (id, created_at) \
-         SELECT toFixedString(concat(sipHash128(number), sipHash128(number, 1)), 32), \
+        "INSERT INTO bigbrotr.events (kind, id, created_at) \
+         SELECT 1, toFixedString(concat(sipHash128(number), sipHash128(number, 1)), 32), \
                 toUnixTimestamp(addMonths(toDateTime('2021-01-01 00:00:00', 'UTC'), number % 40)) + number \
          FROM numbers(800) SETTINGS exclude_materialize_skip_indexes_on_insert = 'search_text'",
     );
@@ -375,8 +375,8 @@ fn a_damaged_file_ends_no_server() {
 fn a_damaged_record_is_named() {
     let (release, folder) = to_a_folder();
     release.admin(
-        "INSERT INTO bigbrotr.events (id, created_at) \
-         SELECT toFixedString(concat(sipHash128(number), sipHash128(number, 1)), 32), \
+        "INSERT INTO bigbrotr.events (kind, id, created_at) \
+         SELECT 1, toFixedString(concat(sipHash128(number), sipHash128(number, 1)), 32), \
                 toUnixTimestamp(addMonths(toDateTime('2021-01-01 00:00:00', 'UTC'), number % 3)) + number \
          FROM numbers(3000)",
     );

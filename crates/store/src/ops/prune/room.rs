@@ -17,10 +17,11 @@
 //! that the steps rewrite. With none, the prune exits 1 (not enough disk: a retry with room goes on,
 //! docs/spec/cli.md#exit-codes), and a start leaves the row `running` and takes no pause for it.
 
-use super::{Copied, Form, Run, Stop, import, keys, level, marked, partition_name};
+use super::{Copied, Form, Run, Stop, import, keys, level, marked};
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk};
 use crate::ops::gigabytes;
+use crate::partition;
 use crate::pg::Again;
 use crate::pg::rows::governor as row;
 use crate::writer::Lowering;
@@ -136,7 +137,7 @@ async fn refusal(
     Ok(Room::read(store, table)
         .await?
         .refuses(bytes)
-        .map(|why| format!("{why}: partition {} of {table}", partition_name(p))))
+        .map(|why| format!("{why}: partition {} of {table}", partition::name(p))))
 }
 
 /// Before the write into partition `p` of `table`, of `rows` as in `refusal`: `Err(NoRoom)` unless it may start now.

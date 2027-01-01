@@ -973,7 +973,7 @@ WHERE (kind IN (0, 3) OR kind BETWEEN 10000 AND 19999
 GROUP BY kind, pubkey, d;
 ```
 
-The rules (winner, future rule, marks) are in [data.md#current-state](data.md#current-state). A version of a removed month can win, as the newest profile, contact list and relay list of an author outlive their month ([data.md#present-state](data.md#present-state)); `versions` counts it as `readded` does, not a second time. Questions: q-23, q-24, q-25 (also direct), q-26, q-29 (with `deletion`). Needs: any level. Measured: 20,993,745 winners (kind 0: 6,778,477; kind 3: 6,410,641; kind 10002: 1,879,050; addressable: 5,683,855) of 25,652,715 versions; 1.46 GB; 1.31 s per day; rebuild 70.1 s, 38.6 GB; kind 3 equal to the record over all time; latest kind 0 of 10,000 pubkeys 22–26 ms (direct 33–36 ms). Pass value: the latest kind 0 of one author reads in less than 20 ms (start value).
+The rules (winner, future rule, marks) are in [data.md#current-state](data.md#current-state). A version of a removed month that came again can win; `versions` does not count it a second time. Questions: q-23, q-24, q-25 (also direct), q-26, q-29 (with `deletion`). Needs: any level. Measured: 20,993,745 winners (kind 0: 6,778,477; kind 3: 6,410,641; kind 10002: 1,879,050; addressable: 5,683,855) of 25,652,715 versions; 1.46 GB; 1.31 s per day; rebuild 70.1 s, 38.6 GB; kind 3 equal to the record over all time; latest kind 0 of 10,000 pubkeys 22–26 ms (direct 33–36 ms). Pass value: the latest kind 0 of one author reads in less than 20 ms (start value).
 
 <a id="deletion"></a>
 ### deletion

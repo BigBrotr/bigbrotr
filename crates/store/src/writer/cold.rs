@@ -12,37 +12,41 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
+use bigbrotr_core::time::Partition;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Access, RelayId};
+use bigbrotr_core::{Access, Kind, RelayId};
 use tokio::sync::watch;
 
 use super::{
     Bodies, CHANGE_BYTES, ChangeRow, Epoch, Lane, Most, PresenceChange, ReadingRows, Writer,
 };
-use crate::calendar::{Month, partition};
+use crate::calendar::Month;
 use crate::count;
 use crate::dedupe::Seen;
+use crate::partition::{OF_STANDING, partition};
 
 /// A cold month goes out at this many rows in its larger table.
 const COLD_ROWS: usize = 8_192;
 /// Or when its first row has waited this long.
 const COLD_AGE_MS: i64 = 300_000;
 
-/// The months whose rows go out in every epoch.
+/// The partitions whose rows go out in every epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hot {
-    /// Every month.
+    /// Every one.
     Every,
-    /// The current and the previous month of the chain's clock.
+    /// The current and the previous month of the chain's clock, and the one of the kinds of `STANDING`, which has the new
+    /// events of these kinds too.
     Recent,
 }
 
 impl Hot {
     fn holds(self, month: u32, now_ms: i64) -> bool {
-        if self == Hot::Every {
+        if self == Hot::Every || month == OF_STANDING {
             return true;
         }
-        let current = partition(u64::try_from(now_ms.div_euclid(1_000)).unwrap_or(0));
+        let now = u64::try_from(now_ms.div_euclid(1_000)).unwrap_or(0);
+        let current = Partition::of(now).value();
         month == current || month == previous(current)
     }
 }
@@ -214,7 +218,7 @@ impl Cold {
             self.wait(row, Some(permit));
             return;
         }
-        let month = partition(a.event().created_at);
+        let month = partition(a.event().kind, a.event().created_at);
         if self.goes_open(open, month, now_ms) {
             let bytes = open.push_copy(&a, seen, stored);
             open.keep(permit, bytes);
@@ -240,7 +244,7 @@ impl Cold {
             self.wait(row, None);
             return;
         }
-        let month = partition(row.created_at);
+        let month = partition(Kind(row.kind), row.created_at);
         if self.goes_open(open, month, now_ms) {
             open.change(row);
             return;
@@ -518,7 +522,7 @@ impl Cold {
 
 #[cfg(test)]
 mod tests {
-    use super::{Hot, previous};
+    use super::{Hot, OF_STANDING, previous};
     use crate::testkit::TempDb;
 
     // Property: `previous` gives the partition of the month before, across a year and from the first month after
@@ -544,15 +548,25 @@ mod tests {
         }
     }
 
-    // Property: at a clock in December 2026 the hot months are 2026-12 and 2026-11; `Every` holds every month. Source
-    // of truth: docs/spec/flow.md#epoch, "Hot and cold months".
+    // Property: at a clock in December 2026 the hot partitions are 2026-12, 2026-11 and that of the kinds that stand
+    // apart, which gets events of now; `Every` holds every one. Source of truth: the two months, by hand.
     #[test]
     fn hot_months_case_table() {
         // 2026-12-10 00:00:00 UTC.
         let now = 1_796_860_800_000;
-        let months = [0, 1, 202_001, 202_512, 202_610, 202_611, 202_612, 202_701];
+        let months = [
+            0,
+            1,
+            OF_STANDING,
+            202_001,
+            202_512,
+            202_610,
+            202_611,
+            202_612,
+            202_701,
+        ];
         let hot = months.into_iter().filter(|&m| Hot::Recent.holds(m, now));
-        assert_eq!(hot.collect::<Vec<u32>>(), [202_611, 202_612]);
+        assert_eq!(hot.collect::<Vec<u32>>(), [OF_STANDING, 202_611, 202_612]);
         assert!(months.iter().all(|&m| Hot::Every.holds(m, now)));
     }
 }

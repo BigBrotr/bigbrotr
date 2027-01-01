@@ -27,6 +27,7 @@ pub mod lookup;
 pub mod metrics;
 pub mod migrations;
 pub mod ops;
+pub mod partition;
 pub mod periods;
 pub mod pg;
 pub mod presence;

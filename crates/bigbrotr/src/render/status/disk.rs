@@ -305,13 +305,13 @@ fn growth(doc: &DiskDoc) -> Vec<String> {
     facts
 }
 
-/// `disk_free_min = auto: 1.2 × the largest record partition (events/202705, 26 GB) = 31 GB`.
+/// `disk_free_min = auto: 1.2 × the largest month of the record (events/202705, 26 GB) = 31 GB`.
 fn setting(doc: &DiskDoc) -> String {
     let min = &doc.disk_free_min;
     let bytes = disk_size(min.bytes);
     let why = match (&min.largest_partition, min.setting.as_str()) {
         (Some(p), "auto") => format!(
-            "auto: 1.2 × the largest record partition ({}/{}, {}), 10 GB at least = {bytes}",
+            "auto: 1.2 × the largest month of the record ({}/{}, {}), 10 GB at least = {bytes}",
             inert(&p.table),
             inert(&p.partition),
             disk_size(p.bytes)

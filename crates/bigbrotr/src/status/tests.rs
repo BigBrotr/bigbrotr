@@ -1270,7 +1270,7 @@ pub(crate) fn auto_180(mut g: Governor) -> Governor {
     g
 }
 
-// Property: with `"auto"` in the file (the shipped example file) and a largest record partition of 150 GB, `status`
+// Property: with `"auto"` in the file (the shipped example file) and a largest month of 150 GB, `status`
 // shows the thresholds of the governor in the document, in `status disk` and in `status history`, never the 10 GB floor
 // of the file. The row counts whoever wrote it and however old it is: a fresh row, the row of a collect stopped a day
 // ago, and the row of a prune between two ticks of collect, with no `largest_partition` and no part of collect. The

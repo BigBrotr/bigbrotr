@@ -15,6 +15,7 @@ use crate::dedupe::fallback::{self, Key};
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk, Turns};
 use crate::locator::Locator;
+use crate::partition;
 use crate::pg::Again;
 use crate::pg::rows::derived::{self, Derived, State};
 use crate::pg::rows::open_epoch;
@@ -294,7 +295,7 @@ pub struct RebuildDoc {
 /// One month read into the table.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct MonthDone {
-    /// `YYYY-MM`, `before 2020` (partition 0) or `from 2040` (partition 1) (docs/spec/data.md#partitions).
+    /// Its name (`partition::name`).
     pub month: String,
     pub ms: u64,
 }
@@ -699,14 +700,9 @@ pub(crate) async fn copy_state(store: &Store, row: &Derived) -> Result<(), Error
         .map_err(ch_error(format!("write the state of {}", row.tbl)))
 }
 
-/// A partition id of `events` as a month: `YYYY-MM`, or the name of an overflow partition.
-pub(crate) fn shown(partition: &str) -> String {
-    match partition {
-        "0" => "before 2020".to_owned(),
-        "1" => "from 2040".to_owned(),
-        p if p.len() == 6 => format!("{}-{}", &p[..4], &p[4..]),
-        p => p.to_owned(),
-    }
+/// The partition id `id` of `events` by its name.
+fn shown(id: &str) -> String {
+    id.parse().map_or_else(|_| id.to_owned(), partition::name)
 }
 
 /// The job lock `rebuild:<table>` on a PostgreSQL session of its own (docs/spec/data.md#postgresql, "Job lock"):
@@ -805,7 +801,7 @@ impl Lock {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{Lock, shown};
+    use super::Lock;
     use crate::testkit::TempDb;
 
     // Property: the lock of a rebuild is freed once: the next take gets it, and a session that lost it gives an error
@@ -825,14 +821,5 @@ mod tests {
         let error = lost.release(NAME).await.unwrap_err();
         assert!(error.to_string().contains(NAME), "{error}");
         Lock::take(db.store(), NAME).await.unwrap().unwrap();
-    }
-
-    // Property: a partition id reads as its month, and the overflow partitions by their range. Source of truth: the
-    // partition expression of docs/spec/data.md#events (0 before 2020, 1 from 2040).
-    #[test]
-    fn months_read_as_months() {
-        assert_eq!(shown("202412"), "2024-12");
-        assert_eq!(shown("0"), "before 2020");
-        assert_eq!(shown("1"), "from 2040");
     }
 }

@@ -1424,7 +1424,7 @@ fn computed(s: &mut String, doc: &ConfigCheckDoc) {
             ),
             ("above_bytes", keep.above_bytes.map(|n| n.to_string())),
             ("waiting_bytes", keep.waiting_bytes.map(|n| n.to_string())),
-            ("newest_bytes", keep.newest_bytes.map(|n| n.to_string())),
+            ("stays_bytes", keep.stays_bytes.map(|n| n.to_string())),
             (
                 "free_at_size_bytes",
                 keep.free_at_size_bytes.map(|n| n.to_string()),

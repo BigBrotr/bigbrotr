@@ -25,7 +25,8 @@ use bigbrotr_core::{Event, EventId, Kind, Level, PubKey};
 use serde::{Deserialize, Serialize};
 
 use crate::client::{Client, Query};
-use crate::{Error, Store, calendar, ch_error};
+use crate::partition::partition;
+use crate::{Error, Store, ch_error};
 
 /// The most keys of one read: the size of the queue of the known read.
 pub const BATCH: usize = 50_000;
@@ -207,7 +208,7 @@ where
 fn in_groups(keys: &[Key]) -> Vec<Vec<Key>> {
     let mut months: BTreeMap<u32, Vec<Key>> = BTreeMap::new();
     for key in keys {
-        let month = months.entry(calendar::partition(key.created_at));
+        let month = months.entry(partition(key.kind, key.created_at));
         month.or_default().push(*key);
     }
     let most = months.iter().max_by_key(|(_, keys)| keys.len());
@@ -226,7 +227,7 @@ fn in_groups(keys: &[Key]) -> Vec<Vec<Key>> {
 pub(crate) fn by_month(keys: &[Key]) -> Vec<OfMonth> {
     let mut months: BTreeMap<u32, Vec<Key>> = BTreeMap::new();
     for key in keys {
-        let month = calendar::partition(key.created_at);
+        let month = partition(key.kind, key.created_at);
         months.entry(month).or_default().push(*key);
     }
     let batches = |(month, keys): (u32, Vec<Key>)| {
@@ -236,7 +237,7 @@ pub(crate) fn by_month(keys: &[Key]) -> Vec<OfMonth> {
     months.into_iter().flat_map(batches).collect()
 }
 
-/// Keys of one month partition of `events`.
+/// Keys of one partition of `events`: of a month, or of the kinds of `STANDING`, whose events of every month are in one.
 pub(crate) struct OfMonth {
     pub(crate) month: u32,
     pub(crate) keys: Vec<Key>,
@@ -377,7 +378,7 @@ mod tests {
 
     fn key(created_at: u64, n: u8) -> Key {
         Key {
-            kind: Kind(1),
+            kind: Kind(u16::from(n)),
             pubkey: PubKey([n; 32]),
             created_at,
             id: EventId([n; 32]),
@@ -387,7 +388,7 @@ mod tests {
     fn months(keys: &[Key]) -> Vec<u32> {
         let mut months: Vec<u32> = keys
             .iter()
-            .map(|k| calendar::partition(k.created_at))
+            .map(|k| partition(k.kind, k.created_at))
             .collect();
         months.dedup();
         months
@@ -418,7 +419,7 @@ mod tests {
             if let Some(first) = groups.first() {
                 prop_assert_eq!(months(first).len(), 1);
                 for month in of_groups {
-                    let n = keys.iter().filter(|k| calendar::partition(k.created_at) == month).count();
+                    let n = keys.iter().filter(|k| partition(k.kind, k.created_at) == month).count();
                     prop_assert!(n <= first.len());
                 }
             }

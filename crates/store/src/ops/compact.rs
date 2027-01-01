@@ -1,6 +1,6 @@
-//! Compaction of the record (docs/spec/data.md#compaction): `OPTIMIZE TABLE … PARTITION … FINAL` on each past partition
-//! of `events` and `copy_changes` that meets a harm rule, the most harm first, only with room
-//! above the history guard and only while the governor gives bulk work the go-ahead, and each after the parts that the
+//! Compaction of the record (docs/spec/data.md#compaction): `OPTIMIZE TABLE … PARTITION … FINAL` on each partition of
+//! `events` and `copy_changes` that meets a harm rule, but the one of the current month, the most harm first, only with
+//! room above the history guard and only while the governor gives bulk work the go-ahead, and each after the parts that the
 //! one before it replaced are gone (docs/spec/data.md#replaced-parts); then the daily part snapshot. A run rewrites one
 //! partition, so the other heavy jobs go between two, and the runs that try each partition once are a round. Exact
 //! reads never depend on it (docs/spec/data.md#exact-counts): it buys disk space and lookup time. When to run it (the
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::Hooks;
 use crate::disk::{self, DiskFreeMin};
 use crate::governor::{self, Bulk};
+use crate::partition::OF_STANDING;
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::job;
 use crate::pg::rows::part_snapshot::{self, Part};
@@ -47,11 +48,11 @@ const DAY_MS: i64 = 86_400_000;
 const PROVE: &str =
     "prove the job lock compact: its session ended, so another run can rewrite; this one stopped";
 
-/// The active parts of one partition of a record table, summed. The current month is never one.
+/// The active parts of one partition of a record table, summed. The current month is never one: it will end.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Partition {
     pub table: Table,
-    /// The partition value: YYYYMM, 0 or 1, as `repeats.part`.
+    /// The partition value, as `repeats.part`.
     pub part: i32,
     pub parts: u64,
     pub rows: u64,
@@ -68,12 +69,24 @@ pub struct Target {
     pub pruned_at: Option<SystemTime>,
 }
 
+impl Partition {
+    /// The parts that the merges of the engine left. Not those of the partition of `STANDING`: it gets one in every epoch,
+    /// so a rewrite would be due again at once.
+    fn left_parts(&self) -> u64 {
+        if u32::try_from(self.part) == Ok(OF_STANDING) {
+            0
+        } else {
+            self.parts
+        }
+    }
+}
+
 impl Target {
     /// The harm as a multiple of its rule, the larger of the two: active parts over 30, the repeat share over 5%.
     /// An exact fraction `(numerator, denominator)`; a denominator 0 is infinite: repeats in a partition of no rows.
     pub fn harm(&self) -> (u128, u128) {
         let p = &self.partition;
-        let parts = u128::from(p.parts);
+        let parts = u128::from(p.left_parts());
         let repeats = u128::try_from(self.repeats).unwrap_or(0);
         if p.rows == 0 {
             return if repeats > 0 {
@@ -157,7 +170,7 @@ pub fn plan(partitions: &[Partition], repeats: &[Repeats], free: u64, history_gu
         .filter(|t| {
             let p = &t.partition;
             let share = u128::try_from(t.repeats).unwrap_or(0) * u128::from(SHARE_DIVISOR);
-            t.pruned_at.is_some() || p.parts > PARTS_MAX || share > u128::from(p.rows)
+            t.pruned_at.is_some() || p.left_parts() > PARTS_MAX || share > u128::from(p.rows)
         })
         .collect();
     harmed.sort_by(Target::first);

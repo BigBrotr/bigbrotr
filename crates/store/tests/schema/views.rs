@@ -706,8 +706,9 @@ async fn feed_exact_at_any_copy_count() {
 
 // Property: bb.coverage joins stretches that overlap or touch, over the addresses of a relay, and leaves a hole of one
 // second; readings that asked other kinds, and those with auth, stand apart; a removed month is out, before 2020
-// and from 2040 too, for the readings that began before its removal ended, also when it cuts one stretch in three; a prune
-// by kind, author or id takes nothing out. Source of truth: the readings written here.
+// and from 2040 too, for the readings that began before its removal ended, also when it cuts one stretch in three, but
+// not for the kinds 0, 3, 5, 62 and 10002, which no month takes; a prune by kind, author or id takes nothing out.
+// Source of truth: the readings written here.
 #[tokio::test]
 async fn coverage_joins_what_was_read() {
     const T: u64 = 1_700_000_000; // 2023-11-14
@@ -798,9 +799,15 @@ async fn coverage_joins_what_was_read() {
         ))
         .await;
     }
+    let apart = "[(0,0),(3,3),(5,5),(62,62),(10002,10002)]";
+    let others = "[(1,2),(4,4),(6,61),(63,10001),(10003,65535)]";
     assert_eq!(
         of("wss://b.example", false).await,
-        [line(y2020, october.0, 1), line(october.1, y2040, 1)]
+        [
+            format!("0 {began} {apart} 1"),
+            format!("{y2020} {} {others} 1", october.0),
+            format!("{} {y2040} {others} 1", october.1)
+        ]
     );
     assert_eq!(of("wss://a.example", false).await.len(), 4);
 }

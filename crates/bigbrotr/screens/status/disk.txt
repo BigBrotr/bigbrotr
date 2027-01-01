@@ -5,7 +5,7 @@ stored was lost. Make room: the ways are below.
 disk      41 GB free of 466 GB ✗
 used by   clickhouse 412 GB (88 %) · other files 13 GB (3 %)
 growth    clickhouse +1.4 GB/day over 7 days
-guard     disk_free_min = auto: 1.2 × the largest record partition
+guard     disk_free_min = auto: 1.2 × the largest month of the record
           (events/202705, 26 GB), 10 GB at least = 31 GB
 
   when free space is   what stops                           now

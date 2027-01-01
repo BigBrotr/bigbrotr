@@ -15,7 +15,7 @@
 -- of those that a slice reads by its key are small: it reads the ones at its two ends whole, in each part.
 
 -- The body rows of the insert days of the pass, copied once, so that no slice reads events; and of the events that these
--- days touch the body rows of the days before them, with the key, the author and insert_day alone
+-- days touch the body rows of the days before them, with the key, the author, insert_day and part alone
 CREATE TABLE IF NOT EXISTS day_bodies (
   kind        UInt16                                       COMMENT 'Event kind.',
   pubkey      FixedString(32)                              COMMENT 'The author.',
@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS day_bodies (
   d           String                                       COMMENT 'Value of the first d tag, only for kinds 30000-39999; else empty.',
   facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the row; [] at meta, for the kinds of one-time keys, and when no table asks for them.',
   ver         UInt32                                       COMMENT 'Which row of a key counts: the one with the highest number, as in events.',
-  insert_day  UInt16                                       COMMENT 'Insert day of the row.'
+  insert_day  UInt16                                       COMMENT 'Insert day of the row.',
+  part        UInt32                                       COMMENT 'The partition of events that has the row.'
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS index_granularity = 1024, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
   min_parts_to_merge_at_once = 50;
 
@@ -59,7 +60,7 @@ CREATE TABLE IF NOT EXISTS day_new (
   d           String                                       COMMENT 'Value of the first d tag, only for kinds 30000-39999; else empty.',
   fi          UInt16                                       COMMENT 'The first insert day of the event.',
   arrival     DateTime64(3)                                COMMENT 'When it was first noticed on a relay, up to that day; for an event that no relay gave, the end of the day.',
-  readded     UInt8                                        COMMENT '1: the created_at month of the event was removed from events as a whole.',
+  readded     UInt8                                        COMMENT '1: the partition of the event was removed from events as a whole before.',
   facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the event; [] at meta, for the kinds of one-time keys, and in the rebuild of a table that reads none.'
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS index_granularity = 1024, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
   min_parts_to_merge_at_once = 50;

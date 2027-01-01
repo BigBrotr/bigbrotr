@@ -9,18 +9,20 @@ use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::clock;
+use bigbrotr_core::time::Partition;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, MutexGuard, mpsc, watch};
 
 use crate::disk::{self, DiskFreeMin, Guards, PartitionSize, TableSize, Volume};
 use crate::metrics::{LaneLabel, StoreMetrics, TableLabel};
+use crate::partition::{FROM_2040, OF_STANDING};
 use crate::pg::Again;
 pub use crate::pg::rows::governor::{Bulk, Guard as Disk, History, Live};
 use crate::pg::rows::{governor as row, role_status};
 use crate::transfer::{MonthCount, Received};
 use crate::writer::Lane;
-use crate::{Error, Store, calendar, ch_error};
+use crate::{Error, Store, ch_error, partition};
 
 /// The tick of the loop.
 pub const TICK: Duration = Duration::from_secs(10);
@@ -768,16 +770,15 @@ const MONTHS_NAMED: usize = 3;
 
 impl Months {
     fn of(partitions: &[PartitionSize], at: SystemTime) -> Months {
-        let now = calendar::partition(at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+        let now = at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let now = Partition::of(now).value();
+        // A drop of old months takes neither the time from 2040 on, whose value is 1, nor the kinds of `STANDING`.
+        let goes = |p: &u32| *p < now && ![FROM_2040, OF_STANDING].contains(p);
         let mut sizes = BTreeMap::<u32, (u64, u64)>::new();
         for p in partitions.iter().filter(|p| p.record) {
-            let Some(month) = p.partition.parse().ok().filter(|m| *m < now) else {
+            let Some(month) = p.partition.parse().ok().filter(goes) else {
                 continue;
             };
-            // From 2040: no month of the past, though its value is 1.
-            if month == calendar::FROM_2040 {
-                continue;
-            }
             let size = match p.table.as_str() {
                 "events" => &mut sizes.entry(month).or_default().0,
                 "copy_changes" => &mut sizes.entry(month).or_default().1,
@@ -793,7 +794,7 @@ impl Months {
                 .iter()
                 .take(MONTHS_NAMED)
                 .map(|(month, (events, copies))| MonthBytes {
-                    month: calendar::partition_name(*month),
+                    month: partition::name(*month),
                     events_bytes: *events,
                     copies_bytes: *copies,
                 })
