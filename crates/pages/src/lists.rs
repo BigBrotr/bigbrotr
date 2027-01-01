@@ -15,7 +15,8 @@ pub fn schema<T: JsonSchema>() -> Schema {
 }
 
 /// The lists of an answer, each with the columns of its rows: `cited_by.kinds` with `kind` and `events`. A tag has no
-/// columns: it is a list itself. Nor has a row of counts, which has the names of what was counted.
+/// columns: it is a list itself. Nor has a row of counts, which has the names of what was counted. A list of numbers has
+/// one column, its own name.
 pub fn of<T: JsonSchema>() -> Vec<(String, Vec<String>)> {
     let root = schema::<T>().to_value();
     let mut out = Vec::new();
@@ -43,6 +44,8 @@ fn walk(root: &Value, schema: &Value, path: &str, out: &mut Vec<(String, Vec<Str
             let mut names = Vec::new();
             columns(root, item, "", &mut names);
             out.push((name, names));
+        } else if item["type"] == "integer" {
+            out.push((name.clone(), vec![last(&name).to_owned()]));
         } else {
             let each = resolved(root, &field["additionalProperties"]);
             if each["properties"]["rows"].is_object() {
@@ -62,6 +65,10 @@ fn columns(root: &Value, item: &Value, path: &str, out: &mut Vec<String>) {
             out.push(name);
         }
     }
+}
+
+fn last(path: &str) -> &str {
+    path.rsplit('.').next().unwrap_or(path)
 }
 
 fn join(path: &str, name: &str) -> String {
@@ -144,6 +151,7 @@ pub fn file(
     };
     let rows = rows.into_iter().map(|row| match row {
         Value::Array(tag) => line(tag.iter().map(cell).collect()),
+        row if !row.is_object() => line(vec![cell(row)]),
         row => line(columns.iter().map(|name| cell(at(row, name))).collect()),
     });
     Ok(rows.fold(head, |out, row| out + &row))

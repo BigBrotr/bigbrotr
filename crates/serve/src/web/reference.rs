@@ -188,7 +188,7 @@ fn tries() -> Vec<Try> {
 /// The groups in the order of a reader: what is here, then the record.
 const GROUPS: [(&str, &[&str]); 4] = [
     ("Installation", &["", "resolve", "meta", "status", "config"]),
-    ("Events", &["events", "kinds"]),
+    ("Events", &["event", "events", "kinds"]),
     ("Authors", &["authors", "rank"]),
     ("Relays", &["relays", "coverage"]),
 ];

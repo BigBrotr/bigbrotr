@@ -70,11 +70,10 @@ async fn an_event_is_one_answer() {
     let file = get(addr, &format!("{list}&format=csv&limit=3")).await;
     assert_eq!(file.header("content-type"), Some("text/csv; charset=utf-8"));
     let lines: Vec<&str> = file.text().lines().collect();
-    assert!(lines[0].starts_with("relay,state,"), "{lines:?}");
+    assert!(lines[0].starts_with("\"relay\",\"state\","), "{lines:?}");
     for (line, relay) in lines[1..].iter().zip(found) {
         assert!(
-            line.starts_with(&format!("\"{relay}\",\"found\""))
-                || line.starts_with(&format!("{relay},found")),
+            line.starts_with(&format!("\"{relay}\",\"found\"")),
             "{line}"
         );
     }
@@ -93,7 +92,7 @@ async fn an_event_is_one_answer() {
     );
 
     for (wrong, field, says) in [
-        ("?list=relay", "list", "the lists are relays, "),
+        ("?list=relay", "list", "the lists are event.tags, relays, "),
         ("?format=csv", "format", "name it with list="),
         ("?state=found", "state", "no such parameter"),
         ("?after=5", "after", "no `next` of a list"),
@@ -131,7 +130,8 @@ async fn each_link_of_an_event_leads_somewhere() {
     assert!(all.len() > 20, "{all:?}");
     for address in all {
         let mut answer = get(addr, address.split('#').next().unwrap()).await;
-        if let Some(to) = answer.header("location").map(str::to_owned) {
+        // an address of today can name a place by its hex, and that one sends on to the npub
+        while let Some(to) = answer.header("location").map(str::to_owned) {
             answer = get(addr, &to).await;
         }
         assert_eq!(answer.status, 200, "{address}");

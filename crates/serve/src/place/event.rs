@@ -13,6 +13,9 @@ use crate::http::Problem;
 use crate::http::api::instant;
 use crate::http::params::{self, Params};
 
+/// Checked against the schema by `operations_are_complete`.
+const EXAMPLE: &str = include_str!("../../tests/data/event.json");
+
 const ID: &[(&str, &str)] = &[(
     "id",
     "The id in hex, a note, a nevent, a naddr or a coordinate `kind:pubkey:d`.",
@@ -51,7 +54,8 @@ fn reference(text: &str) -> Result<Input, String> {
 
 impl Served for Event {
     const PATH: &'static str = "/event/{id}";
-    const NAME: &'static str = "event";
+    const NAME: &'static str = "event.place";
+    const EXAMPLE: &'static str = EXAMPLE;
     const SAYS: &'static str =
         "One event: where it is, what it cites and what cites it, its thread and its versions";
     const NAMES: &'static [(&'static str, &'static str)] = ID;
@@ -86,7 +90,8 @@ impl Served for Event {
 
 impl Served for Copies {
     const PATH: &'static str = "/event/{id}/relays";
-    const NAME: &'static str = "event";
+    const NAME: &'static str = "event.place";
+    const EXAMPLE: &'static str = EXAMPLE;
     const SAYS: &'static str = "One event with the state of it on every relay";
     const NAMES: &'static [(&'static str, &'static str)] = ID;
     type Asked = (Input, EventAsked);

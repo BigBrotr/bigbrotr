@@ -34,6 +34,8 @@ pub(crate) trait Served: 'static {
     const NAME: &'static str;
     /// What it answers, in one line.
     const SAYS: &'static str;
+    /// An answer, for a reader of `/openapi.json`.
+    const EXAMPLE: &'static str;
     /// What each name in the address is.
     const NAMES: &'static [(&'static str, &'static str)];
     type Asked: Send + Sync;
@@ -176,13 +178,16 @@ pub(crate) async fn data<P: Served>(
         Form::Json | Form::Signed => return Ok(response),
     };
     *response.body_mut() = Body::from(lists::file(&answer, &list, separator).map_err(failed)?);
-    let place = slug(uri.path().trim_start_matches("/v1/"), 80);
-    let name = format!(
-        "attachment; filename=\"bigbrotr-{place}-{}.{end}\"",
-        slug(&list.0, 40)
-    );
+    let given = params::pairs(uri.query().unwrap_or_default())?;
+    let asked = given
+        .iter()
+        .filter(|(name, _)| !["format", "limit"].contains(&name.as_str()));
+    let asked: String = asked
+        .map(|(name, value)| format!("-{name}-{value}"))
+        .collect();
+    let asked = slug(&(uri.path().replacen("/v1/", "", 1) + &asked), 200);
+    let name = format!("attachment; filename=\"bigbrotr-{asked}.{end}\"");
     let more = next.map(|next| {
-        let given = params::pairs(uri.query().unwrap_or_default()).unwrap_or_default();
         let given = given.iter().filter(|(name, _)| name != "after");
         let same = given.fold(Link::to(uri.path()), |link, (name, value)| {
             link.with(name, value)

@@ -436,12 +436,18 @@ pub struct Block {
 #[serde(untagged)]
 pub enum Form {
     /// The head of the column with the names, and the numbers.
-    Counts(#[serde(skip)] &'static str, Counts),
+    #[serde(serialize_with = "without_head")]
+    #[schemars(with = "Counts")]
+    Counts(&'static str, Counts),
     /// The parts of a whole, over time.
     Layers(OverTime),
     Hours(Hours),
     Matrix(Matrix),
     Events(List<Row>),
+}
+
+fn without_head<S: Serializer>(_: &str, counts: &Counts, out: S) -> Result<S::Ok, S::Error> {
+    counts.serialize(out)
 }
 
 fn by_id<S: Serializer>(blocks: &[Block], out: S) -> Result<S::Ok, S::Error> {

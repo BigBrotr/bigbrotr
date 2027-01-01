@@ -121,12 +121,12 @@ pub(crate) async fn story(name: &str, content: &str) -> TempDb {
     const FROM: u64 = 1_793_491_200;
     const TO: u64 = 1_796_040_001;
     for (relay, method, reached, ended, outcome, reason) in [
-        (5, "req", FROM, 1_796_104_440, "complete", ""),
-        (6, "neg", FROM, 1_796_430_000, "complete", ""),
-        (7, "req", TO, 1_796_430_000, "refused", "auth-required"),
+        (5, "past", FROM, 1_796_104_440, "complete", ""),
+        (6, "past", FROM, 1_796_430_000, "complete", ""),
+        (7, "past", TO, 1_796_430_000, "refused", "auth-required"),
         (
             8,
-            "req",
+            "past",
             TO,
             1_796_430_000,
             "interrupted",
