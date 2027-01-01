@@ -66,8 +66,6 @@ text_enum! {
         AuthRequired = "auth_required",
         /// It closed the last live `REQ` with `blocked:`.
         Blocked = "blocked",
-        /// It refuses a question for all events (`broad_filters_refused`).
-        BroadFiltersRefused = "broad_filters_refused",
     }
 }
 
@@ -75,7 +73,7 @@ impl NoLive {
     /// Whether the relay refuses what live asks, so that a live place is of no use to it.
     pub fn refuses(self) -> bool {
         match self {
-            NoLive::AuthRequired | NoLive::Blocked | NoLive::BroadFiltersRefused => true,
+            NoLive::AuthRequired | NoLive::Blocked => true,
             NoLive::LiveBudget | NoLive::AddressCap | NoLive::TrafficLimit => false,
         }
     }
@@ -110,7 +108,7 @@ text_enum! {
 const NEW_SOCKET: Socket = Socket::Probe;
 
 /// The columns of the tick with their types, in the order of `Tick`. `jsonb` columns bind as text (`super::Json`).
-const TICK: [(&str, &str); 25] = [
+const TICK: [(&str, &str); 24] = [
     ("socket", "text"),
     ("probed_at", "timestamptz"),
     ("auth_required", "boolean"),
@@ -118,7 +116,6 @@ const TICK: [(&str, &str); 25] = [
     ("outcome_reason", "text"),
     ("outcome_at", "timestamptz"),
     ("failed_run", "smallint"),
-    ("broad_filters_refused", "boolean"),
     ("attempts", "integer"),
     ("next_attempt", "timestamptz"),
     ("last_error", "text"),
@@ -149,7 +146,6 @@ pub struct Tick {
     pub outcome_reason: Option<String>,
     pub outcome_at: Option<SystemTime>,
     pub failed_run: i16,
-    pub broad_filters_refused: Option<bool>,
     pub attempts: i32,
     pub next_attempt: Option<SystemTime>,
     pub last_error: Option<String>,
@@ -181,7 +177,6 @@ impl Tick {
             outcome_reason: None,
             outcome_at: None,
             failed_run: 0,
-            broad_filters_refused: None,
             attempts: 0,
             next_attempt: None,
             last_error: None,
@@ -329,7 +324,7 @@ pub async fn upsert_counted(
         let a = asked.get(&RelayId(u32::try_from(t.relay).ok()?));
         a.filter(today(at))
     };
-    let params: [&(dyn ToSql + Sync); 30] = [
+    let params: [&(dyn ToSql + Sync); 29] = [
         &rows.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
         &column(&rows, |t| t.relay),
         &column(&rows, |t| t.socket.as_str()),
@@ -339,7 +334,6 @@ pub async fn upsert_counted(
         &column(&rows, |t| t.outcome_reason.as_deref()),
         &column(&rows, |t| t.outcome_at),
         &column(&rows, |t| t.failed_run),
-        &column(&rows, |t| t.broad_filters_refused),
         &column(&rows, |t| t.attempts),
         &column(&rows, |t| t.next_attempt),
         &column(&rows, |t| t.last_error.as_deref()),
@@ -459,24 +453,23 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
         outcome_reason: get(r, t(4), at)?,
         outcome_at: get(r, t(5), at)?,
         failed_run: get(r, t(6), at)?,
-        broad_filters_refused: get(r, t(7), at)?,
-        attempts: get(r, t(8), at)?,
-        next_attempt: get(r, t(9), at)?,
-        last_error: get(r, t(10), at)?,
-        live_rate: get(r, t(11), at)?,
-        live_event_at: get(r, t(12), at)?,
-        live_filter: get(r, t(13), at)?,
-        bucket: get(r, t(14), at)?,
-        read_pause_ms: get(r, t(15), at)?,
-        history_bytes: get(r, t(16), at)?,
-        served_today: get(r, t(17), at)?,
-        cold_bytes: get(r, t(18), at)?,
-        wanted: get(r, t(19), at)?,
-        invalid: json(r, t(20), at)?,
-        silence_closes: get(r, t(21), at)?,
-        seen_on_no_other: get(r, t(22), at)?,
-        no_live: get(r, t(23), at)?,
-        history: history(get(r, t(24), at)?),
+        attempts: get(r, t(7), at)?,
+        next_attempt: get(r, t(8), at)?,
+        last_error: get(r, t(9), at)?,
+        live_rate: get(r, t(10), at)?,
+        live_event_at: get(r, t(11), at)?,
+        live_filter: get(r, t(12), at)?,
+        bucket: get(r, t(13), at)?,
+        read_pause_ms: get(r, t(14), at)?,
+        history_bytes: get(r, t(15), at)?,
+        served_today: get(r, t(16), at)?,
+        cold_bytes: get(r, t(17), at)?,
+        wanted: get(r, t(18), at)?,
+        invalid: json(r, t(19), at)?,
+        silence_closes: get(r, t(20), at)?,
+        seen_on_no_other: get(r, t(21), at)?,
+        no_live: get(r, t(22), at)?,
+        history: history(get(r, t(23), at)?),
     };
     Ok(Listed {
         url: get(r, 1, at)?,

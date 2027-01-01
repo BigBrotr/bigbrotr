@@ -495,14 +495,6 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         }
     }
 
-    /// The probe flagged the relay `broad filters refused`: a live subscription there receives nothing, so it would
-    /// claim what it does not hear.
-    pub(super) async fn broad_refused(&mut self, c: &mut Conn) -> After {
-        let at = self.ctx.shared.clock.unix_ms();
-        self.close(c, at, Cause::BroadFiltersRefused).await;
-        After::Flagged
-    }
-
     /// Two missed pongs, or a send that failed (which marks the socket broken): the relay was last there at its last
     /// frame.
     pub(super) async fn lost(&mut self, c: &mut Conn) -> After {

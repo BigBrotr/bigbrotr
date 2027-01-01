@@ -282,7 +282,6 @@ families() {  # families TEXT: the URLs of stdin, counted per family
   awk -v text="$1" 'NF > 1 { n[$2]++ } END { for (f in n) printf "  %s: %s %d\n", text, f, n[f] }' "$RUN/families.txt" | sort
 }
 pg "$DIR" "SELECT r.url FROM relay_status AS s JOIN relay AS r ON r.id = s.relay WHERE s.refused_until >= $P0" | families "hosts paused"
-pg "$DIR" "SELECT r.url FROM relay_status AS s JOIN relay AS r ON r.id = s.relay WHERE s.broad_filters_refused" | families "broad filters refused"
 ch "$DIR" "SELECT r.url, count(), countIf(s.status = 'refused'), countIf(s.status = 'inconsistent')
   FROM bigbrotr.sessions AS s FINAL INNER JOIN (SELECT id, any(url) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = s.relay
   WHERE s.started >= $T0 AND s.started < $T1 GROUP BY r.url" > "$RUN/sessions.tsv" || acc_fail "the sessions cannot be read"

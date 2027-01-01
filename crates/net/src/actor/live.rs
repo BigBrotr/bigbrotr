@@ -127,8 +127,6 @@ enum After {
     Violation,
     /// The relay refused the connection: the host pause, and no step on the failure ladder.
     Refused,
-    /// The probe flagged the relay `broad filters refused`: no live socket until a probe clears it.
-    Flagged,
     /// The relay refuses to be read by this installation: no live socket until step 1 of a probe passes.
     Shut,
     /// A fault of this installation kept the relay from being read: no failure of the relay.
@@ -147,8 +145,6 @@ enum Cause {
     SendFailed,
     /// The machine did not run for longer than a live session may go unread (`Actor::slept`).
     MachineSlept,
-    /// The probe flagged the relay `broad filters refused`.
-    BroadFiltersRefused,
     /// A `CLOSED` of the live subscription, by its prefix (`Closed::label`).
     Closed(Closed),
     /// The 1% rule ended another session on the socket.
@@ -178,7 +174,6 @@ impl Cause {
             // `violation` and `closed` name their own reason.
             Cause::Violation
             | Cause::Closed(_)
-            | Cause::BroadFiltersRefused
             | Cause::Stop
             | Cause::MachineSlept
             | Cause::PauseLimit
@@ -200,7 +195,7 @@ impl Cause {
             Cause::MessageLimit | Cause::Violation => Reason::BadEvents,
             Cause::Closed(word) => Reason::Said(word),
             Cause::MachineSlept | Cause::PauseLimit | Cause::LiveClosed => Reason::Paused,
-            Cause::BroadFiltersRefused | Cause::Stop => Reason::Stopped,
+            Cause::Stop => Reason::Stopped,
             Cause::Renewal | Cause::Auth | Cause::End => return None,
         })
     }
@@ -215,7 +210,6 @@ impl std::fmt::Display for Cause {
             Cause::MissedPongs => "missed_pongs",
             Cause::SendFailed => "send_failed",
             Cause::MachineSlept => "machine_slept",
-            Cause::BroadFiltersRefused => "broad_filters_refused",
             Cause::Closed(closed) => return write!(f, "closed:{}", closed.label()),
             Cause::Violation => "violation",
             Cause::Stop => "stop",
@@ -403,12 +397,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             if self.ctx.sink.is_closed() {
                 return;
             }
-            // A relay flagged `broad filters refused` gets no live subscription, so no live socket, until a probe
-            // clears the flag; nor does one that refuses to be read.
+            // A relay that refuses to be read has no live socket until a probe says that it refuses no more.
             let mut no_live = self.ctx.no_live.subscribe();
             while no_live.borrow_and_update().is_some() {
-                // A probe can set the flag while the live part waits on a ladder: that wait is over now.
-                self.socket(SocketState::Probe, None);
                 tokio::select! {
                     _ = no_live.changed() => {}
                     () = stop_signal(&mut self.stopped) => return,
@@ -420,8 +411,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             {
                 return;
             }
-            // The socket state while the actor waits. A flagged relay has no live socket until a probe clears the
-            // flag: it waits for its probe, at no time of its own.
+            // The socket state while the actor waits. One that refuses to be read waits for its probe, at no time of its
+            // own.
             let after = self.connect().await;
             // The bucket in progress when the socket ended, or when the actor stops.
             if let Some(done) = self.delivered.0.take() {
@@ -429,7 +420,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             }
             let (wait, state) = match after {
                 After::Stopped => return,
-                After::Flagged | After::Shut => (Duration::ZERO, SocketState::Probe),
+                After::Shut => (Duration::ZERO, SocketState::Probe),
                 After::Failure => (self.failure(), SocketState::Backoff),
                 After::Revisit => (self.failure(), SocketState::Revisit),
                 After::Own(fault) => {
@@ -616,13 +607,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     }
 
     async fn read_on(&mut self, c: &mut Conn) -> After {
-        let mut no_live = self.ctx.no_live.subscribe();
         loop {
             if self.ctx.sink.is_closed() {
                 return After::Stopped;
-            }
-            if no_live.borrow_and_update().is_some() {
-                return self.broad_refused(c).await;
             }
             if self.tick(c).await.is_err() {
                 return self.lost(c).await;
@@ -653,8 +640,6 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 // The handle dropped.
                 changed = self.control.changed() => changed.map_or(Next::Stop, |()| Next::Turn),
                 () = stop_signal(&mut self.stopped) => Next::Stop,
-                // The loop ends the socket at its next turn.
-                _ = no_live.changed() => Next::Turn,
             };
             // Before what woke the actor counts: no frame and no end of the socket says anything of a time in which nobody
             // read it.

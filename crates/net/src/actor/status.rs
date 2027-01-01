@@ -21,7 +21,7 @@ const DAY_MS: i64 = 86_400_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Socket {
     /// No live connection yet, or none until the next probe: the state of an actor at its start, and of one whose relay
-    /// refuses to be read or was flagged `broad filters refused`.
+    /// refuses to be read.
     Probe,
     /// The live socket is open.
     Connected,
@@ -57,8 +57,6 @@ pub enum NoLive {
     /// It closed the last live `REQ` with `blocked:`, on the open filter, the only one that the kind levels ask (the same
     /// rule). One answer can be of the moment: collect stores none, so a new start asks again.
     Blocked,
-    /// The last probe flagged it `broad filters refused`.
-    BroadFiltersRefused,
 }
 
 /// The kinds that a `REQ` asks: of live, and of history (#class, "The second filter").
@@ -172,8 +170,6 @@ pub struct Status {
     pub bucket: f64,
     /// The history permits that the actor holds now: the reservations of its request and of its samples.
     pub history_bytes: u64,
-    /// The last probe flagged the relay `broad filters refused`; `None` before a probe gave a result.
-    pub broad_filters_refused: Option<bool>,
     /// The relay refused to be read without auth: the last live `REQ` of each filter, or step 1 of the last probe.
     /// `None` before either said something.
     pub auth_required: Option<bool>,
@@ -221,7 +217,6 @@ impl Status {
             live_event_at_ms: None,
             bucket: 0.0,
             history_bytes: 0,
-            broad_filters_refused: None,
             auth_required: None,
             no_live: None,
             limit_zero_ignored: false,

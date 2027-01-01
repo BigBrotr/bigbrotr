@@ -126,7 +126,6 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   conns_day      integer NOT NULL DEFAULT 0,   -- new connection attempts of all roles and the CLI that day, refused and failed ones included
   requests_day   integer NOT NULL DEFAULT 0,   -- REQ, COUNT, NEG-OPEN, requests by ids, all roles
   refusals_day   jsonb,                  -- refusals by answer: the HTTP status, rate-limited, blocked, notice_rate, notice_limit, notice_slow
-  broad_filters_refused boolean,         -- the probe flag of collect.md#class; NULL = not probed
   history_filter text CHECK (history_filter IN ('kept', 'known', 'public', 'all')),  -- the kinds of the history requests that the relay took at its last probe (collect.md#class); NULL = not probed
   attempts       integer NOT NULL,
   next_attempt   timestamptz,
@@ -143,7 +142,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   invalid        jsonb,                  -- counts by reject reason today
   silence_closes integer,
   seen_on_no_other real,                 -- share of the bodies that live made new and that no other relay gave, last 24 h
-  no_live        text CHECK (no_live IN ('live_budget', 'address_cap', 'traffic_limit', 'auth_required', 'blocked', 'broad_filters_refused')),  -- why no live connection is kept, by rule: a limit (collect.md#relays, rule 3), or what the relay refuses until a probe says otherwise (collect.md#no-live); NULL when neither holds it
+  no_live        text CHECK (no_live IN ('live_budget', 'address_cap', 'traffic_limit', 'auth_required', 'blocked')),  -- why no live connection is kept, by rule: a limit (collect.md#relays, rule 3), or what the relay refuses until a probe says otherwise (collect.md#no-live); NULL when neither holds it
   history        text CHECK (history IN ('asking', 'done', 'refused_age', 'refused_auth', 'refused_size', 'depth_limit', 'not_asked'))   -- whether history goes on (collect.md#history-asks); NULL = not looked at yet, or collect does not read the relay now
 );
 

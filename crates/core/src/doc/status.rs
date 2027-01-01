@@ -944,14 +944,11 @@ pub struct NoLiveRelays {
     pub auth_required: u32,
     /// They closed the last live question with `blocked:`: one answer, and no rule of the relay.
     pub blocked: u32,
-    /// They refuse a question for all events.
-    pub broad_filters_refused: u32,
 }
 
 impl NoLiveRelays {
     pub fn all(self) -> u32 {
-        let two = self.auth_required.saturating_add(self.blocked);
-        two.saturating_add(self.broad_filters_refused)
+        self.auth_required.saturating_add(self.blocked)
     }
 }
 

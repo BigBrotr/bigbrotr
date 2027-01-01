@@ -91,8 +91,6 @@ pub(crate) struct RelayNow {
     pub(crate) seen_on_no_other: Option<f32>,
     /// The host of the relay.
     pub(crate) host: HostDoc,
-    /// The relay refuses a filter with neither authors nor kinds; null before a probe.
-    pub(crate) broad_filters_refused: Option<bool>,
 }
 
 // docs/spec/collect.md#limits.
@@ -166,7 +164,6 @@ impl RelayNow {
             silence_closes: t.silence_closes,
             seen_on_no_other: t.seen_on_no_other,
             host,
-            broad_filters_refused: t.broad_filters_refused,
         }
     }
 }

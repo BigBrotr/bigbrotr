@@ -860,9 +860,6 @@ fn no_live(s: &Status, place: Option<relays::Reason>) -> Option<NoLive> {
         relays::Reason::TrafficLimit => NoLive::TrafficLimit,
         relays::Reason::Refuses(net_status::NoLive::AuthRequired) => NoLive::AuthRequired,
         relays::Reason::Refuses(net_status::NoLive::Blocked) => NoLive::Blocked,
-        relays::Reason::Refuses(net_status::NoLive::BroadFiltersRefused) => {
-            NoLive::BroadFiltersRefused
-        }
     })
 }
 

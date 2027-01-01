@@ -4,7 +4,7 @@
 //! through the dial guard with the addresses of the engines refused, and through the per-relay and per-host budget
 //! of `net::addr`, as the actors of collect. Before the probe every check of the census runs on the relay once
 //! (`census::by_hand`), and a relay whose `open` failed gets no probe: no second connection to a relay that is down.
-//! The ids of step 4 (`step_ids`) and the row of a result (`row`) are those of the probe of collect too.
+//! The row of a result (`row`) is that of the probe of collect too.
 //!
 //! The budget of new connections that collect, the census and the CLI share (docs/spec/collect.md#limits): before its
 //! first dial the command reads the pause of the host and the budgets of the relay and of its host, then counts that
@@ -16,8 +16,6 @@
 //! only in a round of the census.
 
 use std::future::Future;
-use std::hash::{BuildHasher, RandomState};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::IpAddr;
 use std::pin::pin;
 use std::sync::Arc;
@@ -37,7 +35,7 @@ use bigbrotr_core::policy::LiveLists;
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::time::created;
 use bigbrotr_core::url::{Network, RelayUrl};
-use bigbrotr_core::{Access, Class, EventId, KindPolicy, RelayId, Window, clock, shell_word};
+use bigbrotr_core::{Access, Class, KindPolicy, RelayId, clock, shell_word};
 use bigbrotr_net::actor::status::ReqFilter;
 use bigbrotr_net::actor::{self, Limits, OwnFault, Report, Shared, Stop, Stored};
 use bigbrotr_net::addr::{Clock, LIVE_ONLY, NewConnection, Table, TokioClock};
@@ -45,7 +43,7 @@ use bigbrotr_net::auth::Identity;
 use bigbrotr_net::dial::{DialError, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::neg::ListRoom;
-use bigbrotr_net::probe::{End, Probed, Step};
+use bigbrotr_net::probe::{End, Form, Probed, Step};
 use bigbrotr_net::socks::Proxy;
 use bigbrotr_query::{Budget, ReadError, checks_by_hand};
 use bigbrotr_store::chain::Wall;
@@ -53,7 +51,7 @@ use bigbrotr_store::coordination::{Coordination, UrlRow};
 use bigbrotr_store::pg::Probe;
 use bigbrotr_store::pg::rows::relay_status;
 use bigbrotr_store::writer::CheckKind;
-use bigbrotr_store::{Error, Store, engine_hosts, presence};
+use bigbrotr_store::{Error, Store, engine_hosts};
 use schemars::JsonSchema;
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
@@ -62,7 +60,7 @@ use crate::census;
 use crate::cli::{Class as Exit, Failure, Global, Out, Style};
 use crate::collect::reach::offset_of;
 use crate::config::{self, MESSAGE_POOL, Relays};
-use crate::date::{unix_ms, unix_s};
+use crate::date::unix_ms;
 use crate::host::{Resolver, engine_addresses, no_address, tor_proxy};
 use crate::key::identity_signer;
 use crate::login::User;
@@ -72,27 +70,8 @@ use crate::render::inert::inert_line;
 use crate::render::mark::Mark;
 use crate::render::screen::Screen;
 
-/// A relay is probed again this long after its last probe (docs/spec/collect.md#class).
-const AGAIN: Duration = Duration::from_secs(7 * 86_400);
-/// And this long after one whose step 4 had no id to ask (start value): by then the ids of a first start are on many
-/// relays.
-const AGAIN_NO_IDS: Duration = Duration::from_secs(3_600);
-/// The ids of `Popular` have a `created_at` at most this far before now: step 3 asked nothing newer
-/// (docs/spec/collect.md#class).
-const BEFORE_S: u64 = 3_600;
-/// The seconds of `created_at` that they come from.
-const DAY_S: u64 = 86_400;
-/// The ids of `Popular` (start value): five samples, so that a relay cannot know the ones that it is asked.
-const POPULAR: usize = 100;
-/// Those of them that one relay is asked (start value).
-const SAMPLE: usize = 20;
-/// The time that the first read of them that found some holds, and each one before it (start value).
-const POPULAR_FIRST: Duration = Duration::from_secs(5);
-/// The longest one (start value).
-const POPULAR_KEPT: Duration = Duration::from_secs(3_600);
-
 /// The probe gives up after this long with no class (exit 1). A silent relay ends each step at its open timeout (10 s)
-/// and silence (30 s), 160 s for four steps. A NIP-77 relay with many slow rounds (each round has its own silence) reaches
+/// and silence (30 s), 120 s for three steps. A NIP-77 relay with many slow rounds (each round has its own silence) reaches
 /// it.
 pub(crate) const DEADLINE: Duration = Duration::from_secs(180);
 /// A stopped actor sends its goodbye within 1 s (`actor::GOODBYE_WAIT`); the command does not wait longer.
@@ -132,27 +111,21 @@ pub(crate) struct ProbeDoc {
     pub(crate) nip11_since_ms: Option<i64>,
     /// The probe of the own network of this host, beside the checks.
     pub(crate) canary: CanaryDoc,
-    /// The requests of steps 1 to 4 that went out, in the order they went out.
+    /// The requests that went out, in the order they went out.
     pub(crate) steps: Vec<StepDoc>,
     /// `nip77`, `paged` or `live` (no history served); null when the probe gave none.
     pub(crate) class: Option<Class>,
     /// Why there is no class, as the problem that says it; null with a class.
     pub(crate) no_class: Option<ProblemDoc>,
-    /// The class, the access and the broad-filters flag are written, so the next collect starts with them.
+    /// The access and the filter that the relay took are written, so the next collect starts with them.
     /// False for an `active` relay while a collect runs that can use it (it probes the relay itself), and for a URL that
     /// is no relay of the registry.
     pub(crate) stored: bool,
-    /// When a collect probes the relay again; null when nothing was written, and for a relay that is not `active`, which
-    /// no collect reads.
-    pub(crate) next_probe_ms: Option<i64>,
     /// Step 1 got `CLOSED auth-required:` or `restricted:`; null with no class.
     pub(crate) auth_required: Option<bool>,
     /// Class `nip77`: the largest NIP-77 frame of the client, in bytes before hex, from the largest frame of step 2;
     /// `null` for the other classes.
     pub(crate) frame_limit_bytes: Option<u32>,
-    /// `true`: step 4 served an id after an empty step 3, so the relay answers broad filters with nothing; `false`:
-    /// it served none, or step 3 was not empty; `null`: step 3 was empty and no id was there to ask.
-    pub(crate) broad_filters_refused: Option<bool>,
 }
 
 /// The relays and the host names that prove the own network of this host.
@@ -182,13 +155,11 @@ pub(crate) struct CanaryDoc {
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub(crate) struct StepDoc {
     pub(crate) step: StepName,
-    /// The kinds that the request asked: a relay that refuses every kind is asked the same step again with a list. Null
-    /// for `ids`.
-    pub(crate) kinds: Option<KindsWord>,
+    /// The kinds that the request asked: a relay that refuses every kind is asked the same step again with a list.
+    pub(crate) kinds: KindsWord,
     /// `auth`: after the relay took the AUTH of the identity key.
     pub(crate) access: Access,
-    /// Null for `ids`, a spot check of an empty `history`: it passes or fails nothing.
-    pub(crate) passed: Option<bool>,
+    pub(crate) passed: bool,
     /// From the send of the request to the end of its answer.
     pub(crate) ms: u64,
     /// How the answer to a `REQ` ended; null for `nip77`.
@@ -205,10 +176,6 @@ pub(crate) struct StepDoc {
     pub(crate) above: Option<u32>,
     /// `history`: the time of the first valid event, in Unix seconds as the event has it.
     pub(crate) created_at: Option<u64>,
-    /// `ids`: the ids asked.
-    pub(crate) asked: Option<u32>,
-    /// `ids`: the ids served, each with a valid event.
-    pub(crate) served: Option<u32>,
 }
 
 // docs/spec/collect.md#class.
@@ -223,8 +190,6 @@ pub(crate) enum StepName {
     Nip77,
     /// Step 3, `REQ {"until": now - 1 h, "limit": 1}`.
     History,
-    /// Step 4, `REQ` by ids that the relay should have, after an empty step 3.
-    Ids,
 }
 
 // docs/spec/collect.md#class.
@@ -280,11 +245,11 @@ impl StepDoc {
             End::Lost => EndWord::Lost,
             End::Violation => EndWord::Violation,
         };
-        let empty = StepDoc {
-            step: StepName::Live,
-            kinds: None,
-            access: Access::Anon,
-            passed: None,
+        let of = |name, asks: Form| StepDoc {
+            step: name,
+            kinds: asks.filter.into(),
+            access: asks.access,
+            passed: step.passed(),
             ms: step.ms(),
             end: None,
             rounds: None,
@@ -293,53 +258,31 @@ impl StepDoc {
             events: None,
             above: None,
             created_at: None,
-            asked: None,
-            served: None,
         };
         match *step {
             Step::Live { asks, end, .. } => StepDoc {
-                kinds: Some(asks.filter.into()),
-                access: asks.access,
-                passed: Some(end == End::Eose),
                 end: Some(word(end)),
-                ..empty
+                ..of(StepName::Live, asks)
             },
             Step::Nip77 { asks, done, .. } => StepDoc {
-                step: StepName::Nip77,
-                kinds: Some(asks.filter.into()),
-                passed: Some(done.is_some()),
                 rounds: done.map(|d| d.rounds),
                 ids: done.map(|d| d.ids),
                 largest_frame_bytes: done.map(|d| d.largest),
-                ..empty
+                ..of(StepName::Nip77, asks)
             },
             Step::History {
                 asks,
                 end,
                 events,
-                below,
                 above,
                 created_at,
                 ..
             } => StepDoc {
-                step: StepName::History,
-                kinds: Some(asks.filter.into()),
-                access: asks.access,
-                passed: Some(below > 0 && above == 0),
                 end: Some(word(end)),
                 events: Some(events),
                 above: Some(above),
                 created_at,
-                ..empty
-            },
-            Step::Ids {
-                asked, end, served, ..
-            } => StepDoc {
-                step: StepName::Ids,
-                end: Some(word(end)),
-                asked: Some(asked),
-                served: Some(served),
-                ..empty
+                ..of(StepName::History, asks)
             },
         }
     }
@@ -462,10 +405,6 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         let Some(checked) = checked else {
             return Ok(Err((NoClass::Interrupted, counts.is_some())));
         };
-        let seed = RandomState::new().hash_one(url.as_str());
-        let ids = step_ids((&store, &Popular::default()), relay, now, seed)
-            .await
-            .map_err(Fail::Store)?;
         let policy = config.kinds.policy();
         let kinds = store.record_kinds().await.map_err(Fail::Store)?;
         let roles = budget.role_statuses().await.map_err(Fail::Store)?;
@@ -486,7 +425,7 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
             Err(no) => return Ok(Ok(without_class(&url, of, &no, counts.is_some()))),
         };
         let asked = (url.clone(), asks);
-        let (probed, sent) = probe(asked, guard, resolver, ids, DEADLINE, interrupted).await;
+        let (probed, sent) = probe(asked, guard, resolver, DEADLINE, interrupted).await;
         let at = clock::now();
         if let Some(row) = row_of {
             sent.count(&budget, (row, &url), at).await;
@@ -506,14 +445,11 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
                     .write_probe(relay, at, &row(&probed, at))
                     .await
                     .map_err(Fail::Store)?;
-                Some(at)
+                true
             }
-            _ => None,
+            _ => false,
         };
-        let next = written.map(|at| at + again(broad_filters(&probed), config.provenance));
-        let mut doc = document(&url, &probed, of, next);
-        doc.next_probe_ms = doc.next_probe_ms.filter(|_| is_active);
-        Ok(Ok(doc))
+        Ok(Ok(document(&url, &probed, of, written)))
     });
     match result {
         Ok(Ok(doc)) => {
@@ -636,90 +572,11 @@ async fn in_use(store: &Store, global: &Global, url: &RelayUrl) -> Result<bool, 
     }))
 }
 
-/// The most replicated ids of the last 24 h, for every relay that gave nothing here (docs/spec/collect.md#class, step 4).
-#[derive(Default)]
-pub(crate) struct Popular(tokio::sync::Mutex<Option<PopularRead>>);
-
-struct PopularRead {
-    ids: Vec<EventId>,
-    until: SystemTime,
-    kept: Duration,
-}
-
-impl Popular {
-    /// At most `SAMPLE` of the ids for one relay, drawn by `seed`. The first read with ids holds for `POPULAR_FIRST` and each
-    /// later one for twice as long, up to `POPULAR_KEPT`: a young record has an id from few relays, and from many minutes
-    /// later. A relay that is asked none waits `AGAIN_NO_IDS` for its flag, so an empty read holds for `POPULAR_FIRST` alone.
-    async fn sample(
-        &self,
-        store: &Store,
-        now: SystemTime,
-        seed: u64,
-    ) -> Result<Vec<EventId>, Error> {
-        let mut read = self.0.lock().await;
-        // A clock that was set back makes it old too.
-        let holds = |r: &&PopularRead| r.until > now && r.until <= now + POPULAR_KEPT;
-        if read.as_ref().filter(holds).is_none() {
-            let found = read.as_ref().filter(|r| !r.ids.is_empty());
-            let kept = found.map_or(POPULAR_FIRST, |r| r.kept * 2);
-            let kept = kept.min(POPULAR_KEPT);
-            let until = unix_s(now).saturating_sub(BEFORE_S);
-            let window = Window {
-                t_from: until.saturating_sub(DAY_S),
-                t_to: until,
-            };
-            *read = Some(PopularRead {
-                ids: presence::most_held(store, window, POPULAR).await?,
-                until: now + kept,
-                kept,
-            });
-        }
-        let mut ids = read.as_ref().map_or_else(Vec::new, |r| r.ids.clone());
-        ids.sort_by_cached_key(|id| {
-            let mut place = DefaultHasher::new();
-            (seed, id).hash(&mut place);
-            place.finish()
-        });
-        ids.truncate(SAMPLE);
-        Ok(ids)
-    }
-}
-
-/// The ids that step 4 of a probe of `relay` at `now` asks (docs/spec/collect.md#class): those of `popular`, and before them
-/// one that the relay gave here, when it gave any (a `relay` of `None` is not in the registry). Not that one alone: the
-/// relay can have deleted it since, and an id that it does not serve would then pass for "it holds nothing". `seed` must be
-/// one that the relay cannot guess.
-pub(crate) async fn step_ids(
-    (store, popular): (&Store, &Popular),
-    relay: Option<RelayId>,
-    now: SystemTime,
-    seed: u64,
-) -> Result<Vec<EventId>, Error> {
-    let mut ids = popular.sample(store, now, seed).await?;
-    if let Some(relay) = relay
-        && let Some(id) = presence::given_id(store, relay, now).await?
-    {
-        ids.retain(|other| *other != id);
-        ids.insert(0, id);
-    }
-    Ok(ids)
-}
-
-/// The time from a probe with this broad-filters flag to the next one. With `provenance` off the record says of no relay
-/// what it gave, so step 4 never has an id.
-pub(crate) fn again(broad_filters_refused: Option<bool>, provenance: bool) -> Duration {
-    match broad_filters_refused {
-        None if provenance => AGAIN_NO_IDS,
-        _ => AGAIN,
-    }
-}
-
 /// The fields of `relay_status` that the probe `p` gives at `at`.
 pub(crate) fn row(p: &Probed, at: SystemTime) -> Probe {
     Probe {
         probed_at: Some(at),
         auth_required: Some(p.probe.auth_required),
-        broad_filters_refused: broad_filters(p),
         history_filter: Some(filter_column(p.probe.filter)),
     }
 }
@@ -742,23 +599,6 @@ pub(crate) fn filter_of(f: relay_status::ReqFilter) -> ReqFilter {
         relay_status::ReqFilter::Public => ReqFilter::Public,
         relay_status::ReqFilter::All => ReqFilter::All,
     }
-}
-
-/// The broad-filters flag as the probe measured it (docs/spec/collect.md#class): what step 4 found when it went out;
-/// `false` when step 3 did not end with an empty `EOSE`, so the relay made no claim that step 4 tests; `None` when
-/// step 3 was empty and step 4 had no id to ask, or step 3 did not go out.
-fn broad_filters(p: &Probed) -> Option<bool> {
-    let mut flag = None;
-    for step in &p.steps {
-        match *step {
-            Step::History { end, events, .. } => {
-                flag = (end != End::Eose || events > 0).then_some(false);
-            }
-            Step::Ids { .. } => flag = Some(p.probe.broad_filters_refused),
-            Step::Live { .. } | Step::Nip77 { .. } => {}
-        }
-    }
-    flag
 }
 
 /// What the command knows of the relay before its probe.
@@ -903,25 +743,21 @@ fn without_class(url: &RelayUrl, of: Checked, no: &NoClass, counted: bool) -> Pr
         steps: Vec::new(),
         class: None,
         stored: false,
-        next_probe_ms: None,
         auth_required: None,
         frame_limit_bytes: None,
-        broad_filters_refused: None,
     }
 }
 
-/// The document of the probe `p` of `url` after its checks. `next`: the time of the next probe, when its class was written.
-fn document(url: &RelayUrl, p: &Probed, of: Checked, next: Option<SystemTime>) -> ProbeDoc {
+/// The document of the probe `p` of `url` after its checks. `stored`: what it found was written.
+fn document(url: &RelayUrl, p: &Probed, of: Checked, stored: bool) -> ProbeDoc {
     ProbeDoc {
         ok: true,
         steps: p.steps.iter().map(StepDoc::of).collect(),
         class: Some(p.probe.class),
         no_class: None,
-        stored: next.is_some(),
-        next_probe_ms: next.map(unix_ms),
+        stored,
         auth_required: Some(p.probe.auth_required),
         frame_limit_bytes: (p.probe.class == Class::Nip77).then_some(p.probe.frame_limit),
-        broad_filters_refused: broad_filters(p),
         ..without_class(url, of, &NoClass::Nothing, true)
     }
 }
@@ -1124,21 +960,19 @@ impl Alone {
     }
 }
 
-/// The probe of `url` by the history part of an actor of its own, with `ids` for step 4, after `guarded`. Ends with a
-/// class, or without one at a refusal, at a probe that measured nothing, after `deadline`, or when `interrupted`
+/// The probe of `url` by the history part of an actor of its own, after `guarded`. Ends with a class, or without one at a refusal, at a probe that measured nothing, after `deadline`, or when `interrupted`
 /// ends. The actor stops before it returns. Also returns what went out to the relay, as the budget counts it.
 pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
     (url, asks): (RelayUrl, Asking),
     guard: Guard,
     resolver: R,
-    ids: Vec<EventId>,
     deadline: Duration,
     interrupted: impl Future<Output = ()>,
 ) -> (Result<Probed, NoClass>, Sent) {
     let limits = Limits::start(MAX_EVENT_SIZE);
     let mut alone = Alone::start((url, Stored::default()), asks, (guard, resolver), limits);
     // The handle lives until the stop below: a dropped handle stops the history part, and the probe with it.
-    let mut result = alone.handle.probe(ids);
+    let mut result = alone.handle.probe();
     let mut refused = Vec::new();
     let measured = async {
         loop {
@@ -1372,11 +1206,6 @@ pub(crate) fn text(doc: &ProbeDoc, style: &Style) -> String {
     if style.quiet {
         return format!("{class}\n");
     }
-    let broad = match doc.broad_filters_refused {
-        Some(true) => Some("refused"),
-        Some(false) => Some("served"),
-        None => None,
-    };
     let url = inert_line(&doc.url);
     let mut s = Screen::new(style, 11);
     if !style.tty {
@@ -1392,7 +1221,6 @@ pub(crate) fn text(doc: &ProbeDoc, style: &Style) -> String {
                         .map(|auth| if auth { "auth" } else { "anon" }.to_owned()),
                 ),
                 dash(doc.frame_limit_bytes.map(|b| b.to_string())),
-                dash(broad.map(str::to_owned)),
                 if doc.stored { "written" } else { "not written" }.to_owned(),
             ]
             .join("\t"),
@@ -1435,16 +1263,7 @@ pub(crate) fn text(doc: &ProbeDoc, style: &Style) -> String {
     } else {
         "access anon"
     };
-    let mut result = vec![
-        class,
-        access.to_owned(),
-        format!("broad filters {}", broad.unwrap_or("not checked")),
-    ];
-    result.extend(
-        doc.next_probe_ms
-            .map(|at| format!("next probe {}", day(at))),
-    );
-    s.row("  class", &[result]);
+    s.row("  class", &[vec![class, access.to_owned()]]);
     if !doc.stored {
         let why = if doc.relay_id.is_none() {
             "the registry does not hold this relay"
@@ -1516,10 +1335,10 @@ fn step_facts(step: &StepDoc, style: &Style) -> (&'static str, Vec<String>) {
         span(step.ms)
     };
     let kinds = match step.kinds {
-        None | Some(KindsWord::All) => "",
-        Some(KindsWord::Kept) => ", the kept kinds",
-        Some(KindsWord::Known) => ", the known kinds",
-        Some(KindsWord::Public) => ", the public kinds",
+        KindsWord::All => "",
+        KindsWord::Kept => ", the kept kinds",
+        KindsWord::Known => ", the known kinds",
+        KindsWord::Public => ", the public kinds",
     };
     let access = match step.access {
         Access::Anon => "",
@@ -1566,27 +1385,14 @@ fn step_facts(step: &StepDoc, style: &Style) -> (&'static str, Vec<String>) {
                 answer,
             )
         }
-        StepName::Ids => (
-            "by id",
-            format!(
-                "REQ {}",
-                counted(style, step.asked.unwrap_or(0).into(), "id", "ids")
-            ),
-            format!(
-                "{ended}, {} served in {took}",
-                count(style, step.served.unwrap_or(0).into())
-            ),
-        ),
     };
-    let mark = match (step.passed, step.served) {
-        (Some(true), _) => Some(Mark::Done),
-        (Some(false), _) => Some(Mark::Refused),
-        // The relay has the event, and its empty answer to a broad filter did not say so.
-        (None, Some(1..)) => Some(Mark::Attention),
-        (None, _) => None,
+    let mark = if step.passed {
+        Mark::Done
+    } else {
+        Mark::Refused
     };
-    let mark = mark.map_or(String::new(), |m| format!("{} ", m.show(style)));
-    let mut facts = vec![format!("{mark}{asked} {} {answer}", Mark::To.show(style))];
+    let (mark, to) = (mark.show(style), Mark::To.show(style));
+    let mut facts = vec![format!("{mark} {asked} {to} {answer}")];
     facts.extend(
         step.largest_frame_bytes
             .map(|b| format!("largest frame {} B", count(style, b))),
@@ -1596,7 +1402,6 @@ fn step_facts(step: &StepDoc, style: &Style) -> (&'static str, Vec<String>) {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::collections::BTreeSet;
     use std::net::{IpAddr, Ipv4Addr};
     use std::sync::Arc;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1605,30 +1410,26 @@ pub(crate) mod tests {
     use bigbrotr_core::refusal::{RateWord, Refusal};
     use bigbrotr_core::sign::Signer;
     use bigbrotr_core::url::canonical;
-    use bigbrotr_core::{
-        Access, Class, Event, EventId, Kind, KindPolicy, Level, Method, RelayId, unix_ms,
-    };
+    use bigbrotr_core::{Access, Class, Event, KindPolicy, Level, RelayId, unix_ms};
     use bigbrotr_net::actor::status::ReqFilter;
     use bigbrotr_net::auth::Identity;
     use bigbrotr_net::dial::{Dns, Guard, Resolve};
     use bigbrotr_net::probe::{End, Form, Probe, Probed, Reconciliation, Step};
-    use bigbrotr_replay::fixtures::{self, synthetic_at};
+    use bigbrotr_replay::fixtures::synthetic_at;
     use bigbrotr_replay::{
         Class as ReplayClass, Config, Hostile, Over, Rate, Refusal as Mode, Server,
     };
     use bigbrotr_store::coordination::Coordination;
-    use bigbrotr_store::testkit::{self, TempDb};
-    use bigbrotr_store::writer::PresenceChange;
+    use bigbrotr_store::testkit::TempDb;
     use serde_json::{Value, json};
     use tokio::sync::watch;
     use tokio::time::Instant;
 
     use super::{
-        Asking, CanaryDoc, Checked, DEADLINE, Host, NoClass, POPULAR, Popular, ProbeDoc, Sent,
-        admitted, document, guarded, probe, step_ids, without_class,
+        Asking, CanaryDoc, Checked, DEADLINE, Host, NoClass, ProbeDoc, Sent, admitted, document,
+        guarded, probe, without_class,
     };
     use crate::cli::Style;
-    use crate::date::unix_s;
     use crate::render::screens::PIPE;
     use bigbrotr_core::doc::{CheckItem, Nip11Version};
 
@@ -1645,26 +1446,6 @@ pub(crate) mod tests {
         async fn lookup(&self, _host: &str) -> Result<Vec<IpAddr>, Dns> {
             Ok(vec![self.0])
         }
-    }
-
-    /// The copies `of` in the record, each found today.
-    async fn found(db: &TempDb, of: &[(&Event, RelayId)]) {
-        let now = unix_ms(SystemTime::now());
-        let mut epoch = testkit::epoch(1);
-        for (e, relay) in of {
-            let found = PresenceChange {
-                created_at: e.created_at,
-                id: e.id,
-                kind: e.kind,
-                pubkey: Some(e.pubkey),
-                seq: 0,
-                method: Method::Req,
-                noticed_ms: now,
-            };
-            epoch.push_change(found, *relay, Access::Anon);
-        }
-        testkit::seal(&mut epoch, now, now);
-        db.writer().await.commit(&epoch).await.unwrap();
     }
 
     /// Events two hours old by the wall clock that the probe reads: below `until` of step 3 (now − 1 h) and outside
@@ -1706,14 +1487,13 @@ pub(crate) mod tests {
     }
 
     /// The probe of the relay of `net` by a name that resolves to its loopback address, never interrupted.
-    async fn run(net: &bigbrotr_replay::Handle, ids: Vec<EventId>) -> Result<ProbeDoc, NoClass> {
-        run_until(net, ids, DEADLINE).await.0
+    async fn run(net: &bigbrotr_replay::Handle) -> Result<ProbeDoc, NoClass> {
+        run_until(net, DEADLINE).await.0
     }
 
     /// `run` with the deadline `deadline`, and the dials that the table of the probe let through.
     async fn run_until(
         net: &bigbrotr_replay::Handle,
-        ids: Vec<EventId>,
         deadline: Duration,
     ) -> (Result<ProbeDoc, NoClass>, u64) {
         let url = canonical(&format!("ws://relay.test:{}", net.addr(0).port())).unwrap();
@@ -1722,8 +1502,8 @@ pub(crate) mod tests {
             return (Err(no), 0);
         }
         let never = std::future::pending();
-        let (got, sent) = probe((url.clone(), asking()), guard, at, ids, deadline, never).await;
-        let doc = got.map(|probed| document(&url, &probed, checked_as(None), None));
+        let (got, sent) = probe((url.clone(), asking()), guard, at, deadline, never).await;
+        let doc = got.map(|probed| document(&url, &probed, checked_as(None), false));
         (doc, sent.dials)
     }
 
@@ -1784,7 +1564,7 @@ pub(crate) mod tests {
         ];
         for (corpus, class, want, word) in cases {
             let net = relay(corpus, one_place(), class, Rate::off()).await;
-            let (got, dials) = run_until(&net, Vec::new(), DEADLINE).await;
+            let (got, dials) = run_until(&net, DEADLINE).await;
             let got = got.unwrap();
             assert_eq!(got.class, Some(want));
             let counters = net.counters(0);
@@ -1803,7 +1583,7 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn notice_flood_still_gives_the_class() {
         let net = relay(old(5), one_place(), ReplayClass::Paged, Rate::off()).await;
-        let probing = run(&net, Vec::new());
+        let probing = run(&net);
         tokio::pin!(probing);
         let mut flooded = false;
         let got = loop {
@@ -1846,7 +1626,7 @@ pub(crate) mod tests {
             )
             .await;
             let start = Instant::now();
-            let ((got, dials), ()) = tokio::join!(run_until(&net, Vec::new(), DEADLINE), async {
+            let ((got, dials), ()) = tokio::join!(run_until(&net, DEADLINE), async {
                 requests(&net, 1).await;
                 net.kill(0).await;
                 if again {
@@ -1893,7 +1673,7 @@ pub(crate) mod tests {
         };
         let net = slow().await;
         let start = Instant::now();
-        let full = run(&net, Vec::new()).await.unwrap();
+        let full = run(&net).await.unwrap();
         let end = start.elapsed();
         let sent: Vec<Duration> = net
             .counters(0)
@@ -1913,7 +1693,7 @@ pub(crate) mod tests {
                 "{marks:?}"
             );
             let start = Instant::now();
-            let no = run_until(&net, Vec::new(), deadline).await.0.unwrap_err();
+            let no = run_until(&net, deadline).await.0.unwrap_err();
             assert_eq!(no, NoClass::Deadline, "step {}", step + 1);
             assert!(
                 start.elapsed() < deadline + super::STOP_WAIT,
@@ -1924,7 +1704,7 @@ pub(crate) mod tests {
             assert_eq!(outcome(&no), ("/docs/problems#relay-timeout".to_owned(), 1));
         }
         let net = slow().await;
-        let got = run_until(&net, Vec::new(), end + Duration::from_secs(1))
+        let got = run_until(&net, end + Duration::from_secs(1))
             .await
             .0
             .unwrap();
@@ -1945,24 +1725,21 @@ pub(crate) mod tests {
             Rate::off(),
         )
         .await;
-        let got = run(&nip77, Vec::new()).await.unwrap();
+        let got = run(&nip77).await.unwrap();
         assert_eq!(got.class, Some(Class::Nip77));
         // An empty set gives small frames: the limit is the smallest the negentropy reference takes.
         assert_eq!(got.frame_limit_bytes, Some(4_096));
-        assert_eq!(
-            (got.auth_required, got.broad_filters_refused),
-            (Some(false), Some(false))
-        );
+        assert_eq!(got.auth_required, Some(false));
 
         let paged = relay(old(5), None, ReplayClass::Paged, Rate::off()).await;
-        let got = run(&paged, Vec::new()).await.unwrap();
+        let got = run(&paged).await.unwrap();
         assert_eq!(
             (got.class, got.frame_limit_bytes),
             (Some(Class::Paged), None)
         );
 
         let live = relay(Vec::new(), None, ReplayClass::Paged, Rate::off()).await;
-        let got = run(&live, Vec::new()).await.unwrap();
+        let got = run(&live).await.unwrap();
         assert_eq!(
             (got.class, got.frame_limit_bytes),
             (Some(Class::Live), None)
@@ -1974,106 +1751,6 @@ pub(crate) mod tests {
             "{json}"
         );
         assert!(json.contains("\"class\":\"live\""), "{json}");
-    }
-
-    // Property: with an id to ask, a relay that answers every broad filter with an empty EOSE and serves the id is
-    // flagged `broad filters refused` and is class `live`. Source of truth: the replay mode `EmptyAnswer` and the
-    // id of its corpus.
-    #[tokio::test(start_paused = true)]
-    async fn broad_filters_refused_with_an_id() {
-        let corpus = old(5);
-        let id = corpus[0].id;
-        let net = relay(
-            corpus,
-            Some(Hostile::EmptyAnswer),
-            ReplayClass::Paged,
-            Rate::off(),
-        )
-        .await;
-        let got = run(&net, vec![id]).await.unwrap();
-        assert_eq!(
-            (got.class, got.broad_filters_refused),
-            (Some(Class::Live), Some(true))
-        );
-    }
-
-    // Property: the relays that gave nothing here are asked 20 of the 100 most replicated ids of the last day, others for each
-    // relay, from one read. A read holds for 5 s, the next for 10, then 20, up to an hour, so a record that fills is not asked
-    // for its first ids alone; one from a later time than now, by a clock that was set back, is made again. Boundary: the
-    // empty record of a first start, whose reads hold for 5 s however many they are, and the second at which a read is over.
-    // Source of truth: docs/spec/collect.md#class (step 4), and the copies written here.
-    #[tokio::test]
-    async fn new_relays_share_one_read() {
-        let db = TempDb::new().await;
-        let mut of = Vec::new();
-        for url in ["wss://a.example.org", "wss://b.example.org"] {
-            let url = canonical(url).unwrap();
-            of.push(db.store().relay_id(&url, "operator").await.unwrap());
-        }
-        let store = db.store_as("collect").await;
-        let popular = Popular::default();
-        let start = SystemTime::now();
-        let at = |s: u64| start + Duration::from_secs(s);
-        let ask = async |s: u64, seed: u64| {
-            step_ids((&store, &popular), None, at(s), seed)
-                .await
-                .unwrap()
-        };
-        for s in [0, 5, 10] {
-            assert_eq!(ask(s, 1).await, []);
-        }
-
-        // 100 ids of two relays, and 50 of one
-        let first = unix_s(start) - 7_200;
-        let note = |n: u64| {
-            let key = &fixtures::keys()[0];
-            fixtures::signed(key, first + n, Kind(1), Vec::new(), n.to_string())
-        };
-        let events: Vec<Event> = (0..150).map(note).collect();
-        let twice = events[..POPULAR].iter().map(|e| (e, of[1]));
-        let copies: Vec<(&Event, RelayId)> =
-            events.iter().map(|e| (e, of[0])).chain(twice).collect();
-        found(&db, &copies).await;
-        assert_eq!(ask(14, 1).await, [], "an empty read holds");
-        let most: BTreeSet<EventId> = events[..POPULAR].iter().map(|e| e.id).collect();
-        let mut samples = BTreeSet::new();
-        for seed in 1..=5 {
-            let ids: BTreeSet<EventId> = ask(15, seed).await.into_iter().collect();
-            assert!(ids.len() == 20 && ids.is_subset(&most), "{ids:?}");
-            samples.insert(ids);
-        }
-        assert_eq!(samples.len(), 5, "each relay is asked others");
-
-        let reads = async |n: usize| {
-            let sql = "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-                       AND query LIKE '%uniqExact(relay_url_id) DESC%' AND query NOT LIKE '%query_log%'";
-            db.query_log::<String>(sql, n).await.len()
-        };
-        assert_eq!(reads(4).await, 4);
-        // The first read with ids holds for 5 s, the next for 10; then an hour is the most.
-        let mut n = 4;
-        for (s, is_read) in [
-            (19, false),
-            (20, true),
-            (29, false),
-            (30, true),
-            (50, true),
-            (90, true),
-            (170, true),
-            (330, true),
-            (650, true),
-            (1_290, true),
-            (2_570, true),
-            (2_570 + 2_559, false),
-            (2_570 + 2_560, true),
-            (5_130 + 3_599, false),
-            (5_130 + 3_600, true),
-            (0, true),
-        ] {
-            ask(s, 1).await;
-            n += usize::from(is_read);
-            assert_eq!(reads(n).await, n, "at {s} s");
-        }
     }
 
     // Property: a refusal is no class: the probe ends with the refusal and the relay's own wait. Source of truth:
@@ -2091,7 +1768,7 @@ pub(crate) mod tests {
             Rate::off(),
         )
         .await;
-        let no = run(&net, Vec::new()).await.unwrap_err();
+        let no = run(&net).await.unwrap_err();
         assert_eq!(
             no,
             NoClass::Refused {
@@ -2111,7 +1788,6 @@ pub(crate) mod tests {
                 class: Class::Nip77,
                 auth_required: false,
                 frame_limit: 125_184,
-                broad_filters_refused: false,
             },
             steps: vec![
                 Step::Live {
@@ -2142,14 +1818,13 @@ pub(crate) mod tests {
     }
 
     /// The probe of a relay that passes no step.
-    fn flagged() -> Probed {
+    fn passes_nothing() -> Probed {
         Probed {
             probe: Probe {
                 filter: ReqFilter::All,
                 class: Class::Live,
                 auth_required: true,
                 frame_limit: 4_096,
-                broad_filters_refused: true,
             },
             steps: vec![
                 Step::Live {
@@ -2173,12 +1848,6 @@ pub(crate) mod tests {
                     above: 0,
                     created_at: None,
                     ms: 40,
-                },
-                Step::Ids {
-                    asked: 20,
-                    end: End::Eose,
-                    served: 7,
-                    ms: 41,
                 },
             ],
         }
@@ -2286,8 +1955,6 @@ pub(crate) mod tests {
     /// a collect uses it, one that sends invalid events, or newer ones than asked, with the largest numbers there are,
     /// one on Tor while Tor reaches no relay, and the same one where no other relay may be asked.
     fn checks() -> [ProbeDoc; 7] {
-        // 2026-12-09 22:14:07 UTC.
-        let at = UNIX_EPOCH + Duration::from_secs(1_796_854_447);
         let (url, known) = (canonical("wss://nos.lol").unwrap(), Some(RelayId(17)));
         let history = |above, created_at| Probed {
             steps: vec![Step::History {
@@ -2299,7 +1966,7 @@ pub(crate) mod tests {
                 created_at,
                 ms: 180_000,
             }],
-            ..flagged()
+            ..passes_nothing()
         };
         let (newer, invalid) = (history(u32::MAX, Some(u64::MAX)), history(0, None));
         let refused = Checked {
@@ -2333,18 +2000,18 @@ pub(crate) mod tests {
         };
         let far = canonical(&format!("wss://nos.lol/{}", "a".repeat(180))).unwrap();
         [
-            document(&url, &served(), checked_as(known), Some(at + super::AGAIN)),
+            document(&url, &served(), checked_as(known), true),
             document(
                 &url,
-                &flagged(),
+                &passes_nothing(),
                 Checked {
                     items: items(HARD),
                     ..checked_as(known)
                 },
-                None,
+                false,
             ),
-            document(&far, &newer, checked_as(Some(RelayId(u32::MAX))), None),
-            document(&url, &invalid, checked_as(None), None),
+            document(&far, &newer, checked_as(Some(RelayId(u32::MAX))), false),
+            document(&url, &invalid, checked_as(None), false),
             down,
             silent(on_tor, 3),
             silent(alone, 0),
@@ -2474,7 +2141,6 @@ pub(crate) mod tests {
             (url, asking()),
             Guard::default(),
             At(private),
-            Vec::new(),
             DEADLINE,
             std::future::pending(),
         )
@@ -2497,7 +2163,6 @@ pub(crate) mod tests {
             (url, asking()),
             Guard::default(),
             At(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-            Vec::new(),
             DEADLINE,
             tokio::time::sleep(Duration::from_secs(1)),
         )
@@ -2525,7 +2190,6 @@ pub(crate) mod tests {
             (url.clone(), asks),
             Guard::default(),
             At(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-            Vec::new(),
             DEADLINE,
             std::future::pending(),
         )

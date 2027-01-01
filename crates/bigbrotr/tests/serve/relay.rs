@@ -429,11 +429,9 @@ async fn judged_by_collect() {
     let compared = count(&second.db, &compared).await;
     assert_eq!(compared, u64::try_from(archive.served.len()).unwrap());
 
-    let said =
-        "SELECT broad_filters_refused, auth_required FROM relay_status ORDER BY relay_url_id";
+    let said = "SELECT auth_required FROM relay_status ORDER BY relay_url_id";
     let rows = second.db.postgres().query(said, &[]).await.unwrap();
-    let flags = [0, 1].map(|column| rows[0].get::<_, Option<bool>>(column));
-    assert!(!flags.contains(&Some(true)), "{flags:?}");
+    assert_ne!(rows[0].get::<_, Option<bool>>(0), Some(true));
     assert_eq!(first.term().await.0.code(), Some(0));
     archive.stop().await;
 }

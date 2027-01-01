@@ -59,7 +59,6 @@ impl Reason {
             Reason::TrafficLimit => "traffic limit",
             Reason::Refuses(NoLive::AuthRequired) => "auth required",
             Reason::Refuses(NoLive::Blocked) => "blocked",
-            Reason::Refuses(NoLive::BroadFiltersRefused) => "broad filters refused",
         }
     }
 }
@@ -292,7 +291,7 @@ mod tests {
                     free(3, 0.0, Some(3)),
                     free(4, 0.0, None),
                     Candidate {
-                        refuses: Some(NoLive::BroadFiltersRefused),
+                        refuses: Some(NoLive::Blocked),
                         ..free(5, 1.0, Some(2))
                     },
                 ],
@@ -301,7 +300,7 @@ mod tests {
                 revisit: &[
                     (1, Reason::Refuses(NoLive::AuthRequired)),
                     (4, LiveBudget),
-                    (5, Reason::Refuses(NoLive::BroadFiltersRefused)),
+                    (5, Reason::Refuses(NoLive::Blocked)),
                 ],
             },
             Case {

@@ -45,8 +45,7 @@
         "beyond_traffic": 0,
         "no_live": {
           "auth_required": 0,
-          "blocked": 0,
-          "broad_filters_refused": 0
+          "blocked": 0
         },
         "connecting": 1641,
         "first_dial": 0,

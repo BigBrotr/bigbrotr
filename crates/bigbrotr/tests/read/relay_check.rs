@@ -1,4 +1,4 @@
-//! `bigbrotr relay check` against replay relays: its steps, its broad-filters flag, what it writes and what it counts
+//! `bigbrotr relay check` against replay relays: its steps, what it writes and what it counts
 //! (docs/spec/collect.md#class, #limits).
 
 use std::time::Duration;
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::common::role::{RELAYS_AT, hosts, urls};
 use super::common::terminal;
-use super::record::{self, Ev, HOUR, R};
+use super::record::{self, HOUR, R};
 use super::{bigbrotr, config, env, socks, text};
 
 /// The relay in the file of a check whose file does not matter: `relays` takes no empty list.
@@ -190,7 +190,7 @@ async fn steps_printed() {
             let found = shown.lines().filter(|l| l.starts_with(&line)).count();
             assert_eq!(found, 1, "{line:?} in {shown}");
         }
-        let class = format!("  class    {word} · access anon · broad filters ");
+        let class = format!("  class    {word} · access anon\n");
         assert!(shown.contains(&class), "{shown}");
         assert!(shown.lines().all(|l| l.chars().count() <= 80), "{shown}");
     }
@@ -276,64 +276,6 @@ async fn check_prints_not_stores() {
     assert!(text.contains("is not reached"), "{text}");
     assert!(text.contains("the fault can be one of this host"), "{text}");
     assert_eq!(stored().await, before);
-}
-
-// Property: a relay that answers every broad filter with an empty EOSE and serves ids is flagged: with a known id of
-// the relay itself, and on a database with no sighting of it and ids held elsewhere, where it is no relay of the
-// registry; with no id to ask the flag is null, and an imported id is none. Source of truth: the replay
-// mode `EmptyAnswer` with its corpus, the sightings written here, and the ids of the `REQ`s that the relay parsed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn broad_filters_flag() {
-    let corpus = old(3);
-    let ids: Vec<String> = corpus.iter().map(|e| hex::encode(e.id.0)).collect();
-    let net = relay(corpus.clone(), Class::Paged, Some(Hostile::EmptyAnswer)).await;
-    let asked = || -> Vec<String> {
-        let reqs = net.counters(0).reqs;
-        let last = reqs.iter().rev().find_map(|r| r.filters[0].ids.clone());
-        last.unwrap().iter().map(|id| hex::encode(id.0)).collect()
-    };
-    let seen = |i: usize, kind: u16| Ev {
-        id: ids[i].clone(),
-        pubkey: record::hex_of(1, 1),
-        kind,
-        created_at: corpus[i].created_at,
-        tags: Vec::new(),
-        content: String::new(),
-    };
-
-    let db = record::database().await;
-    let (url, env) = command_env(&db, &net, "flag", &[OTHER]).await;
-    let registry = [
-        R::active(1, "wss://elsewhere.example.net", 1, "up"),
-        R::active(7, &url, 2, "up"),
-    ];
-    record::registry(&db, &registry, record::now_ms()).await;
-    let doc = check("7", &env, 0).await;
-    assert_eq!(
-        (&doc["class"], &doc["broad_filters_refused"]),
-        (&json!("live"), &Value::Null)
-    );
-    // The connections of the relay for an hour are not enough for two checks.
-    let rested = || record::pg(&db, "UPDATE relay_status SET conns_full = NULL");
-    rested().await;
-    record::change(&db, &seen(0, 1), 7, record::now_ms()).await;
-    let doc = check("7", &env, 0).await;
-    assert_eq!(doc["broad_filters_refused"], true, "{doc}");
-    assert_eq!(asked(), [ids[0].clone()]);
-    let last = doc["steps"].as_array().unwrap().last().unwrap();
-    assert_eq!(
-        (&last["step"], &last["asked"], &last["served"]),
-        (&json!("ids"), &json!(1), &json!(1))
-    );
-
-    let fresh = record::database().await;
-    let (url, env) = command_env(&fresh, &net, "fresh", &[OTHER]).await;
-    record::registry(&fresh, &registry[..1], record::now_ms()).await;
-    record::change(&fresh, &seen(2, 1), 1, record::now_ms()).await;
-    let doc = check(&url, &env, 0).await;
-    assert_eq!(doc["relay_id"], Value::Null, "{doc}");
-    assert_eq!(doc["broad_filters_refused"], true, "{doc}");
-    assert_eq!(asked(), [ids[2].clone()]);
 }
 
 // Property: a check by hand of a relay that answers asks no well-known relay: its answer shows that the network of this
@@ -590,8 +532,8 @@ async fn writes_without_collect() {
     record::pg(
         &db,
         "INSERT INTO relay_status (relay_url_id, at, socket, attempts, probed_at, auth_required, \
-           broad_filters_refused, outcome, outcome_at, wanted, last_error, seen_on_no_other) \
-         VALUES (7, '2026-01-01Z', 'backoff', 4, '2026-01-01Z', true, true, 'failed', \
+           outcome, outcome_at, wanted, last_error, seen_on_no_other) \
+         VALUES (7, '2026-01-01Z', 'backoff', 4, '2026-01-01Z', true, 'failed', \
            '2026-01-01Z', 12, 'timeout', 0.5)",
     )
     .await;
@@ -613,10 +555,8 @@ async fn writes_without_collect() {
         .unwrap()
         .get(0);
     assert!((from..=record::now_ms()).contains(&probed), "{probed}");
-    assert_eq!(doc["next_probe_ms"], probed + 7 * record::DAY, "{doc}");
     for (key, want) in [
         ("auth_required", json!(false)),
-        ("broad_filters_refused", json!(false)),
         ("history_filter", json!("all")),
     ] {
         assert_eq!(after[key], want, "{key}");
@@ -628,7 +568,7 @@ async fn writes_without_collect() {
         "conns_day",
         "requests_day",
     ];
-    let written = ["auth_required", "broad_filters_refused", "history_filter"];
+    let written = ["auth_required", "history_filter"];
     for (key, value) in before.as_object().unwrap() {
         if !counters.contains(&key.as_str()) && !written.contains(&key.as_str()) {
             assert_eq!(&after[key], value, "{key}");

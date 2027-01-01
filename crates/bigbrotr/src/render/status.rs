@@ -568,11 +568,6 @@ pub(super) fn relay_facts(style: &Style, r: &CollectRelays) -> Vec<String> {
                 "let only a known key read",
             ),
             (
-                r.no_live.broad_filters_refused,
-                "refuses a question for all events",
-                "refuse a question for all events",
-            ),
-            (
                 r.no_live.blocked,
                 "blocked the last live question",
                 "blocked the last live question",

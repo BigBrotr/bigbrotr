@@ -204,7 +204,7 @@ impl Store {
         let rows = self
             .postgres_run(Again::Always, |pg| async move {
                 pg.query(
-                    "SELECT relay_url_id, probed_at, auth_required, broad_filters_refused, history_filter, socket, attempts, \
+                    "SELECT relay_url_id, probed_at, auth_required, history_filter, socket, attempts, \
                        next_attempt, last_error \
                      FROM relay_status WHERE relay_url_id = ANY($1) ORDER BY relay_url_id",
                     &[&keys],
@@ -217,21 +217,20 @@ impl Store {
             .map(|r| {
                 let get = |e| pg_error(at)(e);
                 let relay: i32 = r.try_get(0).map_err(get)?;
-                let waits = r.try_get::<_, relay_status::Socket>(5).map_err(get)?
+                let waits = r.try_get::<_, relay_status::Socket>(4).map_err(get)?
                     == relay_status::Socket::Backoff;
-                let attempts: i32 = r.try_get(6).map_err(get)?;
+                let attempts: i32 = r.try_get(5).map_err(get)?;
                 Ok(Probed {
                     relay: RelayId(u32::try_from(relay).unwrap_or(0)),
                     probe: Probe {
                         probed_at: r.try_get(1).map_err(get)?,
                         auth_required: r.try_get(2).map_err(get)?,
-                        broad_filters_refused: r.try_get(3).map_err(get)?,
-                        history_filter: r.try_get(4).map_err(get)?,
+                        history_filter: r.try_get(3).map_err(get)?,
                     },
                     backoff: waits.then_some(Backoff {
                         attempts: u32::try_from(attempts).unwrap_or(0),
-                        next: r.try_get(7).map_err(get)?,
-                        error: r.try_get(8).map_err(get)?,
+                        next: r.try_get(6).map_err(get)?,
+                        error: r.try_get(7).map_err(get)?,
                     }),
                 })
             })
@@ -252,11 +251,10 @@ impl Store {
         self.postgres_run(Again::Always, |pg| async move {
             pg.execute(
                 "INSERT INTO relay_status AS s (relay_url_id, at, socket, attempts, failed_run, probed_at, \
-                   auth_required, broad_filters_refused, history_filter) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+                   auth_required, history_filter) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
                  ON CONFLICT (relay_url_id) DO UPDATE SET probed_at = EXCLUDED.probed_at, \
                    auth_required = EXCLUDED.auth_required, \
-                   broad_filters_refused = EXCLUDED.broad_filters_refused, \
                    history_filter = EXCLUDED.history_filter",
                 &[
                     &new.relay,
@@ -266,7 +264,6 @@ impl Store {
                     &new.failed_run,
                     &probe.probed_at,
                     &probe.auth_required,
-                    &probe.broad_filters_refused,
                     &probe.history_filter.map(relay_status::ReqFilter::as_str),
                 ],
             )
@@ -599,7 +596,6 @@ text_enum! {
 pub struct Probe {
     pub probed_at: Option<SystemTime>,
     pub auth_required: Option<bool>,
-    pub broad_filters_refused: Option<bool>,
     /// The kinds of the history requests that the relay took.
     pub history_filter: Option<relay_status::ReqFilter>,
 }

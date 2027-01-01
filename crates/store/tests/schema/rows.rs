@@ -336,7 +336,6 @@ pub(crate) fn full_tick(relay: i32) -> Tick {
         outcome_reason: Some("ok".to_owned()),
         outcome_at: Some(t(DAY_START - 1)),
         failed_run: 2,
-        broad_filters_refused: Some(true),
         attempts: 4,
         next_attempt: Some(t(DAY_START + 300)),
         last_error: Some("tls: certificate expired".to_owned()),

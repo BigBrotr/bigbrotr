@@ -12,7 +12,7 @@ use std::time::Duration;
 use bigbrotr_core::policy::LiveLists;
 use bigbrotr_core::sign::Signer;
 use bigbrotr_core::{Access, Class as Speaks, KindPolicy, Level};
-use bigbrotr_net::actor::status::{NoLive, ReqFilter};
+use bigbrotr_net::actor::status::ReqFilter;
 use bigbrotr_net::actor::{Report, Stop};
 use bigbrotr_net::probe::{End, Probed, Step};
 use bigbrotr_replay::fixtures::synthetic_at;
@@ -39,11 +39,7 @@ async fn probe(net: &Handle, change: impl FnOnce(&mut Spawn)) -> (Option<Probed>
     let mut spawn = Spawn::of(net, 0).history();
     change(&mut spawn);
     let run = spawn.start();
-    let ids = synthetic_at(100, NOW - 86_400)
-        .iter()
-        .map(|e| e.id)
-        .collect();
-    let probed = run.actor.probe(ids).await.ok();
+    let probed = run.actor.probe().await.ok();
     (probed, run.stop(Stop::Clean).await)
 }
 
@@ -81,11 +77,11 @@ async fn what_a_relay_can_do() {
         let (probed, reports) = probe(&net, |_| ()).await;
         let probed = probed.unwrap();
         assert_eq!(probed.probe.class, want, "{name}: {:?}", probed.steps);
-        let of = (
+        assert_eq!(
             probed.probe.auth_required,
-            probed.probe.broad_filters_refused,
+            name == "wants a login",
+            "{name}"
         );
-        assert_eq!(of, (name == "wants a login", name == "empty"), "{name}");
         assert!(reports.is_empty(), "{name}: {reports:?}");
         assert!(net.counters(0).requests.len() <= 4, "{name}");
     }
@@ -111,7 +107,7 @@ async fn nothing_measured_is_no_result() {
     assert_eq!(probe(&net, no_room).await.0, None);
     let net = relay(None, Some(Hostile::NoEose)).await;
     let run = Spawn::of(&net, 0).history().start();
-    let probed = run.actor.probe(Vec::new());
+    let probed = run.actor.probe();
     tokio::time::sleep(Duration::from_secs(5)).await;
     run.actor.stop(Stop::Clean);
     assert!(probed.await.is_err());
@@ -128,41 +124,27 @@ async fn the_filter_that_a_relay_takes() {
     let run = spawn.start();
     let part = bigbrotr_net::actor::Part::All;
     assert_eq!(run.actor.asks(part), None);
-    let probed = run.actor.probe(Vec::new()).await.unwrap();
+    let probed = run.actor.probe().await.unwrap();
     assert_eq!(probed.probe.filter, ReqFilter::Known);
     assert_eq!(probed.probe.class, Speaks::Paged);
     let kinds = run.actor.asks(part).unwrap();
     assert!(kinds.iter().all(|k| !(20_000..30_000).contains(&k.0)));
 }
 
-// Property: a relay that shows nothing on a wide question but serves an id gets no live subscription, until a probe finds
-// that it changed. Source of truth: the relay, and the subscriptions that it holds.
+// Property: a relay that answers every question with nothing is heard all the same, also after a probe that found the same.
+// Source of truth: the event that the relay pushes, on the one connection that it had from the start.
 #[tokio::test(start_paused = true)]
-async fn a_relay_that_hides_what_it_has() {
+async fn an_empty_answer_closes_nothing() {
     let net = relay(Some(Class::Paged), Some(Hostile::EmptyAnswer)).await;
     let mut run = Spawn::of(&net, 0).start();
     run.began().await;
-    let ids: Vec<_> = synthetic_at(100, NOW - 86_400)
-        .iter()
-        .map(|e| e.id)
-        .collect();
-    let probed = run.actor.probe(ids.clone()).await.unwrap();
-    let served = probed
-        .steps
-        .iter()
-        .any(|s| matches!(s, Step::Ids { served, .. } if *served > 0));
-    assert!(served && probed.probe.broad_filters_refused);
-    run.ended().await;
+    let probed = run.actor.probe().await.unwrap();
+    assert_eq!(probed.probe.class, Speaks::Live);
     tokio::time::sleep(Duration::from_secs(3_600)).await;
-    let hides = Some(NoLive::BroadFiltersRefused);
-    assert_eq!(
-        (net.live_subscriptions(0), run.actor.status().no_live),
-        (0, hides)
-    );
-    net.set_hostile(0, None).unwrap();
-    let probed = run.actor.probe(ids).await.unwrap();
-    assert!(!probed.probe.broad_filters_refused);
-    run.began().await;
+    let new = synthetic_at(1, NOW).remove(0);
+    net.publish(0, new.clone());
+    assert_eq!(run.copy().await.event().id, new.id);
+    assert_eq!(run.actor.status().no_live, None);
 }
 
 // Property: with a key the probe says what the relay lets it read after a login, and that without one it lets nobody.

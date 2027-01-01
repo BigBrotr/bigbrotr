@@ -53,10 +53,7 @@ pub(super) enum Work {
     Read(Order),
     /// Stored ids whose body the record wants richer.
     Fetch(Vec<EventId>),
-    Probe {
-        ids: Vec<EventId>,
-        reply: oneshot::Sender<crate::probe::Probed>,
-    },
+    Probe(oneshot::Sender<crate::probe::Probed>),
 }
 
 pub(super) struct History<R> {
@@ -245,7 +242,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             match work {
                 Work::Read(order) => self.past(order).await,
                 Work::Fetch(ids) => self.fetch(ids).await,
-                Work::Probe { ids, reply } => self.probe(&ids, reply).await,
+                Work::Probe(reply) => self.probe(reply).await,
             }
             // The next work reads without a login, however this one ended.
             if self.nip42.sent() {

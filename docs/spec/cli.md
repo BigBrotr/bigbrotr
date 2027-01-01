@@ -395,7 +395,7 @@ $ bigbrotr status --json
   "schema": { "postgres": 9 }, "collects": true, "runs_census": true,
   "roles": {
     "collect": { "state": "running", "config_applied": true, "since_ms": 1810096800000, "heartbeat_age_s": 4, "held_by": null,
-      "relays": { "live": 1642, "beyond_live_budget": 0, "beyond_traffic": 0, "no_live": { "auth_required": 0, "blocked": 0, "broad_filters_refused": 0 }, "connecting": 0, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 158, "paused": 9, "refusing": 3,
+      "relays": { "live": 1642, "beyond_live_budget": 0, "beyond_traffic": 0, "no_live": { "auth_required": 0, "blocked": 0 }, "connecting": 0, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 158, "paused": 9, "refusing": 3,
                   "history": 1812, "history_done": 1211, "history_begun": 598 },
       "ingest": { "events_per_s": 34.7, "received_per_s": 336.0, "dedupe_hit_share": 0.996, "repeated_bodies_share": 0.0002 },
       "governor": { "history": "goes", "history_since_ms": 1810366800000, "parts_max": 87 },

@@ -570,7 +570,6 @@ Rules:
 - One row per id asked per session. The samples of the claims of one session are disjoint (a need id is not in the local set, a have id is, an id held elsewhere is in neither, each walk check covers its own stretch, and a deleted target is left out of the other samples of its session), so `(relay, session, id)` is unique. A replayed epoch writes the same rows, and the merge keeps one.
 - Every final status writes its rows, `violation` and `inconsistent` included: the rows are the proof of the status. A sampled id whose request never went out (a host pause began, the session ended first) has no row.
 - No id of a kind in the `restricted` set is ever sampled ([collect.md#restricted](collect.md#restricted)), so no row holds one.
-- The probe of a relay is not a session: its check sets only the flag `broad filters refused` and writes no row ([collect.md#class](collect.md#class)).
 - The chain writes the rows in the step of the session's final row, after that row is acknowledged, and the journal rows of the epoch hold them until the epoch is acknowledged ([flow.md#epoch](flow.md#epoch), steps 1 and 4; [#postgresql](#postgresql)). A crash before the final rows are acknowledged can leave some of them, which get their rows from the journal row at the next start, as below; a session whose final row did not land is closed `interrupted` by the start repair and has no rows. A crash after the final row and before its rows leaves the final row without them until the next start of collect, which writes them from the journal row before it closes any session ([collect.md#start-stop-crash](collect.md#start-stop-crash), step 3.0).
 - `samples` is local evidence only: it is never imported, as `sessions` and `transitions` are not.
 
@@ -1662,7 +1661,6 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   requests_day   integer NOT NULL DEFAULT 0,   -- REQ, COUNT, NEG-OPEN, requests by ids, all roles
   refusals_day   jsonb,                  -- refusals by answer, each once: the HTTP status, rate-limited, blocked, notice_rate, notice_limit, notice_slow
   spot_checks_day jsonb,                 -- spot checks by claim and result (collect.md#spot-checks)
-  broad_filters_refused boolean,         -- the probe flag of collect.md#class; NULL = not probed
   history_filter text CHECK (history_filter IN ('kept', 'known', 'public', 'all')),  -- the kinds of the history requests that the relay took at its last probe (collect.md#class); NULL = not probed
   attempts       integer NOT NULL,
   next_attempt   timestamptz,
@@ -1681,7 +1679,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   invalid        jsonb,                  -- counts by reject reason today: a session's on the day it ends, those of bodies asked by id on their day
   silence_closes integer,                -- closes for silence today: 0 again at each UTC day
   seen_on_no_other real,                 -- share of the bodies that live made new and that no other relay gave, last 24 h
-  no_live        text CHECK (no_live IN ('live_budget', 'address_cap', 'traffic_limit', 'auth_required', 'blocked', 'broad_filters_refused')),  -- why no live connection is kept, by rule: a limit (collect.md#relays, rule 3), or what the relay refuses until a probe says otherwise (collect.md#no-live); NULL when neither holds it
+  no_live        text CHECK (no_live IN ('live_budget', 'address_cap', 'traffic_limit', 'auth_required', 'blocked')),  -- why no live connection is kept, by rule: a limit (collect.md#relays, rule 3), or what the relay refuses until a probe says otherwise (collect.md#no-live); NULL when neither holds it
   history        text CHECK (history IN ('asking', 'done', 'refused_age', 'refused_auth', 'refused_size', 'depth_limit', 'not_asked')),  -- whether history goes on (collect.md#history-asks); NULL = not looked at yet, or collect does not read the relay now
   open_found     jsonb                   -- the copies so far of each session that is open, by its id: sessions.found of a row that is not written yet; NULL with none
 );

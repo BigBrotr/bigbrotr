@@ -662,20 +662,15 @@ fn refused_split_at_seven_days() {
     for why in [None, Some(NoLive::AddressCap), Some(NoLive::TrafficLimit)] {
         s.count(Socket::Revisit, why, None, at);
     }
-    for why in [
-        NoLive::AuthRequired,
-        NoLive::Blocked,
-        NoLive::BroadFiltersRefused,
-    ] {
+    for why in [NoLive::AuthRequired, NoLive::Blocked] {
         s.count(Socket::Probe, Some(why), None, at);
     }
     assert_eq!((s.revisit, s.traffic, s.probe), (2, 1, 1));
     let NoLiveRelays {
         auth_required,
         blocked,
-        broad_filters_refused,
     } = s.no_live;
-    assert_eq!((auth_required, blocked, broad_filters_refused), (1, 1, 1));
+    assert_eq!((auth_required, blocked), (1, 1));
 }
 
 // Property: the memory of this process is above 0, and with no limit of its cgroup the collect share is the limit.

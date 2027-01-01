@@ -92,8 +92,8 @@ pub enum Hostile {
     HideFromSet {
         broad_req: bool,
     },
-    /// A filter without `ids` matches nothing, in `REQ`, `COUNT` and the NIP-77 set: `REQ` gets an immediate
-    /// `EOSE`. A filter with `ids` is served.
+    /// A filter without `ids` matches nothing that is stored, in `REQ`, `COUNT` and the NIP-77 set: `REQ` gets an
+    /// immediate `EOSE`. A filter with `ids` is served, and each subscription gets what is published from then on.
     EmptyAnswer,
     /// Sends an `AUTH` challenge on each connection. The kinds of `OF_A_PARTY` go only to a connection authenticated as a
     /// party of the event: kind 4 its author or a `p`-tagged key, kind 1059 a `p`-tagged key, kinds 78 and 30078 its author.
@@ -492,8 +492,10 @@ pub(crate) fn hidden(e: &Event) -> bool {
 /// How a filter reaches an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Access {
-    /// A `REQ` (its stored answer and its live events) or a `COUNT`.
+    /// The stored answer of a `REQ`, or a `COUNT`.
     Req,
+    /// The events that an open `REQ` gets as they come.
+    Live,
     /// The NIP-77 set of a `NEG-OPEN`.
     Set,
 }
@@ -516,12 +518,12 @@ impl View<'_> {
             && match self.mode {
                 Some(Hostile::HideFromSet { broad_req }) => match access {
                     Access::Set => !hidden(e),
-                    Access::Req => by_ids || !broad_req || !hidden(e),
+                    Access::Req | Access::Live => by_ids || !broad_req || !hidden(e),
                 },
                 Some(Hostile::AuthIds { hide }) => {
-                    !hide || !hidden(e) || (by_ids && access == Access::Req)
+                    !hide || !hidden(e) || (by_ids && access != Access::Set)
                 }
-                Some(Hostile::EmptyAnswer) => by_ids,
+                Some(Hostile::EmptyAnswer) => by_ids || access == Access::Live,
                 Some(Hostile::AuthorOnly | Hostile::AuthReadOwn) => {
                     !OF_A_PARTY.contains(&e.kind.0) || self.party(e)
                 }

@@ -460,32 +460,22 @@ async fn status_row(db: &TempDb, relay: RelayId) -> serde_json::Map<String, serd
 }
 
 /// The probe columns of `relay`, by SQL.
-type ProbeColumns = (
-    Option<SystemTime>,
-    Option<bool>,
-    Option<bool>,
-    Option<String>,
-);
+type ProbeColumns = (Option<SystemTime>, Option<bool>, Option<String>);
 
 async fn probed(db: &TempDb, relay: RelayId) -> ProbeColumns {
     let row = db
         .postgres()
         .query_one(
-            "SELECT probed_at, auth_required, broad_filters_refused, history_filter \
+            "SELECT probed_at, auth_required, history_filter \
              FROM relay_status WHERE relay_url_id = $1",
             &[&key(relay)],
         )
         .await
         .unwrap();
-    (row.get(0), row.get(1), row.get(2), row.get(3))
+    (row.get(0), row.get(1), row.get(2))
 }
 
-const PROBE_COLUMNS: [&str; 4] = [
-    "probed_at",
-    "auth_required",
-    "broad_filters_refused",
-    "history_filter",
-];
+const PROBE_COLUMNS: [&str; 3] = ["probed_at", "auth_required", "history_filter"];
 
 fn without_probe(
     mut row: serde_json::Map<String, serde_json::Value>,
@@ -514,12 +504,12 @@ async fn probe_fields_read_and_write() {
             "INSERT INTO relay_status (relay_url_id, at, socket, probed_at, auth_required, \
                refused_until, refused_wait, refused_daily, refused_since, outcome, outcome_reason, outcome_at, failed_run, \
                conns_full, day, conns_day, requests_day, refusals_day, \
-               broad_filters_refused, attempts, next_attempt, last_error, live_rate, live_event_at, \
+               attempts, next_attempt, last_error, live_rate, live_event_at, \
                bucket, read_pause_ms, history_bytes, served_today, cold_bytes, wanted, invalid, \
                silence_closes, seen_on_no_other, history_filter) \
              VALUES ($1, '2026-12-01 00:00:00+00', 'connected', '1900-01-01 00:00:00+00', true, '2026-12-02 00:00:00+00', 60, true, '2026-12-01 00:00:00+00', 'refused', \
                'rate-limited: slow down', '2026-12-01 00:00:01+00', 7, '2026-12-01 00:25:00+00', \
-               '2026-12-01', 9, 11, '{\"429\": 2}', false, 4, \
+               '2026-12-01', 9, 11, '{\"429\": 2}', 4, \
                '2026-12-03 00:00:00+00', 'boom', 1.5, '2026-12-01 00:00:02+00', 0.25, 12, 13, 14, 15, 17, \
                '{\"sig\": 1}', 18, 0.5, 'public')",
             &[&key(full)],
@@ -535,7 +525,6 @@ async fn probe_fields_read_and_write() {
         Probe {
             probed_at: Some(UNIX_EPOCH - Duration::from_secs(2_208_988_800)),
             auth_required: Some(true),
-            broad_filters_refused: Some(false),
             history_filter: Some(ReqFilter::Public),
         }
     );
@@ -545,7 +534,6 @@ async fn probe_fields_read_and_write() {
     let probe = Probe {
         probed_at: Some(t(DAY_START + 1)),
         auth_required: Some(false),
-        broad_filters_refused: Some(true),
         history_filter: Some(ReqFilter::Known),
     };
     let before = without_probe(status_row(&db, full).await);
@@ -554,12 +542,7 @@ async fn probe_fields_read_and_write() {
         .await
         .unwrap();
     assert_eq!(without_probe(status_row(&db, full).await), before);
-    let written = (
-        probe.probed_at,
-        Some(false),
-        Some(true),
-        Some("known".to_owned()),
-    );
+    let written = (probe.probed_at, Some(false), Some("known".to_owned()));
     assert_eq!(probed(&db, full).await, written);
 
     // Another connection counts connections on the same row while the probe is written again: no count is lost and
@@ -602,7 +585,6 @@ async fn probe_fields_read_and_write() {
         Tick {
             probed_at: probe.probed_at,
             auth_required: Some(false),
-            broad_filters_refused: Some(true),
             ..Tick::new(key(none))
         }
     );
@@ -624,7 +606,6 @@ async fn probe_fields_read_and_write() {
     let unknown = Probe {
         probed_at: None,
         auth_required: None,
-        broad_filters_refused: None,
         history_filter: None,
     };
     collect
@@ -818,7 +799,6 @@ async fn reopens_after_terminate() {
     let probe = Probe {
         probed_at: Some(at),
         auth_required: Some(false),
-        broad_filters_refused: None,
         history_filter: None,
     };
     end_backends(&db).await;
@@ -929,7 +909,6 @@ async fn calls_in_flight_share_one_new_connection() {
                     let probe = Probe {
                         probed_at: Some(t(DAY_START + u64::from(round * 32 + i))),
                         auth_required: Some(false),
-                        broad_filters_refused: None,
                         history_filter: None,
                     };
                     store.write_probe(a, t(DAY_START), &probe).await.map(|()| 1)

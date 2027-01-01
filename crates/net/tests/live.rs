@@ -440,7 +440,7 @@ async fn a_relay_that_refuses_to_be_read() {
         assert_eq!(run.actor.status().no_live, Some(why));
         assert_eq!(net.counters(0).upgrades.len(), 1);
         net.set_hostile(0, None).unwrap();
-        run.actor.probe(Vec::new()).await.unwrap();
+        run.actor.probe().await.unwrap();
         run.began().await;
         assert_eq!(run.actor.status().no_live, None);
     }

@@ -585,15 +585,14 @@ impl Handle {
         let _ = self.work.send(Work::Fetch(ids));
     }
 
-    /// The class probe of the relay, in the same queue, on the history socket: at most four requests, each under the
-    /// host ceiling; `ids` for step 4, of which it asks at most 500. From its result on, the actor drives its walks and
-    /// NIP-77 sessions with its `frame_limit`, and a relay flagged `broad filters refused` gets no live subscription
-    /// until a probe clears the flag. The result holds the `Probe` and each step that went out, with its answer and its
-    /// time. The receiver gets no result (`RecvError`) when the probe measured nothing: a refusal of the relay (the
-    /// host pause began), a pause of the host, history that waits, a dial that failed, `stop`, or the end of the actor.
-    pub fn probe(&self, ids: Vec<EventId>) -> oneshot::Receiver<Probed> {
+    /// The class probe of the relay, in the same queue, on the history socket: three steps, each under the host ceiling.
+    /// From its result on, the actor drives its walks and NIP-77 sessions with its `frame_limit`, and a relay that refused
+    /// live is heard again when it refuses no more. The receiver gets no result (`RecvError`) when the probe measured
+    /// nothing: a refusal of the relay (the host pause began), a pause of the host, history that waits, a dial that failed,
+    /// `stop`, or the end of the actor.
+    pub fn probe(&self) -> oneshot::Receiver<Probed> {
         let (reply, result) = oneshot::channel();
-        let _ = self.work.send(Work::Probe { ids, reply });
+        let _ = self.work.send(Work::Probe(reply));
         result
     }
 
@@ -749,11 +748,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
     let skips_stored = shared.policy.leaves_out();
     let mut first = status::Status::new(shared.clock.unix_ms());
     first.no_live = stored.no_live;
-    match stored.no_live {
-        Some(NoLive::AuthRequired) => first.auth_required = Some(true),
-        Some(NoLive::BroadFiltersRefused) => first.broad_filters_refused = Some(true),
-        Some(NoLive::Blocked) | None => {}
-    }
+    first.auth_required = (stored.no_live == Some(NoLive::AuthRequired)).then_some(true);
     first.attempts = stored.ladder.failures;
     let status = Arc::new(watch::channel(first).0);
     let (clock, table) = (Arc::clone(&shared.clock), shared.table.clone());

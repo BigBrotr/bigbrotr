@@ -591,7 +591,7 @@ pub struct Live {
     /// The socket state of its `relay_status` row.
     pub socket: String,
     /// Why collect keeps no live connection to it, by rule: a limit, `live_budget`, `address_cap` or `traffic_limit`; or what
-    /// it refuses, until a probe says otherwise, `auth_required`, `blocked` or `broad_filters_refused`; else null.
+    /// it refuses, until a probe says otherwise, `auth_required` or `blocked`; else null.
     pub no_live: Option<String>,
     /// Since when collect hears it, in Unix milliseconds; null when it does not now.
     pub since_ms: Option<i64>,
@@ -606,12 +606,11 @@ impl Live {
 
 /// What a relay with this word of `Live::no_live` refuses, for a person; `None` for one that a limit keeps out of live, or
 /// nothing.
-// Not a parser: `no_live` is a word that collect wrote in a column with a CHECK, compared with three constants.
+// Not a parser: `no_live` is a word that collect wrote in a column with a CHECK, compared with two constants.
 pub fn refuses_live(no_live: Option<&str>) -> Option<&'static str> {
     match no_live? {
         "auth_required" => Some("lets only a known key read"),
         "blocked" => Some("blocked the last live question"),
-        "broad_filters_refused" => Some("refuses a question for all events"),
         _ => None,
     }
 }

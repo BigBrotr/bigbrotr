@@ -934,7 +934,7 @@ impl Relay {
                 port: conn.port,
             };
             for (sub, filters) in &conn.subs {
-                if !filters.iter().any(|f| view.shows(f, event, Access::Req)) {
+                if !filters.iter().any(|f| view.shows(f, event, Access::Live)) {
                     continue;
                 }
                 if conn.queued.load(Ordering::Relaxed) >= buffer {

@@ -1,6 +1,6 @@
-//! The class probe of a relay: what the answers to its four requests on the real socket say about how history is
-//! fetched there. Pure: `actor` sends the requests and gives the answers to `classify`. NIP-11 is never read for it, so
-//! a relay that lists NIP-77 and does not speak it is not class `nip77`.
+//! The class probe of a relay: what the answers to its three requests on the real socket say about how history is
+//! fetched there. Pure: `actor` sends the requests and gives the answers to `Probe::of`. NIP-11 is never read for it, so
+//! a relay that lists NIP-77 and does not speak it is not class `nip77`, and an empty answer is an empty answer.
 
 use bigbrotr_core::{Access, Class};
 
@@ -17,27 +17,14 @@ pub struct Probe {
     /// The filter that the relay took, which history asks until the next probe: the one with no kinds when it took
     /// none.
     pub filter: ReqFilter,
-    /// The largest negentropy frame of the client, in bytes before hex.
+    /// The largest negentropy frame of the client, in bytes before hex: the largest one of step 2, held between `FRAME_MIN`
+    /// (the smallest that the negentropy reference takes) and `FRAME_MAX` (the strfry frame).
     pub frame_limit: u32,
-    /// Step 3 got an empty `EOSE` and step 4 an id served: the relay answers broad filters with nothing. It gets no
-    /// live subscription and no walk, and keeps NIP-77 when step 2 passed.
-    pub broad_filters_refused: bool,
 }
 
-/// How step 1, `REQ {"limit":0}`, ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Live {
-    /// The step passed: `EOSE` arrived, or an event came and the 30 s of the step passed.
-    Eose,
-    /// `CLOSED auth-required:` or `restricted:`.
-    AuthRequired,
-    /// Any other end: another `CLOSED`, silence, a closed socket, a message above the limit.
-    Failed,
-}
-
-/// What the probe of the actor gives: the result of step 5, and each request of steps 1 to 4 that went out, in the
-/// order it went out, with its answer and its time. `bigbrotr relay check` prints a line per step from it. A step that
-/// did not go out (step 4 after a step 3 that was not empty, a send that failed) has no entry.
+/// What the probe of the actor gives: its result, and each request that went out, in the order it went out, with its
+/// answer and its time. `bigbrotr relay check` prints a line per step from it. A step that did not go out (a send that
+/// failed) has no entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Probed {
     pub probe: Probe,
@@ -70,14 +57,6 @@ pub enum Step {
         created_at: Option<u64>,
         ms: u64,
     },
-    /// Step 4, `REQ {"ids": […]}` with `asked` ids.
-    Ids {
-        asked: u32,
-        end: End,
-        /// The admitted events with an asked id.
-        served: u32,
-        ms: u64,
-    },
 }
 
 impl End {
@@ -91,13 +70,22 @@ impl End {
 }
 
 impl Step {
+    /// The relay did what the step asks.
+    pub fn passed(&self) -> bool {
+        match *self {
+            Self::Live { end, .. } => end == End::Eose,
+            Self::Nip77 { done, .. } => done.is_some(),
+            // An event above `until` shows a relay that ignores it, whatever else came.
+            Self::History {
+                end, below, above, ..
+            } => end == End::Eose && below > 0 && above == 0,
+        }
+    }
+
     /// The time of the step, in milliseconds.
     pub fn ms(&self) -> u64 {
         match *self {
-            Self::Live { ms, .. }
-            | Self::Nip77 { ms, .. }
-            | Self::History { ms, .. }
-            | Self::Ids { ms, .. } => ms,
+            Self::Live { ms, .. } | Self::Nip77 { ms, .. } | Self::History { ms, .. } => ms,
         }
     }
 }
@@ -134,112 +122,45 @@ pub struct Reconciliation {
     pub largest: u64,
 }
 
-/// The answers of the probe, one per step that went out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Answers {
-    /// The last step 1 with no `AUTH`.
-    pub live: Live,
-    /// The filter of the last step 1, or of the last step 3, that the relay did not refuse.
-    pub filter: ReqFilter,
-    /// Step 2, `NEG-OPEN` on the last hour with an empty local set: `Some` with the largest `NEG-MSG` payload of the
-    /// relay, in bytes before hex, when the reconciliation completed; `None` when it did not.
-    pub nip77: Option<u64>,
-    /// The last step 3, and step 4.
-    pub history: History,
-}
-
-/// How step 3, `REQ {"until": now − 1 h, "limit": 1}`, ended, with step 4 after it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum History {
-    /// An event at or below `until` arrived, none above it, and the answer had its end, without which no page is read.
-    Passed,
-    /// `EOSE` with no `EVENT` before it: the claim "nothing older than 1 h" that step 4, `REQ {"ids": […]}`, checks.
-    /// `Some`: whether the relay served one of the ids; `None`: step 4 did not go out (no id to ask, or its send
-    /// failed).
-    Empty(Option<bool>),
-    /// Any other end: an event above `until` (the relay ignores `until`), `CLOSED`, silence, a closed socket, a
-    /// message above the limit. The relay did not answer a broad filter with nothing, so step 4 is not sent.
-    Failed,
-}
-
-impl Answers {
-    /// The answers of the steps that went out. A step with no entry did not pass: step 1 `Failed`, step 2 `None`,
-    /// step 3 `Failed`, and step 4 leaves an empty step 3 `Empty(None)`.
-    pub(crate) fn of(steps: &[Step]) -> Self {
-        let mut answers = Self {
-            live: Live::Failed,
-            filter: ReqFilter::All,
-            nip77: None,
-            history: History::Failed,
-        };
+impl Probe {
+    /// What the `steps` that went out say, the last one of each kind: the class is `nip77` when step 2 passed, else `paged`
+    /// when step 3 did, else `live`. One that did not go out passed nothing.
+    pub(crate) fn of(steps: &[Step]) -> Probe {
+        let (mut filter, mut auth_required) = (ReqFilter::All, false);
+        let (mut lists, mut is_paged) = (None, false);
         for step in steps {
             match *step {
                 Step::Live { asks, end, .. } => {
                     if !end.is_fixed() {
-                        answers.filter = asks.filter;
+                        filter = asks.filter;
                     }
                     if asks.access == Access::Anon {
-                        answers.live = match end {
-                            End::Eose => Live::Eose,
-                            End::Closed { access: true, .. } => Live::AuthRequired,
-                            _ => Live::Failed,
-                        };
+                        auth_required = matches!(end, End::Closed { access: true, .. });
                     }
                 }
-                Step::Nip77 { done, .. } => answers.nip77 = done.map(|d| d.largest),
-                Step::History {
-                    asks,
-                    end,
-                    events,
-                    below,
-                    above,
-                    ..
-                } => {
+                Step::Nip77 { done, .. } => lists = done,
+                Step::History { asks, end, .. } => {
                     if !end.is_fixed() {
-                        answers.filter = asks.filter;
+                        filter = asks.filter;
                     }
-                    // An event above `until` shows a relay that ignores `until`: no pass, whatever else came. An event
-                    // that failed admission is no pass, and no empty answer either.
-                    answers.history = if below > 0 && above == 0 && end == End::Eose {
-                        if asks.access == Access::Auth {
-                            // Only a walk answers a challenge: NIP-77 would leave out what the relay keeps for auth.
-                            answers.nip77 = None;
-                        }
-                        History::Passed
-                    } else if end == End::Eose && events == 0 {
-                        History::Empty(None)
-                    } else {
-                        History::Failed
-                    };
-                }
-                Step::Ids { served, .. } => {
-                    if answers.history == History::Empty(None) {
-                        answers.history = History::Empty(Some(served > 0));
+                    is_paged = step.passed();
+                    if is_paged && asks.access == Access::Auth {
+                        // Only pages answer a challenge: NIP-77 would leave out what the relay keeps for auth.
+                        lists = None;
                     }
                 }
             }
         }
-        answers
-    }
-}
-
-/// Step 5: step 2 passed → `nip77`; else step 3 passed → `paged`; else `live`. An id served at step 4, after an empty
-/// step 3, flags `broad filters refused`. The frame limit is the largest frame of step 2, held between `FRAME_MIN` (the
-/// smallest the negentropy reference takes) and `FRAME_MAX` (the strfry frame).
-pub fn classify(answers: &Answers) -> Probe {
-    let class = if answers.nip77.is_some() {
-        Class::Nip77
-    } else if answers.history == History::Passed {
-        Class::Paged
-    } else {
-        Class::Live
-    };
-    let largest = answers.nip77.unwrap_or(0).clamp(FRAME_MIN, FRAME_MAX);
-    Probe {
-        class,
-        auth_required: answers.live == Live::AuthRequired,
-        filter: answers.filter,
-        frame_limit: u32::try_from(largest).unwrap_or(u32::MAX),
-        broad_filters_refused: answers.history == History::Empty(Some(true)),
+        let largest = lists.map_or(0, |l| l.largest).clamp(FRAME_MIN, FRAME_MAX);
+        Probe {
+            class: match (lists, is_paged) {
+                (Some(_), _) => Class::Nip77,
+                (None, true) => Class::Paged,
+                (None, false) => Class::Live,
+            },
+            auth_required,
+            filter,
+            frame_limit: u32::try_from(largest).unwrap_or(u32::MAX),
+        }
     }
 }

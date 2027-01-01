@@ -914,17 +914,6 @@ fn sockets_now(s: &mut Screen<'_>, now: &RelayNow, style: &Style) {
             .collect(),
         ],
     );
-    s.row(
-        "serves",
-        &[vec![
-            match now.broad_filters_refused {
-                None => "broad filters not probed",
-                Some(false) => "broad filters served",
-                Some(true) => "broad filters refused",
-            }
-            .to_owned(),
-        ]],
-    );
     let invalid: Vec<String> = match &now.invalid {
         None => vec![DASH.to_owned()],
         Some(v) => v

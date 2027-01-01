@@ -38,7 +38,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 self.socket(SocketState::Connected, None);
             }
             if resumed || (!c.live.subscribed && !c.want_live) {
-                self.subscribe(c);
+                Self::subscribe(c);
             }
         }
         if self.restart_at(c).is_some_and(|r| r <= now) {
@@ -149,10 +149,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             .note(|s| s.read_pause = s.read_pause.saturating_add(span));
     }
 
-    /// The live `REQ`, unless it is asked already. None while the relay is flagged `broad filters refused`: the read loop
-    /// then ends the socket.
-    pub(super) fn subscribe(&self, c: &mut Conn) {
-        c.want_live |= self.ctx.no_live.borrow().is_none() && !c.live.subscribed;
+    /// The live `REQ`, unless it is asked already.
+    pub(super) fn subscribe(c: &mut Conn) {
+        c.want_live |= !c.live.subscribed;
     }
 
     /// The filter of the next live `REQ`, with its list of kinds as it is now: the last one that the relay took, else
@@ -214,7 +213,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         );
         // The answer to the next filter says how the relay is (`Report::Answered`), not this one.
         c.live.awaits = false;
-        self.subscribe(c);
+        Self::subscribe(c);
         true
     }
 

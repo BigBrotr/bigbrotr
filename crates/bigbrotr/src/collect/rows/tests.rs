@@ -86,7 +86,6 @@ fn snapshot(socket: Socket, outcome: Outcome) -> Status {
         live_filter: None,
         bucket: 0.0,
         history_bytes: 0,
-        broad_filters_refused: None,
         auth_required: None,
         no_live: None,
         limit_zero_ignored: false,
@@ -592,7 +591,6 @@ fn no_live_says_its_reason() {
         net_status::NoLive::AuthRequired,
         net_status::NoLive::Blocked,
     );
-    let broad = net_status::NoLive::BroadFiltersRefused;
     let words = [
         (
             Socket::Revisit,
@@ -614,11 +612,11 @@ fn no_live_says_its_reason() {
         (
             Socket::Probe,
             Some(cap),
-            Some(broad),
-            Some(NoLive::BroadFiltersRefused),
+            Some(blocked),
+            Some(NoLive::Blocked),
         ),
         (Socket::Probe, Some(cap), None, None),
-        (Socket::Backoff, None, Some(broad), None),
+        (Socket::Backoff, None, Some(blocked), None),
     ];
     for (socket, reason, refuses, want) in words {
         let found = of(socket, reason, refuses);

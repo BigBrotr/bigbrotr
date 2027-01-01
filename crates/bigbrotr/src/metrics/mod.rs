@@ -209,7 +209,6 @@ pub(crate) enum OutOfLive {
     BeyondTraffic,
     AuthRequired,
     Blocked,
-    BroadFiltersRefused,
 }
 
 impl OutOfLive {
@@ -219,7 +218,6 @@ impl OutOfLive {
             OutOfLive::BeyondTraffic => "beyond_traffic",
             OutOfLive::AuthRequired => "auth_required",
             OutOfLive::Blocked => "blocked",
-            OutOfLive::BroadFiltersRefused => "broad_filters_refused",
         }
     }
 }
@@ -253,10 +251,6 @@ impl CollectMetrics {
             (OutOfLive::BeyondTraffic, r.beyond_traffic),
             (OutOfLive::AuthRequired, r.no_live.auth_required),
             (OutOfLive::Blocked, r.no_live.blocked),
-            (
-                OutOfLive::BroadFiltersRefused,
-                r.no_live.broad_filters_refused,
-            ),
         ] {
             let of = OutOfLiveLabel { reason };
             self.relays_without_live.get_or_create(&of).set(n.into());

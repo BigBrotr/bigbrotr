@@ -2,7 +2,6 @@
 //! which order they connect, and what stops them. The runner of history says what an actor reads; nothing here does.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::hash::{BuildHasher, RandomState};
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
@@ -123,8 +122,6 @@ pub(super) struct Crew {
     /// The last probe of each relay, also one that measured nothing, and those that run.
     probed: HashMap<RelayId, SystemTime>,
     probing: HashSet<RelayId>,
-    popular: Arc<probe::Popular>,
-    spread: RandomState,
     /// The relays whose stopped actor has not ended yet, each with the actor that it is to have then: its URL, and whether
     /// it has a live part.
     ending: HashMap<RelayId, Option<(RelayUrl, bool)>>,
@@ -154,8 +151,6 @@ impl Crew {
             refused: HashSet::new(),
             probed: HashMap::new(),
             probing: HashSet::new(),
-            popular: Arc::default(),
-            spread: RandomState::new(),
             ending: HashMap::new(),
             copies: HashSet::new(),
             stated_at: None,
@@ -368,30 +363,17 @@ impl Crew {
     }
 
     fn probe(&mut self, relay: RelayId) {
+        let result = read_actors(&self.parts.actors)
+            .get(&relay)
+            .map(|h| h.probe());
+        let Some(result) = result else {
+            return;
+        };
         self.probing.insert(relay);
         self.probed.insert(relay, self.now);
-        let (store, actors) = (
-            Arc::clone(&self.parts.store),
-            Arc::clone(&self.parts.actors),
-        );
-        let (popular, done) = (Arc::clone(&self.popular), self.done_tx.clone());
-        let (now, seed) = (self.now, self.spread.hash_one(relay.0));
+        let done = self.done_tx.clone();
         tokio::spawn(async move {
-            let ids = probe::step_ids((&store, &popular), Some(relay), now, seed).await;
-            let probed = match ids {
-                Ok(ids) => {
-                    let result = read_actors(&actors).get(&relay).map(|h| h.probe(ids));
-                    match result {
-                        Some(result) => result.await.ok(),
-                        None => None,
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, relay_id = relay.0, "ids of the probe not read; probed again later");
-                    None
-                }
-            };
-            let _ = done.send(Done::Probed(relay, probed));
+            let _ = done.send(Done::Probed(relay, result.await.ok()));
         });
     }
 
@@ -435,9 +417,7 @@ impl Crew {
         self.refuses.extend(new.into_iter().map(|r| (r, None)));
         for p in probes {
             let wants_auth = !self.listed.auth && p.probe.auth_required == Some(true);
-            let broad = p.probe.broad_filters_refused == Some(true);
             let why = wants_auth.then_some(NoLive::AuthRequired);
-            let why = why.or(broad.then_some(NoLive::BroadFiltersRefused));
             self.refuses.insert(p.relay, why);
         }
         Ok(())
@@ -616,7 +596,6 @@ impl Crew {
             Reason::TrafficLimit,
             Reason::Refuses(NoLive::AuthRequired),
             Reason::Refuses(NoLive::Blocked),
-            Reason::Refuses(NoLive::BroadFiltersRefused),
         ] {
             let relays = count(placed, why);
             if relays != count(&self.placed, why) {

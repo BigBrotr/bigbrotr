@@ -177,7 +177,6 @@ impl States {
         let n = match (socket, why) {
             (_, Some(NoLive::AuthRequired)) => &mut self.no_live.auth_required,
             (_, Some(NoLive::Blocked)) => &mut self.no_live.blocked,
-            (_, Some(NoLive::BroadFiltersRefused)) => &mut self.no_live.broad_filters_refused,
             (_, Some(NoLive::TrafficLimit)) => &mut self.traffic,
             (Socket::Revisit, _) => &mut self.revisit,
             (Socket::Connected, _) => &mut self.connected,
