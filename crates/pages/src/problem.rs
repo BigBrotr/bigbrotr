@@ -33,7 +33,7 @@ pub enum Problem {
     Failed {
         number: String,
     },
-    /// The database does not answer.
+    /// The database did not answer, or not in time.
     NoDatabase {
         as_of: u64,
         since: Option<u64>,
@@ -134,7 +134,7 @@ pub fn page(problem: &Problem) -> Page {
             live_relays,
             events_waiting,
         } => {
-            let words = since.map_or("The database does not answer.".to_owned(), |since| {
+            let words = since.map_or("The database did not answer in time.".to_owned(), |since| {
                 format!(
                     "No answer from the database since {} UTC, {}.",
                     say::minute(since, *as_of),

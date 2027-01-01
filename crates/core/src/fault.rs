@@ -291,10 +291,10 @@ pub const FAULTS: &[Fault] = &[
     },
     Fault {
         name: "EngineDown",
-        says: "the database of the events does not answer: nothing is stored until it does",
+        says: "the database of the events does not answer in time; while it does not, nothing new is stored",
         because: &["Disk"],
         causes: &[Cause {
-            when: "ClickHouse has not answered for 60 s",
+            when: "ClickHouse has given no answer in time for 60 s",
             severity: Severity::Critical,
             hold_ms: 0,
             fix: "`docker compose up -d --no-recreate clickhouse`; `docker compose logs clickhouse --tail 50` says why",

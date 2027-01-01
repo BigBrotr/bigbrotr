@@ -114,9 +114,9 @@ async fn the_installation_answers_without_clickhouse() {
         assert_eq!(rest[of_postgres], whole[of_postgres], "{of_postgres}");
     }
     let (_, screen, _) = ask(&["installation"], &without("BIGBROTR_CLICKHOUSE_URL"));
-    assert!(screen.contains("does not answer"), "{screen}");
+    assert!(screen.contains("did not answer in time"), "{screen}");
     let (_, screen, _) = ask(&["installation"], &env);
-    assert!(!screen.contains("does not answer"), "{screen}");
+    assert!(!screen.contains("did not answer in time"), "{screen}");
 
     let (code, said, why) = ask(&["installation"], &without("BIGBROTR_POSTGRES_URL"));
     assert_eq!((code, said.as_str()), (Some(1), ""), "{why}");
