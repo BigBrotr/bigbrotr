@@ -32,6 +32,7 @@ pub const RESULTS: &[(&str, &[&str])] = &[
     ("relay_day", &["events", "held"]),
     ("relay_kind_month", &["events", "held", "open"]),
     ("events_in_common", &["events"]),
+    ("relay_others_month", &["events"]),
 ];
 
 const LOCK: &str = "counts";

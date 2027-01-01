@@ -285,6 +285,13 @@ impl World {
                     add("events_in_common", format!("{month} {one} {other}"), &[1]);
                 }
             }
+            for (relay, ..) in &relays {
+                add(
+                    "relay_others_month",
+                    format!("{relay} {month} {}", relays.len() - 1),
+                    &[1],
+                );
+            }
         }
         found
     }
