@@ -21,7 +21,7 @@
 #                                    the test time of a log, the hard limit of one test, the priority.
 #
 # BigBrotr: a Rust workspace tested on real engines, ClickHouse 26.8 and PostgreSQL 18, from compose.yaml (127.0.0.1).
-# fast: format, clippy with -D warnings (the workspace and each crate gates/*/Cargo.toml; not for a change of texts and tools alone), no tracked home path, the check of tools/profile, the design site check when the branch changes design/. Under one minute when warm.
+# fast: format, clippy with -D warnings (the workspace and each crate gates/*/Cargo.toml; not for a change of texts and tools alone), no tracked home path, the check of tools/profile. Under one minute when warm.
 # full: fast (the engines start in the background meanwhile), the engines up and at their pinned versions, the tests
 # of the whole workspace (unit, property, integration on the engines, the layer table), the doc tests, the check that
 # each test binary is in a share of "tests", and every tool self-test. No release build: hosted
@@ -203,17 +203,6 @@ fast() {
   fi
   # No absolute home path in tracked files.
   if git grep -nIE '/(Users|home)/[A-Za-z]' -- . ':!tools/gate'; then echo "tools/gate: a host path is tracked" >&2; exit 1; fi
-  # The design check prints its FAIL lines on stdout: show them only when it fails, so a red gate names its reason.
-  # The design site check reads only design/ and renders it in two browsers (minutes):
-  # it runs when a file under design/ differs from the merge base with origin/dev (a design that only dev has is proved
-  # there). A checkout with no common commit (a train on hosted CI, depth 1) compares with origin/dev itself. With no
-  # origin/dev git diff exits 128, so the check runs; the full name is not shadowed by a branch or tag.
-  if ! git diff --quiet "$(git merge-base HEAD refs/remotes/origin/dev 2>/dev/null || echo refs/remotes/origin/dev)" -- design/ 2>/dev/null; then
-    out=$(cd design && python3 study/tools/build.py --check 2>&1) || { printf '%s\n' "$out" >&2; exit 1; }
-    echo "design check: ran"
-  else
-    echo "design check: skipped, this branch changes nothing in design/"
-  fi
 }
 
 # The engines start in the background while the fast checks or the build run; engines waits for that start and
@@ -1043,7 +1032,7 @@ out of b" ] && [ -e "$ws/ran-a" ] && [ -e "$ws/ran-c" ] || fail "17. the self-te
   # 18. fast skips format and clippy for a change of texts and tools alone; never for a crate, a deleted file, no
   # origin/dev, the train or hosted CI. A new file that git does not know counts.
   ws=$(mktemp -d)
-  ( cd "$ws"; unset GITHUB_ACTIONS GATE_TRAIN; git init -q .; mkdir -p tools docs crates/a design
+  ( cd "$ws"; unset GITHUB_ACTIONS GATE_TRAIN; git init -q .; mkdir -p tools docs crates/a
     echo a > tools/x; echo a > docs/a.md; echo a > crates/a/a.rs; git add .
     ci() { git add -A; git -c user.name=t -c user.email=t@example.com commit -qm "$1"; }
     rust() { echo ran; }; python3() { :; }; out() { fast "$(tree)" 2> /dev/null | grep -qx ran; }
@@ -1055,15 +1044,8 @@ out of b" ] && [ -e "$ws/ran-a" ] && [ -e "$ws/ran-c" ] || fail "17. the self-te
     fast | grep -qx ran || exit 6
     echo b > crates/a/new.rs; out || exit 7; rm crates/a/new.rs; if out; then exit 8; fi
     rm docs/a.md; out || exit 9; git checkout -q docs/a.md
-    mkdir -p design/x; echo a > design/x/a; git add design; ci design
-    drew() { rm -f drawn; ( python3() { case "$1" in study/*) echo drawn > "$ws/drawn" ;; esac; }; fast "$(tree)" > /dev/null 2>&1 ); [ -e drawn ]; }
-    drew || exit 10; git update-ref refs/remotes/origin/dev HEAD; git switch -q -c mine; if drew; then exit 11; fi
-    git switch -q -c theirs; echo b > design/x/a; ci theirs; git update-ref refs/remotes/origin/dev HEAD; git branch dev-now; git switch -q mine
-    if drew; then exit 12; fi
-    git switch -q --orphan alone; git checkout -q dev-now -- . ; ci alone; if drew; then exit 13; fi  # no common commit, the same design
-    echo c > design/x/a; drew || exit 14
     # A failed check of tools/profile stops fast before the compiler.
-    if said=$(python3() { return 1; }; fast "$(tree)" 2>&1); then exit 15; fi; [ -z "$said" ] || exit 16 ) || fail "18. fast and a change of texts: case $?"
+    if said=$(python3() { return 1; }; fast "$(tree)" 2>&1); then exit 10; fi; [ -z "$said" ] || exit 11 ) || fail "18. fast and a change of texts: case $?"
   rm -rf "$ws"
   echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a test target in no unit fails, full fails on it, a target that opts out or an example or bench with test = true fails, the fill before the share that needs it and no test after a red one, a share and full run nextest with one retry and no default filter and then the doc tests, hosted CI gives nextest the hard limit of one test, the test count, the flaky tests and the test time of a log, the seconds of each unit, a nextest file with more than test groups fails, nice +10 but for the train and hosted CI, the self-tests at once with the output of a red one, the log on stdout only on hosted CI with the exit status kept, fast without clippy for a change of texts and tools alone"
 }

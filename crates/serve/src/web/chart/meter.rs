@@ -1,5 +1,5 @@
 //! The meter: the parts of a whole in one line. It is the one meter of the design system, a row of boxes whose widths
-//! are classes: one class for each digit of a share in thousandths (`design/study/system/base.css`).
+//! are classes: one class for each digit of a share in thousandths (`design/study/system/bigbrotr.css`).
 
 use askama::Template;
 

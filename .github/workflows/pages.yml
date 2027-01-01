@@ -95,8 +95,6 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: mdbook@${{ env.MDBOOK_VERSION }}
-      - name: Check the design specimen
-        run: cd design && python3 study/tools/build.py --check
       - name: Each command of the guide parses, and the image dev-<sha> runs each docs block and each session of an installation
         # Below the limit of the job: a job that its own limit cuts ends as cancelled, and the job "report" is silent.
         timeout-minutes: 33

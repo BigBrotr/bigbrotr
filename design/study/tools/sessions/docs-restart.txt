@@ -1,1 +1,0 @@
-$ bigbrotr config env && docker compose up -d

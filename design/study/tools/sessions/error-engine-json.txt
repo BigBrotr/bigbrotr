@@ -1,8 +1,0 @@
-$ bigbrotr relay list --json
-{"format":"bigbrotr.problem/1","type":"/docs/problems#store-unavailable",
- "title":"ClickHouse does not answer","status":503,
- "detail":"connection refused, 3 tries in 6 s","engine":"clickhouse",
- "fix":["docker compose ps clickhouse",
- "docker compose logs clickhouse --tail 50","bigbrotr doctor"]}
-$ echo $?
-1

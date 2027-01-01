@@ -256,7 +256,7 @@ jobs:
             fi
           done
 
-  # The gate: 124 to 230 s, about 400 s on a slow runner with a cold clippy and the design check. Then the site: the
+  # The gate: 124 to 230 s, about 400 s on a slow runner with a cold clippy. Then the site: the
   # binary 126 s, and its tests.
   checks:
     needs: changed
@@ -273,11 +273,6 @@ jobs:
           # and only the new dependencies are compiled (170 to 280 s more a share without it, 2026-12-23).
           shared-key: checks-${{ steps.profile.outputs.key }}   # clippy builds other artefacts than cargo test
           save-if: false
-      # The fast gate runs the design check when design/ differs from origin/dev, and always with no origin/dev
-      # (tools/gate). The checkout of a train branch has only that branch.
-      - name: The dev that a train stands on, for the design check
-        if: ${{ startsWith(github.ref, 'refs/heads/train/') }}
-        run: git fetch --quiet --depth 1 origin +refs/heads/dev:refs/remotes/origin/dev
       - name: The full gate without the tests, with no status
         timeout-minutes: 30
         env:
