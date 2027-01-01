@@ -5,8 +5,10 @@
 //! places in `to`. Text of strangers is made safe in `markup` and in `ink`, and nowhere else. No engine and no clock.
 
 mod draw;
+pub mod event;
 pub mod html;
 mod ink;
+pub mod list;
 mod markup;
 pub mod page;
 pub mod say;
