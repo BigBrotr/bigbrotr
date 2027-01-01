@@ -13,8 +13,11 @@ use std::fmt;
 #[cfg(feature = "testkit")]
 use bigbrotr_core::EventId;
 
+#[cfg(feature = "testkit")]
+use crate::Store;
+
+use crate::Error;
 use crate::locator::Incomplete;
-use crate::{Error, Store};
 
 pub use door::{Door, Limit, Limits};
 pub use facts::{Fact, Facts, facts, with_lower_limit};
