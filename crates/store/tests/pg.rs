@@ -1504,7 +1504,7 @@ async fn refetch_rows_by_job() {
         refetch::count_job(pg, 7).await,
     ];
     assert_eq!(of_job.map(Result::unwrap), [3, 0]);
-    assert_eq!(refetch::count(pg).await.unwrap(), 5);
+    assert_eq!(refetch::read(pg).await.unwrap().len(), 5);
 
     let ended = [1, 1, 4].map(|n| EventId([n; 32]));
     assert_eq!(store.end_refetch(&ended).await.unwrap(), 2);

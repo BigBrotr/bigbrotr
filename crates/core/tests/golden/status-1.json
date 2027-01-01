@@ -68,8 +68,7 @@
       "governor": {
         "history": "disk",
         "history_since_ms": 1815033480000,
-        "parts_max": 87,
-        "wanted": 12408
+        "parts_max": 87
       },
       "history": {
         "received_events": 1911402733,

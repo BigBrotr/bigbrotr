@@ -38,7 +38,6 @@ pub(crate) fn at_guard(guard: Disk, bulk: Bulk) -> row::Governor {
         parts: None,
         rejected: 0,
         disk_free: 1,
-        wanted: 0,
         stages: serde_json::json!({}),
     }
 }

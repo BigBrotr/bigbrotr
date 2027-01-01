@@ -93,7 +93,6 @@ CREATE TABLE governor (                  -- one row, upserted every 10 s by coll
   parts      bigint,                     -- the most active parts of one partition; NULL: ClickHouse did not answer
   rejected   bigint NOT NULL,            -- inserts that ClickHouse refused since its start
   disk_free  bigint NOT NULL,
-  wanted     bigint NOT NULL,
   stages     jsonb NOT NULL              -- the stage summary of status collect
 );
 

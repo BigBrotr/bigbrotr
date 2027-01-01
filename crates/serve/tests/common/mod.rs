@@ -306,7 +306,6 @@ pub(crate) fn tick() -> Governor {
         parts: Some(7),
         rejected: 0,
         disk_free: 212_118_002_176,
-        wanted: 0,
         stages: json!({ "store": { "tables_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
                                    "disk_free_min_bytes": 10_000_000_000u64 } }),
     }

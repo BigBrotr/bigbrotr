@@ -41,7 +41,6 @@ pub(super) async fn tick(db: &TempDb) {
         parts: Some(7),
         rejected: 0,
         disk_free: 212_118_002_176,
-        wanted: 0,
         stages: serde_json::json!({ "store": { "tables_bytes": 312_004_118_u64,
             "volume_bytes": 500_000_000_000_u64, "disk_free_min_bytes": 10_000_000_000_u64 } }),
     };

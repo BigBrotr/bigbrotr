@@ -42,7 +42,6 @@ fn gov(v: u64) -> Governor {
         parts: Some(12),
         rejected: 0,
         disk_free: 1 << 40,
-        wanted: 3,
         stages: json!({"transfer": {"day": 20800}, "store": {"tables_bytes": 7}, "collect": {"at_ms": v}}),
     }
 }

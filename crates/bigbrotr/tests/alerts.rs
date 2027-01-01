@@ -102,7 +102,6 @@ async fn governor_ticks(db: &TempDb) {
                            "verify_busy_share": null },
             "dedupe": { "waiting": 0, "oldest_ms": 0 },
             "writer": { "oldest_ms": 900, "cold_bytes": 0u64, "cold_holds": false },
-            "wanted": { "oldest_ms": 0u64, "fetch_per_s": 0.0 },
             "derived": { "tables": [], "oldest_ms": 0 }
         }
     });
@@ -116,7 +115,6 @@ async fn governor_ticks(db: &TempDb) {
         parts: Some(7),
         rejected: 0,
         disk_free: 212_118_002_176,
-        wanted: 0,
         stages: json!({ "transfer": {}, "collect": collect,
                         "store": { "tables_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
                                    "disk_free_min_bytes": 10_000_000_000u64 } }),

@@ -7,7 +7,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_query::ReadError;
 use bigbrotr_query::status::View;
 use bigbrotr_query::status::roles::{CLICKHOUSE_BUSY, COLLECT, RESTARTED, ROLE_DOWN};
-use bigbrotr_query::status::stages::{Sizes, Stages, wanted_full};
+use bigbrotr_query::status::stages::{Sizes, Stages};
 use bigbrotr_store::governor::{self, History, MonthBytes, PartitionBytes, PartitionName};
 use bigbrotr_store::ops::prune::Month;
 use schemars::JsonSchema;
@@ -89,8 +89,7 @@ impl Fires {
     }
 }
 
-/// The limits that the stages are compared with: those of the configuration, and what the memory of history held at the
-/// tick of the governor.
+/// The limits that the stages are compared with: those of the configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub(crate) struct StageLimits {
@@ -98,8 +97,6 @@ pub(crate) struct StageLimits {
     pub(crate) bandwidth_bytes_per_s: Option<u64>,
     /// The most new connections in a second.
     pub(crate) new_connections_per_s: u64,
-    /// The most ids that wait for their body, by the memory that history has for them now.
-    pub(crate) wanted_max: u64,
 }
 
 /// `bigbrotr.status.history/1`: how far history is, and what it waits for.
@@ -142,10 +139,6 @@ pub(crate) struct HistoryDoc {
     pub(crate) parts_max: Option<u64>,
     /// The partition with the most parts; null when it was not read.
     pub(crate) most_parts: Option<PartitionName>,
-    /// The ids that wait for their body: of the NIP-77 sessions, and of the refetches.
-    pub(crate) wanted: u64,
-    /// The most of them that the memory of history holds now.
-    pub(crate) wanted_max: u64,
     /// The free space of the file system, in bytes.
     pub(crate) disk_free_bytes: u64,
     /// The free space under which history stops, in bytes.
@@ -171,8 +164,6 @@ pub(crate) enum Input {
     Parts,
     /// ClickHouse, which did not answer the last look.
     Engine,
-    /// It holds the NIP-77 lists, not all of history.
-    Wanted,
     Disk,
     // docs/spec/flow.md#cold-quota.
     /// The cold quota of history.
@@ -349,7 +340,6 @@ impl Parts for View {
             limits: StageLimits {
                 bandwidth_bytes_per_s: self.limits.bandwidth,
                 new_connections_per_s: self.limits.new_connections_per_second.into(),
-                wanted_max: g.wanted_max,
             },
             network: self.doc.network,
             sizes: self.collect.as_ref().map(|c| c.sizes),
@@ -377,7 +367,6 @@ impl Parts for View {
         let held = [
             (Input::Parts, waits(History::Parts)),
             (Input::Engine, waits(History::Engine)),
-            (Input::Wanted, wanted_full(g.wanted, g.wanted_max)),
             (Input::Disk, waits(History::Disk)),
             (Input::Cold, self.inputs().is_some_and(|i| i.cold_holds)),
             (Input::Memory, c.is_some_and(|c| c.history.memory_hold)),
@@ -406,8 +395,6 @@ impl Parts for View {
                 .collect(),
             parts_max: g.parts,
             most_parts: g.most_parts.clone(),
-            wanted: g.wanted,
-            wanted_max: g.wanted_max,
             disk_free_bytes: g.disk.free,
             history_guard_bytes: g.guards().history,
             connections: c.map(|c| c.stages.sockets.history),

@@ -45,7 +45,7 @@ pub(crate) fn history(doc: &HistoryDoc, style: &Style) -> String {
     if let Some(c) = &doc.collect {
         progress(&mut s, doc, c, style);
     }
-    let word = match doc.held_by.iter().all(|i| *i == Input::Wanted) {
+    let word = match doc.held_by.is_empty() {
         true => "goes",
         false => "waits",
     };
@@ -343,12 +343,6 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
             format!("history waits above {PARTS_MOST}, until {PARTS_CALM}"),
         ),
         (
-            Input::Wanted,
-            "to fetch",
-            Some(format!("{} known ids", n(doc.wanted))),
-            format!("the memory holds {}", n(doc.wanted_max)),
-        ),
-        (
             Input::Disk,
             "disk",
             Some(format!("{} free", disk_size(doc.disk_free_bytes))),
@@ -424,7 +418,7 @@ enum Way {
 }
 use Way::{Look, Raise};
 
-/// Why history waits, one reason for each thing that holds it, and the way on. `Wanted` holds the NIP-77 lists alone.
+/// Why history waits, one reason for each thing that holds it, and the way on.
 fn held(doc: &HistoryDoc) -> Vec<(String, Way)> {
     let held = |input| doc.held_by.contains(&input);
     let mut why = Vec::new();
@@ -530,11 +524,6 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
         let why = "The history of every relay is done.";
         return (why.to_owned(), Next::Nothing);
     }
-    let wanted = if doc.held_by.contains(&Input::Wanted) {
-        " It fetches the ids that it knows before it asks for more."
-    } else {
-        ""
-    };
     let broken = doc.network_broken;
     let speed = why_no_faster(
         c,
@@ -543,5 +532,5 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
         broken,
         style,
     );
-    (format!("{speed}{wanted}"), way_on(c))
+    (speed, way_on(c))
 }

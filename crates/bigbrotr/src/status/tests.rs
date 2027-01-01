@@ -134,7 +134,6 @@ pub(crate) fn part(at_ms: i64) -> Value {
                            "verify_busy_share": 0.2 },
             "dedupe": { "waiting": 1204, "oldest_ms": 41 },
             "writer": { "oldest_ms": 1200, "cold_bytes": 41_000_000u64, "cold_holds": false },
-            "wanted": { "oldest_ms": 360_000u64, "fetch_per_s": 8000.0 },
             "derived": { "tables": ["id_index", "tags"], "oldest_ms": 1400 }
         }
     })
@@ -145,8 +144,7 @@ pub(crate) fn governor(row_ms: i64, collect: Option<Value>) -> Governor {
     let mut stages = json!({
         "transfer": { "month": "2027-01" },
         "store": { "tables_bytes": 412_004_118_000u64, "volume_bytes": 3_600_000_000_000u64,
-                   "disk_free_min_bytes": 10_000_000_000u64,
-                   "wanted_max": 2_308_752 }
+                   "disk_free_min_bytes": 10_000_000_000u64 }
     });
     if let Some(c) = collect {
         stages["collect"] = c;
@@ -161,7 +159,6 @@ pub(crate) fn governor(row_ms: i64, collect: Option<Value>) -> Governor {
         parts: Some(87),
         rejected: 0,
         disk_free: 3_190_000_000_000,
-        wanted: 12_408,
         stages,
     }
 }
@@ -393,48 +390,6 @@ async fn stale_collect() {
     }
 }
 
-// Property: `status` prints and judges `wanted`, the ids that wait for a body, against the most that the memory of the
-// governor row holds: from 90 % of it on they are the bottleneck, and history goes on; below they are not. A row
-// with no such number judges nothing. Source of truth: docs/spec/flow.md#status ("The bottleneck", step 2); the numbers
-// here.
-#[test]
-fn wanted_against_the_memory_of_the_row() {
-    const HOLDS: &str =
-        " It fetches the ids that it knows before it asks for more. Nothing to do.\n";
-    let d = derived();
-    let at = |most: Option<u64>, wanted: i64| {
-        let mut g = governor(NOW, Some(part(NOW)));
-        g.wanted = wanted;
-        let store = g.stages["store"].as_object_mut().unwrap();
-        match most {
-            Some(ids) => store.insert("wanted_max".to_owned(), json!(ids)),
-            None => store.remove("wanted_max"),
-        };
-        let v = build(&rows(g), &d.limits(), NOW).unwrap();
-        let stages = text::collect(&v.collect_part().unwrap(), &PIPE);
-        let history = text::history(&v.history_part().unwrap(), &PIPE);
-        (v.doc.roles.collect.unwrap().bottleneck, stages, history)
-    };
-    let full_speed = "answer\tHistory is as fast as the relays answer. No setting makes it faster.";
-    let (bottleneck, stages, history) = at(Some(1_000_000), 900_000);
-    assert_eq!(bottleneck, "wanted");
-    assert!(stages.contains("of 1000000"), "{stages}");
-    let line = "to fetch\t900000 known ids\tthe memory holds 1000000\twarning:";
-    assert!(history.contains(line), "{history}");
-    assert!(
-        history.starts_with(&format!("{full_speed}{HOLDS}")),
-        "{history}"
-    );
-    for (most, wanted) in [(Some(1_000_000), 899_999), (None, 899_999)] {
-        let (bottleneck, _, history) = at(most, wanted);
-        assert_eq!(bottleneck, "sockets");
-        assert!(
-            history.starts_with(&format!("{full_speed} Nothing to do.\n")),
-            "{history}"
-        );
-    }
-}
-
 // Property: `status history` marks exactly the inputs that hold it, and gives for each cause a sentence and a
 // command; with the cold total of history at its quota it names the old months.
 #[test]
@@ -502,19 +457,14 @@ fn history_part_names_what_holds() {
     );
 }
 
-// Property: history work is left by `history_done` below `history` or by `wanted` alone, judged on the document's own
-// fields; with work left the answer is a name of the STAGE column, without it `none`. Source of truth:
+// Property: history work is left by `history_done` below `history`, judged on the document's own fields; with work left the answer is a name of the STAGE column, without it `none`. Source of truth:
 // docs/spec/flow.md#status ("History work is left when ...").
 #[test]
 fn work_left_from_the_document() {
     let d = derived();
     let mut all_done = part(NOW);
     all_done["relays"]["history_done"] = json!(1812);
-    let mut g = governor(NOW, Some(all_done.clone()));
-    let by_wanted = build(&rows(g.clone()), &d.limits(), NOW).unwrap();
-    assert_eq!(by_wanted.doc.roles.collect.unwrap().bottleneck, "sockets");
-    g.wanted = 0;
-    let none = build(&rows(g), &d.limits(), NOW).unwrap();
+    let none = build(&rows(governor(NOW, Some(all_done))), &d.limits(), NOW).unwrap();
     assert_eq!(none.doc.roles.collect.unwrap().bottleneck, "none");
     let left = build(&rows(governor(NOW, Some(part(NOW)))), &d.limits(), NOW).unwrap();
     assert_eq!(left.doc.roles.collect.unwrap().bottleneck, "sockets");
@@ -541,7 +491,7 @@ fn bottleneck_reads_the_history_of_collect_only() {
             p["relays"]["history_done"] = p["relays"]["history"].clone();
         }
         let mut job = governor(NOW, Some(p));
-        (job.history, job.wanted) = (History::Engine, 0);
+        job.history = History::Engine;
         let v = build(&rows(job), &d.limits(), NOW).unwrap();
         let stages = text::collect(&v.collect_part().unwrap(), &PIPE);
         assert!(
@@ -970,9 +920,7 @@ fn verify_busy_not_measured() {
         let mut p = part(NOW);
         p["relays"]["history_done"] = p["relays"]["history"].clone();
         p["stages"]["admission"]["verify_busy_share"] = share;
-        let mut g = governor(NOW, Some(p));
-        g.wanted = 0;
-        build(&rows(g), &d.limits(), NOW).unwrap()
+        build(&rows(governor(NOW, Some(p))), &d.limits(), NOW).unwrap()
     };
     let v = view(Value::Null);
     let doc = serde_json::to_value(v.collect_part().unwrap()).unwrap();
@@ -1248,7 +1196,7 @@ async fn one_tick_per_read() {
         p["relays"]["live"] = json!(v);
         p["memory"]["used_bytes"] = json!(v);
         let mut g = governor(NOW + v, Some(p));
-        (g.parts, g.wanted) = (Some(v), v);
+        g.parts = Some(v);
         g
     };
     row::upsert(db.postgres(), &write(0)).await.unwrap();
@@ -1279,7 +1227,6 @@ async fn one_tick_per_read() {
             let version = i64::from(role.relays.live);
             let governor = v.governor.unwrap();
             assert_eq!(governor.parts, Some(version.unsigned_abs()));
-            assert_eq!(governor.wanted, version.unsigned_abs());
             assert_eq!(
                 v.doc.memory.collect.used_bytes,
                 Some(version.unsigned_abs())
@@ -1456,10 +1403,7 @@ fn not_read_lines() {
     };
     let stages = text::collect(&v.collect_part().unwrap(), &PIPE);
     for (label, want) in [
-        (
-            "governor",
-            "governor · history goes · parts — · wanted 12408",
-        ),
+        ("governor", "governor · history goes · parts —"),
         ("chain", "chain · live — of its 2 s epoch (—)"),
     ] {
         assert_eq!(line(&stages, label), want, "{stages}");
@@ -1490,10 +1434,7 @@ fn not_read_lines() {
         &PIPE,
     );
     for (label, want) in [
-        (
-            "governor",
-            "governor · history goes · parts 87 · wanted 12408",
-        ),
+        ("governor", "governor · history goes · parts 87"),
         ("chain", "chain · live 0.31 s of its 2 s epoch (16 %)"),
     ] {
         assert_eq!(line(&stages, label), want, "{stages}");

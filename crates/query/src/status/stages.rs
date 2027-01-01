@@ -164,7 +164,7 @@ pub struct HostEnd {
 }
 
 /// The rows of `status collect` that collect measures, with each value of the bottleneck rule. The rows of the
-/// chain, the engine and `wanted` come from the governor row and the `batch` rows.
+/// chain and the engine come from the governor row and the `batch` rows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = part_schema)]
@@ -180,8 +180,6 @@ pub struct Stages {
     pub dedupe: Dedupe,
     /// The write of the record.
     pub writer: Writer,
-    /// The ids whose body is missing.
-    pub wanted: Wanted,
     /// The write of the lookup tables.
     pub derived: Derived,
 }
@@ -275,16 +273,6 @@ pub struct Writer {
     pub cold_bytes: u64,
     /// Those of history are at their quota: it gets no new permit.
     pub cold_holds: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(transform = part_schema)]
-pub struct Wanted {
-    /// The age of the oldest id that waits, in milliseconds.
-    pub oldest_ms: u64,
-    /// The bodies that are asked for in a second.
-    pub fetch_per_s: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -385,7 +373,6 @@ impl Collect {
                 "stages.admission.received_per_s",
                 &mut stages.admission.received_per_s,
             ),
-            ("stages.wanted.fetch_per_s", &mut stages.wanted.fetch_per_s),
         ];
         for (key, v) in rates {
             // JSON holds no infinity and no NaN.
@@ -414,7 +401,6 @@ pub enum Stage {
     Writer,
     Chain,
     Engine,
-    Wanted,
     /// History at `bandwidth` with no history work left.
     Bandwidth,
     /// No history work left and no stage at its limit.
@@ -432,7 +418,6 @@ impl Stage {
             Stage::Writer => "writer",
             Stage::Chain => "chain",
             Stage::Engine => "engine",
-            Stage::Wanted => "wanted",
             Stage::Bandwidth => "bandwidth",
             Stage::None => "none",
         }
@@ -552,7 +537,7 @@ impl Limit {
 /// Every value that the bottleneck rule reads, from the governor row, `stages.collect` and the limits of the file.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Inputs {
-    /// `relays.history_done < relays.history` or `governor.wanted > 0`, on the fields of the document.
+    /// `relays.history_done < relays.history`.
     pub work_left: bool,
     pub history_bytes_60s: u64,
     /// Bytes a second; `None` for `bandwidth = "0"`.
@@ -570,9 +555,6 @@ pub struct Inputs {
     pub waiting: u64,
     /// `None` when it was not measured: then the verify pool is not at its limit.
     pub verify_busy: Option<f64>,
-    pub wanted: u64,
-    /// `GovernorRow::wanted_max`.
-    pub wanted_max: u64,
     pub live_bytes: u64,
     pub live_pool: u64,
     pub history_bytes: u64,
@@ -583,11 +565,6 @@ pub struct Inputs {
 /// `a` is at least 90% of `b`.
 fn ninety(a: u64, b: u64) -> bool {
     u128::from(a) * 10 >= u128::from(b) * 9
-}
-
-/// The ids that wait for a body fill the memory that history has for them, `most` of them: no session takes more.
-pub fn wanted_full(wanted: u64, most: u64) -> bool {
-    most > 0 && ninety(wanted, most)
 }
 
 /// A value that was measured and is above `limit`.
@@ -665,10 +642,6 @@ impl Inputs {
             (Stage::Dedupe, !late && self.known_read_full()),
             (Stage::Admission, self.verify_full()),
             (
-                Stage::Wanted,
-                !late && wanted_full(self.wanted, self.wanted_max),
-            ),
-            (
                 Stage::Permits,
                 live_pool_full || !late && (self.history_pool_full() || self.stopped().is_some()),
             ),
@@ -736,8 +709,6 @@ mod tests {
             cold_holds: false,
             waiting: 1_204,
             verify_busy: Some(0.2),
-            wanted: 12_408,
-            wanted_max: 1_142_086,
             live_bytes: 4 * MB,
             live_pool: 152 * MB,
             history_bytes: 100 * MB,
@@ -869,24 +840,6 @@ mod tests {
                 "verify pool not measured",
                 Inputs {
                     verify_busy: None,
-                    ..calm()
-                },
-                Stage::Sockets,
-                false,
-            ),
-            (
-                "wanted at nine tenths of what the memory holds",
-                Inputs {
-                    wanted: 1_027_878,
-                    ..calm()
-                },
-                Stage::Wanted,
-                false,
-            ),
-            (
-                "wanted below nine tenths of it",
-                Inputs {
-                    wanted: 1_027_876,
                     ..calm()
                 },
                 Stage::Sockets,
@@ -1035,7 +988,6 @@ mod tests {
                     history_bytes_60s: 60 * 60 * MB,
                     cold_holds: true,
                     waiting: DEDUPE_WAITING,
-                    wanted: 1_142_086,
                     history: Some(governor::History::Traffic),
                     memory_hold: true,
                     ..late
@@ -1163,11 +1115,10 @@ mod tests {
                     ..calm
                 },
             ),
-            // The ids that wait for a body, and the pool of live, hold no walk.
+            // The pool of live holds no walk.
             (
                 "answers",
                 Inputs {
-                    wanted: 1_142_087,
                     live_bytes: 152 * MB,
                     ..calm
                 },
@@ -1224,12 +1175,12 @@ mod tests {
             (big(), prop_oneof![Just(None), big().prop_map(Some)]),
             (history, any::<[bool; 3]>()),
             (measured(10.0), measured(2.0)),
-            (0..100_000u64, big(), 0..=5_000_000u64),
+            0..100_000u64,
             (big(), big(), big(), big()),
             0..3u32,
         )
             .prop_map(
-                |(rate, (history, is), (chain, busy), wait, pools, host_pace)| Inputs {
+                |(rate, (history, is), (chain, busy), waiting, pools, host_pace)| Inputs {
                     work_left: true,
                     history_bytes_60s: rate.0,
                     bandwidth: rate.1,
@@ -1238,10 +1189,8 @@ mod tests {
                     live_chain_s: chain,
                     live_late: is[1],
                     cold_holds: is[2],
-                    waiting: wait.0,
+                    waiting,
                     verify_busy: busy,
-                    wanted: wait.1,
-                    wanted_max: wait.2,
                     live_bytes: pools.0,
                     live_pool: pools.1,
                     history_bytes: pools.2,
@@ -1262,7 +1211,7 @@ mod tests {
         #[test]
         fn work_left_names_a_stage(input in inputs()) {
             let column = [
-                "sockets", "hosts", "permits", "admission", "dedupe", "writer", "chain", "engine", "wanted", "derived",
+                "sockets", "hosts", "permits", "admission", "dedupe", "writer", "chain", "engine", "derived",
             ];
             let stage = input.bottleneck();
             if input.work_left {

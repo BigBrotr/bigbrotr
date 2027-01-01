@@ -174,7 +174,6 @@ fn go_ahead() -> Governor {
         parts: None,
         rejected: 0,
         disk_free: 1,
-        wanted: 0,
         stages: serde_json::json!({}),
     }
 }
@@ -484,7 +483,7 @@ async fn interrupted_then_again() {
             "ALTER TABLE governor RENAME TO governor_row; CREATE SEQUENCE asks; \
              CREATE VIEW governor AS SELECT id, now() AS at, history, history_since, live, \
                CASE WHEN nextval('asks') = 1 THEN bulk ELSE 'pause' END AS bulk, guard, parts, rejected, \
-               disk_free, wanted, stages FROM governor_row",
+               disk_free, stages FROM governor_row",
         )
         .await
         .unwrap();

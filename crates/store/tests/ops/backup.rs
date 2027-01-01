@@ -1069,7 +1069,6 @@ async fn live_is_late(db: &TempDb, late: bool) {
         parts: None,
         rejected: 0,
         disk_free: 0,
-        wanted: 0,
         stages,
     };
     governor::upsert(db.postgres(), &row).await.unwrap();

@@ -319,7 +319,6 @@ async fn collect(db: &TempDb, runs: bool) {
         parts: None,
         rejected: 0,
         disk_free: 1,
-        wanted: 0,
         stages: json!({ "collect": { "at_ms": at } }),
     };
     governor::upsert(db.postgres(), &row).await.unwrap();

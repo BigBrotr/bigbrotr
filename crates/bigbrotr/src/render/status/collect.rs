@@ -390,22 +390,6 @@ fn rows(doc: &CollectDoc, style: &Style) -> Vec<Row> {
                 ],
             ],
         ));
-        let wanted = doc.stages.as_ref().map(|s| s.wanted);
-        rows.push((
-            "wanted",
-            [
-                vec![format!("{} ids", n(g.wanted))],
-                one(&or_dash(wanted, |w| duration(w.oldest_ms))),
-                one(&or_dash(wanted, |w| {
-                    format!("{} ids/s", n(whole(w.fetch_per_s)))
-                })),
-                meter(
-                    style,
-                    ratio(g.wanted, doc.limits.wanted_max),
-                    &n(doc.limits.wanted_max),
-                ),
-            ],
-        ));
     }
     if let Some(d) = doc.stages.as_ref().map(|s| &s.derived) {
         let tables = if d.tables.is_empty() {
@@ -600,7 +584,6 @@ fn details(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
                     waits => format!("history waits: {}", inert_line(waits)),
                 },
                 format!("parts {}", or_dash(g.parts_max, |p| count(style, p.into()))),
-                format!("wanted {}", count(style, g.wanted)),
             ]],
         );
     }

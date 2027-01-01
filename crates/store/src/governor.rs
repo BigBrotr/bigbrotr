@@ -17,7 +17,7 @@ use crate::disk::{self, DiskFreeMin, Guards, PartitionSize, TableSize, Volume};
 use crate::metrics::{LaneLabel, StoreMetrics, TableLabel};
 use crate::pg::Again;
 pub use crate::pg::rows::governor::{Bulk, Guard as Disk, History, Live};
-use crate::pg::rows::{governor as row, refetch, role_status};
+use crate::pg::rows::{governor as row, role_status};
 use crate::transfer::{MonthCount, Received};
 use crate::writer::Lane;
 use crate::{Error, Store, calendar, ch_error};
@@ -60,17 +60,6 @@ pub struct Look {
     /// The lowest free space of the disks of the storage policies, bytes.
     pub disk_free: u64,
 }
-
-/// The ids of history that wait for their body in the memory of collect (docs/spec/flow.md#history-memory).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct InMemory {
-    pub ids: u64,
-    /// The most that this memory holds now, those ids among them.
-    pub most: u64,
-}
-
-/// Collect says it at each tick.
-type Wanted = Box<dyn Fn() -> InMemory + Send + Sync>;
 
 /// What the governor says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,8 +202,6 @@ struct Reading {
     volume: Volume,
     /// The engine refusal of `events`, in bytes; 0: off.
     refusal: u64,
-    /// The rows of `refetch`.
-    refetch: u64,
 }
 
 /// The longest wait for ClickHouse in one tick (start value). The row of the tick is the heartbeat of collect, so an
@@ -226,13 +213,11 @@ async fn read(store: &Store) -> Result<Reading, Error> {
     let engine = tokio::time::timeout(READ_MAX, read_engine(store, at)).await;
     let (partitions, refused, volume, refusal) =
         engine.unwrap_or_else(|_| Err(ch_error(at)(clickhouse::error::Error::TimedOut)))?;
-    let refetch = store.postgres_run(Again::Always, refetch::count).await?;
     Ok(Reading {
         partitions,
         refused,
         volume,
         refusal,
-        refetch: u64::try_from(refetch).unwrap_or(0),
     })
 }
 
@@ -453,8 +438,6 @@ pub struct Governor {
     limits: Limits,
     /// The governor of the tick of a job (`alone`).
     job: bool,
-    /// What waits in the memory of collect; nothing in the tick of a job.
-    wanted: Wanted,
     /// The sockets count the bytes they receive; the governor takes them at each tick.
     received: Received,
     /// The count of the month; `None` until the first tick reads it from the row.
@@ -466,8 +449,8 @@ pub struct Governor {
     /// The wait of the jobs for live, beside `state`: the go-ahead of the engine stays as it is.
     give_way: GiveWay,
     /// What the last tick read that could; a tick that cannot read the engines writes it again. `None` before the first:
-    /// no row is written then, as the row would give an unread disk and no refetch as facts.
-    last: Option<(Look, Sizes, u64)>,
+    /// no row is written then, as the row would give an unread disk as a fact.
+    last: Option<(Look, Sizes)>,
     /// The `collect` part of the row: the summary that collect builds at its own tick.
     collect: watch::Receiver<serde_json::Value>,
     /// The refused inserts at the last read; `None` before the first.
@@ -486,7 +469,6 @@ impl Governor {
         Governor {
             limits,
             job: false,
-            wanted: Box::new(InMemory::default),
             received,
             month: None,
             metrics,
@@ -518,14 +500,6 @@ impl Governor {
         self.state
     }
 
-    /// The governor of collect, which says with `wanted` what waits in its memory at each tick.
-    pub fn with_wanted(self, wanted: impl Fn() -> InMemory + Send + Sync + 'static) -> Governor {
-        Governor {
-            wanted: Box::new(wanted),
-            ..self
-        }
-    }
-
     /// One tick at `at`: read, decide, write the row and the metrics. Before the first read of the engines that succeeds no
     /// row is written: an old or absent row is no go-ahead. The count of the month comes from the row at the first tick, so
     /// a restart keeps the bytes used; until that read succeeds no tick decides. The error is the one of a row read or
@@ -546,7 +520,7 @@ impl Governor {
 
     async fn tick_of(&mut self, store: &Store, at: SystemTime) -> Result<State, Error> {
         let cap = self.limits.transfer_per_month;
-        let (mut kept_free_min, mut kept_most) = (None, None);
+        let mut kept_free_min = None;
         let month = match self.month {
             Some(m) => m,
             None => {
@@ -560,8 +534,6 @@ impl Governor {
                         disk: row.guard,
                     };
                     self.history_since = Some(row.history_since);
-                    // What the memory of the last collect held: a job has none.
-                    kept_most = row.stages["store"]["wanted_max"].as_u64();
                 }
                 let stages = row.map(|r| r.stages).unwrap_or_default();
                 MonthCount::kept(stages.get("transfer"), at)
@@ -586,7 +558,7 @@ impl Governor {
                     sizes.disk_free_min_bytes = kept_free_min.unwrap_or(0);
                 }
                 sizes.refusal_off = (r.refusal..sizes.disk_free_min_bytes).contains(&r.volume.free);
-                self.last = Some((look, sizes, r.refetch));
+                self.last = Some((look, sizes));
                 Some((look, guards))
             }
             Err(e) => {
@@ -624,20 +596,13 @@ impl Governor {
         self.metrics
             .history_goes
             .set(i64::from(next.history == History::Goes));
-        let Some((look, sizes, refetch)) = &self.last else {
+        let Some((look, sizes)) = &self.last else {
             return Ok(next);
         };
         let mut stages = serde_json::json!({
             "transfer": month,
             "store": sizes,
         });
-        // The ids that wait in both places: `status` judges them against what the memory holds now
-        // (docs/spec/flow.md#status).
-        let waits = (self.wanted)();
-        let wanted = refetch.saturating_add(waits.ids);
-        let most = kept_most.unwrap_or(refetch.saturating_add(waits.most));
-        stages["store"]["wanted_max"] = most.into();
-        self.metrics.wanted_ids.set(int(wanted));
         if gives_way {
             stages["store"][GIVES_WAY] = next.bulk.as_str().into();
         }
@@ -673,7 +638,6 @@ impl Governor {
             parts: seen.map(|_| int(look.parts)),
             rejected: int(self.refused.unwrap_or_default().inserts),
             disk_free: int(look.disk_free),
-            wanted: int(wanted),
             stages,
         };
         // The upsert writes the same row again: it runs again after an end of its connection.

@@ -691,11 +691,6 @@ pub struct GovernorRow {
     pub disk: Volume,
     /// When `disk` was read, Unix ms: now, or the last governor tick.
     pub disk_ms: i64,
-    /// The ids that wait for a body: those in the memory of collect and the rows of `refetch`.
-    pub wanted: u64,
-    /// The most that this memory held at the last governor tick, from `stages.store.wanted_max`, with the rows of
-    /// `refetch` (docs/spec/flow.md#history-memory); 0 when the row does not say.
-    pub wanted_max: u64,
     /// `none`, `history` or `collection`.
     pub guard: String,
     pub tables_bytes: u64,
@@ -1044,8 +1039,6 @@ fn governor_row(g: &Governor, limits: &Limits, now_ms: i64) -> Result<GovernorRo
         commit_limit_ms: store("commit_limit_ms"),
         disk,
         disk_ms,
-        wanted: unsigned(g.wanted),
-        wanted_max: store("wanted_max").unwrap_or(0),
         guard: g.guard.as_str().to_owned(),
         tables_bytes: size("tables_bytes")?,
         disk_free_min_bytes: size("disk_free_min_bytes")?,
@@ -1112,9 +1105,8 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
             history: governor.history.as_str().to_owned(),
             history_since_ms: governor.history_since_ms,
             parts_max: governor.parts.map(|p| u32::try_from(p).unwrap_or(u32::MAX)),
-            wanted: governor.wanted,
         };
-        let left = work_left(&c.relays, &governor_doc);
+        let left = work_left(&c.relays);
         let rule = inputs(c, state, governor, &lag, limits.bandwidth, left);
         CollectStatus {
             state,
@@ -1310,8 +1302,8 @@ impl GovernorRow {
 
 /// History work is left, judged on the fields of the document, so a reader of the document judges the same
 /// (docs/spec/flow.md#status, "History work").
-fn work_left(relays: &CollectRelays, governor: &GovernorDoc) -> bool {
-    relays.history_done < relays.history || governor.wanted > 0
+fn work_left(relays: &CollectRelays) -> bool {
+    relays.history_done < relays.history
 }
 
 /// The values of the bottleneck rule, with `state` of collect: what the row says of history is of collect only while its
@@ -1335,8 +1327,6 @@ fn inputs(
         cold_holds: c.stages.writer.cold_holds,
         waiting: u64::from(c.stages.dedupe.waiting),
         verify_busy: c.stages.admission.verify_busy_share,
-        wanted: g.wanted,
-        wanted_max: g.wanted_max,
         live_bytes: c.stages.permits.live_bytes,
         live_pool: c.sizes.live_pool_bytes,
         history_bytes: c.stages.permits.history_bytes,
@@ -1394,7 +1384,7 @@ impl View {
             self.governor.as_ref()?,
             &self.doc.lag,
             self.limits.bandwidth,
-            work_left(&role.relays, &role.governor),
+            work_left(&role.relays),
         ))
     }
 }

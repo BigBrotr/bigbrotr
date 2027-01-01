@@ -69,7 +69,6 @@ pub struct Governor {
     /// The inserts that ClickHouse refused since its start, last value.
     pub rejected: i64,
     pub disk_free: i64,
-    pub wanted: i64,
     /// The stage summary of `status collect`: `transfer` and `store` from the governor, `collect` from the tick of
     /// collect.
     pub stages: serde_json::Value,
@@ -99,13 +98,12 @@ impl Governor {
 pub async fn upsert(c: &impl GenericClient, g: &Governor) -> Result<(), Error> {
     let stages = json_text(Some(&g.stages));
     c.execute(
-        "INSERT INTO governor (id, at, history, history_since, live, bulk, guard, parts, rejected, disk_free, \
-           wanted, stages) \
-         VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::text::jsonb) \
+        "INSERT INTO governor (id, at, history, history_since, live, bulk, guard, parts, rejected, disk_free, stages) \
+         VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::jsonb) \
          ON CONFLICT (id) DO UPDATE SET at = EXCLUDED.at, history = EXCLUDED.history, \
            history_since = EXCLUDED.history_since, live = EXCLUDED.live, bulk = EXCLUDED.bulk, \
            guard = EXCLUDED.guard, parts = EXCLUDED.parts, rejected = EXCLUDED.rejected, \
-           disk_free = EXCLUDED.disk_free, wanted = EXCLUDED.wanted, \
+           disk_free = EXCLUDED.disk_free, \
            stages = CASE WHEN jsonb_typeof(EXCLUDED.stages) = 'object' AND NOT EXCLUDED.stages ? 'collect' \
                       AND jsonb_typeof(governor.stages) = 'object' AND governor.stages ? 'collect' \
                     THEN EXCLUDED.stages || jsonb_build_object('collect', governor.stages -> 'collect') \
@@ -120,7 +118,6 @@ pub async fn upsert(c: &impl GenericClient, g: &Governor) -> Result<(), Error> {
             &g.parts,
             &g.rejected,
             &g.disk_free,
-            &g.wanted,
             &stages,
         ],
     )
@@ -169,7 +166,7 @@ pub async fn read(c: &impl GenericClient) -> Result<Option<Governor>, Error> {
     let at = "read the governor row";
     let row = c
         .query_opt(
-            "SELECT at, history, history_since, live, bulk, guard, parts, rejected, disk_free, wanted, stages \
+            "SELECT at, history, history_since, live, bulk, guard, parts, rejected, disk_free, stages \
              FROM governor WHERE id = 1",
             &[],
         )
@@ -186,7 +183,6 @@ pub async fn read(c: &impl GenericClient) -> Result<Option<Governor>, Error> {
         parts: get(&r, 6, at)?,
         rejected: get(&r, 7, at)?,
         disk_free: get(&r, 8, at)?,
-        wanted: get(&r, 9, at)?,
-        stages: get::<Json>(&r, 10, at)?.0,
+        stages: get::<Json>(&r, 9, at)?.0,
     }))
 }

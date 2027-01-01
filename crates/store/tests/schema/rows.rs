@@ -81,8 +81,7 @@ pub(crate) fn gov(at: u64) -> Governor {
         parts: Some(0),
         rejected: 0,
         disk_free: 500 << 30,
-        wanted: 12_408,
-        stages: json!({"chain": {"p95_ms": 352}, "wanted": 12408}),
+        stages: json!({"chain": {"p95_ms": 352}}),
     }
 }
 
@@ -109,7 +108,6 @@ async fn governor_upsert_keeps_one_row() {
         parts: None,
         rejected: 3,
         disk_free: 1,
-        wanted: 5_000_001,
         stages: json!([]),
     };
     governor::upsert(pg, &second).await.unwrap();
@@ -123,7 +121,7 @@ async fn governor_upsert_keeps_one_row() {
     let e = pg
         .execute(
             "INSERT INTO governor SELECT 2, at, history, history_since, live, bulk, guard, parts, rejected, disk_free, \
-               wanted, stages FROM governor",
+               stages FROM governor",
             &[],
         )
         .await
@@ -1154,7 +1152,7 @@ async fn collect_user_writes() {
             .unwrap(),
         1
     );
-    assert_eq!(refetch::count(pg).await.unwrap(), 1);
+    assert_eq!(refetch::read(pg).await.unwrap().len(), 1);
     assert!(governor::read(pg).await.unwrap().is_some());
     assert!(relay_status::read(pg, r[0]).await.unwrap().is_some());
 

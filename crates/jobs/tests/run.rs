@@ -78,7 +78,6 @@ async fn governor(pg: &Client, bulk: Bulk) {
         parts: None,
         rejected: 0,
         disk_free: 1,
-        wanted: 0,
         stages: serde_json::json!({}),
     };
     row::upsert(pg, &row).await.unwrap();

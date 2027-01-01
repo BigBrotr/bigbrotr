@@ -101,7 +101,6 @@ fn part(at_ms: i64) -> Value {
                            "verify_busy_share": 0.01 },
             "dedupe": { "waiting": 0, "oldest_ms": 0 },
             "writer": { "oldest_ms": 900, "cold_bytes": 0u64, "cold_holds": false },
-            "wanted": { "oldest_ms": 0u64, "fetch_per_s": 0.0 },
             "derived": { "tables": [], "oldest_ms": 0 }
         }
     })
@@ -119,7 +118,6 @@ async fn rows(db: &TempDb, at: SystemTime, at_ms: i64) {
         parts: Some(7),
         rejected: 0,
         disk_free: 212_118_002_176,
-        wanted: 1204,
         stages: json!({ "transfer": {}, "store": { "tables_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
                                                    "disk_free_min_bytes": 10_000_000_000u64 },
                         "collect": part(at_ms) }),
@@ -237,7 +235,6 @@ async fn document_from_rows() {
     let collect = &doc["roles"]["collect"];
     assert_eq!(collect["ingest"], part(0)["ingest"]);
     assert_eq!(collect["relays"], part(0)["relays"]);
-    assert_eq!(collect["governor"]["wanted"], 1204);
     assert_eq!(collect["governor"]["history"], "goes");
     // The most relays with history left wait for the pace of their host.
     assert_eq!(collect["bottleneck"], "hosts");
@@ -790,13 +787,9 @@ async fn parts_print_their_documents() {
     };
     let collect = part(&["status", "collect"]);
     assert_eq!(collect["collect"]["relays"]["live"], 18);
-    assert_eq!(collect["collect"]["governor"]["wanted"], 1204);
     assert_eq!(collect["collect"]["bottleneck"], "hosts");
     let history = part(&["status", "history"]);
-    assert_eq!(
-        (&history["wanted"], &history["parts_max"]),
-        (&json!(1204), &json!(7))
-    );
+    assert_eq!(history["parts_max"], 7);
     assert_eq!(history["disk_free_bytes"], 212_118_002_176u64);
     let disk = part(&["status", "disk"]);
     assert_eq!(disk["free_bytes"], 212_118_002_176u64);
@@ -946,7 +939,6 @@ async fn problems_when_rows_cannot_answer() {
         parts: None,
         rejected: 0,
         disk_free: 0,
-        wanted: 0,
         stages: json!({ "collect": bad }),
     };
     row::upsert(db.postgres(), &g).await.unwrap();
@@ -1480,7 +1472,6 @@ fn unread_row(at: SystemTime, collect: Option<Value>) -> Governor {
         parts: None,
         rejected: 0,
         disk_free: 212_118_002_176,
-        wanted: 0,
         stages,
     }
 }

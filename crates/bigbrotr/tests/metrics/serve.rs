@@ -423,7 +423,6 @@ fn handles_reach_the_role() {
             history_goes,
             parts_max,
             inserts_rejected_total,
-            wanted_ids,
             cold_bytes,
             disk_free_ratio,
             disk_free_min_bytes,
@@ -446,7 +445,6 @@ fn handles_reach_the_role() {
         history_goes.set(1);
         parts_max.get_or_create(&events).set(23);
         inserts_rejected_total.inc_by(25);
-        wanted_ids.set(26);
         cold_bytes.set(28);
         disk_free_ratio.set(0.75);
         disk_free_min_bytes.set(29);
@@ -543,7 +541,6 @@ fn handles_reach_the_role() {
             ("bb_store_history_goes", 1.0),
             ("bb_store_parts_max{table=\"events\"}", 23.0),
             ("bb_store_inserts_rejected_total", 25.0),
-            ("bb_store_wanted_ids", 26.0),
             ("bb_store_cold_bytes", 28.0),
             ("bb_store_disk_free_ratio", 0.75),
             ("bb_store_disk_free_min_bytes", 29.0),
@@ -712,13 +709,13 @@ fn roles_do_not_mix() {
         outer_handles.net.requests.inc_by(1);
         let (_, stray) = crate::metrics::registry();
         stray.net.requests.inc_by(100);
-        stray.store.wanted_ids.set(100);
+        stray.store.cold_bytes.set(100);
         beside(inner, Role::Collect, move |inner_handles| {
             inner_handles.net.requests.inc_by(2);
             for (addr, requests) in [(outer_addr, 1.0), (inner_addr, 2.0)] {
                 let body = scrape(addr);
                 assert_eq!(sample(&body, "bb_net_requests_total"), Some(requests));
-                assert_eq!(sample(&body, "bb_store_wanted_ids"), Some(0.0));
+                assert_eq!(sample(&body, "bb_store_cold_bytes"), Some(0.0));
             }
             0
         })

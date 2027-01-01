@@ -980,8 +980,6 @@ pub struct Governor {
     pub history_since_ms: i64,
     /// The most active parts in one partition; null when the last look could not read the engine.
     pub parts_max: Option<u32>,
-    /// The ids that wait for their body: those of the open NIP-77 lists, and those that a refetch asks again.
-    pub wanted: u64,
 }
 
 /// Seconds per stage, each its own p95; `live_p95_s` is measured end to end, so the stages do not add up to it. A

@@ -402,7 +402,6 @@ pub(in crate::render) fn stages() -> CollectDoc {
     stages["sockets"]["history_bytes_60s"] = json!(3_588_000_000_u64);
     stages["permits"]["history_bytes"] = json!(612_000_000);
     stages["dedupe"]["entries"] = json!(6_120_334);
-    stages["wanted"]["fetch_per_s"] = json!(2_400.0);
     let g = governor(NOW - 3_000, Some(p));
     let mut doc = build(&rows(g), &derived().limits(), NOW)
         .unwrap()
@@ -416,7 +415,6 @@ pub(in crate::render) fn stages() -> CollectDoc {
     doc.limits = StageLimits {
         bandwidth_bytes_per_s: Some(60_000_000),
         new_connections_per_s: 20,
-        wanted_max: 2_308_752,
     };
     doc.sizes.as_mut().unwrap().cold_quota_bytes = 512_000_000;
     doc
@@ -699,10 +697,9 @@ pub(in crate::render) fn slow_history() -> HistoryDoc {
     let mut g = governor(NOW, Some(part(NOW)));
     (g.history, g.parts) = (History::Parts, Some(612));
     g.history_since = at(NOW - 41 * 60_000);
-    (g.wanted, g.disk_free) = (38_104, 3_100_000_000_000);
+    g.disk_free = 3_100_000_000_000;
     let store = &mut g.stages["store"];
     store["disk_free_min_bytes"] = json!(31_000_000_000_u64);
-    store["wanted_max"] = json!(2_308_752);
     store["most_parts"] = json!({ "table": "sightings", "partition": "202705" });
     let mut doc = build(&rows(g), &derived().limits(), NOW)
         .unwrap()
@@ -1841,15 +1838,12 @@ fn largest_stages() -> CollectDoc {
     (st.admission.oldest_ms, st.dedupe.oldest_ms) = (LARGEST, LARGEST);
     (st.dedupe.waiting, st.dedupe.entries) = (u32s, Some(LARGEST));
     st.writer.cold_bytes = LARGEST;
-    (st.wanted.oldest_ms, st.wanted.fetch_per_s) = (LARGEST, 1e13 - 1.0);
     st.derived.tables = ["id_index", "tags", "by_time", "by_author"]
         .map(str::to_owned)
         .to_vec();
     doc.epoch = i64::try_from(LARGEST).ok();
     let collect = doc.collect.as_mut().unwrap();
-    collect.governor.wanted = LARGEST;
     collect.auth_clock_off_s = Some(-1_815_125_760);
-    doc.limits.wanted_max = LARGEST;
     doc
 }
 
@@ -2008,7 +2002,6 @@ fn what_holds_history_and_the_key() {
 
 fn largest_history() -> HistoryDoc {
     let mut held = slow_history();
-    (held.wanted, held.wanted_max) = (LARGEST, LARGEST);
     held.held_by = vec![Input::Transfer];
     let h = &mut held.collect.as_mut().unwrap().history;
     h.held_by = Some("transfer".to_owned());
@@ -2775,8 +2768,8 @@ fn a_record_of_one_relay() {
 }
 
 // Property: what a person can do about each input that holds history is a larger value in the file and the one way to
-// apply it, but for the disk, whose ways stand on its own screen, for ClickHouse that did not answer, and the ids to
-// fetch, which do not hold all of history; no input that was not read is marked ok. Source of
+// apply it, but for the disk, whose ways stand on its own screen and for ClickHouse that did not
+// answer; no input that was not read is marked ok. Source of
 // truth: docs/spec/flow.md#governor (the inputs).
 #[test]
 fn each_hold_has_its_fix() {
@@ -2794,7 +2787,6 @@ fn each_hold_has_its_fix() {
     for (input, edit) in [
         (Input::Parts, Some(memory)),
         (Input::Engine, None),
-        (Input::Wanted, None),
         (Input::Disk, None),
         (Input::Cold, Some(of_collect)),
         (Input::Memory, Some(of_collect)),
@@ -2879,7 +2871,6 @@ fn collect_says_what_limits_it() {
         "writer",
         "chain",
         "engine",
-        "wanted",
         "none",
     ] {
         doc.collect.as_mut().unwrap().bottleneck = stage.to_owned();

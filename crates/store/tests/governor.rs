@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_store::Store;
 use bigbrotr_store::disk::{self, DiskFreeMin};
-use bigbrotr_store::governor::{self as gov, Governor, InMemory, Limits, State};
+use bigbrotr_store::governor::{self as gov, Governor, Limits, State};
 use bigbrotr_store::metrics::{self, StoreMetrics};
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Guard, History, Live};
 use bigbrotr_store::pg::rows::{refetch, role_status};
@@ -115,7 +115,6 @@ fn row_at(at: SystemTime, bulk: Bulk) -> row::Governor {
         parts: None,
         rejected: 0,
         disk_free: 0,
-        wanted: 0,
         stages: serde_json::json!({}),
     }
 }
@@ -250,44 +249,6 @@ async fn pass(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, mut held: watch::
         }
     }
     let _ = held.wait_for(|h| !h).await;
-}
-
-// Property: `wanted` of the row and `bb_store_wanted_ids` are the ids in the memory of collect with the rows of
-// `refetch`, and `stages.store.wanted_max` what that memory holds with the same rows. A full memory
-// stops no history. A job that ticks while collect is stopped counts the rows of `refetch`
-// alone and keeps the last most.
-#[tokio::test]
-async fn wanted_counts_both_places() {
-    let db = TempDb::new().await;
-    let pg = db.postgres();
-    let rows: Vec<_> = [1, 2, 3]
-        .map(|n| refetch::Row {
-            id: [n; 32],
-            relays: vec![1, 2],
-        })
-        .into();
-    refetch::insert(pg, 7, &rows).await.unwrap();
-    let of_row = |r: row::Governor| (r.wanted, r.stages["store"]["wanted_max"].as_u64());
-    let memory = Arc::new(std::sync::Mutex::new(InMemory::default()));
-    let mut registry = Registry::default();
-    let (g, _collect) = under(FREE, metrics::register(&mut registry));
-    let says = Arc::clone(&memory);
-    let mut g = g.with_wanted(move || *says.lock().unwrap());
-    assert_eq!(of_row(tick(&mut g, &db, 1_000).await), (3, Some(3)));
-
-    let full = InMemory {
-        ids: 9_000,
-        most: 9_000,
-    };
-    *memory.lock().unwrap() = full;
-    let r = tick(&mut g, &db, 1_010).await;
-    assert_eq!(r.history, History::Goes);
-    assert_eq!(of_row(r), (9_003, Some(9_003)));
-    assert!(text(&registry).contains("bb_store_wanted_ids 9003\n"));
-    drop(g);
-
-    gov::go_ahead(db.store(), FREE).await;
-    assert_eq!(of_row(read(&db).await.unwrap()), (3, Some(9_003)));
 }
 
 // Property: a live lag past three times its target takes the go-ahead from every job, in the row that they ask, and says
@@ -798,7 +759,7 @@ async fn row_carries_collect_part() {
     assert!(s.get("collect").is_none(), "{s}");
     assert_eq!(
         s["store"],
-        serde_json::json!({"tables_bytes": tables, "volume_bytes": volume, "disk_free_min_bytes": 0, "wanted_max": 0,
+        serde_json::json!({"tables_bytes": tables, "volume_bytes": volume, "disk_free_min_bytes": 0,
             "most_parts": {"table": "tags", "partition": "0"}, "tables": of_each,
             "months": {"count": 1, "events_bytes": events, "copies_bytes": 0,
                        "oldest": [{"month": "before 2020", "events_bytes": events, "copies_bytes": 0}]}})

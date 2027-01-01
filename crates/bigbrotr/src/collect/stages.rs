@@ -38,7 +38,7 @@ use super::rows::Seen;
 use crate::render::form::{float, ratio, whole};
 use crate::status::stages::{
     Admission, Collect, Dedupe, Derived, Ends, History, Hosts, Lag, Memory, Permits, Received,
-    Sizes, Sockets, Stages, Wanted, Writer,
+    Sizes, Sockets, Stages, Writer,
 };
 
 /// Rates, the shares of the last minute and the lags span this much.
@@ -823,10 +823,6 @@ impl Tally {
                     oldest_ms: age(reading.pinned_ms),
                     cold_bytes: reading.cold_bytes,
                     cold_holds: reading.cold_holds,
-                },
-                wanted: Wanted {
-                    oldest_ms: 0,
-                    fetch_per_s: 0.0,
                 },
                 derived: Derived {
                     tables: if reading.chain_ms.is_some() {

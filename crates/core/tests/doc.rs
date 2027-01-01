@@ -1546,7 +1546,6 @@ const V02: &[(&str, &str)] = &[
     ("roles.collect.governor.history", "string"),
     ("roles.collect.governor.history_since_ms", "integer"),
     ("roles.collect.governor.parts_max", "integer|null"),
-    ("roles.collect.governor.wanted", "integer"),
     ("lag", "object"),
     ("lag.admit_s", "null|number"),
     ("lag.epoch_s", "null|number"),

@@ -48,7 +48,6 @@ pub(crate) fn collect(at_ms: i64) -> Value {
                            "verify_busy_share": 0.01 },
             "dedupe": { "waiting": 0, "oldest_ms": 0 },
             "writer": { "oldest_ms": 900, "cold_bytes": 0u64, "cold_holds": false },
-            "wanted": { "oldest_ms": 0u64, "fetch_per_s": 0.0 },
             "derived": { "tables": [], "oldest_ms": 0 }
         }
     })
