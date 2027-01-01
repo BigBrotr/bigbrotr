@@ -297,6 +297,8 @@ pub mod permit {
 pub mod refusal { pub enum Refusal { Http(u16), ClosedRateLimited, ClosedBlocked, Notice } pub struct Pause { pub until_ms: i64, pub wait_s: u32 } }  // wait_s: refused_wait
 /// Every id form a person pastes: hex, note1, nevent1, npub1, nprofile1, naddr1, kind:pubkey:d.
 pub mod nip19 { pub enum Input { Event(EventId), Author(PubKey), Address(Coordinate), Hex(EventId) } pub fn decode(s: &str) -> Result<Input, Bad>; }
+/// What can be wrong with an installation, as one table, and what of it is news: what was read goes in, nothing is read here.
+pub mod fault { pub const FAULTS: &[Fault]; impl Faults { pub fn after(&self, r: &Reading, now_ms: i64) -> (Faults, Vec<Change>); } }
 /// The documents of docs/spec/api.md#documents: one Rust type per schema, serde and schemars.
 /// The CLI renders text from them; serve writes them as JSON; neither adds a fact.
 pub mod doc { pub struct RelayDoc { /* … */ } pub struct StatusDoc { /* … */ } /* one per schema */ }

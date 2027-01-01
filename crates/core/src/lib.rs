@@ -5,6 +5,7 @@ pub mod clock;
 pub mod csv;
 pub mod doc;
 mod event;
+pub mod fault;
 pub mod filter;
 pub mod keep;
 pub mod kinds;
