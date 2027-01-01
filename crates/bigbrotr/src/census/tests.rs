@@ -105,7 +105,7 @@ async fn engines(db: &TempDb) -> Vec<IpAddr> {
 
 // Property: the census of an installation that keeps no event needs no other role: with one listed relay, on a database
 // where no role ever ran, the first round is due in the slice of the start, checks that relay and is stored at the end
-// of the slice; no event, sighting or session is written. What its connections received counts in its row, on top of
+// of the slice; no event, arrival or reading is written. What its connections received counts in its row, on top of
 // what the run before left there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn first_round_of_an_installation_that_stores_nothing() {
@@ -200,7 +200,7 @@ async fn first_round_of_an_installation_that_stores_nothing() {
     assert_eq!(checks, [ok("open"), ok("read")]);
     let written: Vec<u64> = ch
         .query(
-            "SELECT count() FROM events UNION ALL SELECT count() FROM sightings UNION ALL SELECT count() FROM sessions",
+            "SELECT count() FROM events UNION ALL SELECT count() FROM by_arrival UNION ALL SELECT count() FROM readings",
         )
         .fetch_all()
         .await

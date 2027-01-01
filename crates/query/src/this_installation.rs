@@ -434,7 +434,7 @@ mod tests {
             ("content_max".to_owned(), LevelRule::Bytes(65_536)),
         ]);
         assert_eq!(
-            kept(Some(&levels), Some(&json!("18 months"))),
+            kept(Some(&levels), Some(&json!("18mo"))),
             [
                 "the last 18 months",
                 "kind 1059 without text, tags and signature",
@@ -443,11 +443,14 @@ mod tests {
                 "ephemeral kinds not at all",
             ]
         );
-        assert_eq!(kept(None, Some(&json!("off"))), Vec::<String>::new());
-        assert_eq!(
-            kept(None, Some(&json!("360GB"))),
-            ["the newest months, in 360GB"]
-        );
+        assert_eq!(kept(None, Some(&json!("all"))), Vec::<String>::new());
+        for (keep, words) in [
+            ("360GB", "the newest months, in 360GB"),
+            ("new", "only what is new since its start"),
+            ("2024-01-01", "what is written since 2024-01-01"),
+        ] {
+            assert_eq!(kept(None, Some(&json!(keep))), [words]);
+        }
     }
 
     #[test]
