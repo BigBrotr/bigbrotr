@@ -782,6 +782,7 @@ CREATE TABLE IF NOT EXISTS counted (
   month       Nullable(UInt32) COMMENT 'The month that was counted from nothing, as a partition value; NULL: a night.' CODEC(ZSTD(3)),
   wrong       UInt64 COMMENT 'Of such a month: how many rows of the results it had to mend; 0: the nights were right.' CODEC(ZSTD(3)),
   numbers     Array(Tuple(number UInt32, day UInt16)) COMMENT 'The numbers that count from here on, each with its day: a sum up to an earlier day is the state of that day.' CODEC(ZSTD(3)),
+  until       DateTime('UTC') DEFAULT toDateTime((toUInt64(day) + 1) * 86400) COMMENT 'The numbers are true up to this time: the end of the day, or, before the first day is closed, the start of the count.' CODEC(ZSTD(3)),
   ended       DateTime64(3) COMMENT 'End of the count.' CODEC(ZSTD(3))
 ) ENGINE = MergeTree ORDER BY number
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';

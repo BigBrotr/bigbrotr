@@ -9,7 +9,9 @@ fn counted() -> Standing {
             first_day: 90,
             ..Last::default()
         }),
-        first: None,
+        open: None,
+        is_old: true,
+        days: None,
         closed: Some(100),
         removal: Some(7),
         old: None,
@@ -24,7 +26,7 @@ fn counted() -> Standing {
 fn which_count_is_due() {
     let with = |change: &dyn Fn(&mut Standing, &mut Last)| {
         let mut s = counted();
-        let mut last = s.last.unwrap();
+        let mut last = s.last.clone().unwrap();
         change(&mut s, &mut last);
         s.last = Some(last);
         due_count(&s)
@@ -44,7 +46,7 @@ fn which_count_is_due() {
             "nothing is counted, the record begins at 90",
             due_count(&Standing {
                 last: None,
-                first: Some(90),
+                days: Some((90, 101)),
                 ..counted()
             }),
             Some(Count::Night(90)),
@@ -53,10 +55,41 @@ fn which_count_is_due() {
             "nothing is counted, the first day is open",
             due_count(&Standing {
                 last: None,
-                first: Some(101),
+                days: Some((101, 101)),
+                ..counted()
+            }),
+            Some(Count::Open(101)),
+        ),
+        (
+            "no day is closed yet, and the second has begun",
+            due_count(&Standing {
+                last: None,
+                days: Some((101, 102)),
+                closed: None,
+                ..counted()
+            }),
+            Some(Count::Open(102)),
+        ),
+        (
+            "the open day was counted some minutes ago",
+            due_count(&Standing {
+                last: None,
+                days: Some((101, 101)),
+                is_old: false,
                 ..counted()
             }),
             None,
+        ),
+        (
+            "the open day was counted some minutes ago, and is closed now",
+            due_count(&Standing {
+                last: None,
+                days: Some((101, 102)),
+                is_old: false,
+                closed: Some(101),
+                ..counted()
+            }),
+            Some(Count::Night(101)),
         ),
         (
             "one day waits",

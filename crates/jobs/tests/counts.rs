@@ -1060,6 +1060,52 @@ async fn a_sum_of_nights_is_the_whole_record() {
         .await;
 }
 
+// Property: before the first day is closed the record is counted as it stands, from its first minutes on and an hour after the
+// last time, never sooner; each count replaces the one before, and so does the first night. Source of truth: `World::results`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_open_day_has_numbers() {
+    // the removals of the second morning leave the event of the first day
+    let stays = |world: &World| {
+        let mut first = world.rows.iter().filter(|r| r.day == D);
+        first.any(|r| world.is_there(r, D, D + 1))
+    };
+    let mut worlds = (1..).map(|seed| World::new(&mut Dice(seed)));
+    let world = worlds.find(stays).unwrap();
+    let db = database().await;
+    let at = |day: u16, minutes: u64| {
+        UNIX_EPOCH + Duration::from_secs(u64::from(day) * DAY + minutes * 60)
+    };
+    assert!(rests(&db, at(D, 1)).await, "nothing to count");
+    let says_all = async |day, morning| {
+        assert_eq!(says(&db).await, world.results(&[Act::night(day, morning)]));
+        let sql = "SELECT length(numbers), toUInt64(toUnixTimestamp(until)) FROM counted ORDER BY number DESC LIMIT 1";
+        let (numbers, until): (u64, u64) = db.clickhouse().query(sql).fetch_one().await.unwrap();
+        assert_eq!(numbers, 1);
+        until
+    };
+    arrives(&db, &world, D).await;
+    let done = run(&db, at(D, 10)).await.unwrap();
+    assert_eq!(done.count, Count::Open(D));
+    assert_eq!(says_all(D, D).await, u64::from(D) * DAY + 600);
+    // The clock of the product says when it ended, and the one of the test when the next is asked for.
+    let ended =
+        "ALTER TABLE counted UPDATE ended = until + 60 WHERE true SETTINGS mutations_sync = 2";
+    ch(&db, ended).await;
+    assert!(rests(&db, at(D, 70)).await, "within the hour");
+    // the first day is not closed yet when the second begins
+    morning(&db, &world, D + 1).await;
+    arrives(&db, &world, D + 1).await;
+    let open = "UPDATE collect_stop SET clean = false; DELETE FROM batch WHERE writer = 'bulk'";
+    pg(&db, open).await;
+    let done = run(&db, at(D + 1, 1)).await.unwrap();
+    assert_eq!(done.count, Count::Open(D + 1));
+    says_all(D + 1, D + 1).await;
+    pg(&db, "UPDATE collect_stop SET clean = true").await;
+    let done = run(&db, after(D, 0)).await.unwrap();
+    assert_eq!(done.count, Count::Night(D));
+    assert_eq!(says_all(D, D + 1).await, (u64::from(D) + 1) * DAY);
+}
+
 // Property: one night counts events of more months than ClickHouse takes in one insert by itself (100): strangers choose the
 // months. Source of truth: `World::results`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1329,7 +1375,7 @@ async fn old_days_become_the_end_of_their_month() {
             ch(&db, &sql).await;
         }
         let counted = format!(
-            "INSERT INTO counted SELECT {days}, {last}, 0, 0, NULL, 0, arrayMap(n -> (n, {FIRST} + n - 1), range(1, {days} + 1)), now64(3)"
+            "INSERT INTO counted SELECT {days}, {last}, 0, 0, NULL, 0, arrayMap(n -> (n, {FIRST} + n - 1), range(1, {days} + 1)), toDateTime(({last} + 1) * 86400), now64(3)"
         );
         ch(&db, &counted).await;
         // A day is closed in a record that has a copy.

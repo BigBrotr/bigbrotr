@@ -18,5 +18,5 @@ FROM (
   ORDER BY p DESC, e DESC, tag, value LIMIT 1000 BY tag LIMIT 200000
   UNION ALL
   SELECT tag, value, -events, -pubkeys FROM tag_value_30_days
-  WHERE month = toYYYYMM(toDate({day:UInt16})) AND number IN (SELECT number FROM counted_now))
+  WHERE month = toYYYYMM(toDate({day:UInt16})) AND number IN {stand:Array(UInt32)})
 GROUP BY tag, value HAVING events != 0 OR pubkeys != 0

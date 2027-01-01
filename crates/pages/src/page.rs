@@ -40,8 +40,8 @@ pub enum AsOf {
     NotCounted,
 }
 
-/// When a number of the daily job is there: it runs half an hour after midnight UTC.
-pub const FIRST_COUNT: &str = "a day is counted after midnight UTC, by 00:30";
+/// When the first number is there: the open day is counted too.
+pub const FIRST_COUNT: &str = "the first numbers come after about 15 minutes";
 
 impl AsOf {
     /// Empty for now.

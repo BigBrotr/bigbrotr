@@ -9,5 +9,5 @@ FROM (
   GROUP BY tag
   UNION ALL
   SELECT tag, -events, -pubkeys, -tag_values FROM tag_30_days
-  WHERE month = toYYYYMM(toDate({day:UInt16})) AND number IN (SELECT number FROM counted_now))
+  WHERE month = toYYYYMM(toDate({day:UInt16})) AND number IN {stand:Array(UInt32)})
 GROUP BY tag HAVING events != 0 OR pubkeys != 0 OR tag_values != 0

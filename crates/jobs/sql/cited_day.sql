@@ -35,6 +35,6 @@ FROM (
   UNION ALL
   SELECT month, day, event_id, [-pubkeys, -replies, -reactions, -reposts, -quotes, -zaps] FROM cited_day
   WHERE day BETWEEN intDiv(least({a:UInt64}, 4294967295), 86400) AND intDiv(least({b:UInt64}, 4294967295), 86400)
-    AND month NOT IN {closed:Array(UInt32)} AND number IN (SELECT number FROM counted_now))
+    AND month NOT IN {closed:Array(UInt32)} AND number IN {stand:Array(UInt32)})
 GROUP BY month, day, event_id
 HAVING pubkeys != 0 OR replies != 0 OR reactions != 0 OR reposts != 0 OR quotes != 0 OR zaps != 0

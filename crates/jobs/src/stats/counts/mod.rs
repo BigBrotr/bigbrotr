@@ -2,7 +2,8 @@
 //! once, with its relays before and now (`counts_touched.sql`, `counts_changed.sql`), and every result takes the old
 //! part of the event away and adds the new one. A night does that for one insert day, and takes out what a removal took
 //! meanwhile. Once a week it does it for a whole month with nothing before, after it took away all that the results say of
-//! that month: what is then not zero was wrong, and is mended.
+//! that month: what is then not zero was wrong, and is mended. Before the first night, the open day is counted as it
+//! stands, again each hour, and nothing of such a count is a base for the next one.
 //!
 //! The rows of a count have a number of their own, and count from the moment when `counted` names it. So a count that
 //! stops at any place leaves rows that nobody reads, and the next run starts it again under another number. A sum of the
@@ -110,9 +111,13 @@ const SLICE: u64 = 2_000_000;
 /// The rows of `pubkey_day` of which the pubkeys are counted at once: about 1 GB of memory.
 const PUBKEY_DAYS: u64 = 7_000_000;
 const HOUR: u64 = 3_600;
+/// After a count of the open day the next one waits an hour, and at least so many times as long as it took.
+const OPEN_RESTS: u64 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Count {
+    /// All up to this insert day, which is still open: no day was ever closed.
+    Open(u16),
     /// What changed on this insert day.
     Night(u16),
     /// This month of `created_at`, a partition value, from nothing.
@@ -135,7 +140,7 @@ pub struct Done {
 }
 
 /// The newest row of `counted`, and what is known of the ones before.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Row, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Row, Deserialize)]
 struct Last {
     number: u32,
     day: u16,
@@ -145,6 +150,11 @@ struct Last {
     /// Of the last month that was counted from nothing.
     month_day: Option<u16>,
     month: Option<u32>,
+    numbers: Vec<u32>,
+    /// It is of an open day, up to this second, and it ended at that one.
+    is_open: bool,
+    until: u64,
+    ended: u64,
 }
 
 /// The numbers of a month of days, and its last day.
@@ -157,10 +167,14 @@ struct Old {
 /// What the next count starts from.
 #[derive(Clone, Debug, Default)]
 struct Standing {
-    /// `None`: nothing is counted yet.
+    /// `None`: no closed day is counted yet.
     last: Option<Last>,
-    /// The first insert day of the record.
-    first: Option<u16>,
+    /// Then the count of the open day, if there is one,
+    open: Option<Last>,
+    /// whether it is old enough for the next one,
+    is_old: bool,
+    /// and the first and the last insert day of the record.
+    days: Option<(u16, u16)>,
     /// The last closed insert day.
     closed: Option<u16>,
     /// The last removal; `None`: one is at work, and a read could find half of it.
@@ -175,21 +189,24 @@ struct Standing {
 }
 
 /// The count that is due: the next closed day, one at a time, because what was true on a day is not what is true some
-/// days later. With none, the old numbers that can be one; then, a week after the last month, the month after that one, but
-/// not while a removal waits for the next night, which would take its copies out of the month a second time.
+/// days later; before the first one the open day, so that a new installation has numbers from its first hour. With none,
+/// the old numbers that can be one; then, a week after the last month, the month after that one, but not while a removal
+/// waits for the next night, which would take its copies out of the month a second time.
 fn due_count(s: &Standing) -> Option<Count> {
-    let (closed, removal) = (s.closed?, s.removal?);
-    let next = match s.last {
-        Some(last) => last.day + 1,
-        None => s.first?,
+    let removal = s.removal?;
+    let Some(last) = &s.last else {
+        let (first, newest) = s.days?;
+        return match s.closed {
+            Some(closed) if first <= closed => Some(Count::Night(first)),
+            _ => s.is_old.then_some(Count::Open(newest)),
+        };
     };
-    if next <= closed {
-        return Some(Count::Night(next));
+    if last.day < s.closed? {
+        return Some(Count::Night(last.day + 1));
     }
     if let Some(old) = &s.old {
         return Some(Count::Fold(old.day));
     }
-    let last = s.last?;
     let since = last.month_day.unwrap_or(last.first_day);
     if last.day < since + MONTH_EVERY || last.removal != removal {
         return None;
@@ -229,6 +246,10 @@ fn slices(hours: &[(u64, u64)], most: u64) -> Vec<Slice> {
     slices
 }
 
+fn second_of(at: SystemTime) -> u64 {
+    at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
 /// Whether `run` has work at `now`.
 pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
     let session = Session::open(job).await?;
@@ -262,16 +283,22 @@ async fn standing(job: Job<'_>, session: &Session, now: SystemTime) -> Result<St
     const LAST: &str = "counts_last";
     const OLD: &str = "counts_old";
     let last: Option<Last> = read(job, sql::load(LAST)?, &[], LAST).await?.pop();
-    let first = match last {
+    let (open, last) = match last {
+        Some(last) if last.is_open => (Some(last), None),
+        last => (None, last),
+    };
+    let days = match last {
         Some(_) => None,
         None => {
-            let sql = "SELECT minOrNull(insert_day) FROM copy_changes";
-            read::<Option<u16>>(job, sql, &[], "counts_first")
-                .await?
-                .pop()
-                .flatten()
+            let sql =
+                "SELECT min(insert_day), max(insert_day) FROM copy_changes HAVING count() > 0";
+            read(job, sql, &[], "counts_first").await?.pop()
         }
     };
+    let is_old = open.as_ref().is_none_or(|open| {
+        let wait = HOUR.max(OPEN_RESTS * open.ended.saturating_sub(open.until));
+        second_of(now) >= open.ended + wait
+    });
     let closed_months: Vec<u32> = removed(job, CLOSES)
         .await?
         .into_iter()
@@ -289,11 +316,13 @@ async fn standing(job: Job<'_>, session: &Session, now: SystemTime) -> Result<St
         ("standing", OF_STANDING.into()),
     ];
     let months = read(job, sql, &params, "counts_months").await?;
-    let days = [("days", DAYS_KEPT.into())];
+    let kept = [("days", DAYS_KEPT.into())];
     Ok(Standing {
         last,
-        first,
-        old: read(job, sql::load(OLD)?, &days, OLD).await?.pop(),
+        open,
+        is_old,
+        days,
+        old: read(job, sql::load(OLD)?, &kept, OLD).await?.pop(),
         closed: last_closed(job.store, session, now)
             .await?
             .and_then(|day| u16::try_from(day).ok()),
@@ -313,7 +342,8 @@ async fn one(
     most: u64,
 ) -> Result<Option<Wrong>, Error> {
     // Before the first count the results hold nothing, so no removal up to now has anything to take out of them.
-    let last = standing.last.unwrap_or_else(|| Last {
+    let last = standing.last.clone().unwrap_or_else(|| Last {
+        number: standing.open.as_ref().map_or(0, |open| open.number),
         removal: standing.removal.unwrap_or_default(),
         ..Last::default()
     });
@@ -325,10 +355,12 @@ async fn one(
     )
     .await?;
     let map = map.into_iter().sum::<u32>();
-    let seconds = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let number = u32::try_from(seconds).unwrap_or(0).max(last.number + 1);
+    let number = u32::try_from(second_of(now))
+        .unwrap_or(0)
+        .max(last.number + 1);
     // From nothing: no insert day lies before `from`.
     let (day, from, map, month, time) = match count {
+        Count::Open(day) => (day, 0, map, None, 0..=u64::MAX),
         Count::Night(day) => (day, day, map, None, 0..=u64::MAX),
         Count::Month(m) => {
             let month = Partition::new(m).ok_or(Error::NoMonth { month: m })?;
@@ -338,7 +370,14 @@ async fn one(
     };
     let (state, replaces, removal) = match (count, &standing.old) {
         (Count::Fold(end), Some(old)) => (end, old.numbers.clone(), last.removal),
-        _ => (day, Vec::new(), standing.removal.unwrap_or(last.removal)),
+        _ => {
+            let open = standing.open.iter().map(|open| open.number).collect();
+            (day, open, standing.removal.unwrap_or(last.removal))
+        }
+    };
+    let until = match count {
+        Count::Open(_) => second_of(now),
+        _ => (u64::from(day) + 1) * 24 * HOUR,
     };
     let params: Vec<(&str, Value)> = vec![
         ("number", number.into()),
@@ -350,6 +389,8 @@ async fn one(
         ("removal", removal.into()),
         ("state", state.into()),
         ("replaces", replaces.into()),
+        ("stand", last.numbers.clone().into()),
+        ("until", until.into()),
         ("closed", standing.closed_months.clone().into()),
         ("month", month.into()),
         ("a", (*time.start()).into()),
@@ -550,7 +591,7 @@ fn minus(table: &str, sums: &[&str], which: &str) -> String {
         .collect();
     format!(
         "INSERT INTO {table} SELECT * REPLACE ({{number:UInt32}} AS number, {}) FROM {table} AS t \
-         WHERE {which} AND t.number IN (SELECT number FROM counted_now)",
+         WHERE {which} AND t.number IN {{stand:Array(UInt32)}}",
         sums.join(", ")
     )
 }

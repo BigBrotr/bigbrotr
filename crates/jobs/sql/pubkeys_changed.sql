@@ -5,7 +5,7 @@ SELECT {number:UInt32}, pubkey8, groupArrayIf((month, day, kind, before), before
 FROM (
   SELECT pubkey8, month, day, kind, sumIf(events, number != {number:UInt32}) AS before, sum(events) AS after
   FROM pubkey_day
-  WHERE (number = {number:UInt32} OR number IN (SELECT number FROM counted_now))
+  WHERE (number = {number:UInt32} OR number IN {stand:Array(UInt32)})
     AND sipHash64(pubkey8) % {parts:UInt64} = {part:UInt64}
     AND ({whole:Bool} OR pubkey8 IN (SELECT pubkey8 FROM pubkey_day WHERE number = {number:UInt32} GROUP BY month, pubkey8, day, kind HAVING sum(events) != 0))
   GROUP BY pubkey8, month, day, kind)
