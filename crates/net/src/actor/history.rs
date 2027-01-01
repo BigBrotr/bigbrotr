@@ -268,7 +268,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut idle = self.socket.as_mut().map(|socket| {
             let most = self.ctx.shared.limits.message_max;
             socket.ws.get_mut().idle(Some(most));
-            self.ctx.shared.table.idle()
+            self.ctx.shared.table.idle(socket.place())
         });
         loop {
             let asked = async {
@@ -301,8 +301,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 frame = frame => Some(frame),
             };
             let Some(frame) = frame else {
-                idle = None;
+                // Its place is free before its guard drops, or a dial that wakes asks another one.
                 self.close().await;
+                idle = None;
                 continue;
             };
             if let Some(mut socket) = self.socket.take() {

@@ -275,8 +275,8 @@ struct Open {
     address: Option<IpAddr>,
 }
 
-/// The history sockets of the process: at most `max` hold a place, open or in their dial, and the ones with no work
-/// give theirs when another relay needs it, the one idle longest first.
+/// The history sockets of the process: at most `max` hold a place, open or in their dial. One with no work keeps no other relay
+/// waiting, whatever is full, the pool or its address: the one idle longest closes.
 #[derive(Default)]
 struct Pool {
     /// `None`: a process with no history pool, as the census and the CLI. Nothing bounds its sockets, and live has no
@@ -285,17 +285,26 @@ struct Pool {
     held: usize,
     /// When the socket of each relay took its place, on the monotonic clock: a relay has one history socket.
     since: HashMap<String, Duration>,
-    /// The sockets that were asked to close and still hold their place.
-    closing: usize,
-    /// The sockets with no work that nobody asked to close, by the order in which they became idle.
-    idle: BTreeMap<u64, Arc<Notify>>,
+    /// The sockets with no work, by the order in which they became idle.
+    idle: BTreeMap<u64, Sits>,
     /// The number of the next idle socket.
     next: u64,
 }
 
+/// An open history socket with no work.
+struct Sits {
+    /// The address whose cap counts it, if one does.
+    at: Option<IpAddr>,
+    close: Arc<Notify>,
+    /// It holds its place until it is closed.
+    is_asked: bool,
+}
+
 impl Pool {
-    fn full(&self) -> bool {
-        self.max.is_some_and(|max| self.held >= max)
+    /// The places that are missing for `more` sockets.
+    fn lacks(&self, more: usize) -> usize {
+        let wants = self.held.saturating_add(more);
+        self.max.map_or(0, |max| wants.saturating_sub(max))
     }
 
     /// What a dial of `kind` leaves in the budgets of its relay and of its host. Only collect has a pool.
@@ -307,14 +316,14 @@ impl Pool {
         }
     }
 
-    /// Asks as many idle sockets to close as the pool needs for `more` places.
-    fn free(&mut self, more: usize) {
-        let Some(max) = self.max else { return };
-        while self.held.saturating_sub(self.closing).saturating_add(more) > max
-            && let Some((_, close)) = self.idle.pop_first()
-        {
-            self.closing += 1;
-            close.notify_one();
+    /// Asks idle sockets to close, those idle longest first, until `places` come free of those that `is_one` tells.
+    fn free(&mut self, places: usize, is_one: impl Fn(&Sits) -> bool) {
+        let asked = self.idle.values().filter(|s| s.is_asked && is_one(s));
+        let places = places.saturating_sub(asked.count());
+        let rest = self.idle.values_mut().filter(|s| !s.is_asked && is_one(s));
+        for sits in rest.take(places) {
+            sits.is_asked = true;
+            sits.close.notify_one();
         }
     }
 }
@@ -337,11 +346,11 @@ impl Idle {
 impl Drop for Idle {
     fn drop(&mut self) {
         let mut state = self.table.state();
-        if state.pool.idle.remove(&self.n).is_some() {
+        if state.pool.idle.remove(&self.n).is_none_or(|s| !s.is_asked) {
             return;
         }
-        state.pool.closing = state.pool.closing.saturating_sub(1);
-        state.pool.free(0);
+        let lacks = state.pool.lacks(0);
+        state.pool.free(lacks, |_| true);
         drop(state);
         self.table.room.notify_waiters();
     }
@@ -1045,31 +1054,40 @@ impl Table {
     }
 
     /// From now on at most `sockets` history sockets (`Kind::Other`) are open or in their dial at one time: a dial over
-    /// it waits for a place, and the socket idle longest closes for it. Under a lower bound the idle sockets over it
+    /// it waits for a place (`Pool`). Under a lower bound the idle sockets over it
     /// close now, and the others when their work ends. A relay with a socket never waits for a second one, so work on
     /// fewer than `sockets` relays always goes on. These sockets also leave live its part of the new
     /// connections (`LIVE_PER_RELAY`, `LIVE_PER_HOST`). A table with no such call has neither bound.
     pub fn history_pool(&self, sockets: usize) {
         let mut state = self.inner.state();
         state.pool.max = Some(sockets);
-        state.pool.free(0);
+        let lacks = state.pool.lacks(0);
+        state.pool.free(lacks, |_| true);
         drop(state);
         self.inner.room.notify_waiters();
     }
 
-    /// The open history socket of the caller has no work from now on: it holds its place until the pool asks for it
+    /// The open history socket in `place` has no work from now on: it holds its place until another relay needs it
     /// (`Idle::asked`).
-    pub(crate) fn idle(&self) -> Idle {
+    pub(crate) fn idle(&self, place: Option<&SocketSlot>) -> Idle {
+        let at = place.and_then(|p| p.counted).map(|(ip, _)| ip);
         let close = Arc::new(Notify::new());
         let mut state = self.inner.state();
+        let sockets = at.and_then(|ip| state.sockets.get(&(ip, Kind::Other)));
+        let is_full = sockets.is_some_and(|n| *n >= state.cap(Kind::Other));
         let pool = &mut state.pool;
         let n = pool.next;
         pool.next += 1;
-        pool.idle.insert(n, Arc::clone(&close));
-        pool.free(0);
-        let full = pool.full();
+        let sits = Sits {
+            at,
+            close: Arc::clone(&close),
+            is_asked: false,
+        };
+        pool.idle.insert(n, sits);
+        pool.free(pool.lacks(0), |_| true);
+        let wakes = is_full || pool.lacks(1) > 0;
         drop(state);
-        if full {
+        if wakes {
             self.inner.room.notify_waiters();
         }
         Idle {
@@ -1377,8 +1395,8 @@ impl Table {
     /// no place on any address for `Kind::Live` gives no places (the relay goes to `revisit`); then the refusal pause
     /// of the host, the budget of the relay and that of the host, each with the connections of the other roles (`told`),
     /// a spent one until the next connection comes back; then a place on each address that
-    /// has one (none for `Kind::Other`: the wait for a returned place), and for `Kind::Other` one in the pool of the
-    /// history sockets (`history_pool`): a full one asks its longest idle socket to close, and waits. A connection that
+    /// has one, and for `Kind::Other` one in the pool of the history sockets: with none it waits, and a socket with no
+    /// work closes for it (`Pool`). A connection that
     /// is not live leaves the places of the live connections that wait on the budget of the host; `Pool::leaves` says
     /// what else each leaves. With no `addrs` there is no address to have a place on, and the answer has no slot
     /// (`admit_proxied`). The connection goes to `new_connections` in the step that counts it, so it goes there once.
@@ -1430,12 +1448,20 @@ impl Table {
             return Err(Some(millis(wait)));
         }
         if no_place {
+            let here = |ip: IpAddr| {
+                addrs
+                    .iter()
+                    .flat_map(|a| a.iter())
+                    .any(|a| reached(a.ip()) == ip)
+            };
+            state.pool.free(1, |s| s.at.is_some_and(here));
             waiter.wants(Wants::Address);
             return Err(None);
         }
         if kind == Kind::Other {
-            if state.pool.full() {
-                state.pool.free(1);
+            let lacks = state.pool.lacks(1);
+            if lacks > 0 {
+                state.pool.free(lacks, |_| true);
                 return Err(None);
             }
             state.pool.held += 1;

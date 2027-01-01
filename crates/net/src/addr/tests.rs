@@ -198,7 +198,7 @@ fn pool_closes_the_idle_longest() {
     assert_eq!(held(), 2);
 
     // B is idle first: one waiting dial asks it, and only it.
-    let (idle_b, idle_a) = (table.idle(), table.idle());
+    let (idle_b, idle_a) = (table.idle(None), table.idle(None));
     for _ in 0..2 {
         assert_eq!(dial(2).unwrap_err(), None);
     }
@@ -215,7 +215,7 @@ fn pool_closes_the_idle_longest() {
     assert_eq!((held(), dial(3).unwrap_err()), (2, None));
 
     // A bound of 1 with both idle: one closes; a higher one asks nothing.
-    let (idle_b, idle_c) = (table.idle(), table.idle());
+    let (idle_b, idle_c) = (table.idle(None), table.idle(None));
     table.history_pool(1);
     assert_eq!((asked(&idle_b), asked(&idle_c)), (true, false));
     drop((b, idle_b));
@@ -225,7 +225,38 @@ fn pool_closes_the_idle_longest() {
     assert!(!asked(&idle_c));
     drop((c, idle_c, rest));
     assert_eq!(held(), 0);
-    assert_eq!(table.inner.state().pool.closing, 0);
+    assert!(table.inner.state().pool.idle.is_empty());
+}
+
+/// Property: a relay never waits for a place of its address that a socket with no work holds: the one idle longest there closes,
+/// one for one dial, and no socket of another address. Source of truth: the places held here, by hand.
+#[test]
+fn an_address_closes_the_idle_longest() {
+    use futures_util::FutureExt;
+    let table = Table::new(Arc::new(Hand::default()), &NetMetrics::default());
+    table.history_pool(1_000);
+    let relays = others(30);
+    let dial = |n: usize, at: usize| table.try_admit(&relays[n].0, &relays[at].1, Kind::Other);
+    let asked = |idle: &Idle| idle.asked().now_or_never().is_some();
+    let other = dial(20, 20).unwrap();
+    let _other = table.idle(Some(&other[0].1));
+    let mut full: Vec<_> = (0..OTHER_SOCKETS).map(|n| dial(n, 0).unwrap()).collect();
+    assert_eq!(dial(21, 0).unwrap_err(), None, "all of them work");
+    let idle = |n: usize| table.idle(Some(&full[n][0].1));
+    let (fifth, second) = (idle(5), idle(2));
+    for _ in 0..2 {
+        assert_eq!(dial(21, 0).unwrap_err(), None);
+    }
+    assert_eq!(
+        (asked(&fifth), asked(&second), asked(&_other)),
+        (true, false, false)
+    );
+    drop(full.remove(5));
+    let _came = dial(21, 0).unwrap();
+    drop(fifth);
+    assert!(!asked(&second), "nobody waits");
+    assert_eq!(dial(22, 0).unwrap_err(), None);
+    assert!(asked(&second));
 }
 
 /// Property: the CDN ranges that this build ships parse, so `Table::new` has them all. Source of truth: the file

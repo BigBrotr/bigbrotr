@@ -439,6 +439,11 @@ impl Socket {
         self.asked = Some(slot);
     }
 
+    /// Its place, until another relay needs it (`Table::idle`).
+    pub(crate) fn place(&self) -> Option<&SocketSlot> {
+        self.slot.as_ref()
+    }
+
     /// The answer is over: its server can get another question.
     pub(crate) fn answered(&mut self) {
         self.asked = None;
