@@ -21,14 +21,13 @@ use bigbrotr_net::addr::Table;
 use bigbrotr_net::dial::{self, Guard, Resolve};
 use bigbrotr_net::fetch::{self, DOCUMENT_MAX, Fetch, HttpUrl, NIP11, Step};
 use bigbrotr_net::{records, site, validate};
-use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::own_events::{OwnEvent, Publication};
 use bigbrotr_store::publication::{Seen, Stands};
 use bigbrotr_store::{Error, Store};
 use futures_util::future::join_all;
 
 use super::facts::places::Places;
-use super::reach::offset_of;
+use super::offset::Offset;
 use crate::key::random;
 use crate::settings::Settings;
 use crate::settings::value::Vantage;
@@ -118,11 +117,11 @@ pub(super) struct Way<R> {
 pub(super) struct Publisher<R> {
     pub(super) publish: Arc<Publish>,
     pub(super) store: Arc<Store>,
-    pub(super) pg: Coordination,
     pub(super) way: Arc<Way<R>>,
     pub(super) read: Read,
     pub(super) own_hosts: OwnHosts,
     pub(super) places: Arc<Places>,
+    pub(super) offset: Offset,
     /// What each relay of the user takes, and when to ask it again.
     pub(super) limits: HashMap<RelayUrl, (i64, Limits)>,
 }
@@ -184,12 +183,11 @@ impl<R: Resolve + Send + Sync + 'static> Publisher<R> {
     /// when nothing is published.
     async fn round(&mut self, last_ms: i64, now_ms: i64) -> Result<(), Error> {
         let publish = Arc::clone(&self.publish);
-        if let Some(monitor) = &publish.monitor {
-            let offset_s = offset_of(&self.pg.role_statuses().await?, time(now_ms));
-            if may_sign(offset_s) {
-                self.says_who(monitor, now_ms).await?;
-                self.says_of_relays(monitor, last_ms, now_ms).await?;
-            }
+        if let Some(monitor) = &publish.monitor
+            && may_sign(self.offset.seconds())
+        {
+            self.says_who(monitor, now_ms).await?;
+            self.says_of_relays(monitor, last_ms, now_ms).await?;
         }
         let over_s = now_ms / 1_000 - LIFE_S;
         let kind = i32::from(RELAY.0);

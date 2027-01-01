@@ -20,7 +20,6 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::path::KEEP_MS;
 use bigbrotr_core::service::{self, Service, only_reads};
-use bigbrotr_core::sign::may_sign;
 use bigbrotr_store::applied::left;
 
 use super::facts::sentence;
@@ -518,7 +517,7 @@ pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -
         relay_facts(style, &c.relays),
         shut.into_iter().collect(),
         none.into_iter().collect(),
-        c.auth_clock_off_s.map(unsigned).into_iter().collect(),
+        c.wrong_clock_s().map(unsigned).into_iter().collect(),
         work,
     ]
 }
@@ -628,16 +627,10 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
     };
     let ago = |ms: i64| format!("{} ago", age_between(ms, doc.as_of_ms));
     let mut last = vec![format!("last check {}", ago(last))];
-    let clock = match c.clock_offset_s {
-        Some(s) if !may_sign(Some(s)) => Some(unsigned(s)),
-        Some(_) => None,
-        None => Some("clock offset unknown".to_owned()),
-    };
-    let clock = clock.into_iter().collect();
     // Its counts are of the health of a relay, not of what collect does with it: beside the total of `collect` they
     // read as a second one.
     if !style.detail {
-        return vec![last, clock];
+        return vec![last];
     }
     let round = c
         .last_round_ms
@@ -651,7 +644,7 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
         }
         _ => Vec::new(),
     };
-    vec![last, health, clock]
+    vec![last, health]
 }
 
 /// `next: backup in 2 h 10 min`: the next of the daily jobs, the one that a user plans around.

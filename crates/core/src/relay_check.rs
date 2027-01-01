@@ -2,7 +2,7 @@
 //! values: the answer that a connection got, what a silence weighs, the state that follows, how long it holds and when
 //! to look again. Who connects, and where the rows go, is not known here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::num::float;
 use crate::refusal::{Closed, Refusal};
@@ -358,6 +358,21 @@ impl Line {
         };
         let least = |a: (f64, u64), b: (f64, u64)| if b.0 > a.0 { b } else { a };
         roads.iter().map(of_road).reduce(least).unwrap_or((1.0, 0))
+    }
+
+    /// Our own way into the internet looks cut: `least` hosts were asked within 2 min and none answered. The time of the
+    /// newest of these silences.
+    pub fn is_cut(&self, least: usize) -> Option<i64> {
+        let ways = [Road::V4, Road::V6].map(|road| self.asked.get(&road));
+        let all = || ways.into_iter().flatten().flatten();
+        let last = all().filter_map(|(_, of)| of.silent_ms).max()?;
+        let from = Some(last - BESIDE_MS);
+        let silent: HashSet<u32> = all()
+            .filter(|(_, of)| of.silent_ms >= from)
+            .map(|(host, _)| *host)
+            .collect();
+        let none_answered = all().all(|(_, of)| of.answered_ms < from);
+        (none_answered && silent.len() >= least).then_some(last)
     }
 
     /// Forgets what is too old to stand beside a silence that becomes known now, `patience_ms` after it was opened at most.

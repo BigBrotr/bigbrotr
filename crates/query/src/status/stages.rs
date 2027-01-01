@@ -34,9 +34,9 @@ pub struct Collect {
     /// The sample of the seen-on-no-other shares; `None` in a part that does not say it.
     #[serde(default)]
     pub no_other: Option<NoOther>,
-    /// The offset of the clock of the host that keeps collect from answering an AUTH, seconds.
+    /// How far the clock of the host is ahead, in seconds; `None`: not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auth_clock_off_s: Option<i64>,
+    pub clock_offset_s: Option<i64>,
     /// The counts of its dials, which the census reads (docs/spec/collect.md#learned-pace).
     #[serde(default)]
     pub opens: Opens,

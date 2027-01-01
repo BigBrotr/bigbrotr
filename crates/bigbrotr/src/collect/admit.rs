@@ -15,6 +15,7 @@ use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
 use bigbrotr_core::pace::OwnHosts;
+use bigbrotr_core::path::Path;
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::reading::LooksAt;
 use bigbrotr_core::relay_check::Answer;
@@ -22,7 +23,7 @@ use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{EventId, Method, RelayId, Window};
 use bigbrotr_net::actor::{Fingerprints, Report, Sinks, Skipped};
-use bigbrotr_net::addr;
+use bigbrotr_net::addr::{self, Table};
 use bigbrotr_net::look;
 use bigbrotr_net::neg::ListPermit;
 use bigbrotr_store::Store;
@@ -144,6 +145,8 @@ pub(super) struct Admission {
     /// `None`: the connections of collect give no `checks` rows.
     pub(super) evidence: Option<Evidence>,
     pub(super) heard: Heard,
+    /// Learns from what is heard when our own line is cut.
+    pub(super) table: Table,
     /// Connects to a relay for the check alone.
     pub(super) look: Look,
     pub(super) facts: Facts,
@@ -500,6 +503,7 @@ struct Stage {
     heard: Heard,
     own_hosts: OwnHosts,
     look: Look,
+    table: Table,
     checks: mpsc::UnboundedReceiver<(RelayId, look::Look)>,
     looks: JoinSet<(RelayId, look::Look)>,
     facts: Facts,
@@ -543,6 +547,7 @@ impl Stage {
             evidence: admission.evidence,
             heard: admission.heard,
             look: admission.look,
+            table: admission.table,
             checks: admission.checks,
             looks: JoinSet::new(),
             facts: admission.facts,
@@ -996,6 +1001,9 @@ impl Stage {
         let due = self.evidence.as_mut().map(Evidence::due);
         self.checks(due.into_iter().flatten())?;
         self.heard.tick(now);
+        if let Some(at_ms) = self.heard.is_cut() {
+            self.table.path(Some((at_ms, Path::Broken)));
+        }
         let board = &self.board;
         let due = (self.heard).due(now, LOOKS, board.relays(), |relay| board.url(relay));
         for (relay, url) in due {

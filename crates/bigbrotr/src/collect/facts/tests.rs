@@ -89,12 +89,14 @@ fn places(db: &TempDb) -> Arc<Places> {
 
 const HOST: &str = "relay.dial.test";
 
-/// The name of the made relay.
+/// The name of the made relay, and each name under it.
 struct Names;
 
 impl Resolve for Names {
     async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, Dns> {
-        let known = (host == HOST).then(|| vec![Ipv4Addr::LOCALHOST.into()]);
+        let known = host
+            .ends_with(HOST)
+            .then(|| vec![Ipv4Addr::LOCALHOST.into()]);
         known.ok_or(Dns::NoName)
     }
 }
@@ -139,7 +141,14 @@ async fn the_facts_of_a_relay() {
         let table = Table::with_cdn(clock, &NetMetrics::default(), ranges);
         let (guard, resolver) = (Guard::default(), Arc::new(Names));
         let pg = Coordination::connect(&db.postgres_url()).await.unwrap();
-        let asks = facts(guard, resolver, table.clone(), pg, own, places(&db));
+        let asks = facts(
+            guard,
+            resolver,
+            table.clone(),
+            pg,
+            own,
+            (places(&db), Offset::default()),
+        );
         (asks, table)
     };
     let (ask, table) = asks(OwnHosts::default(), "").await;
@@ -228,6 +237,33 @@ async fn the_facts_of_a_relay() {
     );
     table.refused(&url, Refusal::Http(403), None, 0);
     assert_eq!(ask(id, url).await, []);
+}
+
+/// The answers that bring the documents tell the time too: from five hosts on, how far our clock is off is known.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_answer_tells_the_time() {
+    let db = TempDb::new().await;
+    let net = relay().await;
+    net.set_nip11(0, Some(json!({"name": "a"})));
+    let behind = || u64::try_from(clock::now_ms() / 1_000 - 90).unwrap();
+    net.set_date(0, Some(Arc::new(behind)));
+    let clock = Arc::new(TokioClock::default());
+    let offset = Offset::default();
+    let ask = facts(
+        Guard::default(),
+        Arc::new(Names),
+        Table::with_cdn(clock, &NetMetrics::default(), CdnRanges::parse("").unwrap()),
+        Coordination::connect(&db.postgres_url()).await.unwrap(),
+        OwnHosts::default(),
+        (Arc::new(Places::new(None, None)), offset.clone()),
+    );
+    for n in 1..=5 {
+        assert_eq!(offset.seconds(), None);
+        let url = format!("ws://{n}.{HOST}:{}", net.addr(0).port());
+        ask(RelayId(n), canonical(&url).unwrap()).await;
+    }
+    // a date has whole seconds
+    assert!(offset.seconds().is_some_and(|s| (89..=91).contains(&s)));
 }
 
 /// A value that is stored and cannot be read back takes the relay out of the questions of each day, for good. So whatever a

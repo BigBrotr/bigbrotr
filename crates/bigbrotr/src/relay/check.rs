@@ -50,7 +50,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 
 use crate::cli::{Class as Exit, Failure, Global, Out, Style};
-use crate::collect::reach::offset_of;
+use crate::collect::offset::Offset;
 use crate::collect::{facts, heard};
 use crate::date::unix_ms;
 use crate::host::{Resolver, engine_addresses, no_address, tor_proxy};
@@ -64,6 +64,7 @@ use crate::render::screen::Screen;
 use crate::settings::Settings;
 use crate::settings::fit::MESSAGE_POOL;
 use crate::settings::value::Relays;
+use crate::status::collect_part;
 
 /// The probe gives up after this long with no class (exit 1). A silent relay ends each step at its open timeout (10 s)
 /// and silence (30 s), 120 s for three steps. A NIP-77 relay with many slow rounds (each round has its own silence) reaches
@@ -419,11 +420,14 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         }
         let policy = config.keep.kinds.policy();
         let kinds = store.record_kinds().await.map_err(Fail::Store)?;
-        let roles = budget.role_statuses().await.map_err(Fail::Store)?;
+        let governor = budget.governor().await.map_err(Fail::Store)?;
+        let collect = governor.filter(|row| row.collect_runs(now));
+        let collect = collect.and_then(|row| collect_part(&row).ok().flatten());
+        let offset_s = collect.and_then(|c| c.clock_offset_s);
         let asks = Asking {
             policy: Arc::new(policy.clone()),
             lists: LiveLists::of(policy, kinds),
-            auth: signer.map(|s| Identity::new(s, watch::channel(offset_of(&roles, now)).1)),
+            auth: signer.map(|s| Identity::new(s, watch::channel(offset_s).1)),
         };
         let row_of = match admitted(&budget, &url, clock::now(), here)
             .await
@@ -702,10 +706,13 @@ async fn ask(
         line.table.clone(),
         Coordination::connect(pg).await.map_err(Fail::Store)?,
         config.machine.own_hosts.clone(),
-        Arc::new(facts::places::Places::new(
-            path(&config.census.asn_database.0),
-            path(&config.census.geo_database.0),
-        )),
+        (
+            Arc::new(facts::places::Places::new(
+                path(&config.census.asn_database.0),
+                path(&config.census.geo_database.0),
+            )),
+            Offset::default(),
+        ),
     );
     let asked = async {
         let look = line.look(url, &guard, &*resolver).await;

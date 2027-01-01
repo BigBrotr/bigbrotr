@@ -7,6 +7,7 @@ use std::fmt::Write;
 use bigbrotr_core::doc::{
     Asked, CheckStatus, ChecksDoc, Health, Nip11VersionsDoc, OpenCheck, ReadingItem, ReadingsDoc,
     Received, Refused, RelayCountsDoc, RelayDoc, RelayItem, RelayState, RelaysBy, RelaysDoc,
+    wrong_clock_s,
 };
 use bigbrotr_core::reading::LooksAt;
 use bigbrotr_core::relay_lines;
@@ -691,8 +692,8 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
         return (format!("This relay {is}. {why}"), fix);
     }
     if asks_login && doc.state == RelayState::Active && doc.refused.words.is_none() {
-        let off = shown.collect.as_ref().and_then(|c| c.auth_clock_off_s);
-        return if let Some(s) = off {
+        let collect = shown.collect.as_ref().filter(|_| shown.auth);
+        return if let Some(s) = collect.and_then(|c| wrong_clock_s(c.clock_offset_s)) {
             let clock = "so nothing is signed: collect answers this relay once the clock is right.";
             let why = format!("The clock of this host is off by {s} s, {clock}");
             (format!("This relay {is}. {why}"), Vec::new())

@@ -336,6 +336,31 @@ fn the_newest_connection_speaks_for_its_host() {
     }
 }
 
+/// Our line is cut when four hosts were asked within 2 min and none answered, over IPv4 or IPv6; a relay of Tor says
+/// nothing of it. The word is that of the newest silence, so the same silences give it once.
+#[test]
+fn a_line_is_cut_when_nobody_answers() {
+    use Road::*;
+    let mut line = Line::default();
+    for (host, road, at, is_silent, cut) in [
+        (1, V4, 0, false, None),
+        (1, V4, MIN, true, None),
+        (2, V4, MIN, true, None),
+        (3, V6, MIN + 1, true, None),
+        (4, Tor, MIN + 2, true, None),
+        // one answered 2 min before the newest silence
+        (4, V4, 2 * MIN, true, None),
+        (4, V4, 2 * MIN + 1, true, Some(2 * MIN + 1)),
+        (4, V6, 2 * MIN + 1, true, Some(2 * MIN + 1)),
+        // and now it is back
+        (2, V6, 2 * MIN + 2, false, None),
+        (3, V4, 4 * MIN, true, None),
+    ] {
+        line.was_asked(host, &[road], at, is_silent);
+        assert_eq!(line.is_cut(4), cut, "{host} {at}");
+    }
+}
+
 /// How many silences a minute apart say "no answer": one is never enough, and with nobody else none are.
 #[test]
 fn fewer_others_need_more_silences() {

@@ -10,6 +10,7 @@ use bigbrotr_net::addr::TokioClock;
 use bigbrotr_net::dial::Dns;
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{Config, Handle, Rate, Server};
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::relay_fact::Fact;
 use bigbrotr_store::testkit::TempDb;
 use futures_util::{SinkExt, StreamExt};
@@ -122,13 +123,11 @@ impl World {
         Publisher {
             publish: Arc::new(publish),
             store: Arc::clone(&self.store),
-            pg: Coordination::connect(&self.db.postgres_url())
-                .await
-                .unwrap(),
             way: Arc::clone(&self.way),
             read: Arc::new(move || read.clone()),
             own_hosts: OwnHosts::new(["home.example.com".to_owned()]),
             places: Arc::new(Places::new(None, None)),
+            offset: Offset::default(),
             limits: HashMap::new(),
         }
     }

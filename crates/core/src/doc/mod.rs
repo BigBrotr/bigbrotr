@@ -102,6 +102,7 @@ pub use status::{
     PresentLeft, RankOver, RankRun, RankStatus, RoleState, Roles, SchemaVersions, Seen,
     ServeStatus, SetupGap, SetupId, SetupState, Sightings, SpaceWait, StatusDoc, StatusFormat,
     StopReason, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState, every_key_required,
+    wrong_clock_s,
 };
 pub use status_hours::{Last, StatusHour, StatusHoursDoc, StatusHoursFormat};
 

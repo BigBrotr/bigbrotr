@@ -17,6 +17,7 @@ mod live_cap;
 mod memory;
 pub(crate) mod metrics;
 mod names;
+pub(crate) mod offset;
 mod plan;
 mod publish;
 pub(crate) mod reach;
@@ -424,7 +425,6 @@ impl Inputs<'_> {
                 Coordination::connect(pg).await?,
                 Coordination::connect(pg).await?,
             );
-            let of_publisher = Coordination::connect(pg).await?;
             let of_stage = known_reads(ch, pg, &handles.store).await?;
             // After `start`, so only the holder of the collect lock writes the rows of the lists.
             let live_lists = lists::read(&started.store, &self.admitting.1).await?;
@@ -432,9 +432,9 @@ impl Inputs<'_> {
             let policy = admitting(&started.store, &self.admitting.1).await?;
             // After `start`: the engines answered, so a name of the Compose network has its address now.
             let engines = engines(ch, pg, &self.resolver).await?;
-            let identity = self.reach.identity(pg, &tally).await?;
+            let identity = self.reach.identity(tally.offset());
             let of_facts = Coordination::connect(pg).await?;
-            let beside = (live_lists, policy, identity, of_facts, of_publisher);
+            let beside = (live_lists, policy, identity, of_facts);
             Ok::<_, Ended>((started, of_governor, of_stage, engines, beside))
         };
         let (
@@ -458,7 +458,7 @@ impl Inputs<'_> {
         } = started;
         let store = Arc::new(store);
         let guard = self.reach.config.guard(engines, self.reach.tor.clone());
-        let (live_lists, policy, identity, of_facts, of_publisher) = beside;
+        let (live_lists, policy, identity, of_facts) = beside;
         // Ends with this run of the role: a paused role writes no row.
         let mut listing = JoinSet::new();
         let identity = identity.map(|(identity, keep)| {
@@ -536,7 +536,7 @@ impl Inputs<'_> {
             shared.table.clone(),
             of_facts,
             self.reach.config.machine.own_hosts.clone(),
-            Arc::clone(&places),
+            (Arc::clone(&places), tally.offset()),
         );
         board.stand(shared.clock.unix_ms(), standings.clone());
         let (to_checks, of_checks) = mpsc::unbounded_channel();
@@ -552,6 +552,7 @@ impl Inputs<'_> {
             tally: tally.clone(),
             evidence: Some(evidence),
             heard: heard::Heard::new(standings),
+            table: shared.table.clone(),
             look: looking(
                 guard.clone(),
                 Arc::clone(&self.resolver),
@@ -596,14 +597,8 @@ impl Inputs<'_> {
         }
         let actors: flow::Actors = Arc::default();
         listing.spawn(
-            self.publisher(
-                &store,
-                of_publisher,
-                (&guard, &shared.table),
-                &actors,
-                places,
-            )
-            .run(),
+            self.publisher(&store, (&guard, &shared.table), &actors, places)
+                .run(),
         );
         // Before any actor dials: a host that a refusal paused stays paused across the restart.
         let rows = rows::Rows::start(
@@ -806,7 +801,6 @@ impl Inputs<'_> {
     fn publisher(
         &self,
         store: &Arc<Store>,
-        pg: Coordination,
         (guard, table): (&Guard, &Table),
         actors: &flow::Actors,
         places: Arc<facts::places::Places>,
@@ -822,7 +816,6 @@ impl Inputs<'_> {
         Publisher {
             publish: Arc::clone(&self.publish),
             store: Arc::clone(store),
-            pg,
             way: Arc::new(Way {
                 guard: guard.clone(),
                 resolver: Arc::clone(&self.resolver),
@@ -831,6 +824,7 @@ impl Inputs<'_> {
             read: Arc::new(read),
             own_hosts: self.reach.config.machine.own_hosts.clone(),
             places,
+            offset: self.tally.offset(),
             limits: HashMap::new(),
         }
     }

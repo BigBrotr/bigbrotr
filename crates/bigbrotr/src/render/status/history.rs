@@ -246,7 +246,7 @@ pub(super) fn why_no_faster(
                     format!("Its network takes no new connection{over} now.")
                 }
                 OwnFault::Clock => {
-                    let by = c.auth_clock_off_s.map(|s| format!(" by {s} s"));
+                    let by = c.wrong_clock_s().map(|s| format!(" by {s} s"));
                     let by = by.unwrap_or_default();
                     format!("Its clock is off{by}, so it answers no login. Set the clock right.")
                 }

@@ -35,7 +35,7 @@ use crate::status::{self, FAILED, GovernorRow, PRUNE, Rows, STALE_MS, Unread};
 pub(crate) use bigbrotr_query::status::Severity;
 use bigbrotr_query::status::roles::{
     CAUSES, CLICKHOUSE_BUSY, CLICKHOUSE_RESTARTS, COLLECTION_PAUSED, ENGINE_DOWN, Life, MAINTAIN,
-    POSTGRES_RESTARTS, role_name,
+    POSTGRES_RESTARTS,
 };
 pub(crate) use bigbrotr_query::status::roles::{
     COLLECT, LATE_MS, ROLE_DOWN, ROLE_LATE, RoleRow, held, roles, roles_down, roles_late,
@@ -239,8 +239,8 @@ pub(crate) struct Inputs {
     pub(crate) guards: Option<Guards>,
     /// The growth of the record of the last 7 days, bytes a day; `None` while it is not known.
     pub(crate) growth_per_day: Option<u64>,
-    /// The offset of the host clock as the census measures it, seconds (docs/spec/census.md#clock); `None` while it is
-    /// not known.
+    /// The offset of the host clock as collect sees it, in seconds (docs/spec/collect.md#clock); `None` while it is not
+    /// known.
     pub(crate) clock_offset_s: Option<i64>,
     /// The seen-on-no-other share of each relay that collect asks (docs/spec/flow.md#seen-on-no-other); `None` while
     /// that share is not known.
@@ -1197,15 +1197,8 @@ pub(crate) fn inputs(
         disk_free: row.and_then(|row| row.free_now(now_ms)),
         guards,
         growth_per_day: beside.growth_per_day,
-        clock_offset_s: rows
-            .roles
-            .iter()
-            .find(|r| r.role == Role::Census)
-            .map(|row| {
-                let role = roles.iter().find(|r| r.role == role_name(Role::Census));
-                status::census(row, role, now_ms)
-            })
-            .filter(|c| c.state == RoleState::Running)
+        clock_offset_s: collect_doc
+            .filter(|c| c.state.runs())
             .and_then(|c| c.clock_offset_s),
         shares,
         refused_hosts: refused_hosts(relays, now_ms),

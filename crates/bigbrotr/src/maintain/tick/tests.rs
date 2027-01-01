@@ -115,15 +115,16 @@ fn collect(row_ms: i64, part_ms: i64) -> row::Governor {
     governor(row_ms, Some(p))
 }
 
-/// A tick of a calm collect at `ms`, with `rejected` inserts since the start of the engine, and one of census, whose host
-/// clock is off by `offset_s`: above 60 s `ClockOffset` holds, a warning that keeps the heartbeat.
+/// A tick of a calm collect at `ms`, with `rejected` inserts since the start of the engine, whose host clock is off by
+/// `offset_s`, and one of census: above 60 s `ClockOffset` holds, a warning that keeps the heartbeat.
 async fn ticks(db: &TempDb, ms: i64, rejected: i64, offset_s: i64) {
-    let mut g = collect(ms, ms);
+    let mut part = part(ms);
+    part["since_ms"] = (NOW - HOUR).into();
+    part["clock_offset_s"] = offset_s.into();
+    let mut g = governor(ms, Some(part));
     g.rejected = rejected;
     row::upsert(db.postgres(), &g).await.unwrap();
-    let mut census = crate::status::tests::ticked(Role::Census, ms);
-    let clock = ("clock_offset_s".to_owned(), offset_s.into());
-    census.fields.extend([clock]);
+    let census = crate::status::tests::ticked(Role::Census, ms);
     role_status::upsert(db.postgres(), &census).await.unwrap();
 }
 

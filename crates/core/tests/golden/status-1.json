@@ -92,7 +92,7 @@
         "present": null
       },
       "bottleneck": "permits",
-      "auth_clock_off_s": null
+      "clock_offset_s": null
     },
     "census": {
       "state": "running",

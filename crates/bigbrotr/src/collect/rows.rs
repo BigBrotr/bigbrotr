@@ -69,6 +69,9 @@ pub(super) struct Board {
     /// The registry host id of each relay: the `host` of its `checks` rows (`evidence`). A relay row with no host has
     /// none here, and its connections give no row (`Epoch::push_check` refuses host 0).
     hosts: Arc<RwLock<HashMap<RelayId, u32>>>,
+    /// The relays that collect reads or asks, as the runner last read the registry. The URL of one that left stays: its
+    /// last connection may end after it.
+    asked: Arc<RwLock<BTreeSet<RelayId>>>,
     /// The relays with no live place and why, as the runner last placed them.
     revisit: Arc<Mutex<BTreeMap<RelayId, relays::Reason>>>,
     /// The address that the last live socket of each relay reached; none behind a proxy.
@@ -191,10 +194,15 @@ impl Board {
             .cloned()
     }
 
-    /// The relays that collect reads.
+    /// The relays that collect reads or asks.
     pub(super) fn relays(&self) -> Vec<RelayId> {
-        let urls = self.urls.read().unwrap_or_else(PoisonError::into_inner);
-        urls.keys().copied().collect()
+        let asked = self.asked.read().unwrap_or_else(PoisonError::into_inner);
+        asked.iter().copied().collect()
+    }
+
+    /// The runner read the registry: collect asks these relays, and no other one.
+    pub(super) fn asks(&self, relays: BTreeSet<RelayId>) {
+        *self.asked.write().unwrap_or_else(PoisonError::into_inner) = relays;
     }
 
     /// The registry host id of `relay`, when its row has one.

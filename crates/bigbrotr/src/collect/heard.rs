@@ -25,6 +25,8 @@ const AGAIN_MS: i64 = 60_000;
 const START_MS: i64 = 600_000;
 /// A silence is weighed against as many other hosts at least, when so many stand online.
 const OTHERS: u64 = 4;
+/// So many hosts in a row that are silent, with none that answers, are a fault of our own line.
+const LINE: usize = 4;
 /// One round of them serves all silences of this time. The next silence of a run comes as long after the one before, and
 /// finds the others asked within the two minutes of `relay_check::Line`.
 const ROUND_MS: i64 = 60_000;
@@ -302,6 +304,11 @@ impl Heard {
             }
         }
         out
+    }
+
+    /// The newest silence, when our own line looks cut (`Line::is_cut`).
+    pub(super) fn is_cut(&self) -> Option<i64> {
+        self.line.is_cut(LINE)
     }
 
     /// What a connection for the check alone saw of a relay, which is on `network` at `host`; no place: it left the registry

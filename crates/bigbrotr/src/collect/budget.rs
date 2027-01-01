@@ -113,7 +113,6 @@ impl Budget {
         if let Ok(row) = self.coordination.probed_path().await {
             let kept = Kept::at(row, self.clock.unix_ms());
             self.table.pace(collect_gap(kept.pace(self.key)));
-            self.table.path(row.map(|(at_ms, _)| (at_ms, kept.path)));
         }
         let old = self.clock.unix_ms().saturating_sub(RELAY_CONNS.whole_ms());
         for new in std::mem::take(&mut self.waiting) {

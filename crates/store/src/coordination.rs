@@ -712,6 +712,15 @@ impl Coordination {
         .await
     }
 
+    /// The row of the governor.
+    pub async fn governor(&self) -> Result<Option<Governor>, Error> {
+        self.run(Again::Always, |c| async move {
+            let row = governor::read(&c).await;
+            (c, row)
+        })
+        .await
+    }
+
     /// What the census learned of the path of the network, as of `now_ms`.
     pub async fn path(&self, now_ms: i64) -> Result<Kept, Error> {
         self.probed_path().await.map(|row| Kept::at(row, now_ms))

@@ -617,3 +617,19 @@ fn no_live_says_its_reason() {
         assert_eq!(found, want, "{socket:?} {reason:?} {refuses:?}");
     }
 }
+
+// Property: a relay that left the registry, or that a person blocked, is not asked from the next read of the registry on;
+// its last connection still finds its host.
+#[test]
+fn who_left_is_not_asked() {
+    let board = Board::default();
+    for n in [1, 2] {
+        let url = bigbrotr_core::url::canonical(&format!("wss://r{n}.example")).unwrap();
+        board.add(RelayId(n), url, n);
+    }
+    board.asks([RelayId(1), RelayId(2)].into());
+    assert_eq!(board.relays(), [RelayId(1), RelayId(2)]);
+    board.asks([RelayId(1)].into());
+    assert_eq!(board.relays(), [RelayId(1)]);
+    assert!(board.place(RelayId(2)).is_some());
+}

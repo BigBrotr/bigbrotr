@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::{FailedTable, Links, Missing, MissingWord, RankSurface, SearchSurface};
 use crate::path::{Kept, Path};
 use crate::policy::KindRuns;
+use crate::sign::may_sign;
 
 /// Makes every key of an object schema required. schemars leaves a field of type `Option` out of `required`, and
 /// `#[schemars(required)]` drops its `null`; the key of a value not read stays, so the schema requires it as `T` or
@@ -266,13 +267,23 @@ pub struct CollectStatus {
     /// The stage that limits now: a name of the `STAGE` column of `status collect`, `bandwidth` for the history
     /// bandwidth, or `none`.
     pub bottleneck: String,
-    // docs/spec/collect.md#auth.
-    /// The offset of the clock of the host in seconds while it keeps collect from answering a relay that asks for AUTH;
-    /// null: nothing does, or `[collect] auth` is off.
-    pub auth_clock_off_s: Option<i64>,
+    // docs/spec/collect.md#clock.
+    /// How far the clock of the host is ahead of the hosts that answer collect, in seconds; null while it is not known.
+    /// Above 60, ahead or behind, nothing is signed.
+    pub clock_offset_s: Option<i64>,
+}
+
+/// `offset_s` of a clock that is so wrong that nothing is signed.
+pub fn wrong_clock_s(offset_s: Option<i64>) -> Option<i64> {
+    offset_s.filter(|s| !may_sign(Some(*s)))
 }
 
 impl CollectStatus {
+    /// The offset of a clock that is so wrong that nothing is signed.
+    pub fn wrong_clock_s(&self) -> Option<i64> {
+        wrong_clock_s(self.clock_offset_s)
+    }
+
     /// Whether the last minute is one that this collect worked in, at `as_of_ms`: then a time of the last minute that is null
     /// says that no event came. Before that, and of a collect that does not run, it says only that nothing is measured.
     pub fn is_measured(&self, as_of_ms: i64) -> bool {

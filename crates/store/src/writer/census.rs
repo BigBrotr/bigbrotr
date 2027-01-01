@@ -347,7 +347,7 @@ pub struct RoundRow {
     /// The 2-character geohash of the vantage; empty when unknown or turned off.
     pub vantage: String,
     pub vantage_asn: Option<u32>,
-    /// How far the clock of the host was ahead at the end of the round, in seconds (docs/spec/census.md#clock).
+    /// How far the clock of the host was ahead at the end of the round, in seconds (docs/spec/collect.md#clock).
     pub clock_offset_s: Option<i64>,
 }
 

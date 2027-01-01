@@ -32,6 +32,7 @@ use bigbrotr_store::pg::rows::relay_fact::Fact;
 use serde_json::{Value, json};
 
 use self::places::Places;
+use super::offset::Offset;
 
 /// One relay is asked no longer than this; what came until then counts.
 const MOST: Duration = Duration::from_secs(60);
@@ -46,7 +47,7 @@ pub(crate) fn facts<R: Resolve + Send + Sync + 'static>(
     table: Table,
     pg: Coordination,
     own_hosts: OwnHosts,
-    places: Arc<Places>,
+    (places, offset): (Arc<Places>, Offset),
 ) -> Facts {
     let asks = Arc::new(Asks {
         guard,
@@ -55,6 +56,7 @@ pub(crate) fn facts<R: Resolve + Send + Sync + 'static>(
         pg,
         own_hosts,
         places,
+        offset,
     });
     Arc::new(move |relay, url| {
         let asks = Arc::clone(&asks);
@@ -69,6 +71,7 @@ struct Asks<R> {
     pg: Coordination,
     own_hosts: OwnHosts,
     places: Arc<Places>,
+    offset: Offset,
 }
 
 type Found = Vec<(FactName, Value)>;
@@ -133,6 +136,9 @@ impl<R: Resolve + Send + Sync + 'static> Asks<R> {
         loop {
             match step {
                 Ok(Step::Done(got)) => {
+                    if let Some(said) = &got.date {
+                        self.offset.heard(url.host(), said);
+                    }
                     found.push((FactName::Document, relay_fact::document(&got.body)));
                     return;
                 }

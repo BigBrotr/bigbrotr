@@ -34,6 +34,7 @@ use bigbrotr_store::pg::rows::relay_status::NoLive;
 use bigbrotr_store::writer::{Ack, Lane, Lanes, UnsureBodies};
 
 use super::ends::Months;
+use super::offset::Offset;
 use super::rows::Seen;
 use crate::render::form::{float, ratio, whole};
 use crate::status::stages::{
@@ -199,8 +200,8 @@ pub(super) struct Tally(Arc<Mutex<Inner>>);
 struct Inner {
     since_ms: i64,
     loaded: String,
-    /// `Collect::auth_clock_off_s`.
-    clock_off_s: Option<i64>,
+    /// What others say of the clock of this host.
+    offset: Offset,
     /// `since` as the file writes it.
     since: String,
     share: u64,
@@ -505,7 +506,7 @@ impl Tally {
         Tally(Arc::new(Mutex::new(Inner {
             since_ms,
             loaded,
-            clock_off_s: None,
+            offset: Offset::default(),
             since: since.to_owned(),
             share,
             gap,
@@ -643,9 +644,9 @@ impl Tally {
         t.refused.retain(|_, at| at_ms - *at < DAY_MS);
     }
 
-    /// The clock of the host is off by `off_s`, which keeps collect from signing; `None`: nothing does.
-    pub(super) fn clock(&self, off_s: Option<i64>) {
-        self.inner().clock_off_s = off_s;
+    /// What others say of the clock of this host; it goes on over a pause.
+    pub(super) fn offset(&self) -> Offset {
+        self.inner().offset.clone()
     }
 
     /// The summary of the tick at `at_ms`, from the tally and the `reading` of the same instant. The counters of the
@@ -725,7 +726,7 @@ impl Tally {
             started_ms: None,
             config_loaded: t.loaded.clone(),
             no_other: reading.seen.no_other,
-            auth_clock_off_s: t.clock_off_s,
+            clock_offset_s: t.offset.seconds(),
             opens: Opens {
                 live: reading.seen.on_path,
                 ..reading.opens

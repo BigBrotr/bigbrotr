@@ -188,7 +188,7 @@ impl Crew {
             Some(_) => HashSet::new(),
             None => copies(&rows),
         };
-        let mut collected = BTreeMap::new();
+        let (mut collected, mut asked) = (BTreeMap::new(), BTreeSet::new());
         let mut barred = BTreeSet::new();
         let mut ports: HashSet<(u32, u16)> = HashSet::new();
         self.not_known.clear();
@@ -205,6 +205,7 @@ impl Crew {
             if of.alias.is_known == Some(false) {
                 self.not_known.insert(r.id);
             }
+            asked.insert(r.id);
             // Its host answers 403 each day: it stays while it has an open socket.
             if self.parts.board.bars(&url) && !self.is_connected(r.id) {
                 barred.insert(r.id);
@@ -217,6 +218,7 @@ impl Crew {
             }
             collected.insert(r.id, (url, r.host));
         }
+        self.parts.board.asks(asked);
         self.parts.board.out(barred);
         let running = self.running();
         let mut stopped: Vec<RelayId> = running
