@@ -9,8 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::room::{Next, Writes};
 use super::{Beside, COPIES, Form, Lock, Month, Plan, Run, Stop, delete_marked, freed, npub, room};
-use crate::locator::Locator;
-use crate::locator::{Incomplete, Look};
+use crate::locator::{Incomplete, Locator, Look, short_key};
 use crate::migrations::Target;
 use crate::ops::bulk;
 use crate::partition::only;
@@ -100,10 +99,10 @@ impl Select {
                 hex::encode(pubkey.0)
             ),
             Select::Id(id) => {
-                let hex = hex::encode(id.0);
+                let (start, id) = (hex::encode(&id.0[..8]), hex::encode(id.0));
                 format!(
-                    "(kind, created_at) IN (SELECT kind, created_at FROM ids \
-                     WHERE id8 = substring(unhex('{hex}'), 1, 8)) AND id = unhex('{hex}')"
+                    "(kind, created_at) IN (SELECT kind, created_at FROM ids WHERE id8 = unhex('{start}')) \
+                     AND id = unhex('{id}')"
                 )
             }
         }
@@ -431,7 +430,8 @@ fn event_rows(id: u64, months: &[u32]) -> Rows {
     Rows::new(Table::Events, "id", months, |p| {
         format!(
             "(kind, pk4, pubkey, created_at, id) IN \
-             (SELECT kind, substring(pubkey, 1, 4), pubkey, created_at, id FROM prune_keys WHERE run = {id} AND {})",
+             (SELECT kind, {}, pubkey, created_at, id FROM prune_keys WHERE run = {id} AND {})",
+            short_key("pubkey", 4),
             only(p)
         )
     })

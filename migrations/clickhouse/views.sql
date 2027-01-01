@@ -586,7 +586,7 @@ CREATE OR REPLACE VIEW event_found AS
 WITH
   -- the ids rows of the 8-byte prefix: prefixes collide, so up to 8 events (a 64-bit multi-collision of 9 ids)
   (SELECT groupArray((kind, created_at, pk4)) FROM (
-     SELECT DISTINCT kind, created_at, pk4 FROM bigbrotr.ids WHERE id8 = substring(unhex({id:String}), 1, 8)
+     SELECT DISTINCT kind, created_at, pk4 FROM bigbrotr.ids WHERE id8 = toFixedString(substring(unhex({id:String}), 1, 8), 8)
      LIMIT 8)) AS l
 SELECT e.*, if(kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999,
                 concat(toString(kind), ':', lower(hex(pubkey)), ':',
@@ -624,7 +624,7 @@ WITH
       AND t[2] IN (SELECT arrayJoin([lower(hex(id)), coordinate]) FROM page) AND t[2] != ''
       AND created_at IN (
         SELECT created_at FROM bigbrotr.lists
-        WHERE name IN ('e', 'a') AND kind = 5 AND pk4 IN (SELECT substring(pubkey, 1, 4) FROM page)
+        WHERE name IN ('e', 'a') AND kind = 5 AND pk4 IN (SELECT toFixedString(substring(pubkey, 1, 4), 4) FROM page)
           AND value IN (SELECT arrayJoin([lower(hex(id)), coordinate]) FROM page))
     UNION ALL
     SELECT 'v', substring(pubkey, 1, 32), substring(pubkey, 1, 32), '', created_at FROM bigbrotr.events
@@ -720,7 +720,7 @@ CREATE OR REPLACE VIEW bb.copy_changes_of (
   delay_ms   Nullable(Int64)  COMMENT 'noticed_at - created_at in milliseconds, for an event that first came live here; else NULL.'
 ) AS
 WITH loc AS (SELECT created_at FROM bigbrotr.ids
-             WHERE id8 = substring(unhex({id:String}), 1, 8))   -- every id8 match: prefixes collide
+             WHERE id8 = toFixedString(substring(unhex({id:String}), 1, 8), 8))   -- every id8 match: prefixes collide
 SELECT lower({id:String}) AS id, r.relay AS relay, r.url AS url, g.change_number AS change_number,
        multiIf(g.change_number = 0, 'found', g.change_number % 2 = 1, 'not_found', 'found_again') AS state,
        toString(g.method) AS method, g.with_auth AS with_auth, nullIf(g.import_id, 0) AS import_id,
@@ -758,11 +758,11 @@ WITH
                     concat(toString(kind), ':', lower(hex(pubkey)), ':',
                            if(kind >= 30000, arrayFirst(t -> t[1] = 'd', tags)[2], '')), '') AS coordinate
     FROM bigbrotr.events AS e FINAL
-    WHERE e.pk4 = substring(unhex({author:String}), 1, 4) AND e.pubkey = unhex({author:String})
+    WHERE e.pk4 = toFixedString(substring(unhex({author:String}), 1, 4), 4) AND e.pubkey = unhex({author:String})
       AND (has({kinds:Array(UInt16)}, e.kind)                     -- the events key, per kind
            OR (empty({kinds:Array(UInt16)})                       -- every kind: through the list of the author
                AND (e.kind, e.created_at) IN (SELECT kind, created_at FROM bigbrotr.lists
-                                              WHERE name = '.' AND value = substring(unhex({author:String}), 1, 8))))),
+                                              WHERE name = '.' AND value = unhex(substring({author:String}, 1, 16)))))),
   -- the requests that name a row of the page: its id, its coordinate or its author, as in bb.events
   requests AS (
     SELECT p.id AS id, d.tk AS tk
@@ -824,7 +824,7 @@ WITH
     FROM bigbrotr.events AS e FINAL
     WHERE e.kind = {kind:UInt16}
       -- prefixes collide: the row decides
-      AND has(n, (e.created_at, e.pk4, substring(e.id, 1, 4)))),
+      AND has(n, (e.created_at, e.pk4, toFixedString(substring(e.id, 1, 4), 4)))),
   -- the requests that name a row of the page: its id, its coordinate or its author, as in bb.events
   requests AS (
     SELECT p.id AS id, d.tk AS tk
@@ -857,7 +857,7 @@ CREATE OR REPLACE VIEW bb.tagged (
 ) AS
 SELECT lower(hex(e.id)) AS id, e.kind AS kind, lower(hex(e.pubkey)) AS pubkey, e.created_at AS created_at
 FROM bigbrotr.events AS e FINAL
-WHERE (e.kind, e.created_at, e.pk4, substring(e.id, 1, 4)) IN
+WHERE (e.kind, e.created_at, e.pk4, toFixedString(substring(e.id, 1, 4), 4)) IN
       (SELECT kind, created_at, pk4, id4 FROM bigbrotr.lists WHERE name = {name:String} AND value = {value:String})
   -- a prefix only narrows: the tags of the event decide
   AND arrayExists(t -> t[1] = {name:String} AND t[2] = {value:String}, e.tags)
@@ -1085,13 +1085,13 @@ WITH
   -- event_found. A text that is no whole id names no event.
   (SELECT groupArray((kind, created_at, pk4)) FROM (
      SELECT DISTINCT kind, created_at, pk4 FROM bigbrotr.ids
-     WHERE length(eid) = 32 AND id8 = substring(eid, 1, 8) ORDER BY created_at LIMIT 8)) AS l,
+     WHERE length(eid) = 32 AND id8 = toFixedString(substring(eid, 1, 8), 8) ORDER BY created_at LIMIT 8)) AS l,
   (SELECT groupArray(((kind, created_at, toFixedString(substring(pubkey, 1, 4), 4)), id, facts)) FROM bigbrotr.stored_facts
    WHERE (startsWith(pubkey, l[1].3) OR startsWith(pubkey, l[2].3) OR startsWith(pubkey, l[3].3) OR startsWith(pubkey, l[4].3)
           OR startsWith(pubkey, l[5].3) OR startsWith(pubkey, l[6].3) OR startsWith(pubkey, l[7].3) OR startsWith(pubkey, l[8].3))
-     AND has(l, (kind, created_at, substring(pubkey, 1, 4)))
+     AND has(l, (kind, created_at, toFixedString(substring(pubkey, 1, 4), 4)))
      -- every id with its first 8 bytes, as a range that the key can use: one author can have any number of events in a second
-     AND id BETWEEN toFixedString(substring(eid, 1, 8), 32) AND toFixedString(concat(substring(eid, 1, 8), unhex(repeat('ff', 24))), 32)) AS stored,
+     AND id BETWEEN toFixedString(unhex(substring({id:String}, 1, 16)), 32) AND toFixedString(unhex(concat(substring({id:String}, 1, 16), repeat('ff', 24))), 32)) AS stored,
   arrayFilter(x -> x.2 = eid, stored) AS body,
   arrayFilter(x -> NOT has(stored.1, x), l) AS lost
 SELECT if(notEmpty(body), body[1].3,

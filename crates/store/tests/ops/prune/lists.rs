@@ -1,13 +1,14 @@
 //! What an action leaves in `lists` and `ids`: the rows that the stored events give, and no other.
 
-use bigbrotr_core::{Event, Kind, Level};
+use bigbrotr_core::{Event, EventId, Kind, Level, PubKey};
 use bigbrotr_replay::fixtures::{keys, signed, synthetic_at};
 use bigbrotr_store::locator::Locator;
+use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::Hooks;
 use bigbrotr_store::ops::prune::{self, Action, Poorer};
 use bigbrotr_store::ops::rebuild::{self, Step};
 use bigbrotr_store::pg::rows::derived::{self, State};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{self, TempDb};
 
 use super::{ONE, end_session, form_events, import_block, imported, kinds, month, record};
 
@@ -139,4 +140,56 @@ async fn an_action_beside_a_rebuild_has_the_lists_built_again() {
     build(Hooks::default()).await;
     assert_eq!(state().await, State::Ok);
     assert_eq!(db.lists_differ().await, [(0, 0); 2]);
+}
+
+// Property: an action takes, and a request marks, also an event whose short keys end in a zero byte: those of its pubkey and
+// of its id. Source of truth: the events that are stored, read back by SQL.
+#[tokio::test]
+async fn a_short_key_that_ends_in_zero_is_found() {
+    let db = TempDb::new().await;
+    let at = month("2025-01").start_s();
+    let count = async |sql: &str| -> u64 {
+        let database = db.name().to_owned();
+        let sql = Target { database }.statement(sql);
+        db.clickhouse().query(&sql).fetch_one().await.unwrap()
+    };
+    let key = PubKey(std::array::from_fn(|n| [1, 2, 3, 0][n % 4]));
+    let id = |n: u8| EventId(std::array::from_fn(|at| if at % 4 == 3 { 0 } else { n }));
+    let named = format!("[['e', '{}']]", hex::encode(id(1).0));
+    for (n, kind, tags) in [
+        (1, 1, "[]"),
+        (2, 5, &named),
+        (3, 1, "[]"),
+        (4, 4, "[]"),
+        (5, 1, "[]"),
+    ] {
+        let event = format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, tags, level, insert_day) \
+             VALUES ({kind}, unhex('{}'), {at} + {n}, unhex('{}'), {tags}, 'full', 20000)",
+            hex::encode(key.0),
+            hex::encode(id(n).0)
+        );
+        db.clickhouse().query(&event).execute().await.unwrap();
+    }
+    let after = [Locator::Ids, Locator::ByTime, Locator::ByAuthor];
+    testkit::locate(db.store(), &after, "insert_day = 20000").await;
+
+    let marked = format!(
+        "SELECT count() FROM bb.event_by_id(id = '{}') WHERE deletion_requested",
+        hex::encode(id(1).0)
+    );
+    assert_eq!(count(&marked).await, 1);
+    db.lower_to(&[id(3)], Poorer::Meta).await;
+    let lowered = "SELECT count() FROM events FINAL WHERE level = 'meta'";
+    assert_eq!(count(lowered).await, 1);
+    for (action, left) in [
+        (Action::Id(id(5)), 4),
+        (kinds("4", None, None, Level::Skip), 3),
+        (Action::Author(key), 0),
+    ] {
+        let name = action.name();
+        super::confirmed(db.store(), action).await;
+        let stored = count("SELECT count() FROM events FINAL").await;
+        assert_eq!(stored, left, "{name}");
+    }
 }

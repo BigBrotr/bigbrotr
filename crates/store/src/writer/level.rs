@@ -7,6 +7,7 @@ use super::doubt::DOUBT;
 use crate::calendar::Month;
 #[cfg(feature = "testkit")]
 use crate::ch_error;
+use crate::locator::short_key;
 use crate::ops::PER_PARTITION;
 use crate::ops::prune::Poorer;
 #[cfg(feature = "testkit")]
@@ -207,8 +208,9 @@ impl Lowering {
     /// far yet; `trusts` as in `Rewrite::uncopied`. The requests never are, whatever the keys name.
     pub(crate) fn missing(self, window: &str, trusts: bool) -> String {
         let keys = format!(
-            "(SELECT kind, substring(pubkey, 1, 4), pubkey, created_at, id FROM prune_keys \
+            "(SELECT kind, {}, pubkey, created_at, id FROM prune_keys \
              WHERE run = {} AND {window})",
+            short_key("pubkey", 4),
             self.run
         );
         let lowered = format!("lowered = 1 AND level <= '{}'", self.to.as_str());

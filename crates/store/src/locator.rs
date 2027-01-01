@@ -42,6 +42,13 @@ pub const LOCATORS: [Locator; 5] = [
     Locator::ByAuthor,
 ];
 
+/// The first `bytes` bytes of the pubkey or the id `of`, as the locators hold them: each statement that makes a short key
+/// has it from here. `substring` gives a `String`, and a `FixedString` column that ends in a zero byte is not found among
+/// those of a subquery: ClickHouse takes the zero off for `IN` and for `JOIN`. One key in 256 is such a one.
+pub fn short_key(of: &str, bytes: u8) -> String {
+    format!("toFixedString(substring({of}, 1, {bytes}), {bytes})")
+}
+
 /// The signs of one locator at one time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Look {
