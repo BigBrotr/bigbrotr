@@ -114,7 +114,7 @@ A removal while a count reads stops it, and the next one begins again. A removal
 
 | Table | It says | Rule |
 |---|---|---|
-| `relays_for_most` | how many online relays are enough for most events | first the relay with the most, then each time the one that adds the most |
+| `relays_for_most` | how many online relays are enough for most events | first the relay with the most, then each time the one that adds the most; the last fewer than 1 in 1,000 events are of relay 0 |
 | `group_month` | events on the relays of one company, network, country, software or operator, and those on no other relay | a relay of which this is not known is outside each group; behind a CDN the company is the CDN |
 | `copies_apart` | on how many relays an event is, when mirrors count as one | mirrors: 99 in 100 of the events of each are on the other, and 10,000 or more |
 

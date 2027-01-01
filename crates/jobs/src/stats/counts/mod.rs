@@ -16,8 +16,6 @@
 #[cfg(test)]
 mod tests;
 
-use std::cmp::Reverse;
-use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::keep::Rule;
@@ -119,14 +117,24 @@ fn of(from: From) -> impl Iterator<Item = (&'static str, &'static [&'static str]
 }
 
 const LOCK: &str = "counts";
-const WORKING: [&str; 4] = ["touched", "changed", "pubkeys_changed", "sampled"];
+const WORKING: [&str; 5] = [
+    "touched",
+    "changed",
+    "pubkeys_changed",
+    "sampled",
+    "relays_left",
+];
 /// Every so many days a month is counted from nothing.
 const MONTH_EVERY: u16 = 7;
 /// So many days after its end, the days of a month have one number, that of its last day.
 const DAYS_KEPT: u16 = 90;
 /// The rows of `pubkey_day` of which the pubkeys are counted at once: about 1 GB of memory.
 const PUBKEY_DAYS: u64 = 7_000_000;
+/// After so many places of the relays with most events, the events that are left are written again, so that the next places read only these.
+const PLACES: u32 = 16;
 const HOUR: u64 = 3_600;
+/// The last one in which a time of 32 bits lies; it has all later times too.
+const LAST_HOUR: u64 = 1_193_046 * HOUR;
 /// After a count of the open day the next one waits so many times as long as it took: on any machine these counts take a tenth of
 /// one job at most,
 const OPEN_RESTS: u64 = 10;
@@ -349,7 +357,11 @@ fn slices(hours: &[(u64, u64)], most: u64) -> Vec<Slice> {
     let mut slices: Vec<Slice> = Vec::new();
     let mut room = 0;
     for &(a, n) in hours {
-        let b = a.saturating_add(HOUR - 1);
+        let b = if a < LAST_HOUR {
+            a + HOUR - 1
+        } else {
+            u64::MAX
+        };
         match slices.last_mut() {
             Some(last) if n <= room => {
                 last.b = b;
@@ -679,14 +691,9 @@ async fn one(
         false => limits.sample,
     };
     run("sampled", &[("sample", sample.into())]).await?;
-    const SETS: &str = "relay_sets";
-    let sets: Vec<(Vec<u32>, u64)> = read(job, sql::load(SETS)?, &params, SETS).await?;
-    let (relays, adds) = most_events(&sets);
-    const MIRRORS: &str = "mirrors";
-    let least = ("mirror", limits.mirror.into());
-    let pairs: Vec<_> = params.iter().cloned().chain([least]).collect();
-    let pairs: Vec<(u32, u32)> = read(job, sql::load(MIRRORS)?, &pairs, MIRRORS).await?;
-    let (mirrors, of_mirror) = mirrors(&pairs);
+    let (relays, adds) = most_events(job, session, &params).await?;
+    let least = [("mirror", limits.mirror.into())];
+    let (mirrors, of_mirror) = mirrors(job, &[&params[..], &least].concat()).await?;
     let state = [
         ("a", a.into()),
         ("b", b.into()),
@@ -735,54 +742,58 @@ fn full_month(day: u16) -> u32 {
     Partition::of(last * 24 * HOUR).value()
 }
 
-/// The relay with the most events, then each time the one that adds the most to those before it, and what each adds. Of two
-/// that add as much it is the one with the lower number. `sets`: the relays that have the same events, and how many these are.
-fn most_events(sets: &[(Vec<u32>, u64)]) -> (Vec<u32>, Vec<u64>) {
-    let mut left: BTreeMap<u32, (u64, Vec<usize>)> = BTreeMap::new();
-    for (n, (relays, events)) in sets.iter().enumerate() {
-        for relay in relays {
-            let (adds, its) = left.entry(*relay).or_default();
-            *adds += events;
-            its.push(n);
-        }
-    }
-    let mut is_had = vec![false; sets.len()];
-    let mut order = (Vec::new(), Vec::new());
-    while let Some((&relay, &(adds, _))) =
-        (left.iter()).max_by_key(|(relay, (adds, _))| (*adds, Reverse(**relay)))
-        && adds > 0
-    {
-        order.0.push(relay);
-        order.1.push(adds);
-        for n in left.remove(&relay).map(|(_, its)| its).unwrap_or_default() {
-            if !std::mem::replace(&mut is_had[n], true) {
-                for other in &sets[n].0 {
-                    if let Some((adds, _)) = left.get_mut(other) {
-                        *adds -= sets[n].1;
-                    }
-                }
+/// The online relay with the most events of the last full month, then each time the one that adds the most to those before it, and
+/// what each adds. Once fewer than 1 in 1,000 events are left, these are of relay 0. Nearly each event can have relays of its
+/// own, so these stay in the engine and one relay comes back at a time.
+async fn most_events(
+    job: Job<'_>,
+    session: &Session,
+    params: &[(&str, Value)],
+) -> Result<(Vec<u32>, Vec<u64>), Error> {
+    const LEFT: &str = "relays_left";
+    const NEXT: &str = "relay_next";
+    let (mut relays, mut adds) = (Vec::<u32>::new(), Vec::new());
+    let mut all = None;
+    let mut round = 0_u32;
+    loop {
+        let with = |had: &[u32]| {
+            let own = [("round", round.into()), ("had", had.into())];
+            [params, &own].concat()
+        };
+        statement(job, session, sql::load(LEFT)?, &with(&relays), LEFT).await?;
+        for _ in 0..PLACES {
+            let next: Vec<(u32, u64)> = read(job, sql::load(NEXT)?, &with(&relays), NEXT).await?;
+            let [(_, left), (relay, most)] = next[..] else {
+                return Ok((relays, adds));
+            };
+            let is_rest = left * 1_000 < *all.get_or_insert(left);
+            let (relay, most) = if is_rest { (0, left) } else { (relay, most) };
+            relays.push(relay);
+            adds.push(most);
+            if is_rest {
+                return Ok((relays, adds));
             }
         }
+        round += 1;
     }
-    order
 }
 
-/// Each relay that is a mirror of one with a lower number, and the lowest of them. A mirror of a mirror is one too.
-fn mirrors(pairs: &[(u32, u32)]) -> (Vec<u32>, Vec<u32>) {
-    let mut of: BTreeMap<u32, u32> = BTreeMap::new();
-    let first = |of: &BTreeMap<u32, u32>, mut relay| {
-        while let Some(lower) = of.get(&relay) {
-            relay = *lower;
+/// Each relay that is a mirror of one with a lower number, and the lowest of them. A mirror of a mirror is one too: so the
+/// question comes again with what is known, until it says nothing new.
+async fn mirrors(job: Job<'_>, params: &[(&str, Value)]) -> Result<(Vec<u32>, Vec<u32>), Error> {
+    const MIRRORS: &str = "mirrors";
+    let mut known = (Vec::new(), Vec::new());
+    loop {
+        let (mirrors, of) = known.clone();
+        let so_far = [("mirrors", mirrors.into()), ("of", of.into())];
+        let params = [params, &so_far].concat();
+        let found: Vec<(u32, u32)> = read(job, sql::load(MIRRORS)?, &params, MIRRORS).await?;
+        let found = found.into_iter().unzip();
+        if found == known {
+            return Ok(known);
         }
-        relay
-    };
-    for (one, other) in pairs {
-        let (one, other) = (first(&of, *one), first(&of, *other));
-        if one != other {
-            of.insert(one.max(other), one.min(other));
-        }
+        known = found;
     }
-    of.keys().map(|relay| (*relay, first(&of, *relay))).unzip()
 }
 
 /// The setting of each statement of a count of the open day: the record as it stands now, for rows go on coming in. Without it a later

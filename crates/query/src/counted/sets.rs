@@ -53,22 +53,27 @@ impl Night {
         db.rows("the relays for most events", &sql).await
     }
 
-    /// The first relays of them, each with the events of the sample that it adds to those before it, and the sum of all.
+    /// The first relays of them, each with the events of the sample that it adds to those before it, the sum of all, and how many
+    /// relays there are. Relay 0 has the last few events together: it is in the sum and is no relay.
     pub(crate) async fn first_for_most(
         &self,
         first: usize,
         db: Reader<'_>,
     ) -> Result<(Vec<(u32, u64)>, u64, u64), ReadError> {
         let sql = format!(
-            "SELECT relay_id, toUInt64(sum(events)) AS n, toUInt64(sum(n) OVER ()), count() OVER () FROM bigbrotr.relays_for_most \
+            "SELECT relay_id, toUInt64(sum(events)) AS n, toUInt64(sum(n) OVER ()), countIf(relay_id != 0) OVER () FROM bigbrotr.relays_for_most \
              WHERE {} AND month = {} GROUP BY place, relay_id HAVING n > 0 ORDER BY place LIMIT {first}",
             self.all(),
             self.full_month()
         );
         let rows: Vec<(u32, u64, u64, u64)> = db.rows("the first relays for most", &sql).await?;
         let (events, relays) = rows.first().map_or((0, 0), |row| (row.2, row.3));
-        let rows = rows.into_iter().map(|(relay, n, ..)| (relay, n));
-        Ok((rows.collect(), events, relays))
+        let rows = rows.into_iter().filter(|(relay, ..)| *relay != 0);
+        Ok((
+            rows.map(|(relay, n, ..)| (relay, n)).collect(),
+            events,
+            relays,
+        ))
     }
 
     /// The groups of the last full month, and what each had in the months before it; the one with an empty property has all events.

@@ -340,11 +340,12 @@ async fn the_statistics_of_pubkeys_and_hours() {
     assert_eq!(list["hours"].as_array().unwrap().len(), 168);
 }
 
-/// What the night of 30 November counted of sets of relays is of one event in 16, and that of 31 October of all.
+/// What the night of 30 November counted of sets of relays is of one event in 16, and that of 31 October of all. Relay 0 has the last
+/// few events of November together: it is no relay.
 async fn sets(db: &TempDb) {
     for sql in [
         "INSERT INTO relays_for_most (month, place, relay_id, number, events) VALUES \
-         (202610, 0, 1, 4, 600), (202610, 1, 2, 4, 400), (202611, 0, 2, 7, 9500), (202611, 1, 1, 7, 500)"
+         (202610, 0, 1, 4, 600), (202610, 1, 2, 4, 400), (202611, 0, 2, 7, 9500), (202611, 1, 1, 7, 495), (202611, 2, 0, 7, 5)"
             .to_owned(),
         "INSERT INTO group_month (month, property, value, number, events, alone) VALUES \
          (202610, '', '', 4, 10000, 10000), (202610, 'company', 'Larkfield', 4, 6000, 2000), \
@@ -479,7 +480,7 @@ async fn the_statistics_of_sets_say_what_comes_from_a_sample() {
             "total": 2, "sample": {"together": 16, "adds": 16}, "first": 1, "next": null,
             "rows": [
                 {"relay": "wss://2.example", "together": 0.95, "adds": 0.95},
-                {"relay": "wss://1.example", "together": 1.0, "adds": 0.05},
+                {"relay": "wss://1.example", "together": 0.9995, "adds": 0.0495},
             ],
         })
     );

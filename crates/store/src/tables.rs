@@ -121,6 +121,7 @@ pub const TABLES: &[Table] = &[
     ch("touched", Again, None),
     ch("changed", Again, None),
     ch("sampled", Again, Some("pubkey8")),
+    ch("relays_left", Again, None),
     ch("author_kind", Again, Some("pubkey")),
     ch("author_counts", Again, Some("pubkey")),
     ch("current", Again, Some("pubkey")),

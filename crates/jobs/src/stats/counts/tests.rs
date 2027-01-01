@@ -2,9 +2,7 @@ use bigbrotr_core::keep::{Keep, Removed, Rule, Stored};
 use bigbrotr_core::policy::{STANDING, Selector};
 use bigbrotr_core::{Kind, KindRuns};
 
-use super::{
-    Count, Last, Old, Slice, Standing, Taken, as_text, due_count, mirrors, most_events, slices,
-};
+use super::{Count, Last, Old, Slice, Standing, Taken, as_text, due_count, slices};
 
 /// The second in which 2026-12 begins, and that of 2026-11.
 const DECEMBER: u64 = 1_796_083_200;
@@ -273,35 +271,9 @@ fn slices_hold_every_hour() {
                 one(3_600, 7_199),
             ],
         ),
-        (
-            &[(u64::MAX / 3_600 * 3_600, 1)],
-            vec![one(u64::MAX / 3_600 * 3_600, u64::MAX)],
-        ),
+        (&[(4_294_965_600, 1)], vec![one(4_294_965_600, u64::MAX)]),
     ];
     for (hours, want) in cases {
         assert_eq!(slices(hours, 10), want, "{hours:?}");
     }
-}
-
-// Property: the relay with most events comes first, then always the one that adds most to those before it, of two that add the
-// same the one with the lower number, and none that adds nothing. Source of truth: the sets, by hand.
-#[test]
-fn each_relay_adds_what_those_before_it_lack() {
-    let sets = [
-        (vec![1, 2], 10),
-        (vec![2, 3], 5),
-        (vec![3], 4),
-        (vec![4, 5], 4),
-        (vec![1], 1),
-    ];
-    assert_eq!(most_events(&sets), (vec![2, 3, 4, 1], vec![15, 4, 4, 1]));
-    assert_eq!(most_events(&[]), (Vec::new(), Vec::new()));
-}
-
-// Property: relays that are mirrors of each other, also by way of a third one, are all of the one with the lowest number.
-// Source of truth: the pairs, by hand.
-#[test]
-fn mirrors_of_mirrors_are_one() {
-    let pairs = [(3, 9), (2, 5), (5, 9), (7, 8)];
-    assert_eq!(mirrors(&pairs), (vec![3, 5, 8, 9], vec![2, 2, 7, 2]));
 }

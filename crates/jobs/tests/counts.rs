@@ -1060,7 +1060,14 @@ impl World {
 
         // the relay that adds the most, as long as one adds
         let mut left: Vec<Vec<u32>> = events.iter().map(|(_, relays)| relays.clone()).collect();
+        left.retain(|relays| relays.iter().any(|relay| known(*relay).0));
+        let all = left.len();
         for place in 0.. {
+            if (1..all).contains(&(left.len() * 1_000)) {
+                let rest = i64::try_from(left.len()).unwrap();
+                add("relays_for_most", format!("{month} {place} 0"), &[rest]);
+                break;
+            }
             let adds = |relay: u32| left.iter().filter(|relays| relays.contains(&relay)).count();
             let online = (1..=7).filter(|relay| known(*relay).0);
             let Some(best) = online.rev().max_by_key(|relay| adds(*relay)) else {
@@ -1269,7 +1276,11 @@ impl World {
 }
 
 async fn ch(db: &TempDb, sql: &str) {
-    let done = db.clickhouse().query_raw(sql).execute().await;
+    let query = db.clickhouse().query_raw(sql);
+    let done = query
+        .with_setting("max_query_size", "10000000")
+        .execute()
+        .await;
     done.unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
 
@@ -1988,6 +1999,61 @@ async fn the_largest_amounts_stay_right() {
         stated().await,
         [ALL.to_string(), ALL.to_string(), ALL.to_string()]
     );
+}
+
+// Property: nearly each event can have relays of its own, and what comes back to the program has never more rows than there are
+// relays. A relay is a mirror by way of another one too, and the last events of fewer than 1 in 1,000 have no relay of their own.
+// Source of truth: `World::results`, and the log of the engine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_more_comes_back_than_there_are_relays() {
+    let mut world = World::default();
+    for n in 0..=2_100_u16 {
+        // 3 has all but the last one. 1 and 2 lack one of 100 that the other has, so each is a mirror of 3 and not of the other.
+        // 4 to 7 have what the bits of n say.
+        let has = |relay: u32| match relay {
+            1 | 2 => n < 2_100 && u32::from(n / 21) + 1 != relay,
+            3 => n < 2_100,
+            _ => n >> (relay - 3) & 1 == 1,
+        };
+        let [high, low] = n.to_be_bytes();
+        let mut id = [high; 32];
+        id[31] = low;
+        world.events.push(Event {
+            id,
+            created_at: NOVEMBER + 20 * DAY + u64::from(n),
+            kind: 1,
+            ..Event::default()
+        });
+        world
+            .rows
+            .extend((1..=7).filter(|relay| has(*relay)).map(|url| Row {
+                event: usize::from(n),
+                url,
+                change: 0,
+                method: "live",
+                with_auth: false,
+                import: 0,
+                day: D,
+            }));
+    }
+    let db = database(&world).await;
+    let _collect = db.collect().await;
+    arrives(&db, &world, D).await;
+    let url = db.postgres_url();
+    let limits = Limits {
+        slice: 10_000,
+        ..LIMITS
+    };
+    let done = counts::run(job(&db, &url), after(D, 0), limits).await;
+    assert_eq!(done.unwrap().unwrap().count, Count::Night(D));
+    let sql = "SELECT max(result_rows) FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+               AND query_kind = 'Select' AND startsWith(query_id, 'bulk:')";
+    let most: Vec<u64> = db.query_log(sql, 1).await;
+    assert!((1..=7).contains(&most[0]), "{most:?}");
+    let says = says(&db).await;
+    differs(&says, &world.results(&[Act::night(D, D)]), "");
+    let rest = ("relays_for_most", "202611 1 0".to_owned());
+    assert_eq!(says.get(&rest), Some(&vec![1]));
 }
 
 // Property: a count that is killed anywhere says nothing before its end and all after it, and the next one is whole: a night

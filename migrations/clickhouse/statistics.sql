@@ -101,6 +101,13 @@ CREATE TABLE IF NOT EXISTS sampled (
   relays  Array(UInt32)  COMMENT 'The relays that have it.'
 ) ENGINE = MergeTree PARTITION BY number ORDER BY tuple() SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
+-- The relays for most events are found in rounds: the events on none of the relays found before the round, each with its online relays
+CREATE TABLE IF NOT EXISTS relays_left (
+  number UInt32        COMMENT 'counted.number.',
+  round  UInt32        COMMENT 'The round, from 0.',
+  relays Array(UInt32) COMMENT 'The online relays that have the event.'
+) ENGINE = MergeTree PARTITION BY number ORDER BY round SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
+
 -- The tables of the day job, one step each. A key with ins: a run again writes the same row.
 
 -- n is a sum: a day is put in place once, under the mark of the table (docs/spec/statistics.md#sum-once)
