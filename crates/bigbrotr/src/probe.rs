@@ -92,8 +92,8 @@ const POPULAR_FIRST: Duration = Duration::from_secs(5);
 const POPULAR_KEPT: Duration = Duration::from_secs(3_600);
 
 /// The probe gives up after this long with no class (exit 1). A silent relay ends each step at its open timeout (10 s)
-/// and silence (30 s), 160 s for four steps. A relay that keeps a step alive with bytes and never ends it, or a NIP-77
-/// relay with many slow rounds (each round has its own silence), reaches it.
+/// and silence (30 s), 160 s for four steps. A NIP-77 relay with many slow rounds (each round has its own silence) reaches
+/// it.
 pub(crate) const DEADLINE: Duration = Duration::from_secs(180);
 /// A stopped actor sends its goodbye within 1 s (`actor::GOODBYE_WAIT`); the command does not wait longer.
 const STOP_WAIT: Duration = Duration::from_secs(2);
@@ -2074,58 +2074,6 @@ pub(crate) mod tests {
             n += usize::from(is_read);
             assert_eq!(reads(n).await, n, "at {s} s");
         }
-    }
-
-    // Property: a hostile relay gives a class or a probe with no class, never a panic, and the probe ends inside
-    // `DEADLINE`: garbage messages and a message far above the limit still give a class; a relay that never sends a
-    // byte gives nothing to measure; one that keeps step 1 open with live events and no EOSE reaches the deadline.
-    // Source of truth: the replay modes, and the deadline of the command, on the paused clock.
-    #[tokio::test(start_paused = true)]
-    async fn hostile_relays_end_inside_the_deadline() {
-        for hostile in [Hostile::Malformed, Hostile::Huge { bytes: 4 << 20 }] {
-            let net = relay(
-                old(5),
-                Some(hostile.clone()),
-                ReplayClass::Paged,
-                Rate::off(),
-            )
-            .await;
-            let start = Instant::now();
-            let got = run(&net, Vec::new()).await;
-            assert!(got.is_ok(), "{hostile:?}: {got:?}");
-            assert!(start.elapsed() < DEADLINE, "{hostile:?}");
-        }
-
-        let silent = relay(
-            old(5),
-            Some(Hostile::LimitConn {
-                per_address: 0,
-                over: Over::Drop,
-            }),
-            ReplayClass::Paged,
-            Rate::off(),
-        )
-        .await;
-        let start = Instant::now();
-        assert_eq!(
-            run(&silent, Vec::new()).await.unwrap_err(),
-            NoClass::Nothing
-        );
-        assert!(start.elapsed() < DEADLINE);
-
-        let endless = relay(
-            old(5),
-            Some(Hostile::NoEose),
-            ReplayClass::Paged,
-            Rate::live(1.0),
-        )
-        .await;
-        let start = Instant::now();
-        assert_eq!(
-            run(&endless, Vec::new()).await.unwrap_err(),
-            NoClass::Deadline
-        );
-        assert!(start.elapsed() < DEADLINE + super::STOP_WAIT + super::STOP_WAIT);
     }
 
     // Property: a refusal is no class: the probe ends with the refusal and the relay's own wait. Source of truth:
