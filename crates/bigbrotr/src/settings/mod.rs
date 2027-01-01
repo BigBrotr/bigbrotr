@@ -169,10 +169,15 @@ impl File {
         before.filter(|b| **b == b'\n').count() + 1
     }
 
+    /// The line that sets `key`, from 1; `None`: the file does not set it.
+    pub(crate) fn line_of(&self, key: &str) -> Option<usize> {
+        self.lines.get(key).copied()
+    }
+
     fn finding(&self, key: &str, message: String) -> Finding {
         Finding {
             key: key.to_owned(),
-            line: self.lines.get(key).copied(),
+            line: self.line_of(key),
             message,
         }
     }

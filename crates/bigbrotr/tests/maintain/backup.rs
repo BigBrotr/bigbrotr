@@ -1,9 +1,13 @@
 //! A backup and a restore as a person makes them: by `bigbrotr backup` and `bigbrotr restore`, beside a maintain that works.
 
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use bigbrotr_store::save;
 use bigbrotr_store::testkit::{ObjectStore, object_store};
+
+use serde_json::json;
 
 use super::*;
 
@@ -13,17 +17,29 @@ struct Place {
     target: ObjectStore,
 }
 
+/// The settings of the installation that is saved: its data is on another disk of its machine.
+const OLD: &str = "# mine
+[collect]
+relays = [\"wss://old.example.org\"]
+[keep]
+text_max = \"16KiB\"  # no long ones
+[machine]
+data = \"/mnt/old/bigbrotr\"
+project = \"old\"
+sql_port = 18999
+";
+
 impl Place {
     async fn of(db: &TempDb) -> Place {
         let folder =
             PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("backup-{}", db.name()));
-        for name in ["old", "new"] {
+        for name in ["old", "new", "third"] {
             std::fs::create_dir_all(folder.join(name)).unwrap();
         }
         // As `bigbrotr apply` leaves it.
         let copies = folder.join("old").join(save::COPIES);
         std::fs::create_dir_all(&copies).unwrap();
-        std::fs::write(copies.join(save::COPIED), "").unwrap();
+        std::fs::write(copies.join(save::COPIED), OLD).unwrap();
         let target = object_store(db.name()).await;
         Place { folder, target }
     }
@@ -47,6 +63,20 @@ impl Place {
         command
     }
 
+    /// The folder `of` as `init --restore` makes it, with these flags: the copies are read at the target of `env`.
+    fn made(&self, of: &str, flags: &[&str], env: &[(&str, String)]) {
+        let value = |name| &env.iter().find(|(k, _)| *k == name).unwrap().1;
+        let init = ["init", "--restore", value("BIGBROTR_BACKUP_URL")];
+        self.says(of, &[&init[..], flags].concat(), &[], 0);
+        let login = self.folder.join(of).join("secrets/backup_credentials");
+        std::fs::copy(value("BIGBROTR_BACKUP_CREDENTIALS_FILE"), &login).unwrap();
+        std::fs::set_permissions(login, Permissions::from_mode(0o600)).unwrap();
+    }
+
+    fn file(&self, of: &str) -> String {
+        std::fs::read_to_string(self.folder.join(of).join("bigbrotr.toml")).unwrap()
+    }
+
     /// The JSON document of `bigbrotr <args>`, which ends with `code`.
     fn says(&self, of: &str, args: &[&str], env: &[(&str, String)], code: i32) -> Value {
         let mut args = args.to_vec();
@@ -67,7 +97,8 @@ impl Drop for Place {
 // Property: what a person saved with `backup now`, beside a maintain that works and after a first try that was killed, comes
 // back into new engines with `restore` and the maintain of the new installation, which is killed on its way: every event,
 // every copy and the numbers of it. A file that went bad is named by `backup check`, and the next backup makes it good.
-// Source of truth: the five events of this test, by SQL in both installations.
+// The settings come back too, but for what is of the machine. Source of truth: the five events of this test, by SQL in both
+// installations, and the file `OLD`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_person_saves_it_and_brings_it_back() {
     let (old, new) = (TempDb::new().await, TempDb::new().await);
@@ -133,6 +164,8 @@ async fn a_person_saves_it_and_brings_it_back() {
     let checked = place.says("old", &["backup", "check"], &env_old, 0);
     assert_eq!(checked["damaged"].as_array().unwrap().len(), 0, "{checked}");
 
+    // One machine has the data in its own folder, and the other one on another disk; `apply` starts on both.
+    place.made("new", &[], &env_new);
     let there = place.says("new", &["restore"], &env_new, 0);
     assert_eq!(
         (&there["begun"], numbers(&new).await),
@@ -142,7 +175,49 @@ async fn a_person_saves_it_and_brings_it_back() {
     let night = there["plan"]["night"].as_str().unwrap();
     let begun = place.says("new", &["restore", "--confirm", night], &env_new, 0);
     assert_eq!(begun["begun"], true, "{begun}");
-    assert!(place.folder.join("new/bigbrotr.toml").exists());
+    assert_eq!(
+        begun["kept"],
+        json!(["machine.data", "machine.project", "backup.to"])
+    );
+    let (_, to) = (env_new.iter())
+        .find(|(name, _)| *name == "BIGBROTR_BACKUP_URL")
+        .unwrap();
+    let data = "data = \"/mnt/old/bigbrotr\"\nproject = \"old\"";
+    let here = OLD.replace(data, "data = \"./data\"\nproject = \"new\"");
+    assert_eq!(
+        place.file("new"),
+        format!("{here}\n[backup]\nto = \"{to}\"\n")
+    );
+    place.says("new", &["apply", "--no-start"], &[], 0);
+
+    let third = TempDb::new().await;
+    let env_third = place.env(&third);
+    let other = place.folder.join("disk").display().to_string();
+    let flags = [
+        "--data",
+        &other,
+        "--relay",
+        "wss://new.example.org",
+        "--backup",
+        "s3://other/place",
+        "--set",
+        "serve.port=17099",
+    ];
+    place.made("third", &flags, &env_third);
+    let waits = place.file("third");
+    assert!(
+        waits.contains("relays = [] #") && waits.contains(&format!("to = \"{to}\" #")),
+        "{waits}"
+    );
+    place.says("third", &["restore", "--confirm", night], &env_third, 0);
+    let here = OLD
+        .replace(data, &format!("data = \"{other}\"\nproject = \"third\""))
+        .replace("old.example.org", "new.example.org");
+    assert_eq!(
+        place.file("third"),
+        format!("{here}\n[serve]\nport = 17099\n\n[backup]\nto = \"s3://other/place\"\n")
+    );
+    place.says("third", &["apply", "--no-start"], &[], 0);
     for months in [1, 3] {
         let maintain = Collect::role("maintain", &env_new, &[], Stdio::null());
         wait_until("some of it", &maintain, || async {

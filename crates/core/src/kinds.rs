@@ -13,12 +13,11 @@ pub static LINES: [Line; lines(TEXT)] = match read(TEXT) {
     Err(line) => panic!("{}", line),
 };
 
-/// The kinds whose content is ciphertext by their NIP (docs/spec/config.md#encrypted): a storage group only: it decides
-/// how much of an event is stored.
+/// The kinds whose content is ciphertext by their NIP: a storage group only: it decides how much of an event is stored.
 pub const ENCRYPTED: [Kind; count(Mark::Encrypted)] = set(Mark::Encrypted);
 
-/// The kinds whose content a person writes to be read (docs/spec/config.md#search-kinds): what the text index of the
-/// search holds by default.
+/// The kinds whose content a person writes for others to read, also a title or a profile, and never JSON for a program or
+/// a copied event: what the text index of the search holds by default.
 pub const READABLE: [Kind; count(Mark::Text)] = set(Mark::Text);
 
 /// The kinds whose events are each signed by a fresh key, by their NIP: such an event makes no author

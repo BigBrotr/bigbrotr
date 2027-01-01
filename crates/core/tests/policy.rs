@@ -405,7 +405,7 @@ fn what_a_person_removed_is_skip() {
     assert_eq!(p.level(Kind(7)), Lean);
 }
 
-/// The kinds of the table of config.md#encrypted.
+/// The kinds whose content is ciphertext by their NIP, written here by hand.
 const ENCRYPTED_TABLE: [u16; 12] = [
     4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234,
 ];

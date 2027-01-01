@@ -1,7 +1,6 @@
-//! The places of each part of the program in ClickHouse, and the wait after a refusal (docs/spec/deploy.md#places).
+//! The places of each part of the program in ClickHouse, and the wait after a refusal.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::as_conversions)]
 
-use std::path::Path;
 use std::pin::pin;
 
 use bigbrotr_core::url::Network;
@@ -40,35 +39,31 @@ async fn takes(db: &TempDb, role: &str, most: u64) {
     db.clickhouse().query(&sql).execute().await.unwrap();
 }
 
-// Property: the table of the specification is the program: each part with its places, for a small and a large part of
-// ClickHouse, and the limit of the server, which is their sum, so no part needs a place of another one. Source of truth:
-// the table of docs/spec/deploy.md#places, added up here; the numbers of the two reader users by the formulas of
-// docs/spec/flow.md#reader-limits; the shares of `"3GB"` and `"24GB"` of docs/spec/config.md#shares.
+/// Each part of the program, with its places where ClickHouse has the memory of `"3GB"` and 4 cores, and where it has that
+/// of `"24GB"` and 28 cores.
+const TABLE: [(&str, [u64; 2]); 12] = [
+    ("collect: the chain of live", [6, 6]),
+    ("collect: the chain of history", [8, 8]),
+    ("collect: the reads of history", [4, 4]),
+    ("collect: the known reads", [2, 2]),
+    ("collect: its ticks", [2, 2]),
+    ("census", [4, 4]),
+    ("maintain: its ticks", [2, 2]),
+    ("maintain: its jobs", [4, 4]),
+    ("serve: the requests with a token", [3, 12]),
+    ("serve: the requests without a token", [2, 8]),
+    ("people who read as `reader` beside serve", [1, 4]),
+    ("commands", [8, 8]),
+];
+
+// Property: the table is the program: each part with its places, for a small and a large part of ClickHouse, and the limit
+// of the server, which is their sum, so no part needs a place of another one. Source of truth: the table, written here by
+// hand, and its sums; the numbers of the two reader users by the formulas of docs/spec/flow.md#reader-limits.
 #[test]
 fn the_table_is_the_program() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/deploy.md");
-    let text = std::fs::read_to_string(path).unwrap();
-    let (_, text) = text.split_once("<a id=\"places\"></a>").unwrap();
-    let rows = text.lines().skip_while(|l| !l.starts_with("|---"));
-    let rows = rows.skip(1).take_while(|l| l.starts_with('|'));
-    let mut table: Vec<(String, [u64; 2])> = rows
-        .map(|line| {
-            let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
-            let [part, small, large] = cells[..] else {
-                panic!("{line}")
-            };
-            let n = |cell: &str| {
-                cell.parse::<u64>()
-                    .unwrap_or_else(|e| panic!("{line}: {e}"))
-            };
-            (part.to_owned(), [n(small), n(large)])
-        })
-        .collect();
-    let (name, sums) = table.pop().unwrap();
-    assert_eq!(name, "the sum: `max_concurrent_queries`");
-
+    let sums = [46, 64];
     for (column, clickhouse_share, cores) in [(0, 1_434_299_808, 4), (1, 15_924_299_808, 28)] {
-        let written: Vec<(&str, u64)> = table.iter().map(|(p, n)| (&**p, n[column])).collect();
+        let written: Vec<(&str, u64)> = TABLE.iter().map(|(p, n)| (*p, n[column])).collect();
         let small_reads = |bytes: u64, of: u64| bytes / (of * 1024 * 1024);
         let reader = small_reads(clickhouse_share / 2, 256).clamp(4, 16);
         let public = small_reads(clickhouse_share / 8, 128).clamp(2, 8);

@@ -493,3 +493,61 @@ fn what_is_read_of_the_past() {
         assert!(forecast("2026-11-01").download.is_some(), "{without:?}");
     }
 }
+
+/// A setting goes into the text of a file where the file has it, in each form in which TOML writes a table, or where a
+/// person would write it; every other byte stays.
+#[test]
+fn a_setting_goes_into_a_text() {
+    for (path, value, before, after) in [
+        (
+            "machine.data",
+            "\"./data\"",
+            "[machine] # here\ndata = \"/mnt/a\"  # big\ncores = 2\n",
+            "[machine] # here\ndata = \"./data\"  # big\ncores = 2\n",
+        ),
+        (
+            "machine.data",
+            "\"/b\"",
+            "[machine]\n# Where.\n# data = \"./data\"\ncores = 2\n[serve]\n",
+            "[machine]\n# Where.\ndata = \"/b\"\ncores = 2\n[serve]\n",
+        ),
+        (
+            "machine.data",
+            "\"/b\"",
+            "[machine]\ncores = 2\n[serve]\n# data = 1\n",
+            "[machine]\ndata = \"/b\"\ncores = 2\n[serve]\n# data = 1\n",
+        ),
+        (
+            "machine.data",
+            "\"/b\"",
+            "machine = { cores = 2 }\n",
+            "machine = { data = \"/b\", cores = 2 }\n",
+        ),
+        (
+            "machine.data",
+            "\"/b\"",
+            "machine.cores = 2\n",
+            "machine.data = \"/b\"\nmachine.cores = 2\n",
+        ),
+        (
+            "backup.to",
+            "\"file:///b\"",
+            "[serve]\nport = 1\n",
+            "[serve]\nport = 1\n\n[backup]\nto = \"file:///b\"\n",
+        ),
+        (
+            "collect.relays",
+            "[]",
+            "[collect]\nrelays = [ # mine\n  \"wss://a.example\",\n]\n",
+            "[collect]\nrelays = []\n",
+        ),
+        ("machine.data", "\"/b\"", "[machine\n", "[machine\n"),
+    ] {
+        let row = row(path).unwrap();
+        let put = write::put(before, row, value);
+        assert_eq!(put, after, "{before}");
+        if before != after {
+            assert_eq!((row.write)(&of(&put)), value, "{put}");
+        }
+    }
+}

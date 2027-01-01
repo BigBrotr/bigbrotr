@@ -15,10 +15,11 @@ use serde::Serialize;
 
 use crate::backup::{line, number};
 use crate::cli::{Action, Confirm, Failure, Out, RestoreArgs, Style};
-use crate::init::PLACEHOLDER;
+use crate::init::of_this_machine;
 use crate::install::FILE;
 use crate::login::User;
 use crate::render::form::{bytes, counted, few};
+use crate::settings::{File, write};
 
 /// `bigbrotr.restore/1`: what is at the target, and what of it came back.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -34,6 +35,8 @@ pub(crate) struct RestoreDoc {
     begun: bool,
     /// Where the settings of the backup stand now; null when it was not begun.
     settings: Option<String>,
+    /// The settings that are those of this machine, and not of the backup, as `machine.data`.
+    kept: Vec<String>,
     /// What this installation does not publish until a person turns it on again: the one that made the backup can still
     /// publish with the same key.
     publication_off: Vec<String>,
@@ -75,6 +78,7 @@ async fn act(args: &RestoreArgs, store: &Store, target: &Target, out: &Out) -> R
         plan: None,
         begun: false,
         settings: None,
+        kept: Vec::new(),
         publication_off: Vec::new(),
     };
     let of = match (&args.of, doc.installations.as_slice()) {
@@ -116,7 +120,8 @@ async fn act(args: &RestoreArgs, store: &Store, target: &Target, out: &Out) -> R
         if name == FILE {
             let (text, off) = publication::off(&String::from_utf8_lossy(bytes), &night);
             doc.publication_off = off.into_iter().map(|(_, name)| name.to_owned()).collect();
-            doc.settings = Some(placed(&text)?);
+            let (file, kept) = placed(text, args.target.as_deref())?;
+            (doc.settings, doc.kept) = (Some(file), kept);
         }
     }
     found.begin(store, target).await.map_err(failed)?;
@@ -124,15 +129,24 @@ async fn act(args: &RestoreArgs, store: &Store, target: &Target, out: &Out) -> R
     Ok(out.document(&doc, |style| text(&doc, style)))
 }
 
-/// Writes the settings of the backup: in a folder of `init --restore` in the place of the placeholder; else beside the file that is there, which a person compares first.
-fn placed(text: &str) -> Result<String, Failure> {
+/// Writes the settings of the backup, which was read at `from` when a person named it, and says where and which of them
+/// are those of this machine: in a folder of `init --restore` in the place of the file that waits, with what is of this
+/// machine; else beside the file that is there, which a person compares first.
+fn placed(mut text: String, from: Option<&str>) -> Result<(String, Vec<String>), Failure> {
     let here = Path::new(FILE);
     let own = std::fs::read_to_string(here).unwrap_or_default();
-    let is_placeholder = own.lines().next() == Some(PLACEHOLDER);
-    let file = match is_placeholder || own == text || !here.exists() {
+    let kept = of_this_machine(&own, from);
+    let file = match kept.is_some() || own == text || !here.exists() {
         true => FILE.to_owned(),
         false => format!("{FILE}.restored"),
     };
+    let kept = kept.unwrap_or_default();
+    let there = File::parse(here, text.clone()).settings;
+    for (row, value) in &kept {
+        if (row.write)(&there) != *value {
+            text = write::put(&text, row, value);
+        }
+    }
     std::fs::write(&file, text).map_err(|e| {
         Failure::config(
             format!("the settings of the backup cannot be written to {file}"),
@@ -140,7 +154,7 @@ fn placed(text: &str) -> Result<String, Failure> {
             Vec::new(),
         )
     })?;
-    Ok(file)
+    Ok((file, kept.iter().map(|(row, _)| row.path()).collect()))
 }
 
 fn text(doc: &RestoreDoc, style: &Style) -> String {
@@ -189,7 +203,14 @@ fn text(doc: &RestoreDoc, style: &Style) -> String {
         return s;
     }
     if let Some(file) = &doc.settings {
-        s += &line("settings", file);
+        s += &line("settings", &format!("{file}, as the backup has them"));
+    }
+    if !doc.kept.is_empty() {
+        let kept = format!(
+            "{}: of this machine, not of the backup",
+            doc.kept.join(", ")
+        );
+        s += &line("kept", &kept);
     }
     if !doc.publication_off.is_empty() {
         s += &line(

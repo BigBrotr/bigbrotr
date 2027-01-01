@@ -1,5 +1,5 @@
 //! The kind registry (docs/spec/data.md#kind-registry). Sources of truth: the file `config/kinds.tsv`, read here again
-//! by its rules of form, and the kind tables of docs/spec/config.md#encrypted and #search-kinds.
+//! by its rules of form and for the marks of each kind.
 
 // clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -30,18 +30,18 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The kinds of the first cell of each table row of the section `anchor` of a specification file.
-fn table(file: &str, anchor: &str) -> BTreeSet<u16> {
-    let text = std::fs::read_to_string(root().join("docs/spec").join(file)).unwrap();
-    let start = text.find(&format!("<a id=\"{anchor}\"></a>")).unwrap();
-    let section = &text[start..];
-    let section = &section[..section[1..].find("<a id=").unwrap()];
-    section
-        .lines()
-        .filter_map(|l| l.strip_prefix("| ")?.split(" |").next())
-        .flat_map(|cell| cell.split(", "))
-        .filter_map(|k| k.parse().ok())
-        .collect()
+/// The kinds that `config/kinds.tsv` gives the mark `mark`.
+fn marked(mark: &str) -> BTreeSet<u16> {
+    let text = std::fs::read_to_string(root().join("config/kinds.tsv")).unwrap();
+    let of_mark = text.lines().filter_map(|line| {
+        let (kinds, marks) = (line.split('\t').next()?, line.rsplit('\t').next()?);
+        marks.split(' ').any(|m| m == mark).then_some(kinds)
+    });
+    let kinds = of_mark.flat_map(|kinds| {
+        let (first, last) = kinds.split_once('-').unwrap_or((kinds, kinds));
+        first.parse().unwrap()..=last.parse().unwrap()
+    });
+    kinds.collect()
 }
 
 /// Every line has five fields: a kind or a range, a name in lower case, a NIP of two characters or none, a family of
@@ -122,12 +122,12 @@ fn read(kind: u16) -> (&'static str, &'static str, &'static str, Vec<&'static st
     (k.name(), k.nip(), k.family().as_str(), marks)
 }
 
-/// The three sets are the tables of the specification, and the code holds none as a list of its own.
+/// The three sets are the marks of `config/kinds.tsv`, and the code holds none as a list of its own.
 #[test]
 fn one_list() {
     let numbers = |set: &[Kind]| set.iter().map(|k| k.0).collect::<BTreeSet<u16>>();
-    assert_eq!(numbers(&ENCRYPTED), table("config.md", "encrypted"));
-    assert_eq!(numbers(&READABLE), table("config.md", "search-kinds"));
+    assert_eq!(numbers(&ENCRYPTED), marked("encrypted"));
+    assert_eq!(numbers(&READABLE), marked("text"));
     assert_eq!(numbers(&ONE_TIME_KEY), BTreeSet::from([445, 1059]));
     for k in 0..=u16::MAX {
         assert_eq!(Kind(k).is_encrypted(), ENCRYPTED.contains(&Kind(k)), "{k}");

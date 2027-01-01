@@ -17,7 +17,7 @@ hand. Take the image of the version that made the backup, or a newer one. Then m
 ```sh
 mkdir -p bigbrotr/secrets && cd bigbrotr
 install -m 600 /mnt/stick/*_key secrets/
-docker run --rm --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
   ghcr.io/bigbrotr/bigbrotr:0.1.0 init --restore file:///mnt/usb/bigbrotr-backups
 ```
 
@@ -27,7 +27,8 @@ When you are root on this host, type `chown -R 65532:65532 .` now, and [the same
 add to `secrets/`.
 
 For an object store, write `secrets/backup_credentials` now ([The backup target](setup.md#backup)). To put the data on
-another disk, add `--data /mnt/big/bigbrotr-data` and `-v /mnt/big:/mnt/big`.
+another disk, add `--data /mnt/big/bigbrotr-data` and `-v /mnt/big:/mnt/big`. Give here each other setting that this host needs
+different, as `--set machine.memory=8GB`.
 
 Then restore. `./bigbrotr` starts the two databases for it, and nothing else. It shows which nights are there, reads every file
 of the one to take, and says how much it loads and how much room the disk has. It asks for the night before it writes:
@@ -54,7 +55,8 @@ The events come back in the background, the newest month last, and a stop loses 
 only a part.
 
 From then on this installation saves itself to the same target, in a folder of its own, with everything in the first night. The
-folder of the old one stays until you delete it.
+folder of the old one stays until you delete it, and the old host can go on saving there: neither writes over the other. For
+another target, add `--backup` to `init`.
 
 ### What no backup has
 

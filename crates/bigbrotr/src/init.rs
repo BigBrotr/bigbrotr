@@ -20,12 +20,17 @@ use crate::settings::events;
 use crate::settings::forecast::Forecast;
 use crate::settings::seeds::{PPM, Seeds};
 use crate::settings::show::{Machine, Plan};
+use crate::settings::table::Row;
 use crate::settings::value::{QuietHour, quoted};
 use crate::settings::{APPLY, File, Finding, Settings, row, rows, write};
 
-/// The first line of the file that `init --restore` writes: `bigbrotr restore` puts the one of the backup in its place.
-pub(crate) const PLACEHOLDER: &str =
-    "# This folder waits for its restore: bigbrotr restore puts the settings of the backup here.";
+/// The first line of the file that `init --restore` writes: `bigbrotr restore` puts the one of the backup in its place,
+/// and only what this file sets stays (`of_this_machine`).
+const PLACEHOLDER: &str = "# This folder waits for its restore: bigbrotr restore puts the settings of the backup here. \
+                           What this file sets stays.";
+/// Behind a value of that file that ends with the restore; then `, then` and the one that a person gave, if any.
+const UNTIL: &str = " # until the restore";
+const THEN: &str = ", then ";
 
 /// The relays of the second answer to the first question.
 const BEST: usize = 100;
@@ -53,8 +58,9 @@ pub(crate) struct InitArgs {
     /// Any setting, as keep.text_max=16KiB; repeat it for more than one
     #[arg(long, value_name = "NAME=VALUE")]
     set: Vec<String>,
-    /// Make the folder for a restore of the copies at this place; it asks nothing
-    #[arg(long, value_name = "URL", conflicts_with_all = ["relays", "relay", "keep", "backup"])]
+    /// Make the folder for a restore of the copies at this place. It asks nothing: each setting that no flag gives
+    /// comes from the backup
+    #[arg(long, value_name = "URL")]
     restore: Option<String>,
     /// Ask nothing: what has no flag gets its default
     #[arg(long)]
@@ -114,6 +120,23 @@ impl Answers {
             }
         }
         File::parse(Path::new(FILE), text)
+    }
+
+    /// Until the restore the copies are read at `from`, and no relay is read, as a restore fills an empty record. What a
+    /// person gave for these two waits behind them.
+    fn waits_for_restore(&mut self, from: &str) -> Result<(), Failure> {
+        let given = self.settings()?;
+        for (path, value) in [("backup.to", quoted(from)), ("collect.relays", "[]".into())] {
+            let then = row(path).filter(|_| self.has(path));
+            let then = then.map(|row| format!("{THEN}{}", (row.write)(&given)));
+            let until = match (path, &then) {
+                // It goes on there.
+                ("backup.to", None) => "",
+                _ => UNTIL,
+            };
+            self.set(path, format!("{value}{until}{}", then.unwrap_or_default()));
+        }
+        Ok(())
     }
 
     /// The settings, or the refusal with every wrong answer.
@@ -235,10 +258,9 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
     let seeds = Seeds::load()
         .map_err(|why| Failure::internal("the list of known relays is not right".into(), why))?;
     let mut answers = given(args, &seeds)?;
-    defaults_of_host(&mut answers);
+    defaults_of_host(&mut answers, args.restore.is_some());
     if let Some(from) = &args.restore {
-        answers.set("backup.to", quoted(from));
-        answers.set("collect.relays", "[]".to_owned());
+        answers.waits_for_restore(from)?;
     }
     let settings = answers.settings()?;
     let found = found(&settings);
@@ -314,9 +336,37 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
     Ok(out.document(&doc, |style| text_of(&doc, args.restore.is_some(), style)))
 }
 
-/// What the host says, where no flag said it: the hour of its night, and the name of the folder.
-fn defaults_of_host(answers: &mut Answers) {
+/// The settings of this machine in the file `own` of `init --restore`, each with its value, which the ones of the backup
+/// do not replace: where its data is and its name, and what a person gave to `init` or wrote into the file since. The
+/// copies go on to `from`, where they were read, unless a person gave another place. `None`: `own` waits for no restore.
+pub(crate) fn of_this_machine(
+    own: &str,
+    from: Option<&str>,
+) -> Option<Vec<(&'static Row, String)>> {
+    if own.lines().next() != Some(PLACEHOLDER) {
+        return None;
+    }
+    let file = File::parse(Path::new(FILE), own.to_owned());
+    let kept = rows().filter_map(|row| {
+        let path = row.path();
+        let line = file.line_of(&path).and_then(|at| own.lines().nth(at - 1));
+        let value = match (line.and_then(|line| line.split_once(UNTIL)), from) {
+            (Some((_, then)), _) => then.strip_prefix(THEN)?.to_owned(),
+            (None, Some(from)) if path == "backup.to" => quoted(from),
+            _ if line.is_some() || ["machine.data", "machine.project"].contains(&path.as_str()) => {
+                (row.write)(&file.settings)
+            }
+            _ => return None,
+        };
+        Some((row, value))
+    });
+    Some(kept.collect())
+}
+
+/// What the host says, where no flag said it: the name of the folder, and the hour of its night, which a restore brings.
+fn defaults_of_host(answers: &mut Answers, restores: bool) {
     let offset = crate::env("TZ").and_then(|offset| QuietHour::at_offset(&offset));
+    let offset = offset.filter(|_| !restores);
     if let Some(hour) = offset.filter(|hour| *hour != QuietHour::default())
         && !answers.has("machine.quiet_hour")
     {
