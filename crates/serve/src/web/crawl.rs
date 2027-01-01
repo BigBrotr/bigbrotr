@@ -78,8 +78,8 @@ pub(super) async fn sitemap(visit: Visit) -> Result<Response, Problem> {
 "#
     .to_owned();
     for place in places {
-        // no byte of an address is markup: `To` escapes the names, and the origin is a host
-        let path = To::from(place).address();
+        // `To` leaves one character of markup in an address, and the origin is a host
+        let path = To::from(place).address().replace('&', "&amp;");
         map.push_str(&format!("<url><loc>{origin}{path}</loc></url>\n"));
     }
     map.push_str("</urlset>\n");

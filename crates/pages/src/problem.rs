@@ -131,7 +131,6 @@ pub fn page(problem: &Problem) -> Page {
                 Fact::of("Waiting to be stored", *events_waiting, |n| {
                     Fact::new("Waiting to be stored", say::many(n, "event", "events"))
                 }),
-                Fact::new("This page", "tries again each 30 seconds"),
             ];
             (
                 "No data now",

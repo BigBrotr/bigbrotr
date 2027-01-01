@@ -1323,9 +1323,7 @@ $ curl -s http://localhost:7070/v1
               { "method": "GET", "path": "/v1/events/{id}", "document": "bigbrotr.event/1", "access": "public" },
               { "method": "GET", "path": "/v1/status", "document": "bigbrotr.status/1", "access": "ops" }, … ],
   "bulk": [ "bigbrotr export", "bigbrotr sql" ],
-  "links": { "self": "/v1", "meta": "/v1/meta", "stats": "/v1/stats", "openapi": "/openapi.json",
-             "docs": "/docs", "problems": "/docs/problems", "methods": "/docs/methods" }
-}
+  "links": { "self": "/v1", "meta": "/v1/meta", "openapi": "/openapi.json" } }
 ```
 
 - `routes` lists every route of `/v1` that this build serves, in the order of the paths, with the document that it returns and its `access`: `public`, or `ops` (an operator resource, [Access modes](#access)). In `private` mode a `public` route needs a token too: `access_mode` says so. It is printed from the same list as `openapi.json`.

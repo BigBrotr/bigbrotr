@@ -780,14 +780,14 @@ pub(crate) fn all() -> Vec<(&'static str, Event)> {
     all
 }
 
-type File = Box<dyn Fn(&str) -> Option<String>>;
+/// A list of an answer as a file, by its name.
+pub(crate) type File = Box<dyn Fn(&str) -> Option<String>>;
 
 /// A place as it is printed.
 pub(crate) struct Made {
     pub(crate) name: &'static str,
     pub(crate) page: Page,
     pub(crate) json: Value,
-    /// A list of it as a file, by the type of the answer and its name.
     pub(crate) file: File,
 }
 

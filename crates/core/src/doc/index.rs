@@ -52,17 +52,9 @@ pub struct IndexLinks {
     pub self_: String,
     /// The path of the document that says what this installation has.
     pub meta: String,
-    /// The statistics questions.
-    pub stats: String,
     /// The path of the schema of the API.
     #[schemars(title = "OpenAPI")]
     pub openapi: String,
-    /// The path of the reference of the API for people.
-    pub docs: String,
-    /// The meaning of each problem type.
-    pub problems: String,
-    /// How each number of the statistics is counted.
-    pub methods: String,
 }
 
 /// What an input names, of what is stored here.

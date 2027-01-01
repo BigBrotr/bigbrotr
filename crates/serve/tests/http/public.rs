@@ -63,12 +63,33 @@ async fn every_read_without_a_token() {
     targets.push(format!("/v1/events?authors={AUTHOR}&kinds=1"));
     targets.push(format!("/v1/resolve?q={note}"));
     targets.push(format!("/v1/authors/{AUTHOR}"));
+    // each other place, also one without real data
+    for (path, _) in web::pages().marks() {
+        if !["/event/", "/static/", "/logout"]
+            .iter()
+            .any(|of| path.starts_with(of))
+        {
+            let named = path
+                .replace("{relay}", "wss/r1.example")
+                .replace("{*url}", "wss/r1.example");
+            targets.push(
+                named
+                    .split('/')
+                    .map(|part| if part.starts_with('{') { "1" } else { part })
+                    .collect::<Vec<_>>()
+                    .join("/"),
+            );
+        }
+    }
+    let mut wrong = Vec::new();
     for target in &targets {
         let read = asked(addr, target, READ).await;
         let nobody = get(addr, target).await;
-        let both = (read.status, nobody.status);
-        assert_eq!(both, (200, 200), "{target}: {}", nobody.text());
+        if (read.status, nobody.status) != (200, 200) {
+            wrong.push((target, read.status, nobody.status));
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 /// What maintain says of the text index.

@@ -78,15 +78,6 @@ fn a_check_says_one_thing() {
     assert_eq!(words("http 502", 0), words("http", 502));
 }
 
-/// What it shows, the relay, its last check, and the state with the time since when.
-type Case<'l> = (
-    &'static str,
-    Registered,
-    Option<&'l Latest>,
-    RelayState,
-    Option<u64>,
-);
-
 #[test]
 fn the_registry_speaks_before_the_last_check() {
     let up = registered("wss://one.example");
@@ -96,7 +87,14 @@ fn the_registry_speaks_before_the_last_check() {
         relay
     };
     let failed = last("fail", "timeout");
-    let cases: [Case; 9] = [
+    type Case<'a> = (
+        &'a str,
+        Registered,
+        Option<&'a Latest>,
+        RelayState,
+        Option<u64>,
+    );
+    let cases: [Case<'_>; 9] = [
         (
             "one failed check",
             up.clone(),

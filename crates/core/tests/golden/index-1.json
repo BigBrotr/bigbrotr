@@ -26,10 +26,6 @@
   "links": {
     "self": "/v1",
     "meta": "/v1/meta",
-    "stats": "/v1/stats",
-    "openapi": "/openapi.json",
-    "docs": "/docs",
-    "problems": "/docs/problems",
-    "methods": "/docs/methods"
+    "openapi": "/openapi.json"
   }
 }

@@ -172,7 +172,7 @@ async fn sitemap(addr: SocketAddr) -> Vec<String> {
     let media = Some("application/xml; charset=utf-8");
     assert_eq!((map.status, map.header("content-type")), (200, media));
     let parts = map.text().split("<loc>http://serve").skip(1);
-    let paths = parts.map(|part| part.split('<').next().unwrap().to_owned());
+    let paths = parts.map(|part| part.split('<').next().unwrap().replace("&amp;", "&"));
     paths.collect()
 }
 
@@ -233,5 +233,6 @@ async fn robots_and_noindex() {
         let answer = get(addr, path).await;
         assert_eq!(answer.header("x-robots-tag"), Some("noindex"), "{path}");
     }
-    assert!(allows(robots, "/eventsource"));
+    let other = get(addr, "/eventsource").await;
+    assert_eq!(other.header("x-robots-tag"), None);
 }
