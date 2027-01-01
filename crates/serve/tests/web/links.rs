@@ -76,8 +76,26 @@ async fn crawl(addr: SocketAddr, is_operator: bool) -> BTreeSet<String> {
     asked
 }
 
-/// The routes that no page links: two forms, and two files that a crawler asks for by their names.
-const UNLINKED: [&str; 4] = ["/go", "/logout", "/robots.txt", "/sitemap.xml"];
+/// The routes that no page links: three forms, and two files that a crawler asks for by their names.
+const UNLINKED: [&str; 5] = ["/go", "/logout", "/robots.txt", "/search", "/sitemap.xml"];
+
+/// The new places: until the old pages leave, nothing leads from those to these.
+const NEW: [&str; 14] = [
+    "/event/{id}",
+    "/event/{id}/relays",
+    "/pubkeys",
+    "/kinds",
+    "/tags",
+    "/statistics",
+    "/installation",
+    "/guide",
+    "/data",
+    "/pubkey/{key}",
+    "/relay/{*url}",
+    "/kind/{number}",
+    "/tag/{name}",
+    "/tag/{name}/{value}",
+];
 
 /// Whether `route`, `/relays/{relay}`, answers `path`, `/relays/wss/r1.example`: the URL of a relay ends at a `-`.
 fn answers(route: &str, path: &str) -> bool {
@@ -104,7 +122,7 @@ async fn every_link(db: &TempDb, is_operator: bool) {
     let asked = crawl(addr, is_operator).await;
     for (route, access) in routes {
         let is_there = match access {
-            _ if UNLINKED.contains(&&*route) => false,
+            _ if UNLINKED.contains(&&*route) || NEW.contains(&&*route) => false,
             RouteAccess::Ops => is_operator,
             // who is logged in has no link to the login
             _ => route != "/login" || !is_operator,

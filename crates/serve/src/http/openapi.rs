@@ -95,33 +95,43 @@ fn name_of(format: &str) -> Option<&str> {
     Some(format.strip_prefix("bigbrotr.")?.split_once('/')?.0)
 }
 
-/// What a place says of its data. Its name is its path: `getEventRelays`.
+/// What a place says of its data. Its name is its path: `readEventRelays`.
 pub(super) fn place<P: Served>() -> Operation {
-    let of_path = P::NAMES.iter().map(|(name, says)| {
-        let parameter = ParameterBuilder::new().name(*name).required(Required::True);
+    let text = || ObjectBuilder::new().schema_type(Type::String);
+    let parameter = |name: &str, says: &str, place: ParameterIn| {
+        let is_path = matches!(place, ParameterIn::Path);
+        let parameter = ParameterBuilder::new().name(name).parameter_in(place);
         parameter
-            .parameter_in(ParameterIn::Path)
-            .description(Some(*says))
-    });
+            .required(if is_path {
+                Required::True
+            } else {
+                Required::False
+            })
+            .description(Some(says))
+            .schema(Some(Schema::from(text().title(Some(name)))))
+            .build()
+    };
+    let of_path = P::NAMES.iter();
+    let of_path = of_path.map(|(name, says)| parameter(name, says, ParameterIn::Path));
     let names = place::parameters::<P>();
-    let of_query = names.iter().map(|name| {
-        let parameter = ParameterBuilder::new().name(name).required(Required::False);
-        let parameter = parameter.parameter_in(ParameterIn::Query);
-        parameter.description(Some(place::says(name)))
-    });
-    let text = || Some(Schema::from(ObjectBuilder::new().schema_type(Type::String)));
-    let parameters = of_path.chain(of_query).map(|of| of.schema(text()).build());
+    let of_query = names.iter();
+    let of_query = of_query.map(|name| parameter(name, place::says(name), ParameterIn::Query));
+    let parameters = of_path.chain(of_query);
+    let example = serde_json::from_str::<Value>(P::EXAMPLE).ok();
     let whole = ContentBuilder::new().schema(Some(Ref::from_schema_name(P::NAME)));
+    let whole = whole.example(example);
     let answer = ResponseBuilder::new()
         .description(P::NAME)
         .content("application/json", whole.build());
-    let answer = ["text/csv", "text/tab-separated-values"]
-        .into_iter()
-        .fold(answer, |answer, media| {
-            answer.content(media, ContentBuilder::new().schema(text()).build())
-        });
+    let answer =
+        ["text/csv", "text/tab-separated-values"]
+            .into_iter()
+            .fold(answer, |answer, media| {
+                let rows = Some(Schema::from(text()));
+                answer.content(media, ContentBuilder::new().schema(rows).build())
+            });
     let words = P::PATH.split('/').filter(|word| !word.starts_with('{'));
-    let id = words.fold("get".to_owned(), |id, word| {
+    let id = words.fold("read".to_owned(), |id, word| {
         let (first, rest) = word.split_at(word.len().min(1));
         id + &first.to_uppercase() + rest
     });
@@ -289,14 +299,19 @@ fn schemas(answers: BTreeMap<&'static str, Value>) -> Map<String, Value> {
     let mut all = Map::new();
     let documents = DOCUMENTS.iter().chain([&config::DOCUMENT]);
     let documents = documents.map(|document| (document.name, Value::from((document.schema)())));
-    for (name, mut schema) in documents.chain(answers) {
-        to_components(&mut schema);
+    let documents = documents.map(|(name, schema)| (name, schema, String::new()));
+    // the types of a place have its name before them: two places can have a type of one name
+    let answers = answers.into_iter();
+    let answers = answers.map(|(name, schema)| (name, schema, format!("{name}.")));
+    for (name, mut schema, of) in documents.chain(answers) {
+        to_components(&mut schema, &of);
         if let Value::Object(schema) = &mut schema {
             // the names of a document that stands alone
             schema.remove("$schema");
             schema.remove("$id");
             if let Some(Value::Object(shared)) = schema.remove("$defs") {
-                all.extend(shared);
+                let shared = shared.into_iter();
+                all.extend(shared.map(|(name, schema)| (of.clone() + &name, schema)));
             }
         }
         all.insert(name.to_owned(), schema);
@@ -304,20 +319,20 @@ fn schemas(answers: BTreeMap<&'static str, Value>) -> Map<String, Value> {
     all
 }
 
-/// Each reference to a type beside the document as one to the components.
-fn to_components(schema: &mut Value) {
+/// Each reference to a type beside the document as one to the components, `of` before its name.
+fn to_components(schema: &mut Value, of: &str) {
     match schema {
         Value::Object(object) => {
             for (key, value) in object {
                 match value.as_str().and_then(|to| to.strip_prefix("#/$defs/")) {
                     Some(shared) if key == "$ref" => {
-                        *value = Value::from(format!("#/components/schemas/{shared}"));
+                        *value = Value::from(format!("#/components/schemas/{of}{shared}"));
                     }
-                    _ => to_components(value),
+                    _ => to_components(value, of),
                 }
             }
         }
-        Value::Array(list) => list.iter_mut().for_each(to_components),
+        Value::Array(list) => list.iter_mut().for_each(|value| to_components(value, of)),
         _ => {}
     }
 }
