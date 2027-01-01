@@ -542,7 +542,7 @@ async fn proofs_on_an_empty_host() {
             &second,
             Trust::Damaged,
             shared,
-            &["the PostgreSQL table relay"],
+            &["the PostgreSQL table relay_url"],
             false,
         ),
         line(&first, Trust::Proven, parts, &[], true),
