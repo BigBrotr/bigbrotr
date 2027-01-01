@@ -5,9 +5,10 @@
 use std::error::Error as StdError;
 use std::fmt;
 use std::io::{self, ErrorKind};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use tokio::sync::OnceCell;
+use tokio::sync::Mutex;
 use tokio_postgres::config::Host;
 
 use crate::problem::{clickhouse_answered, postgres_answered};
@@ -30,7 +31,7 @@ const NOW_WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(1)
 pub(crate) const ANSWER: Duration = Duration::from_secs(30);
 
 /// An engine that took no connection in any try.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Unreachable {
     pub engine: Engine,
     pub address: String,
@@ -101,13 +102,15 @@ impl Patience {
     }
 }
 
-/// The first contact of a store with ClickHouse: who sends the first statement makes it, and the others wait for it. One
-/// that fails is made again by the next statement.
+/// The first contact of a store with ClickHouse: who sends the first statement makes it, and who comes meanwhile gets what
+/// it gives: a hundred statements wait for a dead engine as long as one. The next statement after one that failed tries
+/// again.
 #[derive(Debug)]
 pub(crate) struct First {
     address: String,
     patience: Patience,
-    made: OnceCell<()>,
+    made: OnceLock<()>,
+    failed: Mutex<Option<(Instant, Unreachable)>>,
 }
 
 impl First {
@@ -115,7 +118,8 @@ impl First {
         First {
             address,
             patience,
-            made: OnceCell::new(),
+            made: OnceLock::new(),
+            failed: Mutex::default(),
         }
     }
 
@@ -124,6 +128,18 @@ impl First {
         &self,
         ch: &clickhouse::Client,
     ) -> Result<(), clickhouse::error::Error> {
+        if self.made.get().is_some() {
+            return Ok(());
+        }
+        let asked = Instant::now();
+        let mut failed = self.failed.lock().await;
+        if self.made.get().is_some() {
+            return Ok(());
+        }
+        let unreachable = |why| Err(clickhouse::error::Error::Network(Box::new(why)));
+        if let Some((_, why)) = failed.as_ref().filter(|(at, _)| *at > asked) {
+            return unreachable(why.clone());
+        }
         // The client connects at the first request: this one fails at once on a wrong address, user or database.
         let asks = || async {
             let answer = tokio::time::timeout(ANSWER, crate::answers(ch)).await;
@@ -131,11 +147,16 @@ impl First {
             answer.map_err(silent).flatten()
         };
         let address = || self.address.clone();
-        let contact = || self.patience.first(Engine::ClickHouse, address, asks);
-        let made = self.made.get_or_try_init(contact).await;
-        match made {
-            Ok(()) => Ok(()),
-            Err(Error::Unreachable(why)) => Err(clickhouse::error::Error::Network(why)),
+        let contact = self.patience.first(Engine::ClickHouse, address, asks);
+        match contact.await {
+            Ok(()) => {
+                let _ = self.made.set(());
+                Ok(())
+            }
+            Err(Error::Unreachable(why)) => {
+                *failed = Some((Instant::now(), (*why).clone()));
+                unreachable(*why)
+            }
             Err(Error::ClickHouse { source, .. }) => Err(source),
             Err(e) => Err(clickhouse::error::Error::Other(Box::new(e))),
         }
@@ -290,6 +311,9 @@ pub(crate) fn postgres_address(config: &tokio_postgres::Config) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
     fn closed(kind: ErrorKind) -> Error {
@@ -297,6 +321,31 @@ mod tests {
         Error::ClickHouse {
             at: "connect".into(),
             source: clickhouse::error::Error::Network(under),
+        }
+    }
+
+    // Property: the statements that come while the first contact is tried share what it gives, and the next one tries again.
+    // Source of truth: the connections that a port counts, which closes each.
+    #[tokio::test]
+    async fn statements_share_the_first_contact() {
+        let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", port.local_addr().unwrap());
+        let seen = Arc::new(AtomicUsize::new(0));
+        let counts = Arc::clone(&seen);
+        tokio::spawn(async move {
+            while port.accept().await.is_ok() {
+                counts.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let ch = clickhouse::Client::default().with_url(&url);
+        let first = First::new(url, Patience::Once);
+        for tries in 1..=2 {
+            let (a, b, c) = tokio::join!(first.with(&ch), first.with(&ch), first.with(&ch));
+            for answer in [a, b, c] {
+                let e = Error::of_clickhouse("connect".to_owned(), answer.unwrap_err());
+                assert!(matches!(e, Error::Unreachable(_)), "{e}");
+            }
+            assert_eq!(seen.load(Ordering::SeqCst), tries);
         }
     }
 

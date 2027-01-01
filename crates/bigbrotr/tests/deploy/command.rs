@@ -72,6 +72,9 @@ fn the_command_and_its_containers() {
     cases.run("a_project_of_another_folder", || {
         a_project_of_another_folder(&stack);
     });
+    cases.run("the_roles_start_before_their_engines", || {
+        the_roles_start_before_their_engines(&stack);
+    });
 }
 
 /// Property: a container has the secrets of its service and no other one, each a file that its owner alone can open, and
@@ -421,4 +424,43 @@ fn a_project_of_another_folder(stack: &Stack) {
     let made = fs::read_to_string(other.join(Path::new("compose.yaml"))).unwrap();
     assert!(made.contains(&format!("\nname: {project}2\n")), "{made}");
     assert_eq!(stack.container("reader"), before);
+}
+
+/// Property: serve gives the page that says what is wrong as soon as PostgreSQL is there, and stays; and when ClickHouse is
+/// back each role goes on by itself. Source of truth: a browser of this host, and Docker.
+fn the_roles_start_before_their_engines(stack: &Stack) {
+    let compose = |args: &[&str]| text(&stack.compose(args), args[0]);
+    let roles = ["collect", "census", "maintain", "serve"];
+    let engines = ["clickhouse", "postgres"];
+    let shell = |line: &str| {
+        let out = stack.command("sh", &["-c", line]).output().unwrap();
+        text(&out, line)
+    };
+    let link = shell("./bigbrotr login-link | grep -o 'http://[^ ]*' | head -n 1");
+    shell(&format!(
+        "curl -fsSL -c cookies -o page \"{}\"",
+        link.trim()
+    ));
+    let (site, _) = link.split_once("/login").unwrap();
+    let wait = "--retry 120 --retry-delay 1 --retry-all-errors";
+    let page = format!("curl -fsS -b cookies {wait} {site}/installation");
+    let is_away = || shell(&page).contains("Database of the events");
+    let restarts = || stack.inspect("serve")["RestartCount"].clone();
+    assert!(!is_away());
+
+    compose(&[&["stop"][..], &roles, &engines].concat());
+    // `start` would start ClickHouse too, before PostgreSQL.
+    let alone = |services: &[&str]| compose(&[&["up", "-d", "--no-deps"][..], services].concat());
+    alone(&roles);
+    alone(&["postgres"]);
+    assert!(is_away());
+    let before = restarts();
+    compose(&["start", "clickhouse"]);
+    for role in roles {
+        until(&format!("{role} is healthy"), || {
+            stack.inspect(role)["State"]["Health"]["Status"] == "healthy"
+        });
+    }
+    until("the page has the record again", || !is_away());
+    assert_eq!(restarts(), before);
 }

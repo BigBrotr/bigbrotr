@@ -492,32 +492,41 @@ async fn serve_starts_and_stops() {
     }
 }
 
-/// Property: a serve that runs goes on without ClickHouse: its page and its API say how the installation is, by PostgreSQL
-/// alone, and that the database of the events does not answer; once it answers again, so does the page. Source of truth: a
-/// proxy that this test turns off.
+/// Property: a serve that finds no ClickHouse at its start, and one that loses it later, shows how the installation is, by
+/// PostgreSQL alone, and says that the database of the events did not answer in time; once it answers, so does the page, and the
+/// schema lock is held. Source of truth: a proxy that this test turns on and off.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_installation_is_shown_without_clickhouse() {
     let db = TempDb::new().await;
     record::governor(&db).await;
     let proxy = Proxy::to(db.clickhouse_addr().to_owned()).await;
-    let (_folder, mut env) = installed(&db, "").await;
+    let (_folder, mut env) = installed(&db, "access = \"public\"").await;
     for (name, url) in &mut env {
         if *name == "BIGBROTR_CLICKHOUSE_URL" {
             *url = url.replace(db.clickhouse_addr(), &proxy.addr.to_string());
         }
     }
-    let (_role, addr, _) = serving(&env).await;
+    proxy.set(false);
+    let (role, addr, _) = serving(&env).await;
     let bearer = format!("Authorization: Bearer {}", ops());
-    for is_up in [true, false, true] {
+    for is_up in [false, true, false, true] {
         proxy.set(is_up);
         let (status, _, body) = page(addr, "/v1/installation", &[&bearer]);
         assert_eq!(status, 200, "{body}");
         let doc: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(doc["record_answers"], is_up, "{body}");
         assert_eq!(doc["disk"]["free"], 900_000_000_000_u64);
-        let (status, _, html) = page(addr, "/installation", &[&bearer]);
-        assert_eq!((status, html.contains("does not answer")), (200, !is_up));
+        // of a visitor too
+        let (status, _, html) = page(addr, "/installation", &[]);
+        assert_eq!(
+            (status, html.contains("did not answer in time")),
+            (200, !is_up)
+        );
     }
+    wait_until("serve takes the lock", &role, || async {
+        locks(&db).await == 1
+    })
+    .await;
 }
 
 /// Property: `login-link` prints the link of a serve that runs, and the link logs in, in each access mode, with a seed list or
@@ -892,6 +901,14 @@ async fn serve_warns_what_stands_open() {
     }
 }
 
+/// How many schema locks a serve holds on `db`.
+async fn locks(db: &TempDb) -> i64 {
+    let sql = "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'advisory' \
+               AND l.mode = 'ShareLock' AND l.granted AND a.application_name = 'bigbrotr serve' AND l.database = \
+               (SELECT oid FROM pg_database WHERE datname = current_database())";
+    db.postgres().query_one(sql, &[]).await.unwrap().get(0)
+}
+
 /// Property: while serve runs it holds the schema lock under its name; an announced migration takes the lock from it, and it
 /// answers on and stays ready. On the database of a later release it exits 2. Source of truth: docs/spec/deploy.md#upgrade
 /// (the start table, steps 1 and 2) and #ready.
@@ -900,19 +917,7 @@ async fn serve_and_the_schema() {
     let db = TempDb::new().await;
     let (folder, env) = installed(&db, "").await;
     let (role, addr, _) = serving(&env).await;
-    let held = async || {
-        db.postgres()
-            .query_one(
-                "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'advisory' \
-                 AND l.mode = 'ShareLock' AND l.granted AND a.application_name = 'bigbrotr serve' AND l.database = \
-                 (SELECT oid FROM pg_database WHERE datname = current_database())",
-                &[],
-            )
-            .await
-            .unwrap()
-            .get::<_, i64>(0)
-    };
-    assert_eq!(held().await, 1);
+    assert_eq!(locks(&db).await, 1);
     // A `migrate` that waits (step 1): its row, and its key "bbmigrat" held by a session that began before the row.
     db.postgres()
         .batch_execute(
@@ -922,7 +927,7 @@ async fn serve_and_the_schema() {
         .await
         .unwrap();
     wait_until("serve lets the lock go", &role, || async {
-        held().await == 0
+        locks(&db).await == 0
     })
     .await;
     assert_eq!(status_of(addr, "/openapi.json", &ops()), 200);
@@ -933,7 +938,7 @@ async fn serve_and_the_schema() {
         .await
         .unwrap();
     wait_until("serve takes the lock again", &role, || async {
-        held().await == 1
+        locks(&db).await == 1
     })
     .await;
     let (status, log) = role.term().await;

@@ -521,7 +521,7 @@ impl Store {
         Store::reach(&ch, &pg, Patience::Now).await
     }
 
-    /// `connect`, as the ClickHouse user `user` with `password` in place of the one of the URL: a role with a second
+    /// `connect_now`, as the ClickHouse user `user` with `password` in place of the one of the URL: a role with a second
     /// user takes its password from a secret file (docs/spec/deploy.md#secrets).
     pub async fn connect_as(
         clickhouse_url: &str,
@@ -535,7 +535,7 @@ impl Store {
             password: password.to_owned(),
             ..ch
         };
-        Store::reach(&ch, &pg, Patience::Command).await
+        Store::reach(&ch, &pg, Patience::Now).await
     }
 
     async fn reach(

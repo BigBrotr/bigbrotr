@@ -156,23 +156,29 @@ async fn run(
     let mut signals = Signals::new()
         .map_err(|e| Failure::internal("the signal handlers do not start".into(), e.to_string()))?;
     let begun = async {
+        // How the installation is, is asked when an engine is down: PostgreSQL has the answer, so serve listens without
+        // ClickHouse, and `hold` takes the lock when it is back.
         let failed = |e: Error| Failure::store(&e);
-        let store = Store::connect(ch, pg).await.map_err(failed)?;
+        let store = Store::connect_now(ch, pg).await.map_err(failed)?;
         let store = Arc::new(store.with_metrics(&of_store));
-        let lock = schema(&store, ROLE).await.map_err(failed)?;
-        let reads = Store::connect(ch, pg).await.map_err(failed)?;
+        let lock = unless_away(schema(&store, ROLE).await).map_err(failed)?;
+        let is_there = lock.is_some();
+        if !is_there {
+            tracing::warn!("ClickHouse does not answer: serve opens without the record");
+        }
+        let reads = Store::connect_now(ch, pg).await.map_err(failed)?;
         let reads = reads.with_metrics(&of_store).ending_dropped_reads();
-        let operator = readers(reads, Places::operator, pg, config).await?;
+        let operator = readers(reads, Places::operator, pg, config, is_there).await?;
         let visitors = match &secrets.public {
             None => None,
             Some(password) => {
-                let store = async {
-                    let store = Store::connect_as(ch, pg, PUBLIC_USER, password).await?;
-                    store.with_clickhouse().await
-                };
-                let store = store.await.map_err(|e| public_user(&e))?;
+                let store = Store::connect_as(ch, pg, PUBLIC_USER, password).await;
+                let store = store.map_err(|e| public_user(&e))?;
+                if is_there {
+                    unless_away(store.clickhouse_answers().await).map_err(|e| public_user(&e))?;
+                }
                 let store = store.with_metrics(&of_store);
-                Some(readers(store, Places::visitors, pg, config).await?)
+                Some(readers(store, Places::visitors, pg, config, is_there).await?)
             }
         };
         let installation = installation(start, pg).await?;
@@ -275,15 +281,31 @@ async fn run(
     Ok(how)
 }
 
+/// `None`: ClickHouse takes no connection now.
+fn unless_away<T>(answer: Result<T, Error>) -> Result<Option<T>, Error> {
+    match answer {
+        Ok(answer) => Ok(Some(answer)),
+        Err(Error::Unreachable(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// The query core on `store`, in the places that `of` gives on its login, and as many slots for requests: one that finds
-/// none waits in the queue of serve, never at the engine (docs/spec/api.md#public-slots).
+/// none waits in the queue of serve, never at the engine (docs/spec/api.md#public-slots). When ClickHouse is not there to
+/// say what the login takes, it is the number of a login with no limit: the engine refuses what is too much, and the client
+/// asks again.
 async fn readers(
     store: Store,
     of: fn(usize) -> Places,
     pg: &str,
     config: &Settings,
+    is_there: bool,
 ) -> Result<(Query, usize), Failure> {
-    let most = store.login_most().await.map_err(|e| Failure::store(&e))?;
+    let most = match is_there {
+        true => unless_away(store.login_most().await).map_err(|e| Failure::store(&e))?,
+        false => None,
+    };
+    let most = most.flatten();
     let places = of(most.unwrap_or(UNLIMITED));
     let core = read::on(store.with_places(places), pg, config).await;
     Ok((core.map_err(|e| Failure::read(&e))?, places.most))
@@ -422,28 +444,29 @@ fn say(config: &Settings, tokens: &str, addr: SocketAddr, edge: bool) {
 /// applies; the pages answer on, for serve writes nothing but its status row; and once the migration is over the lock is taken again. An
 /// engine that goes away ends no serve: the requests say so, and the lock comes back with the engine. It ends only
 /// with the error of a schema that this binary does not know.
-async fn hold(store: &Store, mut lock: SchemaLock) -> Error {
+async fn hold(store: &Store, mut lock: Option<SchemaLock>) -> Error {
+    let mut every = tokio::time::interval(TICK);
     loop {
-        let mut every = tokio::time::interval(TICK);
-        loop {
-            tokio::select! {
-                () = lock.lost() => break,
-                _ = every.tick() => if !matches!(lock.announced().await, Ok(None)) {
-                    break;
-                },
-            }
-        }
-        // A lock that was lost is released already.
-        let _ = lock.release().await;
-        lock = loop {
-            match schema(store, ROLE).await {
-                Ok(lock) => break lock,
-                Err(e) if e.exit_code() == 2 => return e,
-                Err(e) => {
-                    tracing::warn!(error = %e.cause(), "serve has no schema lock; tried again at the next tick")
+        if let Some(held) = lock {
+            loop {
+                tokio::select! {
+                    () = held.lost() => break,
+                    _ = every.tick() => if !matches!(held.announced().await, Ok(None)) {
+                        break;
+                    },
                 }
             }
-            every.tick().await;
+            // A lock that was lost is released already.
+            let _ = held.release().await;
+        }
+        lock = match schema(store, ROLE).await {
+            Ok(held) => Some(held),
+            Err(e) if e.exit_code() == 2 => return e,
+            Err(e) => {
+                tracing::warn!(error = %e.cause(), "serve has no schema lock; tried again at the next tick");
+                every.tick().await;
+                None
+            }
         };
     }
 }
