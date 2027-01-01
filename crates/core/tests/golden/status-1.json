@@ -223,6 +223,12 @@
   "backup": {
     "target": "s3",
     "last_ok_ms": 1815014400000,
+    "held": {
+      "events": 812440118,
+      "held": 812440118,
+      "to_ms": 1814918400000
+    },
+    "stopped_by": null,
     "restored_copies": null
   },
   "notify": {

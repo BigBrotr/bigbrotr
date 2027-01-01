@@ -19,9 +19,11 @@ use bigbrotr_core::time::Date;
 pub use self::back::{Checked, Mended, Restore, check};
 pub use self::here::{COPIED, COPIES, COPIES_MOUNTED, files, target, target_of, url};
 pub use self::list::What;
-pub use self::out::{at_once as now, new_target};
+pub use self::out::{Due, at_once as now, new_target};
 pub use self::place::{Address, FILE_MOUNT, Target};
-pub use self::told::{Nights, RestorePlan, Restoring, Standing, nights, restoring, standing};
+pub use self::told::{
+    Nights, RestorePlan, Restoring, Standing, ended, nights, restoring, standing,
+};
 use crate::pg::Again;
 use crate::pg::lock::{JobLock, Key};
 use crate::tables::{Saved, TABLES};
@@ -65,7 +67,7 @@ pub async fn state(
 
 /// The months and counts that are still to save on the day `today`, in this order: those that would not come back whole, and
 /// then the oldest copies. What was saved is not in the next answer.
-pub async fn due(store: &Store, target: &Target, today: Date) -> Result<Vec<What>, Error> {
+pub async fn due(store: &Store, target: &Target, today: Date) -> Result<Due, Error> {
     out::due(store, target, today).await
 }
 

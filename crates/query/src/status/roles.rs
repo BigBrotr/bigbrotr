@@ -234,7 +234,15 @@ pub(super) fn first_row_comes(rows: &Rows, writer: Service, now_ms: i64) -> bool
 /// Every role that the file runs as the rules and `status` judge it at `now_ms`: collect from its
 /// part of the `governor` row, the others from `role_status`. A collect with no part and no session never started, but on
 /// tables that are new it is on its way.
+///
+/// While a restore goes on, collect and the census wait for its end and give no sign.
 pub fn roles(rows: &Rows, runs: Runs, collect: Option<&Collect>, now_ms: i64) -> Vec<RoleRow> {
+    let writes = rows.copies.back.is_none();
+    let runs = Runs {
+        collect: runs.collect && writes,
+        census: runs.census && writes,
+        ..runs
+    };
     // The number of an epoch is the ms of its seal.
     let old = |e: &Option<i64>| e.is_some_and(|e| now_ms.saturating_sub(e) > STALE_MS);
     let held = rows.open_epoch.both().into_iter().any(old);

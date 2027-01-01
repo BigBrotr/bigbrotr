@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::cli::{BackupArgs, BackupCmd, Failure, Out, Style};
 use crate::date::{self, Date};
 use crate::login::User;
-use crate::render::form::{bytes, counted, few};
+use crate::render::form::{bytes, count, counted, few, minute};
 
 /// `bigbrotr.backup/1`: what is saved of this installation.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -136,6 +136,16 @@ pub(crate) fn line(name: &str, text: &str) -> String {
 
 fn standing_text(s: &Standing, style: &Style) -> String {
     let mut text = line("target", &format!("{}, as {}", s.target, s.installation));
+    if let Some((of, came)) = s.restored.and_then(|of| Some((of, of.came?))) {
+        let came = counted(style, came, "event", "events");
+        let had = of.events.map_or_else(String::new, |had| {
+            format!(
+                ", of the {} that the old installation had",
+                count(style, had)
+            )
+        });
+        text += &line("restored", &format!("{}: {came} came back{had}", of.night));
+    }
     let Some(newest) = s.nights.first() else {
         return text + &line("nights", "none saved yet: bigbrotr backup now");
     };
@@ -148,16 +158,21 @@ fn standing_text(s: &Standing, style: &Style) -> String {
             |oldest| format!("{newest}, back to {oldest} ({nights})"),
         ),
     );
-    let since = s
-        .oldest
-        .map_or_else(String::new, |day| format!(", the oldest of {day}"));
     text += &line(
-        "months",
-        &format!(
-            "{} of {} have a copy of their own{since}",
-            s.saved, s.months
+        "events",
+        &held_words(
+            style,
+            s.held,
+            s.events,
+            &format!("{} UTC", minute(s.held_to_ms)),
         ),
     );
+    if let Some(day) = s.oldest {
+        text += &line(
+            "oldest",
+            &format!("a copy of {day}: what was removed since can still be in it"),
+        );
+    }
     if !s.lost.is_empty() {
         let days = few(s.lost.iter().map(|day| day.to_string()), 5);
         text += &line(
@@ -176,6 +191,13 @@ fn standing_text(s: &Standing, style: &Style) -> String {
             counted(style, s.files, "file", "files")
         ),
     )
+}
+
+/// What the copies hold, for `backup` and for `status`. `to`: the time before which everything is in them.
+pub(crate) fn held_words(style: &Style, held: u64, events: u64, to: &str) -> String {
+    let of = counted(style, events, "event", "events");
+    let held = count(style, held);
+    format!("{held} of {of} are in the copies, with all that came before {to}")
 }
 
 fn check_text(doc: &CheckDoc, style: &Style) -> String {

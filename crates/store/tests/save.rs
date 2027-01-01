@@ -22,7 +22,8 @@ use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::door::{self, What};
-use bigbrotr_store::save::{self, Mended, Month, Restore, Target};
+use bigbrotr_store::pg::rows::installation;
+use bigbrotr_store::save::{self, Due, Mended, Month, Restore, Target};
 use bigbrotr_store::tables::{Saved, TABLES};
 use bigbrotr_store::testkit::{self, Manual, TempDb, object_store};
 use bigbrotr_store::upkeep::{Turn, Waits};
@@ -244,7 +245,11 @@ async fn night(store: &Store, target: &Target, days: &[Date]) -> Result<Turn, Er
     if turn != Turn::Done {
         return Ok(turn);
     }
-    for what in save::due(store, target, today()).await? {
+    let due = match save::due(store, target, today()).await? {
+        Due::These(these) => these,
+        Due::Waits(why) => return Ok(Turn::Waits(why)),
+    };
+    for what in due {
         let turn = save::anew(store, target, what).await?;
         if turn != Turn::Done {
             return Ok(turn);
@@ -329,12 +334,8 @@ async fn a_night_that_is_stopped_anywhere_saves_all() {
     }
     let checked = save::check(db.store(), &target).await.unwrap();
     assert_eq!(checked.damaged, [""; 0]);
-    assert!(
-        save::due(db.store(), &target, today())
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    let due = save::due(db.store(), &target, today()).await;
+    assert_eq!(due.unwrap(), Due::These(Vec::new()));
 
     // Only the state is new, and the days go, as every month was saved after them.
     let stays = |path: &String| !path.contains("/state/") && !path.contains("/days/");
@@ -385,8 +386,8 @@ async fn nothing_goes_to_a_wrong_target() {
 }
 
 // Property: when ClickHouse lost its disk and began again, no copy of the record before is touched, whatever came in since, by
-// the worker and by a person; and who wants to go on with it has the new one saved beside the old one, which comes back whole.
-// Source of truth: every byte at the target, and the sums of the old record.
+// the worker and by a person, and it comes back whole. Source of truth: every byte at the target, and the sums of the old
+// record.
 #[tokio::test]
 async fn a_record_that_lost_its_disk_eats_no_copy() {
     let days = [2, 1].map(|n| today().days_ago(n));
@@ -428,6 +429,9 @@ async fn a_record_that_lost_its_disk_eats_no_copy() {
         save::now(&began_again, &target, Vec::new(), false, |_| ())
             .await
             .map(drop),
+        save::now(&began_again, &target, Vec::new(), true, |_| ())
+            .await
+            .map(drop),
     ] {
         let Err(Error::BackupRefused { reason, fix }) = saved else {
             panic!("{saved:?}");
@@ -436,23 +440,11 @@ async fn a_record_that_lost_its_disk_eats_no_copy() {
             reason.contains("not on the disk that was saved"),
             "{reason}"
         );
-        assert!(
-            fix.contains("init --restore") && fix.contains("backup now --all"),
-            "{fix}"
-        );
+        assert!(fix.contains("init --restore"), "{fix}");
     }
     assert!(folder.contents() == before);
-
-    let all = save::now(&began_again, &target, Vec::new(), true, |_| ()).await;
-    assert_eq!(all.unwrap(), today());
-    assert_eq!(night(&began_again, &target, &[]).await.unwrap(), Turn::Done);
-    let after = folder.contents();
-    assert!(
-        before
-            .iter()
-            .all(|(path, bytes)| after.get(path) == Some(bytes))
-    );
-    assert_eq!(save::nights(&target).await.unwrap().len(), 2);
+    let state = installation::saved_at(db.postgres()).await.unwrap();
+    assert!(state.is_some(), "it still knows its target");
 
     let back = TempDb::new().await;
     let found = Restore::find(back.store(), &target, &old[0].installation, None).await;
@@ -487,9 +479,10 @@ async fn a_damaged_copy_is_found_and_made_again() {
     std::fs::write(folder.0.join(&file), bytes).unwrap();
     let checked = save::check(db.store(), &target).await.unwrap();
     assert_eq!(checked.damaged, [file]);
-    assert_eq!(
-        save::due(db.store(), &target, today()).await.unwrap().len(),
-        1
+    let due = save::due(db.store(), &target, today()).await.unwrap();
+    assert!(
+        matches!(&due, Due::These(these) if these.len() == 1),
+        "{due:?}"
     );
     assert_eq!(night(db.store(), &target, &days).await.unwrap(), Turn::Done);
     let checked = save::check(db.store(), &target).await.unwrap();
@@ -764,8 +757,9 @@ async fn removes(store: &Store) -> Turn {
     }
 }
 
-/// A night of the worker: a day is saved, and leaves the tray when nothing needs it. The days that stay.
-async fn worker_night(db: &TempDb, target: &Target) -> Vec<Date> {
+/// A night of the worker: a day is saved, and leaves the tray when nothing needs it. The days that stay, and what the months
+/// wait for.
+async fn worker_night(db: &TempDb, target: &Target) -> (Vec<Date>, Turn) {
     let (store, mut stay) = (db.store(), Vec::new());
     for day in door::days(store).await.unwrap() {
         assert_eq!(save::day(store, target, day).await.unwrap(), Turn::Done);
@@ -773,22 +767,22 @@ async fn worker_night(db: &TempDb, target: &Target) -> Vec<Date> {
             stay.push(day);
         }
     }
-    assert_eq!(night(store, target, &[]).await.unwrap(), Turn::Done);
-    stay
+    (stay, night(store, target, &[]).await.unwrap())
 }
 
 // Property: what a person removed is not there after a restore, wherever its work stood in the night that comes back: an import
 // that was saved with its copies and then undone; one whose events waited for the next start of collect when their day was
 // saved; and a pubkey. What collect has too is there, whole, and the number of the events that came is without those of the
-// imports. Once the events of an import are gone its day is saved without them. Source of truth: the events that were
-// written here.
+// imports. No backup has ended while an import is undone, and once its events are gone its day is saved without them. Source of
+// truth: the events that were written here.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_was_removed_is_not_there_after_a_restore() {
     let (db, days) = (installation(&[]).await, [2, 1].map(|n| today().days_ago(n)));
     let folder = Folder::new(&db, "a");
     let target = folder.target();
     let (first, old) = a_day_with_an_import(&db, 0, days[0]).await;
-    assert_eq!(worker_night(&db, &target).await, []);
+    let all = (Vec::new(), Turn::Done);
+    assert_eq!(worker_night(&db, &target).await, all);
     let installation = was_yesterday(&db, &folder).await;
     let pubkey: PubKey = old[0].pubkey;
     for what in [What::Import(first), What::Pubkey(pubkey)] {
@@ -801,7 +795,16 @@ async fn what_was_removed_is_not_there_after_a_restore() {
     collect.complete_journal().await.unwrap();
     door::ask(db.store(), What::Import(second)).await.unwrap();
     assert_eq!(removes(db.store()).await, Turn::Waits(Waits::CollectStart));
-    assert_eq!(worker_night(&db, &target).await, [days[1]]);
+    let waits = (vec![days[1]], Turn::Waits(Waits::Undo));
+    assert_eq!(worker_night(&db, &target).await, waits);
+    // So no backup has ended, and a person who asks for one hears it.
+    let now = save::now(db.store(), &target, Vec::new(), false, |_| ()).await;
+    assert!(
+        matches!(&now, Err(Error::BackupFailed { detail, .. }) if detail.contains("the months wait")),
+        "{now:?}"
+    );
+    let ended = installation::ended_at(db.postgres()).await.unwrap();
+    assert_eq!(ended, None);
 
     let there = TempDb::new().await;
     let found = Restore::find(there.store(), &target, &installation, None).await;
@@ -823,7 +826,7 @@ async fn what_was_removed_is_not_there_after_a_restore() {
     let before = of_day();
     drop(collect);
     assert_eq!(removes(db.store()).await, Turn::Done);
-    assert_eq!(worker_night(&db, &target).await, []);
+    assert_eq!(worker_night(&db, &target).await, all);
     assert_eq!(of_day(), before - 1);
 }
 
@@ -1064,6 +1067,17 @@ async fn a_backup_of_now_has_all_that_came_in_today() {
     }
     assert_eq!(db.not_in_the_tray(today()).await, []);
     assert_eq!(record(&db).await, before);
+
+    // What is removed after it is in the copy, and what came after it is not.
+    door::ask(db.store(), What::Pubkey(old.pubkey))
+        .await
+        .unwrap();
+    assert_eq!(removes(db.store()).await, Turn::Done);
+    let left = record(&db).await["events"].0;
+    collect_and_an_import(&db, 1, at).await;
+    let standing = save::standing(db.store(), &folder.target()).await.unwrap();
+    assert!(left < 34 && standing.events > left, "{standing:?}");
+    assert_eq!(standing.held, left);
 }
 
 // Property: a month of which the engine lost a part is whole again, from its own copy and the days since or the tray; also one
@@ -1249,6 +1263,12 @@ async fn what_a_damaged_copy_lacks_is_told() {
         all.db.name()
     );
     assert_eq!(after["copy_changes"].0, number(&db, &stays).await);
+    let standing = save::standing(db.store(), &all.folder.target()).await;
+    let restored = standing.unwrap().restored.unwrap();
+    assert_eq!(
+        (restored.events, restored.came),
+        (Some(all.today["events"].0), Some(after["events"].0))
+    );
 }
 
 // Property: an older good copy takes the place of one that is damaged, of a month and of a whole night, and then nothing is
@@ -1340,7 +1360,8 @@ async fn a_target_that_goes_away_in_a_restore_is_waited_for() {
 }
 
 // Property: an object store does all that a folder does: a night goes there, `backup` and `restore` say what is there, and a new
-// installation gets it back. Source of truth: what the record had, and the nights and months of it.
+// installation gets it back. What came since is not in the copies, and nobody says that it is. Source of truth: what the record
+// had, and the nights and months of it.
 #[tokio::test]
 async fn an_object_store_is_a_target_too() {
     let days = [2, 1].map(|n| today().days_ago(n));
@@ -1350,7 +1371,9 @@ async fn an_object_store_is_a_target_too() {
     assert_eq!(night(of.store(), &target, &days).await.unwrap(), Turn::Done);
 
     let seen = save::standing(of.store(), &target).await.unwrap();
-    assert_eq!((seen.months, seen.saved), (4, 4), "{seen:?}");
+    let all = had["events"].0;
+    assert_eq!((seen.events, seen.held), (all, all), "{seen:?}");
+    assert_eq!(seen.held_to_ms, today().start_ms());
     assert_eq!((seen.nights, seen.oldest), (vec![today()], Some(today())));
     assert!(seen.lost.is_empty() && seen.damaged.is_empty() && seen.bytes > 0);
 

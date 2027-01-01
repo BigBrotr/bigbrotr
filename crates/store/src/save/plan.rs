@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::time::Date;
 
+use super::Month;
 use super::list::{Copy, Shelf, Stamp, What};
 
 /// In so many nights each copy is made anew: so long a removed pubkey stays in them, and so old can the last look at a file
@@ -184,6 +185,51 @@ impl Needs {
             .copied()
             .collect()
     }
+}
+
+/// How many of the events the copies hold, and the time before which they hold all that was stored. `stored`: how many events
+/// came on which day into which partition. `wrote`: the days on which the record got rows of any kind. `all`: its months.
+/// `open`: the time of the copy of the day `today`, which is not over, and how many of its events are in it. An event that was
+/// on its way at midnight is in the copy of the day after, and counts here with the day before.
+pub(super) fn held(
+    shelf: &Shelf,
+    all: &BTreeSet<What>,
+    stored: &[(u32, Date, u64)],
+    wrote: &BTreeSet<Date>,
+    today: Date,
+    open: Option<(Stamp, u64)>,
+) -> (u64, Stamp) {
+    let is_over = |day: Date| {
+        let after = |at: Stamp, copy| copy == Copy::Whole && at.day > day;
+        shelf.newest(What::Day(day), after).is_some()
+    };
+    let of_month = |partition| {
+        let month = Month {
+            table: "events",
+            partition,
+        };
+        shelf.whole(What::Month(month))
+    };
+    let (mut events, mut of_today) = (0, 0);
+    for &(partition, day, n) in stored {
+        if day >= today {
+            of_today += n;
+        } else if is_over(day) || of_month(partition).is_some_and(|at| at.day > day) {
+            events += n;
+        }
+    }
+    let begun = needed(shelf, all);
+    let first = wrote.range(..today).find(|day| {
+        let is_in_months = begun.is_some_and(|begun| begun > **day);
+        !is_in_months && !is_over(**day)
+    });
+    let to = match (first, open) {
+        (Some(day), _) => Stamp::begin(*day),
+        (None, Some((at, _))) => at,
+        (None, None) => Stamp::begin(today),
+    };
+    let of_today = open.map_or(0, |(_, n)| n.min(of_today));
+    (events + of_today, to)
 }
 
 #[cfg(test)]

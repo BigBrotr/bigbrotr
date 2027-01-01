@@ -154,14 +154,9 @@ async fn run(
         }
     };
     let url = save::url();
-    let target = match save::target(machine::disk_folder().as_deref()) {
-        Ok(target) => target,
-        Err(e) => {
-            // A target that cannot be used stops no role: `BackupLate` says that nothing is saved.
-            tracing::error!(error = %e, "nothing is saved: the target of the backups cannot be used");
-            None
-        }
-    };
+    // A target that cannot be used stops no role: `status` says that nothing is saved, and why.
+    let target = save::target(machine::disk_folder().as_deref());
+    let target = target.map_err(|e| e.to_string()).transpose();
     let checked = crate::for_store(config, fit);
     let rank = ranking(config, fit, secret, machine::cores());
     let mut m = Maintain {

@@ -5,7 +5,7 @@ use std::pin::pin;
 use std::time::Duration;
 
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::pg::rows::installation::{self, LastSaved};
+use bigbrotr_store::pg::rows::installation::{self, Backup, Copies, Held, LastSaved};
 use bigbrotr_store::pg::rows::status_hour::{Hour, Reading, growth};
 use bigbrotr_store::testkit::TempDb;
 
@@ -32,9 +32,10 @@ async fn read_only(db: &TempDb) -> Coordination {
     Coordination::connect(&url).await.unwrap()
 }
 
-// Property: before the first state was saved, the time counts from when a maintain first saw a target, also of a maintain
-// that started again; a time that a clock ahead wrote becomes that of the call. From the first state on it is the time of
-// the state; a person who lets go of the target begins anew. Source of truth: the times written here.
+// Property: before the first backup ended, the time counts from when a maintain first saw a target, also of a maintain that
+// started again; a time that a clock ahead wrote becomes that of the call. From the first backup on it is its end, and a state
+// that was saved is none; a person who lets go of the target begins anew. What the copies held is read as it was written.
+// Source of truth: the values written here.
 #[tokio::test]
 async fn when_it_was_saved_last() {
     let db = TempDb::new().await;
@@ -46,12 +47,23 @@ async fn when_it_was_saved_last() {
         assert_eq!(last, LastSaved::Target(at(want)), "{now}");
     }
     let maintain = coordination(&db).await;
-    let database = "00000000-0000-0000-0000-000000000001";
-    installation::saved(pg, at(400), database).await.unwrap();
-    let last = maintain.last_saved(at(500)).await.unwrap();
-    assert_eq!(last, LastSaved::State(at(400)));
+    installation::saved(pg, at(400)).await.unwrap();
     assert_eq!(installation::saved_at(pg).await.unwrap(), Some(at(400)));
+    let last = maintain.last_saved(at(500)).await.unwrap();
+    assert_eq!(last, LastSaved::Target(at(50)));
+    assert_eq!(maintain.copies().await.unwrap(), Copies::default());
+    let held = Held {
+        events: 167_314,
+        held: 0,
+        to: at(0),
+    };
+    let backup = Backup { at: at(450), held };
+    installation::ended(pg, backup).await.unwrap();
+    let last = maintain.last_saved(at(500)).await.unwrap();
+    assert_eq!(last, LastSaved::Backup(at(450)));
+    assert_eq!(maintain.copies().await.unwrap().last, Some(backup));
     installation::new_target(pg).await.unwrap();
+    assert_eq!(maintain.copies().await.unwrap(), Copies::default());
     let last = maintain.last_saved(at(600)).await.unwrap();
     assert_eq!(last, LastSaved::Target(at(600)));
 }

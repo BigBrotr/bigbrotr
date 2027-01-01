@@ -183,7 +183,10 @@ impl Ready {
                     };
                     let (uid, gid) = self.user;
                     let then = match is_new {
-                        true => "then the same command again".to_owned(),
+                        true => {
+                            let path = shell_word(path);
+                            format!("then the same command again, with -v {path}:{path} before -w")
+                        }
                         false => format!("then, in the folder of the installation: ./{APPLY}"),
                     };
                     return Err(Refusal {

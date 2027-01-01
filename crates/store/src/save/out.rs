@@ -10,7 +10,8 @@ use tokio::time::Instant;
 use super::list::{Copy, Draft, FORM, List, Shelf, Stamp, What, folder, forget, shelf};
 use super::place::Target;
 use super::rows::{self, Shape, Stretch, Which};
-use super::{Month, lock, plan, postgres};
+use super::{Month, lock, plan, postgres, told};
+use crate::migrations::cmd::database;
 use crate::ops::repair;
 use crate::pg::rows::installation;
 use crate::tables::{Saved, Table, saved};
@@ -51,14 +52,7 @@ impl<'a> Saver<'a> {
     /// was wrong then, or it is now, and the new copies would lack what came in between. And while the record lacks what it
     /// had: a disk, or a part that is not mended yet. What is left would take the place of the copies that have it.
     async fn open(store: &'a Store, target: &'a Target) -> Result<Saver<'a>, Error> {
-        if !has_its_disk(store).await? {
-            return Err(refused(
-                "ClickHouse is not on the disk that was saved: it began again on an empty one, or another one is mounted".to_owned(),
-                "mount the disk that it had\n\
-                 bigbrotr init --restore <target>: the record comes back, in a new folder\n\
-                 bigbrotr backup now --all: what came since is a record of its own, saved beside that one",
-            ));
-        }
+        on_its_disk(store).await?;
         if let Some(month) = repair::lost_months(store).await?.first() {
             return Err(refused(
                 format!(
@@ -470,6 +464,9 @@ pub(super) async fn state(
         .await
         .map_err(ch_error("read the size of the record"))?;
     list.disk_bytes = Some(disk);
+    list.events = Some(told::by_day(store).await?);
+    let open = told::open(store, target, &saver.installation, &here, at.day).await?;
+    list.open = open.map(|(_, events)| events);
     // Last: every number that a row of these copies names was given before.
     let numbers = pg
         .query(
@@ -486,13 +483,22 @@ pub(super) async fn state(
         return Err(replaced());
     }
     draft.end(&list).await?;
-    installation::saved(pg, at.time(), &database(store).await?).await?;
+    installation::saved(pg, at.time()).await?;
     Ok(Turn::Done)
 }
 
-pub(super) async fn due(store: &Store, target: &Target, today: Date) -> Result<Vec<What>, Error> {
+/// What is to save on a day.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Due {
+    /// These, one after the other; none: nothing is due.
+    These(Vec<What>),
+    /// Nobody knows before this: a copy would have events that are about to go.
+    Waits(Waits),
+}
+
+pub(super) async fn due(store: &Store, target: &Target, today: Date) -> Result<Due, Error> {
     if is_undoing(store).await? {
-        return Ok(Vec::new());
+        return Ok(Due::Waits(Waits::Undo));
     }
     let saver = Saver::open(store, target).await?;
     let (here, stored) = (saver.shelf(None).await?, stored(store).await?);
@@ -502,7 +508,7 @@ pub(super) async fn due(store: &Store, target: &Target, today: Date) -> Result<V
         wrote.remove(&day);
     }
     let all = stored.into_keys().collect();
-    Ok(plan::due(&here, &all, &wrote, today))
+    Ok(Due::These(plan::due(&here, &all, &wrote, today)))
 }
 
 /// The days of which the tray has rows, also those that are not over.
@@ -548,14 +554,22 @@ pub async fn at_once(
     // The worker takes the old nights away.
     done(state(store, target, settings, None).await?)?;
     let today = now(store).await?.day;
-    let due = match all {
-        true => stored(store).await?.into_keys().collect(),
-        false => due(store, target, today).await?,
+    let due = match due(store, target, today).await? {
+        Due::These(_) if all => stored(store).await?.into_keys().collect(),
+        Due::These(these) => these,
+        Due::Waits(_) => {
+            return Err(failed(
+                "the days are saved; the months wait until the events of an import that is undone are gone"
+                    .to_owned(),
+                "bigbrotr removed: how far that is",
+            ));
+        }
     };
     for what in due {
         begins(what);
         done(anew(store, target, what).await?)?;
     }
+    told::ended(store, target).await?;
     Ok(today)
 }
 
@@ -567,29 +581,29 @@ pub(super) async fn anew(store: &Store, target: &Target, what: What) -> Result<T
     Ok(Turn::Done)
 }
 
-/// Lets go of the target of yesterday: the next copy goes to whichever `BIGBROTR_BACKUP_URL` names. A record that began again
-/// after its disk was lost goes on as another installation, and the copies of the one before stay.
+/// Lets go of the target of yesterday: the next copy goes to whichever `BIGBROTR_BACKUP_URL` names.
 pub async fn new_target(store: &Store) -> Result<(), Error> {
-    let pg = store.postgres();
+    on_its_disk(store).await?;
+    installation::new_target(store.postgres()).await
+}
+
+async fn on_its_disk(store: &Store) -> Result<(), Error> {
     match has_its_disk(store).await? {
-        true => installation::new_target(pg).await,
-        false => installation::renew(pg, &database(store).await?).await,
+        true => Ok(()),
+        false => Err(refused(
+            "ClickHouse is not on the disk that was saved: it began again on an empty one, or another one is mounted".to_owned(),
+            "mount the disk that it had\n\
+             bigbrotr init --restore <target>: the record comes back, in a new folder",
+        )),
     }
 }
 
 /// Whether ClickHouse still has the record of which the last state was saved. `false`: its disk was lost or is another one.
 pub(super) async fn has_its_disk(store: &Store) -> Result<bool, Error> {
     match installation::database(store.postgres()).await? {
-        Some(saved) => Ok(saved == database(store).await?),
+        Some(had) => Ok(database(store).await? == Some(had)),
         None => Ok(true),
     }
-}
-
-/// The id that ClickHouse gave to its database when it was made.
-pub(super) async fn database(store: &Store) -> Result<String, Error> {
-    let sql = "SELECT toString(uuid) FROM system.databases WHERE name = currentDatabase()";
-    let id = store.clickhouse().query(sql).fetch_one().await;
-    id.map_err(ch_error("read the id of the database"))
 }
 
 /// The days on which the record got rows, before `before`.

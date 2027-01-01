@@ -18,7 +18,7 @@ use crate::cli::{Action, Confirm, Failure, Out, RestoreArgs, Style};
 use crate::init::of_this_machine;
 use crate::install::FILE;
 use crate::login::User;
-use crate::render::form::{bytes, counted, few};
+use crate::render::form::{bytes, count, counted, few};
 use crate::settings::{File, write};
 
 /// `bigbrotr.restore/1`: what is at the target, and what of it came back.
@@ -191,6 +191,14 @@ fn text(doc: &RestoreDoc, style: &Style) -> String {
         "night",
         &format!("{}, with every day up to {}", plan.night, plan.last),
     );
+    if let Some((held, events)) = plan.held.zip(plan.events) {
+        let (held, events) = (
+            count(style, held),
+            counted(style, events, "event", "events"),
+        );
+        let of = format!("{held} of the {events} that the old installation had are in this backup");
+        s += &line("events", &of);
+    }
     s += &line(
         "loads",
         &format!(

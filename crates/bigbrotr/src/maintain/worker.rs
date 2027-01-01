@@ -171,8 +171,8 @@ pub(crate) struct Lateness {
 pub(crate) struct Settings {
     /// The rule that the file asks for.
     pub(crate) keep: Keep,
-    /// Where the copies go; `None`: nowhere.
-    pub(crate) target: Option<Target>,
+    /// Where the copies go; `None`: nowhere. The error: why the target that the file names cannot be used.
+    pub(crate) target: Option<Result<Target, String>>,
     /// The days of `by_arrival` that stay.
     pub(crate) arrivals: u32,
     pub(crate) quiet_hour: QuietHour,
@@ -217,7 +217,7 @@ pub(super) struct Worker {
     postgres_url: String,
     config: Checked,
     keep: Keep,
-    target: Option<Target>,
+    target: Option<Result<Target, String>>,
     arrivals: u32,
     rank: Option<View>,
     search: Search,
@@ -343,7 +343,7 @@ impl Worker {
                 // The next look says how much is missing.
                 Err(Error::HistoryGuard) => Ok(Turn::Waits(Waits::Room(0))),
                 how => how.map_err(|e| {
-                    tracing::warn!(act = act.name(), error = %e, "a step of maintain failed; it is tried again in an hour");
+                    tracing::warn!(act = act.name(), error = %e, "a step of maintain failed, and is tried again");
                     e.to_string()
                 }),
             };
@@ -512,9 +512,13 @@ impl Worker {
 
     /// What a restore began, until its end.
     async fn bring_back(&self) -> Result<Turn, Error> {
-        let Some(target) = &self.target else {
-            let why = "to in [backup] does not name the target of the restore";
-            return Ok(Turn::Waits(Waits::Target(why.to_owned())));
+        let target = match &self.target {
+            Some(Ok(target)) => target,
+            Some(Err(why)) => return Ok(Turn::Waits(Waits::Target(why.clone()))),
+            None => {
+                let why = "to in [backup] does not name the target of the restore";
+                return Ok(Turn::Waits(Waits::Target(why.to_owned())));
+            }
         };
         let turn = save::bring_back(&self.store, target).await?;
         if turn == Turn::Done {
@@ -529,7 +533,7 @@ impl Worker {
         let Some(&month) = repair::lost_months(store).await?.first() else {
             return Ok(Turn::Done);
         };
-        match save::mend(store, self.target.as_ref(), month).await? {
+        match save::mend(store, self.usable(), month).await? {
             Mended::Whole => {
                 repair::mended(store, month).await?;
                 tracing::warn!(?month, "a month that lost a part is whole again");
@@ -544,11 +548,17 @@ impl Worker {
     }
 
     /// The first day of the tray that is over goes to the target, if there is one, and leaves the tray; after the last one
-    /// the small tables are saved. A day that something still needs stays, and is saved already on the next night.
+    /// the small tables are saved. A day that something still needs stays, and is saved already on the next night. None leaves
+    /// while the target cannot be used.
     async fn save_days(&self) -> Result<Turn, Error> {
         let store = &self.store;
+        let target = match &self.target {
+            Some(Ok(target)) => Some(target),
+            Some(Err(why)) => return Ok(Turn::Waits(Waits::Target(why.clone()))),
+            None => None,
+        };
         for day in door::days(store).await? {
-            if let Some(target) = &self.target {
+            if let Some(target) = target {
                 let turn = save::day(store, target, day).await?;
                 if turn != Turn::Done {
                     return Ok(turn);
@@ -559,7 +569,7 @@ impl Worker {
                 return Ok(Turn::More);
             }
         }
-        match &self.target {
+        match target {
             Some(target) => {
                 let nights = Some(self.config.nights);
                 Ok(save::state(store, target, save::files()?, nights).await?)
@@ -568,11 +578,20 @@ impl Worker {
         }
     }
 
+    fn usable(&self) -> Option<&Target> {
+        self.target.as_ref()?.as_ref().ok()
+    }
+
     async fn save_month(&self, now: SystemTime) -> Result<Turn, Error> {
-        let (store, Some(target)) = (&self.store, &self.target) else {
+        let (store, Some(target)) = (&self.store, self.usable()) else {
             return Ok(Turn::Done);
         };
-        let Some(&what) = save::due(store, target, today(now)).await?.first() else {
+        let what = match save::due(store, target, today(now)).await? {
+            save::Due::Waits(why) => return Ok(Turn::Waits(why)),
+            save::Due::These(these) => these.first().copied(),
+        };
+        let Some(what) = what else {
+            save::ended(store, target).await?;
             return Ok(Turn::Done);
         };
         let turn = save::anew(store, target, what).await?;

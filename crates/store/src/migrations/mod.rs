@@ -17,7 +17,7 @@
 //! rows are not those of this build (`kinds`).
 
 pub mod access;
-mod cmd;
+pub(crate) mod cmd;
 mod fingerprint;
 mod kinds;
 pub(crate) mod limits;
@@ -48,7 +48,7 @@ use crate::client::Client;
 use crate::coordination::Coordination;
 use crate::disk_sync::set_form;
 use crate::pg::Again;
-use crate::pg::rows::collect_stop;
+use crate::pg::rows::{collect_stop, installation};
 use crate::reach::NOW;
 use crate::{Engine, Error, Store, ch_error, clickhouse_at, pg_error};
 
@@ -317,9 +317,9 @@ async fn run_locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Erro
 
 async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
     lock::clear(store.postgres()).await?;
-    let mut todo = pending(store, o.files, On::Lock(store.postgres()))
-        .await?
-        .todo;
+    let waiting = pending(store, o.files, On::Lock(store.postgres())).await?;
+    cmd::one_record(store, waiting.last).await?;
+    let mut todo = waiting.todo;
     todo.read_counted_again(store).await?;
     // The views hold no row and the statistics none that is the only one, so they need no way back but the earlier build.
     let backup = cmd::backup_check(store, o, &todo.files).await?;
@@ -339,6 +339,9 @@ async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
     }
     set_form(store).await?;
     collect_stop::set_if_never_ran(store.postgres()).await?;
+    if let Some(database) = cmd::database(store).await? {
+        installation::made(store.postgres(), &database).await?;
+    }
     // The first ClickHouse file makes the table.
     if !o.files.clickhouse.is_empty() {
         kinds::set(store, o.kinds).await?;

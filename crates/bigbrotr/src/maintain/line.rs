@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 
 const DAY_MS: i64 = 86_400_000;
 const MINUTE_MS: i64 = 60_000;
-/// After a failure a line is tried again so much later (start value).
+/// A line that fails is tried again after as long as it has failed so far, and at most so much later (start value): an
+/// engine that started again costs a minute, and a step that always fails is not run all day.
 const AGAIN_MS: i64 = 60 * MINUTE_MS;
 /// An act that waits is asked again so much later (start value).
 const WAITS_MS: i64 = MINUTE_MS;
@@ -60,9 +61,13 @@ impl Line {
             (When::Night, Some(night)) => (night + 1) * DAY_MS + quiet_ms,
             _ => now_ms,
         };
-        let tried = self.failed.as_ref().map(|f| f.tried_ms);
-        let again = tried.filter(|at| (0..AGAIN_MS).contains(&(now_ms - at)));
-        let again = again.map_or(now_ms, |at| at + AGAIN_MS);
+        let again = self.failed.as_ref().map(|f| {
+            let pause = (f.tried_ms - f.since_ms).clamp(MINUTE_MS, AGAIN_MS);
+            // A later one was tried by a clock that was ahead.
+            let is_past = f.tried_ms <= now_ms;
+            if is_past { f.tried_ms + pause } else { now_ms }
+        });
+        let again = again.unwrap_or(now_ms);
         // No rest is longer: it was told by a clock that was ahead.
         let longest = match when {
             When::Every(ms) => ms.max(WAITS_MS),

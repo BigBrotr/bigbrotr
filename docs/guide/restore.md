@@ -17,7 +17,7 @@ hand. Take the image of the version that made the backup, or a newer one. Then m
 ```sh
 mkdir -p bigbrotr/secrets && cd bigbrotr
 install -m 600 /mnt/stick/*_key secrets/
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/run/bigbrotr" -v /mnt/usb:/mnt/usb -w /run/bigbrotr \
   ghcr.io/bigbrotr/bigbrotr:0.1.0 init --restore file:///mnt/usb/bigbrotr-backups
 ```
 
@@ -30,8 +30,9 @@ For an object store, write `secrets/backup_credentials` now ([The backup target]
 another disk, add `--data /mnt/big/bigbrotr-data` and `-v /mnt/big:/mnt/big`. Give here each other setting that has to differ on
 this host: when it has less memory than the old one, `--set machine.memory=8GB`.
 
-Then restore. `./bigbrotr` starts the two databases for it, and nothing else. It shows which nights are there, and says how
-much it loads and how much room the disk has. It asks for the night before it writes:
+Then restore. `./bigbrotr` starts the two databases for it, and nothing else. It shows which nights are there, and says how many of
+the events of the old installation the one to take has, how much it loads and how much room the disk has. It asks for the night
+before it writes:
 
 <!-- test: run:restore -->
 ```sh
@@ -51,8 +52,8 @@ always those of this host. Then start everything:
 ```
 
 The events come back in the background, the newest month last, and a stop loses nothing: it goes on with the next file.
-`backup` says how far it is, and a large record takes hours. Until the end nothing new is collected, and what the pages show is
-only a part.
+`backup` says how far it is, and at the end how many events came back of those that the old installation had. A large record takes
+hours. Until the end nothing new is collected, and what the pages show is only a part.
 
 From then on this installation saves itself to the same target, in a folder of its own, with everything in the first night. The
 folder of the old one stays until you delete it, and the old host can go on saving there: neither writes over the other. For
@@ -71,6 +72,16 @@ already, `--set monitor.publish=true` or `--set rank.publish=true` with `init --
 
 What you took out with `remove` stays away, also when you go back to a night before it: it goes again while the events come
 back.
+
+## When one disk of the two databases is lost { #one-disk }
+
+The two databases are one record: each has the numbers that the other one means. So when the folder of one of them is empty or is
+another one, as after a disk that died or was not mounted, `migrate` refuses, nothing of BigBrotr starts, and nothing is written
+into the empty one. `docker compose logs migrate` names the one that was lost.
+
+- The disk is only not mounted: mount it, then `./bigbrotr apply`.
+- It is gone: bring the record back in a new folder, as [on a new host](#new-host). The old folder can stay until you have seen that
+  all is there.
 
 ## Rehearse it once { #rehearsal }
 

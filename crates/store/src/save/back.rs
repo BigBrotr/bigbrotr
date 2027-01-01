@@ -11,13 +11,14 @@ use serde::Serialize;
 use tokio_postgres::Client;
 
 use super::list::{Copy, File, List, Rows, Shelf, Stamp, What, folder, good, read, shelf};
-use super::out::{counted, database, has_its_disk, in_tray, now, written};
+use super::out::{counted, has_its_disk, in_tray, now, written};
 use super::place::Target;
 use super::rows::{self, Shape};
 use super::told::{self, RestorePlan};
 use super::{MOMENT, Month, lock, plan, postgres};
 use crate::door::{self, NotRead};
 use crate::locator::Locator;
+use crate::migrations::cmd::database;
 use crate::migrations::{self, Mode};
 use crate::ops::{REBUILT, check_day, rebuild, repair};
 use crate::partition::{self, OF_STANDING};
@@ -171,13 +172,13 @@ impl Restore {
             }
             None => None,
         };
+        let loads = needs.load.iter().copied().chain([(What::State, state)]);
         let plan = told::plan(
-            installation,
             &here,
-            &files,
             &needs,
-            (to, state),
+            (to, state, &list),
             &newest,
+            told::bytes(installation, &files, loads),
             free,
         );
         Ok(Restore {
@@ -269,7 +270,8 @@ impl Restore {
             .map_err(at())?;
         job::start_over(pg).await?;
         job::without_failures(pg).await?;
-        installation::renew(pg, &database(store).await?).await?;
+        let (of, has) = ((self.plan.night, self.plan.events), database(store).await?);
+        installation::renew(pg, has.as_deref(), of).await?;
         rebuild::lost(pg, &REBUILT).await?;
         let cause = serde_json::json!({ "cause": "restore" });
         let statistics = rebuild::queue_statistics(store, pg, &cause).await?;
@@ -499,6 +501,9 @@ pub(super) async fn goes_on(store: &Store, target: &Target) -> Result<Turn, Erro
         }
     }
     doubt::merge_restored(store).await?;
+    let came = store.job_query("SELECT count() FROM events FINAL", "save.came")?;
+    let came = came.fetch_one::<u64>().await;
+    installation::came(pg, came.map_err(ch_error("count what came back"))?).await?;
     pg.execute("DELETE FROM restoring", &[])
         .await
         .map_err(pg_error("end the restore"))?;

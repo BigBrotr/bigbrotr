@@ -15,12 +15,14 @@ alert `BackupLate` comes after 26 hours without one.
 ```text
 target    file:///mnt/usb/bigbrotr-backups, as 0b7b1b1e-4f0c-4a53-9a51-7d3f5a0c2b11
 nights    2027-05-16, back to 2027-04-16 (30 nights)
-months    41 of 41 have a copy of their own, the oldest of 2027-02-15
+events    812,440,118 of 813,002,551 events are in the copies, with all that came before 2027-05-16 00:00 UTC
+oldest    a copy of 2027-02-15: what was removed since can still be in it
 size      212.4 GB in 13,612 files
 ```
 
-A restore can go back to each of these nights. `lost` names a day whose events would not all come back, and `damaged` a file
-that is not as it was written: the next night saves both again.
+A restore can go back to each of these nights. What came today is not in the copies before the next night, or before a backup
+that you ask for. `lost` names a day whose events would not all come back, and `damaged` a file that is not as it was written:
+the next night saves both again.
 
 One backup now, or everything again from the start:
 

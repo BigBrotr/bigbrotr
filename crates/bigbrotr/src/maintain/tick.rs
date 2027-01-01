@@ -589,7 +589,7 @@ impl Maintain<'_> {
         }
         let last = self.coordination.last_saved(now).await?;
         let (since, none_done) = match last {
-            LastSaved::State(at) => (at, false),
+            LastSaved::Backup(at) => (at, false),
             LastSaved::Target(at) => (at, true),
         };
         if !none_done {

@@ -16,8 +16,8 @@ fn failed(tried_ms: i64) -> Option<Failed> {
 }
 
 // Property: a line of the night is asked once from the quiet hour on, also after nights that the program did not run and
-// with a clock that was wrong; one that failed is asked an hour later, and one that rests after its rest. Source of truth:
-// the table, in hours from a midnight.
+// with a clock that was wrong; one that fails for a day is asked an hour later, and one that rests after its rest. Source of
+// truth: the table, in hours from a midnight.
 #[test]
 fn due_by_the_table() {
     let night = When::Night;
@@ -119,6 +119,33 @@ fn due_by_the_table() {
             ..Line::default()
         };
         assert_eq!(line.due_ms(when, at(now), QUIET), at(due), "{case}");
+    }
+}
+
+// Property: an engine that starts again costs a line a minute, and a line that always fails is tried once an hour: the pause
+// is as long as it has failed. Source of truth: the table, in minutes.
+#[test]
+fn the_pause_grows_with_the_failure() {
+    let line = |since: i64, tried: i64| Line {
+        failed: Some(Failed {
+            since_ms: MIDNIGHT + since * MINUTE_MS,
+            tried_ms: MIDNIGHT + tried * MINUTE_MS,
+            why: "no answer".to_owned(),
+        }),
+        ..Line::default()
+    };
+    for (since, tried, next) in [
+        (0, 0, 1),
+        (0, 1, 2),
+        (0, 7, 14),
+        (0, 60, 120),
+        (0, 600, 660),
+        // The clock went back.
+        (9, 7, 8),
+    ] {
+        let now = MIDNIGHT + tried * MINUTE_MS;
+        let due = line(since, tried).due_ms(When::Every(HOUR), now, QUIET);
+        assert_eq!(due, MIDNIGHT + next * MINUTE_MS, "{since} {tried}");
     }
 }
 

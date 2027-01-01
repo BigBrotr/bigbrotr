@@ -370,7 +370,14 @@ CREATE TABLE installation (              -- one row, written by migrate: the id 
   id       uuid NOT NULL DEFAULT gen_random_uuid(),  -- no secret: it opens nothing; a restore writes a new one
   database uuid,                         -- the database of ClickHouse that has the record, by the id that the engine gave it, written by the first migrate. Another one there is a disk that was lost
   saved_at timestamptz,                  -- the last state at the target, which has this time as its name: a target without it is not the one of yesterday
-  target_at timestamptz                  -- when maintain first saw a target
+  target_at timestamptz,                 -- when maintain first saw a target
+  ended_at timestamptz,                  -- the last backup that left nothing unsaved that was due. The next three are what the copies held then
+  events   bigint,                       -- the events that were stored
+  held     bigint,                       -- those of them that are in the copies
+  held_to  timestamptz,                  -- all that was stored before is in them
+  night    integer,                      -- of a record that came back: the night, as days since 1970. The next two are its events
+  had      bigint,                       -- those of the old installation then; NULL: its backup does not say it
+  came     bigint                        -- those that came back; NULL: the restore goes on
 );
 
 CREATE TABLE restoring (                 -- while it has a row, a restore goes on and nobody else writes: the copies that are whole in the engines

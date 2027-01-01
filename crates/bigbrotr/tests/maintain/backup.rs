@@ -4,12 +4,14 @@ use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
+use bigbrotr_replay::{Class, Config, Nip77, Rate, Server};
 use bigbrotr_store::save;
 use bigbrotr_store::testkit::{ObjectStore, object_store};
 
 use serde_json::json;
 
 use super::*;
+use crate::common::role::{RELAYS_AT, recent, urls};
 
 /// The folders in which the two installations of a test run their commands, and the target that both name.
 struct Place {
@@ -246,4 +248,62 @@ async fn a_person_saves_it_and_brings_it_back() {
     assert_eq!(numbers(&new).await, before);
     let (ended, log) = maintain.term().await;
     assert_eq!(ended.code(), Some(0), "{log}");
+}
+
+// Property: a backup that a person asks for has what was stored a minute ago: each event that a collect had written, with its
+// copy, is there again after the restore in another folder, and the backup says so itself. Source of truth: the corpus of the
+// relay. A collect, a backup and a restore of two installations: some 30 s.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_backup_of_now_has_what_came_a_minute_ago() {
+    let (old, new) = (TempDb::new().await, TempDb::new().await);
+    let place = Place::of(&old).await;
+    let (env_old, env_new) = (place.env(&old), place.env(&new));
+    let corpus = recent(50);
+    let mut want: Vec<String> = corpus.iter().map(|e| hex::encode(e.id.0)).collect();
+    want.sort();
+    let config = Config {
+        corpus,
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![Class::Nip77(Nip77::default())],
+        served_log: None,
+    };
+    let net = Server::spawn_with_paths_on(RELAYS_AT, config, Vec::new());
+    let net = net.await.unwrap();
+    let ids = async |db: &TempDb| -> Vec<String> {
+        let sql = "SELECT DISTINCT lower(hex(id)) AS hex FROM events WHERE id IN (SELECT id FROM copy_changes) ORDER BY hex";
+        db.clickhouse().query(sql).fetch_all().await.unwrap()
+    };
+    let collect = Collect::spawn(&env(&old, &urls(&net)), &[], Stdio::null());
+    wait_until("the relay is read", &collect, || async {
+        ids(&old).await == want
+    })
+    .await;
+    let said = place.says("old", &["backup", "now"], &env_old, 0);
+    assert_eq!(
+        (&said["events"], &said["held"]),
+        (&json!(50), &json!(50)),
+        "{said}"
+    );
+    let (ended, log) = collect.term().await;
+    assert_eq!(ended.code(), Some(0), "{log}");
+
+    place.made("new", &[], &env_new);
+    let there = place.says("new", &["restore"], &env_new, 0);
+    let plan = &there["plan"];
+    assert_eq!((&plan["held"], &plan["events"]), (&json!(50), &json!(50)));
+    let night = plan["night"].as_str().unwrap();
+    place.says("new", &["restore", "--confirm", night], &env_new, 0);
+    let maintain = Collect::role("maintain", &env_new, &[], Stdio::null());
+    wait_until("all of it", &maintain, || async {
+        place.says("new", &["backup"], &env_new, 0)["restoring"].is_null()
+    })
+    .await;
+    assert_eq!(ids(&new).await, want);
+    let restored = &place.says("new", &["backup"], &env_new, 0)["restored"];
+    assert_eq!(
+        restored,
+        &json!({ "night": night, "events": 50, "came": 50 })
+    );
 }

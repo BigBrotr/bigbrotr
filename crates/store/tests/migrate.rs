@@ -1515,7 +1515,7 @@ async fn a_migration_wants_a_backup_of_the_last_day() {
         .await
         .unwrap();
     let saved = async |ago: &str| {
-        let sql = format!("UPDATE installation SET saved_at = now() - interval '{ago}'");
+        let sql = format!("UPDATE installation SET ended_at = now() - interval '{ago}'");
         db.postgres().batch_execute(&sql).await.unwrap();
     };
     let state = async || {
@@ -1768,4 +1768,47 @@ async fn batch_row_fenced_by_the_schema_lock() {
     let got: bool = migrate.query_one(take, &[&BBSCHEMA]).await.unwrap().get(0);
     assert!(got, "the lock after the COMMIT");
     assert_eq!(batch_epochs(&db).await, [1, 5, 6]);
+}
+
+// Property: an engine that began again on an empty disk, or on the one of another installation, is refused before anything of
+// it is made, and the reason names it; the two that belong together are refused nothing. Source of truth: the tables that are
+// there, and which engine the test took away.
+#[tokio::test]
+async fn an_engine_that_lost_its_disk_gets_no_new_record() {
+    let (db, other) = (TempDb::new().await, TempDb::new().await);
+    let empty = TempDb::unmigrated().await;
+    let nothing = tables(&empty).await;
+    let row = "INSERT INTO config_log VALUES (now64(3), repeat('0', 32), '{}', 0, [])";
+    db.clickhouse().query(row).execute().await.unwrap();
+    for (case, store, lost) in [
+        (
+            "no ClickHouse",
+            empty.store_beside(&db).await,
+            "ClickHouse has not",
+        ),
+        (
+            "another ClickHouse",
+            other.store_beside(&db).await,
+            "ClickHouse has not",
+        ),
+        (
+            "no PostgreSQL",
+            db.store_beside(&empty).await,
+            "PostgreSQL has not",
+        ),
+    ] {
+        for dry_run in [true, false] {
+            let options = Options {
+                dry_run,
+                ..Options::new()
+            };
+            let refused = migrations::run(&store, &options).await;
+            assert!(
+                matches!(&refused, Err(Error::MigrateRefused { reason, .. }) if reason.starts_with(lost)),
+                "{case}: {refused:?}"
+            );
+        }
+    }
+    assert_eq!(tables(&empty).await, nothing);
+    assert!(migrate(db.store(), Mode::Apply).await.unwrap().is_empty());
 }

@@ -12,10 +12,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::doc::{
     AccessMode, Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus,
     CollectRelays, CollectStatus, Delivery, EndedAlert, FailedTable, FailedWhy,
-    Governor as GovernorDoc, HistoryLeft, Imported, IndexStep, Lag, Link, MaintainStatus, Memory,
-    MemoryLimit, MemoryUse, MissingWord, NetworkPace, RoleState, Roles, SchemaVersions, Seen,
-    ServeStatus, SetupGap, SetupId, SetupState, Sightings, StatusDoc, StatusFormat, TextIndexStop,
-    Traffic, Verdict, VerdictState, failed_first,
+    Governor as GovernorDoc, HeldStatus, HistoryLeft, Imported, IndexStep, Lag, Link,
+    MaintainStatus, Memory, MemoryLimit, MemoryUse, MissingWord, NetworkPace, RoleState, Roles,
+    SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, Sightings, StatusDoc,
+    StatusFormat, TextIndexStop, Traffic, Verdict, VerdictState, failed_first,
 };
 use bigbrotr_core::num::{disk_sizes, float, whole};
 use bigbrotr_core::path::Kept;
@@ -38,6 +38,8 @@ use bigbrotr_store::pg::rows::installation::Copies;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, Sessions, State};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::transfer::MonthCount;
+use bigbrotr_store::upkeep::Waits;
+use bigbrotr_store::upkeep::told::{self, Told};
 use bigbrotr_store::writer::{Lane, Lanes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -213,6 +215,17 @@ pub fn setup_gaps(backup: bool, notify: bool, heartbeat: bool, ranking: bool) ->
 /// The key `key` of the `fields` of a role; `None` when the role wrote none, or another shape (an older build).
 pub fn field<T: serde::de::DeserializeOwned>(row: &RoleStatus, key: &str) -> Option<T> {
     serde_json::from_value(row.fields.get(key)?.clone()).ok()
+}
+
+/// Why the lines of the worker that save and bring back do nothing.
+fn nothing_is_saved(maintain: &RoleStatus) -> Option<String> {
+    let told = field::<Told>(maintain, told::FIELD)?;
+    let of = |name: &str| ["bring_back", "save_days", "save_months"].contains(&name);
+    let mut lines = told.lines.into_iter().filter(|line| of(&line.name));
+    lines.find_map(|line| match (line.waits, line.failed) {
+        (Some(Waits::Target(why)), _) => Some(why),
+        (_, failed) => failed.map(|failed| failed.why),
+    })
 }
 
 /// The words of a stop of the text index, for `status`, for its page and for the alert.
@@ -403,13 +416,14 @@ pub fn paused_value(free: u64, guards: Guards) -> String {
 /// role that is down; another critical rule that maintain left firing; `starting` while the first `governor` row of
 /// `comes` is on its way, as nothing says yet that all is well; a role that is late; `unknown` when no rule was
 /// evaluated in the last 3 ticks, because no rule that fires then means nothing, and `starting` when the roles have
-/// just started; the other rules. `migrates`: a `migrate` lives.
+/// just started; the other rules. `migrates`: a `migrate` lives. `back`: the copies that a restore that goes on has brought
+/// back.
 fn judged(
     rules: &[Rule],
     (full, comes): (Option<String>, Option<Service>),
     lives: &[RoleRow],
     maintain: Option<&RoleStatus>,
-    (rows, migrates): (&[Alert], bool),
+    (rows, migrates, back): (&[Alert], bool, Option<u64>),
     now_ms: i64,
 ) -> Verdict {
     if let Some(value) = full {
@@ -457,6 +471,9 @@ fn judged(
     }
     if maintain.is_some() && fired.state == VerdictState::Fail {
         return fired;
+    }
+    if let Some(copies) = back {
+        return starting(format!("a restore goes on: {copies} copies are back"));
     }
     if let Some(writer) = comes {
         let most = age(unsigned(roles::FIRST_TICK_MS));
@@ -1094,7 +1111,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
     let evaluated = rows.alerts.iter().any(|r| r.alert != HEARTBEAT);
     let (firing, warnings) = firing(limits.rules, &rows.alerts);
     let migrates = rows.sessions.live.contains_key("migrate");
-    let fired = (rows.alerts.as_slice(), migrates);
+    let fired = (rows.alerts.as_slice(), migrates, rows.copies.back);
     let full = governor
         .as_ref()
         .filter(|_| limits.collects)
@@ -1114,7 +1131,13 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
     let backup = maintain_row.and_then(|r| field::<Option<String>>(r, BACKUP_TARGET));
     let backup = backup.map(|target| BackupStatusDoc {
         target,
-        last_ok_ms: rows.copies.saved.map(unix_ms),
+        last_ok_ms: rows.copies.last.map(|last| unix_ms(last.at)),
+        held: rows.copies.last.map(|last| HeldStatus {
+            events: last.held.events,
+            held: last.held.held,
+            to_ms: unix_ms(last.held.to),
+        }),
+        stopped_by: maintain_row.and_then(nothing_is_saved),
         restored_copies: rows.copies.back,
     });
     let doc = StatusDoc {

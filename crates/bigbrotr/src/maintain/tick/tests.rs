@@ -12,6 +12,7 @@ use bigbrotr_store::engines::LastLook;
 use bigbrotr_store::ops::{Checked, Facts, doctor};
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bigbrotr_store::pg::rows::governor as row;
+use bigbrotr_store::pg::rows::installation;
 use bigbrotr_store::pg::rows::relay_status;
 use bigbrotr_store::pg::rows::role_status::{self, Role, State};
 use bigbrotr_store::pg::rows::seen;
@@ -680,16 +681,20 @@ async fn state_survives_a_restart() {
     }
 }
 
-/// Writes that the last night was saved at `ms`.
+/// Writes that the last backup ended at `ms`.
 async fn saved(db: &TempDb, ms: i64) {
-    let sql = "UPDATE installation SET saved_at = $1";
-    db.postgres().execute(sql, &[&at(ms)]).await.unwrap();
+    let held = installation::Held {
+        events: 9,
+        held: 9,
+        to: at(ms),
+    };
+    let backup = installation::Backup { at: at(ms), held };
+    installation::ended(db.postgres(), backup).await.unwrap();
 }
 
-// Property: `BackupLate` counts 26 h from the last night that was saved, and with none from the first sight of the target,
-// also after a restart; a night that is saved ends it. A night of a clock that was a year ahead does not silence it for a
-// year. Without a target there is no such rule. Source of truth: the times
-// written here.
+// Property: `BackupLate` counts 26 h from the end of the last backup, and with none from the first sight of the target, also
+// after a restart; a backup that ends ends it. One of a clock that was a year ahead does not silence it for a year. Without a
+// target there is no such rule. Source of truth: the times written here.
 #[tokio::test]
 async fn backup_late_counts_from_the_last_night() {
     let db = TempDb::new().await;
@@ -1416,6 +1421,31 @@ async fn ends_without_a_sync_of_either_form() {
         ends(&mut m).await,
         Some(Error::NotSynced { tables }) if tables == ["by_arrival"]
     ));
+}
+
+// Property: while a restore goes on, collect and the census wait for its end, so that they give no sign is no fault: nothing
+// fires, `status` says how far the restore is, and why it stands when it does. Once it has ended the rule of the roles counts
+// again. Source of truth: the rows of `restoring` that are written here.
+#[tokio::test]
+async fn a_restore_is_no_alert() {
+    let db = TempDb::new().await;
+    let begun = "INSERT INTO restoring VALUES ('state', 'x/state/2026-12-31T031000Z'), ('days/2026-12-30', '2026-12-31T030000Z')";
+    db.postgres().batch_execute(begun).await.unwrap();
+    let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
+    m.target = Some("file");
+    for now in [NOW, NOW + 40_000, NOW + 20 * 60_000] {
+        m.tick(at(now)).await;
+        assert_eq!(firing(&db).await, Vec::<String>::new(), "{now}");
+    }
+    let rows = status::read(&mut m.coordination, at(NOW)).await.unwrap();
+    assert_eq!(rows.copies.back, Some(1));
+    db.postgres()
+        .batch_execute("TRUNCATE restoring")
+        .await
+        .unwrap();
+    m.tick(at(NOW + 21 * 60_000)).await;
+    assert_eq!(firing(&db).await, ["RoleDown"]);
+    unlock(m).await;
 }
 
 // alerts::a_migrate_holds_the_alerts. Property: while a `migrate` is announced, a tick of maintain and its clean stop

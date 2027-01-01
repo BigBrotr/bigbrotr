@@ -178,7 +178,7 @@ async fn a_day_leaves_the_tray_when_it_is_saved() {
     let root = std::env::temp_dir().join(format!("bigbrotr-worker-{}", db.name()));
     let config = work(&db, admin(&db).await, &SAVES, 1);
     let mut worker = Arc::into_inner(config.worker).unwrap();
-    worker.target = Some(Target::folder(root.clone()));
+    worker.target = Some(Ok(Target::folder(root.clone())));
     let session = worker.begins(&SAVES).await.unwrap().unwrap();
     // The engine says of a row of the tray on which day it came, and it has no clock but its own.
     let brings = async |n: usize, day: Date| {
@@ -311,8 +311,8 @@ async fn within_a_moment<T>(of: impl AsyncFn() -> Option<T>) -> T {
     }
 }
 
-// Property: a line that fails holds back none below it. It is tried again an hour later and not before, and says since when
-// it fails; once it ends well nothing is left of that. Source of truth: a table that is away, and the `job` row.
+// Property: a line that fails holds back none below it. It is tried again a minute later and not before, and says since when it
+// fails; once it ends well nothing is left of that. Source of truth: a table that is away, and the `job` row.
 #[tokio::test]
 async fn a_line_that_fails_stops_no_other() {
     static TWO: [Act; 2] = [Act::RelayMap, Act::Free];
@@ -326,16 +326,16 @@ async fn a_line_that_fails_stops_no_other() {
     assert_eq!(acts, ["relay_map", "free"]);
     let failed = row(&session, Act::RelayMap).await["failed"].clone();
     assert!(!failed["why"].as_str().unwrap().is_empty());
-    let soon = NIGHT + 50 * MINUTE;
+    let soon = NIGHT + MINUTE / 2;
     assert!(night_of(&worker, &session, &TWO, soon).await.is_empty());
-    let hour = NIGHT + HOUR + MINUTE;
-    assert_eq!(night_of(&worker, &session, &TWO, hour).await, ["relay_map"]);
+    let next = NIGHT + 2 * MINUTE;
+    assert_eq!(night_of(&worker, &session, &TWO, next).await, ["relay_map"]);
     let again = row(&session, Act::RelayMap).await["failed"].clone();
     assert_eq!(again["since_ms"], failed["since_ms"]);
     let back = "ALTER TABLE relay_url_away RENAME TO relay_url";
     pg.batch_execute(back).await.unwrap();
     assert_eq!(
-        night_of(&worker, &session, &TWO, hour + HOUR + MINUTE).await,
+        night_of(&worker, &session, &TWO, next + HOUR).await,
         ["relay_map"]
     );
     assert!(row(&session, Act::RelayMap).await["failed"].is_null());

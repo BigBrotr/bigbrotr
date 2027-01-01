@@ -442,3 +442,76 @@ fn a_restore_goes_on_where_it_stood() {
     assert_eq!(earlier.last, d("2026-12-07"));
     assert_eq!(night(&here, Some(d("2026-12-07"))), None);
 }
+
+// Property: an event is held when its month was saved after its day, or its day has a whole copy; of the day that is not over
+// what its copy has. All that was stored before a time is held when no day before it lacks a copy that a restore needs. Source
+// of truth: each case, by hand.
+#[test]
+fn what_the_copies_hold_is_counted() {
+    let (nov_9, dec_8) = (
+        "months/events-202611/2026-12-09T031000Z",
+        "months/events-202612/2026-12-08T031000Z",
+    );
+    let (nov_7, day_8) = (
+        "months/events-202611/2026-12-07T031000Z",
+        "days/2026-12-08/2026-12-09T030000Z",
+    );
+    let day_8_damaged = format!("{day_8} damaged");
+    let noon = ("days/2026-12-09/2026-12-09T120000Z", 5);
+    // Of these events 100 came into November on 1 December, 10 on the 8th and 1 today; into December 20 and 2.
+    let stored = [
+        (202611, d("2026-12-01"), 100),
+        (202611, d("2026-12-08"), 10),
+        (202611, d("2026-12-09"), 1),
+        (202612, d("2026-12-08"), 20),
+        (202612, d("2026-12-09"), 2),
+    ];
+    let wrote = BTreeSet::from(["2026-12-01", "2026-12-08", "2026-12-09"].map(d));
+    let all = BTreeSet::from([events(202611), events(202612)]);
+    let midnight = "2026-12-09T000000Z";
+    for (case, copies, open, want) in [
+        ("none", &[][..], None, (0, "2026-12-01T000000Z")),
+        (
+            "the day is there",
+            &[nov_7, dec_8, day_8],
+            None,
+            (130, midnight),
+        ),
+        (
+            "and some of today",
+            &[nov_7, dec_8, day_8, noon.0],
+            Some(2),
+            (132, "2026-12-09T120000Z"),
+        ),
+        (
+            "more came twice today than is stored",
+            &[nov_7, dec_8, day_8, noon.0],
+            Some(noon.1),
+            (133, "2026-12-09T120000Z"),
+        ),
+        (
+            "the day is lost",
+            &[nov_7, dec_8],
+            None,
+            (100, "2026-12-08T000000Z"),
+        ),
+        (
+            "the day is damaged, and one month was saved since",
+            &[nov_9, dec_8, &day_8_damaged],
+            None,
+            (110, "2026-12-08T000000Z"),
+        ),
+        (
+            "a month has no copy of its own",
+            &[nov_9, day_8],
+            None,
+            (130, "2026-12-01T000000Z"),
+        ),
+    ] {
+        let here = shelf(copies);
+        let today = d("2026-12-09");
+        let open = open.map(|n| (here.whole(What::Day(today)).unwrap(), n));
+        let (n, to) = held(&here, &all, &stored, &wrote, today, open);
+        assert_eq!((n, to.to_string().as_str()), want, "{case}");
+    }
+}

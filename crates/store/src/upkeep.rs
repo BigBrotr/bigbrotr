@@ -38,6 +38,8 @@ pub enum Waits {
     CollectStart,
     /// The mend of a month that lost a part: what is out of it now can come back.
     Mend,
+    /// The end of an import that is undone: its events are still there.
+    Undo,
     /// The counts, which do not hold all of a month that goes.
     Counts,
     /// The target of the backups does not answer.

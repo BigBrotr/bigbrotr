@@ -44,6 +44,10 @@ impl Stamp {
         }
     }
 
+    pub(super) fn begin(day: Date) -> Stamp {
+        Stamp { day, second: 0 }
+    }
+
     /// `time`, which the clock of PostgreSQL never gave: it was written from a stamp.
     pub(super) fn of(time: SystemTime) -> Stamp {
         let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
@@ -279,6 +283,12 @@ pub(super) struct List {
     /// What the tables of the installation took on its disk; of a state only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_bytes: Option<u64>,
+    /// Of a state: how many events the record had of each partition and each day on which they came (`told::by_day`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events: Option<Vec<(u32, Date, u64)>>,
+    /// Of a state: how many events of its own day the copy of that day has (`told::open`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<u64>,
     /// Of a state: the last number that each sequence of PostgreSQL gave. None is given twice, also after a night before.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub numbers: BTreeMap<String, i64>,

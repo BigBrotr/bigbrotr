@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{Done, Migration, Options, access};
+use crate::pg::rows::installation;
 use crate::{Engine, Error, Store, ch_error, pg_error};
 
 /// `bigbrotr migrate`: the flags of docs/spec/cli.md#migrate.
@@ -158,6 +159,7 @@ fn state(waited: bool, now: FileState) -> FileState {
 /// `--dry-run`: reads the ledgers and the backup; writes nothing and takes no lock.
 pub(super) async fn plan(store: &Store, o: &Options<'_>) -> Result<MigrateDoc, Error> {
     let mut pending = super::waiting(store, o.files, super::On::Any).await?;
+    one_record(store, pending.last).await?;
     pending.todo.read_counted_again(store).await?;
     let backup = backup_check(store, o, &pending.todo.files).await?;
     let planned = |(engine, m): &(Engine, &Migration)| Planned {
@@ -211,6 +213,40 @@ pub(super) async fn doc(
             postgres: o.files.last(Engine::Postgres),
         },
     })
+}
+
+/// Both engines have the same record, or both have none yet. `last`: the last version in the ledger of ClickHouse and of
+/// PostgreSQL, 0 without one. An engine that began again on an empty disk is refused before anything is written: the relays
+/// have other numbers in a new PostgreSQL, so each copy would be of another relay, and what the old one knows to be read is
+/// not in a new ClickHouse.
+pub(super) async fn one_record(store: &Store, last: [u32; 2]) -> Result<(), Error> {
+    let [clickhouse, postgres] = last;
+    let lost = if postgres == 0 {
+        (record_rows(store).await? > 0).then_some(("PostgreSQL", "ClickHouse"))
+    } else {
+        let had = installation::database(store.postgres()).await?;
+        let is_other = had.is_some() && (clickhouse == 0 || had != database(store).await?);
+        is_other.then_some(("ClickHouse", "PostgreSQL"))
+    };
+    lost.map_or(Ok(()), |(lost, has)| {
+        Err(Error::MigrateRefused {
+            reason: format!(
+                "{lost} has not the record of this installation, which {has} still knows: its disk was lost, is not mounted or is \
+                 another one"
+            ),
+            fix: "mount the disk that it had, then: bigbrotr apply\n\
+                  bigbrotr init --restore <target>: the record comes back, in a new folder\n\
+                  bigbrotr init, in a new folder: without a backup the record begins again"
+                .to_owned(),
+        })
+    })
+}
+
+/// The id that ClickHouse gave to its database when it was made; `None`: there is no such database.
+pub(crate) async fn database(store: &Store) -> Result<Option<String>, Error> {
+    let sql = "SELECT toString(uuid) FROM system.databases WHERE name = currentDatabase()";
+    let id = store.clickhouse().query(sql).fetch_optional().await;
+    id.map_err(ch_error("read the id of the database"))
 }
 
 /// The backup check, in its order: nothing pending, `--no-backup`, no target, no record row, then the time of the last
@@ -269,7 +305,7 @@ async fn last_backup(store: &Store) -> Result<Option<(SystemTime, bool)>, Error>
     let row = store
         .postgres()
         .query_opt(
-            "SELECT saved_at, saved_at > $1::timestamptz - interval '1 day' FROM installation WHERE saved_at IS NOT NULL",
+            "SELECT ended_at, ended_at > $1::timestamptz - interval '1 day' FROM installation WHERE ended_at IS NOT NULL",
             &[&clock::now()],
         )
         .await

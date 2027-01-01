@@ -47,6 +47,7 @@ fn waiting(told: &Told) -> Vec<JobWait> {
             Waits::Counts => "the counts",
             Waits::Writers(_) => "the open writes",
             Waits::CollectStart => "the next start of collect",
+            Waits::Undo => "the import that is undone",
             Waits::Mend => "the mend of a month that lost a part",
             Waits::Target(_) => "the target of the backups",
             Waits::Other => "another process",

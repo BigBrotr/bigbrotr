@@ -975,11 +975,26 @@ pub struct MemoryUse {
 pub struct BackupStatus {
     /// The target kind, `s3` or `file`; null when no target is set.
     pub target: Option<String>,
-    /// The time of the last backup, in Unix milliseconds: all that came before it is saved. Null before the first.
+    /// The end of the last backup that left nothing unsaved that was due, in Unix milliseconds. Null before the first.
     #[schemars(title = "Last backup")]
     pub last_ok_ms: Option<i64>,
+    /// What the copies held at that time; null before the first.
+    pub held: Option<HeldStatus>,
+    /// Why nothing is saved or brought back now; null while nothing stops it.
+    pub stopped_by: Option<String>,
     /// The copies that the restore that goes on has brought back; null when none goes on.
     pub restored_copies: Option<u64>,
+}
+
+/// What the copies held of the events when the last backup ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HeldStatus {
+    /// The events that were stored.
+    pub events: u64,
+    /// Those of them that are in the copies.
+    pub held: u64,
+    /// All that was stored before this time is in them, in Unix milliseconds.
+    pub to_ms: i64,
 }
 
 // docs/spec/deploy.md#monitoring.

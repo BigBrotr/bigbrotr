@@ -31,6 +31,7 @@ use super::mark::Mark;
 use super::screen::Screen;
 use super::sentence;
 use crate::alerts;
+use crate::backup::held_words;
 use crate::cli::Style;
 use crate::settings::size;
 use crate::site::docs;
@@ -1080,8 +1081,8 @@ pub(super) fn days_words(days: u32) -> String {
     }
 }
 
-/// `s3 · last backup 3 h ago`, with `!` while `BackupLate` fires; and a restore that goes on. No line without a target:
-/// `setup` says it.
+/// `s3 · last backup 3 h ago`, with `!` while `BackupLate` fires, and what the copies hold; a restore that goes on; and why
+/// nothing is saved or brought back now. No line without a target: `setup` says it.
 fn backup(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let Some(b) = &doc.backup else { return };
     let back = b.restored_copies.map(|n| {
@@ -1102,9 +1103,22 @@ fn backup(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
         } else {
             String::new()
         };
-        vec![inert_line(target), format!("{last}{mark}")]
+        let held = b
+            .held
+            .as_ref()
+            .map(|h| held_words(style, h.held, h.events, &instant(h.to_ms, doc.as_of_ms)));
+        let mut line = vec![inert_line(target), format!("{last}{mark}")];
+        line.extend(held);
+        line
     });
-    let lines: Vec<_> = last.into_iter().chain(back).collect();
+    let stopped = b.stopped_by.as_deref().map(|why| {
+        let what = match b.restored_copies {
+            Some(_) => "nothing comes back now",
+            None => "nothing is saved now",
+        };
+        vec![format!("{what}: {}", inert_line(why))]
+    });
+    let lines: Vec<_> = last.into_iter().chain(back).chain(stopped).collect();
     if !lines.is_empty() {
         s.row("backup", &lines);
     }
