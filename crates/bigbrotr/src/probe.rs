@@ -1351,6 +1351,10 @@ fn step_facts(step: &StepDoc, style: &Style) -> (&'static str, Vec<String>) {
         Some(EndWord::Violation) => "invalid events",
         Some(EndWord::Lost) | None => "no answer",
     };
+    // What the relay gave, and no fault of it: an answer, with nothing in it.
+    let answered_empty = step.step == StepName::History
+        && step.end == Some(EndWord::Eose)
+        && step.events.unwrap_or(0) == 0;
     let (label, asked, answer) = match step.step {
         StepName::Live => (
             "live",
@@ -1377,6 +1381,7 @@ fn step_facts(step: &StepDoc, style: &Style) -> (&'static str, Vec<String>) {
                 }
                 Some(at) => format!("{events} ({at})"),
                 None if step.events.unwrap_or(0) > 0 => format!("{events}, none valid"),
+                None if answered_empty => format!("answers; gave no event, in {took}"),
                 None => format!("{ended}, no event in {took}"),
             };
             (
@@ -1386,7 +1391,7 @@ fn step_facts(step: &StepDoc, style: &Style) -> (&'static str, Vec<String>) {
             )
         }
     };
-    let mark = if step.passed {
+    let mark = if step.passed || answered_empty {
         Mark::Done
     } else {
         Mark::Refused
@@ -2022,10 +2027,10 @@ pub(crate) mod tests {
     // each step; with `-q` the class only. Source of truth: the "Pipe" and `-q` rows of docs/spec/cli.md#output.
     #[test]
     fn text_in_a_pipe_and_quiet() {
-        let [doc, _, _, invalid, down, ..] = checks();
+        let [doc, _, empty, invalid, down, ..] = checks();
         assert_eq!(
             super::text(&doc, &PIPE),
-            "wss://nos.lol\t17\tclearnet\tnip77\tanon\t125184\tserved\twritten\n\
+            "wss://nos.lol\t17\tclearnet\tnip77\tanon\t125184\twritten\n\
              open\tok 187 ms\t203.0.113.45 v4\tdns 18\ttcp 61\ttls 72\tupgrade 54\n\
              read\tok 243 ms\t1 event\n\
              write\tnot run: write_probe = false\n\
@@ -2047,13 +2052,17 @@ pub(crate) mod tests {
         assert_eq!(super::text(&doc, &quiet), "nip77\n");
         assert_eq!(
             super::text(&invalid, &PIPE).lines().next().unwrap(),
-            "wss://nos.lol\t-\tclearnet\tlive\tauth\t-\tserved\tnot written"
+            "wss://nos.lol\t-\tclearnet\tlive\tauth\t-\tnot written"
+        );
+        assert_eq!(
+            super::text(&empty, &PIPE).lines().last().unwrap(),
+            "history\tok REQ until now\u{2212}1h limit 1 -> answers; gave no event, in 40 ms"
         );
         // with no class the last record says why, on one line with the way forward
         let down_said = super::text(&down, &PIPE);
         assert_eq!(
             down_said.lines().next().unwrap(),
-            "wss://nos.lol\t17\tclearnet\t-\t-\t-\t-\tnot written"
+            "wss://nos.lol\t17\tclearnet\t-\t-\t-\tnot written"
         );
         assert_eq!(
             down_said.lines().last().unwrap(),
