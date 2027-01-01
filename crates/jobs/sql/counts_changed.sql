@@ -1,7 +1,7 @@
 -- The one read of the record for every result: each touched event of a slice with its relays before (the copies of the insert
 -- days below {from}, by the relay map of the last count) and now (up to {day}, by the map of this one). Each result takes
 -- its old part away and adds the new one, so it never reads the record itself.
-INSERT INTO changed (number, month, day, kind, was, now, moves)
+INSERT INTO changed (number, event, month, day, kind, was, now, moves)
 WITH
   -- The relays of an event, from its rows (relay, import, URL, change number, open): one for each relay, whatever its URLs.
   -- Nearly always each row is a relay of its own. Else: a relay has the event while one of its URLs has it, and the word
@@ -22,7 +22,7 @@ WITH
          FROM relay_of_url GROUP BY relay_url_id)) AS map,
   slice AS (SELECT created_at, id8 FROM touched WHERE number = {number:UInt32} AND created_at BETWEEN {a:UInt64} AND {b:UInt64}
                                                   AND reinterpretAsUInt64(id8) % {parts:UInt64} = {part:UInt64})
-SELECT {number:UInt32} AS number,
+SELECT {number:UInt32} AS number, rowNumberInAllBlocks() AS event,
        multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1, toYYYYMM(toDateTime(created_at, 'UTC'))) AS month,
        intDiv(least(created_at, 4294967295), 86400) AS day, any(kind) AS kind,
        relays(groupArrayIf((relay_before, import_id, relay_url_id, change_number, open), insert_day < {from:UInt16})) AS was,

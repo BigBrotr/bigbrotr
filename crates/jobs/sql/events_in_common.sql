@@ -1,11 +1,12 @@
--- How many events two relays both have, or had. Only the pairs of an event with a relay that came or went, each pair once.
+-- How many events two relays both have, or had. Each relay as the set of its events, so an event on a thousand relays costs
+-- a thousand steps and not half a million pairs.
 INSERT INTO events_in_common (number, month, relay_id, other, events)
-SELECT number, month, least(one, another) AS relay_id, greatest(one, another) AS other, sum(sign) AS events
-FROM (
-  SELECT number, month, side.1 AS sign, side.2 AS moved, arrayConcat(side.2, arrayIntersect(was.relay_id, now.relay_id)) AS all
-  FROM changed
-  ARRAY JOIN [(-1, arrayExcept(was.relay_id, now.relay_id)), (1, arrayExcept(now.relay_id, was.relay_id))] AS side
-  WHERE number = {number:UInt32} AND notEmpty(side.2))
-ARRAY JOIN moved AS one, arrayEnumerate(moved) AS i
-ARRAY JOIN arraySlice(all, i + 1) AS another
-GROUP BY number, month, relay_id, other
+WITH relays AS (
+  SELECT month, x.2 AS relay_id, groupBitmapStateIf(event, x.1) AS after, groupBitmapStateIf(event, NOT x.1) AS before
+  FROM changed ARRAY JOIN arrayConcat(arrayMap(r -> (false, r.relay_id), was), arrayMap(r -> (true, r.relay_id), now)) AS x
+  WHERE number = {number:UInt32} AND was.relay_id != now.relay_id
+  GROUP BY month, relay_id)
+SELECT {number:UInt32}, one.month, one.relay_id, another.relay_id,
+       toInt64(bitmapAndCardinality(one.after, another.after)) - toInt64(bitmapAndCardinality(one.before, another.before)) AS events
+FROM relays AS one INNER JOIN relays AS another ON one.month = another.month AND one.relay_id < another.relay_id
+WHERE events != 0

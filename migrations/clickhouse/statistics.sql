@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS touched (
 -- One slice of them, one row for each event, with its relays before and now; every result reads it
 CREATE TABLE IF NOT EXISTS changed (
   number UInt32 COMMENT 'counted.number.',
+  event  UInt32 COMMENT 'The event: its number in the slice.',
   month  UInt32 COMMENT 'Month of created_at, as a partition value.',
   day    UInt16 COMMENT 'Day of created_at, from 1970-01-01; every later time is the day 49710.',
   kind   UInt16 COMMENT 'Event kind.',
