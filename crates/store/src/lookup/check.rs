@@ -24,7 +24,7 @@ use crate::{Error, ch_error};
 pub(super) struct Check {
     pub(super) kind: String,
     pub(super) at_ms: i64,
-    pub(super) method: u8,
+    pub(super) written_by: u8,
     pub(super) monitor: u16,
     /// IPv6, an IPv4 address mapped.
     pub(super) ip: Option<[u8; 16]>,
@@ -74,7 +74,7 @@ const AT: &str = "read the checks of a relay";
 pub(super) fn select(rows: &str) -> String {
     format!(
         "SELECT c.* EXCEPT (cert, ip_edition), t.certified, t.not_after_ms, t.issuer, p.placed, p.asn, p.as_org, p.prefix, p.country, p.edge \
-         FROM (SELECT toString(type) AS kind, toUnixTimestamp64Milli(at) AS at_ms, method, monitor, ip, round, \
+         FROM (SELECT toString(type) AS kind, toUnixTimestamp64Milli(at) AS at_ms, written_by, monitor, ip, round, \
                  toString(status) AS status, toString(reason) AS reason, CAST(reason_text AS String) AS reason_text, \
                  http_status, ms, dns_ms, tcp_ms, tls_ms, upgrade_ms, toString(family) AS family, \
                  toString(tcp_v4) AS tcp_v4, toString(tcp_v6) AS tcp_v6, CAST(cdn AS String) AS cdn, events, \
@@ -91,7 +91,7 @@ pub(super) fn select(rows: &str) -> String {
                       CAST(as_org AS String) AS as_org, prefix, toStringCutToZero(country) AS country, \
                       CAST(cdn AS String) AS edge FROM ip_info FINAL) AS p \
            ON c.ip = p.address AND c.ip_edition = p.edition \
-         ORDER BY at_ms DESC, kind, method, monitor, {ADDRESS}"
+         ORDER BY at_ms DESC, kind, written_by, monitor, {ADDRESS}"
     )
 }
 
@@ -106,15 +106,15 @@ pub(super) async fn latest(
     (relay, host): (u32, u32),
     port: u16,
 ) -> Result<Latest, LookupError> {
-    let ran = format!("host = {host} AND method < {COLLECT_METHOD} AND status != 'skip'");
+    let ran = format!("host = {host} AND written_by < {COLLECT_METHOD} AND status != 'skip'");
     let rows: Vec<Check> = reads
         .query(&select(&format!(
             "WHERE {ran} AND (\
-               (type IN ('open', 'read', 'write', 'stored', 'retained', 'nip11', 'http') AND relay = {relay}) \
-               OR (type = 'dns' AND relay = 0) \
-               OR (type = 'ssl' AND relay = 0 AND port = {port}) \
-               OR (type IN ('net', 'geo') AND relay = 0 AND ip = \
-                     (SELECT ip FROM checks WHERE type = 'open' AND relay = {relay} AND {ran} AND ip IS NOT NULL \
+               (type IN ('open', 'read', 'write', 'stored', 'retained', 'nip11', 'http') AND relay_url_id = {relay}) \
+               OR (type = 'dns' AND relay_url_id = 0) \
+               OR (type = 'ssl' AND relay_url_id = 0 AND port = {port}) \
+               OR (type IN ('net', 'geo') AND relay_url_id = 0 AND ip = \
+                     (SELECT ip FROM checks WHERE type = 'open' AND relay_url_id = {relay} AND {ran} AND ip IS NOT NULL \
                       ORDER BY at DESC LIMIT 1))) \
              ORDER BY at DESC LIMIT 1 BY type"
         )))
@@ -214,7 +214,7 @@ impl Check {
         Check {
             kind: kind.to_owned(),
             at_ms: row.at_ms,
-            method: row.method,
+            written_by: row.method,
             monitor: row.monitor,
             ip: row.ip.map(|ip| ip.octets()),
             round: row.round,

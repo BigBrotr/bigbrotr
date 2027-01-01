@@ -307,35 +307,35 @@ pub(crate) async fn build(
         ));
     }
     let relays: Vec<RelayRow> = ch
-        .query("SELECT id, url, host, secret_path FROM relays FINAL WHERE network != 'import' ORDER BY id")
+        .query("SELECT id, url, host, secret_path FROM relay_urls FINAL WHERE network != 'import' ORDER BY id")
         .fetch_all()
         .await
         .map_err(err("relays"))?;
     let states: Vec<u32> = ch
         .query(
-            "SELECT relay FROM relay_state_log GROUP BY relay \
-             HAVING argMax(to_state, at) IN ('alias', 'blocked')",
+            "SELECT relay_url_id FROM relay_state_log GROUP BY relay_url_id \
+             HAVING argMax(to_state, at) IN ('alias', 'excluded')",
         )
         .fetch_all()
         .await
         .map_err(err("relay_state_log"))?;
     let answered: Vec<Answered> = q(&format!(
-        "SELECT o.relay AS relay, toUInt64(countIf(ifNull(r.void, 0) = 0)) AS attempts, \
+        "SELECT o.relay_url_id AS relay_url_id, toUInt64(countIf(ifNull(r.void, 0) = 0)) AS attempts, \
                 toUInt64(countIf(ifNull(r.void, 0) = 0 AND o.status = 'ok' AND ifNull(r.answered, 0) = 1)) AS answered \
-         FROM (SELECT relay, round, status FROM checks \
+         FROM (SELECT relay_url_id, round, status FROM checks \
                WHERE type = 'open' AND status IN ('ok', 'fail') \
                  AND {open_at} \
                  AND NOT (status = 'fail' AND reason = 'http' \
                           AND (http_status IN (429, 403) OR (http_status = 503 AND retry_after IS NOT NULL))) \
                  AND round IN (SELECT round FROM rounds WHERE status = 'ok')) AS o \
-         LEFT JOIN (SELECT relay, round, \
+         LEFT JOIN (SELECT relay_url_id, round, \
                            toUInt8(max(status = 'ok' OR auth_challenge = 1 \
                                        OR (status = 'fail' AND reason IN ({CLOSED_ANSWERS})))) AS answered, \
                            toUInt8(max(status = 'unknown' OR (status = 'fail' AND reason IN ('rate-limited', 'blocked')))) AS void \
                     FROM checks WHERE type = 'read' \
                       AND at >= toDateTime64({{f:UInt64}}, 3, 'UTC') \
-                    GROUP BY relay, round) AS r ON o.relay = r.relay AND o.round = r.round \
-         GROUP BY o.relay SETTINGS join_use_nulls = 1",
+                    GROUP BY relay_url_id, round) AS r ON o.relay_url_id = r.relay_url_id AND o.round = r.round \
+         GROUP BY o.relay_url_id SETTINGS join_use_nulls = 1",
         open_at = within("at"),
     ))
     .fetch_all()
@@ -362,7 +362,7 @@ pub(crate) async fn build(
     .await
     .map_err(err("sightings of the window"))?;
     let auth: Vec<u32> = q(&format!(
-        "SELECT DISTINCT relay FROM checks WHERE type = 'read' \
+        "SELECT DISTINCT relay_url_id FROM checks WHERE type = 'read' \
            AND reason IN ('auth-required', 'payment-required') AND {}",
         within("at")
     ))
@@ -454,7 +454,7 @@ pub(crate) async fn build(
     let declared: Vec<Pair> = q(
         "WITH v AS ( \
            SELECT e.pubkey AS pubkey, e.created_at AS created_at, e.id AS id, argMax(e.tags, e.level) AS tags, \
-                  max(e.level) AS level, min(e.ins) AS ins \
+                  max(e.level) AS level, min(e.insert_day) AS insert_day \
            FROM events AS e WHERE e.kind = 10002 GROUP BY e.pubkey, e.created_at, e.id), \
          a AS ( \
            SELECT created_at, id, min(first_seen) AS fs FROM sightings \
@@ -465,7 +465,7 @@ pub(crate) async fn build(
                     OVER (PARTITION BY v.pubkey ORDER BY v.created_at ASC, v.id DESC \
                           ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS t_to \
            FROM v LEFT JOIN a ON a.created_at = v.created_at AND a.id = v.id \
-           WHERE v.created_at <= toUInt64(toUnixTimestamp(ifNull(a.fs, toDateTime64(toDate(v.ins) + 1, 3, 'UTC')))) + 86400) \
+           WHERE v.created_at <= toUInt64(toUnixTimestamp(ifNull(a.fs, toDateTime64(toDate(v.insert_day) + 1, 3, 'UTC')))) + 86400) \
          SELECT DISTINCT hex(pubkey) AS pubkey, t[2] AS url FROM c ARRAY JOIN tags AS t \
          WHERE level != 'meta' AND t[1] = 'r' AND length(t) >= 2 AND (length(t) = 2 OR t[3] IN ('', 'write')) \
            AND created_at < {t:UInt64} AND t_to > {f:UInt64} AND t_to > created_at \

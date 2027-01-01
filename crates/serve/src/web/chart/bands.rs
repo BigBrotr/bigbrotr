@@ -2,8 +2,7 @@
 
 use std::cmp::Reverse;
 
-use bigbrotr_core::Method;
-use bigbrotr_core::doc::{MethodCoverage, ReadingOutcome, RelayCoverage, Window};
+use bigbrotr_core::doc::{ReadingOutcome, RelayCoverage, Window};
 
 use super::axis::{Tick, index};
 use super::draw::{Across, Drawing, FIELD, Form, Mark, Path, Pc, Px};
@@ -70,67 +69,22 @@ impl Period {
     }
 }
 
-/// The windows of one relay, by one method or by all of them (docs/spec/api.md#res-coverage).
-#[derive(Clone, Debug)]
+/// The windows of one relay (docs/spec/api.md#res-coverage).
+#[derive(Clone, Copy, Debug)]
 pub struct Band<'a> {
-    /// Where a chart has more than one relay.
-    relay: Option<&'a str>,
-    /// The one method of the band.
-    method: Option<Method>,
-    /// Each with the method that it is of; none for one that readings of any method got through.
-    windows: Vec<(Option<Method>, &'a Window)>,
+    pub relay: &'a str,
+    pub windows: &'a [Window],
 }
 
 impl<'a> Band<'a> {
-    pub fn of_method(relay: Option<&'a str>, method: Method, windows: &'a [Window]) -> Band<'a> {
+    pub fn of(item: &'a RelayCoverage) -> Band<'a> {
         Band {
-            relay,
-            method: Some(method),
-            windows: windows.iter().map(|w| (Some(method), w)).collect(),
+            relay: &item.relay,
+            windows: &item.windows,
         }
     }
 
-    /// What the methods of `item` gave together. A window that more than one of them did not get to is of `req`.
-    pub fn of_relay(item: &'a RelayCoverage) -> Band<'a> {
-        if let [one] = &item.methods[..] {
-            return Band::of_method(Some(&item.relay), one.method, &item.windows);
-        }
-        let failed_by = |window: &Window| {
-            let has = |of: &&MethodCoverage| {
-                let mut own = of.windows.iter();
-                own.any(|w| {
-                    w.outcome == window.outcome && w.t_from < window.t_to && window.t_from < w.t_to
-                })
-            };
-            let by: Vec<Method> = item
-                .methods
-                .iter()
-                .filter(has)
-                .map(|of| of.method)
-                .collect();
-            by.iter()
-                .copied()
-                .find(|m| *m != Method::Neg)
-                .or(by.first().copied())
-        };
-        let windows = item.windows.iter();
-        Band {
-            relay: Some(&item.relay),
-            method: None,
-            windows: windows
-                .map(|w| {
-                    (
-                        (w.outcome != ReadingOutcome::Complete)
-                            .then(|| failed_by(w))
-                            .flatten(),
-                        w,
-                    )
-                })
-                .collect(),
-        }
-    }
-
-    /// The seconds of `axis` that a session asked for and none covered.
+    /// The seconds of `axis` that a reading asked for and none got through.
     pub fn stopped(&self, axis: Period) -> u64 {
         let runs = runs(axis, &spans(axis, self));
         let asked = runs.iter().filter(|r| ![HOLE, COVERED].contains(&r.look));
@@ -151,11 +105,10 @@ pub struct Bands {
 struct Span {
     from: u64,
     to: u64,
-    method: Option<Method>,
     result: Option<ReadingOutcome>,
 }
 
-/// The bands without their figure, for the rows of a table that has the relay, the method and the share in its cells, in
+/// The bands without their figure, for the rows of a table that has the relay and the share in its cells, in
 /// `room` bytes; `None`: the page has little beside them.
 pub fn band_lines(
     frame: &Frame<'_>,
@@ -168,12 +121,7 @@ pub fn band_lines(
     let mut lines = Vec::new();
     let spans: Vec<Vec<Span>> = bands.iter().map(|band| spans(axis, band)).collect();
     let runs: Vec<Vec<Run>> = spans.iter().map(|spans| runs(axis, spans)).collect();
-    let named = |band: &Band<'_>| {
-        let name = band.relay.map(fmt::visible).unwrap_or_default();
-        let parts = [frame.what, &name, band.method.map_or("", state::method)];
-        let parts = parts.into_iter().filter(|part| !part.is_empty());
-        parts.collect::<Vec<_>>().join(" · ")
-    };
+    let named = |band: &Band<'_>| format!("{} · {}", frame.what, fmt::visible(band.relay));
     let line = |i: usize, drawing: &Drawing| {
         let what = bands.get(i).map(named).unwrap_or_default();
         drawing.drawn(None, (frame.id, i == 0), &what)
@@ -219,11 +167,10 @@ fn spans(axis: Period, band: &Band<'_>) -> Vec<Span> {
     let mut spans: Vec<Span> = band
         .windows
         .iter()
-        .filter(|(_, w)| w.t_from < w.t_to && w.t_from < to && w.t_to > from)
-        .map(|(method, w)| Span {
+        .filter(|w| w.t_from < w.t_to && w.t_from < to && w.t_to > from)
+        .map(|w| Span {
             from: w.t_from,
             to: w.t_to,
-            method: *method,
             result: Some(w.outcome),
         })
         .collect();
@@ -235,7 +182,6 @@ fn spans(axis: Period, band: &Band<'_>) -> Vec<Span> {
             gaps.push(Span {
                 from: asked,
                 to: next.0,
-                method: band.method,
                 result: None,
             });
         }
@@ -501,12 +447,8 @@ fn say(drawing: &mut Drawing, axis: Period, spans: &[Span], most: usize) {
     wide.truncate(most);
     wide.sort_by_key(|(span, _)| (span.from, span.to));
     for (span, (from, to)) in wide {
-        let result = span.result.map_or(NEVER, state::outcome);
-        let said = match span.method {
-            Some(method) => format!("{} · {result}", state::method(method)),
-            None => result.to_owned(),
-        };
-        let lines = [said, days_said(span.from, span.to)].map(|words| (words, String::new()));
+        let result = span.result.map_or(NEVER, state::outcome).to_owned();
+        let lines = [result, days_said(span.from, span.to)].map(|words| (words, String::new()));
         let tip = Tip::over(
             drawing,
             f64::midpoint(from, to),

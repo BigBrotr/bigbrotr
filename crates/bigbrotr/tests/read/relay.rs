@@ -99,12 +99,12 @@ async fn login_wall_is_named() {
     assert_eq!(open["refused"]["by"]["blocked"], 1);
 }
 
-/// The live reading of `relay` with `access`, which began 5 h before `now` and goes on.
-async fn live(db: &TempDb, relay: u32, access: &str, now: i64) {
+/// The live reading of `relay`, `with_login` or not, which began 5 h before `now` and goes on.
+async fn live(db: &TempDb, relay: u32, with_login: bool, now: i64) {
     record::status(db, relay, ("connected", now), None, None).await;
     let row = format!(
-        "INSERT INTO readings (relay, started_at, method, access, kinds, ended_at, outcome, reason, received, insert_day) \
-         VALUES ({relay}, {}, 'live', '{access}', [(0, 65535)], {}, 'interrupted', 'open', 0, {})",
+        "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, ended_at, outcome, reason, events_received, insert_day) \
+         VALUES ({relay}, {}, 'live', {with_login}, [(0, 65535)], {}, 'interrupted', 'open', 0, {})",
         record::ch_ms(now - 5 * HOUR),
         record::ch_ms(now),
         now / DAY
@@ -121,7 +121,7 @@ async fn a_key_that_reads_is_no_wall() {
     let (db, mut env) = installed().await;
     let now = record::now_ms();
     record::reading(&db, 17, (1, 2), now - 5 * HOUR, Some("auth-required")).await;
-    live(&db, 17, "auth", now).await;
+    live(&db, 17, true, now).await;
     let read = record::Chk::census("read", 17, 1, now - 10 * MIN, "fail").reason("auth-required");
     record::checks(&db, &[read]).await;
     let file = &mut env
@@ -152,7 +152,7 @@ async fn reference_forms() {
     let (db, env) = installed().await;
     record::pg(
         &db,
-        "INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+        "INSERT INTO relay_url (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
            discovered_source) OVERRIDING SYSTEM VALUE \
          VALUES (30, 'import:7', 1, NULL, 'import', 'active', 'unknown', now(), now(), 'import:7')",
     )
@@ -341,9 +341,9 @@ async fn unblock_says_who_asks() {
     let env = env(&db, &file).await;
     let unblocked = async |id: u32, was: &str| {
         let sql = format!(
-            "UPDATE relay SET state = 'blocked' WHERE id = {id}; \
-             INSERT INTO relay_state_log (relay, at, from_state, to_state, reason) \
-             VALUES ({id}, now(), '{was}', 'blocked', 'relay-block')"
+            "UPDATE relay_url SET state = 'excluded' WHERE id = {id}; \
+             INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, reason) \
+             VALUES ({id}, now(), '{was}', 'excluded', 'relay-block')"
         );
         db.postgres().batch_execute(&sql).await.unwrap();
         let doc = document(&["relay", "unblock", &id.to_string()], &env);
@@ -391,15 +391,15 @@ async fn unblock_says_who_asks() {
 #[tokio::test]
 async fn show_says_why_a_relay_is_not_read() {
     let (db, env) = installed().await;
-    let asleep = "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason, round) \
+    let asleep = "INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, round_outcome, reason, round) \
                   VALUES (20, now() - interval '3 days', 'active', 'dormant', 'unknown', 'failed', 'down-7d', 1)";
     db.postgres().batch_execute(asleep).await.unwrap();
     for (id, change, says) in [
-        (18, "state = 'blocked'", "blocked"),
+        (18, "state = 'excluded'", "excluded"),
         (19, "state = 'alias', alias_of = 17", "another address"),
         (20, "state = 'dormant'", "gave no answer for days"),
     ] {
-        let sql = format!("UPDATE relay SET {change} WHERE id = {id}");
+        let sql = format!("UPDATE relay_url SET {change} WHERE id = {id}");
         db.postgres().batch_execute(&sql).await.unwrap();
         let out = bigbrotr(&["relay", "show", &id.to_string()], &env, "");
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
@@ -411,8 +411,8 @@ async fn show_says_why_a_relay_is_not_read() {
         );
     }
     // A user took it back, and no census measures it: it was checked before, for months.
-    let back = "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, reason) \
-                VALUES (20, now() - interval '1 hour', 'blocked', 'dormant', 'unknown', 'relay-unblock')";
+    let back = "INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, reason) \
+                VALUES (20, now() - interval '1 hour', 'excluded', 'dormant', 'unknown', 'relay-unblock')";
     db.postgres().batch_execute(back).await.unwrap();
     let show = text(&bigbrotr(&["relay", "show", "20"], &env, "").stdout);
     let answer = "answer\tThis relay is not checked by this installation.\n";
@@ -542,7 +542,7 @@ async fn registry_rows(db: &TempDb) -> (Vec<(String, String, String)>, i64, i64)
     let relays = db
         .postgres()
         .query(
-            "SELECT url, state::text, state_at::text FROM relay ORDER BY id",
+            "SELECT url, state::text, state_at::text FROM relay_url ORDER BY id",
             &[],
         )
         .await
@@ -577,7 +577,7 @@ async fn block_refusal_and_dry_run() {
     let (db, env) = installed().await;
     let now = record::now_ms();
     record::reading(&db, 17, (1, 2), now - HOUR, None).await;
-    live(&db, 17, "anon", now).await;
+    live(&db, 17, false, now).await;
     let before = registry_rows(&db).await;
     let command = "bigbrotr relay block wss://nos.lol --confirm=nos.lol";
     for args in [
@@ -651,7 +651,7 @@ async fn block_refusal_and_dry_run() {
         })
         .collect();
     let block = ["relay", "block", "17", "--confirm=wss://nos.lol", "--json"];
-    for (was, changed) in [("active", true), ("blocked", false)] {
+    for (was, changed) in [("active", true), ("excluded", false)] {
         let out = bigbrotr(&block, &postgres_alone, "");
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -667,8 +667,8 @@ async fn block_refusal_and_dry_run() {
         .map(|(url, state, _)| (url, state))
         .collect();
     let state = |url: &str| states.iter().find(|(u, _)| u == url).unwrap().1.clone();
-    assert_eq!(state("wss://nos.lol"), "blocked");
-    assert_eq!(state("wss://relay.example.com"), "blocked");
+    assert_eq!(state("wss://nos.lol"), "excluded");
+    assert_eq!(state("wss://relay.example.com"), "excluded");
     assert_eq!(state("wss://nos.lol:8080"), "active");
 }
 
@@ -686,8 +686,8 @@ async fn alias_refusals() {
     let (db, env) = installed().await;
     record::pg(
         &db,
-        "UPDATE relay SET state = 'blocked', health = 'unknown' WHERE id = 20; \
-         INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, discovered_source, \
+        "UPDATE relay_url SET state = 'excluded', health = 'unknown' WHERE id = 20; \
+         INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, discovered_at, discovered_source, \
            alias_of, alias_method, alias_at) \
          VALUES ('wss://nos.lol/copy', 1, 1, 'clearnet', 'alias', 'unknown', now(), now(), 'seed', 17, 'operator', now())",
     )
@@ -784,7 +784,7 @@ async fn alias_refusals() {
     }
     record::pg(
         &db,
-        "UPDATE relay SET url = 'wss://nos.lol/shut' WHERE id = 20",
+        "UPDATE relay_url SET url = 'wss://nos.lol/shut' WHERE id = 20",
     )
     .await;
     let before = registry_rows(&db).await;
@@ -868,7 +868,7 @@ async fn alias_and_undo() {
             "alias_of": ROOT, "map_version": 1, "map_loaded": false
         })
     );
-    let log = "SELECT concat_ws(' ', from_state, to_state, alias_of, reason) FROM relay_state_log WHERE relay = 19 ORDER BY at";
+    let log = "SELECT concat_ws(' ', from_state, to_state, alias_of, reason) FROM relay_state_log WHERE relay_url_id = 19 ORDER BY at";
     let log = db.postgres().query(log, &[]).await.unwrap();
     let log: Vec<String> = log.iter().map(|row| row.get(0)).collect();
     assert_eq!(
@@ -956,7 +956,7 @@ async fn list_all_pages() {
         pages::sizes(&pages::pages(&limit("125"), &env, "bigbrotr.relays/1")),
         [125, 125]
     );
-    let none = [&list[..], &["--state", "blocked"]].concat();
+    let none = [&list[..], &["--state", "excluded"]].concat();
     assert_eq!(
         pages::sizes(&pages::pages(&none, &env, "bigbrotr.relays/1")),
         [0]
@@ -1282,7 +1282,7 @@ async fn show_every_check() {
     });
     for sql in [
         format!(
-            "INSERT INTO checks (type, host, relay, at, port, round, monitor, method, status, http_status, server, a, \
+            "INSERT INTO checks (type, host, relay_url_id, at, port, round, monitor, written_by, status, http_status, server, a, \
                cert, verify, ip, ip_edition, probe_event, conformance) VALUES {}",
             rows.join(", ")
         ),

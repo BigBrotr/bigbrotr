@@ -364,8 +364,8 @@ async fn paid_relays() -> TempDb {
         )
         .await;
         let read = format!(
-            "INSERT INTO readings (relay, started_at, method, access, kinds, t_from, t_to, reached, ended_at, outcome) \
-             VALUES ({relay}, fromUnixTimestamp64Milli({at}), 'req', 'anon', [(0, 65535)], {AT}, {AT} + 86400, {AT}, \
+            "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome) \
+             VALUES ({relay}, fromUnixTimestamp64Milli({at}), 'past', false, [(0, 65535)], {AT}, {AT} + 86400, {AT}, \
              fromUnixTimestamp64Milli({at} + 10000), 'complete')"
         );
         run(&db, &read).await;
@@ -382,24 +382,24 @@ async fn paid_relays() -> TempDb {
     let two = paid(KEYS[1]);
     for sql in [
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES \
              (1, unhex('{author}'), {AT}, unhex('{note}'), unhex(repeat('00', 64)), [], 'x', 1, 'full', {INS}), \
              (10002, unhex('{author}'), {AT}, unhex('{list}'), unhex(repeat('00', 64)), {tags}, '', 0, 'full', {INS})"
         ),
         format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
              SELECT {AT}, unhex('{note}'), arrayJoin([4, 2, 3, 5]) AS r, 'req', \
                     fromUnixTimestamp64Milli(toInt64({AT} * 1000 + intDiv(r, 2))), {INS}, 1"
         ),
         format!(
-            "INSERT INTO write_relay_span (pubkey, url, marker, t_from, list, t_to, tags_known) \
+            "INSERT INTO write_relay_span (pubkey, url, marker, valid_from, list, valid_to, tags_known) \
              SELECT unhex('{author}'), r.1, r.2, {AT}, unhex('{list}'), 18446744073709551615, 1 \
              FROM (SELECT arrayJoin([('', ''), ('{one}', ''), ('{two}', 'read')]) AS r)"
         ),
         format!(
             "INSERT INTO current VALUES (10002, unhex('{author}'), '', ({AT}, bitNot(toFixedString(unhex('{list}'), 32))), 1)"
         ),
-        "INSERT INTO author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), min(ins) \
+        "INSERT INTO author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), min(insert_day) \
          FROM events GROUP BY pubkey, kind"
             .to_owned(),
     ] {
@@ -816,7 +816,7 @@ async fn public_serves_the_record() {
     ];
     for sql in [
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES {}",
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
             rows.join(", ")
         ),
         format!(
@@ -1006,7 +1006,7 @@ pub(crate) async fn checked(db: &TempDb, rows: u64) {
     run(
         db,
         &format!(
-            "INSERT INTO checks (type, host, relay, at, method, status, ip, ip_edition) \
+            "INSERT INTO checks (type, host, relay_url_id, at, written_by, status, ip, ip_edition) \
              SELECT 'geo', 1, 0, now64(3) - toIntervalSecond(number % 3600), 1, 'ok', toIPv6('198.51.100.1'), '2026-11' \
              FROM numbers({rows})"
         ),

@@ -98,7 +98,7 @@ async fn offset_from_dates() {
             let host = format!("h{i}.test");
             let url = canonical(&format!("ws://{host}:{}", replay.addr(i).port())).unwrap();
             let sql = "WITH h AS (INSERT INTO host (name, network) VALUES ($1, 'clearnet') RETURNING id) \
-                 INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+                 INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, discovered_at, \
                    discovered_source) \
                  SELECT $2, 1, h.id, 'clearnet', 'active', 'up', now(), now(), 'seed' FROM h";
             db.postgres()

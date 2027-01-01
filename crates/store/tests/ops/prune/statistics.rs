@@ -40,8 +40,8 @@ async fn rows(db: &TempDb, table: &Kept) {
     let values: Vec<String> = columns
         .iter()
         .map(|(name, _)| match name.as_str() {
-            "ins" => "toUInt16(60 + number % 6)".to_owned(),
-            "t_from" => "toUInt64(if(number < 40, 1730937600, 1736208000) + number)".to_owned(),
+            "insert_day" => "toUInt16(60 + number % 6)".to_owned(),
+            "valid_from" => "toUInt64(if(number < 40, 1730937600, 1736208000) + number)".to_owned(),
             name => format!("r.{name}"),
         })
         .collect();
@@ -74,17 +74,17 @@ async fn hash(db: &TempDb, table: &Kept, from: &str, month: u32) -> (u64, u64) {
         .unwrap()
 }
 
-async fn built(db: &TempDb, table: &str, done_ins: i32, canon: i32) {
-    stands(db, table, State::Ok, done_ins, canon).await;
+async fn built(db: &TempDb, table: &str, done_insert_day: i32, map_version: i32) {
+    stands(db, table, State::Ok, done_insert_day, map_version).await;
 }
 
-async fn stands(db: &TempDb, table: &str, state: State, done_ins: i32, canon: i32) {
+async fn stands(db: &TempDb, table: &str, state: State, done_insert_day: i32, map_version: i32) {
     let row = Derived {
         tbl: table.to_owned(),
-        done_ins,
+        done_insert_day,
         epoch: 1,
-        canon,
-        canon_removed: None,
+        map_version,
+        oldest_map_version: None,
         kept_months: Vec::new(),
         moved_months: Vec::new(),
         rolled: 0,
@@ -128,7 +128,12 @@ async fn a_month_goes_into_the_record() {
         };
         let (rows, _) = before.0;
         assert_eq!(
-            (copy.month, i32::from(copy.done), copy.canon, copy.rows),
+            (
+                copy.month,
+                i32::from(copy.done),
+                copy.oldest_map_version,
+                copy.rows
+            ),
             (202_411, DONE, 3, rows),
             "{name}"
         );
@@ -191,7 +196,7 @@ async fn the_newest_copy_counts() {
     assert_eq!(days, [(0, next - 1), (202_411, next)]);
 
     sql(&format!(
-        "ALTER TABLE {SPAN} DELETE WHERE ins > 60 SETTINGS mutations_sync = 1"
+        "ALTER TABLE {SPAN} DELETE WHERE insert_day > 60 SETTINGS mutations_sync = 1"
     ))
     .await;
     stands(&db, SPAN, State::Rebuilding, done, 3).await;
@@ -245,7 +250,7 @@ async fn a_backup_beside_a_removal_holds_the_copy() {
     built(&db, SPAN, DONE, 3).await;
     let target = target(&db).await;
     let other = another_store(&db).await;
-    let removal = Hooks::awaiting(Point::Listed("presence_changes"), async {
+    let removal = Hooks::awaiting(Point::Listed("copy_changes"), async {
         prune::keep(db.store(), month("2024-11")).await.unwrap();
     });
     let doc = run_with(&other, &target, plan(start()), removal)
@@ -281,11 +286,11 @@ const DAY_PASS: &str = "SELECT pg_advisory_lock(hashtext('day_pass')::bigint)";
 const DAY_JOB: &str = "SELECT pg_advisory_lock(hashtext('day_job')::bigint)";
 const DAY_DONE: &str = "SELECT pg_advisory_unlock(hashtext('day_pass')::bigint)";
 
-/// One row of the table, of a list of the second `t_from` that came on the insert day `ins`.
-async fn span(db: &TempDb, t_from: u64, ins: u16) {
+/// One row of the table, of a list of the second `valid_from` that came on the insert day `insert_day`.
+async fn span(db: &TempDb, valid_from: u64, insert_day: u16) {
     db.clickhouse()
         .query(&format!(
-            "INSERT INTO {SPAN} SELECT * REPLACE (toUInt64({t_from}) AS t_from, toUInt16({ins}) AS ins) FROM {SPAN} LIMIT 1"
+            "INSERT INTO {SPAN} SELECT * REPLACE (toUInt64({valid_from}) AS valid_from, toUInt16({insert_day}) AS insert_day) FROM {SPAN} LIMIT 1"
         ))
         .execute()
         .await

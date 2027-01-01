@@ -104,7 +104,7 @@ async fn body_rows(db: &TempDb, id: &EventId) -> u64 {
 /// The relays with a copy of `id`.
 async fn copy_relays(db: &TempDb, id: &EventId) -> Vec<u32> {
     db.clickhouse()
-        .query("SELECT DISTINCT relay FROM presence_changes WHERE id = unhex(?) ORDER BY relay")
+        .query("SELECT DISTINCT relay_url_id FROM copy_changes WHERE id = unhex(?) ORDER BY relay_url_id")
         .bind(hex::encode(id.0))
         .fetch_all()
         .await
@@ -131,7 +131,7 @@ async fn key_reads(db: &TempDb, n: usize) -> usize {
     let reads: Vec<String> = db
         .query_log(
             "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-             AND query_kind = 'Select' AND startsWith(query, 'SELECT kind, pubkey, created_at, id, min(ins)')",
+             AND query_kind = 'Select' AND startsWith(query, 'SELECT kind, pubkey, created_at, id, min(insert_day)')",
             n,
         )
         .await;
@@ -143,7 +143,7 @@ async fn known_reads(db: &TempDb, n: usize) -> usize {
     let reads: Vec<String> = db
         .query_log(
             "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-             AND query_kind = 'Select' AND query LIKE 'SELECT created_at, id, any(kind) AS kind FROM presence_changes%'",
+             AND query_kind = 'Select' AND query LIKE 'SELECT created_at, id, any(kind) AS kind FROM copy_changes%'",
             n,
         )
         .await;
@@ -269,10 +269,10 @@ fn key_of(stored: &[Key], p: &Pick) -> Key {
 }
 
 // Property: over 200 random batches, `resolve` returns exactly the keys of the batch that `events FINAL` holds, each
-// once with its first `ins`, also for keys with two unmerged rows and of any `created_at`, and a key that shares only
+// once with its first `insert_day`, also for keys with two unmerged rows and of any `created_at`, and a key that shares only
 // some columns with a stored one is not found; each batch is one query, a batch over BATCH keys one query per BATCH. Every read runs as
 // `collect`, the user of the role, so it passes with the grants of that user and no more. Source of truth:
-// `events FINAL` (the version rule keeps the row with the earliest `ins` at one level), the query log, and the
+// `events FINAL` (the version rule keeps the row with the earliest `insert_day` at one level), the query log, and the
 // grants of migration 0001.
 #[test]
 fn key_read_equals_the_record() {
@@ -283,15 +283,15 @@ fn key_read_equals_the_record() {
     let db = rt.block_on(TempDb::new());
     let truth: HashMap<Key, u16> = rt.block_on(async {
         stop_merges(&db).await;
-        // 1,000 keys, one part a month; 100 of them again in a second part, half with a later `ins` and half with an
+        // 1,000 keys, one part a month; 100 of them again in a second part, half with a later `insert_day` and half with an
         // earlier one. The kinds pass 255 and half of the `created_at` pass 2^32, so each byte of a key counts. The
         // others are in 2017 to 2041, one of 25 at each edge of the months with no name: 2019-12-31 23:59:59 and the
         // second after it, 2039-12-31 23:59:59 and the second after it.
         for sql in [
-            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) SELECT toUInt16(number % 5 * 7001), \
+            "INSERT INTO events (kind, pubkey, created_at, id, level, insert_day) SELECT toUInt16(number % 5 * 7001), \
              SHA256(toString(number % 37)), {AT}, SHA256(toString(number)), 'full', \
              20500 + number % 3 FROM numbers(1000)",
-            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) SELECT toUInt16(number % 5 * 7001), \
+            "INSERT INTO events (kind, pubkey, created_at, id, level, insert_day) SELECT toUInt16(number % 5 * 7001), \
              SHA256(toString(number % 37)), {AT}, SHA256(toString(number)), 'full', \
              if(number < 50, 20510, 20400) FROM numbers(100)",
         ] {
@@ -300,19 +300,19 @@ fn key_read_equals_the_record() {
         }
         let rows: Vec<(u16, String, u64, String, u16)> = db
             .clickhouse()
-            .query("SELECT kind, hex(pubkey), created_at, hex(id), ins FROM events FINAL")
+            .query("SELECT kind, hex(pubkey), created_at, hex(id), insert_day FROM events FINAL")
             .fetch_all()
             .await
             .unwrap();
         rows.into_iter()
-            .map(|(kind, pubkey, created_at, id, ins)| {
+            .map(|(kind, pubkey, created_at, id, insert_day)| {
                 let key = Key {
                     kind: Kind(kind),
                     pubkey: PubKey(event_id(&pubkey).0),
                     created_at,
                     id: event_id(&id),
                 };
-                (key, ins)
+                (key, insert_day)
             })
             .collect()
     });
@@ -329,7 +329,7 @@ fn key_read_equals_the_record() {
     });
     assert_eq!((truth.len(), parts), (STORED, 2), "two unmerged parts");
     assert!(months > 20, "{months} months");
-    assert!(truth.values().any(|&ins| ins == 20400));
+    assert!(truth.values().any(|&insert_day| insert_day == 20400));
     let mut stored: Vec<Key> = truth.keys().copied().collect();
     stored.sort();
     let collect = rt.block_on(db.store_as("collect"));
@@ -349,7 +349,12 @@ fn key_read_equals_the_record() {
                 .iter()
                 .collect::<HashSet<_>>()
                 .into_iter()
-                .filter_map(|k| truth.get(k).map(|&ins| Found { key: *k, ins }))
+                .filter_map(|k| {
+                    truth.get(k).map(|&insert_day| Found {
+                        key: *k,
+                        insert_day,
+                    })
+                })
                 .collect();
             want.sort_by_key(|f| f.key);
             prop_assert_eq!(got, want);
@@ -369,7 +374,7 @@ fn key_read_equals_the_record() {
     }));
     let got = rt.block_on(resolve(&collect, &keys)).unwrap();
     assert_eq!(got.len(), STORED);
-    assert!(got.iter().all(|f| truth.get(&f.key) == Some(&f.ins)));
+    assert!(got.iter().all(|f| truth.get(&f.key) == Some(&f.insert_day)));
     assert_eq!(rt.block_on(key_reads(&db, batches + 2)), batches + 2);
 }
 
@@ -386,7 +391,7 @@ async fn an_old_event_costs_the_others_nothing() {
     for part in 0..3 {
         // `number` counts within a month: the keys of each part cover the whole order of the table.
         let sql = format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, level, insert_day) \
              SELECT 1, SHA256(toString(number)), month + number, SHA256(concat(toString(month), toString(number))), \
              'full', 20000 FROM (SELECT number * 3 + {part} AS number FROM numbers(2560)) \
              ARRAY JOIN [{NOW}, {}] AS month",
@@ -446,7 +451,7 @@ async fn an_old_event_costs_the_others_nothing() {
         .query_log(
             "SELECT ProfileEvents['SelectedMarks'] FROM system.query_log WHERE current_database = ? \
              AND type = 'QueryFinish' AND query_kind = 'Select' \
-             AND startsWith(query, 'SELECT kind, pubkey, created_at, id, min(ins)') \
+             AND startsWith(query, 'SELECT kind, pubkey, created_at, id, min(insert_day)') \
              ORDER BY event_time_microseconds",
             4,
         )
@@ -476,11 +481,11 @@ async fn key_read_refused_is_an_error() {
     assert_eq!(err.exit_code(), 1);
 }
 
-/// Writes the body of `e` at `level` with `ins` and no copy, as collect does with provenance `off`.
-async fn store_body_only(db: &TempDb, e: &Event, level: &str, ins: u16) {
+/// Writes the body of `e` at `level` with `insert_day` and no copy, as collect does with provenance `off`.
+async fn store_body_only(db: &TempDb, e: &Event, level: &str, insert_day: u16) {
     db.clickhouse()
         .query(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT ?, unhex(?), ?, unhex(?), unhex(?), ?, ?, ?, ?, ?",
         )
         .bind(e.kind.0)
@@ -492,7 +497,7 @@ async fn store_body_only(db: &TempDb, e: &Event, level: &str, ins: u16) {
         .bind(&e.content)
         .bind(u32::try_from(e.content.len()).unwrap())
         .bind(level)
-        .bind(ins)
+        .bind(insert_day)
         .execute()
         .await
         .unwrap();
@@ -516,7 +521,7 @@ async fn leave_no_copy(db: &TempDb, case: &str, e: &Event) {
                 .to_owned()
         }
         "prune --provenance of its month" => format!(
-            "INSERT INTO prune_log SELECT 1, now64(3), 'provenance', toJSONString([{month}]), ['presence_changes'], 'done', 3, \
+            "INSERT INTO prune_log SELECT 1, now64(3), 'provenance', toJSONString([{month}]), ['copy_changes'], 'done', 3, \
              1, now64(3) FROM (SELECT toUInt64({}) AS c)",
             e.created_at
         ),
@@ -623,13 +628,16 @@ async fn a_live_copy_of_a_body_with_no_copy_is_no_new_event() {
             let stored: Vec<(String, u16)> = db
                 .clickhouse()
                 .query(
-                    "SELECT toString(level) AS l, ins FROM events WHERE id = unhex(?) ORDER BY l",
+                    "SELECT toString(level) AS l, insert_day FROM events WHERE id = unhex(?) ORDER BY l",
                 )
                 .bind(hex::encode(e.id.0))
                 .fetch_all()
                 .await
                 .unwrap();
-            let stored: Vec<_> = stored.iter().map(|(l, ins)| (l.as_str(), *ins)).collect();
+            let stored: Vec<_> = stored
+                .iter()
+                .map(|(l, insert_day)| (l.as_str(), *insert_day))
+                .collect();
             assert_eq!(stored, rows, "{case}");
         }
     }
@@ -639,21 +647,21 @@ async fn a_live_copy_of_a_body_with_no_copy_is_no_new_event() {
 // relay, the method and the number of its rows; another id of a second that has some is not known. The read of a need
 // list names the ids with a copy, with their second and kind; one with a row in `id_index` alone, as after a prune
 // of its month, is not known, but with provenance `off`, where that locator says it. Nothing asked reads nothing. Source
-// of truth: SQL on `presence_changes` and `id_index`.
+// of truth: SQL on `copy_changes` and `id_index`.
 #[tokio::test]
 async fn known_read_equals_the_record() {
     const FROM: u64 = 1_796_688_000;
     let db = TempDb::new().await;
     let ch = db.clickhouse();
-    for table in ["presence_changes", "id_index"] {
+    for table in ["copy_changes", "id_index"] {
         let stop = format!("SYSTEM STOP MERGES {table}");
         ch.query(&stop).execute().await.unwrap();
     }
     // 400 ids over 100 s; the first 100 in two parts, from another relay by another method.
     for (relay, method, n) in [(1, "req", 400), (2, "live", 100)] {
         ch.query(&format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, access, noticed_at, insert_day, kind) \
-             SELECT {FROM} + number % 100, SHA256(toString(number)), {relay}, '{method}', 'anon', now64(3), 20796, \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, with_login, noticed_at, insert_day, kind) \
+             SELECT {FROM} + number % 100, SHA256(toString(number)), {relay}, '{method}', false, now64(3), 20796, \
              number % 7 FROM numbers({n})"
         ))
         .execute()
@@ -668,7 +676,7 @@ async fn known_read_equals_the_record() {
         .unwrap();
     }
     let rows: Vec<(String, u64, u16)> = ch
-        .query("SELECT hex(id), any(created_at), any(kind) FROM presence_changes GROUP BY id")
+        .query("SELECT hex(id), any(created_at), any(kind) FROM copy_changes GROUP BY id")
         .fetch_all()
         .await
         .unwrap();
@@ -736,8 +744,8 @@ async fn a_crowded_second_costs_the_others_nothing() {
     for (rows, at) in [(200_000, "0"), (3_600, "number")] {
         let from = if at == "0" { CROWDED } else { NOW };
         let sql = format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, access, noticed_at, insert_day, kind) \
-             SELECT {from} + {at}, SHA256(toString({from} + number)), 1, 'live', 'anon', now64(3), 20796, 1 \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, with_login, noticed_at, insert_day, kind) \
+             SELECT {from} + {at}, SHA256(toString({from} + number)), 1, 'live', false, now64(3), 20796, 1 \
              FROM numbers({rows})"
         );
         db.clickhouse().query(&sql).execute().await.unwrap();
@@ -745,7 +753,7 @@ async fn a_crowded_second_costs_the_others_nothing() {
     let keys = async |of: &str| -> Vec<Key> {
         pairs(
             &db,
-            &format!("SELECT created_at, hex(id) FROM presence_changes WHERE {of}"),
+            &format!("SELECT created_at, hex(id) FROM copy_changes WHERE {of}"),
         )
         .await
         .into_iter()
@@ -772,7 +780,7 @@ async fn a_crowded_second_costs_the_others_nothing() {
         .query_log(
             "SELECT ProfileEvents['SelectedMarks'] FROM system.query_log WHERE current_database = ? \
              AND type = 'QueryFinish' AND query_kind = 'Select' \
-             AND startsWith(query, 'SELECT created_at, id, any(kind) AS kind FROM presence_changes') \
+             AND startsWith(query, 'SELECT created_at, id, any(kind) AS kind FROM copy_changes') \
              ORDER BY event_time_microseconds",
             3,
         )
@@ -781,13 +789,13 @@ async fn a_crowded_second_costs_the_others_nothing() {
     assert_eq!(marks[2], marks[0] + marks[1], "{marks:?}");
 }
 
-/// The rows that each read of `presence_changes` for a need list took, in order: whether it was by the seconds of the piece, and
+/// The rows that each read of `copy_changes` for a need list took, in order: whether it was by the seconds of the piece, and
 /// how many. `n` reads must have run.
 async fn list_reads(db: &TempDb, n: usize) -> Vec<(bool, u64)> {
     db.query_log(
         "SELECT query LIKE '%created_at >= %', read_rows FROM system.query_log WHERE current_database = ? \
          AND type = 'QueryFinish' AND query_kind = 'Select' \
-         AND startsWith(query, 'SELECT created_at, id, any(kind) AS kind FROM presence_changes') \
+         AND startsWith(query, 'SELECT created_at, id, any(kind) AS kind FROM copy_changes') \
          ORDER BY event_time_microseconds",
         n,
     )
@@ -806,8 +814,8 @@ async fn a_need_list_reads_the_shorter_way() {
     let db = TempDb::new().await;
     for (table, row) in [
         (
-            "presence_changes (created_at, id, relay, method, access, noticed_at, insert_day, kind)",
-            "at, SHA256(toString(number)), 1, 'live', 'anon', now64(3), 20796, 1",
+            "copy_changes (created_at, id, relay_url_id, method, with_login, noticed_at, insert_day, kind)",
+            "at, SHA256(toString(number)), 1, 'live', false, now64(3), 20796, 1",
         ),
         // The last id of the month has no row.
         (
@@ -883,9 +891,9 @@ async fn a_need_list_has_one_answer_for_every_piece() {
                 "INSERT INTO id_index SELECT substring(id, 1, 8), at, kind, 'abcd' FROM ({events}) WHERE number % 3 = {part}"
             ),
             format!(
-                "INSERT INTO presence_changes (created_at, id, relay, method, access, noticed_at, insert_day, kind) \
-                 SELECT at, id, relay, 'req', 'anon', now64(3), 20796, kind FROM ({events}) \
-                 ARRAY JOIN range(1, 2 + number % 3) AS relay WHERE number % 7 != 0 AND (number + relay) % 3 = {part}"
+                "INSERT INTO copy_changes (created_at, id, relay_url_id, method, with_login, noticed_at, insert_day, kind) \
+                 SELECT at, id, relay_url_id, 'req', false, now64(3), 20796, kind FROM ({events}) \
+                 ARRAY JOIN range(1, 2 + number % 3) AS relay_url_id WHERE number % 7 != 0 AND (number + relay_url_id) % 3 = {part}"
             ),
         ] {
             ch.query(&sql).execute().await.unwrap();
@@ -990,8 +998,8 @@ async fn a_need_list_reads_no_range_of_many_months() {
         "toUInt64(toUnixTimestamp(addMonths(toDateTime(1754006400, 'UTC'), number % 16)) + number)";
     for (table, row) in [
         (
-            "presence_changes (created_at, id, relay, method, access, noticed_at, insert_day, kind)",
-            "SHA256(toString(number)), 1, 'req', 'anon', now64(3), 20796, 1",
+            "copy_changes (created_at, id, relay_url_id, method, with_login, noticed_at, insert_day, kind)",
+            "SHA256(toString(number)), 1, 'req', false, now64(3), 20796, 1",
         ),
         (
             "id_index (created_at, id8, kind, pk4)",

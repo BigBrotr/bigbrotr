@@ -2,8 +2,8 @@
 //! docs/spec/api.md#query-core): one event, its sightings and its presence words, read from the `bb.*` lookup views
 //! and the keys of the record as the ClickHouse user of the store, `reader` for the CLI; one relay, the relay list,
 //! and the checks and readings of a relay, from the registry and the census rows. From v0.4 `query` calls the same
-//! functions, with the limits of its request (`Door`). The views give the words and their proofs (`bb.presence_of`)
-//! and the changes of the event (`bb.presence_changes_of`); this module counts them and fills the documents of `core::doc`, and adds no
+//! functions, with the limits of its request (`Door`). The views give the words and their proofs (`bb.copies_at`)
+//! and the changes of the event (`bb.copy_changes_of`); this module counts them and fills the documents of `core::doc`, and adds no
 //! rule of presence of its own. Beside them, the addresses of the relay counts (`address_counts`).
 
 mod addresses;
@@ -530,7 +530,7 @@ const BODY: &str =
 /// The same of a row of `event_found`, which has no marks: `bb.event_by_id` costs the plans of their reads too.
 const FOUND: &str = "lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e.created_at AS created_at, \
      e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content, \
-     if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, toString(e.level) AS level, toDate(e.ins) AS insert_day";
+     if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, toString(e.level) AS level, toDate(e.insert_day) AS insert_day";
 
 /// The bytes of one list of texts in a statement, whose text the engine takes up to 262,144 bytes (`max_query_size`).
 const LIST_BYTES: usize = 196_608;
@@ -665,7 +665,7 @@ impl<'s> Reads<'s> {
     async fn scan(&self, id: &EventId, since: u64) -> Result<Body, LookupError> {
         let hex = hex::encode(id.0);
         self.query(&format!(
-            "SELECT {BODY} FROM bb.event WHERE created_at >= {since} AND id = '{hex}'"
+            "SELECT {BODY} FROM bb.events WHERE created_at >= {since} AND id = '{hex}'"
         ))
         .fetch_optional()
         .await

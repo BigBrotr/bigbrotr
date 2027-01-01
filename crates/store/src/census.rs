@@ -313,12 +313,12 @@ impl Store {
         let checks = match stored {
             0 => self
                 .ch
-                .query("SELECT max(round) FROM checks WHERE method < ?")
+                .query("SELECT max(round) FROM checks WHERE written_by < ?")
                 .bind(COLLECT_METHOD),
             _ => self
                 .ch
                 .query(
-                    "SELECT max(round) FROM checks WHERE method < ? AND at >= fromUnixTimestamp64Milli(?)",
+                    "SELECT max(round) FROM checks WHERE written_by < ? AND at >= fromUnixTimestamp64Milli(?)",
                 )
                 .bind(COLLECT_METHOD)
                 .bind(newest),
@@ -438,7 +438,7 @@ async fn registry(
                 "SELECT r.state, {word} AS word, r.network, count(*), \
                    count(*) FILTER (WHERE {measured} AND {refuses}), \
                    count(*) FILTER (WHERE {measured} AND s.refused_since IS NOT NULL AND NOT {refuses}) \
-                 FROM relay r {} WHERE r.network <> 'import' \
+                 FROM relay_url r {} WHERE r.network <> 'import' \
                  GROUP BY r.state, word, r.network ORDER BY r.state, word, r.network",
                 if itself { health::BESIDE_ITSELF } else { health::BESIDE },
                 word = health::word(),
@@ -465,7 +465,7 @@ async fn registry(
     let dormant_refused = tx
         .query_one(
             &format!(
-                "SELECT count(*) FROM relay r WHERE r.state = 'dormant' AND ({STATE_REASON}) = $1"
+                "SELECT count(*) FROM relay_url r WHERE r.state = 'dormant' AND ({STATE_REASON}) = $1"
             ),
             &[&ChangeReason::Refused30d.as_str()],
         )

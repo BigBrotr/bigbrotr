@@ -13,9 +13,10 @@ use super::{
     Links, Missing, Network, RelayAccess, RelayKeeps, RelayState, RelayWrites, SelfLink,
     every_key_required, present,
 };
+use crate::Access;
 use crate::num::float;
+use crate::reading::LooksAt;
 use crate::relay_state::{CheckReason, Failing, NotAsked, Words};
-use crate::{Access, Method};
 
 use super::page::costed;
 format_word!(RelaysFormat, "bigbrotr.relays/1");
@@ -1163,9 +1164,7 @@ pub enum ReadingOutcome {
 /// One reading of a relay: what was asked, how far it got, and why it ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ReadingItem {
-    /// `live`: it heard what came from `started_ms` to `ended_ms`; `req`: the past in pages; `neg`: the past, its ids
-    /// compared by NIP-77.
-    pub method: Method,
+    pub looks_at: LooksAt,
     pub access: Access,
     /// The kinds that were asked, as runs of the first and the last one.
     pub kinds: Vec<(u16, u16)>,
@@ -1186,7 +1185,9 @@ pub struct ReadingItem {
     pub received: u64,
     /// The copies known before that it judged: still there, or vanished.
     pub compared: u64,
-    /// The ids that the relay announced and did not serve.
+    /// How many ids the relay listed by NIP-77. Null: it gave no list; 0: its lists were empty.
+    pub listed: Option<u32>,
+    /// Those of them that it did not give when asked.
     pub unserved: u64,
 }
 

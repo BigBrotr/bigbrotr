@@ -997,7 +997,7 @@ pub(in crate::maintain) async fn break_a_part(db: &TempDb, table: &str) {
     }
 }
 
-// alerts::record_part_broken. Property: a broken part of a `presence_changes` partition that the engine set aside fires
+// alerts::record_part_broken. Property: a broken part of a `copy_changes` partition that the engine set aside fires
 // `RecordPartBroken`, severity `critical`, with the verdict `fail`: the post says so, and no heartbeat goes. A maintain
 // whose ClickHouse user may not read `system.detached_parts` ends no alert: the row stays `firing`, while a rule of the
 // PostgreSQL rows still fires. Once the part is gone the rule ends. Source of truth: docs/spec/flow.md#alerts
@@ -1008,7 +1008,7 @@ async fn record_part_broken() {
     let db = TempDb::new().await;
     let url = db.postgres_url();
     sighting(&db).await;
-    break_a_part(&db, "presence_changes").await;
+    break_a_part(&db, "copy_changes").await;
     let (hook, mut got) = receiver(Answering::Status(200)).await;
     row::upsert(db.postgres(), &collect(NOW, NOW))
         .await
@@ -1046,7 +1046,7 @@ async fn record_part_broken() {
 
     m.store = db.store();
     let gone =
-        "ALTER TABLE presence_changes DROP DETACHED PARTITION ALL SETTINGS allow_drop_detached = 1";
+        "ALTER TABLE copy_changes DROP DETACHED PARTITION ALL SETTINGS allow_drop_detached = 1";
     db.clickhouse().query(gone).execute().await.unwrap();
     let last = NOW + 50_000;
     row::upsert(db.postgres(), &collect(last, last))
@@ -1071,10 +1071,10 @@ async fn derived_lag() {
     let put = async |tbl: &str, state: checkpoint::State, ms: i64| {
         let row = checkpoint::Derived {
             tbl: tbl.to_owned(),
-            done_ins: 0,
+            done_insert_day: 0,
             epoch: 1,
-            canon: 0,
-            canon_removed: None,
+            map_version: 0,
+            oldest_map_version: None,
             kept_months: Vec::new(),
             moved_months: Vec::new(),
             rolled: 0,
@@ -1159,11 +1159,11 @@ async fn relay_map_cycle() {
     db.postgres()
         .batch_execute(
             "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE VALUES (1, 'h.example', 'clearnet'); \
-             INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+             INSERT INTO relay_url (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
                discovered_source) OVERRIDING SYSTEM VALUE \
              SELECT n, 'wss://h.example/' || n, 1, 1, 'clearnet', 'active', 'unknown', now(), now(), 'import:1' \
              FROM generate_series(1, 4) AS n; \
-             UPDATE relay SET alias_of = CASE id WHEN 1 THEN 2 WHEN 2 THEN 1 ELSE 4 END, state = 'alias', \
+             UPDATE relay_url SET alias_of = CASE id WHEN 1 THEN 2 WHEN 2 THEN 1 ELSE 4 END, state = 'alias', \
                alias_method = 'import', alias_at = now() WHERE id < 4",
         )
         .await
@@ -1279,7 +1279,7 @@ async fn a_row_of_an_hour_says_what_the_tick_saw() {
     let added = seen::Added {
         events: 70,
         relays: vec![1],
-        ins: u16::try_from(NOW / DAY_MS).unwrap(),
+        insert_day: u16::try_from(NOW / DAY_MS).unwrap(),
         at: at(NOW - 1),
     };
     seen::add(pg, Lane::Live, &added).await.unwrap();
@@ -1347,7 +1347,7 @@ async fn a_young_collect_does_not_speak_for_its_hour() {
     let seen = seen::Added {
         events: 3_300,
         relays: vec![1],
-        ins: u16::try_from(start / DAY_MS).unwrap(),
+        insert_day: u16::try_from(start / DAY_MS).unwrap(),
         at: at(start + MIN),
     };
     seen::add(db.postgres(), Lane::Live, &seen).await.unwrap();
@@ -1464,7 +1464,7 @@ async fn warnings_wake_nobody() {
         resolved_at: None,
         notified_at: None,
         notify_error: None,
-        reading: None,
+        last_count: None,
     };
     let (hook, mut got) = receiver(Answering::Status(200)).await;
     let mut m = maintain(&db, &url, courier(Some(hook), None)).await;
@@ -1791,7 +1791,7 @@ async fn migrate_under(replaced: bool) {
         resolved_at: None,
         notified_at: Some(at(NOW - 60_000)),
         notify_error: None,
-        reading: None,
+        last_count: None,
     };
     let mut m = maintain(&db, &url, targets()).await;
     m.coordination.put_alerts(&[low]).await.unwrap();
@@ -1910,7 +1910,7 @@ async fn no_governor_row_waits() {
         resolved_at: None,
         notified_at: None,
         notify_error: None,
-        reading: None,
+        last_count: None,
     };
     let mut m = maintain(&db, &url, courier(Some(hook), Some(beats))).await;
     let left = [left];
@@ -1967,7 +1967,7 @@ async fn an_old_share_starts_nothing() {
     // `relay unblock`, then the census finds the relay well.
     let active = async || {
         cli.relay_unblock(&flood, &clock).await.unwrap();
-        let sql = "UPDATE relay SET state = 'active' WHERE id = $1";
+        let sql = "UPDATE relay_url SET state = 'active' WHERE id = $1";
         pg.execute(sql, &[&flood_id]).await.unwrap();
     };
     // A tick of collect with an actor for each of `relays` (`None`: no tick), then one of maintain.
@@ -2092,7 +2092,7 @@ async fn a_block_ends_it_whatever_collect_does() {
         now += 10_000;
         let ended = tick(&mut m, now, state).await;
         assert_eq!(ended, (resolved, Some(since)), "collect {what}");
-        let sql = "UPDATE relay SET state = 'active' WHERE id = $1";
+        let sql = "UPDATE relay_url SET state = 'active' WHERE id = $1";
         pg.execute(sql, &[&ids[0]]).await.unwrap();
         now += 10_000;
     }
@@ -2255,7 +2255,7 @@ async fn no_actor_ends_the_alert() {
     }
     let all: Vec<i32> = ids.iter().map(|r| i32::try_from(r.0).unwrap()).collect();
     let (flood, others) = (all[0], &all[1..]);
-    let sql = "SELECT host FROM relay WHERE id = $1";
+    let sql = "SELECT host FROM relay_url WHERE id = $1";
     let host: i32 = pg.query_one(sql, &[&flood]).await.unwrap().get(0);
     let host = u32::try_from(host).unwrap();
     let census = db.store().census_lock().await.unwrap();
@@ -2393,11 +2393,11 @@ async fn a_tick_reads_no_registry() {
     db.postgres()
         .batch_execute(
             "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE VALUES (1, 'h.example', 'clearnet'); \
-             INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+             INSERT INTO relay_url (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
                discovered_source) OVERRIDING SYSTEM VALUE \
              SELECT n, 'no url ' || n, 1, 1, 'clearnet', state, 'unknown', now(), now(), 'import:1' \
              FROM (SELECT n, CASE n WHEN 11 THEN 'dormant' ELSE 'active' END FROM generate_series(1, 11) n) AS r (n, state); \
-             INSERT INTO relay_status (relay, at, socket, attempts, seen_on_no_other) VALUES (1, now(), 'connected', 0, 0.3)",
+             INSERT INTO relay_status (relay_url_id, at, socket, attempts, seen_on_no_other) VALUES (1, now(), 'connected', 0, 0.3)",
         )
         .await
         .unwrap();

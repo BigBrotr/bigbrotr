@@ -145,7 +145,7 @@ mod monitor {
             }
             let sql = "WITH new AS (INSERT INTO host (name, network) VALUES ($1, $3) ON CONFLICT DO NOTHING RETURNING id), \
                  h AS (SELECT id FROM new UNION ALL SELECT id FROM host WHERE name = $1) \
-                 INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+                 INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, discovered_at, \
                    discovered_source) \
                  SELECT $2, 1, h.id, $3, 'active', $4, now(), now(), 'seed' FROM h RETURNING id";
             let network = url.network().as_str();
@@ -205,7 +205,7 @@ mod monitor {
             for sql in [
                 "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'"
                     .to_owned(),
-                format!("GRANT SELECT ON {}.relay_canon TO canon_loader", self.db.name()),
+                format!("GRANT SELECT ON {}.relay_of_url TO canon_loader", self.db.name()),
             ] {
                 self.db.clickhouse().query(&sql).execute().await.unwrap();
             }
@@ -352,7 +352,7 @@ mod monitor {
     /// Each `ssl` row: port, status, reason, `verify`, protocol and fingerprint.
     const SSL: &str = "SELECT concat(toString(port), ' ', toString(status), ' ', toString(reason), ' ', \
          toString(verify), ' ', ifNull(tls_version, '-'), ' ', ifNull(lower(hex(cert)), '-')) FROM checks \
-         WHERE type = 'ssl' AND relay = 0 ORDER BY at, port";
+         WHERE type = 'ssl' AND relay_url_id = 0 ORDER BY at, port";
 
     fn sha256(bytes: &[u8]) -> String {
         use bigbrotr_core::{Digest, Sha256};
@@ -414,7 +414,7 @@ mod monitor {
         }
         w.db.postgres()
             .execute(
-                "INSERT INTO relay_status (relay, at, socket, attempts, refused_until, refused_wait) \
+                "INSERT INTO relay_status (relay_url_id, at, socket, attempts, refused_until, refused_wait) \
                  VALUES ($1, now(), 'probe', 0, to_timestamp($2::bigint / 1000.0), 600)",
                 &[&ids[4].cast_signed(), &(T0 + 24 * HOUR)],
             )
@@ -446,7 +446,7 @@ mod monitor {
         let conns: i64 =
             w.db.postgres()
                 .query_one(
-                    "SELECT conns_day::bigint FROM relay_status WHERE relay = $1",
+                    "SELECT conns_day::bigint FROM relay_status WHERE relay_url_id = $1",
                     &[&ids[0].cast_signed()],
                 )
                 .await
@@ -479,7 +479,7 @@ mod monitor {
         format!(
             "SELECT concat(toString(type), ' ', toString(status), toString(reason), ' ', \
              ifNull(replaceOne(toString(ip), '::ffff:', ''), '-'), ' ', ifNull(ip_edition, '-')) AS row FROM checks \
-             WHERE type IN ('net', 'geo') AND relay = 0 AND round = {round} ORDER BY row"
+             WHERE type IN ('net', 'geo') AND relay_url_id = 0 AND round = {round} ORDER BY row"
         )
     }
 
@@ -639,7 +639,7 @@ mod monitor {
         let counts = |from: i64, to: i64| {
             format!(
                 "SELECT concat(h.name, ' ', toString(c.type), ' ', toString(c.status), toString(c.reason), ' ', \
-                 toString(count()), ' of ', toString(uniqExact(c.relay))) AS row FROM checks AS c \
+                 toString(count()), ' of ', toString(uniqExact(c.relay_url_id))) AS row FROM checks AS c \
                  JOIN hosts AS h ON h.id = c.host WHERE c.type IN ('http', 'dns', 'ssl', 'net', 'geo') \
                  AND c.at >= fromUnixTimestamp64Milli({from}) AND c.at < fromUnixTimestamp64Milli({to}) \
                  GROUP BY h.name, c.type, c.status, c.reason ORDER BY row"
@@ -882,7 +882,7 @@ mod monitor {
         let down = w.relay(&url, "down").await;
         w.db.postgres()
             .execute(
-                "INSERT INTO relay_status (relay, at, socket, attempts) VALUES ($1, now(), 'backoff', 1)",
+                "INSERT INTO relay_status (relay_url_id, at, socket, attempts) VALUES ($1, now(), 'backoff', 1)",
                 &[&down.cast_signed()],
             )
             .await
@@ -903,7 +903,7 @@ mod monitor {
             let host: i32 =
                 w.db.postgres()
                     .query_one(
-                        "SELECT host FROM relay WHERE id = $1",
+                        "SELECT host FROM relay_url WHERE id = $1",
                         &[&relay.cast_signed()],
                     )
                     .await
@@ -928,7 +928,7 @@ mod monitor {
         checks.probed(&mut of_probe);
         assert_eq!(of_probe.len(), 4 * 2 * 2);
         w.round(&mut checks, 1, T0).await;
-        let rows = "SELECT concat(h.name, ' ', toString(c.type), ' ', toString(c.relay), ' ', toString(c.status), \
+        let rows = "SELECT concat(h.name, ' ', toString(c.type), ' ', toString(c.relay_url_id), ' ', toString(c.status), \
              toString(c.reason), ' ', toString(c.verify)) AS row FROM checks AS c JOIN hosts AS h ON h.id = c.host \
              WHERE c.type NOT IN ('net', 'geo') ORDER BY row";
         let mut want = vec![
@@ -948,7 +948,7 @@ mod monitor {
         assert_eq!(net.counters(0).upgrades.len(), 0);
     }
 
-    // Property: after one round with every check, `bb.relay_check_latest` has one row per type for each relay: its own
+    // Property: after one round with every check, `bb.relay_checks_latest` has one row per type for each relay: its own
     // `open`, `read`, `nip11` and `http`, and the `dns`, `ssl`, `net` and `geo` of its host, that of `ssl` by its port.
     // Source of truth: the eight types of docs/spec/census.md#checks that a round makes; the relays of this test.
     #[tokio::test]
@@ -985,13 +985,13 @@ mod monitor {
         want.sort();
         let rows = "SELECT concat(relay, ': ', arrayStringConcat(arraySort(groupArray( \
                concat(toString(type), ' ', toString(status), if(reason IS NULL, '', concat(' ', reason))))), ', ')) AS row \
-             FROM bb.relay_check_latest GROUP BY relay ORDER BY row";
+             FROM bb.relay_checks_latest GROUP BY relay ORDER BY row";
         assert_eq!(w.view(rows).await, want);
         // each `wss` relay has the row of its own port
         for front in &fronts {
             let port = front.addr.port();
             let same = format!(
-                "SELECT toString(v.checked_at = l.at) FROM bb.relay_check_latest AS v, relay_latest AS l \
+                "SELECT toString(v.checked_at = l.at) FROM bb.relay_checks_latest AS v, relay_latest AS l \
                  WHERE v.relay = 'wss://relay.test:{port}' AND v.type = 'ssl' AND l.type = 'ssl' AND l.port = {port}"
             );
             assert_eq!(w.view(&same).await, ["1"]);

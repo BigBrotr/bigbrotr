@@ -199,7 +199,7 @@ fn path_that_ends_with_the_container() {
             "bigbrotr",
             "-c",
             &format!(
-                "INSERT INTO derived (tbl, done_ins, epoch, canon, kept_months, state, updated) \
+                "INSERT INTO derived (tbl, done_insert_day, epoch, map_version, kept_months, state, updated) \
                  VALUES ('{table}', extract(epoch FROM now())::integer / 86400 + 1, 1, 1, '{{}}', 'ok', now())"
             ),
         ]);

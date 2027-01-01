@@ -22,7 +22,7 @@ pub struct AddressCount {
 /// The newest census `open` row of one relay that ran (`ok` or `fail`), with the host of the relay.
 #[derive(Debug, clickhouse::Row, Deserialize)]
 pub(super) struct Newest {
-    pub(super) relay: u32,
+    pub(super) relay_url_id: u32,
     pub(super) at_ms: i64,
     /// IPv6, an IPv4 address mapped; `None` when the check reached no address.
     pub(super) ip: Option<[u8; 16]>,
@@ -55,11 +55,11 @@ pub async fn address_counts<S: AsRef<[RelayId]>>(
     let rows: Vec<Newest> = store
         .clickhouse()
         .query(&format!(
-            "SELECT n.relay AS relay, toUnixTimestamp64Milli(n.last) AS at_ms, n.newest.1 AS ip, n.newest.2 AS cdn, \
+            "SELECT n.relay_url_id AS relay_url_id, toUnixTimestamp64Milli(n.last) AS at_ms, n.newest.1 AS ip, n.newest.2 AS cdn, \
                toBool(h.network != 'clearnet') AS overlay, h.name AS name \
-             FROM (SELECT relay, max(at) AS last, argMax(tuple(ip, cdn, host), at) AS newest FROM checks \
-                   WHERE type = 'open' AND method < {COLLECT_METHOD} AND status IN ('ok', 'fail') \
-                   GROUP BY relay) AS n \
+             FROM (SELECT relay_url_id, max(at) AS last, argMax(tuple(ip, cdn, host), at) AS newest FROM checks \
+                   WHERE type = 'open' AND written_by < {COLLECT_METHOD} AND status IN ('ok', 'fail') \
+                   GROUP BY relay_url_id) AS n \
              INNER JOIN (SELECT id, any(name) AS name, any(network) AS network FROM hosts GROUP BY id) AS h \
                      ON h.id = n.newest.3"
         ))
@@ -74,7 +74,7 @@ pub(super) fn counts<S: AsRef<[RelayId]>>(
     rows: &[Newest],
     sets: &[S],
 ) -> Vec<Option<AddressCount>> {
-    let checked: HashSet<u32> = rows.iter().map(|r| r.relay).collect();
+    let checked: HashSet<u32> = rows.iter().map(|r| r.relay_url_id).collect();
     let mut of_relay: HashMap<u32, Address> = HashMap::new();
     // The newest row of each address: its time and its provider; of two rows at one time, the one with a provider.
     let mut newest: HashMap<Address, (i64, &str)> = HashMap::new();
@@ -89,7 +89,7 @@ pub(super) fn counts<S: AsRef<[RelayId]>>(
             .entry(address.clone())
             .and_modify(|n| *n = (*n).max(row))
             .or_insert(row);
-        of_relay.insert(r.relay, address);
+        of_relay.insert(r.relay_url_id, address);
     }
     sets.iter()
         .map(|set| {

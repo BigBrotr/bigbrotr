@@ -447,12 +447,12 @@ mod tests {
         let mut m = manifest(
             id,
             None,
-            vec![entry("events", "202603"), entry("relays", "all")],
+            vec![entry("events", "202603"), entry("relay_urls", "all")],
         );
         m.postgres.push(PostgresFile {
-            table: "relay".to_owned(),
+            table: "relay_url".to_owned(),
             rows: 1,
-            file: "postgres/relay.copy.zst".to_owned(),
+            file: "postgres/relay_url.copy.zst".to_owned(),
             parts: 1,
             bytes: 9,
             blake3: String::new(),
@@ -506,10 +506,10 @@ mod tests {
         );
         assert_eq!(
             says(&all, &pieces(&[&events]), &files),
-            (Trust::Damaged, 2, vec!["relays".to_owned()], false)
+            (Trust::Damaged, 2, vec!["relay_urls".to_owned()], false)
         );
         let short = BTreeMap::from([(relay, 8)]);
-        let table = vec!["the PostgreSQL table relay".to_owned()];
+        let table = vec!["the PostgreSQL table relay_url".to_owned()];
         assert_eq!(
             says(&all, &whole, &short),
             (Trust::Damaged, 2, table, false)

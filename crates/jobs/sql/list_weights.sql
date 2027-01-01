@@ -6,7 +6,7 @@ SELECT c, sum(rows) AS n
 FROM (
   SELECT reinterpretAsUInt8(substring(pubkey, 1, 1)) AS c, count() + sum(length(tags)) AS rows
   FROM events
-  WHERE kind IN {kinds:Array(UInt16)} AND ins BETWEEN {since:UInt16} AND {d2:UInt16}
+  WHERE kind IN {kinds:Array(UInt16)} AND insert_day BETWEEN {since:UInt16} AND {d2:UInt16}
     AND ({every:Bool} OR (kind, pubkey) IN (SELECT kind, pubkey FROM day_new WHERE kind IN {kinds:Array(UInt16)}))
   GROUP BY c
   UNION ALL

@@ -271,7 +271,7 @@ fn whole(day: Day) -> Arrived {
 async fn by_arrival(sorter: &mut Sorter<'_>) -> Result<(), Error> {
     let read = match sorter.start(LISTS_JOB).await? {
         Some((UpTo::Epoch(epoch), _)) => Some(epoch),
-        Some((UpTo::Ins(_), _)) | None => None,
+        Some((UpTo::InsertDay(_), _)) | None => None,
     };
     let store = sorter.store;
     let arrivals = store
@@ -295,7 +295,7 @@ async fn by_closed_day(sorter: &mut Sorter<'_>, today: Day) -> Result<(), Error>
     let store = sorter.store;
     let closed = last_closed(store, today).await.map_err(Error::Store)?;
     let (mut next, mut after) = match sorter.start(LINKS_JOB).await? {
-        Some((UpTo::Ins(day), place)) => (day.saturating_add(1), place),
+        Some((UpTo::InsertDay(day), place)) => (day.saturating_add(1), place),
         Some((UpTo::Epoch(_), _)) | None => {
             let first = store.first_day(&[Events::Links]).await;
             match first.map_err(Error::Store)? {
@@ -311,7 +311,7 @@ async fn by_closed_day(sorter: &mut Sorter<'_>, today: Day) -> Result<(), Error>
             ..Cut::all(Events::Links, whole(next))
         };
         sorter.read(&[rest], Some(next)).await?;
-        let read = UpTo::Ins(next);
+        let read = UpTo::InsertDay(next);
         sorter.done(LINKS_JOB, read, None, &sorter.left).await?;
         next += 1;
     }
@@ -525,7 +525,7 @@ impl<'a> Sorter<'a> {
                 }
                 in_vain = 0;
             } else if let (Some(day), Some(place)) = (closed, cut.to) {
-                let before = UpTo::Ins(day - 1);
+                let before = UpTo::InsertDay(day - 1);
                 self.done(LINKS_JOB, before, Some(place), &self.left)
                     .await?;
             }
@@ -1059,7 +1059,9 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
                 tracing::warn!(directory = %directory.name, why, "a directory gave no list")
             }
         }
-        sorter.done(&job, UpTo::Ins(day(at_ms)), None, &[]).await
+        sorter
+            .done(&job, UpTo::InsertDay(day(at_ms)), None, &[])
+            .await
     }
 
     /// The body of a `GET` of `url` and of the redirects that it follows, each connection through the dial guard, in the

@@ -8,5 +8,5 @@ stored    nothing yet
 disk      not known yet
 bigbrotr 0.1.0 · 2027-05-12 08:54 UTC
 try       bigbrotr relay list
-          bigbrotr sql "SELECT kind, count() FROM bb.event GROUP BY kind"
+          bigbrotr sql "SELECT kind, count() FROM bb.events GROUP BY kind"
           bigbrotr status --watch

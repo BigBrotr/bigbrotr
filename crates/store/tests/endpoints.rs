@@ -48,7 +48,7 @@ async fn relay(pg: &tokio_postgres::Client, url: &str, host: Option<&str>) -> Re
     let network = host.map_or("import", |_| "clearnet");
     let id: i32 = pg
         .query_one(
-            "INSERT INTO relay (url, norm_version, host, network, state, state_at, discovered_at, \
+            "INSERT INTO relay_url (url, norm_version, host, network, state, state_at, discovered_at, \
                discovered_source) \
              VALUES ($1, 1, (SELECT id FROM host WHERE name = $2), $3, 'active', now(), now(), 'operator') \
              RETURNING id",

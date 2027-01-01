@@ -8,7 +8,6 @@ use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::MissingWord;
-use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::sign::{BadKey, Nip85Secret, Signer, Template, derive_service_key};
@@ -579,7 +578,7 @@ fn profile(run: &Of, to: &Publishing, unknown: &Unknown) -> (Vec<Vec<String>>, S
          / ln(n × largest score)) between. Floor: the {} keys above 1/n have an assertion; absent means below this floor \
          from these seeds, or not in the stored graph. Tags: rank is an opinion from these seeds; followers = authors \
          whose stored kind 3 at the cut lists the key; first_created_at = smallest created_at of stored events, \
-         kinds {} and those of one-time keys left out (self-declared); post_cnt = stored kind 1 with no e tag but those marked mention; reply_cnt = the other stored \
+         those of one-time keys left out (self-declared); post_cnt = stored kind 1 with no e tag but those marked mention; reply_cnt = the other stored \
          kind 1; reactions_cnt = stored kind 7 of others received (last p tag); reports_cnt_recd and reports_cnt_sent = \
          stored kind 1984 of others naming the key, and those by it. A count that this installation cannot make has no tag.{} \
          Counts are of this record only, at the cut. Not a measure of trust or reputation.",
@@ -590,7 +589,6 @@ fn profile(run: &Of, to: &Publishing, unknown: &Unknown) -> (Vec<Vec<String>>, S
         run.dangling,
         run.edges,
         run.floor,
-        RESTRICTED.map(|kind| kind.0.to_string()).join(", "),
         not_counted(unknown),
     );
     let mut tags = vec![

@@ -70,7 +70,7 @@ async fn lost_lock_commits_nothing() {
     let a = relay(&pg, "wss://lost.example.com/a", "active", "up").await;
     let b = relay(&pg, "wss://lost.example.com/b", "active", "up").await;
     let h: i32 = pg
-        .query_one("SELECT host FROM relay WHERE id = $1", &[&a])
+        .query_one("SELECT host FROM relay_url WHERE id = $1", &[&a])
         .await
         .unwrap()
         .get(0);
@@ -105,7 +105,7 @@ async fn lost_lock_commits_nothing() {
     // Killed between the statements of judge: relay a is changed, the change of b waits on the test's log row.
     pg.batch_execute("BEGIN").await.unwrap();
     pg.execute(
-        "INSERT INTO relay_state_log (relay, at, to_state, reason) VALUES ($1, $2, 'active', 'held')",
+        "INSERT INTO relay_state_log (relay_url_id, at, to_state, reason) VALUES ($1, $2, 'active', 'held')",
         &[&b, &t(61)],
     )
     .await
@@ -134,7 +134,7 @@ async fn lost_lock_commits_nothing() {
     // Killed inside pause_403: the row of b is locked by the test, so the statement has written the row of a and waits.
     for r in [a, b] {
         pg.execute(
-            "INSERT INTO relay_status (relay, at, socket, attempts) VALUES ($1, $2, 'probe', 0)",
+            "INSERT INTO relay_status (relay_url_id, at, socket, attempts) VALUES ($1, $2, 'probe', 0)",
             &[&r, &t(0)],
         )
         .await
@@ -143,7 +143,7 @@ async fn lost_lock_commits_nothing() {
     let before = registry(&pg).await;
     pg.batch_execute("BEGIN").await.unwrap();
     pg.execute(
-        "SELECT 1 FROM relay_status WHERE relay = $1 FOR UPDATE",
+        "SELECT 1 FROM relay_status WHERE relay_url_id = $1 FOR UPDATE",
         &[&b],
     )
     .await
@@ -174,9 +174,9 @@ async fn block_wins() {
     let lock = db.store().census_lock().await.unwrap();
     // The census read both rows as active and up; then the user blocks a.
     pg.execute(
-        "WITH b AS (UPDATE relay SET state = 'blocked', health = 'unknown', state_at = $2 WHERE id = $1) \
-         INSERT INTO relay_state_log (relay, at, from_state, to_state, health, reason) \
-         VALUES ($1, $2, 'active', 'blocked', 'unknown', 'relay-block')",
+        "WITH b AS (UPDATE relay_url SET state = 'excluded', health = 'unknown', state_at = $2 WHERE id = $1) \
+         INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, reason) \
+         VALUES ($1, $2, 'active', 'excluded', 'unknown', 'relay-block')",
         &[&a, &t(30)],
     )
     .await
@@ -192,7 +192,7 @@ async fn block_wins() {
         .await
         .unwrap();
     assert_eq!(got, [Judgement::Written, Judgement::Stale]);
-    assert_eq!(state_of(&pg, a).await.0, "blocked");
+    assert_eq!(state_of(&pg, a).await.0, "excluded");
     assert_eq!(state_of(&pg, b).await.0, "active");
     assert_eq!(log_of(&pg, a).await.len(), 1);
     assert_eq!(log_of(&pg, b).await.len(), 1);
@@ -233,7 +233,7 @@ async fn block_wins() {
 async fn since_and_attempts(pg: &Client, relay: i32) -> (Option<SystemTime>, i32) {
     let r = pg
         .query_one(
-            "SELECT refused_since, attempts FROM relay_status WHERE relay = $1",
+            "SELECT refused_since, attempts FROM relay_status WHERE relay_url_id = $1",
             &[&relay],
         )
         .await
@@ -244,8 +244,8 @@ async fn since_and_attempts(pg: &Client, relay: i32) -> (Option<SystemTime>, i32
 /// The (refused_until, refused_wait, refused_daily) of the status rows of the relays of `host`, in relay order.
 async fn pauses(pg: &Client, host: i32) -> Vec<(Option<SystemTime>, Option<i32>, bool)> {
     pg.query(
-        "SELECT s.refused_until, s.refused_wait, s.refused_daily FROM relay_status s JOIN relay r ON r.id = s.relay \
-         WHERE r.host = $1 ORDER BY s.relay",
+        "SELECT s.refused_until, s.refused_wait, s.refused_daily FROM relay_status s JOIN relay_url r ON r.id = s.relay_url_id \
+         WHERE r.host = $1 ORDER BY s.relay_url_id",
         &[&host],
     )
     .await
@@ -270,7 +270,7 @@ async fn refused_since_survives_the_tick() {
     let a = relay(&pg, "wss://refuse.example.com/a", "active", "up").await;
     let b = relay(&pg, "wss://refuse.example.com/b", "active", "up").await;
     let h: i32 = pg
-        .query_one("SELECT host FROM relay WHERE id = $1", &[&a])
+        .query_one("SELECT host FROM relay_url WHERE id = $1", &[&a])
         .await
         .unwrap()
         .get(0);
@@ -308,7 +308,7 @@ async fn refused_since_survives_the_tick() {
     assert_eq!(since_and_attempts(&pg, a).await, (None, 3));
     let c_since: Option<SystemTime> = pg
         .query_one(
-            "SELECT refused_since FROM relay_status WHERE relay = $1",
+            "SELECT refused_since FROM relay_status WHERE relay_url_id = $1",
             &[&c],
         )
         .await
@@ -385,24 +385,24 @@ async fn end_403_takes_rows_in_relay_order() {
     let a = relay(&pg, "wss://two.example.com/a", "active", "up").await;
     let b = relay(&pg, "wss://two.example.com/b", "active", "up").await;
     let h: i32 = pg
-        .query_one("SELECT host FROM relay WHERE id = $1", &[&a])
+        .query_one("SELECT host FROM relay_url WHERE id = $1", &[&a])
         .await
         .unwrap()
         .get(0);
     let hu = u32::try_from(h).unwrap();
     let lock = db.store().census_lock().await.unwrap();
     assert_eq!(lock.pause_403(hu, t(100)).await.unwrap(), 2);
-    pg.execute("UPDATE relay SET health = 'down' WHERE id = $1", &[&a])
+    pg.execute("UPDATE relay_url SET health = 'down' WHERE id = $1", &[&a])
         .await
         .unwrap();
     pg.batch_execute("BEGIN").await.unwrap();
-    let wrote = "UPDATE relay_status SET attempts = 7 WHERE relay = $1";
+    let wrote = "UPDATE relay_status SET attempts = 7 WHERE relay_url_id = $1";
     pg.execute(wrote, &[&a]).await.unwrap();
     {
         let pid = census_pid(&session(&db).await).await;
         let mut call = pin!(lock.end_403(hu, t(400)));
         until_waiting(&pg, &mut call, |p| p == [pid]).await;
-        let next = "SELECT 1 FROM relay_status WHERE relay = $1 FOR UPDATE NOWAIT";
+        let next = "SELECT 1 FROM relay_status WHERE relay_url_id = $1 FOR UPDATE NOWAIT";
         pg.execute(next, &[&b])
             .await
             .expect("end_403 holds the row of the higher id");

@@ -388,7 +388,7 @@ async fn slow_consumer() {
     acknowledge(&db, &[base]).await;
     // the bodies are there before the clients: the tail finds them at their arrival
     let large = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
          SELECT 1, unhex('{A1}'), {T0} + number, SHA256(toString(number)), unhex(repeat('00', 64)), [], \
          repeat('x', 100000), 100000, 'full', {INS} FROM numbers({EVENTS})"
     );
@@ -437,7 +437,7 @@ async fn many_subscriptions_are_no_slow_client() {
         assert_eq!(client.next().await, json!(["EOSE", sub]));
     }
     let large = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
          SELECT 1, unhex('{A1}'), {T0} + number, SHA256(toString(number)), unhex(repeat('00', 64)), [], \
          repeat('x', 100000), 100000, 'full', {INS} FROM numbers({EVENTS})"
     );

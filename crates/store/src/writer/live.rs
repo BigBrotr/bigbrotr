@@ -239,7 +239,7 @@ impl Writer {
             kept: Some(kept),
             found,
             asked: true,
-            failed: ["events", "presence_changes"].into(),
+            failed: ["events", "copy_changes"].into(),
             ..Written::new(number, self.disk.since())
         };
         Ok((epoch, w))

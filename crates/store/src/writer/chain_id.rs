@@ -35,11 +35,11 @@ impl Form {
     fn tables(self) -> &'static [&'static str] {
         match self {
             Form::Collect(_) => &[
-                "relays",
+                "relay_urls",
                 "hosts",
                 "by_arrival",
                 "events",
-                "presence_changes",
+                "copy_changes",
                 "id_index",
                 "tags",
                 "by_time",
@@ -49,7 +49,7 @@ impl Form {
             ],
             Form::Census => &[
                 "hosts",
-                "relays",
+                "relay_urls",
                 "docs",
                 "certs",
                 "ip_info",

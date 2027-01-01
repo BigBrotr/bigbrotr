@@ -1,1 +1,1 @@
-e.ins BETWEEN {first_ins:UInt16} AND {as_of:UInt16}
+e.insert_day BETWEEN {first_insert_day:UInt16} AND {as_of:UInt16}

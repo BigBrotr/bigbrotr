@@ -1,5 +1,5 @@
 //! `prune` (docs/spec/cli.md#prune, docs/spec/data.md#prune): the months `--before` drops, the refusals, the restart
-//! after a kill, the `removed` marker as `bb.presence` reads it, a second prune and collect beside it, and the SQL
+//! after a kill, the `removed` marker as `bb.copy_at` reads it, a second prune and collect beside it, and the SQL
 //! users that may not drop; then the forms of v0.5 (`--provenance`, `--kinds [--to]`, `--author`, `--id`). The record
 //! is planted through the writer and with SQL written here; the checks read the engine (`system.parts`, the tables,
 //! `prune_log`, `job`) with SQL written here.
@@ -84,7 +84,7 @@ pub(crate) async fn changed(db: &TempDb, relay: RelayId, changes: &[(&Event, u16
     }
     db.clickhouse()
         .query(&format!(
-            "INSERT INTO presence_changes (created_at, id, relay, seq, method, noticed_at, insert_day, kind) VALUES {}",
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, noticed_at, insert_day, kind) VALUES {}",
             rows.join(", ")
         ))
         .execute()
@@ -125,7 +125,7 @@ pub(crate) async fn partitions(db: &TempDb) -> BTreeSet<(String, String)> {
     db.clickhouse()
         .query(
             "SELECT DISTINCT table, partition_id FROM system.parts WHERE active AND database = currentDatabase() \
-             AND table IN ('events', 'presence_changes')",
+             AND table IN ('events', 'copy_changes')",
         )
         .fetch_all::<(String, String)>()
         .await
@@ -136,7 +136,7 @@ pub(crate) async fn partitions(db: &TempDb) -> BTreeSet<(String, String)> {
 
 /// Each table with each partition of `ids`.
 fn expect(ids: &[&str]) -> BTreeSet<(String, String)> {
-    ["events", "presence_changes"]
+    ["events", "copy_changes"]
         .iter()
         .flat_map(|t| ids.iter().map(|p| ((*t).to_owned(), (*p).to_owned())))
         .collect()
@@ -146,7 +146,7 @@ fn expect(ids: &[&str]) -> BTreeSet<(String, String)> {
 async fn rows_before_m(db: &TempDb) -> u64 {
     db.clickhouse()
         .query(
-            "SELECT assumeNotNull((SELECT count() FROM events WHERE created_at < ?) + (SELECT count() FROM presence_changes \
+            "SELECT assumeNotNull((SELECT count() FROM events WHERE created_at < ?) + (SELECT count() FROM copy_changes \
              WHERE created_at < ?))",
         )
         .bind(m_start())
@@ -181,9 +181,9 @@ async fn jobs(db: &TempDb) -> Vec<(String, String, String)> {
 async fn record_rows(db: &TempDb) -> Vec<String> {
     db.clickhouse()
         .query(
-            "SELECT r FROM (SELECT concat('events ', toString(created_at), ' ', hex(id), ' ', toString(ins)) AS r FROM events \
-             UNION ALL SELECT concat('presence_changes ', toString(created_at), ' ', hex(id), ' ', toString(relay), ' ', \
-             toString(seq), ' ', toString(method)) FROM presence_changes FINAL) \
+            "SELECT r FROM (SELECT concat('events ', toString(created_at), ' ', hex(id), ' ', toString(insert_day)) AS r FROM events \
+             UNION ALL SELECT concat('copy_changes ', toString(created_at), ' ', hex(id), ' ', toString(relay_url_id), ' ', \
+             toString(change_number), ' ', toString(method)) FROM copy_changes FINAL) \
              ORDER BY r",
         )
         .fetch_all()
@@ -207,7 +207,7 @@ async fn doctor(db: &TempDb) -> (u8, DoctorDoc) {
 }
 
 // Property: `prune --before 2025-01 --confirm=2025-01` leaves exactly the partitions of 2025 in `events` and
-// `presence_changes`, one `prune_log` row `done` at step 3 with the months 2024-11 and 2024-12 and the rows of
+// `copy_changes`, one `prune_log` row `done` at step 3 with the months 2024-11 and 2024-12 and the rows of
 // the dropped partitions, and one queued `rebuild:<locator>` job per locator; the event of the last second of 2024-12
 // goes and the one of the first second of 2025-01 stays; `--dry-run` gives the same plan and changes nothing. Source of
 // truth: docs/spec/config.md#prune (whole `created_at` months), docs/spec/data.md#prune (the
@@ -244,7 +244,7 @@ async fn before_drops_months() {
         vec![(
             1,
             "[202411,202412]".to_owned(),
-            "presence_changes,events".to_owned(),
+            "copy_changes,events".to_owned(),
             "done".to_owned(),
             3,
             want_rows
@@ -481,18 +481,18 @@ async fn restart_after_crash() {
     }
 }
 
-/// The user `canon_loader` that the dictionary `canon` of `bb.presence` logs in as, with its one grant on the map of
+/// The user `canon_loader` that the dictionary `relay_of_url_now` of `bb.copy_at` logs in as, with its one grant on the map of
 /// this database: an installation defines it in `deploy/clickhouse/users.d`, the shared test engine by SQL here.
 pub(crate) async fn canon_loader(db: &TempDb) {
     for sql in [
         "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
-        format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
+        format!("GRANT SELECT ON {}.relay_of_url TO canon_loader", db.name()),
     ] {
         db.clickhouse().query(&sql).execute().await.unwrap();
     }
 }
 
-/// The URL and the answer of every relay that collect read up to `at` ms, from `bb.presence_of`, as the reader of the
+/// The URL and the answer of every relay that collect read up to `at` ms, from `bb.copies_at`, as the reader of the
 /// test (`TempDb::reader`: the grants of `reader`, and query slots of its own).
 async fn presence(db: &TempDb, e: &Event, at_ms: i64) -> Vec<(String, String, String)> {
     presence_as(&db.clickhouse_as(&db.reader().await), db, e, at_ms).await
@@ -509,7 +509,7 @@ pub(crate) async fn presence_as(
         database: db.name().to_owned(),
     };
     ch.query(&target.statement(&format!(
-            "SELECT relay, presence, ifNull(reason, '') FROM bb.presence_of(id = '{}', at = {at_ms}) ORDER BY relay",
+            "SELECT relay, state, ifNull(reason, '') FROM bb.copies_at(id = '{}', at = {at_ms}) ORDER BY relay",
             hex::encode(e.id.0)
         )))
         .fetch_all()
@@ -527,7 +527,7 @@ fn answers(rows: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
 /// locators, which maintain rebuilds after it (docs/spec/data.md#prune).
 const PRUNED: [&str; 8] = [
     "events",
-    "presence_changes",
+    "copy_changes",
     "prune_log",
     "prune_keys",
     "id_index",
@@ -564,7 +564,7 @@ async fn kept_tables(db: &TempDb) -> BTreeMap<String, (u64, u64)> {
 
 // Property: after `keep` of 2024-11, `prune --before 2025-01` and a `prune --kinds` before 2025-02, every statistics
 // table (3 random rows in each) and every other table that a removal does not name equals its value before. For an
-// event of each removed window `bb.presence` answers `unknown` with the reason `removed`, on a relay that served it and
+// event of each removed window `bb.copy_at` answers `unknown` with the reason `removed`, on a relay that served it and
 // on a relay whose reading looked at its second and did not find it (`absent` before); a copy of the event
 // written after the removals, with an insert day after the day of the `prune_log` row, answers `served` on its relay,
 // and the other relay stays `unknown`, `removed`. Source of truth: docs/spec/config.md#prune ("every statistics table
@@ -602,7 +602,7 @@ async fn prune_keeps_statistics() {
     for e in gone {
         assert_eq!(
             presence(&db, e, at).await,
-            answers(&[(rq, "absent", ""), (r0, "served", ""), (r1, "served", "")])
+            answers(&[(rq, "not_found", ""), (r0, "found", ""), (r1, "found", "")])
         );
     }
     let empty: Vec<String> = kept_tables(&db)
@@ -632,9 +632,9 @@ async fn prune_keeps_statistics() {
         assert_eq!(
             presence(&db, e, at).await,
             answers(&[
-                (rq, "unknown", "removed"),
-                (r0, "unknown", "removed"),
-                (r1, "unknown", "removed")
+                (rq, "not_checked", "removed"),
+                (r0, "not_checked", "removed"),
+                (r1, "not_checked", "removed")
             ])
         );
     }
@@ -653,15 +653,15 @@ async fn prune_keeps_statistics() {
     assert_eq!(
         presence(&db, e, at).await,
         answers(&[
-            (rq, "unknown", "removed"),
-            (r0, "served", ""),
-            (r1, "unknown", "removed")
+            (rq, "not_checked", "removed"),
+            (r0, "found", ""),
+            (r1, "not_checked", "removed")
         ])
     );
 }
 
 // Property: `keep` of 2024-11, the oldest of the four months of the record, removes that month from `events` and
-// `presence_changes` and nothing else: every row left is one of before, none is of 2024-11, and
+// `copy_changes` and nothing else: every row left is one of before, none is of 2024-11, and
 // each other month has its rows of before. It writes one `prune_log` row `keep` with that month, `done` at step 3, with
 // the rows counted here; each locator is queued for rebuild; `doctor` exits 0. The same call again finds nothing and
 // writes no row. One that stopped after step 2 is finished by `finish_running` (maintain's start) to the same record.
@@ -684,7 +684,7 @@ async fn keep_form() {
     let in_old = "created_at >= 1730419200 AND created_at < 1733011200";
     let of_old = async |db: &TempDb| {
         let mut rows = 0;
-        for table in ["events", "presence_changes"] {
+        for table in ["events", "copy_changes"] {
             rows += db
                 .clickhouse()
                 .query(&format!("SELECT count() FROM {table} WHERE {in_old}"))
@@ -711,7 +711,7 @@ async fn keep_form() {
         vec![(
             "keep".to_owned(),
             "[202411]".to_owned(),
-            "presence_changes,events".to_owned(),
+            "copy_changes,events".to_owned(),
             "done".to_owned(),
             3
         )]
@@ -1095,12 +1095,12 @@ async fn commit(writer: &mut Writer, number: u64, copies: &[(&Event, RelayId, Se
     writer.commit(&epoch(number, copies)).await.unwrap();
 }
 
-/// The rows of `events` and of `presence_changes` with a `created_at` before `M`.
+/// The rows of `events` and of `copy_changes` with a `created_at` before `M`.
 async fn before_m(db: &TempDb) -> (u64, u64) {
     db.clickhouse()
         .query(
             "SELECT assumeNotNull((SELECT count() FROM events WHERE created_at < ?)), \
-             assumeNotNull((SELECT count() FROM presence_changes WHERE created_at < ?))",
+             assumeNotNull((SELECT count() FROM copy_changes WHERE created_at < ?))",
         )
         .bind(m_start())
         .bind(m_start())
@@ -1141,7 +1141,7 @@ async fn collect_writes_between_steps() {
     // The lightweight delete marks its partitions for maintain's compaction (docs/spec/data.md#prune).
     assert_eq!(
         marked(&db).await,
-        marks(&["presence_changes"], &[202_411, 202_412])
+        marks(&["copy_changes"], &[202_411, 202_412])
     );
     let (code, doc) = doctor(&db).await;
     assert_eq!(code, 0);
@@ -1204,7 +1204,7 @@ async fn killed_between_drop_and_log() {
 /// The copies before `M`: every stored row, and the keys.
 async fn copies_before_m(db: &TempDb) -> (u64, u64) {
     db.clickhouse()
-        .query("SELECT count(), uniqExact(created_at, id, relay, seq, method, access, import_id) FROM presence_changes WHERE created_at < ?")
+        .query("SELECT count(), uniqExact(created_at, id, relay_url_id, change_number, method, with_login, import_id) FROM copy_changes WHERE created_at < ?")
         .bind(m_start())
         .fetch_one()
         .await
@@ -1213,7 +1213,7 @@ async fn copies_before_m(db: &TempDb) -> (u64, u64) {
 
 /// One more stored copy of every copy before `M`, in a part of its own.
 async fn copy_copies_before_m(ch: &clickhouse::Client) -> Result<(), clickhouse::error::Error> {
-    ch.query("INSERT INTO presence_changes SELECT * FROM presence_changes WHERE created_at < ?")
+    ch.query("INSERT INTO copy_changes SELECT * FROM copy_changes WHERE created_at < ?")
         .bind(m_start())
         .execute()
         .await
@@ -1237,7 +1237,7 @@ async fn end_counts_each_copy_once() {
         "the 22 copies, their 8 changes and the 11 events of the two months"
     );
     db.clickhouse()
-        .query("SYSTEM STOP MERGES presence_changes")
+        .query("SYSTEM STOP MERGES copy_changes")
         .execute()
         .await
         .unwrap();
@@ -1263,7 +1263,7 @@ async fn end_counts_each_copy_once() {
 
     // The lightweight delete is a mutation: it needs the merges that the count above did not.
     db.clickhouse()
-        .query("SYSTEM START MERGES presence_changes")
+        .query("SYSTEM START MERGES copy_changes")
         .execute()
         .await
         .unwrap();
@@ -1425,7 +1425,7 @@ async fn overflow_partitions() {
         .into_iter()
         .map(|(t, p)| format!("{t} {p}"))
         .collect();
-    assert_eq!(kept, ["events 1", "presence_changes 1"]);
+    assert_eq!(kept, ["copy_changes 1", "events 1"]);
     let marker = &log(&db).await[0].1;
     assert!(marker.starts_with("[0,202001,202002,"), "{marker}");
     assert!(marker.ends_with(",202412]"), "{marker}");
@@ -1524,7 +1524,7 @@ async fn commit_after_end(w: &mut Writer, epoch: &Epoch) -> Result<(), Error> {
 /// The copies of `relay`, every month.
 async fn copies_of(db: &TempDb, relay: RelayId) -> u64 {
     db.clickhouse()
-        .query("SELECT count() FROM presence_changes WHERE relay = ?")
+        .query("SELECT count() FROM copy_changes WHERE relay_url_id = ?")
         .bind(relay.0)
         .fetch_one()
         .await
@@ -1629,11 +1629,11 @@ async fn a_wait_before_the_pause_is_no_silence() {
     run.await.unwrap().unwrap();
 }
 
-// Property (race): with the collect lock free, a `presence_changes` INSERT of 2024-11 with the chain id that still runs after
+// Property (race): with the collect lock free, a `copy_changes` INSERT of 2024-11 with the chain id that still runs after
 // its client died (the last insert of a killed collect) holds the prune before its row. With a bound of 0 s the prune
 // exits 1 with an error that names the insert and the free lock. Without that bound the prune reads the processes at
 // least twice while the insert runs and writes no row and drops nothing; the engine ends the insert before the prune's
-// first drop of `presence_changes` starts, and the rows that the insert wrote go with their month. Source of truth:
+// first drop of `copy_changes` starts, and the rows that the insert wrote go with their month. Source of truth:
 // docs/spec/data.md#writer-stopped, the insert sent here as `collect` with the id built from the token read by SQL,
 // and `system.processes` and `system.query_log` (the engine's own times) read as the admin user.
 #[tokio::test]
@@ -1642,7 +1642,7 @@ async fn waits_for_a_killed_insert() {
 
     let (db, _, _) = setup().await;
     let all = partitions(&db).await;
-    let id = chain_id(&db, "presence_changes", &token(&db).await);
+    let id = chain_id(&db, "copy_changes", &token(&db).await);
     let nov = month("2024-11").start_s() + 100_000;
     insert_of_a_dead_client(&db, db.clickhouse_as("collect"), &id, nov).await;
 
@@ -1688,7 +1688,7 @@ async fn waits_for_a_killed_insert() {
             &format!(
                 "SELECT toUnixTimestamp64Micro(event_time_microseconds) FROM system.query_log \
                  WHERE current_database = ? AND query_id = '{id}' AND type != 'QueryStart' \
-                 AND startsWith(query, 'INSERT INTO presence_changes {COPY} SELECT ')"
+                 AND startsWith(query, 'INSERT INTO copy_changes {COPY} SELECT ')"
             ),
             1,
         )
@@ -1697,7 +1697,7 @@ async fn waits_for_a_killed_insert() {
         .query_log(
             "SELECT toUnixTimestamp64Micro(query_start_time_microseconds) FROM system.query_log \
              WHERE current_database = ? AND type = 'QueryStart' \
-             AND startsWith(query, 'ALTER TABLE `presence_changes` DROP PARTITION') ORDER BY query_start_time_microseconds",
+             AND startsWith(query, 'ALTER TABLE `copy_changes` DROP PARTITION') ORDER BY query_start_time_microseconds",
             1,
         )
         .await;
@@ -1940,7 +1940,7 @@ async fn waits_for_an_import() {
     let ack = run.block(import_block(&old, relays[0]), |_| Checkpoint::new());
     assert_eq!(ack.await.unwrap().new, 3);
     assert_eq!(
-        ids_in(&db, "presence_changes", "import_id = 7").await,
+        ids_in(&db, "copy_changes", "import_id = 7").await,
         ids(&old)
     );
 
@@ -1962,7 +1962,7 @@ async fn waits_for_an_import() {
     assert_eq!(ack.unwrap().new, 3);
     assert_eq!(before_m(&db).await, (0, 0));
     assert_eq!(
-        ids_in(&db, "presence_changes", "import_id = 7").await,
+        ids_in(&db, "copy_changes", "import_id = 7").await,
         ids(&new)
     );
     run.finish().await.unwrap();
@@ -2068,7 +2068,7 @@ async fn checksums(db: &TempDb) -> Vec<String> {
     };
     let sql = [
         of("events", ""),
-        of("presence_changes", "', toString(import_id), '"),
+        of("copy_changes", "', toString(import_id), '"),
     ]
     .join(" UNION ALL ");
     let sql = format!("SELECT r FROM ({sql}) ORDER BY r");
@@ -2082,7 +2082,7 @@ fn without_two(rows: &[String], own: &[Event]) -> Vec<String> {
         let [table, id, import, ..] = row.split(' ').collect::<Vec<_>>()[..] else {
             panic!("{row}")
         };
-        !own.contains(id) && !(table == "presence_changes" && import == "2")
+        !own.contains(id) && !(table == "copy_changes" && import == "2")
     };
     rows.iter().filter(stays).cloned().collect()
 }
@@ -2123,7 +2123,7 @@ async fn import_removes_one_run() {
     assert_eq!(snapped().await, 0);
     assert_eq!(checksums(&db).await, without_two(&before, &two));
     assert_eq!(
-        ids_in(&db, "presence_changes", "import_id = 2").await,
+        ids_in(&db, "copy_changes", "import_id = 2").await,
         BTreeSet::new()
     );
     let by_id = async |e: &Event| -> u64 {
@@ -2146,7 +2146,7 @@ async fn import_removes_one_run() {
         (Some("jsonl:2"), Some("2026-12-12"))
     );
     assert_eq!((run.copies, run.events_kept), (12, 0));
-    let logged = "presence_changes,events".to_owned();
+    let logged = "copy_changes,events".to_owned();
     assert_eq!(
         forms_logged(&db).await,
         [(
@@ -2159,7 +2159,7 @@ async fn import_removes_one_run() {
     );
     assert_eq!(log(&db).await[0].5, 19);
     assert_eq!(keys_left(&db).await, 0);
-    let mut want = marks(&["presence_changes"], &[202_411, 202_501, 202_503]);
+    let mut want = marks(&["copy_changes"], &[202_411, 202_501, 202_503]);
     want.extend(marks(&["events"], &[202_411, 202_503]));
     assert_eq!(marked(&db).await, want);
     assert_eq!(doc.rebuilds.len(), 4, "{:?}", doc.rebuilds);
@@ -2536,7 +2536,7 @@ async fn import_keeps_local_bodies() {
     for (at, provenance) in [(day, "off"), (day + 86_400_000, "all")] {
         super::doctor::config_start(&db, at, provenance).await;
     }
-    let december = "DELETE FROM presence_changes WHERE created_at >= 1733011200";
+    let december = "DELETE FROM copy_changes WHERE created_at >= 1733011200";
     db.clickhouse().query(december).execute().await.unwrap();
     let before = checksums(&db).await;
     assert_eq!(before.len(), 6);
@@ -2595,7 +2595,7 @@ async fn import_keeps_what_collect_can_have_seen() {
     testkit::seal(&mut epoch, day + DAY_MS + 5_000, W_MS + DAY_MS);
     writer.commit(&epoch).await.unwrap();
     drop(writer);
-    let collected = ids_in(&db, "presence_changes", "import_id = 0").await;
+    let collected = ids_in(&db, "copy_changes", "import_id = 0").await;
     assert!(collected.is_disjoint(&ids(&two)));
 
     let doc = confirmed(db.store(), Action::Import(TWO)).await;
@@ -2603,7 +2603,7 @@ async fn import_keeps_what_collect_can_have_seen() {
     assert!(left.is_superset(&ids(&two)), "events of collect went");
     assert_eq!((doc.events, doc.import.unwrap().events_kept), (Some(0), 3));
     assert_eq!(
-        ids_in(&db, "presence_changes", "import_id = 2").await,
+        ids_in(&db, "copy_changes", "import_id = 2").await,
         BTreeSet::new()
     );
     doctor_clean(&db).await;
@@ -2651,7 +2651,7 @@ async fn a_lost_copy_after_an_import_went() {
         assert_eq!(kept_by_prune(&db).await, kept);
 
         let lost = format!(
-            "DELETE FROM presence_changes WHERE id = unhex('{}')",
+            "DELETE FROM copy_changes WHERE id = unhex('{}')",
             hex::encode(events[0].id.0)
         );
         db.clickhouse().query(&lost).execute().await.unwrap();
@@ -2699,16 +2699,16 @@ async fn import_keeps_the_events_of_a_month_with_no_provenance() {
         copies: Some(false),
     };
     confirmed(db.store(), provenance).await;
-    assert_eq!(ids_in(&db, "presence_changes", "1").await, BTreeSet::new());
+    assert_eq!(ids_in(&db, "copy_changes", "1").await, BTreeSet::new());
     imported(&db, TWO, import_block(&own, relays[0])).await;
     assert_eq!(
-        ids_in(&db, "presence_changes", "import_id = 2").await,
+        ids_in(&db, "copy_changes", "import_id = 2").await,
         ids(&own)
     );
 
     let doc = confirmed(db.store(), Action::Import(TWO)).await;
     assert_eq!(ids_in(&db, "events", "1").await, ids(&own));
-    assert_eq!(ids_in(&db, "presence_changes", "1").await, BTreeSet::new());
+    assert_eq!(ids_in(&db, "copy_changes", "1").await, BTreeSet::new());
     assert_eq!((doc.events, doc.import.unwrap().events_kept), (Some(0), 3));
     doctor_clean(&db).await;
     assert_eq!(kept_by_prune(&db).await, None);
@@ -2901,11 +2901,11 @@ async fn import_takes_what_a_cut_epoch_left() {
         epoch.push(copy(e, relays[1], W_MS + 500), Seen::New);
     }
     testkit::seal(&mut epoch, now_ms(), W_MS + 2_000);
-    let hold = "ALTER TABLE presence_changes ADD CONSTRAINT held CHECK relay = 0";
+    let hold = "ALTER TABLE copy_changes ADD CONSTRAINT held CHECK relay_url_id = 0";
     db.clickhouse().query(hold).execute().await.unwrap();
     writer.commit(&epoch).await.unwrap_err();
     drop(writer);
-    let release = "ALTER TABLE presence_changes DROP CONSTRAINT held";
+    let release = "ALTER TABLE copy_changes DROP CONSTRAINT held";
     db.clickhouse().query(release).execute().await.unwrap();
     let journal = "SELECT count(*) FROM epoch_journal";
     assert_eq!(count(journal).await, 1);
@@ -2974,7 +2974,7 @@ async fn import_goes_on_after_a_stop() {
 
         let e = &two[0];
         let copy = format!(
-            "INSERT INTO presence_changes {COPY} \
+            "INSERT INTO copy_changes {COPY} \
              SELECT {}, unhex('{}'), 1, 'live', now64(3), 20799, {}",
             e.created_at,
             hex::encode(e.id.0),
@@ -3075,12 +3075,12 @@ async fn commit_judged(writer: &mut Writer, number: u64, a: Admitted, seen: Seen
     writer.commit(&epoch).await.unwrap();
 }
 
-/// The rows of `events` and of `presence_changes` of the id of `e`.
+/// The rows of `events` and of `copy_changes` of the id of `e`.
 async fn rows_of(db: &TempDb, e: &Event) -> (u64, u64) {
     db.clickhouse()
         .query(
             "SELECT assumeNotNull((SELECT count() FROM events WHERE id = unhex(?))), \
-             assumeNotNull((SELECT count() FROM presence_changes WHERE id = unhex(?)))",
+             assumeNotNull((SELECT count() FROM copy_changes WHERE id = unhex(?)))",
         )
         .bind(hex::encode(e.id.0))
         .bind(hex::encode(e.id.0))
@@ -3425,7 +3425,7 @@ async fn doctor_clean(db: &TempDb) {
 // author 1 none, the event of the hex none, the event of the nevent three): the record is the record before without the
 // rows of those ids, and nothing else; a dry run gives the counts and changes nothing; each action is one `prune_log`
 // row `done` at step 3 with the rows it removed, no `prune_keys` row is left, every locator is queued for rebuild, the
-// touched partitions of `events` and `presence_changes` are marked for compaction, and `doctor` exits 0. An id
+// touched partitions of `events` and `copy_changes` are marked for compaction, and `doctor` exits 0. An id
 // removed already, or never stored, removes nothing and writes no row; an author never stored has a row with no
 // table and no rows, and one removed already no second row and the time of the first. Source of truth: docs/spec/config.md#prune (what
 // each form deletes), docs/spec/data.md#prune (the steps, the marks, the rebuild of the locators), the fixture's events
@@ -3577,7 +3577,7 @@ async fn author_and_id_exact() {
         (
             w.to_owned(),
             arg.to_owned(),
-            "presence_changes,events".to_owned(),
+            "copy_changes,events".to_owned(),
             "done".to_owned(),
             3u8,
         )
@@ -3626,7 +3626,7 @@ async fn author_and_id_exact() {
     assert_eq!(
         marked(&db).await,
         marks(
-            &["events", "presence_changes"],
+            &["events", "copy_changes"],
             &[202_411, 202_412, 202_501, 202_502]
         )
     );
@@ -3665,11 +3665,11 @@ async fn naming(db: &TempDb, ids: &[[u8; 32]]) -> Vec<String> {
 #[tokio::test]
 async fn no_table_names_a_removed_event() {
     let (db, events) = form_setup().await;
-    let twice = "INSERT INTO presence_changes SELECT * FROM presence_changes";
+    let twice = "INSERT INTO copy_changes SELECT * FROM copy_changes";
     db.clickhouse().query(twice).execute().await.unwrap();
     let before = record_rows(&db).await;
     let (one, author) = (&events[0], events[2].pubkey);
-    let everywhere = ["events.id", "presence_changes.id"];
+    let everywhere = ["copy_changes.id", "events.id"];
     assert_eq!(naming(&db, &[one.id.0]).await, everywhere);
     let mut gone = Vec::new();
     // Each event has two copies; `change_months` says which of them changed.
@@ -3888,7 +3888,7 @@ struct Body {
     /// The signature is 64 zero bytes.
     zero_sig: bool,
     content_len: u32,
-    ins: u16,
+    insert_day: u16,
 }
 
 /// Every row of `events` after the merge of each key, by id.
@@ -3896,7 +3896,7 @@ async fn bodies(db: &TempDb) -> Vec<Body> {
     db.clickhouse()
         .query(
             "SELECT kind, hex(id) AS id, toString(level) AS level, content, tags, sig = toFixedString('', 64) AS zero_sig, \
-             content_len, ins FROM events FINAL ORDER BY id SETTINGS do_not_merge_across_partitions_select_final = 1",
+             content_len, insert_day FROM events FINAL ORDER BY id SETTINGS do_not_merge_across_partitions_select_final = 1",
         )
         .fetch_all()
         .await
@@ -3908,16 +3908,16 @@ async fn copies_rows(db: &TempDb) -> Vec<String> {
     record_rows(db)
         .await
         .into_iter()
-        .filter(|r| r.starts_with("presence_changes"))
+        .filter(|r| r.starts_with("copy_changes"))
         .collect()
 }
 
 // Property: `--kinds 4 --to lean` writes each row of kind 4 again at `lean`: after the merge each of the 12 rows has
-// no content and keeps its tags, signature, `content_len` and `ins`; kind 1 and the copies are as before; its plan
+// no content and keeps its tags, signature, `content_len` and `insert_day`; kind 1 and the copies are as before; its plan
 // names `full → lean`, 12 rows in 4 partitions, and changes nothing. Then `--to meta` takes them from `lean` to `meta`
 // (none of the tags `t` and `e`, a signature of zeros) and queues the rebuild of `tags`; a third run finds
 // nothing to rewrite and writes no row. Each run marks the partitions of `events` that it rewrote. Source of truth:
-// docs/spec/data.md#levels (the columns of each level), docs/spec/data.md#prune (insert, then delete; same `ins`),
+// docs/spec/data.md#levels (the columns of each level), docs/spec/data.md#prune (insert, then delete; same `insert_day`),
 // the rows read before the prunes.
 #[tokio::test]
 async fn level_rewrites_in_place() {
@@ -4088,12 +4088,12 @@ async fn many_of_one_kind(db: &TempDb) {
         let from = month(m).start_s();
         for sql in [
             format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                  SELECT 4, SHA256('a'), {from} + number, SHA256(toString({from} + number)), toFixedString('', 64), [], '', 0, \
                  'full', 20000 FROM numbers(100000)"
             ),
             format!(
-                "INSERT INTO presence_changes {COPY} \
+                "INSERT INTO copy_changes {COPY} \
                  SELECT {from} + number, SHA256(toString({from} + number)), 1, 'live', now64(3), 20000, 4 FROM numbers(100000)"
             ),
         ] {
@@ -4117,7 +4117,7 @@ async fn kind_with_more_keys_than_a_statement_holds() {
         .await;
     let doc = confirmed(&store, kinds("4", None, None, Level::Skip)).await;
     assert_eq!(doc.events, Some(400_000));
-    for table in ["events", "presence_changes", "prune_keys"] {
+    for table in ["events", "copy_changes", "prune_keys"] {
         let rows = format!("SELECT count() FROM {table}");
         let rows: u64 = db.clickhouse().query(&rows).fetch_one().await.unwrap();
         assert_eq!(rows, 0, "{table}");
@@ -4165,7 +4165,7 @@ async fn kinds_list_removes_two_stored_kinds() {
         (
             "kind".to_owned(),
             format!(r#"{{"kinds":[{kind}]}}"#),
-            "presence_changes,events".to_owned(),
+            "copy_changes,events".to_owned(),
             "done".to_owned(),
             3,
         )
@@ -4320,9 +4320,9 @@ async fn level_keeps_lowered() {
         merges(&db, "STOP").await;
         let plant = async |e: &Event, level: &str, lowered: u8| {
             let sql = format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins, lowered) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day, lowered) \
                  SELECT kind, pubkey, created_at, id, sig, tags, if('{level}' = 'full', content, ''), content_len, \
-                 '{level}', ins, {lowered} FROM events WHERE id = unhex(?) AND level = 'full' AND lowered = 0 LIMIT 1"
+                 '{level}', insert_day, {lowered} FROM events WHERE id = unhex(?) AND level = 'full' AND lowered = 0 LIMIT 1"
             );
             let query = db.clickhouse().query(&sql).bind(hex::encode(e.id.0));
             query.execute().await.unwrap();
@@ -4334,12 +4334,12 @@ async fn level_keeps_lowered() {
         }
         // A copy that a later writer leaves, once the prune has deleted the full rows: written before, kept aside.
         let later = "CREATE TABLE later ENGINE = Memory AS SELECT kind, pubkey, created_at, id, sig, tags, content, content_len, \
-                     level, ins + 1 AS ins FROM events WHERE level = 'full' AND lowered = 0";
+                     level, insert_day + 1 AS insert_day FROM events WHERE level = 'full' AND lowered = 0";
         db.clickhouse().query(later).execute().await.unwrap();
         merges(&db, "START").await;
         let list = kinds("4", Some(to), None, to_level(to));
         confirmed(db.store(), list).await;
-        let copies = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+        let copies = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                       SELECT * FROM later";
         db.clickhouse().query(copies).execute().await.unwrap();
         for (e, (rows, level)) in events.iter().zip(cases) {
@@ -4421,7 +4421,7 @@ async fn event_rows(db: &TempDb) -> Vec<String> {
     db.clickhouse()
         .query(
             "SELECT toJSONString(tuple(kind, hex(pubkey), created_at, hex(id), hex(sig), tags, content, content_len, \
-                                       toString(level), ins, ver)) \
+                                       toString(level), insert_day, ver)) \
              FROM events FINAL ORDER BY kind, id",
         )
         .fetch_all()
@@ -4526,7 +4526,7 @@ async fn provenance_drops_copies_only() {
     let removed: Vec<String> = before
         .iter()
         .filter(|r| {
-            r.starts_with("presence_changes")
+            r.starts_with("copy_changes")
                 && r.split(' ').nth(1).unwrap().parse::<u64>().unwrap() < m_start()
         })
         .cloned()
@@ -4543,7 +4543,7 @@ async fn provenance_drops_copies_only() {
         vec![(
             "provenance".to_owned(),
             "[202411,202412]".to_owned(),
-            "presence_changes".to_owned(),
+            "copy_changes".to_owned(),
             "done".to_owned(),
             3
         )]
@@ -4562,7 +4562,7 @@ async fn provenance_drops_copies_only() {
     // An event of 2025-01 that loses its copies by hand is still a fault.
     let e = of(&events, |e| e.created_at >= m_start())[0];
     db.clickhouse()
-        .query("DELETE FROM presence_changes WHERE id = unhex(?)")
+        .query("DELETE FROM copy_changes WHERE id = unhex(?)")
         .bind(hex::encode(e.id.0))
         .execute()
         .await
@@ -4701,7 +4701,7 @@ async fn removed_marker() {
     assert!(marked(&db).await.is_empty());
     confirmed(db.store(), kinds("1", None, Some(month(M)), Level::Skip)).await;
     let mut want = marks(&["events"], &[202_411, 202_412]);
-    want.extend(marks(&["presence_changes"], &[202_412]));
+    want.extend(marks(&["copy_changes"], &[202_412]));
     assert_eq!(marked(&db).await, want);
     let lean = confirmed(
         db.store(),
@@ -4714,7 +4714,7 @@ async fn removed_marker() {
     // Author 2 keeps kind 1 of 2025-01 and 2025-02 and kind 4 of every month; the copies of 2024-11 are gone.
     assert_eq!(doc.events, Some(6));
     want.extend(marks(&["events"], &[202_501, 202_502]));
-    want.extend(marks(&["presence_changes"], &[202_501, 202_502]));
+    want.extend(marks(&["copy_changes"], &[202_501, 202_502]));
     assert_eq!(marked(&db).await, want);
     let id = of(&events, |e| {
         e.pubkey == events[0].pubkey && e.created_at > month("2025-02").start_s()
@@ -4917,7 +4917,7 @@ async fn a_full_disk_takes_the_epochs_that_come_again() {
     assert_eq!(ids_in(&db, "events", "1").await, left);
 }
 
-/// The rows of `events` of `pubkey` and of `presence_changes` of its events, each stored copy (no `FINAL`).
+/// The rows of `events` of `pubkey` and of `copy_changes` of its events, each stored copy (no `FINAL`).
 async fn rows_of_author(db: &TempDb, pubkey: bigbrotr_core::PubKey) -> (u64, u64) {
     let hex = hex::encode(pubkey.0);
     let events: u64 = db
@@ -4930,7 +4930,7 @@ async fn rows_of_author(db: &TempDb, pubkey: bigbrotr_core::PubKey) -> (u64, u64
     let copies: u64 = db
         .clickhouse()
         .query(
-            "SELECT count() FROM presence_changes WHERE (created_at, id) IN \
+            "SELECT count() FROM copy_changes WHERE (created_at, id) IN \
              (SELECT created_at, id FROM events WHERE pubkey = unhex(?))",
         )
         .bind(&hex)
@@ -5033,8 +5033,8 @@ async fn level_writes_only_missing_copies() {
     merges(&db, "STOP").await;
     db.clickhouse()
         .query(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-             SELECT kind, pubkey, created_at, id, sig, tags, '', content_len, 'lean', ins FROM events FINAL \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+             SELECT kind, pubkey, created_at, id, sig, tags, '', content_len, 'lean', insert_day FROM events FINAL \
              WHERE kind = 4 AND (created_at >= ? AND created_at < ? OR id = unhex(?))",
         )
         .bind(month("2024-12").start_s())
@@ -5193,7 +5193,7 @@ async fn removed_id_comes_back() {
     );
     let seen: u64 = db
         .clickhouse()
-        .query("SELECT count() FROM presence_changes WHERE id = unhex(?)")
+        .query("SELECT count() FROM copy_changes WHERE id = unhex(?)")
         .bind(hex::encode(e.id.0))
         .fetch_one()
         .await

@@ -80,7 +80,7 @@ async fn opens(w: &World, r: &Relay) -> Vec<(i64, String, u16)> {
     w.db.clickhouse()
         .query(
             "SELECT toUnixTimestamp64Milli(at), toString(status), ifNull(http_status, 0) FROM checks \
-             WHERE type = 'open' AND method < 128 AND relay = ? ORDER BY at",
+             WHERE type = 'open' AND written_by < 128 AND relay_url_id = ? ORDER BY at",
         )
         .bind(r.id.0)
         .fetch_all()
@@ -231,7 +231,7 @@ async fn block_wins() {
     let pg = w.db.postgres();
     pg.batch_execute("BEGIN").await.unwrap();
     pg.execute(
-        "UPDATE relay SET state = 'blocked', health = 'unknown', state_at = $2 WHERE id = $1",
+        "UPDATE relay_url SET state = 'excluded', health = 'unknown', state_at = $2 WHERE id = $1",
         &[&during.id.0.cast_signed(), &at(w.clock.now())],
     )
     .await
@@ -251,7 +251,7 @@ async fn block_wins() {
     w.stop().await;
 
     for (i, r) in [&before, &during].into_iter().enumerate() {
-        assert_eq!(w.health(r).await, words("blocked", "unknown"));
+        assert_eq!(w.health(r).await, words("excluded", "unknown"));
         assert_eq!(log(&w, r).await, [row(T0, "up", "answered", "round")]);
         assert_eq!(opens(&w, r).await.len(), 1);
         assert_eq!(net.counters(i).upgrades.len(), 1);
@@ -314,7 +314,7 @@ async fn epoch_tokens() {
         .unwrap();
     assert_eq!(rounds, [(1, T0), (2, T0 + 2 * SLICE_MS)]);
     let stored: Vec<(String, u32, i64, u32)> = ch
-        .query("SELECT toString(type), relay, toUnixTimestamp64Milli(at), round FROM checks ORDER BY at, type")
+        .query("SELECT toString(type), relay_url_id, toUnixTimestamp64Milli(at), round FROM checks ORDER BY at, type")
         .fetch_all()
         .await
         .unwrap();
@@ -345,7 +345,7 @@ async fn epoch_tokens() {
         ]
     );
     let latest: Vec<(String, u32, i64)> = ch
-        .query("SELECT toString(type), relay, toUnixTimestamp64Milli(at) FROM relay_latest")
+        .query("SELECT toString(type), relay_url_id, toUnixTimestamp64Milli(at) FROM relay_latest")
         .fetch_all()
         .await
         .unwrap();
@@ -592,7 +592,7 @@ async fn refused_never_judges() {
             }
         }
     }
-    let first = "SELECT toUnixTimestamp64Milli(min(at)) FROM checks WHERE relay = ? AND status = 'fail' AND type != 'nip11'";
+    let first = "SELECT toUnixTimestamp64Milli(min(at)) FROM checks WHERE relay_url_id = ? AND status = 'fail' AND type != 'nip11'";
     let mut since = Vec::new();
     for r in refusing {
         assert_eq!(w.health(r).await, words("active", "up"), "{}", r.url);
@@ -825,7 +825,7 @@ async fn collect_rows_by_time() {
         .db
         .postgres()
         .query(
-            "SELECT round FROM relay_state_log WHERE relay = $1 AND round_outcome = 'failed' ORDER BY at",
+            "SELECT round FROM relay_state_log WHERE relay_url_id = $1 AND round_outcome = 'failed' ORDER BY at",
             &[&dies.id.0.cast_signed()],
         )
         .await
@@ -895,10 +895,10 @@ async fn computed(w: &World, relays: &[&Relay], validated_ms: i64) -> BTreeMap<u
     for r in relays {
         let rows: Vec<Row> = ch
             .query(
-                "SELECT method, toString(type), toString(status), toString(reason), ifNull(http_status, 0), \
+                "SELECT written_by, toString(type), toString(status), toString(reason), ifNull(http_status, 0), \
                    toUInt8((retry_after IS NOT NULL) + 2 * (cf_mitigated IS NOT NULL) + 4 * auth_challenge), \
                    host_sockets, toUnixTimestamp64Milli(at), toUnixTimestamp64Milli(ifNull(last_at, at)) \
-                 FROM checks WHERE relay = ? ORDER BY checks.at",
+                 FROM checks WHERE relay_url_id = ? ORDER BY checks.at",
             )
             .bind(r.id.0)
             .fetch_all()
@@ -1072,7 +1072,7 @@ async fn state_log_outcomes() {
             .postgres()
             .query(
                 "SELECT floor(extract(epoch FROM at) * 1000)::bigint, from_state, to_state, health, round_outcome, \
-                   reason, round FROM relay_state_log WHERE relay = $1 AND round IS NOT NULL ORDER BY at",
+                   reason, round FROM relay_state_log WHERE relay_url_id = $1 AND round IS NOT NULL ORDER BY at",
                 &[&r.id.0.cast_signed()],
             )
             .await
@@ -1090,7 +1090,7 @@ async fn state_log_outcomes() {
             .query(
                 "SELECT toUnixTimestamp64Milli(at), toString(from_state), toString(to_state), toString(health), \
                    toString(round_outcome), toString(reason), round FROM relay_state_log \
-                 WHERE relay = ? AND round > 0 ORDER BY at",
+                 WHERE relay_url_id = ? AND round > 0 ORDER BY at",
             )
             .bind(r.id.0)
             .fetch_all()
@@ -1114,13 +1114,13 @@ async fn state_log_outcomes() {
         .db
         .clickhouse()
         .query(
-            "SELECT l.relay, toString(toDate(r.started, 'UTC')) AS day, \
+            "SELECT l.relay_url_id, toString(toDate(r.started, 'UTC')) AS day, \
                sum(toUnixTimestamp64Milli(least(r.finished, l.next)) - toUnixTimestamp64Milli(greatest(r.started, l.at))) \
-             FROM (SELECT relay, at, round_outcome, leadInFrame(at, 1, toDateTime64('2200-01-01 00:00:00', 3)) \
-                     OVER (PARTITION BY relay ORDER BY at ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) \
+             FROM (SELECT relay_url_id, at, round_outcome, leadInFrame(at, 1, toDateTime64('2200-01-01 00:00:00', 3)) \
+                     OVER (PARTITION BY relay_url_id ORDER BY at ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) \
                      AS next FROM relay_state_log) AS l CROSS JOIN rounds AS r \
              WHERE l.round_outcome IN ('answered', 'limited', 'failed', 'refused', 'unknown') \
-               AND l.at < r.finished AND l.next > r.started GROUP BY l.relay, day ORDER BY l.relay, day",
+               AND l.at < r.finished AND l.next > r.started GROUP BY l.relay_url_id, day ORDER BY l.relay_url_id, day",
         )
         .fetch_all()
         .await
@@ -1250,26 +1250,27 @@ async fn outage_drill() {
     let ch = w.db.clickhouse();
     let of = |sql: &'static str| async move { ch.query(sql).fetch_one::<u64>().await.unwrap() };
     let census = of(
-        "SELECT count() FROM checks WHERE method < 128 AND round IN (SELECT round FROM rounds WHERE status = 'unknown') \
+        "SELECT count() FROM checks WHERE written_by < 128 AND round IN (SELECT round FROM rounds WHERE status = 'unknown') \
          AND type = 'open' AND status = 'unknown' AND reason = 'monitor'",
     )
     .await;
     assert!(census >= 14, "{census}");
     let left = of(
-        "SELECT count() FROM checks WHERE method < 128 AND status = 'fail' \
+        "SELECT count() FROM checks WHERE written_by < 128 AND status = 'fail' \
          AND round IN (SELECT round FROM rounds WHERE status = 'unknown')",
     )
     .await;
     assert_eq!(left, 0);
-    let collect =
-        of("SELECT count() FROM checks WHERE method >= 128 AND type = 'open' AND status = 'fail'")
-            .await;
+    let collect = of(
+        "SELECT count() FROM checks WHERE written_by >= 128 AND type = 'open' AND status = 'fail'",
+    )
+    .await;
     assert_eq!(collect, 8 * 24);
     let subjects: Vec<(u32, u32, u32)> = ch
         .query(
-            "SELECT round, toUInt32(any(s.subjects)), toUInt32(uniqExact(c.relay)) FROM checks AS c \
+            "SELECT round, toUInt32(any(s.subjects)), toUInt32(uniqExact(c.relay_url_id)) FROM checks AS c \
              INNER JOIN (SELECT round, subjects FROM rounds) AS s USING (round) \
-             WHERE c.method < 128 AND c.type = 'open' AND c.status != 'skip' GROUP BY round ORDER BY round",
+             WHERE c.written_by < 128 AND c.type = 'open' AND c.status != 'skip' GROUP BY round ORDER BY round",
         )
         .fetch_all()
         .await
@@ -1378,7 +1379,7 @@ async fn blocked_canary() {
     let status: Vec<String> = rounds(&w).await.into_iter().map(|r| r.2).collect();
     assert_eq!(status, ["ok", "unknown"]);
     let state: RelayState = serde_json::from_value(w.health(&r).await.0.into()).unwrap();
-    assert_eq!(state, RelayState::Blocked);
+    assert_eq!(state, RelayState::Excluded);
 }
 
 /// `relay alias <address> --of <target>`, `--none` without a target, one second later on the clock: its exit code.
@@ -1397,7 +1398,7 @@ async fn decide(w: &World, address: &str, target: Option<&str>) -> u8 {
 async fn registry(w: &World) -> Vec<String> {
     w.db.postgres()
         .query(
-            "SELECT row_to_json(r)::text FROM relay r UNION ALL SELECT row_to_json(l)::text FROM relay_state_log l \
+            "SELECT row_to_json(r)::text FROM relay_url r UNION ALL SELECT row_to_json(l)::text FROM relay_state_log l \
              ORDER BY 1",
             &[],
         )
@@ -1420,7 +1421,7 @@ async fn mapped(w: &World) -> u32 {
 /// The relay that `r` counts under, through the relay map as every read applies it.
 async fn counts_under(w: &World, r: &Relay) -> u32 {
     let sql = format!(
-        "SELECT dictGetOrDefault('{}.canon', 'canonical', toUInt64(?), toUInt32(?))",
+        "SELECT dictGetOrDefault('{}.relay_of_url_now', 'relay_id', toUInt64(?), toUInt32(?))",
         w.db.name()
     );
     let ch = w.db.clickhouse();
@@ -1454,7 +1455,7 @@ async fn operator_alias() {
     w.start().await;
     w.judge(T0 + SLICE_MS).await;
     let decisions = async |w: &World| -> Vec<(String, String)> {
-        let sql = "SELECT to_state, reason FROM relay_state_log WHERE relay = $1 AND reason = 'operator' ORDER BY at";
+        let sql = "SELECT to_state, reason FROM relay_state_log WHERE relay_url_id = $1 AND reason = 'operator' ORDER BY at";
         let rows = w.db.postgres().query(sql, &[&a.id.0.cast_signed()]).await;
         let rows = rows.unwrap();
         rows.iter().map(|r| (r.get(0), r.get(1))).collect()
@@ -1526,8 +1527,7 @@ async fn operator_alias_pair() {
             }
             _ => assert_eq!(registry(&w).await, before, "{address} {target:?}"),
         }
-        let sql =
-            "SELECT a.url, t.url FROM relay a JOIN relay t ON t.id = a.alias_of ORDER BY a.url";
+        let sql = "SELECT a.url, t.url FROM relay_url a JOIN relay_url t ON t.id = a.alias_of ORDER BY a.url";
         let rows = w.db.postgres().query(sql, &[]).await.unwrap();
         let stored: BTreeMap<String, String> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
         assert_eq!(stored, aliases, "{address} {target:?}");
@@ -1625,7 +1625,7 @@ async fn alias_not_judged() {
     assert_eq!(last, Some((T0 + 30 * MIN, "fail")), "{opened:?}");
     assert_eq!(log(&w, &a).await, [row(T0, "up", "answered", "round")]);
     assert_eq!(w.health(&a).await, words("alias", "unknown"));
-    let latest = "SELECT toUnixTimestamp64Milli(max(at)) FROM relay_latest WHERE relay = ?";
+    let latest = "SELECT toUnixTimestamp64Milli(max(at)) FROM relay_latest WHERE relay_url_id = ?";
     let latest: i64 =
         w.db.clickhouse()
             .query(latest)

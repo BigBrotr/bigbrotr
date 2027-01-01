@@ -3,10 +3,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{HistoryReach, Page, ReadingOutcome};
-use crate::Method;
-
 use super::page::costed;
+use super::{HistoryReach, Page, ReadingOutcome};
 format_word!(CoverageFormat, "bigbrotr.coverage/1");
 costed!(CoverageDoc: page.cost);
 
@@ -29,7 +27,7 @@ pub enum CoverageItems {
     Months(Vec<MonthRelays>),
 }
 
-/// What one relay gave, by any method: a second that one method covered is covered, whatever came of the other one.
+/// What one relay gave.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RelayCoverage {
     pub relay: String,
@@ -41,21 +39,6 @@ pub struct RelayCoverage {
     /// What was asked for on the `created_at` axis, the newest first, each with what came of it; of a gap nothing is known.
     pub windows: Vec<Window>,
     /// The readings of history that the relay refused.
-    pub refused: u64,
-    /// The same for each method that history asked the relay by, `neg` before `req`.
-    pub methods: Vec<MethodCoverage>,
-}
-
-/// What one relay gave by one method.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct MethodCoverage {
-    /// `req` or `neg`.
-    pub method: Method,
-    /// The time of the `complete` windows over that of all `windows` of this method; null with none.
-    pub covered_of_asked: Option<f64>,
-    /// As those of the relay, by this method alone: of a gap the other one can say more.
-    pub windows: Vec<Window>,
-    /// The readings by this method that the relay refused.
     pub refused: u64,
 }
 

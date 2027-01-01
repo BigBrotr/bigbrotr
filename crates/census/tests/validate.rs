@@ -148,8 +148,8 @@ async fn candidate(
 async fn relay(db: &TempDb, url: &RelayUrl) -> Option<(String, String, i64)> {
     db.postgres()
         .query_opt(
-            "SELECT r.state, r.health, (SELECT count(*) FROM relay_state_log l WHERE l.relay = r.id \
-               AND l.reason = 'validated') FROM relay r WHERE r.url = $1",
+            "SELECT r.state, r.health, (SELECT count(*) FROM relay_state_log l WHERE l.relay_url_id = r.id \
+               AND l.reason = 'validated') FROM relay_url r WHERE r.url = $1",
             &[&url.as_str()],
         )
         .await
@@ -169,7 +169,7 @@ async fn register(db: &TempDb, url: &str) -> RelayId {
     .unwrap();
     let id: i32 = pg
         .query_one(
-            "INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+            "INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, discovered_at, \
                discovered_source) \
              VALUES ($1, 1, (SELECT id FROM host WHERE name = $2), 'clearnet', 'active', 'unknown', now(), now(), \
                'seed') RETURNING id",
@@ -463,7 +463,7 @@ async fn seeds_once_per_release() {
     let pg = db.postgres();
     pg.batch_execute(
         "INSERT INTO host (name, network) VALUES ('known.example.com', 'clearnet'); \
-         INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+         INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, discovered_at, \
            discovered_source) \
          SELECT 'wss://known.example.com', 1, id, 'clearnet', 'dormant', 'unknown', now(), now(), 'operator' \
          FROM host; \
@@ -520,7 +520,7 @@ async fn seeds_once_per_release() {
         ]
     );
     assert_eq!(
-        rows("SELECT url, state FROM relay").await,
+        rows("SELECT url, state FROM relay_url").await,
         [("wss://known.example.com".into(), "dormant".into())]
     );
 
@@ -553,7 +553,7 @@ async fn blocked_meanwhile() {
         .await
         .unwrap();
     let mut hosts = Fixed::default();
-    let url = named(&net, 0, "blocked", &mut hosts);
+    let url = named(&net, 0, "excluded", &mut hosts);
     let census = Census::new(&db, hosts).await;
     census
         .candidates(std::slice::from_ref(&url), "test", T0)
@@ -572,7 +572,7 @@ async fn blocked_meanwhile() {
     let (tally, ()) = tokio::join!(census.pass_at(T0), block);
     assert_eq!(
         relay(&db, &url).await,
-        Some(("blocked".into(), "unknown".into(), 0))
+        Some(("excluded".into(), "unknown".into(), 0))
     );
     assert_eq!(candidate(&db, &url).await, None);
     assert_eq!(
@@ -664,7 +664,7 @@ async fn budget_shared() {
             .postgres()
             .query_one(
                 "WITH h AS (INSERT INTO host (name, network) VALUES ($2, 'clearnet') RETURNING id) \
-                 INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+                 INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, discovered_at, \
                    discovered_source) \
                  SELECT $1, 1, h.id, 'clearnet', 'active', 'up', now(), now(), 'seed' FROM h RETURNING id, host",
                 &[&registered, &host],

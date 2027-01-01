@@ -28,9 +28,9 @@ use super::{copy, relays};
 
 const DAY_MS: i64 = 86_400_000;
 
-/// Noon of the insert day `ins`: the seal of an epoch whose rows get that day.
-pub(crate) fn noon(ins: i32) -> i64 {
-    i64::from(ins) * DAY_MS + DAY_MS / 2
+/// Noon of the insert day `insert_day`: the seal of an epoch whose rows get that day.
+pub(crate) fn noon(insert_day: i32) -> i64 {
+    i64::from(insert_day) * DAY_MS + DAY_MS / 2
 }
 
 /// The first second of the month `YYYY-MM`.
@@ -38,23 +38,23 @@ fn month_start(text: &str) -> u64 {
     Month::parse(text).unwrap().start_s()
 }
 
-/// Commits `events` through the writer of collect in epoch `number`, sealed at noon of `ins`, so their rows get that
+/// Commits `events` through the writer of collect in epoch `number`, sealed at noon of `insert_day`, so their rows get that
 /// insert day; the chain writes their locator rows too.
-pub(crate) async fn commit(db: &TempDb, number: u64, events: &[Event], ins: i32) {
+pub(crate) async fn commit(db: &TempDb, number: u64, events: &[Event], insert_day: i32) {
     let relay = relays(db, 1).await[0];
     let mut epoch = testkit::epoch(number);
     for e in events {
-        epoch.push(copy(e, relay, noon(ins) - 1_000), Seen::New);
+        epoch.push(copy(e, relay, noon(insert_day) - 1_000), Seen::New);
     }
-    testkit::seal(&mut epoch, noon(ins), noon(ins) - 300_000);
+    testkit::seal(&mut epoch, noon(insert_day), noon(insert_day) - 300_000);
     db.writer().await.commit(&epoch).await.unwrap();
 }
 
 /// Body rows written with SQL, as no relay sends them: the edges of `tags` (a tag of one element, a name of more than
 /// one letter, a digit, an upper-case letter, a letter of two bytes, an empty value), a `meta` row, which keeps `d` and
-/// `expiration`, one row in each overflow partition (before 2020 and from 2040), and two rows of restricted kinds, on
-/// the insert day `ins`.
-async fn edge_rows(db: &TempDb, ins: i32) {
+/// `expiration`, and one row in each overflow partition (before 2020 and from 2040), on the insert day
+/// `insert_day`.
+async fn edge_rows(db: &TempDb, insert_day: i32) {
     let tags = "[['e'], ['p', 'x'], ['client', 'y'], ['1', 'z'], ['T', 'w'], ['é', 'v'], ['p', ''], ['t', 'u', 'hint']]";
     for (byte, kind, created_at, tags, level) in [
         (0xe1_u8, 1_u16, month_start("2024-12") + 50, tags, "full"),
@@ -67,18 +67,10 @@ async fn edge_rows(db: &TempDb, ins: i32) {
         ),
         (0xe3, 1, 1_500_000_000, "[['p', 'old']]", "full"),
         (0xe4, 1, 2_300_000_000, "[['p', 'new']]", "lean"),
-        (
-            0xe5,
-            4,
-            month_start("2024-12") + 70,
-            "[['p', 'party']]",
-            "lean",
-        ),
-        (0xe6, 1059, 1_500_000_001, "[['p', 'party']]", "full"),
     ] {
         db.clickhouse()
             .query(&format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                  SELECT ?, unhex(repeat(?, 32)), ?, unhex(repeat(?, 32)), unhex(repeat('00', 64)), {tags}, '', 0, ?, ?"
             ))
             .bind(kind)
@@ -86,7 +78,7 @@ async fn edge_rows(db: &TempDb, ins: i32) {
             .bind(created_at)
             .bind(format!("{byte:02x}"))
             .bind(level)
-            .bind(ins)
+            .bind(insert_day)
             .execute()
             .await
             .unwrap();
@@ -146,7 +138,7 @@ async fn arrivals(db: &TempDb, filter: &str) -> BTreeSet<String> {
     let last: BTreeMap<i32, i64> = db
         .postgres()
         .query(
-            "SELECT DISTINCT ON (ins) ins, epoch FROM batch ORDER BY ins, epoch DESC",
+            "SELECT DISTINCT ON (insert_day) insert_day, epoch FROM batch ORDER BY insert_day, epoch DESC",
             &[],
         )
         .await
@@ -157,14 +149,14 @@ async fn arrivals(db: &TempDb, filter: &str) -> BTreeSet<String> {
     let highest = last.values().max().copied().unwrap_or(1);
     db.clickhouse()
         .query(&format!(
-            "SELECT toInt32(ins), concat(hex(left(id, 8)), '/', toString(kind), '/', toString(created_at), '/', \
+            "SELECT toInt32(insert_day), concat(hex(left(id, 8)), '/', toString(kind), '/', toString(created_at), '/', \
              hex(left(pubkey, 4))) FROM events WHERE {filter}"
         ))
         .fetch_all::<(i32, String)>()
         .await
         .unwrap()
         .into_iter()
-        .map(|(ins, rest)| format!("{}/{rest}", last.get(&ins).unwrap_or(&highest)))
+        .map(|(insert_day, rest)| format!("{}/{rest}", last.get(&insert_day).unwrap_or(&highest)))
         .collect()
 }
 
@@ -314,8 +306,7 @@ fn all_months() -> Vec<String> {
 // Property: `rebuild` of each locator, run while the writer commits an epoch between two months (bodies in a
 // month already read, in a month not yet read, and in a month that did not exist at the start), leaves the locator
 // equal to a build from all of `events`: the rows taken out come back, the row that no event has is gone, every tag
-// edge is as NIP-01 says, a `meta` row has its `d` alone, and the rows of the restricted kinds, and they alone, are the
-// partition 1 of `tags` and `by_author`. `state` is `rebuilding` during the run and `ok` after it, in
+// edge is as NIP-01 says, and a `meta` row has its `d` alone. `state` is `rebuilding` during the run and `ok` after it, in
 // PostgreSQL and in `derived_state`, and the job row is `done`. A record table is refused. Source of truth: the build
 // from `events` by the SQL of this file (`expected`), written from docs/spec/data.md#locators, and
 // docs/spec/statistics.md#rebuild, "Locators".
@@ -368,14 +359,6 @@ async fn locator_equals_events() {
         .collect();
     assert_eq!(meta.len(), 1, "{meta:?}");
     assert!(meta[0].starts_with("d/k/"), "{meta:?}");
-    for tbl in [Locator::IdIndex, Locator::Tags, Locator::ByAuthor] {
-        let sql = format!(
-            "SELECT DISTINCT concat(_partition_id, ' ', toString(kind IN (4, 78, 1059, 30078))) AS p FROM {} ORDER BY p",
-            tbl.as_str()
-        );
-        let of = db.clickhouse().query(&sql).fetch_all::<String>().await;
-        assert_eq!(of.unwrap(), ["0 0", "1 1"], "{tbl:?}");
-    }
 }
 
 // Property: a month of `tags` whose insert does not fit the memory of a job is cut by id, and the locator gets the same
@@ -384,7 +367,7 @@ async fn locator_equals_events() {
 async fn a_month_of_tags_that_does_not_fit_is_cut() {
     let db = TempDb::new().await;
     let events = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, insert_day) \
          SELECT 1, toFixedString(unhex(hex(sipHash128(number, 1))), 32), {} + number, \
                 toFixedString(unhex(hex(sipHash128(number))), 32), \
                 arrayMap(i -> ['p', lower(hex(sipHash128(number, i, 2)))], range(20)), 0, 'full', 20797 \
@@ -458,7 +441,7 @@ async fn lacking_names_each_open_locator() {
         "INSERT INTO job (name, state) VALUES ('rebuild:tags', 'queued'), ('backup', 'queued'), \
            ('rebuild:deletion', 'queued'), ('rebuild:id_index', 'running'); \
          UPDATE job SET state = 'done' WHERE name IN ('rebuild:tags', 'rebuild:id_index'); \
-         INSERT INTO derived (tbl, done_ins, epoch, canon, rolled, state, updated) \
+         INSERT INTO derived (tbl, done_insert_day, epoch, map_version, rolled, state, updated) \
            VALUES ('id_index', 0, 1, 0, 0, 'ok', now()), ('deletion', 0, 1, 0, 0, 'rebuilding', now())",
     )
     .await;
@@ -467,7 +450,7 @@ async fn lacking_names_each_open_locator() {
     assert_eq!(lacking().await, [Locator::ByTime]);
     write(
         "INSERT INTO job (name, state) VALUES ('rebuild:tags', 'running'), ('rebuild:id_index', 'queued'); \
-         INSERT INTO derived (tbl, done_ins, epoch, canon, rolled, state, updated) \
+         INSERT INTO derived (tbl, done_insert_day, epoch, map_version, rolled, state, updated) \
            VALUES ('by_author', 0, 1, 0, 0, 'failed', now()), ('by_time', 0, 1, 0, 0, 'rebuilding', now()), \
              ('by_arrival', 0, 1, 0, 0, 'rebuilding', now())",
     )
@@ -550,31 +533,31 @@ async fn a_locator_ends_with_its_row() {
     assert_eq!(jobs(&db, tbl).await, ["done"]);
 }
 
-/// Acknowledges the epoch `number` of `writer` with the insert day `ins`, as a writer does.
-async fn acknowledge(db: &TempDb, number: i64, writer: &str, ins: i32) {
+/// Acknowledges the epoch `number` of `writer` with the insert day `insert_day`, as a writer does.
+async fn acknowledge(db: &TempDb, number: i64, writer: &str, insert_day: i32) {
     db.postgres()
         .batch_execute(&format!(
-            "BEGIN; INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
-               VALUES ({number}, '{writer}', now(), {ins}, 1, 1); \
+            "BEGIN; INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) \
+               VALUES ({number}, '{writer}', now(), {insert_day}, 1, 1); \
              DELETE FROM open_epoch WHERE epoch = {number}; COMMIT"
         ))
         .await
         .unwrap();
 }
 
-/// The body rows of `events`, written with SQL on the insert day `ins`, and no other row.
-async fn bodies(db: &TempDb, events: &[Event], ins: i32) {
+/// The body rows of `events`, written with SQL on the insert day `insert_day`, and no other row.
+async fn bodies(db: &TempDb, events: &[Event], insert_day: i32) {
     for e in events {
         db.clickhouse()
             .query(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                  SELECT ?, unhex(?), ?, unhex(?), unhex(repeat('00', 64)), [], '', 0, 'full', ?",
             )
             .bind(e.kind.0)
             .bind(hex::encode(e.pubkey.0))
             .bind(e.created_at)
             .bind(hex::encode(e.id.0))
-            .bind(ins)
+            .bind(insert_day)
             .execute()
             .await
             .unwrap();
@@ -607,15 +590,15 @@ async fn by_arrival_rebuild_epochs() {
     .await;
     acknowledge(&db, 9, "import:4", 20_796).await;
     let mut want = BTreeSet::new();
-    for (ins, epoch) in [(20_796, 9), (20_797, 6), (20_798, 7), (20_799, 9)] {
+    for (insert_day, epoch) in [(20_796, 9), (20_797, 6), (20_798, 7), (20_799, 9)] {
         let ids: Vec<String> = db
             .clickhouse()
-            .query("SELECT DISTINCT hex(left(id, 8)) FROM events WHERE ins = ?")
-            .bind(ins)
+            .query("SELECT DISTINCT hex(left(id, 8)) FROM events WHERE insert_day = ?")
+            .bind(insert_day)
             .fetch_all()
             .await
             .unwrap();
-        assert!(!ids.is_empty(), "{ins}");
+        assert!(!ids.is_empty(), "{insert_day}");
         want.extend(ids.into_iter().map(|id| format!("{epoch}/{id}/")));
     }
     db.clickhouse()
@@ -658,23 +641,25 @@ async fn arrivals_keep_a_window() {
     let db = TempDb::new().await;
     let tbl = Locator::ByArrival;
     let collect = db.store().collect_lock().await.unwrap();
-    let day = |ins: i32| UNIX_EPOCH + Duration::from_secs(u64::try_from(ins).unwrap() * 86_400);
+    let day = |insert_day: i32| {
+        UNIX_EPOCH + Duration::from_secs(u64::try_from(insert_day).unwrap() * 86_400)
+    };
     let trim = async |today: i32| {
         rebuild::trim_arrivals(db.store(), 7, day(today))
             .await
             .unwrap()
     };
     assert_eq!(trim(FIRST).await, 0, "an empty table");
-    for (n, ins) in [FIRST - 8, FIRST - 1, FIRST, FIRST + 7]
+    for (n, insert_day) in [FIRST - 8, FIRST - 1, FIRST, FIRST + 7]
         .into_iter()
         .enumerate()
     {
         let at = month_start("2025-01") + 100 * u64::try_from(n).unwrap();
         commit(
             &db,
-            u64::try_from(noon(ins)).unwrap(),
+            u64::try_from(noon(insert_day)).unwrap(),
             &synthetic_at(3, at),
-            ins,
+            insert_day,
         )
         .await;
     }
@@ -692,7 +677,7 @@ async fn arrivals_keep_a_window() {
     );
     assert_eq!(actual(&db, tbl).await, all);
     assert_eq!(trim(FIRST + 7).await, 2);
-    let left = expected(&db, tbl, &format!("ins >= {FIRST}")).await;
+    let left = expected(&db, tbl, &format!("insert_day >= {FIRST}")).await;
     assert_eq!((left.len(), actual(&db, tbl).await), (6, left.clone()));
     assert_eq!(trim(FIRST + 7).await, 0);
     let run = rebuild_on(db.store(), tbl, Hooks::default());
@@ -701,7 +686,7 @@ async fn arrivals_keep_a_window() {
     assert_eq!(states(&db, tbl).await, ok("ok"));
 
     assert_eq!(trim(FIRST + 700).await, 1);
-    let newest = expected(&db, tbl, &format!("ins = {}", FIRST + 7)).await;
+    let newest = expected(&db, tbl, &format!("insert_day = {}", FIRST + 7)).await;
     assert_eq!(actual(&db, tbl).await, newest);
     assert_eq!(bodies().await, before);
 }

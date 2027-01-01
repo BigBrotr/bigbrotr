@@ -24,7 +24,7 @@ const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
 const ROWS: [(&str, &str); 14] = [
     ("events", "(kind) VALUES (1)"),
     (
-        "presence_changes",
+        "copy_changes",
         "(created_at, method, kind) VALUES (1796774400, 'req', 1)",
     ),
     (
@@ -44,7 +44,7 @@ const ROWS: [(&str, &str); 14] = [
         "relay_latest",
         "(host, relay, type, at) VALUES (1, 1, 'open', now64(3))",
     ),
-    ("relays", "(id, url) VALUES (1, 'wss://relay.example')"),
+    ("relay_urls", "(id, url) VALUES (1, 'wss://relay.example')"),
     ("hosts", "(id, name) VALUES (1, 'relay.example')"),
     ("docs", "(body, first_at) VALUES ('{}', now64(3))"),
     ("certs", "(der, not_after) VALUES ('x', now())"),
@@ -114,13 +114,13 @@ async fn grants(user: &str, denied: &[&str], allowed: &[&str]) {
 async fn census_cannot_insert_events() {
     grants(
         "census",
-        &["events", "presence_changes", "readings", "relay_health_day"],
+        &["events", "copy_changes", "readings", "relay_health_day"],
         &[
             "checks",
             "relay_state_log",
             "rounds",
             "relay_latest",
-            "relays",
+            "relay_urls",
             "hosts",
             "docs",
             "certs",
@@ -138,7 +138,7 @@ async fn collect_never_writes_relay_state() {
     grants(
         "collect",
         &["relay_state_log"],
-        &["checks", "presence_changes", "readings"],
+        &["checks", "copy_changes", "readings"],
     )
     .await;
 }

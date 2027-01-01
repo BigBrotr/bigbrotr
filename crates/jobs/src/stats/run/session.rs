@@ -143,7 +143,7 @@ impl Session {
     }
 
     /// Writes `row` as the checkpoint of its table (docs/spec/statistics.md#checkpoint): first to ClickHouse, then to
-    /// PostgreSQL, the authority, so a committed `done_ins` never points past rows that were lost. It waits for no
+    /// PostgreSQL, the authority, so a committed `done_insert_day` never points past rows that were lost. It waits for no
     /// go-ahead: no pause falls between the mark of a `sum` table and its checkpoint
     /// (docs/spec/statistics.md#sum-once).
     pub(crate) async fn checkpoint(&self, job: Job<'_>, row: &Derived) -> Result<(), Error> {
@@ -155,19 +155,19 @@ impl Session {
         let ms = unix_ms(row.updated);
         let params = [
             ("tbl", row.tbl.as_str().into()),
-            ("done_ins", row.done_ins.into()),
+            ("done_insert_day", row.done_insert_day.into()),
             ("epoch", row.epoch.into()),
-            ("canon", row.canon.into()),
-            ("canon_removed", row.canon_removed.into()),
+            ("map_version", row.map_version.into()),
+            ("oldest_map_version", row.oldest_map_version.into()),
             ("kept_months", row.kept_months.clone().into()),
             ("moved_months", row.moved_months.clone().into()),
             ("state", row.state.as_str().into()),
             ("updated", ms.into()),
         ];
         let sql = "INSERT INTO derived_state \
-                   (tbl, done_ins, epoch, canon, canon_removed, kept_months, moved_months, state, updated) \
-                   SELECT {tbl:String}, {done_ins:UInt16}, {epoch:UInt32}, {canon:UInt32}, \
-                          {canon_removed:Nullable(UInt32)}, {kept_months:Array(UInt32)}, \
+                   (tbl, done_insert_day, epoch, map_version, oldest_map_version, kept_months, moved_months, state, updated) \
+                   SELECT {tbl:String}, {done_insert_day:UInt16}, {epoch:UInt32}, {map_version:UInt32}, \
+                          {oldest_map_version:Nullable(UInt32)}, {kept_months:Array(UInt32)}, \
                           {moved_months:Array(UInt32)}, {state:String}, \
                           fromUnixTimestamp64Milli({updated:Int64})";
         open(job.store, sql, &params, KIND)?

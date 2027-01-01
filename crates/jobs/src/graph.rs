@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
-use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::rank::{Graph, NotConverged, Scores, Stop, power, scale};
 use bigbrotr_core::sign::{RANK_ALGORITHM, seeds_hash};
 use bigbrotr_core::{PubKey, clock, unix_ms};
@@ -206,7 +205,7 @@ async fn held(session: &Session) -> Result<Option<Vec<(Day, i32)>>, Error> {
     let mut held = Vec::new();
     for table in READS {
         match derived::get(&session.pg, table).await? {
-            Some(row) if row.state == State::Ok => held.push((row.done_ins, row.epoch)),
+            Some(row) if row.state == State::Ok => held.push((row.done_insert_day, row.epoch)),
             _ => return Ok(None),
         }
     }
@@ -330,9 +329,7 @@ impl Run<'_> {
         let rows: Vec<u64> = self.rows(ROWS, &[("kind", 3.into())]).await?;
         let parts = Keys::even(rows.iter().sum(), self.k.saturating_mul(2));
         let cut = [("cut", self.cut.into())];
-        let restricted = RESTRICTED.map(|kind| kind.0).to_vec();
-        let of_targets = [("cut", self.cut.into()), ("restricted", restricted.into())];
-        self.fill(TARGETS, &parts, &of_targets).await?;
+        self.fill(TARGETS, &parts, &cut).await?;
         self.fill(FOLLOWS, &parts, &cut).await?;
         self.fill(NODES, &parts, &cut).await?;
         const COUNTS: &str = "rank_counts";

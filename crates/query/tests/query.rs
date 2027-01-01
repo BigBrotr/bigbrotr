@@ -63,7 +63,7 @@ async fn opens(db: &TempDb, relay: u32, newest: i64, n: u64) {
     run(
         db,
         &format!(
-            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) \
+            "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status) \
              SELECT 'open', {relay}, {relay}, fromUnixTimestamp64Milli(toInt64({newest} - number * {MIN})), \
                     number, 1, 1, 'ok' FROM numbers({n})"
         ),
@@ -369,7 +369,7 @@ async fn scan_under_sql_limits() {
             .filter(|s| s.0.contains(part))
             .collect::<Vec<_>>()
     };
-    let (scans, checks) = (of("bb_event WHERE created_at"), of("FROM checks"));
+    let (scans, checks) = (of("bb_events WHERE created_at"), of("FROM checks"));
     assert_eq!((scans.len(), checks.len()), (3, 1), "{all:?}");
     assert!(scans.iter().all(|s| s.1.is_empty()), "{scans:?}");
     assert_eq!(checks[0].1, "1000");
@@ -404,10 +404,10 @@ async fn doors_have_the_budget() {
         .unwrap();
     // of the event and of its month more rows than one, which is the budget that no door fits
     for sql in [
-        "INSERT INTO presence_changes (created_at, kind, id, relay, method, insert_day, noticed_at) \
-         SELECT created_at, kind, id, 1 + number, 'live', ins, toDateTime64(created_at, 3) FROM events, numbers(3) AS n",
-        "INSERT INTO readings (relay, access, method, started_at, ended_at, outcome) \
-         SELECT 1 + number, 'anon', 'live', 1796000000, 1796000600, 'complete' FROM numbers(3)",
+        "INSERT INTO copy_changes (created_at, kind, id, relay_url_id, method, insert_day, noticed_at) \
+         SELECT created_at, kind, id, 1 + number, 'live', insert_day, toDateTime64(created_at, 3) FROM events, numbers(3) AS n",
+        "INSERT INTO readings (relay_url_id, with_login, looks_at, started_at, ended_at, outcome) \
+         SELECT 1 + number, false, 'live', 1796000000, 1796000600, 'complete' FROM numbers(3)",
     ] {
         run(&db, sql).await;
     }
@@ -592,7 +592,7 @@ async fn many(db: &TempDb, kind: &str, relay: u32, newest: i64, n: u64, method: 
     run(
         db,
         &format!(
-            "INSERT INTO checks (type, host, relay, at, last_at, method, monitor, status) \
+            "INSERT INTO checks (type, host, relay_url_id, at, last_at, written_by, monitor, status) \
              SELECT '{kind}', {relay}, {relay}, fromUnixTimestamp64Milli(toInt64({newest} - number * 1000)) AS t, \
                     if('{kind}' = 'live', t, NULL), {method}, 1, 'ok' FROM numbers({n})"
         ),

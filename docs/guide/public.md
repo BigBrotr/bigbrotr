@@ -54,8 +54,8 @@ sed -i 's|^#* *access = .*|access = "public"|; s|^# url = .*|url = "wss://bigbro
 ```
 
 The part `exposed` of the check says what a stranger gets then: the events as they are stored, also those that their author
-deleted later. A stranger never gets the status, the configuration or SQL, and none of the private messages and application data
-of others (kinds 4, 78, 1059 and 30078). Read it before you go on.
+deleted later, and the private messages, as far as the installation stores them: without their content by default, but with who wrote
+to whom, and when. A stranger never gets the status, the configuration or SQL. Read it before you go on.
 
 `./bigbrotr prune --marked --to lean` takes the content of the deleted events out of the record. That is for good. An event that
 its author deletes later stays whole until you run it again.
@@ -79,9 +79,7 @@ curl -sI https://bigbrotr.example.org/
 curl -s https://bigbrotr.example.org/v1/status  # 401
 ```
 
-**A Nostr client** can read the events too, at `wss://bigbrotr.example.org/relay`. A person who logs in there with their own key
-also gets the private messages and the application data that they sent or received, where the installation stores them whole. By
-default it stores private messages without their content, so there are none to get.
+**A Nostr client** can read the events too, at `wss://bigbrotr.example.org/relay`: those that the installation stores whole.
 
 **For yourself** nothing changes: `./bigbrotr open` and the tunnel work as before.
 

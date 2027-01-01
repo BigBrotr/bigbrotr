@@ -7,7 +7,7 @@
 -- (docs/spec/data.md#transitions); one that gave the event since, or its id alone, still served or announced it. What a
 -- relay answered when it was asked for the event by its id is not read: the key of `samples` begins with the relay.
 WITH
-  dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canonical,
+  dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(relay), relay) AS canonical,
   targets AS (
     SELECT (indexOf({REQUESTS}, lower(hex(id))) - 1) * {N} + t.1 - 1 AS n, t.2 AS name, t.3 AS value, created_at AS asked
     FROM (
@@ -53,7 +53,7 @@ WITH
     FROM (SELECT created_at, id, relay, method, src, toUnixTimestamp64Milli(min(first_seen)) AS ms
           FROM bigbrotr.sightings
           WHERE (created_at, id) IN (SELECT created_at, id FROM found)
-            AND relay IN (SELECT id FROM bigbrotr.relays WHERE network != 'import')
+            AND relay IN (SELECT id FROM bigbrotr.relay_urls WHERE network != 'import')
           GROUP BY created_at, id, relay, method, src)
     GROUP BY created_at, id, r),
   moves AS (
@@ -116,5 +116,5 @@ SELECT toUInt32(f.n) AS at, lower(hex(any(f.id))) AS event, any(f.kind) AS kind,
        toUInt64(countIf(s.r > 0) - not_returned - still_served - still_announced) AS not_known
 FROM found AS f
 LEFT JOIN since AS s ON s.created_at = f.created_at AND s.id = f.id
-WHERE f.kind NOT IN (5, 62) AND f.kind NOT IN {RESTRICTED}
+WHERE f.kind NOT IN (5, 62)
 GROUP BY at ORDER BY at

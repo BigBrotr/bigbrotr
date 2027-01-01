@@ -226,8 +226,8 @@ impl Query {
         // the number of an epoch is the millisecond of its seal, and its insert day that of the seal
         let span = "SELECT ifNull((SELECT toUInt16(intDiv(epoch, 86400000)) FROM bigbrotr.by_arrival ORDER BY epoch LIMIT 1), 0) \
                       AS first, \
-                    toUInt64(min(reached)) AS oldest, toUInt64(max(t_to)) AS newest \
-                    FROM bigbrotr.readings FINAL WHERE method != 'live' AND reached < t_to";
+                    toUInt64(min(read_back_to)) AS oldest, toUInt64(max(created_to)) AS newest \
+                    FROM bigbrotr.readings FINAL WHERE looks_at = 'past' AND read_back_to < created_to";
         let span: Vec<(u16, u64, u64)> = self.read(span, "span of the record", rest).await?;
         let (first, oldest, newest) = span.first().copied().unwrap_or_default();
         // a table that waits for its first rebuild, as after an upgrade that brings it, says nothing of the others

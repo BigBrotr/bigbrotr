@@ -25,7 +25,7 @@ async fn rows(db: &TempDb) -> (i64, String) {
 async fn event(db: &TempDb, byte: u8, kind: u16, tags: &str, content: &str) {
     db.clickhouse()
         .query(&format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT {kind}, unhex(repeat('ee', 32)), 1600000000, unhex(repeat('{byte:02x}', 32)), \
                unhex(repeat('00', 64)), {tags}, ?, length(?), 'full', {}",
             now_ms() / DAY

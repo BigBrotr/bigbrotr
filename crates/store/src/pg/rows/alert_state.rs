@@ -39,18 +39,18 @@ pub struct Alert {
     pub notify_error: Option<String>,
     /// The engine counter that the rule compared: `InsertRejected` keeps the column `rejected` of the `governor` row
     /// here, so an insert refused while maintain restarts still fires it (docs/spec/flow.md#status).
-    pub reading: Option<i64>,
+    pub last_count: Option<i64>,
 }
 
 /// Writes `a` as the row of its rule: a new row, or every column of the row that has it.
 pub async fn put(c: &impl GenericClient, a: &Alert) -> Result<(), Error> {
     c.execute(
         "INSERT INTO alert_state \
-           (alert, severity, state, since, value, resolved_at, notified_at, notify_error, reading) \
+           (alert, severity, state, since, value, resolved_at, notified_at, notify_error, last_count) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
          ON CONFLICT (alert) DO UPDATE SET severity = EXCLUDED.severity, state = EXCLUDED.state, \
            since = EXCLUDED.since, value = EXCLUDED.value, resolved_at = EXCLUDED.resolved_at, \
-           notified_at = EXCLUDED.notified_at, notify_error = EXCLUDED.notify_error, reading = EXCLUDED.reading",
+           notified_at = EXCLUDED.notified_at, notify_error = EXCLUDED.notify_error, last_count = EXCLUDED.last_count",
         &[
             &a.alert,
             &a.severity.as_str(),
@@ -60,7 +60,7 @@ pub async fn put(c: &impl GenericClient, a: &Alert) -> Result<(), Error> {
             &a.resolved_at,
             &a.notified_at,
             &a.notify_error,
-            &a.reading,
+            &a.last_count,
         ],
     )
     .await
@@ -73,7 +73,7 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<Alert>, Error> {
     let at = "read the alert state";
     let rows = c
         .query(
-            "SELECT alert, severity, state, since, value, resolved_at, notified_at, notify_error, reading \
+            "SELECT alert, severity, state, since, value, resolved_at, notified_at, notify_error, last_count \
              FROM alert_state ORDER BY alert COLLATE \"C\"",
             &[],
         )
@@ -90,7 +90,7 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<Alert>, Error> {
                 resolved_at: get(r, 5, at)?,
                 notified_at: get(r, 6, at)?,
                 notify_error: get(r, 7, at)?,
-                reading: get(r, 8, at)?,
+                last_count: get(r, 8, at)?,
             })
         })
         .collect()

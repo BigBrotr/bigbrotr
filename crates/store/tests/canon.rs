@@ -36,12 +36,12 @@ fn copy(e: &Event, relay: RelayId) -> Admitted {
     admit(&r, &KindPolicy::all(Level::Full), 1 << 20, |_| None).unwrap()
 }
 
-/// The user that the dictionary `canon` logs in as (docs/spec/security.md#secrets), made by SQL on the test engine:
+/// The user that the dictionary `relay_of_url_now` logs in as (docs/spec/security.md#secrets), made by SQL on the test engine:
 /// no password, local only, `SELECT` on the map table of this database only.
 async fn canon_loader(db: &TempDb) {
     for sql in [
         "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
-        format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
+        format!("GRANT SELECT ON {}.relay_of_url TO canon_loader", db.name()),
     ] {
         db.clickhouse().query_raw(&sql).execute().await.unwrap();
     }
@@ -61,7 +61,7 @@ async fn relays(db: &TempDb, n: usize) -> Vec<RelayId> {
 async fn alias(db: &TempDb, relay: RelayId, of: RelayId, at_ms: i64) {
     db.postgres()
         .execute(
-            "UPDATE relay SET state = 'alias', alias_of = $2, alias_method = 'import', \
+            "UPDATE relay_url SET state = 'alias', alias_of = $2, alias_method = 'import', \
              state_at = timestamptz 'epoch' + $3::bigint * interval '1 millisecond' WHERE id = $1",
             &[
                 &i32::try_from(relay.0).unwrap(),
@@ -78,7 +78,7 @@ async fn alias(db: &TempDb, relay: RelayId, of: RelayId, at_ms: i64) {
 async fn unalias(db: &TempDb, relay: RelayId, at_ms: i64) {
     db.postgres()
         .execute(
-            "UPDATE relay SET state = 'active', alias_of = NULL, alias_method = NULL, \
+            "UPDATE relay_url SET state = 'active', alias_of = NULL, alias_method = NULL, \
              state_at = timestamptz 'epoch' + $2::bigint * interval '1 millisecond' WHERE id = $1",
             &[&i32::try_from(relay.0).unwrap(), &at_ms],
         )
@@ -90,7 +90,7 @@ async fn unalias(db: &TempDb, relay: RelayId, at_ms: i64) {
 /// of a version passes and the reload of the dictionary fails.
 async fn loader_right(db: &TempDb, verb: &str) {
     let sql = format!(
-        "{verb} SELECT ON {}.relay_canon {} canon_loader",
+        "{verb} SELECT ON {}.relay_of_url {} canon_loader",
         db.name(),
         if verb == "GRANT" { "TO" } else { "FROM" }
     );
@@ -103,7 +103,7 @@ fn at(ms: i64) -> SystemTime {
 
 /// A reload that failed, then an undo: version 1 (`r[1]` counts as `r[0]`) is loaded at T0; `r[2]` becomes an alias
 /// of `r[0]`, and the reload of day 7 writes version 2 while `canon_loader` is refused, so no read applies it. Then
-/// the right comes back and the registry undoes the alias of `r[2]` at day 8: `relay_canon` keeps a row that neither
+/// the right comes back and the registry undoes the alias of `r[2]` at day 8: `relay_of_url` keeps a row that neither
 /// the registry nor the dictionary has.
 async fn row_of_a_failed_reload(db: &TempDb, r: &[RelayId]) {
     let store = db.store();
@@ -128,10 +128,10 @@ async fn row_of_a_failed_reload(db: &TempDb, r: &[RelayId]) {
     assert_eq!(through_dictionary(db, &ids).await, loaded);
 }
 
-/// The rows of `version` in `relay_canon`: address and canonical relay, each row of the table, by address.
+/// The rows of `version` in `relay_of_url`: address and canonical relay, each row of the table, by address.
 async fn rows_of(db: &TempDb, version: u32) -> Vec<(u32, u32)> {
     db.clickhouse()
-        .query("SELECT relay, canonical FROM relay_canon WHERE version = ? ORDER BY relay")
+        .query("SELECT relay_url_id, relay_id FROM relay_of_url WHERE version = ? ORDER BY relay_url_id")
         .bind(version)
         .fetch_all()
         .await
@@ -157,7 +157,7 @@ async fn checkpoint(db: &TempDb) -> Option<(i32, i64)> {
 async fn through_dictionary(db: &TempDb, relays: &[u32]) -> Vec<(u32, u32)> {
     db.clickhouse()
         .query(&format!(
-            "SELECT r, dictGetOrDefault('{}.canon', 'canonical', toUInt64(r), r) FROM \
+            "SELECT r, dictGetOrDefault('{}.relay_of_url_now', 'relay_id', toUInt64(r), r) FROM \
              (SELECT arrayJoin(CAST(? AS Array(UInt32))) AS r) ORDER BY r",
             db.name()
         ))
@@ -167,9 +167,9 @@ async fn through_dictionary(db: &TempDb, relays: &[u32]) -> Vec<(u32, u32)> {
         .unwrap()
 }
 
-// Property: with no alias in the registry and an empty `relay_canon`, the map is the identity: `dictGetOrDefault`
-// gives each of 100 relays itself, `daily` reloads nothing and nothing is pending, and `bb.sighting` counts per
-// address equal the raw `sightings` counts (a test database holds the view as `bb_sighting`). Source of truth: the relay ids of the registry and the rows the writer
+// Property: with no alias in the registry and an empty `relay_of_url`, the map is the identity: `dictGetOrDefault`
+// gives each of 100 relays itself, `daily` reloads nothing and nothing is pending, and `bb.copy_changes` counts per
+// address equal the counts of the table (a test database holds the view as `bb_copy_changes`). Source of truth: the relay ids of the registry and the rows the writer
 // wrote, counted by SQL on the table.
 #[tokio::test]
 async fn identity_until_aliases() {
@@ -197,7 +197,10 @@ async fn identity_until_aliases() {
     );
     assert_eq!(canon::pending(store).await.unwrap(), None);
     db.clickhouse()
-        .query_raw(&format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()))
+        .query_raw(&format!(
+            "SYSTEM RELOAD DICTIONARY {}.relay_of_url_now",
+            db.name()
+        ))
         .execute()
         .await
         .unwrap();
@@ -206,15 +209,15 @@ async fn identity_until_aliases() {
     assert_eq!(through_dictionary(&db, &ids).await, identity);
     let view: Vec<(String, u64)> = db
         .clickhouse()
-        .query("SELECT relay, count() FROM bb_sighting GROUP BY relay ORDER BY relay")
+        .query("SELECT relay, count() FROM bb_copy_changes GROUP BY relay ORDER BY relay")
         .fetch_all()
         .await
         .unwrap();
     let raw: Vec<(String, u64)> = db
         .clickhouse()
         .query(
-            "SELECT r.url, count() FROM (SELECT DISTINCT id, relay, method, src FROM sightings) AS s \
-             JOIN relays AS r ON r.id = s.relay GROUP BY r.url ORDER BY r.url",
+            "SELECT r.url, count() FROM (SELECT DISTINCT id, relay_url_id, change_number, method, with_login, import_id FROM copy_changes) AS s \
+             JOIN relay_urls AS r ON r.id = s.relay_url_id GROUP BY r.url ORDER BY r.url",
         )
         .fetch_all()
         .await
@@ -285,7 +288,7 @@ fn chain_and_cycle() {
     }));
 }
 
-// Property: two reloads write versions 1 and 2; after `OPTIMIZE TABLE relay_canon FINAL` every row stays, the map at
+// Property: two reloads write versions 1 and 2; after `OPTIMIZE TABLE relay_of_url FINAL` every row stays, the map at
 // version 1 (`argMax(canonical, version)` over `version <= 1`) is the first map, and the dictionary, loaded through
 // `canon_loader`, gives the second. Each answered reload writes the checkpoint with its version and time; a reload
 // with no change writes nothing. Source of truth: the maps written by the test, the job row read by SQL, and
@@ -334,12 +337,12 @@ async fn reload_keeps_versions() {
     assert_eq!(canon::version(store).await.unwrap(), (2, Some(T0 + DAY_MS)));
     assert_eq!(checkpoint(&db).await, Some((2, T0 + DAY_MS)));
     let ch = db.clickhouse();
-    ch.query("OPTIMIZE TABLE relay_canon FINAL")
+    ch.query("OPTIMIZE TABLE relay_of_url FINAL")
         .execute()
         .await
         .unwrap();
     let rows: Vec<(u32, u32, u32)> = ch
-        .query("SELECT relay, canonical, version FROM relay_canon ORDER BY relay, version")
+        .query("SELECT relay_url_id, relay_id, version FROM relay_of_url ORDER BY relay_url_id, version")
         .fetch_all()
         .await
         .unwrap();
@@ -352,7 +355,7 @@ async fn reload_keeps_versions() {
         ]
     );
     let at_one: Vec<(u32, u32)> = ch
-        .query("SELECT relay, argMax(canonical, version) FROM relay_canon WHERE version <= 1 GROUP BY relay ORDER BY relay")
+        .query("SELECT relay_url_id, argMax(relay_id, version) FROM relay_of_url WHERE version <= 1 GROUP BY relay_url_id ORDER BY relay_url_id")
         .fetch_all()
         .await
         .unwrap();
@@ -479,7 +482,7 @@ async fn daily_sees_a_failed_reload() {
     assert_eq!(canon::pending(store).await.unwrap(), None);
 }
 
-// Property: after a reload, the dictionary equals the registry at that reload, also when `relay_canon` holds a row of
+// Property: after a reload, the dictionary equals the registry at that reload, also when `relay_of_url` holds a row of
 // a reload that failed and the registry undid that change since: the next version writes the address back to itself.
 // Until then the loaded map equals the registry, so `daily` gives `Equal` and nothing is pending. Source of truth:
 // the registry rows the test wrote, the dictionary read by `dictGetOrDefault`, the rows of the version read by SQL,
@@ -563,10 +566,10 @@ async fn a_map_that_failed_is_loaded_again() {
     let db = TempDb::new().await;
     canon_loader(&db).await;
     let store = db.store();
-    let map = format!("{}.relay_canon", db.name());
+    let map = format!("{}.relay_of_url", db.name());
     let run = async |sql: String| db.clickhouse().query_raw(&sql).execute().await.unwrap();
     run(format!(
-        "INSERT INTO {map} (relay, canonical, version) VALUES (7, 8, 1)"
+        "INSERT INTO {map} (relay_url_id, relay_id, version) VALUES (7, 8, 1)"
     ))
     .await;
     run(format!("REVOKE SELECT ON {map} FROM canon_loader")).await;
@@ -591,7 +594,7 @@ async fn a_map_that_failed_is_loaded_again() {
     );
     let read = db
         .clickhouse()
-        .query("SELECT dictGet(canon, 'canonical', toUInt64(7))");
+        .query("SELECT dictGet(relay_of_url_now, 'relay_id', toUInt64(7))");
     read.fetch_one::<u32>().await.unwrap_err();
     canon::load_again(store).await.unwrap_err();
 
@@ -617,7 +620,10 @@ async fn reload_after_a_restart_loaded_the_row_of_a_failed_reload() {
     let ids: Vec<u32> = r.iter().map(|x| x.0).collect();
     row_of_a_failed_reload(&db, &r).await;
     db.clickhouse()
-        .query_raw(&format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()))
+        .query_raw(&format!(
+            "SYSTEM RELOAD DICTIONARY {}.relay_of_url_now",
+            db.name()
+        ))
         .execute()
         .await
         .unwrap();
@@ -690,7 +696,7 @@ async fn alias_row(db: &TempDb, relay: RelayId) -> AliasRow {
         .query_one(
             "SELECT state, health, alias_of, alias_method, floor(extract(epoch FROM alias_at) * 1000)::bigint, \
              floor(extract(epoch FROM state_at) * 1000)::bigint, \
-             floor(extract(epoch FROM recheck_at) * 1000)::bigint FROM relay WHERE id = $1",
+             floor(extract(epoch FROM recheck_at) * 1000)::bigint FROM relay_url WHERE id = $1",
             &[&pg_id(relay)],
         )
         .await
@@ -720,7 +726,7 @@ async fn log_rows(db: &TempDb, relay: RelayId) -> Vec<LogRow> {
     db.postgres()
         .query(
             "SELECT floor(extract(epoch FROM at) * 1000)::bigint, from_state, to_state, health, alias_of, reason \
-             FROM relay_state_log WHERE relay = $1 ORDER BY at",
+             FROM relay_state_log WHERE relay_url_id = $1 ORDER BY at",
             &[&pg_id(relay)],
         )
         .await
@@ -748,8 +754,8 @@ fn entry(entered: &AliasRow) -> LogRow {
 async fn registry_text(db: &TempDb) -> Vec<String> {
     let mut out = Vec::new();
     for sql in [
-        "SELECT row_to_json(r)::text FROM relay r ORDER BY id",
-        "SELECT row_to_json(l)::text FROM relay_state_log l ORDER BY relay, at",
+        "SELECT row_to_json(r)::text FROM relay_url r ORDER BY id",
+        "SELECT row_to_json(l)::text FROM relay_state_log l ORDER BY relay_url_id, at",
     ] {
         for r in db.postgres().query(sql, &[]).await.unwrap() {
             out.push(r.get(0));
@@ -764,7 +770,7 @@ fn pg_id(r: RelayId) -> i32 {
 
 // Property: `alias(A, B)` writes the registry alone: A is `alias` of B with `alias_method = operator`, `alias_at` and
 // `state_at` at the time of the clock, health `unknown`, and one log row `operator` from `active` beside the row of
-// its entry; `relay_canon` does not change. The next `daily`, one day after the last reload, writes version 2 with A
+// its entry; `relay_of_url` does not change. The next `daily`, one day after the last reload, writes version 2 with A
 // -> B in one row (trigger 4), version 1 stays, the dictionary applies it, and the step after it finds the map equal.
 // A later import decision within the 7 days waits: only a decision of the user newer than the loaded version reloads
 // early. Source of truth: the rows read by SQL and through the dictionary, docs/spec/census.md#life-cycle (the row of
@@ -892,10 +898,10 @@ async fn alias_refusals() {
     ];
     let r = relays_of(&db, &urls).await;
     alias(&db, r[9], r[0], T0 - DAY_MS).await;
-    for (relay, state) in [(r[10], "blocked"), (r[11], "dormant")] {
+    for (relay, state) in [(r[10], "excluded"), (r[11], "dormant")] {
         db.postgres()
             .execute(
-                "UPDATE relay SET state = $2 WHERE id = $1",
+                "UPDATE relay_url SET state = $2 WHERE id = $1",
                 &[&pg_id(relay), &state],
             )
             .await
@@ -948,7 +954,7 @@ async fn alias_refusals() {
         (
             "wss://h.example.com/b",
             "wss://h.example.com",
-            refused(Refusal::State(RelayState::Blocked)),
+            refused(Refusal::State(RelayState::Excluded)),
         ),
         (
             unknown,
@@ -1022,19 +1028,19 @@ async fn decide(co: &Coordination, clock: &Manual, steps: &[(&str, Option<&str>)
     }
 }
 
-/// The rows and the checksums of `sightings`: the rows (count and the sum of their hashes) and the checksum of each
+/// The rows and the checksums of `copy_changes`: the rows (count and the sum of their hashes) and the checksum of each
 /// active part, so a rewrite of a part shows even with the same rows.
-async fn sightings_sums(db: &TempDb) -> ((u64, u64), Vec<(String, String)>) {
+async fn copies_sums(db: &TempDb) -> ((u64, u64), Vec<(String, String)>) {
     let ch = db.clickhouse();
     let rows = ch
-        .query("SELECT count(), sum(cityHash64(*)) FROM sightings")
+        .query("SELECT count(), sum(cityHash64(*)) FROM copy_changes")
         .fetch_one()
         .await
         .unwrap();
     let parts = ch
         .query(
             "SELECT name, hash_of_all_files FROM system.parts WHERE database = currentDatabase() \
-             AND table = 'sightings' AND active ORDER BY name",
+             AND table = 'copy_changes' AND active ORDER BY name",
         )
         .fetch_all()
         .await
@@ -1046,11 +1052,11 @@ async fn sightings_sums(db: &TempDb) -> ((u64, u64), Vec<(String, String)>) {
 // an alias of A, `alias(A, B)` maps C -> B and C keeps `alias_of = A`; `unalias(A)` makes A `active` with health
 // `unknown` and `recheck_at` at the time of the decision, and maps C -> A again. Two steps deep: after o -> r, r -> t,
 // t -> u, o counts under u; `unalias(r)` makes o count under r. Each map comes from the next `daily` inside the 7 days
-// (trigger 4), and `sightings` keeps the same rows and the same part checksums through it all. The entry row of each
+// (trigger 4), and `copy_changes` keeps the same rows and the same part checksums through it all. The entry row of each
 // relay is later than every decision here (`entry`): the map follows the decisions alone. Source of truth: the
 // expected maps written here from the rule of docs/spec/data.md#canonical (follow `alias_of` to the first relay that
 // is not an alias), the example of docs/spec/census.md#alias-test, the cases of `cycle::operator_alias_pair`, and the
-// rows of `sightings` read before and after.
+// rows of `copy_changes` read before and after.
 #[tokio::test]
 async fn chain_after_decision() {
     let db = TempDb::new().await;
@@ -1074,11 +1080,11 @@ async fn chain_after_decision() {
     testkit::seal(&mut epoch, T0, T0 - 1_000);
     db.writer().await.commit(&epoch).await.unwrap();
     db.clickhouse()
-        .query("OPTIMIZE TABLE sightings FINAL")
+        .query("OPTIMIZE TABLE copy_changes FINAL")
         .execute()
         .await
         .unwrap();
-    let sums = sightings_sums(&db).await;
+    let sums = copies_sums(&db).await;
     let clock = Manual::new(T0);
     let mut day = T0;
     // The map after the next `daily`: (address, canonical) for each address that is not its own.
@@ -1132,7 +1138,7 @@ async fn chain_after_decision() {
     );
     assert_eq!(alias_row(&db, r[2]).await.2, Some(pg_id(a)));
     assert_eq!(alias_row(&db, r[3]).await.2, Some(pg_id(r[4])));
-    assert_eq!(sightings_sums(&db).await, sums);
+    assert_eq!(copies_sums(&db).await, sums);
 }
 
 // Property: a cycle of 2 and a chain of 9 steps, written as import decisions, map each of their broken addresses to
@@ -1181,7 +1187,7 @@ async fn cycle_maps_to_self() {
     let moved = "wss://h.example.com/moved".to_owned();
     db.postgres()
         .execute(
-            "UPDATE relay SET url = $1 WHERE id = $2",
+            "UPDATE relay_url SET url = $1 WHERE id = $2",
             &[&moved, &pg_id(c[0])],
         )
         .await
@@ -1230,7 +1236,10 @@ async fn decision_after_the_loaded_version() {
     clock.set(T0 + 3 * DAY_MS);
     decide(&co, &clock, &[(names[2], Some(names[0]))]).await;
     db.clickhouse()
-        .query_raw(&format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()))
+        .query_raw(&format!(
+            "SYSTEM RELOAD DICTIONARY {}.relay_of_url_now",
+            db.name()
+        ))
         .execute()
         .await
         .unwrap();
@@ -1292,7 +1301,7 @@ async fn alias_reads_the_target_again() {
         .unwrap();
     tokio::spawn(connection);
     held.batch_execute(&format!(
-        "BEGIN; UPDATE relay SET state = 'alias', alias_of = {} WHERE id = {}",
+        "BEGIN; UPDATE relay_url SET state = 'alias', alias_of = {} WHERE id = {}",
         pg_id(r[0]),
         pg_id(r[2])
     ))

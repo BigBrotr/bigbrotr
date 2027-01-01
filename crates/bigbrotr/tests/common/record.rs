@@ -19,15 +19,15 @@ pub(crate) fn now_ms() -> i64 {
     i64::try_from(since.as_millis()).unwrap()
 }
 
-/// A test database whose dictionary `canon` loads: the user `canon_loader` of docs/spec/security.md#secrets, which the
+/// A test database whose dictionary `relay_of_url_now` loads: the user `canon_loader` of docs/spec/security.md#secrets, which the
 /// dictionary logs in as, made by SQL with its one grant on the map table of this database (an installation defines
 /// it in `deploy/clickhouse/users.d`).
 pub(crate) async fn database() -> TempDb {
     let db = TempDb::new().await;
     for sql in [
         "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
-        format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
-        format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
+        format!("GRANT SELECT ON {}.relay_of_url TO canon_loader", db.name()),
+        format!("SYSTEM RELOAD DICTIONARY {}.relay_of_url_now", db.name()),
     ] {
         db.clickhouse().query_raw(&sql).execute().await.unwrap();
     }
@@ -79,14 +79,14 @@ pub(crate) async fn closed(db: &TempDb, day: u64) {
     ch(
         db,
         &format!(
-            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
+            "INSERT INTO derived_state (tbl, done_insert_day, epoch, map_version, kept_months, state, updated) \
              SELECT arrayJoin(['active_authors', 'arrival_spread', 'author_cohort', 'author_counts', 'author_dist', 'author_kind', \
                'author_relay', 'author_volume_month', 'cited_day', 'coverage_month', 'coverage_span', 'current', \
                'delay_first', 'deletion', 'deletion_compliance', 'deletion_log', 'holder_month', 'id_checks', 'kind_day', 'list_span', \
                'no_holder_left', 'overlap', 'relay_census_day', 'relay_day', 'relay_declared', 'relay_kind_month', 'relay_list', 'relay_reach', 'relay_span', \
                'replication', 'replication_month', 'seen_day', 'seen_only_here', 'selective_absence', \
                'selective_absence_author', 'write_relay_span', 'zap_month', 'zap_signer_month']), {day}, 1, max(version), [], 'ok', now64(3) \
-             FROM relay_canon"
+             FROM relay_of_url"
         ),
     )
     .await;
@@ -147,7 +147,7 @@ pub(crate) async fn registry(db: &TempDb, relays: &[R], now: i64) {
     );
     for r in relays {
         sql.push_str(&format!(
-            "INSERT INTO relay (id, url, norm_version, host, network, state, health, health_until, state_at, discovered_at, \
+            "INSERT INTO relay_url (id, url, norm_version, host, network, state, health, health_until, state_at, discovered_at, \
                discovered_source) OVERRIDING SYSTEM VALUE \
              VALUES ({}, {}, 1, {}, 'clearnet', '{}', '{}', {}, {}, {}, 'seed');",
             r.id,
@@ -176,13 +176,17 @@ pub(crate) async fn registry(db: &TempDb, relays: &[R], now: i64) {
     ch(
         db,
         &format!(
-            "INSERT INTO relays (id, url, network, host, norm_version, secret_path, discovered_at, \
+            "INSERT INTO relay_urls (id, url, network, host, norm_version, secret_path, discovered_at, \
              discovered_source) VALUES {}",
             rows.join(", ")
         ),
     )
     .await;
-    ch(db, &format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name())).await;
+    ch(
+        db,
+        &format!("SYSTEM RELOAD DICTIONARY {}.relay_of_url_now", db.name()),
+    )
+    .await;
 }
 
 /// The status row of collect of `relay`, written at `at`, with its run of refusals.
@@ -196,7 +200,7 @@ pub(crate) async fn status(
     pg(
         db,
         &format!(
-            "INSERT INTO relay_status (relay, at, socket, refused_until, refused_since, attempts) \
+            "INSERT INTO relay_status (relay_url_id, at, socket, refused_until, refused_since, attempts) \
              VALUES ({relay}, {}, '{socket}', {}, {}, 0)",
             ts(at),
             refused_until.map_or("NULL".to_owned(), ts),
@@ -341,7 +345,7 @@ pub(crate) async fn checks(db: &TempDb, rows: &[Chk]) {
         ch(
             db,
             &format!(
-                "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, reason, http_status, ms, \
+                "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status, reason, http_status, ms, \
                    host_sockets, ip, cdn, retry_after, cf_mitigated, server, events, last_at) VALUES {}",
                 values.join(", ")
             ),
@@ -388,7 +392,7 @@ pub(crate) struct Ev {
 }
 
 impl Ev {
-    pub(crate) fn ins(&self) -> u64 {
+    pub(crate) fn insert_day(&self) -> u64 {
         self.created_at / 86_400
     }
 }
@@ -407,7 +411,7 @@ pub(crate) async fn event(db: &TempDb, e: &Ev) {
     ch(
         db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES \
              ({}, unhex('{}'), {}, unhex('{}'), unhex(repeat('{}', 2)), [{}], {}, {}, 'full', {})",
             e.kind,
             e.pubkey,
@@ -417,7 +421,7 @@ pub(crate) async fn event(db: &TempDb, e: &Ev) {
             tags.join(", "),
             quote(&e.content),
             e.content.len(),
-            e.ins()
+            e.insert_day()
         ),
     )
     .await;
@@ -462,7 +466,7 @@ pub(crate) async fn change(db: &TempDb, e: &Ev, relay: u32, noticed: i64) {
     ch(
         db,
         &format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) VALUES \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) VALUES \
              ({}, unhex('{}'), {relay}, 'live', {}, {}, {})",
             e.created_at,
             e.id,
@@ -490,9 +494,9 @@ pub(crate) async fn reading(
     ch(
         db,
         &format!(
-            "INSERT INTO readings (relay, started_at, method, access, kinds, t_from, t_to, reached, ended_at, outcome, \
-               reason, received, insert_day) \
-             VALUES ({relay}, {}, 'req', 'anon', [(0, 65535)], {t_from}, {t_to}, {reached}, {}, '{outcome}', '{}', \
+            "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome, \
+               reason, events_received, insert_day) \
+             VALUES ({relay}, {}, 'past', false, [(0, 65535)], {t_from}, {t_to}, {reached}, {}, '{outcome}', '{}', \
                {received}, {})",
             ch_ms(ended - HOUR),
             ch_ms(ended),

@@ -38,13 +38,13 @@ fn start(m: &str) -> u64 {
     Month::parse(m).unwrap().start_s()
 }
 
-/// A migrated pair whose `events` and `presence_changes` merge nothing in the background and remove a replaced part about
+/// A migrated pair whose `events` and `copy_changes` merge nothing in the background and remove a replaced part about
 /// 2 s after it was replaced: its `old_parts_lifetime` is 2 s, and their cleanup runs each second, where the engine
 /// waits 30 s to 300 s (measured on 26.8.59.11: 33 s with only the first two). The cleanup takes its period at the
 /// start of the table, so the tables are loaded again.
 async fn setup() -> TempDb {
     let db = TempDb::new().await;
-    for table in ["events", "presence_changes"] {
+    for table in ["events", "copy_changes"] {
         for sql in [
             format!(
                 "ALTER TABLE {table} MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1, \
@@ -108,12 +108,12 @@ async fn run_with(store: &Store, min: DiskFreeMin, hooks: Hooks<'_, Step>) -> Re
 async fn write(db: &TempDb, table: Table, at: u64, from: u64, n: u64) {
     let sql = match table {
         Table::Events => {
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT 1, SHA256('pk'), ? + number, SHA256(toString(number)), toFixedString('', 64), [], '', 0, 'full', \
              20000 FROM numbers(?, ?)"
         }
-        Table::PresenceChanges => {
-            "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
+        Table::CopyChanges => {
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
              SELECT ? + number, SHA256(toString(number)), 1, 'req', now64(3), 20000, 1 FROM numbers(?, ?)"
         }
     };
@@ -259,7 +259,7 @@ async fn harm_rules() {
 /// A partition and its counters as the proptest draws them.
 fn drawn() -> impl Strategy<Value = (Partition, Repeats)> {
     (
-        prop_oneof![Just(Table::Events), Just(Table::PresenceChanges)],
+        prop_oneof![Just(Table::Events), Just(Table::CopyChanges)],
         0i32..400,
         1u64..60,
         0u64..10_000,
@@ -448,9 +448,9 @@ async fn snapshot_matches_parts() {
     let db = setup().await;
     let collect = db.store().collect_lock().await.unwrap();
     parts_of_keys(&db, Table::Events, "2025-01", 31, 10).await;
-    parts_of_keys(&db, Table::PresenceChanges, "2025-02", 3, 10).await;
+    parts_of_keys(&db, Table::CopyChanges, "2025-02", 3, 10).await;
     db.clickhouse()
-        .query("INSERT INTO relays (id, url, network, host, norm_version, secret_path, discovered_at, discovered_source) VALUES (1, 'wss://a.example.com', 'clearnet', 1, 1, 0, now64(3), 'test')")
+        .query("INSERT INTO relay_urls (id, url, network, host, norm_version, secret_path, discovered_at, discovered_source) VALUES (1, 'wss://a.example.com', 'clearnet', 1, 1, 0, now64(3), 'test')")
         .execute()
         .await
         .unwrap();
@@ -470,14 +470,14 @@ async fn snapshot_matches_parts() {
         .unwrap();
     let parts = engine().await;
     assert_eq!(report.snapshot, u64::try_from(parts.len()).unwrap());
-    assert!(parts.iter().any(|p| p.0 == "relays"));
+    assert!(parts.iter().any(|p| p.0 == "relay_urls"));
     assert!(
         parts
             .iter()
             .any(|p| p.0 == "events" && p.1 == "202501" && p.2 < p.3)
     );
     assert_eq!(snapshot_rows(&db).await, parts);
-    write(&db, Table::PresenceChanges, start("2025-03"), 0, 5).await;
+    write(&db, Table::CopyChanges, start("2025-03"), 0, 5).await;
     compact::snapshot(db.store()).await.unwrap();
     assert_eq!(snapshot_rows(&db).await, engine().await);
 }
@@ -777,7 +777,7 @@ async fn plan_read_again() {
     let (a, b, c) = ("2025-01", "2025-02", "2025-03");
     parts_of_keys(&db, Table::Events, a, 32, 10).await;
     parts_of_keys(&db, Table::Events, b, 31, 10).await;
-    parts_of_keys(&db, Table::PresenceChanges, c, 2, 10).await;
+    parts_of_keys(&db, Table::CopyChanges, c, 2, 10).await;
     let report = with_go_ahead(
         &db,
         &collect,
@@ -787,7 +787,7 @@ async fn plan_read_again() {
             Hooks::awaiting(Step::Rewritten, async {
                 repeats::mark_pruned(
                     db.postgres(),
-                    Table::PresenceChanges,
+                    Table::CopyChanges,
                     part(c),
                     SystemTime::now(),
                 )
@@ -802,15 +802,12 @@ async fn plan_read_again() {
         keys(&report.done),
         vec![
             (Table::Events, part(a)),
-            (Table::PresenceChanges, part(c)),
+            (Table::CopyChanges, part(c)),
             (Table::Events, part(b))
         ]
     );
-    assert_eq!(parts(&db, Table::PresenceChanges, part(c)).await.len(), 1);
-    assert_eq!(
-        counters(&db, Table::PresenceChanges, part(c)).await,
-        (0, None)
-    );
+    assert_eq!(parts(&db, Table::CopyChanges, part(c)).await.len(), 1);
+    assert_eq!(counters(&db, Table::CopyChanges, part(c)).await, (0, None));
 }
 
 /// What `system.mutations` says of the mutations of `events` that are not done: how many, and their fail reasons.
@@ -998,7 +995,7 @@ async fn kill(db: &TempDb, id: &str) {
         .unwrap();
 }
 
-// Property: while a query with the id `compact_<database>_presence_changes` runs (the `OPTIMIZE` of a killed maintain, which
+// Property: while a query with the id `compact_<database>_copy_changes` runs (the `OPTIMIZE` of a killed maintain, which
 // the engine goes on with), the run starts no `OPTIMIZE`, also none of `events`, whose partition is the first target:
 // its partitions wait, the table is reported, and the part snapshot is still written. A query with the id of a database whose name starts with this
 // one's stops nothing. Source of truth: docs/spec/data.md#compaction (no rewrite beside one that runs), the ids
@@ -1009,7 +1006,7 @@ async fn waits_for_a_left_rewrite() {
     let collect = db.store().collect_lock().await.unwrap();
     let (a, b) = ("2025-01", "2025-02");
     parts_of_keys(&db, Table::Events, a, 31, 10).await;
-    parts_of_keys(&db, Table::PresenceChanges, b, 31, 10).await;
+    parts_of_keys(&db, Table::CopyChanges, b, 31, 10).await;
     let other = format!("compact_{}_x_events", db.name());
     let decoy = hold(&db, &other);
     until_running(&db, &other).await;
@@ -1022,12 +1019,12 @@ async fn waits_for_a_left_rewrite() {
     decoy.await.unwrap();
 
     parts_of_keys(&db, Table::Events, a, 31, 10).await;
-    parts_of_keys(&db, Table::PresenceChanges, b, 31, 10).await;
+    parts_of_keys(&db, Table::CopyChanges, b, 31, 10).await;
     let (ev, si) = (
         parts(&db, Table::Events, part(a)).await,
-        parts(&db, Table::PresenceChanges, part(b)).await,
+        parts(&db, Table::CopyChanges, part(b)).await,
     );
-    let left = format!("compact_{}_presence_changes", db.name());
+    let left = format!("compact_{}_copy_changes", db.name());
     let orphan = hold(&db, &left);
     until_running(&db, &left).await;
     let report = with_go_ahead(&db, &collect, run(db.store(), ROOM))
@@ -1036,14 +1033,14 @@ async fn waits_for_a_left_rewrite() {
     kill(&db, &left).await;
     orphan.await.unwrap();
     assert!(report.done.is_empty());
-    assert_eq!(report.running, vec![Table::PresenceChanges]);
+    assert_eq!(report.running, vec![Table::CopyChanges]);
     assert_eq!(report.stopped, None);
     assert_eq!(
         keys(&report.waiting),
-        vec![(Table::Events, part(a)), (Table::PresenceChanges, part(b))]
+        vec![(Table::Events, part(a)), (Table::CopyChanges, part(b))]
     );
     assert_eq!(parts(&db, Table::Events, part(a)).await, ev);
-    assert_eq!(parts(&db, Table::PresenceChanges, part(b)).await, si);
+    assert_eq!(parts(&db, Table::CopyChanges, part(b)).await, si);
     assert!(report.snapshot > 0);
 }
 
@@ -1200,7 +1197,7 @@ async fn slow_to_remove(db: &TempDb, m: &str) {
     .await
     .unwrap();
     ch.query(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
          SELECT 1, SHA256('pk'), ? + number, SHA256(toString(number)), toFixedString('', 64), [], '', 0, 'full', \
          20000 FROM numbers(100) \
          SETTINGS max_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 1",

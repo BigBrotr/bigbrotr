@@ -422,7 +422,7 @@ A test sends a tag value that contains a comma and checks that it stays one valu
 Every list is a page:
 
 ```json
-{ "format": "bigbrotr.events/1", "items": [ … ], "skipped_kinds": [], "untagged_kinds": [], "restricted_kinds": [], "missing": {}, "marks_to": "2026-12-09", "until": 1796813837, "read_to": 1795874591, "next": "eyJrIjpb…", "plan": "events_key", "cost": { "rows": 41145, "ms": 97 }, "as_of_ms": 1796812937104, "links": { "self": "/v1/events?authors=74b5e5ee…9742&kinds=1,30023&since=1793491200&until=1796813837&limit=2" } }
+{ "format": "bigbrotr.events/1", "items": [ … ], "skipped_kinds": [], "untagged_kinds": [], "missing": {}, "marks_to": "2026-12-09", "until": 1796813837, "read_to": 1795874591, "next": "eyJrIjpb…", "plan": "events_key", "cost": { "rows": 41145, "ms": 97 }, "as_of_ms": 1796812937104, "links": { "self": "/v1/events?authors=74b5e5ee…9742&kinds=1,30023&since=1793491200&until=1796813837&limit=2" } }
 ```
 
 - **The end is `next: null`, and nothing else is.** A page with a `next` can have fewer items than `limit`, also none, when its budget or its bytes ended first ([Read paths](#read-paths), "A short page"): ask again with `next`. Of the lists, only the events have such pages, and `stats cited`, whose items hold events.
@@ -447,9 +447,9 @@ History sync writes old events every day. A client that polls by `since=<last cr
 
 ```text
 $ curl -s 'http://localhost:7070/v1/events?kinds=1&sort=arrived_ms&limit=2'
-{ "format": "bigbrotr.events/1", "items": [ … ], "skipped_kinds": [], "untagged_kinds": [], "restricted_kinds": [], "missing": {}, "marks_to": "2026-12-09", "until": null, "read_to": null, "behind_ms": 2000, "next": "eyJrIjpbMTc5NjgxMjkzNTEwNCwiOWQyZGM1MjJiZjM1MzY3NWI5ZDNhNDBjNWMzOTIyODZlMDQ0NTQyOTY5MzNmZDJlZDk5MTRiNTVjYThiZjA2YiJdLCJmIjoiYjcxYzA0ZDJlOWEzZjE4NSJ9", "plan": "arrival", "cost": { "rows": 28861, "ms": 165 }, "as_of_ms": 1796812937104, "links": { "self": "/v1/events?kinds=1&sort=arrived_ms&limit=2" } }
+{ "format": "bigbrotr.events/1", "items": [ … ], "skipped_kinds": [], "untagged_kinds": [], "missing": {}, "marks_to": "2026-12-09", "until": null, "read_to": null, "behind_ms": 2000, "next": "eyJrIjpbMTc5NjgxMjkzNTEwNCwiOWQyZGM1MjJiZjM1MzY3NWI5ZDNhNDBjNWMzOTIyODZlMDQ0NTQyOTY5MzNmZDJlZDk5MTRiNTVjYThiZjA2YiJdLCJmIjoiYjcxYzA0ZDJlOWEzZjE4NSJ9", "plan": "arrival", "cost": { "rows": 28861, "ms": 165 }, "as_of_ms": 1796812937104, "links": { "self": "/v1/events?kinds=1&sort=arrived_ms&limit=2" } }
 $ curl -s 'http://localhost:7070/v1/events?kinds=1&sort=arrived_ms&limit=500&cursor=eyJrIjpbMTc5NjgxMjkzNTEwNCwiOWQyZGM1MjJiZjM1MzY3NWI5ZDNhNDBjNWMzOTIyODZlMDQ0NTQyOTY5MzNmZDJlZDk5MTRiNTVjYThiZjA2YiJdLCJmIjoiYjcxYzA0ZDJlOWEzZjE4NSJ9'
-{ "format": "bigbrotr.events/1", "items": [], "skipped_kinds": [], "untagged_kinds": [], "restricted_kinds": [], "missing": {}, "marks_to": null, "until": null, "read_to": null, "behind_ms": 2000, "next": "eyJrIjpbMTc5NjgxMjkzNzEwNCwiZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZiJdLCJmIjoiYjcxYzA0ZDJlOWEzZjE4NSJ9", "plan": "arrival", "cost": { "rows": 28861, "ms": 165 }, "as_of_ms": 1796812939104, "links": { "self": "/v1/events?kinds=1&sort=arrived_ms&limit=500&cursor=eyJrIjpb…" } }
+{ "format": "bigbrotr.events/1", "items": [], "skipped_kinds": [], "untagged_kinds": [], "missing": {}, "marks_to": null, "until": null, "read_to": null, "behind_ms": 2000, "next": "eyJrIjpbMTc5NjgxMjkzNzEwNCwiZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZiJdLCJmIjoiYjcxYzA0ZDJlOWEzZjE4NSJ9", "plan": "arrival", "cost": { "rows": 28861, "ms": 165 }, "as_of_ms": 1796812939104, "links": { "self": "/v1/events?kinds=1&sort=arrived_ms&limit=500&cursor=eyJrIjpb…" } }
 ```
 
 - The sort key is (epoch number, id), oldest first. The cursor holds the position that the walk reached: every row up to it that the filter matches was on a page. The locator `by_arrival` has a row for each body row of every writer, the chain of collect and an import, acknowledged with the body ([data.md#locators](data.md#locators)). A writer takes the number of an epoch when it seals it, and the number stays open until the epoch is acknowledged ([flow.md#epoch-number](flow.md#epoch-number)). The walk reads up to **the end of the walk**: the last acknowledged epoch below every open one. So a row never appears at or below a position that a cursor has passed, also when two writers acknowledge out of the order of their numbers: a client that keeps the last `next` misses no new row. While a block of an import is open, the epochs that collect acknowledges above it wait for it on this walk, up to the time of one block (at most 1,000,000 rows: under a minute with one stream, estimate); an epoch of history holds it in the same way for the time of its chain (0.8 to 9 s, [flow.md#epoch-length](flow.md#epoch-length)), because its number is taken at its seal; every other read finds their rows at once.
@@ -486,13 +486,13 @@ $ curl -s 'http://localhost:7070/v1/events/count?kinds=7&%23e=9d2dc522bf353675b9
 { "format": "bigbrotr.count/1", "count": 409, "basis": "locator",
   "coverage": { "as_of_ms": 1796812910250, "since": 1767225600, "until": null, "relays_covered": 1294, "relays_collected": 1482, "low_coverage": false },
   "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · count kinds 7, 1 of #e · as of 2026-12-09 10:42:17 UTC · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,294 of 1,482 · bigbrotr query '{\"#e\":[\"9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b\"],\"kinds\":[7],\"sort\":\"created_at\"}' --count",
-  "skipped_kinds": [], "untagged_kinds": [], "restricted_kinds": [], "missing": {}, "plan": "tags", "cost": { "rows": 16947, "ms": 43 }, "as_of_ms": 1796812937104,
+  "skipped_kinds": [], "untagged_kinds": [], "missing": {}, "plan": "tags", "cost": { "rows": 16947, "ms": 43 }, "as_of_ms": 1796812937104,
   "links": { "self": "/v1/events/count?%23e=9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b&kinds=7" } }
 $ curl -s 'http://localhost:7070/v1/events/count?kinds=1&%23t=relays&since=2026-11&by=month'
 { "format": "bigbrotr.count/1", "count": 5210, "basis": "locator", "by": "month", "items": [ { "start": "2026-11-01", "count": 3987 }, { "start": "2026-12-01", "count": 1223 } ],
   "coverage": { "as_of_ms": 1796812910250, "since": 1793491200, "until": null, "relays_covered": 1287, "relays_collected": 1482, "low_coverage": false },
   "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · count 2026-11-01.., kinds 1, 1 of #t · as of 2026-12-09 10:42:17 UTC · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,287 of 1,482 · bigbrotr query '{\"#t\":[\"relays\"],\"kinds\":[1],\"since\":1793491200,\"sort\":\"created_at\"}' --count --by month",
-  "skipped_kinds": [], "untagged_kinds": [], "restricted_kinds": [], "missing": {}, "plan": "tags", "cost": { "rows": 16947, "ms": 43 }, "as_of_ms": 1796812937104,
+  "skipped_kinds": [], "untagged_kinds": [], "missing": {}, "plan": "tags", "cost": { "rows": 16947, "ms": 43 }, "as_of_ms": 1796812937104,
   "links": { "self": "/v1/events/count?%23t=relays&kinds=1&since=1793491200&by=month" } }
 ```
 
@@ -606,7 +606,7 @@ x-bigbrotr-as-of-ms: 1796812937104
   "presence": { "at_ms": 1796812937104, "relays": 1482,
                 "served": 24, "announced": 2, "absent": 1204, "gone": 1, "unknown": 252,
                 "gone_by_cause": { "retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 1 },
-                "unknown_by_reason": { "not_asked": 230, "refused": 14, "not_provable": 8, "restricted_kind": 0, "removed": 0 } },
+                "unknown_by_reason": { "not_asked": 230, "refused": 14, "not_provable": 8, "removed": 0 } },
   "write_relays": { "relay_list": "5c1e88a0…a0b2", "list_created_at": 1790812911, "declared": 4,
                     "served": 3, "announced": 0, "absent": 1, "unknown": 0 },
   "marks": { "deletion_requested": false, "expired": false, "vanish_requested": false, "replaced": false },
@@ -646,7 +646,7 @@ $ curl -s 'http://localhost:7070/v1/events/9d2dc522bf353675b9d3a40c5c392286e0445
   "provenance": "all",
   "presence": { "relays": 1482, "served": 24, "announced": 2, "absent": 1204, "gone": 1, "unknown": 252,
                 "gone_by_cause": { "retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 1 },
-                "unknown_by_reason": { "not_asked": 230, "refused": 14, "not_provable": 8, "restricted_kind": 0, "removed": 0 } },
+                "unknown_by_reason": { "not_asked": 230, "refused": 14, "not_provable": 8, "removed": 0 } },
   "items": [
     { "relay": "wss://relay.snort.social", "presence": "absent", "reason": null, "absent_as_of_ms": 1796224200000,
       "first_seen_ms": 1795874591902,
@@ -700,7 +700,6 @@ $ curl -s 'http://localhost:7070/v1/events?authors=npub1wj67tmnqhygm8eejcpd66ns3
   ],
   "skipped_kinds": [],
   "untagged_kinds": [],
-  "restricted_kinds": [],
   "missing": {},
   "marks_to": "2026-12-09",
   "until": 1796813837,
@@ -717,7 +716,7 @@ Ids and signatures are shortened here; the API always returns them in full.
 ```text
 $ curl -s http://localhost:7070/v1/events/query -H 'content-type: application/json' \
   -d '{ "kinds": [1], "#t": ["relays"], "since": 1796083200, "limit": 2, "relay": "wss://relay.nostr.bg" }'
-{ "format": "bigbrotr.events/1", "items": [ … ], "skipped_kinds": [], "untagged_kinds": [], "restricted_kinds": [], "missing": {}, "marks_to": "2026-12-09", "until": 1796813879, "read_to": null, "next": null, "plan": "tags", "cost": { "rows": 16947, "ms": 43 }, "as_of_ms": 1796812937104, "links": { "self": null } }
+{ "format": "bigbrotr.events/1", "items": [ … ], "skipped_kinds": [], "untagged_kinds": [], "missing": {}, "marks_to": "2026-12-09", "until": 1796813879, "read_to": null, "next": null, "plan": "tags", "cost": { "rows": 16947, "ms": 43 }, "as_of_ms": 1796812937104, "links": { "self": null } }
 ```
 
 The body is one filter, a JSON object with the keys of [Query encoding](#query-encoding), at most 64 KiB; `cursor` is a query parameter. One filter per request: a union of filters is the job of the archive relay.
@@ -1003,7 +1002,6 @@ $ curl -s http://localhost:7070/v1/authors/npub1wj67tmnqhygm8eejcpd66ns33qteh48w
   "marked": { "deletion_requested": 21, "vanish_requested": 0, "expired": 2, "replaced": 37 },
   "kinds": [ { "kind": 1, "events": 1203, "level": "full" }, { "kind": 7, "events": 590, "level": "meta" }, … ],
   "follows": 412,
-  "restricted_kinds": [],
   "one_time_key": false,
   "last": "90d",
   "relay_list": [ { "relay": "wss://relay.damus.io", "marker": "", "seen": 54, "expected": 61, "share": 0.8852459016393442, "reason": null, "declared_since": 1672531201 },
@@ -1720,7 +1718,6 @@ $ curl -s 'http://localhost:7070/v1/events?kinds=70000&limit=501'
 | `search-unavailable` | 422 | `search` while search is `disabled`, a `search` that gives no token, or one that asks only for kinds that the index does not hold ([Text search](#search)), v0.9 | — |
 | `cursor-filter-mismatch` | 400 | a cursor of another filter, or a cursor of a statistic whose table keeps only its last state and has a newer one ([Pagination](#pagination)), or of a ranking run whose keys are gone ([Rank](#res-rank)) | start again without a cursor |
 | `token-required` | 401 | no valid token where the mode or the resource needs one | `Authorization: Bearer …`, or log in |
-| `restricted-kind` | 401 | a coordinate of a restricted kind, asked without a token on a `public` installation ([Access modes](#without-a-token)) | `Authorization: Bearer …`, or log in |
 | `token-scope` | 403 | a token with the scope `read` on an operator resource; the field `needs` names the scope | a token with that scope |
 | `not-found` | 404 | no such event, coordinate, author, relay, question, ranking or route, and the index is complete; or no such backup (`restore`, `backup verify`), token (`open`) or release (`upgrade`); the field `what` says which (`event`, `coordinate`, `author`, `relay`, `nip11` (a version of a NIP-11 document), `question`, `ranking`, `backup`, `token`, `release`, `route`) | — |
 | `body-too-large` | 413 | POST body over 64 KiB | split the filter |

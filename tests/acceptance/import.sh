@@ -24,16 +24,16 @@ rows() { jq -r --arg t "$2" '.tables[$t].rows // "none"' "$1/MANIFEST.json"; }
 # The reference analyses of docs/spec/api.md#reference-analyses: "<name> <engine: both, ch or duckdb> <SQL>". {S} is the
 # set of keys with the string nsec1 in an event, {T} the first second after the cut.
 analyses() {
-  cat << 'SQL' | sed "s/{S}/WITH s AS (SELECT DISTINCT pubkey FROM bb.event WHERE content ILIKE '%nsec1%' OR CAST(tags AS VARCHAR) ILIKE '%nsec1%')/; s/{T}/$1/g"
-A01	both	SELECT (SELECT count(*) FROM bb.event) AS events, (SELECT count(DISTINCT relay) FROM bb.sighting) AS relays_with_events, (SELECT count(*) FROM (SELECT DISTINCT id, relay FROM bb.sighting)) AS event_relay_pairs
-A02	both	SELECT kind, count(*) AS events, count(DISTINCT pubkey) AS authors FROM bb.event WHERE content ILIKE '%nsec1%' GROUP BY kind ORDER BY kind
-A03	both	SELECT kind, count(*) AS events, count(DISTINCT pubkey) AS authors FROM bb.event WHERE CAST(tags AS VARCHAR) ILIKE '%nsec1%' GROUP BY kind ORDER BY kind
-A04	both	WITH hits AS (SELECT id FROM bb.event WHERE content ILIKE '%nsec1%' OR CAST(tags AS VARCHAR) ILIKE '%nsec1%') SELECT relays, count(*) AS events FROM (SELECT id, count(DISTINCT relay) AS relays FROM bb.sighting WHERE id IN (SELECT id FROM hits) GROUP BY id) GROUP BY relays ORDER BY relays
-A05	both	{S} SELECT pubkey, count(*) AS events, min(created_at) AS first, max(created_at) AS last FROM bb.event WHERE pubkey IN (SELECT pubkey FROM s) GROUP BY pubkey ORDER BY pubkey
+  cat << 'SQL' | sed "s/{S}/WITH s AS (SELECT DISTINCT pubkey FROM bb.events WHERE content ILIKE '%nsec1%' OR CAST(tags AS VARCHAR) ILIKE '%nsec1%')/; s/{T}/$1/g"
+A01	both	SELECT (SELECT count(*) FROM bb.events) AS events, (SELECT count(DISTINCT relay) FROM bb.sighting) AS relays_with_events, (SELECT count(*) FROM (SELECT DISTINCT id, relay FROM bb.sighting)) AS event_relay_pairs
+A02	both	SELECT kind, count(*) AS events, count(DISTINCT pubkey) AS authors FROM bb.events WHERE content ILIKE '%nsec1%' GROUP BY kind ORDER BY kind
+A03	both	SELECT kind, count(*) AS events, count(DISTINCT pubkey) AS authors FROM bb.events WHERE CAST(tags AS VARCHAR) ILIKE '%nsec1%' GROUP BY kind ORDER BY kind
+A04	both	WITH hits AS (SELECT id FROM bb.events WHERE content ILIKE '%nsec1%' OR CAST(tags AS VARCHAR) ILIKE '%nsec1%') SELECT relays, count(*) AS events FROM (SELECT id, count(DISTINCT relay) AS relays FROM bb.sighting WHERE id IN (SELECT id FROM hits) GROUP BY id) GROUP BY relays ORDER BY relays
+A05	both	{S} SELECT pubkey, count(*) AS events, min(created_at) AS first, max(created_at) AS last FROM bb.events WHERE pubkey IN (SELECT pubkey FROM s) GROUP BY pubkey ORDER BY pubkey
 A06	ch	{S} SELECT t[2] AS pubkey, count(DISTINCT f.pubkey) AS followers FROM bb.current_follows AS f ARRAY JOIN f.tags AS t WHERE t[1] = 'p' AND t[2] IN (SELECT pubkey FROM s) GROUP BY pubkey ORDER BY pubkey
 A06	duckdb	{S} SELECT t[2] AS pubkey, count(DISTINCT follower) AS followers FROM (SELECT pubkey AS follower, unnest(tags) AS t FROM bb.current_follows) WHERE t[1] = 'p' AND t[2] IN (SELECT pubkey FROM s) GROUP BY t[2] ORDER BY pubkey
-A07	both	{S} SELECT pubkey, created_at, id, CAST(deletion_requested AS INTEGER) AS deletion_requested FROM bb.current_profile WHERE pubkey IN (SELECT pubkey FROM s) ORDER BY pubkey
-A08	both	{S} SELECT pubkey, count(*) AS events FROM bb.event WHERE pubkey IN (SELECT pubkey FROM s) AND created_at >= {T} - 7776000 AND created_at < {T} GROUP BY pubkey ORDER BY pubkey
+A07	both	{S} SELECT pubkey, created_at, id, CAST(deletion_requested AS INTEGER) AS deletion_requested FROM bb.current_profiles WHERE pubkey IN (SELECT pubkey FROM s) ORDER BY pubkey
+A08	both	{S} SELECT pubkey, count(*) AS events FROM bb.events WHERE pubkey IN (SELECT pubkey FROM s) AND created_at >= {T} - 7776000 AND created_at < {T} GROUP BY pubkey ORDER BY pubkey
 SQL
 }
 # analyse DIR EXPORT: each analysis on the installation DIR, as admin, gives the rows of DuckDB on EXPORT. The rows go to
@@ -141,7 +141,7 @@ while [ "$(pg "$a" "SELECT count(*) FROM relay_state_log WHERE NOT copied AND at
 done
 (cd "$a" && docker compose stop census > /dev/null 2>&1) || acc_fail "census does not stop"
 day=$(($(date -u +%s) / 86400)); as_of=$(date -u -d "@$((day * 86400))" +%F)
-[ "$(ch "$a" "SELECT min(ins), max(ins) FROM bigbrotr.events")" = "$day$tab$day" ] || acc_fail "the events of A are not all of the insert day $as_of"
+[ "$(ch "$a" "SELECT min(insert_day), max(insert_day) FROM bigbrotr.events")" = "$day$tab$day" ] || acc_fail "the events of A are not all of the insert day $as_of"
 
 # 2. A day that is not closed is refused. After it: the relay map with the aliases, and two exports.
 code=0; bb "$a" export --out exports/early > "$a/early.out" 2>&1 || code=$?
@@ -151,7 +151,7 @@ grep -qF "$as_of" "$a/early.out" || acc_fail "the refused export does not name $
 day_closed "$a" "$day" 4
 rebuild "$a" relay_day
 rebuilt() {  # every table that reads the relay map is right with its newest version
-  v=$(ch "$a" "SELECT max(version) FROM bigbrotr.relay_canon") && [ "$v" -gt 0 ] || return 1
+  v=$(ch "$a" "SELECT max(version) FROM bigbrotr.relay_of_url") && [ "$v" -gt 0 ] || return 1
   [ "$(pg "$a" "SELECT count(*) FILTER (WHERE state != 'ok' OR canon != $v), count(*) FILTER (WHERE tbl = 'relay_day') FROM derived
                 WHERE tbl IN ('relay_day', 'relay_kind_month', 'relay_span', 'replication', 'seen_only_here', 'replication_month', 'author_relay', 'relay_declared',
                   'relay_lag', 'overlap', 'coverage_span', 'coverage_month', 'relay_removal_month', 'arrival_spread', 'id_checks', 'deletion_compliance',
@@ -200,7 +200,7 @@ for t in $(jq -r '.tables | keys[]' "$ex/MANIFEST.json"); do
 done
 jq -r '.files[] | select(.rows != null) | "\(.path) \(.rows)"' "$ex/MANIFEST.json" > "$a/files.txt"
 while read -r p n; do check "$(dq -c "SELECT count(*) FROM read_parquet('$ex/$p')")" == "$n" "rows of $p in DuckDB against the manifest"; done < "$a/files.txt"
-check "$(duck "$ex" "SELECT count(*) FROM bb.event")" == "$(rows "$ex" events)" "rows of bb.event by views.sql in DuckDB"
+check "$(duck "$ex" "SELECT count(*) FROM bb.events")" == "$(rows "$ex" events)" "rows of bb.events by views.sql in DuckDB"
 
 # 4. The import into B, which holds two relays of A before it, one of them blocked.
 install import-b; b=$DIR
@@ -237,7 +237,7 @@ ch "$b" "SELECT lower(hex(id)), lower(hex(sig)) FROM bigbrotr.events FINAL" > "$
   || acc_fail "an event of B has no row with its id and signature in the files"
 # An import writes events, sightings and rows of the registry. The logs and kind_lists are written by maintain and migrate.
 other=$(ch "$b" "SELECT name FROM system.tables WHERE database = 'bigbrotr' AND storage_policy = 'record' AND name NOT IN ('events', 'sightings', 'imports',
-                   'relays', 'hosts', 'relay_state_log', 'relay_canon', 'config_log', 'kind_lists', 'headline_log', 'deletion_log', 'rank_runs', 'prune_log', 'prune_kept', 'prune_stats')")
+                   'relays', 'hosts', 'relay_state_log', 'relay_of_url', 'config_log', 'kind_lists', 'headline_log', 'deletion_log', 'rank_runs', 'prune_log', 'prune_kept', 'prune_stats')")
 echo "$other" | grep -qx sessions || acc_fail "B has no record table sessions: nothing shows that the import wrote no other table"
 for t in $other; do check "$(ch "$b" "SELECT count() FROM bigbrotr.\`$t\`")" == 0 "rows that the import wrote into $t"; done
 
@@ -322,7 +322,7 @@ want = sorted((u, before[u][1], folder[u][0]) for u in folder if u in before and
 got = sorted((c.get("url"), c.get("state_here"), c.get("state_folder")) for c in report.get("conflicts") or [])
 if want != got:
     bad.append("conflicts of the report: %s, want %s" % (got, want))
-if not any(u == blocked and here == "blocked" for u, here, _ in want):
+if not any(u == blocked and here == "excluded" for u, here, _ in want):
     bad.append("the blocked relay %s is no conflict: the folder has it as %s" % (blocked, folder.get(blocked)))
 print("import: registry: %d addresses in the folder, %d held by B before, %d conflicts, %d aliases" % (
     len(folder), sum(u in before for u in folder), len(want), sum(s == "alias" for s, _ in folder.values())))

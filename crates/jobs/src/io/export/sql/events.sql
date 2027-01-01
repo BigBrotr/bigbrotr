@@ -14,7 +14,7 @@ WITH
   named AS (
     SELECT pubkey, created_at AS asked, t[1] AS tag, t[2] AS target
     FROM events ARRAY JOIN tags AS t
-    WHERE kind = 5 AND ins <= {as_of:UInt16}
+    WHERE kind = 5 AND insert_day <= {as_of:UInt16}
       AND pubkey BETWEEN unhex({author_from:String}) AND unhex({author_to:String}))
 SELECT
   k1, k2, k3, k4,
@@ -30,7 +30,7 @@ SELECT
   lower(hex(e.sig)) AS sig,
   toString(e.level) AS level,
   e.content_len AS received_bytes,
-  toDate(e.ins) AS insert_day,
+  toDate(e.insert_day) AS insert_day,
   CAST(e.kind != 5 AND (e.pubkey, e.id) IN (
     SELECT pubkey, toFixedString(unhex(if(match(target, '^[0-9a-f]{64}$'), target, repeat('0', 64))), 32) AS id
     FROM named
@@ -51,7 +51,7 @@ SELECT
     SELECT v.pubkey, v.id
     FROM own AS v
     INNER JOIN (SELECT pubkey, max(created_at) AS asked FROM events
-                WHERE kind = 62 AND ins <= {as_of:UInt16}
+                WHERE kind = 62 AND insert_day <= {as_of:UInt16}
                   AND pubkey BETWEEN unhex({author_from:String}) AND unhex({author_to:String})
                   AND pubkey IN (SELECT pubkey FROM own)
                   AND arrayExists(t -> t[1] = 'relay' AND t[2] = 'ALL_RELAYS', tags)

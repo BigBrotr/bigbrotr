@@ -664,7 +664,7 @@
       "properties": {
         "copies_without_event": {
           "title": "Copies without event",
-          "description": "Event keys `(created_at, id)` of `presence_changes` with no row in `events`.",
+          "description": "Event keys `(created_at, id)` of `copy_changes` with no row in `events`.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -678,7 +678,7 @@
         },
         "identity_sequences_behind_data": {
           "title": "Identity sequences behind data",
-          "description": "PostgreSQL sequences whose next value gives an id that ClickHouse already holds: `relay` against `relays.id`, `import_id` against `imports.id`, `presence_changes.import_id` and the runs that `prune --import` removed, `rank_run` against `rank_runs.run`.",
+          "description": "PostgreSQL sequences whose next value gives an id that ClickHouse already holds: `relay` against `relays.id`, `import_id` against `imports.id`, `copy_changes.import_id` and the runs that `prune --import` removed, `rank_run` against `rank_runs.run`.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -692,7 +692,7 @@
         },
         "relays_missing_in_clickhouse": {
           "title": "Relays missing in ClickHouse",
-          "description": "Relays that a `presence_changes` or `readings` row names and the ClickHouse table `relays` does not hold.",
+          "description": "Relays that a `copy_changes` or `readings` row names and the ClickHouse table `relays` does not hold.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -837,11 +837,6 @@
           "description": "The program has no login for the engine that holds it, so nobody asked.",
           "type": "string",
           "const": "no_login"
-        },
-        {
-          "description": "Every kind of the filter is one that a public installation shows only with a token.",
-          "type": "string",
-          "const": "restricted_kind"
         },
         {
           "description": "A scan found the event: it reads the body only.",

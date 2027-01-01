@@ -74,7 +74,7 @@ async fn plant(db: &TempDb, fault: &str, relays: &[RelayId]) {
     match fault {
         "copy with no event" => ch
             .query(&format!(
-                "INSERT INTO presence_changes {COPY} \
+                "INSERT INTO copy_changes {COPY} \
                  VALUES (1700000000, unhex(repeat('ab', 32)), ?, 'req', now64(3), 20797, 1)"
             ))
             .bind(relay)
@@ -83,7 +83,7 @@ async fn plant(db: &TempDb, fault: &str, relays: &[RelayId]) {
             .unwrap(),
         "event with no copy" => ch
             .query(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                  VALUES (1, unhex(repeat('01', 32)), 1700000000, unhex(repeat('cd', 32)), unhex(repeat('00', 64)), \
                  [], '', 0, 'meta', 20797)",
             )
@@ -109,7 +109,7 @@ async fn plant(db: &TempDb, fault: &str, relays: &[RelayId]) {
             heard(db, only, W_MS).await;
         }
         "sequence below the maximum id" => {
-            pg.execute("SELECT setval('relay_id_seq', 1, false)", &[])
+            pg.execute("SELECT setval('relay_url_id_seq', 1, false)", &[])
                 .await
                 .unwrap();
         }
@@ -127,7 +127,7 @@ async fn finds_seeded_faults() {
     let events = synthetic(20);
     let db = TempDb::new().await;
     record(&db, &events).await;
-    let sql = "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+    let sql = "INSERT INTO relay_url (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
                VALUES ('import:x', 1, 'import', 'dormant', now(), now(), 'import:1') \
                RETURNING id, nextval('import_id')";
     let placeholder = db.postgres().query_one(sql, &[]).await.unwrap();
@@ -271,7 +271,7 @@ async fn epoch_during_the_run_is_no_fault() {
     assert_eq!(after.data.unwrap().events, 25);
 }
 
-/// Epoch 2 of `events`, served by `relay`, whose `events` step is committed and whose `presence_changes` step is not: a
+/// Epoch 2 of `events`, served by `relay`, whose `events` step is committed and whose `copy_changes` step is not: a
 /// constraint that no copy meets fails the copies insert, as the writer is between the two steps. Its
 /// `epoch_journal` row stays. The constraint goes with `release`; the same epoch can then be sent again.
 async fn half_written(db: &TempDb, writer: &mut Writer, events: &[Event], relay: RelayId) -> Epoch {
@@ -301,7 +301,7 @@ async fn half_written_at(
         .await
         .unwrap();
     db.clickhouse()
-        .query("ALTER TABLE presence_changes ADD CONSTRAINT held CHECK relay = 0")
+        .query("ALTER TABLE copy_changes ADD CONSTRAINT held CHECK relay_url_id = 0")
         .execute()
         .await
         .unwrap();
@@ -311,7 +311,7 @@ async fn half_written_at(
 
 async fn release(db: &TempDb) {
     db.clickhouse()
-        .query("ALTER TABLE presence_changes DROP CONSTRAINT held")
+        .query("ALTER TABLE copy_changes DROP CONSTRAINT held")
         .execute()
         .await
         .unwrap();
@@ -449,7 +449,7 @@ async fn epoch_between_its_steps_is_no_fault() {
     // The body of the planted copy, as a writer whose events step ends while doctor reads.
     db.clickhouse()
         .query(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              VALUES (1, unhex(repeat('01', 32)), 1700000000, unhex(repeat('ab', 32)), unhex(repeat('00', 64)), \
              [], '', 0, 'meta', 20797)",
         )
@@ -481,8 +481,8 @@ async fn epoch_between_its_steps_is_no_fault() {
 
 /// The row of live on `relay` up to `until_ms`, as the `readings` step of an epoch writes it.
 async fn heard(db: &TempDb, relay: RelayId, until_ms: i64) {
-    let sql = "INSERT INTO readings (relay, started_at, method, access, ended_at) \
-               SELECT ?, fromUnixTimestamp64Milli(?), 'live', 'anon', fromUnixTimestamp64Milli(?)";
+    let sql = "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, ended_at) \
+               SELECT ?, fromUnixTimestamp64Milli(?), 'live', false, fromUnixTimestamp64Milli(?)";
     let row = db.clickhouse().query(sql).bind(relay.0);
     row.bind(until_ms - 60_000)
         .bind(until_ms)
@@ -646,10 +646,10 @@ async fn epoch_in_flight_past_the_wait_is_exit_1() {
     assert_eq!(report.exit_code(), 3);
 }
 
-/// The rows of `events` and `presence_changes`, each once: a start leaves a second copy until a merge (docs/spec/flow.md#doubt).
+/// The rows of `events` and `copy_changes`, each once: a start leaves a second copy until a merge (docs/spec/flow.md#doubt).
 async fn data_counts(db: &TempDb) -> (u64, u64) {
     db.clickhouse()
-        .query("SELECT assumeNotNull((SELECT count() FROM events FINAL)), assumeNotNull((SELECT count() FROM presence_changes FINAL))")
+        .query("SELECT assumeNotNull((SELECT count() FROM events FINAL)), assumeNotNull((SELECT count() FROM copy_changes FINAL))")
         .fetch_one()
         .await
         .unwrap()
@@ -769,40 +769,40 @@ pub(super) async fn doctor_on(db: &TempDb, today: Day, full: bool) -> (u8, Docto
     (OpsReport::Doctor(Box::new(doc.clone())).exit_code(), doc)
 }
 
-/// A copy of the key `(1700000000, byte × 32)` with no body, on the insert day `ins`.
-async fn lone_copy(db: &TempDb, ins: Day, byte: u8) {
+/// A copy of the key `(1700000000, byte × 32)` with no body, on the insert day `insert_day`.
+async fn lone_copy(db: &TempDb, insert_day: Day, byte: u8) {
     db.clickhouse()
         .query(&format!(
-            "INSERT INTO presence_changes {COPY} \
+            "INSERT INTO copy_changes {COPY} \
              VALUES (1700000000, unhex(repeat(?, 32)), 1, 'req', now64(3), ?, 1)"
         ))
         .bind(format!("{byte:02x}"))
-        .bind(ins)
+        .bind(insert_day)
         .execute()
         .await
         .unwrap();
 }
 
-/// A body of the key `(1700000000, byte × 32)` on the insert day `ins`.
-async fn body(db: &TempDb, ins: Day, byte: u8) {
+/// A body of the key `(1700000000, byte × 32)` on the insert day `insert_day`.
+async fn body(db: &TempDb, insert_day: Day, byte: u8) {
     db.clickhouse()
         .query(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              VALUES (1, unhex(repeat('01', 32)), 1700000000, unhex(repeat(?, 32)), unhex(repeat('00', 64)), \
              [], '', 0, 'meta', ?)",
         )
         .bind(format!("{byte:02x}"))
-        .bind(ins)
+        .bind(insert_day)
         .execute()
         .await
         .unwrap();
 }
 
-/// The rows of `invariant_day`: `(ins, name, value)`, in order.
+/// The rows of `invariant_day`: `(insert_day, name, value)`, in order.
 async fn stored_rows(db: &TempDb) -> Vec<(Day, String, i64)> {
     db.postgres()
         .query(
-            "SELECT ins, name, value FROM invariant_day ORDER BY ins, name",
+            "SELECT insert_day, name, value FROM invariant_day ORDER BY insert_day, name",
             &[],
         )
         .await
@@ -821,16 +821,16 @@ async fn check(db: &TempDb, day: Day) {
         (
             Invariant::CopiesWithoutEvent,
             format!(
-                "SELECT count() FROM (SELECT created_at, id FROM presence_changes GROUP BY created_at, id HAVING min(insert_day) = {day}) \
+                "SELECT count() FROM (SELECT created_at, id FROM copy_changes GROUP BY created_at, id HAVING min(insert_day) = {day}) \
                  WHERE (created_at, id) NOT IN (SELECT created_at, id FROM events)"
             ),
         ),
         (
             Invariant::EventsWithoutCopy,
             format!(
-                "SELECT uniqExact(created_at, id) FROM events WHERE ins = {day} AND NOT {off} \
-                   AND (created_at, id) NOT IN (SELECT created_at, id FROM presence_changes) \
-                   AND (ins, created_at, id) NOT IN (SELECT ins, created_at, id FROM prune_kept) \
+                "SELECT uniqExact(created_at, id) FROM events WHERE insert_day = {day} AND NOT {off} \
+                   AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes) \
+                   AND (insert_day, created_at, id) NOT IN (SELECT insert_day, created_at, id FROM prune_kept) \
                    AND _partition_id NOT IN (SELECT toString(arrayJoin(JSONExtract(arg, 'Array(UInt32)'))) \
                                              FROM prune_log FINAL WHERE what = 'provenance')"
             ),
@@ -859,26 +859,26 @@ pub(super) async fn check_closed(db: &TempDb, today: Day) -> Vec<Day> {
     days
 }
 
-/// An empty epoch of each lane of collect sealed on the insert day `ins`: their `batch` rows, `2 n` and `2 n + 1`.
-async fn batches_on(writers: &mut Lanes<Writer>, n: u64, ins: Day) {
-    batch_on(&mut writers.live, 2 * n, ins).await;
-    batch_on(&mut writers.bulk, 2 * n + 1, ins).await;
+/// An empty epoch of each lane of collect sealed on the insert day `insert_day`: their `batch` rows, `2 n` and `2 n + 1`.
+async fn batches_on(writers: &mut Lanes<Writer>, n: u64, insert_day: Day) {
+    batch_on(&mut writers.live, 2 * n, insert_day).await;
+    batch_on(&mut writers.bulk, 2 * n + 1, insert_day).await;
 }
 
-/// An empty epoch of a lane of collect sealed on the insert day `ins`: its `batch` row.
-async fn batch_on(writer: &mut Writer, number: u64, ins: Day) {
+/// An empty epoch of a lane of collect sealed on the insert day `insert_day`: its `batch` row.
+async fn batch_on(writer: &mut Writer, number: u64, insert_day: Day) {
     let mut epoch = bigbrotr_store::testkit::epoch(number);
-    let at = i64::from(ins) * DAY_MS + 1_000;
+    let at = i64::from(insert_day) * DAY_MS + 1_000;
     bigbrotr_store::testkit::seal(&mut epoch, at, at - 1_000);
     writer.commit(&epoch).await.unwrap();
 }
 
 /// Runs both chains of collect on new writers of `store` whose input is closed at once, with their clock at second 1 of
-/// the insert day `ins`: each seals one empty epoch on `ins`, acknowledges it and ends normally, which sets the
+/// the insert day `insert_day`: each seals one empty epoch on `insert_day`, acknowledges it and ends normally, which sets the
 /// clean-stop mark.
-async fn clean_end_on(store: &Store, ins: Day) {
+async fn clean_end_on(store: &Store, insert_day: Day) {
     let lock = store.collect_lock().await.unwrap();
-    let clock = Arc::new(Manual::new(i64::from(ins) * DAY_MS + 1_000));
+    let clock = Arc::new(Manual::new(i64::from(insert_day) * DAY_MS + 1_000));
     let inputs = || Inputs {
         clock: clock.clone(),
         ..Inputs::default()
@@ -894,7 +894,7 @@ async fn clean_end_on(store: &Store, ins: Day) {
     within("the chains end", chains).await.unwrap();
 }
 
-// Property: for collect, day d closes only at a `batch` row of each lane with `ins` > d or while the clean-stop mark is
+// Property: for collect, day d closes only at a `batch` row of each lane with `insert_day` > d or while the clean-stop mark is
 // set. Where collect never ran the mark is set, so the days of a finished import close as they end, and d is closed at
 // d + 1. With the mark false, d stays open while collect has no such row, with the collect lock held and with it free
 // (a writer dropped without its clean end), also with no `batch` row of collect at all; it closes at such a row, and a
@@ -918,7 +918,7 @@ async fn day_closure() {
     db.postgres()
         .batch_execute(
             "INSERT INTO job (name, state) VALUES ('import:1', 'done'); \
-             INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'import:1', now(), 20796, 1, 1)",
+             INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES (1, 'import:1', now(), 20796, 1, 1)",
         )
         .await
         .unwrap();
@@ -982,7 +982,7 @@ async fn day_closure() {
     db.postgres()
         .batch_execute(
             "INSERT INTO job (name, state) VALUES ('import:7', 'running'); \
-             INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (100, 'import:7', now(), 20798, 1, 1)",
+             INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES (100, 'import:7', now(), 20798, 1, 1)",
         )
         .await
         .unwrap();
@@ -1063,10 +1063,10 @@ async fn day_closure() {
     assert!(stored_rows(&db).await.iter().all(|row| row.0 == D));
 }
 
-/// Epoch `number` with a copy of each of `events` from `relay`, sealed at second 1 of the insert day `ins`.
-fn epoch_on(number: u64, events: &[Event], relay: RelayId, ins: Day) -> Epoch {
+/// Epoch `number` with a copy of each of `events` from `relay`, sealed at second 1 of the insert day `insert_day`.
+fn epoch_on(number: u64, events: &[Event], relay: RelayId, insert_day: Day) -> Epoch {
     let mut epoch = bigbrotr_store::testkit::epoch(number);
-    let at = i64::from(ins) * DAY_MS + 1_000;
+    let at = i64::from(insert_day) * DAY_MS + 1_000;
     for (i, e) in events.iter().enumerate() {
         epoch.push(
             copy(e, relay, at - 500 + i64::try_from(i).unwrap()),
@@ -1096,7 +1096,7 @@ async fn collect_holders(db: &TempDb) -> Vec<i32> {
 // Property (fault injection): a live collect without its lock sessions keeps the day of its sealed epoch open. The
 // live writer acknowledged an epoch of day D; it seals one more on D; the backends of both lanes end and PostgreSQL
 // refuses their connections, so that epoch fails and the lock is free: D stays open. Connections allowed again, the
-// same writer takes the lock again and writes that epoch with `ins` D, then one of D + 1: D closes, its check is
+// same writer takes the lock again and writes that epoch with `insert_day` D, then one of D + 1: D closes, its check is
 // stored, and the stored check equals `doctor --full`. Under the rule of a free lock D would close before the epoch
 // landed. Source of truth: docs/spec/statistics.md#clean-stop, `pg_terminate_backend` and `ALLOW_CONNECTIONS` set here,
 // the rows counted with SQL.
@@ -1171,7 +1171,7 @@ async fn lost_session_keeps_day_open() {
 }
 
 // Property: a cut epoch keeps its day open. A writer of collect wrote the `events` step of an epoch of D and was
-// dropped before its `presence_changes` step (a constraint refuses them): its journal row stays, the lock is free and D stays
+// dropped before its `copy_changes` step (a constraint refuses them): its journal row stays, the lock is free and D stays
 // open. A new writer completes the journal and commits a batch of D + 1: D closes, and its stored check has
 // `events_without_copy` 0. Source of truth: docs/spec/statistics.md#clean-stop ("after an unclean stop the first
 // batch of the next start, which first writes the journaled copies"), the `epoch_journal` rows and the record
@@ -1188,7 +1188,7 @@ async fn journal_keeps_day_open() {
         .unwrap();
     batches_on(&mut writers, 1, D).await;
     db.clickhouse()
-        .query("ALTER TABLE presence_changes ADD CONSTRAINT held CHECK relay = 0")
+        .query("ALTER TABLE copy_changes ADD CONSTRAINT held CHECK relay_url_id = 0")
         .execute()
         .await
         .unwrap();
@@ -1511,7 +1511,7 @@ async fn stored_invariants() {
         invariant_day::put(
             db.postgres(),
             &Check {
-                ins: today,
+                insert_day: today,
                 name,
                 value: 0,
                 checked_at: SystemTime::now(),
@@ -1660,7 +1660,7 @@ async fn provenance_off_days_left_out() {
         .await
         .into_iter()
         .filter(|(_, name, _)| name == "events_without_copy")
-        .map(|(ins, _, value)| (ins, value))
+        .map(|(insert_day, _, value)| (insert_day, value))
         .collect();
     assert_eq!(stored, vec![(D, 1), (D + 1, 0), (D + 2, 1)]);
     let (exit, doc) = doctor_on(&db, today, false).await;
@@ -1729,7 +1729,7 @@ pub(crate) async fn break_a_part(db: &TempDb, table: &str) -> String {
 // Property: a broken part of a record table set aside by the engine counts in `detached_parts`, a problem with its
 // finding, and exit 3; a broken part of `tags`, a locator rebuilt from the record, and a part that a user detached do
 // not count. maintain's door to `RecordPartBroken`, `doctor::broken_parts`, gives the same count: 1 for a broken part
-// of a `presence_changes` partition, 2 with one of `events` beside it; a user without the grant on `system.detached_parts`
+// of a `copy_changes` partition, 2 with one of `events` beside it; a user without the grant on `system.detached_parts`
 // gets the engine's `ACCESS_DENIED`, never 0. Source of truth: the parts cut here on the engine's disk, and the reason
 // the engine gives for each in `system.detached_parts`, read as the admin user.
 #[tokio::test]
@@ -1764,7 +1764,7 @@ async fn detached_record_part() {
     assert_eq!(broken_parts(db.store()).await.unwrap(), 0);
 
     assert!(
-        break_a_part(&db, "presence_changes")
+        break_a_part(&db, "copy_changes")
             .await
             .starts_with("broken")
     );
@@ -1931,7 +1931,7 @@ async fn uncovered_part_range() {
         heard_at(&db, relays[0], feb + s).await;
     }
     snapshot(&db).await;
-    for table in ["events", "presence_changes", "readings"] {
+    for table in ["events", "copy_changes", "readings"] {
         ch.query(&format!("OPTIMIZE TABLE {table} FINAL"))
             .execute()
             .await
@@ -1971,11 +1971,10 @@ async fn uncovered_part_range() {
     assert_eq!(uncovered(&doc), 1);
 
     // A month that comes back after the prune and is then lost: the prune came before this snapshot, so it counts.
-    let again =
-        "INSERT INTO presence_changes (created_at, id, relay) SELECT ?, unhex(repeat('aa', 32)), 1";
+    let again = "INSERT INTO copy_changes (created_at, id, relay_url_id) SELECT ?, unhex(repeat('aa', 32)), 1";
     ch.query(again).bind(nov.start_s()).execute().await.unwrap();
     snapshot(&db).await;
-    ch.query("ALTER TABLE presence_changes DROP PARTITION ID '202411'")
+    ch.query("ALTER TABLE copy_changes DROP PARTITION ID '202411'")
         .execute()
         .await
         .unwrap();
@@ -1986,7 +1985,7 @@ async fn uncovered_part_range() {
 // Property: a prune by kind empties each part of the record that held only that kind, and the merge then drops it: no
 // range is uncovered, with a daily snapshot from before the prune and with one from between the prune and the merge.
 // The other partitions keep their ranges, so a part lost there is still a problem (exit 3). Source of truth: the
-// `system.parts` rows after the merge (none of `events` and `presence_changes`), the part of `readings` dropped here
+// `system.parts` rows after the merge (none of `events` and `copy_changes`), the part of `readings` dropped here
 // by hand, and docs/spec/data.md#postgresql (`part_snapshot`).
 #[tokio::test]
 async fn an_emptied_part_is_not_lost() {
@@ -2008,10 +2007,10 @@ async fn an_emptied_part_is_not_lost() {
         if again {
             compact::snapshot(db.store()).await.unwrap();
         }
-        let sql = "SELECT count(*) FROM part_snapshot WHERE tbl IN ('events', 'presence_changes')";
+        let sql = "SELECT count(*) FROM part_snapshot WHERE tbl IN ('events', 'copy_changes')";
         let named: i64 = db.postgres().query_one(sql, &[]).await.unwrap().get(0);
         assert_eq!(named, 0, "{again}");
-        for table in ["events", "presence_changes"] {
+        for table in ["events", "copy_changes"] {
             db.clickhouse()
                 .query(&format!("OPTIMIZE TABLE {table} FINAL"))
                 .execute()
@@ -2022,7 +2021,7 @@ async fn an_emptied_part_is_not_lost() {
             .clickhouse()
             .query(
                 "SELECT count() FROM system.parts WHERE database = currentDatabase() AND active AND rows > 0 \
-                 AND table IN ('events', 'presence_changes')",
+                 AND table IN ('events', 'copy_changes')",
             )
             .fetch_one()
             .await
@@ -2127,7 +2126,7 @@ async fn check_limits(db: &TempDb, n: usize) -> Vec<(String, String)> {
 
 /// A read of a record check in `system.query_log`: the count of the rows of its parts, or a read of the faults.
 const CHECK_READ: &str = "(startsWith(query, 'SELECT toUInt16(bitAnd(') \
-     OR startsWith(query, 'SELECT created_at, id FROM presence_changes WHERE') \
+     OR startsWith(query, 'SELECT created_at, id FROM copy_changes WHERE') \
      OR startsWith(query, 'SELECT DISTINCT created_at, id FROM events WHERE'))";
 /// The kind of a `CHECK_READ`: "parts" or "doctor".
 const READ_KIND: &str = "if(startsWith(query, 'SELECT toUInt16'), 'parts', 'doctor')";
@@ -2220,7 +2219,7 @@ async fn keyed(db: &TempDb, n: u64, relays: &[RelayId], (per_s, first): (u64, &s
         .join(", ");
     let ch = db.clickhouse();
     ch.query(&format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
          SELECT 1, unhex(repeat('01', 32)), 1700000000 + intDiv(k, {per_s}), {id}, unhex(repeat('00', 64)), [], '', \
          0, 'meta', {D} FROM (SELECT number AS k, {h} FROM numbers(1, {n}))"
     ))
@@ -2228,7 +2227,7 @@ async fn keyed(db: &TempDb, n: u64, relays: &[RelayId], (per_s, first): (u64, &s
     .await
     .unwrap();
     ch.query(&format!(
-        "INSERT INTO presence_changes {COPY} \
+        "INSERT INTO copy_changes {COPY} \
          SELECT 1700000000 + intDiv(k, {per_s}), {id}, [{relays}][number % {per} + 1], 'req', now64(3), {D}, 1 \
          FROM (SELECT number, intDiv(number, {per}) AS k, {h} FROM numbers({n} * {per}))"
     ))
@@ -2360,7 +2359,7 @@ async fn epochs_between_the_parts_are_no_fault() {
                 "SELECT query_kind = 'Insert', toUnixTimestamp64Micro(query_start_time_microseconds), \
                  toUnixTimestamp64Micro(event_time_microseconds) FROM system.query_log \
                  WHERE current_database = ? AND type = 'QueryFinish' \
-                   AND (has(tables, concat(current_database, '.presence_changes')) AND query_kind = 'Insert' OR {CHECK_READ})"
+                   AND (has(tables, concat(current_database, '.copy_changes')) AND query_kind = 'Insert' OR {CHECK_READ})"
             ),
             // The counts of the two checks, 4 parts of copies and 2 of events, the second reads of the faults.
             2 * 4 + 4 + 2 + 2,
@@ -2440,11 +2439,11 @@ async fn open_day(db: &TempDb, epochs: u64, per: u64) {
             "INSERT INTO by_arrival SELECT epoch, left(id, 8), 1, created_at, left(pubkey, 4) FROM ({rows})"
         ),
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT 1, pubkey, created_at, id, unhex(repeat('00', 64)), [], '', 0, 'meta', {D} FROM ({rows})"
         ),
         format!(
-            "INSERT INTO presence_changes {COPY} \
+            "INSERT INTO copy_changes {COPY} \
              SELECT created_at, id, 1, 'req', fromUnixTimestamp64Milli(epoch), {D}, 1 FROM ({rows})"
         ),
     ] {
@@ -2497,7 +2496,7 @@ async fn lose(db: &TempDb, table: &str, k: u64) {
         .unwrap();
 }
 
-/// The rows of `events`, `presence_changes` and `by_arrival` that the statements of doctor read in `db` since the last call:
+/// The rows of `events`, `copy_changes` and `by_arrival` that the statements of doctor read in `db` since the last call:
 /// their sum, and whether each one ran in the CPU share of the reads with a bound of its own.
 async fn rows_read(db: &TempDb, since: &mut i64) -> (u64, bool) {
     let log: Vec<(i64, u64, u8)> = db
@@ -2506,7 +2505,7 @@ async fn rows_read(db: &TempDb, since: &mut i64) -> (u64, bool) {
                 "SELECT toUnixTimestamp64Micro(event_time_microseconds), read_rows, \
                    Settings['workload'] = 'reads_operator' AND Settings['max_rows_to_read'] != '' FROM system.query_log \
                  WHERE current_database = ? AND type != 'QueryStart' AND query_kind = 'Select' \
-                   AND hasAny(tables, arrayMap(t -> concat(current_database, '.', t), ['events', 'presence_changes', 'by_arrival'])) \
+                   AND hasAny(tables, arrayMap(t -> concat(current_database, '.', t), ['events', 'copy_changes', 'by_arrival'])) \
                    AND toUnixTimestamp64Micro(event_time_microseconds) > {since} ORDER BY 1"
             ),
             3 * 16,
@@ -2560,7 +2559,7 @@ async fn open_day_is_bounded() {
             .await
             .unwrap();
         lose(&db, "events", newest[0]).await;
-        lose(&db, "presence_changes", newest[1]).await;
+        lose(&db, "copy_changes", newest[1]).await;
         let doc = bounded(&db, ROWS, false).await;
         assert_eq!(record_checks(&doc), (1, 1));
         assert!(!doc.ok);
@@ -2577,7 +2576,7 @@ async fn open_day_is_bounded() {
 async fn finds_a_missing_copy_with_full() {
     let db = TempDb::new().await;
     open_day(&db, 1_000, 60).await;
-    lose(&db, "presence_changes", 998 * 60 + 7).await;
+    lose(&db, "copy_changes", 998 * 60 + 7).await;
     let doc = bounded(&db, 20_000, false).await;
     assert_eq!(record_checks(&doc), (0, 0));
     assert_eq!(doc.invariants_part.map(|p| p.epochs), Some(1_000));
@@ -2599,17 +2598,17 @@ async fn a_sample_keeps_the_rule_of_the_checks() {
     let db = TempDb::new().await;
     open_day(&db, 1_000, 30).await;
     let newest = 999 * 30;
-    lose(&db, "presence_changes", newest).await;
+    lose(&db, "copy_changes", newest).await;
     assert_eq!(record_checks(&bounded(&db, 20_000, false).await), (0, 1));
     db.clickhouse()
         .query(&format!(
-            "INSERT INTO prune_kept SELECT ins, created_at, id FROM events WHERE id = SHA256(concat('open', '{newest}'))"
+            "INSERT INTO prune_kept SELECT insert_day, created_at, id FROM events WHERE id = SHA256(concat('open', '{newest}'))"
         ))
         .execute()
         .await
         .unwrap();
     assert_eq!(record_checks(&bounded(&db, 20_000, false).await), (0, 0));
-    lose(&db, "presence_changes", newest + 1).await;
+    lose(&db, "copy_changes", newest + 1).await;
     assert_eq!(record_checks(&bounded(&db, 20_000, false).await), (0, 1));
     config_start(&db, i64::from(D) * DAY_MS, "off").await;
     assert_eq!(record_checks(&bounded(&db, 20_000, false).await), (0, 0));
@@ -2619,7 +2618,7 @@ async fn a_sample_keeps_the_rule_of_the_checks() {
     open_day(&db, 1_000, 30).await;
     let mut entries = Vec::new();
     for k in [newest, newest + 1] {
-        lose(&db, "presence_changes", k).await;
+        lose(&db, "copy_changes", k).await;
         let (created_at, keys): (u64, String) = db
             .clickhouse()
             .query(&format!(
@@ -2754,7 +2753,7 @@ async fn truth(db: &TempDb) -> (u64, Vec<String>) {
         .clickhouse()
         .query(
             "SELECT DISTINCT lower(hex(id)) FROM events \
-             WHERE (created_at, id) NOT IN (SELECT created_at, id FROM presence_changes)",
+             WHERE (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes)",
         )
         .fetch_all::<String>()
         .await
@@ -2792,7 +2791,7 @@ async fn truth(db: &TempDb) -> (u64, Vec<String>) {
 async fn journal_rows(db: &TempDb) -> Vec<(i64, i32, i32, Vec<u8>)> {
     db.postgres()
         .query(
-            "SELECT epoch, ins, n, rows FROM epoch_journal ORDER BY epoch",
+            "SELECT epoch, insert_day, n, rows FROM epoch_journal ORDER BY epoch",
             &[],
         )
         .await
@@ -2823,7 +2822,7 @@ async fn doctor_as(
 // epoch: doctor as `collect` (the user of `docker compose run --rm collect doctor`), with the lock free, counts 0,
 // gives one `warning` per row that names the epoch and the k copies, one of the unclean stop, no problem, and exits
 // 0; a second row gives a second warning. The document validates against the committed schema with the severity
-// `warning`. Doctor writes nothing: the journal rows and the rows of `events` and `presence_changes` are the same after it.
+// `warning`. Doctor writes nothing: the journal rows and the rows of `events` and `copy_changes` are the same after it.
 // Source of truth: the epochs held here between their two steps, `truth` (SQL over events, copies and
 // epoch_journal), and crates/store/schemas/doctor-1.json.
 #[tokio::test]
@@ -2914,7 +2913,7 @@ async fn what_live_sends_again_is_no_fault() {
         db.clickhouse().query(&sql).execute().await.unwrap();
     };
     gone("events", &events[20..25]).await;
-    gone("presence_changes", &events[25..]).await;
+    gone("copy_changes", &events[25..]).await;
 
     let (report, _) = doctor(&db).await;
     assert_eq!(counts(&report), Invariants::default().list().to_vec());
@@ -2929,11 +2928,11 @@ async fn what_live_sends_again_is_no_fault() {
 }
 
 /// The journal of `epoch` with `entries`, as its writer writes it.
-async fn put_journal(db: &TempDb, epoch: i64, ins: u16, entries: &[Entry]) {
+async fn put_journal(db: &TempDb, epoch: i64, insert_day: u16, entries: &[Entry]) {
     let mut client = pg_session(db).await;
     let journal = Journal {
         epoch: u64::try_from(epoch).unwrap(),
-        ins,
+        insert_day,
         entries: entries.to_vec(),
     };
     let held = epoch_journal::write(&mut client, &journal).await.unwrap();
@@ -2947,9 +2946,9 @@ fn entry(created_at: u64, id: [u8; 32], relay: RelayId, noticed_at: i64) -> Entr
         pubkey: [1; 32],
         created_at,
         id,
-        relay: relay.0,
+        relay_url_id: relay.0,
         method: 1,
-        access: 1,
+        with_login: false,
         noticed_at,
         level: 30,
     }
@@ -2982,7 +2981,7 @@ async fn journal_row_hides_only_its_cut_bodies() {
             ..entry(1_700_000_000, [0xe2; 32], relays[0], W_MS)
         },
         Entry {
-            access: 2,
+            with_login: true,
             ..entry(1_700_000_000, [0xe2; 32], relays[0], W_MS)
         },
         entry(1_700_000_000, [0xe3; 32], relays[1], W_MS),
@@ -3117,16 +3116,16 @@ async fn start_between_the_reads_is_no_fault() {
     for e in &row.entries {
         db.clickhouse()
             .query(
-                "INSERT INTO presence_changes (created_at, id, relay, method, access, noticed_at, insert_day, kind) \
+                "INSERT INTO copy_changes (created_at, id, relay_url_id, method, with_login, noticed_at, insert_day, kind) \
                  VALUES (?, unhex(?), ?, ?, ?, fromUnixTimestamp64Milli(?), ?, ?)",
             )
             .bind(e.created_at)
             .bind(hex::encode(e.id))
-            .bind(e.relay)
+            .bind(e.relay_url_id)
             .bind(e.method)
-            .bind(e.access)
+            .bind(e.with_login)
             .bind(e.noticed_at)
-            .bind(row.ins)
+            .bind(row.insert_day)
             .bind(e.kind)
             .execute()
             .await
@@ -3165,7 +3164,7 @@ pub(crate) fn import_id(db: &TempDb, run: u16, token: &str) -> String {
     format!("import:{}:{run}:1:{token}", db.name())
 }
 
-/// An insert of `ch` into `presence_changes` with the query id `id` whose client died: the engine goes on with it
+/// An insert of `ch` into `copy_changes` with the query id `id` whose client died: the engine goes on with it
 /// (docs/spec/data.md#writer-stopped). 5 rows of the relay 99 from the second `created_at` on land at once, then empty
 /// blocks keep it running for 1,800 s, as long as `within` waits, so only the test ends it.
 pub(crate) async fn insert_of_a_dead_client(
@@ -3178,7 +3177,7 @@ pub(crate) async fn insert_of_a_dead_client(
         let id = id.to_owned();
         async move {
             ch.query(&format!(
-                "INSERT INTO presence_changes {COPY} \
+                "INSERT INTO copy_changes {COPY} \
                  SELECT ? + number, SHA256(toString(number)), 99, 'req', now64(3), 20797, 1 FROM numbers(180000) \
                  WHERE number < 10 OR sleepEachRow(0.01) != 0"
             ))
@@ -3196,7 +3195,7 @@ pub(crate) async fn insert_of_a_dead_client(
     within("the first block of the insert lands", async {
         while db
             .clickhouse()
-            .query("SELECT count() FROM presence_changes WHERE relay = 99")
+            .query("SELECT count() FROM copy_changes WHERE relay_url_id = 99")
             .fetch_one::<u64>()
             .await
             .unwrap()
@@ -3296,7 +3295,7 @@ async fn waits_for_a_running_chain_insert() {
         let id = id.clone();
         async move {
             ch.query(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                  SELECT 1, SHA256('author'), 1700000000 + number, SHA256(toString(number)), \
                  toFixedString('', 64), [], '', 0, 'meta', 20796 FROM numbers(180000) \
                  WHERE number < 10 OR sleepEachRow(0.01) != 0",

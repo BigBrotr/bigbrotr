@@ -149,7 +149,7 @@ async fn records(
     let mut room = 0;
     let read = reader.ask(async |core, budget| {
         room = seat.room();
-        core.served_ids(filter, &reader.party, room, budget).await
+        core.served_ids(filter, room, budget).await
     });
     let (ids, open) = read.await.map_err(|e| reason(&e))?;
     if ids.len() <= room {
@@ -159,12 +159,12 @@ async fn records(
     if room < cap {
         return Err(Refused::Memory { room }.into());
     }
-    let count = reader.ask(async |core, budget| {
-        match core.served_count(filter, &reader.party, budget).await {
+    let count = reader.ask(
+        async |core, budget| match core.served_count(filter, budget).await {
             Err(ReadError::QueryTooBroad { .. }) => Ok(None),
             count => count.map(|n| Some(n.count)),
-        }
-    });
+        },
+    );
     let (count, _) = count.await.map_err(|e| reason(&e))?;
     Err(match count {
         Some(count) => Refused::Records {

@@ -1,6 +1,5 @@
-//! NIP-42 (docs/spec/api.md#archive-relay): a connection proves the keys of its user. One that a line of the tokens file
-//! names opens a `private` installation as that token; each one is a party of its own events
-//! (docs/spec/api.md#restricted-events).
+//! NIP-42 (docs/spec/api.md#archive-relay): a connection proves a key of its user. One that a line of the tokens file names
+//! reads as that token, which opens a `private` installation.
 
 use bigbrotr_core::{Event, PubKey, verify};
 use bigbrotr_net::auth::KIND;
@@ -10,8 +9,6 @@ use crate::http::App;
 
 /// How far `created_at` of an answer may be from now, in seconds (NIP-42).
 const NEAR_S: u64 = 600;
-/// The most keys that one connection proves: each is a condition of its reads (start value).
-const KEYS: usize = 10;
 
 /// The text that a client signs, new for each connection.
 pub(super) fn challenge() -> String {
@@ -58,18 +55,14 @@ pub(super) fn proved(
     Ok(event.pubkey)
 }
 
-/// Counts `key`, which `proved` has given, among those of `reader`. A listed key also opens its token. One that is not
-/// listed opens no `private` installation, and beside a token it is a party as any other. Only here serve says whether a
-/// key is listed, so nobody learns it of a key that is not theirs.
+/// Lets `reader` read as the token of `key`, which `proved` has given. A key that no line names opens no `private`
+/// installation, and changes nothing where the reader is known. Only here serve says whether a key is listed, so nobody
+/// learns it of a key that is not theirs.
 pub(super) fn add(reader: &mut Reader, key: PubKey) -> Result<(), String> {
     let ticket = reader.app.access.ticket_of(&key);
     if ticket.is_none() && reader.is_known().is_err() {
         return Err("restricted: the operator of this relay has not listed this key".to_owned());
     }
-    if !reader.party.has(&key) && reader.party.len() >= KEYS {
-        return Err(format!("blocked: a connection proves at most {KEYS} keys"));
-    }
-    reader.party = reader.party.with(key);
     reader.ticket = ticket.or(reader.ticket.take());
     Ok(())
 }

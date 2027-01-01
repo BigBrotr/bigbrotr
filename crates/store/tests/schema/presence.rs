@@ -16,29 +16,29 @@ use crate::fixture::{
 };
 
 /// What one event is at one instant on the relays that a line names: the relay, the word, its reason or its cause, and the
-/// hour of `absent_as_of`.
+/// hour of `not_found_at`.
 type Case = (&'static str, i64, &'static [&'static str]);
 
 /// The whole answer for E1 after all that happened.
 const LAST: &[&str] = &[
-    "announced announced - -",
-    "crowded unknown not_provable -",
-    "cut unknown not_asked -",
-    "early unknown not_asked -",
-    "heard unknown not_asked -",
-    "import absent unexplained 6",
-    "import-late served - -",
-    "import-read absent - 1",
-    "kinds unknown not_asked -",
-    "live absent unexplained 12",
-    "login served - -",
-    "main absent - 2",
-    "never absent - 3",
-    "off unknown not_provable -",
-    "refused unknown refused -",
-    "twin served - -",
-    "unserved unknown not_provable -",
-    "unserved-later absent - 2",
+    "announced id_only - -",
+    "crowded not_checked not_provable -",
+    "cut not_checked not_asked -",
+    "early not_checked not_asked -",
+    "heard not_checked not_asked -",
+    "import no_longer_found unexplained 6",
+    "import-late found - -",
+    "import-read not_found - 1",
+    "kinds not_checked not_asked -",
+    "live no_longer_found unexplained 12",
+    "login found - -",
+    "main not_found - 2",
+    "never not_found - 3",
+    "off not_checked not_provable -",
+    "refused not_checked refused -",
+    "twin found - -",
+    "unserved not_checked not_provable -",
+    "unserved-later not_found - 2",
 ];
 
 const CASES: &[Case] = &[
@@ -47,56 +47,59 @@ const CASES: &[Case] = &[
         E1,
         h(2, 0) - 1,
         &[
-            "import served - -",
-            "import-read served - -",
-            "main served - -",
-            "never unknown not_asked -",
+            "import found - -",
+            "import-read found - -",
+            "main found - -",
+            "never not_checked not_asked -",
         ],
     ),
     (
         E1,
         h(2, 0),
         &[
-            "import-read absent - 1",
-            "main served - -",
-            "never absent - 1",
+            "import-read not_found - 1",
+            "main found - -",
+            "never not_found - 1",
         ],
     ),
-    (E1, h(3, 0), &["live served - -", "main absent - 2"]),
+    (E1, h(3, 0), &["live found - -", "main not_found - 2"]),
     (
         E1,
         h(5, 0) - 1,
-        &["live served - -", "never absent - 3", "twin served - -"],
+        &["live found - -", "never not_found - 3", "twin found - -"],
     ),
     (
         E1,
         h(5, 0),
         &[
-            "import served - -",
-            "live absent unexplained 5",
-            "twin absent unexplained 5",
+            "import found - -",
+            "live no_longer_found unexplained 5",
+            "twin no_longer_found unexplained 5",
         ],
     ),
     (
         E1,
         h(7, 0) - 1,
-        &["import absent unexplained 6", "twin absent unexplained 5"],
+        &[
+            "import no_longer_found unexplained 6",
+            "twin no_longer_found unexplained 5",
+        ],
     ),
-    (E1, h(7, 0), &["import-late served - -", "twin served - -"]),
-    (E1, h(9, 0), &["live served - -"]),
-    // Announced first, then served.
-    (E2, h(2, 0) - 1, &["announced announced - -"]),
-    (E2, h(2, 0), &["announced served - -"]),
+    (E1, h(7, 0), &["import-late found - -", "twin found - -"]),
+    (E1, h(9, 0), &["live found - -"]),
+    // Its id alone first, then the event.
+    (E2, h(2, 0) - 1, &["announced id_only - -"]),
+    (E2, h(2, 0), &["announced found - -"]),
     // After a login alone: a reading with none says nothing of it.
-    (E3, AT, &["live served - -", "never absent - 3"]),
-    // Of a restricted kind nobody says that it is not there.
+    (E3, AT, &["live found - -", "never not_found - 3"]),
+    // A direct message: an event like the others.
     (
         E4,
         AT,
         &[
-            "import unknown restricted_kind -",
-            "live served - -",
-            "never unknown restricted_kind -",
+            "import no_longer_found unexplained 6",
+            "live found - -",
+            "never not_found - 3",
         ],
     ),
     // The month that a prune removes still, and a copy that came on a later day.
@@ -104,78 +107,91 @@ const CASES: &[Case] = &[
         E5,
         h(50, 0) - 1,
         &[
-            "live unknown removed -",
-            "never unknown removed -",
-            "twin unknown removed -",
+            "live not_checked removed -",
+            "never not_checked removed -",
+            "twin not_checked removed -",
         ],
     ),
     (
         E5,
         h(50, 0),
         &[
-            "live unknown removed -",
-            "never unknown removed -",
-            "twin served - -",
+            "live not_checked removed -",
+            "never not_checked removed -",
+            "twin found - -",
         ],
     ),
-    (E6, AT, &["live served - -", "never unknown not_asked -"]),
+    (E6, AT, &["live found - -", "never not_checked not_asked -"]),
     // Through the alias address, until the relay was read by its other one.
-    (E7, h(2, 0), &["main served - -"]),
-    (E7, AT, &["main absent - 2", "never absent - 3"]),
+    (E7, h(2, 0), &["main found - -"]),
+    (E7, AT, &["main not_found - 2", "never not_found - 3"]),
     (
         E8,
         AT,
-        &["live absent - 11.5", "main absent - 2", "never absent - 3"],
+        &[
+            "live not_found - 11.5",
+            "main not_found - 2",
+            "never not_found - 3",
+        ],
     ),
     // Dated ahead of every reading, and there long before its date.
-    (AHEAD, AT, &["live unknown not_asked -", "never absent - 3"]),
+    (
+        AHEAD,
+        AT,
+        &["live not_checked not_asked -", "never not_found - 3"],
+    ),
     // A relay keeps the newest version alone, so its silence says nothing of an older one.
     (
         LIST_OLD,
         AT,
-        &["live absent superseded 5", "never unknown not_provable -"],
+        &[
+            "live no_longer_found superseded 5",
+            "never not_checked not_provable -",
+        ],
     ),
-    (LIST_NEW, AT, &["never absent - 3", "twin served - -"]),
-    (NOTE_OLD, AT, &["never unknown not_provable -"]),
-    (NOTE_NEW, AT, &["never absent - 3", "twin served - -"]),
-    (NOTE_OTHER, AT, &["never absent - 3"]),
-    (NOTE_ALONE, AT, &["never absent - 3"]),
+    (LIST_NEW, AT, &["never not_found - 3", "twin found - -"]),
+    (NOTE_OLD, AT, &["never not_checked not_provable -"]),
+    (NOTE_NEW, AT, &["never not_found - 3", "twin found - -"]),
+    (NOTE_OTHER, AT, &["never not_found - 3"]),
+    (NOTE_ALONE, AT, &["never not_found - 3"]),
     // Why it vanished. The author of LEFT named one of the two relays.
     (
         EXPIRED,
         AT,
-        &["live absent expired 5", "twin absent expired 6"],
+        &[
+            "live no_longer_found expired 5",
+            "twin no_longer_found expired 6",
+        ],
     ),
-    (DELETED, AT, &["live absent deleted 5"]),
+    (DELETED, AT, &["live no_longer_found deleted 5"]),
     (
         LEFT,
         AT,
-        &["announced absent unexplained 5", "live absent deleted 5"],
+        &[
+            "announced no_longer_found unexplained 5",
+            "live no_longer_found deleted 5",
+        ],
     ),
 ];
 
 /// A line for each relay of `from`, in the form of a `Case`, sorted.
 fn lines_of(from: &str) -> String {
     format!(
-        "SELECT concat(replaceRegexpOne(relay, '^wss://(.*)[.]example$', '\\\\1'), ' ', presence, ' ', coalesce(reason, cause, '-'), ' ', \
-         ifNull(toString((toUnixTimestamp64Milli(absent_as_of) - {S0}) / {HOUR}), '-')) AS line FROM bb.{from} ORDER BY line"
+        "SELECT concat(replaceRegexpOne(relay, '^wss://(.*)[.]example$', '\\\\1'), ' ', if(id_only, 'id_only', state), ' ', \
+         coalesce(reason, cause, '-'), ' ', ifNull(toString((toUnixTimestamp64Milli(not_found_at) - {S0}) / {HOUR}), '-')) AS line FROM bb.{from} ORDER BY line"
     )
 }
 
-/// The answer of `bb.presence_of`.
+/// The answer of `bb.copies_at`.
 async fn everywhere(db: &TempDb, id: &str, at: i64) -> Vec<String> {
     let at = format!("fromUnixTimestamp64Milli({at}, 'UTC')");
-    rows(
-        db,
-        &lines_of(&format!("presence_of(id = '{id}', at = {at})")),
-    )
-    .await
+    rows(db, &lines_of(&format!("copies_at(id = '{id}', at = {at})"))).await
 }
 
-/// The answer of `bb.presence` for the relay `host`.
+/// The answer of `bb.copy_at` for the relay `host`.
 async fn on(db: &TempDb, host: &str, id: &str, at: i64) -> Vec<String> {
     let at = format!("fromUnixTimestamp64Milli({at}, 'UTC')");
-    let one = format!("presence(relay = 'wss://{host}.example', id = '{id}', at = {at})");
+    let one = format!("copy_at(relay = 'wss://{host}.example', id = '{id}', at = {at})");
     rows(db, &lines_of(&one)).await
 }
 
@@ -184,7 +200,7 @@ async fn some_at_a_time<T>(asked: impl IntoIterator<Item = impl Future<Output = 
     stream::iter(asked).buffered(12).collect().await
 }
 
-/// Asks each case of `bb.presence_of`, and of `bb.presence` for the first relay that it names.
+/// Asks each case of `bb.copies_at`, and of `bb.copy_at` for the first relay that it names.
 async fn judge(db: &TempDb, t: &mut Cases, state: &str, cases: &[Case]) {
     let host = |line: &str| line.split(' ').next().unwrap().to_owned();
     let all = some_at_a_time(cases.iter().map(|&(id, at, _)| everywhere(db, id, at))).await;
@@ -202,20 +218,20 @@ async fn judge(db: &TempDb, t: &mut Cases, state: &str, cases: &[Case]) {
 
 /// The proof of a reading that got to its end, or did not.
 fn reading(
-    method: &str,
     (started_ms, ended_ms): (i64, i64),
-    (t_from, t_to, reached): (u64, u64, u64),
+    (from, to, read_back_to): (u64, u64, u64),
+    listed: &str,
     end: (&str, &str),
 ) -> String {
     let (outcome, reason) = end;
     format!(
-        r#"{{"reading":{{"method":"{method}","access":"anon","started_ms":{started_ms},"ended_ms":{ended_ms},"t_from":{t_from},"t_to":{t_to},"reached":{reached},"outcome":"{outcome}","reason":"{reason}"}}}}"#
+        r#"{{"reading":{{"with_login":false,"started_ms":{started_ms},"ended_ms":{ended_ms},"created_from":{from},"created_to":{to},"read_back_to":{read_back_to},"listed":{listed},"outcome":"{outcome}","reason":"{reason}"}}}}"#
     )
 }
 
-fn change(method: &str, access: &str, import_id: &str, noticed_ms: i64) -> String {
+fn change(method: &str, with_login: bool, import_id: &str, noticed_ms: i64) -> String {
     format!(
-        r#"{{"change":{{"method":"{method}","access":"{access}","import_id":{import_id},"noticed_ms":{noticed_ms}}}}}"#
+        r#"{{"change":{{"method":"{method}","with_login":{with_login},"import_id":{import_id},"noticed_ms":{noticed_ms}}}}}"#
     )
 }
 
@@ -224,42 +240,42 @@ fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
     let lines = |rows: &[&str]| rows.iter().map(|r| (*r).to_owned()).collect::<Vec<_>>();
     let proofs = [
         ("cut", "{}".to_owned()),
-        ("import", change("import", "anon", "1", h(6, 0))),
-        ("live", change("req", "anon", "null", h(12, 0))),
-        ("login", change("req", "auth", "null", F1 + 9_000)),
+        ("import", change("import", false, "1", h(6, 0))),
+        ("live", change("req", false, "null", h(12, 0))),
+        ("login", change("req", true, "null", F1 + 9_000)),
         (
             "never",
             reading(
-                "req",
                 (h(3, 0), h(4, 0)),
                 (0, 4_000_000_000, 0),
+                "null",
                 ("complete", ""),
             ),
         ),
         (
             "off",
             reading(
-                "req",
                 (h(119, 0), h(121, 0)),
                 (FROM, TO, FROM),
+                "null",
                 ("complete", ""),
             ),
         ),
         (
             "refused",
             reading(
-                "req",
                 (h(2, 0), h(3, 0)),
                 (0, TO, C1 + 500),
+                "null",
                 ("refused", "auth-required"),
             ),
         ),
         (
             "unserved",
             reading(
-                "neg",
                 (F1 + HOUR, F1 + 2 * HOUR),
                 (FROM, TO, FROM),
+                "1",
                 ("complete", ""),
             ),
         ),
@@ -270,14 +286,14 @@ fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
         .collect();
     let moves = |host: &str| {
         format!(
-            "SELECT toString(moves) FROM bigbrotr.event_presence(relay = 'wss://{host}.example', id = '{E1}', \
+            "SELECT toString(moves) FROM bigbrotr.event_copies(relay = 'wss://{host}.example', id = '{E1}', \
              at = fromUnixTimestamp64Milli({AT}, 'UTC'), event = (SELECT facts FROM bigbrotr.event_facts(id = '{E1}')))"
         )
     };
-    let coverage = |url: &str, method: &str, access: &str| {
+    let coverage = |url: &str, with_login: bool| {
         format!(
-            "SELECT concat(toString(toInt64(t_from) - {C1}), ' ', toString(toInt64(t_to) - {C1}), ' ', toString(kinds), ' ', \
-             toString(readings)) FROM bb.coverage(relay = '{url}', method = '{method}', access = '{access}') ORDER BY t_from"
+            "SELECT concat(toString(toInt64(created_from) - {C1}), ' ', toString(toInt64(created_to) - {C1}), ' ', toString(kinds), ' ', \
+             toString(readings)) FROM bb.coverage(relay = '{url}', with_login = {with_login}) ORDER BY created_from"
         )
     };
     let stretch = |from: u64, to: u64, kinds: &str, readings: u64| {
@@ -292,7 +308,7 @@ fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
     vec![
         (
             format!(
-                "SELECT proof FROM bb.presence_of(id = '{E1}', at = fromUnixTimestamp64Milli({AT}, 'UTC')) \
+                "SELECT proof FROM bb.copies_at(id = '{E1}', at = fromUnixTimestamp64Milli({AT}, 'UTC')) \
                  WHERE relay IN ({}) ORDER BY relay",
                 hosts.join(", ")
             ),
@@ -301,7 +317,7 @@ fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
         (
             moves("live"),
             vec![format!(
-                "[('appeared',{F1},'live'),('vanished',{},'unexplained'),('appeared',{},'req'),('vanished',{},'unexplained')]",
+                "[('found',{F1},'live'),('not_found',{},'unexplained'),('found_again',{},'req'),('not_found',{},'unexplained')]",
                 h(5, 0),
                 h(9, 0),
                 h(12, 0)
@@ -311,43 +327,43 @@ fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
         (
             moves("twin"),
             vec![format!(
-                "[('appeared',{},'req'),('vanished',{},'unexplained')]",
+                "[('found',{},'req'),('not_found',{},'unexplained')]",
                 F1 + 6_000,
                 h(5, 0)
             )],
         ),
         (
             format!(
-                "SELECT concat(relay, ' ', if(url = relay, '-', url), ' ', toString(seq), ' ', toString(change), ' ', method, ' ', \
-                 access, ' ', ifNull(toString(import_id), '-'), ' ', toString(toUnixTimestamp64Milli(noticed_at) - {S0}), ' ', \
-                 ifNull(toString(delay_ms), '-')) FROM bb.presence_changes_of(id = '{E1}') \
-                 WHERE relay IN ('wss://live.example', 'wss://twin.example', 'wss://import.example') ORDER BY relay, url, seq"
+                "SELECT concat(relay, ' ', if(url = relay, '-', url), ' ', toString(change_number), ' ', state, ' ', method, ' ', \
+                 toString(with_login), ' ', ifNull(toString(import_id), '-'), ' ', toString(toUnixTimestamp64Milli(noticed_at) - {S0}), ' ', \
+                 ifNull(toString(delay_ms), '-')) FROM bb.copy_changes_of(id = '{E1}') \
+                 WHERE relay IN ('wss://live.example', 'wss://twin.example', 'wss://import.example') ORDER BY relay, url, change_number"
             ),
             vec![
-                format!("wss://import.example - 0 appeared import anon 1 {} -", ms(F1 + 11_000)),
-                format!("wss://import.example - 1 vanished import anon 1 {} -", ms(h(6, 0))),
-                format!("wss://live.example - 0 appeared live anon - {} 100000", ms(F1)),
-                format!("wss://live.example - 1 vanished req anon - {} -", ms(h(5, 0))),
-                format!("wss://live.example - 2 appeared req anon - {} -", ms(h(9, 0))),
-                format!("wss://live.example - 3 vanished req anon - {} -", ms(h(12, 0))),
-                format!("wss://twin.example ws://twin.example 0 appeared req anon - {} -", ms(F1 + 7_000)),
-                format!("wss://twin.example ws://twin.example 1 vanished req anon - {} -", ms(h(5, 0))),
-                format!("wss://twin.example - 0 appeared req anon - {} -", ms(F1 + 6_000)),
+                format!("wss://import.example - 0 found import false 1 {} -", ms(F1 + 11_000)),
+                format!("wss://import.example - 1 not_found import false 1 {} -", ms(h(6, 0))),
+                format!("wss://live.example - 0 found live false - {} 100000", ms(F1)),
+                format!("wss://live.example - 1 not_found req false - {} -", ms(h(5, 0))),
+                format!("wss://live.example - 2 found_again req false - {} -", ms(h(9, 0))),
+                format!("wss://live.example - 3 not_found req false - {} -", ms(h(12, 0))),
+                format!("wss://twin.example ws://twin.example 0 found req false - {} -", ms(F1 + 7_000)),
+                format!("wss://twin.example ws://twin.example 1 not_found req false - {} -", ms(h(5, 0))),
+                format!("wss://twin.example - 0 found req false - {} -", ms(F1 + 6_000)),
             ],
         ),
         (
-            format!("SELECT ifNull(toString(delay_ms), 'none') FROM bb.presence_changes_of(id = '{E6}')"),
+            format!("SELECT ifNull(toString(delay_ms), 'none') FROM bb.copy_changes_of(id = '{E6}')"),
             lines(&["none"]),
         ),
         // The scan view has each change once, with its first day. The prune took one of E5.
         (
-            "SELECT concat(toString(count()), ' ', toString(countIf(change = 'vanished'))) FROM bb.presence_change".to_owned(),
+            "SELECT concat(toString(count()), ' ', toString(countIf(state = 'not_found'))) FROM bb.copy_changes".to_owned(),
             lines(if is_pruned { &["41 13"] } else { &["42 13"] }),
         ),
         (
             format!(
-                "SELECT concat(relay, ' ', toString(seq), ' ', toString(insert_day)) FROM bb.presence_change \
-                 WHERE id = '{E1}' AND url = 'wss://live.example' AND created_at = {C1} ORDER BY seq"
+                "SELECT concat(relay, ' ', toString(change_number), ' ', toString(insert_day)) FROM bb.copy_changes \
+                 WHERE id = '{E1}' AND url = 'wss://live.example' AND created_at = {C1} ORDER BY change_number"
             ),
             lines(&[
                 "wss://live.example 0 2026-11-01",
@@ -356,40 +372,39 @@ fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
                 "wss://live.example 3 2026-12-01",
             ]),
         ),
-        ("SELECT toString(count()) FROM bb.reading".to_owned(), lines(&["20"])),
+        ("SELECT toString(count()) FROM bb.readings".to_owned(), lines(&["20"])),
         (
             format!(
-                "SELECT concat(url, ' ', toString(relay_id), ' ', toString(method), ' ', toString(outcome), ' ', ifNull(reason, '-'), ' ', \
-                 ifNull(toString(toInt64(reached) - {C1}), '-'), ' ', toString((toUnixTimestamp64Milli(ended_at) - {S0}) / {HOUR})) \
-                 FROM bb.reading WHERE relay_id IN (7, 11, 19) ORDER BY relay_id"
+                "SELECT concat(url, ' ', toString(relay_url_id), ' ', looks_at, ' ', toString(outcome), ' ', ifNull(reason, '-'), ' ', \
+                 ifNull(toString(toInt64(read_back_to) - {C1}), '-'), ' ', toString((toUnixTimestamp64Milli(ended_at) - {S0}) / {HOUR})) \
+                 FROM bb.readings WHERE relay_url_id IN (7, 11, 19) ORDER BY relay_url_id"
             ),
             lines(&[
-                "wss://refused.example 7 req refused auth-required 500 3",
-                "wss://off.example 11 req complete - -1000 121",
+                "wss://refused.example 7 past refused auth-required 500 3",
+                "wss://off.example 11 past complete - -1000 121",
                 "wss://heard.example 19 live interrupted connection-lost - 1",
             ]),
         ),
-        (coverage("wss://live.example", "req", "anon"), vec![stretch(FROM, TO, every, 3)]),
+        (coverage("wss://live.example", false), vec![stretch(FROM, TO, every, 3)]),
         // By either address, and what one of them was asked is of the relay.
-        (coverage("wss://main.example", "req", "anon"), around.clone()),
-        (coverage("ws://main.example", "req", "anon"), around.clone()),
-        (coverage("wss://refused.example", "req", "anon"), vec![stretch(C1 + 500, TO, every, 1)]),
+        (coverage("wss://main.example", false), around.clone()),
+        (coverage("ws://main.example", false), around.clone()),
+        (coverage("wss://refused.example", false), vec![stretch(C1 + 500, TO, every, 1)]),
         (
-            coverage("wss://kinds.example", "req", "anon"),
+            coverage("wss://kinds.example", false),
             vec![stretch(FROM, TO, "[(0,0),(2,65535)]", 1)],
         ),
         // Nothing of the seconds after it began.
-        (coverage("wss://early.example", "req", "anon"), vec![stretch(FROM, C1 - 9, every, 1)]),
-        (coverage("wss://unserved.example", "neg", "anon"), around),
-        (coverage("wss://off.example", "req", "anon"), Vec::new()),
-        (coverage("wss://live.example", "live", "anon"), Vec::new()),
-        (coverage("wss://login.example", "req", "auth"), Vec::new()),
-        (coverage("wss://nowhere.example", "req", "anon"), Vec::new()),
+        (coverage("wss://early.example", false), vec![stretch(FROM, C1 - 9, every, 1)]),
+        (coverage("wss://unserved.example", false), around),
+        (coverage("wss://off.example", false), Vec::new()),
+        (coverage("wss://login.example", true), Vec::new()),
+        (coverage("wss://nowhere.example", false), Vec::new()),
         ("SELECT toString(off) FROM bigbrotr.off_days".to_owned(), lines(&["20793"])),
         // The prune ended before the second reading began, which so says all again.
         (
-            "SELECT concat(toString(t_from), ' ', toString(t_to), ' ', toString(readings)) \
-             FROM bb.coverage(relay = 'wss://never.example', method = 'req', access = 'anon') ORDER BY t_from"
+            "SELECT concat(toString(created_from), ' ', toString(created_to), ' ', toString(readings)) \
+             FROM bb.coverage(relay = 'wss://never.example', with_login = false) ORDER BY created_from"
                 .to_owned(),
             if is_pruned {
                 vec![format!("0 {second} 2")]
@@ -416,7 +431,7 @@ async fn each_question_has_its_answer_in_every_state() {
             "pruned" => {
                 for sql in [
                     format!(
-                        "DELETE FROM presence_changes WHERE created_at = {C5} AND insert_day <= {DEC}"
+                        "DELETE FROM copy_changes WHERE created_at = {C5} AND insert_day <= {DEC}"
                     ),
                     format!("DELETE FROM events WHERE created_at = {C5}"),
                     format!(
@@ -435,11 +450,11 @@ async fn each_question_has_its_answer_in_every_state() {
         // Before anything came, the three relays that collect read by then.
         t.eq(
             everywhere(&db, E1, F1 - 1).await,
-            ["early", "heard", "live"].map(|r| format!("{r} unknown not_asked -")),
+            ["early", "heard", "live"].map(|r| format!("{r} not_checked not_asked -")),
         );
         t.eq(
             on(&db, "unread", E1, AT).await,
-            ["unread unknown not_asked -"],
+            ["unread not_checked not_asked -"],
         );
         t.eq(on(&db, "nowhere", E1, AT).await, [""; 0]);
         let is_pruned = state == "pruned";
@@ -450,9 +465,9 @@ async fn each_question_has_its_answer_in_every_state() {
                 E5,
                 AT,
                 &[
-                    "live unknown removed -",
-                    "never absent - 3",
-                    "twin served - -",
+                    "live not_checked removed -",
+                    "never not_found - 3",
+                    "twin found - -",
                 ],
             ));
         }
@@ -519,11 +534,11 @@ async fn arrive(db: &TempDb, events: &[Pruned], seen: i64) {
     });
     for sql in [
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, content, content_len, level, ins) VALUES {bodies}"
+            "INSERT INTO events (kind, pubkey, created_at, id, content, content_len, level, insert_day) VALUES {bodies}"
         ),
         format!("INSERT INTO id_index VALUES {locators}"),
         format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) VALUES {changes}"
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) VALUES {changes}"
         ),
     ] {
         write(db, &sql).await;
@@ -533,8 +548,8 @@ async fn arrive(db: &TempDb, events: &[Pruned], seen: i64) {
 /// A complete reading of every kind and second by `relay`, that began at `at` ms and took a minute.
 fn read_all(relay: u32, at: i64) -> String {
     format!(
-        "INSERT INTO readings (relay, started_at, method, access, kinds, t_from, t_to, reached, ended_at, outcome, insert_day) \
-         SELECT {relay}, fromUnixTimestamp64Milli({at}), 'req', 'anon', [(0, 65535)], 0, {}, 0, \
+        "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome, insert_day) \
+         SELECT {relay}, fromUnixTimestamp64Milli({at}), 'past', false, [(0, 65535)], 0, {}, 0, \
            fromUnixTimestamp64Milli({at} + 60000), 'complete', {}",
         u64::MAX,
         at / 86_400_000
@@ -546,9 +561,9 @@ async fn words(db: &TempDb, events: &[Pruned]) -> BTreeMap<&'static str, Vec<Str
     let asked = events.iter().map(|&(name, ..)| async move {
         // 2100-01-01: after all
         let sql = format!(
-            "SELECT trim(concat(ifNull(reason, presence), ' ', JSONExtractRaw(proof, 'prune', 'id'), ' ', \
+            "SELECT trim(concat(ifNull(reason, state), ' ', JSONExtractRaw(proof, 'prune', 'id'), ' ', \
              JSONExtractString(proof, 'prune', 'what'))) \
-             FROM bb.presence_of(id = '{}', at = '2100-01-01 00:00:00.000') ORDER BY relay",
+             FROM bb.copies_at(id = '{}', at = '2100-01-01 00:00:00.000') ORDER BY relay",
             id_of(name)
         );
         (name, rows(db, &sql).await)
@@ -584,7 +599,7 @@ async fn what_a_prune_took_is_unknown_until_it_is_read_again() {
     ];
     write(
         &db,
-        "INSERT INTO relays (id, url, network, host) VALUES (1, 'wss://a.example', 'clearnet', 1), (2, 'wss://b.example', 'clearnet', 2)",
+        "INSERT INTO relay_urls (id, url, network, host) VALUES (1, 'wss://a.example', 'clearnet', 1), (2, 'wss://b.example', 'clearnet', 2)",
     )
     .await;
     arrive(&db, &events, F1).await;
@@ -594,7 +609,7 @@ async fn what_a_prune_took_is_unknown_until_it_is_read_again() {
     let both = |a: &str, b: &str| vec![a.to_owned(), b.to_owned()];
     let mut want: BTreeMap<_, _> = events
         .iter()
-        .map(|e| (e.0, both("served", "absent")))
+        .map(|e| (e.0, both("found", "not_found")))
         .collect();
     assert_eq!(words(&db, &events).await, want);
 
@@ -670,13 +685,13 @@ async fn what_a_prune_took_is_unknown_until_it_is_read_again() {
         (("author_at", PA, 1, second(4)), "removed 4 author"),
         (("author_after", PA, 1, second(4) + 1), "not_asked"),
     ] {
-        want.insert(event.0, both("served", elsewhere));
+        want.insert(event.0, both("found", elsewhere));
         events.push(event);
         sent.push(event);
     }
     arrive(&db, &sent, ended + 1).await;
     for (name, ..) in &sent {
-        want.get_mut(name).unwrap()[0] = "served".to_owned();
+        want.get_mut(name).unwrap()[0] = "found".to_owned();
     }
     assert_eq!(words(&db, &events).await, want);
 
@@ -687,7 +702,7 @@ async fn what_a_prune_took_is_unknown_until_it_is_read_again() {
         .iter_mut()
         .filter(|(name, _)| **name != "author_future")
     {
-        on[1] = "absent".to_owned();
+        on[1] = "not_found".to_owned();
     }
     assert_eq!(words(&db, &events).await, want);
 }
@@ -722,33 +737,33 @@ async fn an_answer_does_not_grow_with_what_stands_beside_it() {
         ids.extend(rows(&db, &format!("SELECT {}", id(n))).await);
     }
     for sql in [
-        "INSERT INTO relays (id, url, network, host) SELECT number + 1, concat('wss://r', toString(number + 1), '.example'), 'clearnet', number + 1 \
+        "INSERT INTO relay_urls (id, url, network, host) SELECT number + 1, concat('wss://r', toString(number + 1), '.example'), 'clearnet', number + 1 \
          FROM numbers(20001)"
             .to_owned(),
         // One second with 200,001 events of kind 30023, each with a `d` tag of its own, on 5 relays each.
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, insert_day) \
              SELECT 30023, unhex('{PA}'), {C1}, SHA256(toString(number)), [['d', toString(number)]], 1, 'full', 20758 FROM numbers(200001)"
         ),
         "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events".to_owned(),
         "INSERT INTO current SELECT kind, pubkey, tags[1][2], (created_at, bitNot(id)), 1 FROM events".to_owned(),
-        "INSERT INTO derived_state (tbl, done_ins, state, updated) VALUES ('current', 20758, 'ok', now64(3))".to_owned(),
+        "INSERT INTO derived_state (tbl, done_insert_day, state, updated) VALUES ('current', 20758, 'ok', now64(3))".to_owned(),
         format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
              SELECT {C1}, SHA256(toString(number % 200000)), 1 + intDiv(number, 200000), 'req', fromUnixTimestamp64Milli({F1}), 20758, 30023 \
              FROM numbers(1000000)"
         ),
         // The last event is on every relay but one, which was read, and one of them lost it.
         format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
              SELECT {C1}, SHA256('200000'), number + 1, 'req', fromUnixTimestamp64Milli({F1}), 20758, 30023 FROM numbers(20000)"
         ),
         format!(
-            "INSERT INTO presence_changes (created_at, id, relay, seq, method, noticed_at, insert_day, kind) \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, noticed_at, insert_day, kind) \
              VALUES ({C1}, SHA256('200000'), 20000, 1, 'req', fromUnixTimestamp64Milli({S0}), {DEC}, 30023)"
         ),
-        "INSERT INTO readings (relay, started_at, method, access, kinds, t_from, t_to, reached, ended_at, outcome, insert_day) \
-         SELECT if(number < 300000, 2, 7), toDateTime64('2026-11-02 00:00:00', 3, 'UTC') + number, 'req', 'anon', [(0, 65535)], 0, 1793577600, 0, \
+        "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome, insert_day) \
+         SELECT if(number < 300000, 2, 7), toDateTime64('2026-11-02 00:00:00', 3, 'UTC') + number, 'past', false, [(0, 65535)], 0, 1793577600, 0, \
            toDateTime64('2026-11-02 00:00:01', 3, 'UTC') + number, 'complete', 20759 + intDiv(number, 86400) FROM numbers(300001)"
             .to_owned(),
         read_all(20_001, S0),
@@ -757,31 +772,35 @@ async fn an_answer_does_not_grow_with_what_stands_beside_it() {
     }
     let of_one = |relay: u32, id: &str| {
         format!(
-            "SELECT concat(presence, ' ', ifNull(reason, '-')) FROM bb.presence(relay = 'wss://r{relay}.example', id = '{id}', {at})"
+            "SELECT concat(state, ' ', ifNull(reason, '-')) FROM bb.copy_at(relay = 'wss://r{relay}.example', id = '{id}', {at})"
         )
     };
     let (got, read) = cost(&db, &of_one(1, &ids[0]), "one").await;
-    assert_eq!(got, ["served -"]);
+    assert_eq!(got, ["found -"]);
     // the registry of 20,001 relays more than once, and some granules of the others
     assert!(read < 150_000, "one relay: {read} rows");
     let (got, read) = cost(&db, &of_one(7, &ids[0]), "missed").await;
-    assert_eq!(got, ["absent -"]);
+    assert_eq!(got, ["not_found -"]);
     assert!(read < 150_000, "a relay without it: {read} rows");
     let changes = format!(
-        "SELECT toString(count()) FROM bb.presence_changes_of(id = '{}')",
+        "SELECT toString(count()) FROM bb.copy_changes_of(id = '{}')",
         ids[0]
     );
     let (got, read) = cost(&db, &changes, "changes").await;
     assert_eq!(got, ["5"]);
     assert!(read < 100_000, "its changes: {read} rows");
     let everywhere = format!(
-        "SELECT concat(presence, ' ', ifNull(cause, '-'), ' ', toString(count())) AS line FROM bb.presence_of(id = '{}', {at}) \
+        "SELECT concat(state, ' ', ifNull(cause, '-'), ' ', toString(count())) AS line FROM bb.copies_at(id = '{}', {at}) \
          GROUP BY ALL ORDER BY line",
         ids[4]
     );
     assert_eq!(
         rows(&db, &everywhere).await,
-        ["absent - 1", "absent unexplained 1", "served - 19999"]
+        [
+            "found - 19999",
+            "no_longer_found unexplained 1",
+            "not_found - 1"
+        ]
     );
 
     for (n, what, arg) in [
@@ -800,7 +819,7 @@ async fn an_answer_does_not_grow_with_what_stands_beside_it() {
             &db,
             &format!(
                 "INSERT INTO prune_log SELECT {n}, toDateTime64('2099-01-01 00:00:00', 3, 'UTC'), '{what}', {arg}, \
-                 ['presence_changes'], 'done', 1, 1, toDateTime64('2099-01-01 00:00:00', 3, 'UTC')"
+                 ['copy_changes'], 'done', 1, 1, toDateTime64('2099-01-01 00:00:00', 3, 'UTC')"
             ),
         )
         .await;
@@ -824,9 +843,16 @@ async fn an_answer_does_not_grow_with_what_stands_beside_it() {
         async move { rows(db, &sql).await.concat() }
     }))
     .await;
-    let removed = "unknown removed";
+    let removed = "not_checked removed";
     assert_eq!(
         got,
-        [removed, removed, "absent -", "absent -", removed, removed]
+        [
+            removed,
+            removed,
+            "not_found -",
+            "not_found -",
+            removed,
+            removed
+        ]
     );
 }

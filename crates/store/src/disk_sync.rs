@@ -24,10 +24,10 @@ use crate::{Error, Store, ch_error};
 /// it merges with the first one, or is there twice in `checks`, `relay_state_log` and `rounds`.
 pub const SYNCED: [&str; 14] = [
     "events",
-    "presence_changes",
+    "copy_changes",
     "readings",
     "checks",
-    "relays",
+    "relay_urls",
     "hosts",
     "relay_state_log",
     "alias_tests",

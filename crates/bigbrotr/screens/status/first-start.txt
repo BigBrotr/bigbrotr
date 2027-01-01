@@ -15,5 +15,5 @@ setup     backup none · notify off · heartbeat off
           ranking off: set [rank] seeds, for example your own key
           how: https://bigbrotr.com/docs/0.3/setup
 try       bigbrotr relay list
-          bigbrotr sql "SELECT kind, count() FROM bb.event GROUP BY kind"
+          bigbrotr sql "SELECT kind, count() FROM bb.events GROUP BY kind"
           bigbrotr status --watch

@@ -19,14 +19,14 @@ async fn installed(now: i64) -> (TempDb, pages::Env) {
     record::pg(
         &db,
         &format!(
-            "INSERT INTO relay_status (relay, at, socket, attempts, next_attempt, last_error, refused_since, \
+            "INSERT INTO relay_status (relay_url_id, at, socket, attempts, next_attempt, last_error, refused_since, \
                refused_until, auth_required) \
              VALUES (1, now(), 'connected', 0, NULL, 'timeout', NULL, NULL, true), \
                     (2, now(), 'backoff', 14, to_timestamp({}), 'dns', NULL, NULL, false), \
                     (3, now(), 'refused', 1, NULL, 'http', to_timestamp({}), to_timestamp({}), false); \
-             UPDATE relay SET health = 'down' WHERE id = 2; \
-             UPDATE relay SET health_until = NULL WHERE id = 4; \
-             INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason) \
+             UPDATE relay_url SET health = 'down' WHERE id = 2; \
+             UPDATE relay_url SET health_until = NULL WHERE id = 4; \
+             INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, round_outcome, reason) \
              VALUES (2, to_timestamp({}), 'active', 'active', 'up', 'failed', 'round'), \
                     (2, to_timestamp({}), 'active', 'active', 'up', 'answered', 'round'), \
                     (2, to_timestamp({}), 'active', 'active', 'up', 'failed', 'round'), \
@@ -49,7 +49,7 @@ async fn installed(now: i64) -> (TempDb, pages::Env) {
 /// The URLs of the relays that `condition` of `relay_status` holds for, in id order.
 async fn holding(db: &TempDb, condition: &str) -> Vec<String> {
     let sql = format!(
-        "SELECT r.url FROM relay r JOIN relay_status s ON s.relay = r.id WHERE {condition} ORDER BY r.id"
+        "SELECT r.url FROM relay_url r JOIN relay_status s ON s.relay_url_id = r.id WHERE {condition} ORDER BY r.id"
     );
     let rows = db.postgres().query(&sql, &[]).await.unwrap();
     rows.iter().map(|r| r.get(0)).collect()
@@ -171,7 +171,7 @@ async fn list_has_one_filter_list() {
     let (db, env) = installed(record::now_ms()).await;
     record::pg(
         &db,
-        "UPDATE relay SET state = 'alias', alias_of = 1 WHERE id = 4",
+        "UPDATE relay_url SET state = 'alias', alias_of = 1 WHERE id = 4",
     )
     .await;
     assert_eq!(listed(&["--q", "R002"], &env), ["wss://r002.example"]);

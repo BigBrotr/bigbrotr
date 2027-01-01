@@ -793,7 +793,7 @@ fn a_cause_speaks_alone() {
             _ => {}
         }
         let start = Previous::restore(vec![Alert {
-            reading: Some(1),
+            last_count: Some(1),
             ..stored("InsertRejected", None, None, None)
         }]);
         let mut prev = start;
@@ -942,7 +942,7 @@ fn stored(
         resolved_at: resolved.map(at),
         notified_at: sent.map(|(t, _)| at(t)),
         notify_error: sent.and_then(|(_, e)| e.map(str::to_owned)),
-        reading: None,
+        last_count: None,
     }
 }
 
@@ -996,7 +996,7 @@ fn restore_takes_only_rules() {
     let with = |reading: Option<i64>, on: &str| {
         let mut rows = rows.clone();
         rows.push(Alert {
-            reading,
+            last_count: reading,
             ..stored(on, None, None, None)
         });
         Previous::restore(rows)
@@ -1037,7 +1037,7 @@ fn restore_takes_only_rules() {
                 .map(str::to_owned)
                 .or_else(|| (on == "InsertRejected").then(|| "v".to_owned()))
         );
-        assert_eq!(r.reading, Some(7), "{reading:?} on {on}");
+        assert_eq!(r.last_count, Some(7), "{reading:?} on {on}");
         // An old `governor` row gives no reading: the row keeps the last one, for the start after this tick.
         let stale = Inputs {
             rejected_total: None,
@@ -1045,7 +1045,7 @@ fn restore_takes_only_rules() {
         };
         let e = evaluate(&stale, &with(reading, on), NOW);
         assert_eq!(
-            row(&e.next, "InsertRejected").reading,
+            row(&e.next, "InsertRejected").last_count,
             reading.filter(|n| *n >= 0 && on == "InsertRejected"),
             "{reading:?} on {on}"
         );

@@ -165,13 +165,13 @@ impl Registered {
 
 /// The reason of the state of the relay row `r`: of the newest row of its log that changed the state.
 pub(crate) const STATE_REASON: &str = "SELECT g.reason FROM relay_state_log g \
-     WHERE g.relay = r.id AND g.from_state IS DISTINCT FROM g.to_state ORDER BY g.at DESC LIMIT 1";
+     WHERE g.relay_url_id = r.id AND g.from_state IS DISTINCT FROM g.to_state ORDER BY g.at DESC LIMIT 1";
 
 /// The first failed round of the relay `r` with no answered or `limited` one after it, and no `relay unblock`
 /// (`relay_state::UNBLOCKED`): a relay that a user takes back starts anew.
 const SILENT_SINCE: &str = "SELECT min(g.at) AS at FROM relay_state_log g \
-     WHERE g.relay = r.id AND g.round_outcome = 'failed' \
-       AND g.at > coalesce((SELECT max(x.at) FROM relay_state_log x WHERE x.relay = r.id \
+     WHERE g.relay_url_id = r.id AND g.round_outcome = 'failed' \
+       AND g.at > coalesce((SELECT max(x.at) FROM relay_state_log x WHERE x.relay_url_id = r.id \
                               AND (x.round_outcome IN ('answered', 'limited') OR x.reason = 'relay-unblock')), \
                            '-infinity')";
 
@@ -201,9 +201,9 @@ fn select(log: Log) -> String {
         "SELECT r.id, r.url, r.network, r.state, {}, {reason}, a.url, h.id, h.name, \
            r.discovered_at, r.discovered_source, s.socket, s.refused_until, s.refused_since, \
            s.seen_on_no_other, s.auth_required, r.health, coalesce(s.attempts, 0), s.next_attempt, s.last_error, {silent}, s.no_live, r.alias_at \
-         FROM relay r \
+         FROM relay_url r \
          JOIN host h ON h.id = r.host \
-         LEFT JOIN relay a ON a.id = r.alias_of AND r.state = 'alias' {} {of_log}",
+         LEFT JOIN relay_url a ON a.id = r.alias_of AND r.state = 'alias' {} {of_log}",
         health::word(),
         health::BESIDE,
     )
@@ -274,7 +274,7 @@ pub(super) async fn found(store: &Store, url: &str) -> Result<Option<Found>, Err
     let at = "find a relay of the registry";
     let row = store
         .postgres_run(Again::Always, |c| async move {
-            let sql = "SELECT id, url, host, state, network FROM relay WHERE url = $1 AND host IS NOT NULL";
+            let sql = "SELECT id, url, host, state, network FROM relay_url WHERE url = $1 AND host IS NOT NULL";
             c.query_opt(sql, &[&url]).await.map_err(pg_error(at))
         })
         .await?;
@@ -314,7 +314,7 @@ pub async fn silent(store: &Store, ids: &[RelayId]) -> Result<Vec<(RelayId, Heal
             let ids = ids.clone();
             async move {
                 let sql = format!(
-                    "SELECT r.id, r.health FROM relay r JOIN LATERAL ({SILENT_SINCE}) d ON d.at IS NOT NULL \
+                    "SELECT r.id, r.health FROM relay_url r JOIN LATERAL ({SILENT_SINCE}) d ON d.at IS NOT NULL \
                      WHERE r.id = ANY($1) AND r.state = 'active' ORDER BY r.id"
                 );
                 c.query(&sql, &[&ids]).await.map_err(pg_error(at))
@@ -364,7 +364,7 @@ fn registered(r: &PgRow, at: &str) -> Result<Registered, Error> {
 /// The `active` relays: those that collect asks where the file has no list.
 pub(super) async fn active(store: &Store) -> Result<usize, Error> {
     let at = "count the active relays";
-    let sql = "SELECT count(*) FROM relay WHERE state = 'active'";
+    let sql = "SELECT count(*) FROM relay_url WHERE state = 'active'";
     let n: i64 = store
         .postgres_run(Again::Always, |c| async move {
             c.query_one(sql, &[]).await.map_err(pg_error(at))
@@ -381,7 +381,7 @@ pub(super) async fn active_on(store: &Store, host: u32) -> Result<u64, Error> {
     let n: i64 = store
         .postgres_run(Again::Always, |c| async move {
             c.query_one(
-                "SELECT count(*) FROM relay WHERE host = $1 AND state = 'active'",
+                "SELECT count(*) FROM relay_url WHERE host = $1 AND state = 'active'",
                 &[&host],
             )
             .await

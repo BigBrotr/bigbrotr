@@ -32,8 +32,8 @@ connection, have a delay, and it is as right as the two clocks.
 
 ## What the relays do not show
 
-- **Private messages, gift wraps** and some other kinds are given only to their author or receiver. A relay with a million of
-  them answers a stranger as if it had none. These *restricted kinds* are in no count of relays, and never `absent`.
+- **Private messages, gift wraps** and some other kinds: many relays give them only to their author or receiver, and answer a
+  stranger as if they had none. "Not found" is then what the relay answered to this reader.
 - **Private messages and other events that are encrypted whole** are stored without their content, unless you ask for it. Who
   wrote to whom, and when, is in the open part of some of them, and that is stored. A list can have some encrypted items, as
   a list of mutes: it is stored as it came, and nobody here can read these items.

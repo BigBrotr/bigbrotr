@@ -13,7 +13,7 @@ LEFT JOIN (
   SELECT pubkey, 1 AS hit, min(first_ca) AS first_ca, sum(posts) AS posts, sum(replies) AS replies,
          sum(reactions_recd) AS reactions_recd, sum(reports_recd) AS reports_recd, sum(reports_sent) AS reports_sent
   FROM author_counts FINAL
-  WHERE ins <= {cut:UInt16} AND pubkey BETWEEN unhex({p:String}) AND unhex({q:String})
+  WHERE insert_day <= {cut:UInt16} AND pubkey BETWEEN unhex({p:String}) AND unhex({q:String})
     AND pubkey IN (SELECT pubkey FROM rank_nodes WHERE pubkey BETWEEN unhex({p:String}) AND unhex({q:String}))
   GROUP BY pubkey
 ) AS c ON c.pubkey = n.pubkey

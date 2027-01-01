@@ -354,7 +354,6 @@ fn names_of_the_vocabulary() {
         );
     }
     for (name, parent, new, old) in [
-        ("event", "", "insert_day", "ins"),
         ("event", "/marks", "deletion_requested", "deleted"),
         ("event", "/marks", "vanish_requested", "vanished"),
         ("event", "/presence", "gone", "stopped"),
@@ -785,7 +784,6 @@ fn no_value_absent_zero() {
                 "matching_at_most",
                 "not_found",
                 "relays",
-                "restricted",
                 "searched_from",
             ],
         ),
@@ -962,7 +960,6 @@ fn counts() -> PresenceCounts {
             not_asked: 1,
             refused: 1,
             not_provable: 0,
-            restricted_kind: 0,
             removed: 0,
         },
     }
@@ -1999,7 +1996,7 @@ const CHECKS_BEFORE: &[(&str, &str)] = &[
     ("next", "null|string"),
     ("cost", "object"),
     ("cost.ms", "integer"),
-    ("cost.rows", "integer|null"),
+    ("cost.rows", "integer"),
     ("plan", "string"),
     ("relay", "string"),
 ];

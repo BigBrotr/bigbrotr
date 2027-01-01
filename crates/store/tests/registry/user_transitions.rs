@@ -114,7 +114,7 @@ async fn add() {
         );
     }
     let known = relay(&pg, "wss://add.example.com/known", "active", "up").await;
-    let blocked = relay(&pg, "wss://add.example.com/blocked", "blocked", "unknown").await;
+    let blocked = relay(&pg, "wss://add.example.com/blocked", "excluded", "unknown").await;
     let before = registry(&pg).await;
     assert_eq!(
         co.relay_add(&url("wss://add.example.com/known"), &at)
@@ -131,7 +131,7 @@ async fn add() {
             .unwrap(),
         Added::Known {
             relay: id(blocked),
-            state: RelayState::Blocked
+            state: RelayState::Excluded
         }
     );
     assert_eq!(registry(&pg).await, before);
@@ -279,11 +279,11 @@ async fn block_and_unblock() {
     ] {
         assert_eq!(
             state_of(&pg, r).await,
-            ("blocked".to_owned(), "unknown".to_owned(), t(2_000), None)
+            ("excluded".to_owned(), "unknown".to_owned(), t(2_000), None)
         );
         assert_eq!(
             log_of(&pg, r).await,
-            [user_row(2_000, from, "blocked", "relay-block")]
+            [user_row(2_000, from, "excluded", "relay-block")]
         );
     }
     let before = registry(&pg).await;
@@ -291,7 +291,7 @@ async fn block_and_unblock() {
         co.relay_block(&url(active), &clock(2_100)).await.unwrap(),
         Blocked {
             relay: id(a),
-            was: Was::Relay(RelayState::Blocked)
+            was: Was::Relay(RelayState::Excluded)
         }
     );
     assert_eq!(registry(&pg).await, before);
@@ -319,8 +319,8 @@ async fn block_and_unblock() {
         assert_eq!(
             log_of(&pg, r).await,
             [
-                user_row(2_000, from, "blocked", "relay-block"),
-                user_row(3_000, Some("blocked"), word, "relay-unblock")
+                user_row(2_000, from, "excluded", "relay-block"),
+                user_row(3_000, Some("excluded"), word, "relay-unblock")
             ]
         );
     }
@@ -339,7 +339,7 @@ async fn block_and_unblock() {
         Unblocked::NoRelay
     );
     assert_eq!(registry(&pg).await, before);
-    for table in ["relay_state_log", "relays", "hosts"] {
+    for table in ["relay_state_log", "relay_urls", "hosts"] {
         let n = db
             .clickhouse()
             .query(&format!("SELECT count() FROM {table}"))
@@ -374,7 +374,7 @@ async fn two_changes_in_one_millisecond() {
         rows,
         wanted.map(|(ms, reason)| (after(ms), reason.to_owned()))
     );
-    let blocked = ("blocked".to_owned(), "unknown".to_owned(), after(2), None);
+    let blocked = ("excluded".to_owned(), "unknown".to_owned(), after(2), None);
     assert_eq!(state_of(&pg, r).await, blocked);
 }
 
@@ -526,7 +526,7 @@ async fn block_beside_a_judgement() {
     let at = clock(100);
     pg.batch_execute("BEGIN").await.unwrap();
     pg.execute(
-        "INSERT INTO relay_state_log (relay, at, to_state, reason) VALUES ($1, $2, 'active', 'held')",
+        "INSERT INTO relay_state_log (relay_url_id, at, to_state, reason) VALUES ($1, $2, 'active', 'held')",
         &[&r, &t(100)],
     )
     .await
@@ -548,10 +548,10 @@ async fn block_beside_a_judgement() {
         assert_eq!(blocked.unwrap().was, Was::Relay(RelayState::Active));
         assert_eq!(judged.unwrap(), [Judgement::Stale]);
     }
-    assert_eq!(state_of(&pg, r).await.0, "blocked");
+    assert_eq!(state_of(&pg, r).await.0, "excluded");
     assert_eq!(
         log_of(&pg, r).await,
-        [user_row(100, Some("active"), "blocked", "relay-block")]
+        [user_row(100, Some("active"), "excluded", "relay-block")]
     );
 
     // The judge holds the row first; the block's clock is before the judged time until the block waits.
@@ -560,7 +560,7 @@ async fn block_beside_a_judgement() {
     let at = clock(150);
     pg.batch_execute("BEGIN").await.unwrap();
     pg.execute(
-        "INSERT INTO relay_state_log (relay, at, to_state, reason) VALUES ($1, $2, 'active', 'held')",
+        "INSERT INTO relay_state_log (relay_url_id, at, to_state, reason) VALUES ($1, $2, 'active', 'held')",
         &[&s, &t(200)],
     )
     .await
@@ -588,7 +588,7 @@ async fn block_beside_a_judgement() {
     assert_eq!((logged[0].0, logged[0].2.as_str()), (t(200), "dormant"));
     assert_eq!(
         logged[1],
-        user_row(250, Some("dormant"), "blocked", "relay-block")
+        user_row(250, Some("dormant"), "excluded", "relay-block")
     );
 }
 
@@ -646,7 +646,7 @@ async fn hostile_and_restricted() {
     for u in [secret, fresh] {
         let kept: bool = pg
             .query_one(
-                "SELECT secret_path FROM relay WHERE url = $1",
+                "SELECT secret_path FROM relay_url WHERE url = $1",
                 &[&url(u).as_str()],
             )
             .await

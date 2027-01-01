@@ -3,10 +3,10 @@
 //! it on a server that runs. So a program finds the rights that the server started with, and refuses those of another
 //! build (`is_of_this_build`).
 
+use super::Machine;
 use super::fingerprint::{comment, quoted};
 use super::limits::Limits;
 use super::views::sha256;
-use super::{Machine, filled};
 use crate::client::Client;
 use crate::problem::grant_missing;
 use crate::{Error, ch_error};
@@ -22,7 +22,7 @@ const SHARES: [&str; 2] = ["CREATE RESOURCE ", "CREATE WORKLOAD "];
 
 /// Each statement of the file on one line, with `limits` and the SHA-256 of the password of each user, `hash`.
 pub(crate) fn statements(limits: &Limits, hash: impl Fn(&str) -> String) -> Vec<String> {
-    let mut text = limits.fill(&filled(ACCESS));
+    let mut text = limits.fill(ACCESS);
     for user in USERS {
         text = text.replace(&format!("{{ch_{user}}}"), &hash(user));
     }

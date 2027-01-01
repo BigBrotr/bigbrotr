@@ -15,7 +15,7 @@
 -- of those that a slice reads by its key are small: it reads the ones at its two ends whole, in each part.
 
 -- The body rows of the insert days of the pass, copied once, so that no slice reads events; and of the events that these
--- days touch the body rows of the days before them, with the key, the author and ins alone
+-- days touch the body rows of the days before them, with the key, the author and insert_day alone
 CREATE TABLE IF NOT EXISTS day_bodies (
   kind        UInt16                                       COMMENT 'Event kind.',
   pubkey      FixedString(32)                              COMMENT 'The author.',
@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS day_bodies (
   d           String                                       COMMENT 'Value of the first d tag, only for kinds 30000-39999; else empty.',
   facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the row; [] at meta, for the kinds of one-time keys, and when no table asks for them.',
   ver         UInt32                                       COMMENT 'Which row of a key counts: the one with the highest number, as in events.',
-  ins         UInt16                                       COMMENT 'Insert day of the row.'
+  insert_day  UInt16                                       COMMENT 'Insert day of the row.'
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS index_granularity = 1024, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
   min_parts_to_merge_at_once = 50;
 
@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS day_faults (
   created_at UInt64          COMMENT 'created_at of the event.',
   id         FixedString(32) COMMENT 'Event id.',
   has_body   UInt8           COMMENT '1: a body that no change of the days goes with; 0: a change with no body.',
-  ins        UInt16          COMMENT 'The first insert day of that row in the pass.'
+  insert_day UInt16          COMMENT 'The first insert day of that row in the pass.'
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS index_granularity = 1024, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
   min_parts_to_merge_at_once = 50;
 
@@ -73,9 +73,8 @@ CREATE TABLE IF NOT EXISTS author_kind (
   n         SimpleAggregateFunction(sum, UInt64) COMMENT 'Events.',
   first_ca  SimpleAggregateFunction(min, UInt64) COMMENT 'Smallest created_at.',
   last_ca   SimpleAggregateFunction(max, UInt64) COMMENT 'Largest created_at.',
-  first_ins SimpleAggregateFunction(min, UInt16) COMMENT 'Insert day on which this installation first stored such an event.',
-  restricted UInt8 MATERIALIZED kind IN ({restricted_kinds}) COMMENT '1: a restricted kind, which a reader without a token does not get.'
-) ENGINE = AggregatingMergeTree PARTITION BY restricted ORDER BY (pubkey, kind)
+  first_insert_day SimpleAggregateFunction(min, UInt16) COMMENT 'Insert day on which this installation first stored such an event.'
+) ENGINE = AggregatingMergeTree ORDER BY (pubkey, kind)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
@@ -114,10 +113,10 @@ CREATE TABLE IF NOT EXISTS list_versions (
   now        UInt8           COMMENT '1: the state with every version. 0: the state before the insert days of the step.',
   created_at UInt64          COMMENT 'created_at of the version.',
   id         FixedString(32) COMMENT 'Id of the version.',
-  ins        UInt16          COMMENT 'Insert day of the version.',
+  insert_day UInt16          COMMENT 'Insert day of the version.',
   tags_known UInt8           COMMENT '0: the version is stored at meta, so what it names is not known.',
   n          UInt32          COMMENT 'Place among the versions of the author that hold; from 2147483650, two apart: one that holds for no time.',
-  t_to       UInt64          COMMENT 'created_at of the next competing version of the author; 2^64 - 1: none.'
+  valid_to   UInt64          COMMENT 'created_at of the next competing version of the author; 2^64 - 1: none.'
 ) ENGINE = MergeTree ORDER BY (kind, author, now, n) SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 -- Which key an author named in a list, from when to when: one row per unbroken span of versions that name the key, and one
@@ -126,14 +125,14 @@ CREATE TABLE IF NOT EXISTS list_span (
   kind       UInt16          COMMENT 'Kind of the list: 3 follows, 10000 mutes.',
   target     FixedString(32) COMMENT 'A named key; 32 zero bytes: the row of a version itself.',
   author     FixedString(32) COMMENT 'The author of the list.',
-  t_from     UInt64          COMMENT 'created_at of the first version of the span.',
+  valid_from UInt64          COMMENT 'created_at of the first version of the span.',
   list       FixedString(32) COMMENT 'Id of that version.',
-  t_to       UInt64          COMMENT 'created_at of the first version after the span; 2^64 - 1: none, so the span is open. t_from: the version held for no time.',
-  ins        UInt16          COMMENT 'Insert day of the first version of the span.',
+  valid_to   UInt64          COMMENT 'created_at of the first version after the span; 2^64 - 1: none, so the span is open. valid_from: the version held for no time.',
+  insert_day UInt16          COMMENT 'Insert day of the first version of the span.',
   tags_known UInt8           COMMENT '0: the version is stored at meta, so the keys that it names are not known.',
   written    UInt16          COMMENT 'The last insert day of the step that wrote the row: of two rows of one span the newer one counts.',
-  gone       UInt8           COMMENT '1: no such span any more, because a late version moved its start.'
-) ENGINE = ReplacingMergeTree(written, gone) ORDER BY (kind, target, author, t_from, list)
+  is_void    UInt8           COMMENT '1: no such span any more, because a late version moved its start.'
+) ENGINE = ReplacingMergeTree(written, is_void) ORDER BY (kind, target, author, valid_from, list)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
@@ -141,26 +140,26 @@ CREATE TABLE IF NOT EXISTS write_relay_span (
   pubkey     FixedString(32)        COMMENT 'The author of the kind 10002 version.',
   url        String                 COMMENT 'A relay of the version, canonical by the URL rules; empty on the row of the version itself.',
   marker     LowCardinality(String) COMMENT 'read, write, empty for both and on the row of the version, or other: a text that NIP-65 does not know, no declaration for writing.',
-  t_from     UInt64                 COMMENT 'created_at of the version.',
+  valid_from UInt64                 COMMENT 'created_at of the version.',
   list       FixedString(32)        COMMENT 'Id of the version.',
-  t_to       UInt64                 COMMENT 'created_at of the next competing version of the author; 2^64 - 1: none.',
+  valid_to   UInt64                 COMMENT 'created_at of the next competing version of the author; 2^64 - 1: none.',
   tags_known UInt8                  COMMENT '0: the version is stored at meta, so its relays are not known.',
-  ins        UInt16                 COMMENT 'Insert day of the version.'
-) ENGINE = ReplacingMergeTree ORDER BY (pubkey, url, marker, t_from, list)
+  insert_day UInt16                 COMMENT 'Insert day of the version.'
+) ENGINE = ReplacingMergeTree ORDER BY (pubkey, url, marker, valid_from, list)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
 -- What the author document and the NIP-85 assertions count per key: one row per key and insert day
 CREATE TABLE IF NOT EXISTS author_counts (
   pubkey         FixedString(32) COMMENT 'The key.',
-  ins            UInt16 COMMENT 'Insert day.',
-  first_ca       UInt64 COMMENT 'Smallest created_at of the new events of the key, those of one_time_kinds and of the restricted kinds left out; 18446744073709551615: none.',
+  insert_day     UInt16 COMMENT 'Insert day.',
+  first_ca       UInt64 COMMENT 'Smallest created_at of the new events of the key, those of one_time_kinds left out; 18446744073709551615: none.',
   posts          UInt64 COMMENT 'New kind 1 events of the key that are no reply.',
   replies        UInt64 COMMENT 'New kind 1 events of the key that are a reply.',
   reactions_recd UInt64 COMMENT 'New kind 7 events of other authors whose last p tag is the key.',
   reports_recd   UInt64 COMMENT 'New kind 1984 events of other authors that name the key.',
   reports_sent   UInt64 COMMENT 'New kind 1984 events of the key.'
-) ENGINE = ReplacingMergeTree ORDER BY (pubkey, ins)
+) ENGINE = ReplacingMergeTree ORDER BY (pubkey, insert_day)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 

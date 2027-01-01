@@ -87,9 +87,9 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
             ],
         ],
     );
-    let blocked = of(RelayState::Blocked, None);
-    if style.detail || blocked > 0 {
-        s.row("blocked", &[vec![relays(style, blocked)]]);
+    let excluded = of(RelayState::Excluded, None);
+    if style.detail || excluded > 0 {
+        s.row("excluded", &[vec![relays(style, excluded)]]);
     }
     if !style.detail {
         publications(&mut s, doc, style);
@@ -426,7 +426,7 @@ pub(super) mod tests {
                 pair(RelayState::Active, Health::Up, 1_829),
                 pair(RelayState::Active, Health::Unknown, 9),
                 pair(RelayState::Alias, Health::Unknown, 5_232),
-                pair(RelayState::Blocked, Health::Unknown, 3),
+                pair(RelayState::Excluded, Health::Unknown, 3),
                 pair(RelayState::Dormant, Health::Down, 16_904),
             ],
             active: Active {

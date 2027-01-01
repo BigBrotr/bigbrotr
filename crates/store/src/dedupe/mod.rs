@@ -25,7 +25,7 @@ pub enum Seen {
     /// signature that passed the full check; `None` for an id that a read of the record gave, whose first copy gets the
     /// full check and sets it.
     Known { sig8: Option<[u8; 8]> },
-    // docs/spec/data.md#events, "`ins` of a stored id".
+    // docs/spec/data.md#events, "`insert_day` of a stored id".
     /// The map lacks the id: a read of the record decides. A live copy waits for none: it goes to the chain as `Unsure`,
     /// which asks the record before the epoch.
     Unsure,

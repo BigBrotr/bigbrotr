@@ -46,8 +46,8 @@ pub(crate) async fn rebuild(db: &TempDb, locators: &[Locator]) {
     rebuild_day(db, locators, INS).await;
 }
 
-pub(crate) async fn rebuild_day(db: &TempDb, locators: &[Locator], ins: i32) {
-    testkit::locate(db.store(), locators, &format!("ins = {ins}")).await;
+pub(crate) async fn rebuild_day(db: &TempDb, locators: &[Locator], insert_day: i32) {
+    testkit::locate(db.store(), locators, &format!("insert_day = {insert_day}")).await;
 }
 
 pub(crate) const ALL: [Locator; 4] = [
@@ -57,13 +57,13 @@ pub(crate) const ALL: [Locator; 4] = [
     Locator::ByAuthor,
 ];
 
-/// A migrated test database whose relay map loads: the dictionary `canon` logs in as `canon_loader`
+/// A migrated test database whose relay map loads: the dictionary `relay_of_url_now` logs in as `canon_loader`
 /// (docs/spec/security.md#secrets), made here as the store tests make it, with `SELECT` on the map of this database.
 pub(crate) async fn database() -> TempDb {
     let db = TempDb::new().await;
     for sql in [
         "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
-        format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
+        format!("GRANT SELECT ON {}.relay_of_url TO canon_loader", db.name()),
     ] {
         run(&db, &sql).await;
     }
@@ -146,7 +146,7 @@ pub(crate) async fn anonymous(db: &TempDb) -> Query {
     let time = format!("ALTER USER {user} MODIFY SETTINGS max_execution_time = 3600");
     run(db, &time).await;
     let q = query_on(db, db.store_as(&user).await).await;
-    q.anonymous(&query(db).await)
+    q.anonymous()
 }
 
 async fn open(db: &TempDb, collect: Collect, kinds: KindPolicy) -> Query {
@@ -183,7 +183,7 @@ pub(crate) async fn bodies(db: &TempDb, salt: &str, n: u64, [kind, author, at, t
     run(
         db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT {kind}, {author}, {at}, SHA256(concat('{salt}', toString(number))), unhex(repeat('00', 64)), \
              {tags}, 'x', 1, 'full', {INS} FROM numbers({n})"
         ),
@@ -235,8 +235,8 @@ pub(crate) async fn done(db: &TempDb, table: &str, done: impl Display, state: &s
     run(
         db,
         &format!(
-            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
-             SELECT '{table}', {done}, 1, max(version), [], '{state}', now64(3) FROM relay_canon"
+            "INSERT INTO derived_state (tbl, done_insert_day, epoch, map_version, kept_months, state, updated) \
+             SELECT '{table}', {done}, 1, max(version), [], '{state}', now64(3) FROM relay_of_url"
         ),
     )
     .await;
@@ -467,12 +467,12 @@ pub(crate) fn quiet(i: usize) -> String {
 /// each second event; 2 parts a table.
 pub(crate) async fn relay_month() -> TempDb {
     let db = database().await;
-    for table in ["events", "presence_changes"] {
+    for table in ["events", "copy_changes"] {
         run(&db, &format!("SYSTEM STOP MERGES {table}")).await;
     }
     run(
         &db,
-        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+        "INSERT INTO relay_urls (id, url, network, host, discovered_at, discovered_source) VALUES \
          (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')",
     )
     .await;
@@ -488,7 +488,7 @@ pub(crate) async fn relay_month() -> TempDb {
         run(
             &db,
             &format!(
-                "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
+                "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
                  SELECT created_at, id, \
                  arrayJoin(arrayConcat([if(intDiv(created_at, 2) % 2 = 0, 1, 9)], range(2, 9))), 'live', 0, \
                  fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events \
@@ -516,7 +516,7 @@ pub(crate) async fn counted(
 ) -> Option<u64> {
     let by_prefix = cond.replace("'), pubkey)", "'), substring(pubkey, 1, 8))");
     let seen =
-        relays.map(|r| format!("id IN (SELECT id FROM presence_changes WHERE relay IN ({r}))"));
+        relays.map(|r| format!("id IN (SELECT id FROM copy_changes WHERE relay_url_id IN ({r}))"));
     let (key, cond) = match (basis, seen) {
         (CountBasis::Locator, None) => (
             "(created_at, kind, substring(pubkey, 1, 8), substring(id, 1, 8))",

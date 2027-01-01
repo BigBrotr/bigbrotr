@@ -16,14 +16,14 @@ use crate::stats::run::{self, Job};
 pub(super) async fn last_day(job: Job<'_>, after: Option<u16>) -> Result<u16, Error> {
     let closed: Vec<Option<u16>> = run::rows(
         job,
-        "SELECT minOrNullIf(done_ins, state = 'ok') FROM derived_state FINAL WHERE tbl IN {tables:Array(String)}",
+        "SELECT minOrNullIf(done_insert_day, state = 'ok') FROM derived_state FINAL WHERE tbl IN {tables:Array(String)}",
         &[("tables", day::tables_of_insert_days().into())],
         "export.cut",
     )
     .await?;
     let first: Vec<Option<u16>> = run::rows(
         job,
-        "SELECT minOrNull(ins) FROM events",
+        "SELECT minOrNull(insert_day) FROM events",
         &[],
         "export.first_day",
     )

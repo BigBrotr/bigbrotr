@@ -131,7 +131,7 @@ impl Graph {
             from: 0,
             to: u64::MAX,
             relay: 0,
-            first_ins: 0,
+            first_insert_day: 0,
             as_of,
             public,
             own: vec![

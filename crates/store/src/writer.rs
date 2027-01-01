@@ -1,4 +1,4 @@
-//! The writer: the only code that inserts into `events`, `presence_changes` and `readings`. An epoch
+//! The writer: the only code that inserts into `events`, `copy_changes` and `readings`. An epoch
 //! holds the rows of one epoch length of its lane; `Writer::commit` writes it through both engines in the fixed order
 //! of docs/spec/flow.md#epoch, and acknowledges it only after the PostgreSQL transaction
 //! (docs/spec/data.md#write-chain). The rows of cold months wait in `Cold` (docs/spec/flow.md#epoch, "Hot and cold
@@ -77,10 +77,10 @@ const COMMIT_WINDOW: usize = 100;
 const COMMIT_FACTOR: u32 = 3;
 const COMMIT_FLOOR: Duration = Duration::from_secs(5);
 const COMMIT_CEILING: Duration = Duration::from_secs(60);
-/// The bytes of a `presence_changes` row in RAM, as its permit counts them.
+/// The bytes of a `copy_changes` row in RAM, as its permit counts them.
 const CHANGE_BYTES: u64 = 48;
 /// The rows of one epoch. Only the `push` methods add rows; only store makes an epoch (`chain::run`, the test kit),
-/// because its number, its seal time and its W decide the `batch` row and the `ins` of every row.
+/// because its number, its seal time and its W decide the `batch` row and the `insert_day` of every row.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Epoch {
     /// The number taken in `open_epoch` at the seal (`Writer::take_number`), 0 before it: an open epoch and a cold
@@ -92,7 +92,7 @@ pub struct Epoch {
     w_ms: i64,
     /// The seal time: the `since` of an insert day that the epoch marks.
     sealed_ms: i64,
-    ins: u16,
+    insert_day: u16,
     /// One body row per id, at the richest level that a copy of the epoch brought.
     bodies: Vec<Body>,
     /// The index in `bodies` of each id.
@@ -117,7 +117,7 @@ pub struct Epoch {
     copies: u64,
 }
 
-/// A body row, and the stored `ins` of its id when the body store already holds it.
+/// A body row, and the stored `insert_day` of its id when the body store already holds it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Body {
     row: EventRow,
@@ -153,7 +153,7 @@ impl Epoch {
             number,
             w_ms: 0,
             sealed_ms: 0,
-            ins: 0,
+            insert_day: 0,
             bodies: Vec::new(),
             body_at: HashMap::new(),
             body_bytes: 0,
@@ -179,12 +179,12 @@ impl Epoch {
     }
 
     /// A body of an id that the body store already holds, at the level of its kind, and that it is on its relay: a richer row
-    /// (`refetch`, an import of full events). `ins` is the insert day of the stored id, as the fallback read on the
+    /// (`refetch`, an import of full events). `insert_day` is the insert day of the stored id, as the fallback read on the
     /// `events` key gives it (`dedupe::fallback::Found`), so the row keeps the first insert day of the id: the version
-    /// rule then keeps the richer row with that day (docs/spec/data.md#events, "`ins` of a stored id").
-    pub fn push_stored(&mut self, a: Admitted, ins: u16) {
-        // A read gave `ins`: the body is no `Unsure` one.
-        self.push_copy(&a, Seen::New, Some(ins));
+    /// rule then keeps the richer row with that day (docs/spec/data.md#events, "`insert_day` of a stored id").
+    pub fn push_stored(&mut self, a: Admitted, insert_day: u16) {
+        // A read gave `insert_day`: the body is no `Unsure` one.
+        self.push_copy(&a, Seen::New, Some(insert_day));
     }
 
     /// Returns the bytes that the rows of the copy hold in RAM: that it appeared, and its body row when it brings one (any
@@ -263,7 +263,7 @@ impl Epoch {
             content,
             content_len,
             level: value,
-            ins: stored.unwrap_or(self.ins),
+            insert_day: stored.unwrap_or(self.insert_day),
         };
         let bytes = u64::try_from(row_bytes(&row)).unwrap_or(u64::MAX);
         self.insert_body(Body {
@@ -289,7 +289,7 @@ impl Epoch {
         kinds
     }
 
-    /// A second body of the same id in this epoch keeps one row: the richer level, with the earliest stored `ins` of
+    /// A second body of the same id in this epoch keeps one row: the richer level, with the earliest stored `insert_day` of
     /// the two. The row is `unsure` when either is: it is one row, which repeats a stored key or not.
     fn insert_body(
         &mut self,
@@ -318,7 +318,7 @@ impl Epoch {
             (Some(x), Some(y)) => Some(x.min(y)),
             (x, y) => x.or(y),
         };
-        b.row.ins = b.stored.unwrap_or(self.ins);
+        b.row.insert_day = b.stored.unwrap_or(self.insert_day);
         b.unsure |= unsure;
     }
 
@@ -334,21 +334,24 @@ impl Epoch {
     /// time, and only the record knows.
     fn older(&self) -> Vec<(u64, EventId, RelayId)> {
         let rows = self.changes.values().filter(|c| c.is_heard_late());
-        rows.map(|c| (c.created_at, EventId(c.id), RelayId(c.relay)))
+        rows.map(|c| (c.created_at, EventId(c.id), RelayId(c.relay_url_id)))
             .collect()
     }
 
     /// Those copies as the change that they are after `last`, what the record says of them.
     fn follow(&mut self, last: &HashMap<(EventId, RelayId), crate::presence::Copy>) {
         let late = self.changes.extract_if(|_, c| {
-            c.is_heard_late() && last.contains_key(&(EventId(c.id), RelayId(c.relay)))
+            c.is_heard_late() && last.contains_key(&(EventId(c.id), RelayId(c.relay_url_id)))
         });
         let late: Vec<ChangeRow> = late.map(|(_, c)| c).collect();
         for c in late {
-            let copy = last.get(&(EventId(c.id), RelayId(c.relay)));
+            let copy = last.get(&(EventId(c.id), RelayId(c.relay_url_id)));
             let seq = copy.and_then(|copy| copy.came(Method::Live, c.access()));
             if let Some(seq) = seq {
-                self.change(ChangeRow { seq, ..c });
+                self.change(ChangeRow {
+                    change_number: seq,
+                    ..c
+                });
             }
         }
     }
@@ -402,27 +405,27 @@ impl Epoch {
         self.bodies.iter().map(|b| &b.row.id)
     }
 
-    /// Sets the `ins` of every row, the UTC day of the seal time `at_ms` whenever the commit runs, and W. W is not the
+    /// Sets the `insert_day` of every row, the UTC day of the seal time `at_ms` whenever the commit runs, and W. W is not the
     /// seal time: a row received before the seal can still be on its way to the epoch. A body of a stored id keeps
-    /// the stored `ins`.
+    /// the stored `insert_day`.
     pub(crate) fn seal(&mut self, at_ms: i64, w_ms: i64) {
         self.w_ms = w_ms;
         self.sealed_ms = at_ms;
-        self.ins = day(at_ms);
+        self.insert_day = day(at_ms);
         for b in &mut self.bodies {
-            b.row.ins = b.stored.unwrap_or(self.ins);
+            b.row.insert_day = b.stored.unwrap_or(self.insert_day);
         }
         for c in self.changes.values_mut() {
-            c.insert_day = self.ins;
+            c.insert_day = self.insert_day;
         }
         for r in &mut self.readings {
-            r.insert_day = self.ins;
+            r.insert_day = self.insert_day;
         }
     }
 
     /// The insert day of every row of this epoch.
-    pub(crate) fn ins(&self) -> u16 {
-        self.ins
+    pub(crate) fn insert_day(&self) -> u16 {
+        self.insert_day
     }
 
     /// The seal time.
@@ -487,7 +490,7 @@ impl Epoch {
         let mut entries: Vec<Entry> = self
             .changes
             .values()
-            .filter(|c| c.seq == 0)
+            .filter(|c| c.change_number == 0)
             .filter_map(|c| {
                 let body = &self.bodies[*self.body_at.get(&c.id)?];
                 let b = &body.row;
@@ -496,9 +499,9 @@ impl Epoch {
                     pubkey: b.pubkey,
                     created_at: b.created_at,
                     id: b.id,
-                    relay: c.relay,
+                    relay_url_id: c.relay_url_id,
                     method: c.method,
-                    access: c.access,
+                    with_login: c.with_login,
                     noticed_at: c.noticed_at,
                     level: level(body),
                 })
@@ -511,9 +514,9 @@ impl Epoch {
             pubkey: b.row.pubkey,
             created_at: b.row.created_at,
             id: b.row.id,
-            relay: epoch_journal::NO_RELAY,
+            relay_url_id: epoch_journal::NO_RELAY,
             method: 0,
-            access: 0,
+            with_login: false,
             noticed_at: 0,
             level: level(b),
         }));
@@ -522,17 +525,21 @@ impl Epoch {
         }
         Some(Journal {
             epoch: self.number,
-            ins: self.ins,
+            insert_day: self.insert_day,
             entries,
         })
     }
 
     /// The relays that the rows of this epoch cite: each needs its `relays` copy before them.
     fn relays(&self) -> HashSet<u32> {
-        let changes = self.changes.values().map(|c| c.relay);
-        let checks = self.checks.iter().map(|c| c.relay).filter(|&r| r != 0);
+        let changes = self.changes.values().map(|c| c.relay_url_id);
+        let checks = self
+            .checks
+            .iter()
+            .map(|c| c.relay_url_id)
+            .filter(|&r| r != 0);
         changes
-            .chain(self.readings.iter().map(|r| r.relay))
+            .chain(self.readings.iter().map(|r| r.relay_url_id))
             .chain(checks)
             .collect()
     }
@@ -540,7 +547,10 @@ impl Epoch {
     /// The hosts that its `checks` rows cite, each with a relay of a row that cites it: each host needs its `hosts`
     /// copy before them.
     fn hosts(&self) -> HashMap<u32, u32> {
-        self.checks.iter().map(|c| (c.host, c.relay)).collect()
+        self.checks
+            .iter()
+            .map(|c| (c.host, c.relay_url_id))
+            .collect()
     }
 
     /// The rows of the bodies of stored ids, by month partition: each repeats a stored `events` key
@@ -788,7 +798,7 @@ impl Written {
         } else {
             events = epoch.stored_bodies(&self.found);
         }
-        if self.failed.contains("presence_changes") {
+        if self.failed.contains("copy_changes") {
             for c in epoch.changes.values() {
                 *changes.entry(partition(c.created_at)).or_default() += 1;
             }
@@ -799,7 +809,7 @@ impl Written {
                 .map(move |(part, n)| (tbl, i32::try_from(part).unwrap_or(i32::MAX), n))
         };
         rows(repeats::Table::Events, events)
-            .chain(rows(repeats::Table::PresenceChanges, changes))
+            .chain(rows(repeats::Table::CopyChanges, changes))
             .collect()
     }
 }
@@ -991,13 +1001,13 @@ impl Writer {
             let c = ChangeRow {
                 created_at: e.created_at,
                 id: e.id,
-                relay: e.relay,
-                seq: 0,
+                relay_url_id: e.relay_url_id,
+                change_number: 0,
                 method: e.method,
-                access: e.access,
+                with_login: e.with_login,
                 import_id: 0,
                 noticed_at: e.noticed_at,
-                insert_day: row.ins,
+                insert_day: row.insert_day,
                 kind: e.kind,
             };
             copies
@@ -1037,7 +1047,7 @@ impl Writer {
                 .map(|e| (e.id, stored.contains_key(&e.id))),
         );
         copies.retain(|(id, ..), _| stored.contains_key(id));
-        let relays = copies.values().map(|c| c.relay).collect();
+        let relays = copies.values().map(|c| c.relay_url_id).collect();
         let mut registered = Copies::default();
         let copied = self
             .copy_registry(relays, HashMap::new(), &mut registered)
@@ -1045,7 +1055,7 @@ impl Writer {
         self.copied.extend(registered.relays);
         self.hosts.extend(registered.hosts);
         copied?;
-        self.insert_chain("presence_changes", copies.values()).await
+        self.insert_chain("copy_changes", copies.values()).await
     }
 
     /// The writer with the handles of the store metrics of a registry (`metrics::register`); without it they count
@@ -1128,8 +1138,8 @@ impl Writer {
         // A failed request, as a failed transaction: the next try opens a new connection, which takes the lock.
         let (number, journal) = timed(&self.metrics, self.lane.as_str(), "open_epoch", async {
             if is_kept {
-                let (at, ins) = (epoch.sealed_ms, epoch.ins);
-                let taken = open_epoch::take_whole(pg, at, ins, whole.as_deref()).await;
+                let (at, insert_day) = (epoch.sealed_ms, epoch.insert_day);
+                let taken = open_epoch::take_whole(pg, at, insert_day, whole.as_deref()).await;
                 taken.map(|number| (number, None))
             } else if is_live {
                 let journal = epoch.journal(&found);
@@ -1160,7 +1170,7 @@ impl Writer {
     }
 
     /// The read of the `Unsure` keys -> hosts and relays copies and the `epoch_journal` row in parallel -> by_arrival ->
-    /// events -> presence_changes, checks, id_index, tags, by_time and by_author in parallel -> readings, each step
+    /// events -> copy_changes, checks, id_index, tags, by_time and by_author in parallel -> readings, each step
     /// acknowledged before the next; then the `batch` row, the repeated rows and the delete of the journal row and of the
     /// open number in one PostgreSQL transaction. `Err` means
     /// nothing was acknowledged: the same epoch can be sent again under its number, and a step that the engine
@@ -1178,13 +1188,13 @@ impl Writer {
         let relays: HashSet<i32> = epoch
             .changes
             .values()
-            .filter_map(|c| i32::try_from(c.relay).ok())
+            .filter_map(|c| i32::try_from(c.relay_url_id).ok())
             .filter(|relay| !self.sighted.contains(relay))
             .collect();
         seen::Added {
             events: count(epoch.written(found).count()).saturating_sub(raised),
             relays: relays.into_iter().collect(),
-            ins: epoch.ins,
+            insert_day: epoch.insert_day,
             at: epoch.sealed_at(),
         }
     }
@@ -1319,7 +1329,7 @@ impl Writer {
     /// The ClickHouse steps of the chain that no earlier attempt of `epoch` had acknowledged, each step after the one
     /// before (docs/spec/flow.md#epoch, steps 1 to 4): the read of the `Unsure` keys (`unsure_found`), once per epoch
     /// and most often with its number (`take_number`); the copies and the journal row in parallel; `by_arrival`;
-    /// `events`; `presence_changes`, `checks` and the four locators in parallel; `readings`.
+    /// `events`; `copy_changes`, `checks` and the four locators in parallel; `readings`.
     async fn ch_steps(
         &mut self,
         epoch: &Epoch,
@@ -1345,7 +1355,7 @@ impl Writer {
             timed(
                 m,
                 lane,
-                "relays",
+                "relay_urls",
                 self.copy_registry(epoch.relays(), epoch.hosts(), &mut copies)
             ),
             maybe(
@@ -1361,7 +1371,7 @@ impl Writer {
         self.copied.extend(&copies.relays);
         self.hosts.extend(&copies.hosts);
         for (table, n) in [
-            ("relays", copies.relays.len()),
+            ("relay_urls", copies.relays.len()),
             ("hosts", copies.hosts.len()),
         ] {
             *w.done.entry(table).or_default() += count(n);
@@ -1408,12 +1418,12 @@ impl Writer {
         );
         let (changes, checks, id_index, tags, by_time, by_author) = tokio::join!(
             maybe(
-                !w.has("presence_changes"),
+                !w.has("copy_changes"),
                 timed(
                     m,
                     lane,
-                    "presence_changes",
-                    self.insert_chain("presence_changes", epoch.changes.values())
+                    "copy_changes",
+                    self.insert_chain("copy_changes", epoch.changes.values())
                 )
             ),
             maybe(
@@ -1431,7 +1441,7 @@ impl Writer {
             by_author
         );
         let parallel = [
-            w.step("presence_changes", changes),
+            w.step("copy_changes", changes),
             w.step("checks", checks),
             w.locator(Locator::IdIndex, id_index),
             w.locator(Locator::Tags, tags),
@@ -1505,7 +1515,7 @@ impl Writer {
         };
         self.insert_chain("hosts", new_hosts.iter()).await?;
         copied.hosts.extend(new_hosts.iter().map(|h| h.id));
-        self.insert_chain("relays", new_relays.iter()).await?;
+        self.insert_chain("relay_urls", new_relays.iter()).await?;
         copied.relays.extend(new_relays.iter().map(|r| r.id));
         Ok(())
     }
@@ -1550,7 +1560,7 @@ impl Writer {
     }
 
     /// Before the number and its journal row: what the store holds of the `events` keys of the `Unsure` bodies of the
-    /// epoch, as this writer. `presence_changes` says first which of them it can hold (`known::possible`): almost every one is
+    /// epoch, as this writer. `copy_changes` says first which of them it can hold (`known::possible`): almost every one is
     /// new, and each has another place in the key of `events`. No body of the epoch is sent yet, so a key that the read
     /// finds was written before it: the body repeats that key. A lane runs one epoch at a time, so the epoch before has
     /// written its bodies and where they are, also those of a copy that came first; the dedupe map gives a body to one
@@ -1619,10 +1629,10 @@ impl Writer {
     async fn insert_events(&self, epoch: &Epoch, found: &Found) -> Result<u64, Error> {
         let rows: Vec<Cow<'_, EventRow>> = epoch
             .written(found)
-            .map(|b| match first_ins(&b.row, found) {
-                ins if ins == b.row.ins => Cow::Borrowed(&b.row),
-                ins => Cow::Owned(EventRow {
-                    ins,
+            .map(|b| match first_insert_day(&b.row, found) {
+                insert_day if insert_day == b.row.insert_day => Cow::Borrowed(&b.row),
+                insert_day => Cow::Owned(EventRow {
+                    insert_day,
                     ..b.row.clone()
                 }),
             })
@@ -1772,7 +1782,7 @@ async fn send<T: clickhouse::RowOwned + clickhouse::RowWrite>(
 /// `ch` for the inserts of a writer of bodies. Each insert is acknowledged after its part is on disk, never from a buffer
 /// (docs/spec/flow.md#epoch). ClickHouse refuses an insert into more than 100 partitions by default, and an epoch has no
 /// bound on its months: one relay can send valid events of every month in one epoch, and the chain would send it again
-/// for ever. `presence_changes` and `events` have at most 242 partitions (docs/spec/data.md#partitions).
+/// for ever. `copy_changes` and `events` have at most 242 partitions (docs/spec/data.md#partitions).
 fn insert_client(ch: Client) -> Client {
     ch.with_setting("async_insert", "0")
         .with_setting("max_partitions_per_insert_block", "0")
@@ -1791,7 +1801,7 @@ async fn copied_ids(ch: &Client) -> Result<(HashSet<u32>, HashSet<u32>), Error> 
             .map_err(ch_error(format!("read the {table} copies")))?;
         Ok(ids.into_iter().collect())
     };
-    Ok((ids("relays").await?, ids("hosts").await?))
+    Ok((ids("relay_urls").await?, ids("hosts").await?))
 }
 
 /// The registry rows, for their copies, of the relays of `relays` and the hosts of `hosts` (each with a relay that
@@ -1812,7 +1822,7 @@ async fn registry_rows(
             .query(
                 "SELECT r.id, r.url, r.network, coalesce(r.host, 0), r.norm_version, r.secret_path, \
                  floor(extract(epoch FROM r.discovered_at) * 1000)::bigint, r.discovered_source \
-                 FROM relay r WHERE r.id = ANY($1) ORDER BY r.id",
+                 FROM relay_url r WHERE r.id = ANY($1) ORDER BY r.id",
                 &[&ids(&missing)],
             )
             .await
@@ -1872,10 +1882,10 @@ async fn registry_rows(
     Ok((new_hosts, new_relays))
 }
 
-/// The insert day of `row`: of an id in `found`, the day of its first body (docs/spec/data.md#events, "`ins` of a stored
+/// The insert day of `row`: of an id in `found`, the day of its first body (docs/spec/data.md#events, "`insert_day` of a stored
 /// id").
-fn first_ins(row: &EventRow, found: &Found) -> u16 {
-    found.get(&row.id).map_or(row.ins, |s| s.ins)
+fn first_insert_day(row: &EventRow, found: &Found) -> u16 {
+    found.get(&row.id).map_or(row.insert_day, |s| s.insert_day)
 }
 
 /// The `id_index` row of each body row (docs/spec/data.md#locators): every level.
@@ -2020,7 +2030,7 @@ struct EventRow {
     content: String,
     content_len: u32,
     level: i8,
-    ins: u16,
+    insert_day: u16,
 }
 
 impl EventRow {
@@ -2117,14 +2127,6 @@ pub(crate) fn level_value(level: Level) -> Option<i8> {
         Level::Lean => Some(20),
         Level::Meta => Some(10),
         Level::Skip => None,
-    }
-}
-
-/// The stored number of an access.
-fn access_value(access: Access) -> i8 {
-    match access {
-        Access::Anon => 1,
-        Access::Auth => 2,
     }
 }
 

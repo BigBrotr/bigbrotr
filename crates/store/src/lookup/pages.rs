@@ -4,13 +4,14 @@
 
 use std::net::Ipv6Addr;
 
+use bigbrotr_core::Access;
 use bigbrotr_core::doc::{
     CheckItem, CheckType, ChecksDoc, ChecksFormat, Cost, Link, ReadingItem, ReadingOutcome,
     ReadingsDoc, ReadingsFormat,
 };
+use bigbrotr_core::reading::LooksAt;
 use bigbrotr_core::time::{End, Time};
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{Access, Method};
 use serde::{Deserialize, Serialize};
 
 use super::check::{self, ADDRESS, Check};
@@ -29,10 +30,10 @@ pub struct CheckFilter {
     pub until: Option<Time>,
 }
 
-/// The filters of `-/readings`: the method, the outcome, and the window of `started_at`, both ends included.
+/// The filters of `-/readings`: what it looked at, the outcome, and the window of `started_at`, both ends included.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReadingFilter {
-    pub method: Option<Method>,
+    pub looks_at: Option<LooksAt>,
     pub outcome: Option<ReadingOutcome>,
     pub since: Option<Time>,
     pub until: Option<Time>,
@@ -116,19 +117,19 @@ pub(super) async fn checks(
     let after_sql = if place.after.is_some() {
         format!(
             " AND (at < fromUnixTimestamp64Milli(?) OR (at = fromUnixTimestamp64Milli(?) \
-               AND (toString(type), method, monitor, {ADDRESS}) > (?, ?, ?, toIPv6(?))))"
+               AND (toString(type), written_by, monitor, {ADDRESS}) > (?, ?, ?, toIPv6(?))))"
         )
     } else {
         String::new()
     };
     let sql = check::select(&format!(
-        "WHERE host = ? AND (relay = ? OR relay = 0) AND (type != 'ssl' OR port = ?){kind}{}{after_sql} \
-         ORDER BY at DESC, toString(type), method, monitor, {ADDRESS} LIMIT ?",
+        "WHERE host = ? AND (relay_url_id = ? OR relay_url_id = 0) AND (type != 'ssl' OR port = ?){kind}{}{after_sql} \
+         ORDER BY at DESC, toString(type), written_by, monitor, {ADDRESS} LIMIT ?",
         window("at", place.at)
     ));
     let key = |c: &Check| -> CheckKey {
         let ip = c.ip.map_or(Ipv6Addr::UNSPECIFIED, Ipv6Addr::from);
-        (c.at_ms, c.kind.clone(), c.method, c.monitor, ip)
+        (c.at_ms, c.kind.clone(), c.written_by, c.monitor, ip)
     };
     // A row can be there twice (docs/spec/data.md#equal-rows), beside its equal in this order. A `DISTINCT` would hold every
     // check of the relay, so the page takes such rows as one here, and reads more when it came out short.
@@ -189,26 +190,27 @@ fn serde_word<T: Serialize>(v: &T) -> String {
         .unwrap_or_default()
 }
 
-/// One row of `bb.reading`, the words as text.
+/// One row of `bb.readings`, the words as text.
 #[derive(clickhouse::Row, Deserialize)]
 struct ReadingRow {
-    method: String,
-    access: String,
+    looks_at: String,
+    with_login: bool,
     kinds: Vec<(u16, u16)>,
-    t_from: Option<u64>,
-    t_to: Option<u64>,
-    reached: Option<u64>,
-    unread: Vec<u64>,
+    created_from: Option<u64>,
+    created_to: Option<u64>,
+    read_back_to: Option<u64>,
+    incomplete_created_at: Vec<u64>,
     started_ms: i64,
     ended_ms: i64,
     outcome: String,
     reason: Option<String>,
-    received: u64,
-    compared: u64,
-    unserved: u32,
+    events_received: u64,
+    copies_compared: u64,
+    listed: Option<u32>,
+    ids_not_given: u32,
 }
 
-/// The readings of the address of `url`, by `started_at` and then by method, the newest first.
+/// The readings of the address of `url`, by `started_at` and then by what they looked at, the newest first.
 pub(super) async fn readings(
     door: Door<'_>,
     url: &RelayUrl,
@@ -220,8 +222,8 @@ pub(super) async fn readings(
     let at = "read a page of readings";
     let limit = limit.max(1);
     let mut fields = cursor::Fields::new();
-    if let Some(m) = filter.method {
-        fields.insert("method", m.as_str().into());
+    if let Some(l) = filter.looks_at {
+        fields.insert("looks_at", l.as_str().into());
     }
     if let Some(o) = filter.outcome {
         fields.insert("outcome", serde_word(&o).into());
@@ -232,27 +234,27 @@ pub(super) async fn readings(
     let place = Place::<(i64, String), 2>::of(fields, times, after, now_ms)?;
     let reads = Reads::of(door).await?;
     let mut cond = window("started_at", place.at);
-    if let Some(m) = filter.method {
-        cond.push_str(&format!(" AND method = '{}'", m.as_str()));
+    if let Some(l) = filter.looks_at {
+        cond.push_str(&format!(" AND looks_at = '{}'", l.as_str()));
     }
     if let Some(o) = filter.outcome {
         cond.push_str(&format!(" AND outcome = '{}'", serde_word(&o)));
     }
-    if let Some((started, method)) = &place.after {
-        // the method of a cursor is a word of the enum, never text of the client in the statement
-        let method: Method = word(method, at).map_err(|_| LookupError::Cursor)?;
+    if let Some((started, looks_at)) = &place.after {
+        // this text of a cursor is a word of the enum, never text of the client in the statement
+        let looks_at: LooksAt = word(looks_at, at).map_err(|_| LookupError::Cursor)?;
         cond.push_str(&format!(
-            " AND (toUnixTimestamp64Milli(started_at), method) < ({started}, '{}')",
-            method.as_str()
+            " AND (toUnixTimestamp64Milli(started_at), looks_at) < ({started}, '{}')",
+            looks_at.as_str()
         ));
     }
     let rows: Vec<ReadingRow> = reads
         .query(&format!(
-            "SELECT method, access, CAST(kinds, 'Array(Tuple(UInt16, UInt16))') AS kinds, t_from, t_to, reached, unread, \
+            "SELECT looks_at, with_login, CAST(kinds, 'Array(Tuple(UInt16, UInt16))') AS kinds, created_from, created_to, read_back_to, incomplete_created_at, \
                toUnixTimestamp64Milli(started_at) AS started_ms, toUnixTimestamp64Milli(ended_at) AS ended_ms, \
-               toString(outcome) AS outcome, reason, received, compared, unserved \
-             FROM bb.reading WHERE relay_id = ?{cond} \
-             ORDER BY started_at DESC, method DESC LIMIT ?"
+               toString(outcome) AS outcome, reason, events_received, copies_compared, listed, ids_not_given \
+             FROM bb.readings WHERE relay_url_id = ?{cond} \
+             ORDER BY started_at DESC, looks_at DESC LIMIT ?"
         ))
         .bind(r.id)
         .bind(limit.saturating_add(1))
@@ -262,7 +264,7 @@ pub(super) async fn readings(
     let next = (rows.len() > limit)
         .then(|| {
             rows.get(limit - 1)
-                .map(|s| place.next((s.started_ms, s.method.clone())))
+                .map(|s| place.next((s.started_ms, s.looks_at.clone())))
         })
         .flatten();
     let items = rows
@@ -270,20 +272,21 @@ pub(super) async fn readings(
         .take(limit)
         .map(|s| {
             Ok(ReadingItem {
-                method: word(&s.method, at)?,
-                access: word::<Access>(&s.access, at)?,
+                looks_at: word(&s.looks_at, at)?,
+                access: Access::of_login(s.with_login),
                 kinds: s.kinds,
-                t_from: s.t_from,
-                t_to: s.t_to,
-                reached: s.reached,
-                unread: s.unread,
+                t_from: s.created_from,
+                t_to: s.created_to,
+                reached: s.read_back_to,
+                unread: s.incomplete_created_at,
                 started_ms: s.started_ms,
                 ended_ms: s.ended_ms,
                 outcome: word(&s.outcome, at)?,
                 reason: s.reason,
-                received: s.received,
-                compared: s.compared,
-                unserved: u64::from(s.unserved),
+                received: s.events_received,
+                compared: s.copies_compared,
+                listed: s.listed,
+                unserved: u64::from(s.ids_not_given),
             })
         })
         .collect::<Result<_, crate::Error>>()?;

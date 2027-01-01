@@ -39,7 +39,9 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
         return Ok(true);
     }
     let done = derived::get(&session.pg, TABLE).await?;
-    Ok(next(job, done.map(|d| d.done_ins), now).await?.is_some())
+    Ok(next(job, done.map(|d| d.done_insert_day), now)
+        .await?
+        .is_some())
 }
 
 /// Writes each ended day that the table lacks at `now`, the oldest first, and with a queued rebuild every day from the
@@ -70,15 +72,15 @@ async fn days(job: Job<'_>, session: &Session, now: SystemTime) -> Result<Vec<Da
     });
     if asked(session).await? {
         let ids = job::take(&session.pg, REBUILD, now).await?;
-        (row.done_ins, row.state) = (0, State::Rebuilding);
+        (row.done_insert_day, row.state) = (0, State::Rebuilding);
         row.epoch += 1;
         session.checkpoint(job, &row).await?;
         job::end(&session.pg, &ids, true, now).await?;
     }
     let mut days = Vec::new();
-    while let Some(day) = next(job, Some(row.done_ins), now).await? {
-        write(job, session, day, row.done_ins + 1 != day).await?;
-        (row.done_ins, row.updated) = (day, clock::now());
+    while let Some(day) = next(job, Some(row.done_insert_day), now).await? {
+        write(job, session, day, row.done_insert_day + 1 != day).await?;
+        (row.done_insert_day, row.updated) = (day, clock::now());
         failed::settle(session, TABLE).await?;
         session.checkpoint(job, &row).await?;
         days.push(day);
@@ -123,7 +125,7 @@ async fn next(job: Job<'_>, done: Option<Day>, now: SystemTime) -> Result<Option
 /// for a relay with none.
 #[derive(Debug, Default, Row, Serialize, Deserialize)]
 struct Checked {
-    relay: u32,
+    relay_url_id: u32,
     day: u16,
     open_ok: u16,
     read_ok: u16,
@@ -170,21 +172,23 @@ struct HealthDay {
 /// Writes the rows of `day`: a relay has one when it has a state or a document at the end of the day, a census check in
 /// the day, or a round of the day that judged it. `first`: the table does not have the day before.
 async fn write(job: Job<'_>, session: &Session, day: Day, first: bool) -> Result<(), Error> {
-    let ins = u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?;
-    let params = [("d", ins.into()), ("first", first.into())];
+    let insert_day = u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?;
+    let params = [("d", insert_day.into()), ("first", first.into())];
     let checked: Vec<Checked> = run::rows(job, sql::load(TABLE)?, &params, TABLE).await?;
     let mut rounds = rounds(job, i64::from(day) * DAY_MS).await?;
     let mut rows: Vec<HealthDay> = checked
         .into_iter()
         .map(|checked| HealthDay {
-            rounds: rounds.remove(&RelayId(checked.relay)).unwrap_or_default(),
+            rounds: rounds
+                .remove(&RelayId(checked.relay_url_id))
+                .unwrap_or_default(),
             checked,
         })
         .collect();
     rows.extend(rounds.into_iter().map(|(relay, rounds)| HealthDay {
         checked: Checked {
-            relay: relay.0,
-            day: ins,
+            relay_url_id: relay.0,
+            day: insert_day,
             ..Checked::default()
         },
         rounds,
@@ -195,7 +199,7 @@ async fn write(job: Job<'_>, session: &Session, day: Day, first: bool) -> Result
 /// A time from which the rows of a relay are evidence of it (`sql/relay_state_since.sql`).
 #[derive(Debug, Row, Deserialize)]
 struct Since {
-    relay: u32,
+    relay_url_id: u32,
     at_ms: i64,
     state: String,
     by_round: bool,
@@ -231,7 +235,7 @@ impl Replayed {
             let state = match c.state.as_str() {
                 "active" => RelayState::Active,
                 "alias" => RelayState::Alias,
-                "blocked" => RelayState::Blocked,
+                "excluded" => RelayState::Excluded,
                 _ => RelayState::Dormant,
             };
             self.relay = Relay {
@@ -254,7 +258,7 @@ async fn rounds(job: Job<'_>, from: i64) -> Result<HashMap<RelayId, Rounds>, Err
     let params = [("from", floor.into()), ("to", to.into())];
     let mut changes: BTreeMap<u32, Vec<Since>> = BTreeMap::new();
     for since in run::rows::<Since>(job, sql::load(FILE)?, &params, FILE).await? {
-        changes.entry(since.relay).or_default().push(since);
+        changes.entry(since.relay_url_id).or_default().push(since);
     }
     let mut relays: HashMap<RelayId, Replayed> = changes
         .into_iter()

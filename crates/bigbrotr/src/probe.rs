@@ -2804,7 +2804,7 @@ pub(crate) mod tests {
         let name = canonical("wss://live.test").unwrap();
         let relay = db.store().relay_id(&name, "operator").await.unwrap();
         let state = async |state: &str| {
-            let to = format!("UPDATE relay SET state = '{state}'");
+            let to = format!("UPDATE relay_url SET state = '{state}'");
             db.postgres().batch_execute(&to).await.unwrap();
         };
         let taken = async || {

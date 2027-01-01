@@ -57,7 +57,7 @@ pub const SHARE_8GB: u64 = clickhouse_part(8);
 pub const SHARE_32GB: u64 = clickhouse_part(32);
 
 /// The columns of a copy that this installation saw appear without a login, for one planted with SQL: the others are 0.
-pub const COPY: &str = "(created_at, id, relay, method, noticed_at, insert_day, kind)";
+pub const COPY: &str = "(created_at, id, relay_url_id, method, noticed_at, insert_day, kind)";
 
 fn policy() -> &'static KindPolicy {
     static POLICY: OnceLock<KindPolicy> = OnceLock::new();
@@ -194,14 +194,14 @@ pub async fn another_store(db: &TempDb) -> Store {
     .unwrap()
 }
 
-/// Writes 3 rows of `generateRandom` with a fixed seed into `table`. `gone` of `list_span` is the mark of a deleted row,
+/// Writes 3 rows of `generateRandom` with a fixed seed into `table`. `is_void` of `list_span` is the mark of a deleted row,
 /// which the engine takes as 0 or 1 alone. A row of `readings` is one of live that is whole: with any other the constraints
 /// of the table bind the random numbers to each other.
 pub async fn random_rows(db: &TempDb, table: &str) {
     let structure: String = db
         .clickhouse()
         .query(
-            "SELECT arrayStringConcat(groupArray(concat('`', name, '` ', if(name = 'gone', 'Bool', type))), ', ') FROM system.columns \
+            "SELECT arrayStringConcat(groupArray(concat('`', name, '` ', if(name = 'is_void', 'Bool', type))), ', ') FROM system.columns \
              WHERE database = currentDatabase() AND table = ? AND default_kind NOT IN ('MATERIALIZED', 'ALIAS')",
         )
         .bind(table)
@@ -209,7 +209,7 @@ pub async fn random_rows(db: &TempDb, table: &str) {
         .await
         .unwrap();
     let row = match table {
-        "readings" => "* REPLACE ('live' AS method, 'complete' AS outcome, '' AS reason)",
+        "readings" => "* REPLACE ('live' AS looks_at, 'complete' AS outcome, '' AS reason)",
         _ => "*",
     };
     db.clickhouse()

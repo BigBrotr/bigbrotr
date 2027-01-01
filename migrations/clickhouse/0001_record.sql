@@ -1,6 +1,6 @@
 -- online
 -- The tables of ClickHouse and what writes a row by itself (docs/spec/data.md#fold): the record and its locators, the relay
--- map, the census record, the logs of what was shown, and the materialized views. The tables that maintain can count again
+-- map, the census record, and the materialized views. The tables that maintain can count again
 -- are in statistics.sql, and all that keeps no row (views, users, rights, limits) is in views.sql: migrate runs both after
 -- this file.
 -- Until the tag 1.0.0 a schema change edits this file in place: no second file, and no ALTER
@@ -11,7 +11,7 @@
 -- Each statement is safe to run again: ClickHouse has no transaction, so a migrate that stopped half way runs the
 -- whole file again on its next start.
 
--- The record: events, presence_changes, readings, relays, config_log, and the locators id_index and tags
+-- The record: events, copy_changes, readings, relay_urls, config_log, and the locators id_index and tags
 -- (docs/spec/data.md).
 
 CREATE TABLE IF NOT EXISTS events (
@@ -24,13 +24,13 @@ CREATE TABLE IF NOT EXISTS events (
   content     String               CODEC(ZSTD(6)),   -- '' at lean and meta
   content_len UInt32               CODEC(ZSTD(3)),   -- bytes of content as received, at every level
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) CODEC(ZSTD(1)),
-  ins         UInt16               CODEC(ZSTD(3)),   -- insert day of the first body row of this id
+  insert_day  UInt16               CODEC(ZSTD(3)),   -- insert day of the first body row of this id
   lowered     UInt8 DEFAULT 0      CODEC(ZSTD(1)),   -- 1: a marked event, kept at this level for good
   ver         UInt32 MATERIALIZED if(lowered = 1, 16777216 + 65536 * (255 - toUInt8(level)), 65536 * toUInt8(level))
-                                  + (65535 - ins) CODEC(ZSTD(1)),
+                                  + (65535 - insert_day) CODEC(ZSTD(1)),
   search_text String MATERIALIZED '' CODEC(ZSTD(3)), -- content of the kinds of the search, '' of the others: maintain
                                                      -- sets the expression, and a comment with the kinds (docs/spec/config.md#search)
-  INDEX ins_mm ins TYPE minmax GRANULARITY 1,
+  INDEX insert_day_mm insert_day TYPE minmax GRANULARITY 1,
   INDEX created_at_mm created_at TYPE minmax GRANULARITY 1,  -- a read of new events by key skips the older parts
   -- the tokens of analyzer v1 (docs/spec/api.md#search), the text of analyzer::v1::SQL
   INDEX search_text search_text TYPE text(tokenizer = 'splitByNonAlpha', preprocessor =
@@ -48,27 +48,28 @@ SETTINGS index_granularity = 256, min_compress_block_size = 16384,  -- a read by
          text_index_max_memory_usage_before_flush = 268435456,  -- 256 MiB
          storage_policy = 'record';
 
--- What a relay has of the events, and since when: one row for each time that it changed. An event that is there from the
--- first moment to now has one row. Written when it is noticed, never changed.
-CREATE TABLE IF NOT EXISTS presence_changes (
+-- The copies: one event on one relay. One row for each time that it changed whether the relay gives the event. A copy that
+-- was found once and stays has one row. Written when it is noticed, never changed.
+CREATE TABLE IF NOT EXISTS copy_changes (
   created_at UInt64          CODEC(Delta, ZSTD(3)),
   id         FixedString(32) CODEC(ZSTD(3)),        -- the rows of one id are adjacent: it compresses
-  relay      UInt32          CODEC(Delta, ZSTD(3)), -- registry id of the address that was read
-  seq        UInt16          CODEC(ZSTD(1)),        -- 0 it appeared, 1 vanished, 2 appeared again, and so on: written twice, it is one
-  method     Enum8('live' = 1, 'req' = 2, 'neg' = 3, 'import' = 4) CODEC(ZSTD(1)), -- neg: announced by NIP-77, and not served
-  access     Enum8('anon' = 1, 'auth' = 2) CODEC(ZSTD(1)), -- auth: seen after a login
+  relay_url_id  UInt32       CODEC(Delta, ZSTD(3)), -- relay_urls.id: the URL that was read
+  change_number UInt16       CODEC(ZSTD(1)),        -- 0 found, 1 not found, 2 found again, and so on: written twice, it is one
+  method     Enum8('live' = 1, 'req' = 2, 'neg' = 3, 'import' = 4) CODEC(ZSTD(1)), -- neg: the relay lists the id (NIP-77) and did not give the event
+  with_login Bool            CODEC(ZSTD(1)),        -- noticed after a login
   import_id  UInt16          CODEC(ZSTD(1)),        -- 0: this installation; N: imports.id
   noticed_at SimpleAggregateFunction(min, DateTime64(3)) CODEC(ZSTD(3)),
   insert_day SimpleAggregateFunction(min, UInt16)        CODEC(ZSTD(1)),
   kind       SimpleAggregateFunction(any, UInt16)        CODEC(ZSTD(1)),
-  state      Enum8('appeared' = 0, 'vanished' = 1) ALIAS CAST(toInt8(seq % 2), 'Enum8(\'appeared\' = 0, \'vanished\' = 1)'),
+  state      Enum8('found' = 0, 'not_found' = 1, 'found_again' = 2)
+    ALIAS CAST(toInt8(multiIf(change_number = 0, 0, change_number % 2 = 1, 1, 2)), 'Enum8(\'found\' = 0, \'not_found\' = 1, \'found_again\' = 2)'),
   INDEX insert_day_mm insert_day TYPE minmax GRANULARITY 1,
-  INDEX relay_set relay TYPE set(0) GRANULARITY 1,      -- a read of one relay skips the granules without it
+  INDEX relay_url_set relay_url_id TYPE set(0) GRANULARITY 1,  -- a read of one URL skips the granules without it
   CONSTRAINT import_has_a_run CHECK (method = 'import') = (import_id != 0)
 ) ENGINE = AggregatingMergeTree
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
-ORDER BY (created_at, id, relay, seq, method, access, import_id)
+ORDER BY (created_at, id, relay_url_id, change_number, method, with_login, import_id)
 PRIMARY KEY (created_at, id)
 SETTINGS index_granularity = 2048,           -- collect asks for the relays of single ids
          fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
@@ -77,41 +78,42 @@ SETTINGS index_granularity = 2048,           -- collect asks for the relays of s
          min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it from disk_free_min, in steps
          storage_policy = 'record';
 
--- Each reading of a relay: what was asked, how far down it was read, and why it ended. What presence_changes does not say
+-- Each reading of a relay: what was asked, how far down it was read, and why it ended. What copy_changes does not say
 -- of a time, this table says whether anybody looked. A reading that goes on is written again as it gets further: the
 -- row that ended last stands.
 CREATE TABLE IF NOT EXISTS readings (
-  relay      UInt32 CODEC(Delta, ZSTD(1)),              -- registry id of the address that was read
+  relay_url_id UInt32 CODEC(Delta, ZSTD(1)),            -- relay_urls.id: the URL that was read
   started_at DateTime64(3) CODEC(Delta, ZSTD(1)),
   looks_at   Enum8('live' = 1, 'past' = 2) CODEC(ZSTD(1)), -- what comes from started_at to ended_at, or a created_at that is asked
-  access     Enum8('anon' = 1, 'auth' = 2) CODEC(ZSTD(1)),
+  with_login Bool CODEC(ZSTD(1)),
   kinds      Array(Tuple(UInt16, UInt16)) CODEC(ZSTD(1)), -- the kinds that were asked, as runs [first, last]
-  -- past: the created_at that was asked, [t_from, t_to), and down to where all was read; 0 in a live one
-  t_from     UInt64 CODEC(ZSTD(1)),
-  t_to       UInt64 CODEC(ZSTD(1)),
-  reached    UInt64 CODEC(ZSTD(1)),
-  unread     Array(UInt64) CODEC(ZSTD(1)),              -- seconds with more events than the relay shows: of these it says nothing
+  -- past: the created_at that was asked, [created_from, created_to), and down to where all was read; 0 in a live one
+  created_from UInt64 CODEC(ZSTD(1)),
+  created_to   UInt64 CODEC(ZSTD(1)),
+  read_back_to UInt64 CODEC(ZSTD(1)),
+  incomplete_created_at Array(UInt64) CODEC(ZSTD(1)),   -- seconds with more events than the relay shows: of these it says nothing
   ended_at   DateTime64(3) CODEC(ZSTD(1)),
   outcome    Enum8('complete' = 1, 'interrupted' = 2, 'refused' = 3) CODEC(ZSTD(1)),
   reason     LowCardinality(String) CODEC(ZSTD(1)),     -- why it is not complete; '' when it is
-  received   UInt64 CODEC(ZSTD(1)),                     -- the events of the answers
-  compared   UInt64 CODEC(ZSTD(1)),                     -- the copies known before that it judged: still there, or vanished
-  rejected   Map(LowCardinality(String), UInt32) CODEC(ZSTD(1)), -- those that are not stored, by reason
+  events_received UInt64 CODEC(ZSTD(1)),                -- the events of the answers
+  copies_compared UInt64 CODEC(ZSTD(1)),                -- the copies known before of which it says whether they are still found
+  events_rejected Map(LowCardinality(String), UInt32) CODEC(ZSTD(1)), -- those that are not stored, by reason
   listed     Nullable(UInt32) CODEC(ZSTD(1)),           -- the ids that the relay listed by NIP-77; NULL: it gave no list
-  unserved   UInt32 CODEC(ZSTD(1)),                     -- listed, asked for, and not served
-  served_by_id UInt32 CODEC(ZSTD(1)),                   -- not in the answers, and served when asked by id
-  unanswered UInt32 CODEC(ZSTD(1)),                     -- known before, not in the answers, and no answer when asked by id
-  bytes      UInt64 CODEC(ZSTD(1)),
+  ids_not_given   UInt32 CODEC(ZSTD(1)),                -- listed, asked for, and not given
+  events_given_by_id UInt32 CODEC(ZSTD(1)),             -- not in the answers, and given when asked by id
+  copies_unanswered UInt32 CODEC(ZSTD(1)),              -- known before, not in the answers, and no answer when asked by id
+  bytes_received  UInt64 CODEC(ZSTD(1)),
   insert_day UInt16 CODEC(ZSTD(1)),
   INDEX insert_day_mm insert_day TYPE minmax GRANULARITY 1,
-  CONSTRAINT complete_is_whole CHECK looks_at = 'live' OR (outcome = 'complete') = (reached <= t_from),
+  CONSTRAINT complete_is_whole CHECK looks_at = 'live' OR (outcome = 'complete') = (read_back_to <= created_from),
   CONSTRAINT complete_has_no_reason CHECK (outcome = 'complete') = (reason = '')
 ) ENGINE = ReplacingMergeTree(ended_at)
 PARTITION BY toYYYYMM(started_at, 'UTC')
-ORDER BY (relay, started_at, looks_at)
+ORDER BY (relay_url_id, started_at, looks_at)
 SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
-CREATE TABLE IF NOT EXISTS relays (
+-- One row for each URL, also when two of them are one relay (relay_of_url)
+CREATE TABLE IF NOT EXISTS relay_urls (
   id           UInt32 CODEC(LZ4),
   url          String CODEC(LZ4),          -- canonical URL with its path
   network      Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4, 'import' = 5) CODEC(LZ4),
@@ -139,9 +141,7 @@ CREATE TABLE IF NOT EXISTS id_index (
   created_at UInt64         CODEC(ZSTD(3)),
   kind       UInt16         CODEC(ZSTD(3)),
   pk4        FixedString(4) CODEC(ZSTD(3)),
-  restricted UInt8          MATERIALIZED kind IN ({restricted_kinds})   -- 1: hidden from a reader without a token
 ) ENGINE = ReplacingMergeTree
-PARTITION BY restricted
 ORDER BY (id8, created_at, kind, pk4)
 SETTINGS index_granularity = 256, min_compress_block_size = 4096,  -- a block for each granule, not for 32
          fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
@@ -153,15 +153,13 @@ CREATE TABLE IF NOT EXISTS tags (                     -- single-letter tags only
   kind       UInt16         CODEC(ZSTD(3)),
   pk4        FixedString(4) CODEC(ZSTD(3)),
   id4        FixedString(4) CODEC(ZSTD(3)),
-  restricted UInt8          MATERIALIZED kind IN ({restricted_kinds})
 ) ENGINE = ReplacingMergeTree
-PARTITION BY restricted
 ORDER BY (name, value, created_at, kind, pk4, id4)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
          primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;   -- else the index has no created_at
 
--- The feed locators by_time and by_author, the arrival locator by_arrival, the relay map relay_canon with its
--- dictionary canon, samples, the prune log, the import runs, and the checkpoint of the derived tables
+-- The feed locators by_time and by_author, the arrival locator by_arrival, the relay map relay_of_url with its
+-- dictionary relay_of_url_now, the prune log, the import runs, and the checkpoint of the derived tables
 -- (docs/spec/data.md, docs/spec/statistics.md#checkpoint).
 
 CREATE TABLE IF NOT EXISTS by_time (                  -- feed of a kind, newest first
@@ -179,9 +177,7 @@ CREATE TABLE IF NOT EXISTS by_author (                -- everything of an author
   created_at UInt64         CODEC(Delta, ZSTD(3)),
   kind       UInt16         CODEC(ZSTD(3)),
   id8        FixedString(8) CODEC(ZSTD(3)),
-  restricted UInt8          MATERIALIZED kind IN ({restricted_kinds})
 ) ENGINE = ReplacingMergeTree
-PARTITION BY restricted
 ORDER BY (pk8, created_at, kind, id8)
 SETTINGS index_granularity = 1024, min_compress_block_size = 16384,
          fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
@@ -201,14 +197,15 @@ ORDER BY (epoch, id8, kind, created_at, pk4)
 SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
          storage_policy = 'derived';
 
--- One row per change: from version `version` on, address `relay` counts as `canonical`
-CREATE TABLE IF NOT EXISTS relay_canon (
-  relay     UInt32 CODEC(LZ4),
-  canonical UInt32 CODEC(LZ4),              -- = relay when the address is not an alias
+-- Which relay each URL belongs to. One row per change: from version `version` on the URL `relay_url_id` belongs to the relay
+-- `relay_id`, whose number is that of its main URL
+CREATE TABLE IF NOT EXISTS relay_of_url (
+  relay_url_id UInt32 CODEC(LZ4),
+  relay_id  UInt32 CODEC(LZ4),              -- = relay_url_id when the URL is no alias
   version   UInt32 CODEC(LZ4),              -- map version; +1 at each reload that changes a row
   at        DateTime64(3) CODEC(LZ4),
   reason    LowCardinality(String) CODEC(LZ4) -- e.g. 'alias-test', 'alias-retest', 'import:12', 'operator'
-) ENGINE = MergeTree ORDER BY (relay, version)   -- every version stays
+) ENGINE = MergeTree ORDER BY (relay_url_id, version)   -- every version stays
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- One row per prune or keep action; a new version of the row after each step
@@ -227,7 +224,7 @@ CREATE TABLE IF NOT EXISTS prune_log (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- The keys of the events that one prune action removes or lowers, written before any change: the key of events, so that a
--- statement on it reads only their granules. An import names an event by its sightings: its rows have no kind and no pubkey
+-- statement on it reads only their granules. An import names an event by its copies: its rows have no kind and no pubkey
 CREATE TABLE IF NOT EXISTS prune_keys (
   run        UInt64,                       -- prune_log.id
   kind       UInt16           CODEC(ZSTD(3)),
@@ -237,15 +234,15 @@ CREATE TABLE IF NOT EXISTS prune_keys (
 ) ENGINE = ReplacingMergeTree ORDER BY (run, created_at, id)
 SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
--- One row per event that prune --import kept with no sighting, where the insert day and the month say it has one
+-- One row per event that prune --import kept with no copy, where the insert day and the month say it has one
 CREATE TABLE IF NOT EXISTS prune_kept (
-  ins        UInt16           CODEC(ZSTD(3)),        -- the insert day of its body
+  insert_day UInt16           CODEC(ZSTD(3)),        -- the insert day of its body
   created_at UInt64           CODEC(Delta, ZSTD(3)),
   id         FixedString(32)  CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
-ORDER BY (ins, created_at, id)
+ORDER BY (insert_day, created_at, id)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 CREATE TABLE IF NOT EXISTS prune_stats (
@@ -254,7 +251,7 @@ CREATE TABLE IF NOT EXISTS prune_stats (
   at    UInt64                 CODEC(ZSTD(3)), -- the copy that the row is of: its time in ms; the newest whole one counts
   row   String                 CODEC(ZSTD(3)), -- a row of the table, as the text of a tuple; empty: the copy is whole
   done  UInt16                 CODEC(ZSTD(3)), -- the insert day of the row; of the last row, the last one that the copy counts
-  canon UInt32                 CODEC(ZSTD(3)), -- in the last row: the oldest relay map version of the rows
+  oldest_map_version UInt32    CODEC(ZSTD(3)), -- in the last row: the oldest relay map version of the rows
   rows  UInt64                 CODEC(ZSTD(3))  -- in the last row: how many rows the copy has
 ) ENGINE = MergeTree
 PARTITION BY month
@@ -267,12 +264,12 @@ CREATE TABLE IF NOT EXISTS imports (
   job       UInt64 COMMENT 'The PostgreSQL job id (job name import:<id>).' CODEC(LZ4),
   source    String COMMENT 'What was imported, such as jsonl:v0l-2026-03 or export:<name>.' CODEC(LZ4),
   format    Enum8('jsonl' = 1, 'export' = 2) COMMENT 'Format of the source.' CODEC(LZ4),
-  relay     UInt32 COMMENT 'Pseudo relay of the source; 0 when every row names a real address.' CODEC(LZ4),
+  relay_url_id UInt32 COMMENT 'relay_urls.id of the pseudo relay of the source; 0 when every row names a real URL.' CODEC(LZ4),
   alias_map String COMMENT 'Name of the alias decisions the import brought, such as export:<name>:canon-14; empty: none.' CODEC(LZ4),
   started   DateTime64(3) COMMENT 'Start of the run.' CODEC(LZ4),
   ended     DateTime64(3) COMMENT 'End of the run; the version of the row.' CODEC(LZ4),
   events    UInt64 COMMENT 'Events written.' CODEC(LZ4),
-  copies    UInt64 COMMENT 'Rows of presence_changes written.' CODEC(LZ4),
+  copies    UInt64 COMMENT 'Rows of copy_changes written.' CODEC(LZ4),
   not_verifiable UInt64 COMMENT 'lean and meta rows imported as the source states them: no id or signature check.' CODEC(LZ4),
   rejected  UInt64 COMMENT 'Rows that failed admission, written to rejects/.' CODEC(LZ4),
   meta_kinds Array(Nullable(UInt16)) DEFAULT [NULL]
@@ -283,12 +280,12 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 -- A copy of the checkpoint of each derived table, for SQL readers; PostgreSQL derived is the authority
 CREATE TABLE IF NOT EXISTS derived_state (
   tbl      LowCardinality(String),
-  done_ins UInt16,
+  done_insert_day UInt16,
   epoch    UInt32,
-  canon    UInt32,                         -- relay map version the table was built with
-  canon_removed Nullable(UInt32),          -- oldest map version of the rows that a rebuild kept for removed months; NULL: none
+  map_version UInt32,                      -- relay map version the table was built with
+  oldest_map_version Nullable(UInt32),       -- oldest map version of the rows that a rebuild kept for removed months; NULL: none
   kept_months Array(UInt32),               -- months (YYYYMM) a monthly job keeps because their source was removed
-  moved_months Array(UInt32),              -- months (YYYYMM) of a monthly table that still count by an older map than canon
+  moved_months Array(UInt32),              -- months (YYYYMM) of a monthly table that still count by an older map than map_version
   state    Enum8('ok' = 1, 'rebuilding' = 2, 'failed' = 3),
   updated  DateTime64(3)
 ) ENGINE = ReplacingMergeTree(updated) ORDER BY tbl
@@ -306,17 +303,17 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 
 -- Copy of the PostgreSQL relay_state_log: one row per change of state, health or round outcome
 CREATE TABLE IF NOT EXISTS relay_state_log (
-  relay      UInt32 CODEC(LZ4),
+  relay_url_id UInt32 CODEC(LZ4),
   at         DateTime64(3) CODEC(LZ4),
-  from_state Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4) CODEC(LZ4),
-  to_state   Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4) CODEC(LZ4),
+  from_state Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'excluded' = 4) CODEC(LZ4),
+  to_state   Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'excluded' = 4) CODEC(LZ4),
   health     Enum8('' = 0, 'up' = 1, 'down' = 2, 'unknown' = 3) CODEC(LZ4), -- after the change
   round_outcome Enum8('' = 0, 'answered' = 1, 'limited' = 2, 'failed' = 3,
                       'refused' = 4, 'unknown' = 5) CODEC(LZ4), -- '' when no round wrote the row
   alias_of   UInt32 CODEC(LZ4),            -- 0 unless to_state = 'alias'
   reason     LowCardinality(String) CODEC(LZ4), -- closed list with round 0: docs/spec/data.md#relays
   round      UInt32 CODEC(LZ4)             -- 0 when not from a census round
-) ENGINE = MergeTree ORDER BY (relay, at)
+) ENGINE = MergeTree ORDER BY (relay_url_id, at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 CREATE TABLE IF NOT EXISTS rounds (
@@ -340,12 +337,12 @@ CREATE TABLE IF NOT EXISTS checks (
                'dns' = 6, 'ssl' = 7, 'net' = 8, 'geo' = 9, 'stored' = 10, 'retained' = 11,
                'live' = 12) CODEC(LZ4),          -- live: written by collect only
   host   UInt32 CODEC(LZ4),                      -- always set
-  relay  UInt32 CODEC(LZ4),                      -- 0 for host and address checks (dns, ssl, net, geo)
+  relay_url_id UInt32 CODEC(LZ4),                -- 0 for host and address checks (dns, ssl, net, geo)
   at     DateTime64(3) CODEC(LZ4),               -- start of the check
   port   UInt16 CODEC(LZ4),                      -- ssl: the port of the handshake; 0 otherwise
   round  UInt32 CODEC(LZ4),                      -- 0 for a row of collect
   monitor UInt16 CODEC(LZ4),                     -- vantage id of this census
-  method UInt8 CODEC(LZ4),                       -- census from 1 (census-v1 = 1), collect from 128 (collect-v1 = 128)
+  written_by UInt8 CODEC(LZ4),                   -- census from 1 (census-v1 = 1), collect from 128 (collect-v1 = 128)
   status Enum8('ok' = 1, 'fail' = 2, 'skip' = 3, 'unknown' = 4) CODEC(LZ4),
   reason Enum8('' = 0, 'timeout' = 1, 'dns' = 2, 'port-closed' = 3, 'unreachable' = 4, 'tls' = 5,
                'http' = 6, 'protocol' = 7, 'auth-required' = 8, 'payment-required' = 9, 'pow' = 10,
@@ -396,7 +393,7 @@ CREATE TABLE IF NOT EXISTS checks (
   rule_version UInt8 DEFAULT 0 CODEC(LZ4)        -- nip11: the version of those rules; 0 on other rows
 ) ENGINE = MergeTree
 PARTITION BY toYYYYMM(at)
-ORDER BY (type, method, host, relay, at)
+ORDER BY (type, written_by, host, relay_url_id, at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- What the checks of one UTC day say of a relay: the newest one of each kind, and the runs of the day, each once. The
@@ -404,7 +401,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 -- of these (docs/spec/data.md#check-day). A view writes it at each insert, and a repair computes it again; maintain drops the old months.
 CREATE TABLE IF NOT EXISTS check_day (
   day   Date   CODEC(LZ4),
-  relay UInt32 CODEC(LZ4),                                                  -- the address, as checks.relay
+  relay_url_id UInt32 CODEC(LZ4),
   -- the newest open or read of the census that ran, of two at one time the read; http_status 0: none
   last  SimpleAggregateFunction(max, Tuple(at DateTime64(3), type Int8, status String, reason String,
           http_status UInt16)) CODEC(ZSTD(3)),
@@ -421,26 +418,26 @@ CREATE TABLE IF NOT EXISTS check_day (
   runs  SimpleAggregateFunction(groupUniqArrayArray,
           Array(Tuple(at DateTime64(3), type String, status String, reason String, http_status Nullable(UInt16),
                       waits Bool, challenged Bool, ms Nullable(UInt32)))) CODEC(ZSTD(3))
-) ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(day) ORDER BY (day, relay)
+) ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(day) ORDER BY (day, relay_url_id)
 SETTINGS index_granularity = 256, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS check_day_of_checks TO check_day SQL SECURITY NONE AS
-SELECT toDate(at, 'UTC') AS day, relay,
+SELECT toDate(at, 'UTC') AS day, relay_url_id,
        maxIf((at, toInt8(type), toString(status), toString(reason), ifNull(http_status, 0)), census) AS last,
        maxIf((at, ifNull(ip, toIPv6('::')), toString(cdn)), type = 'open' AND ended) AS address,
        maxIf(at, type = 'read' AND auth_challenge = 1) AS challenged,
-       maxIf((at, toString(status), ifNull(doc, toFixedString('', 32))), type = 'nip11' AND method < 128 AND status != 'skip') AS nip11,
+       maxIf((at, toString(status), ifNull(doc, toFixedString('', 32))), type = 'nip11' AND written_by < 128 AND status != 'skip') AS nip11,
        maxIf((at, toString(status), toString(reason)), type = 'write' AND ended) AS write,
        groupUniqArrayIf((at, toString(type), assumeNotNull(probe_event), status = 'ok'),
-                        type IN ('stored', 'retained') AND method < 128 AND probe_event IS NOT NULL
+                        type IN ('stored', 'retained') AND written_by < 128 AND probe_event IS NOT NULL
                           AND (status = 'ok' OR reason = 'missing')) AS read_backs,
        groupUniqArrayIf((at, toString(type), toString(status), toString(reason), http_status, retry_after IS NOT NULL,
                          auth_challenge = 1, ms), census) AS runs
-FROM (SELECT *, method < 128 AND type IN ('open', 'read') AND status != 'skip' AS census,
-             method < 128 AND status IN ('ok', 'fail') AS ended
-      FROM checks WHERE relay != 0 AND type IN ('open', 'read', 'write', 'nip11', 'stored', 'retained')
-                    AND (method < 128 OR auth_challenge = 1))
-GROUP BY day, relay;
+FROM (SELECT *, written_by < 128 AND type IN ('open', 'read') AND status != 'skip' AS census,
+             written_by < 128 AND status IN ('ok', 'fail') AS ended
+      FROM checks WHERE relay_url_id != 0 AND type IN ('open', 'read', 'write', 'nip11', 'stored', 'retained')
+                    AND (written_by < 128 OR auth_challenge = 1))
+GROUP BY day, relay_url_id;
 
 -- NIP-11 documents, once per content: checks.doc and relay_health_day.doc name a row. The row with the highest
 -- rule_version wins, so the facts of newer rules replace those of older ones
@@ -485,9 +482,9 @@ SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 -- One row per run of an alias test (docs/spec/census.md#alias-row); the registry keeps only the latest verdict
 -- (docs/spec/data.md#alias-tests-key). A row that went again is there twice until a merge: read with FINAL or DISTINCT
 CREATE TABLE IF NOT EXISTS alias_tests (
-  relay          UInt32                 COMMENT 'The tested address: relay id, or 0 for a candidate.' CODEC(LZ4),
+  relay_url_id   UInt32                 COMMENT 'The tested URL: relay_urls.id, or 0 for a candidate.' CODEC(LZ4),
   url            String                 COMMENT 'The tested address.' CODEC(LZ4),
-  reference      UInt32                 COMMENT 'The relay it is compared with.' CODEC(LZ4),
+  reference      UInt32                 COMMENT 'The URL that it is compared with: relay_urls.id.' CODEC(LZ4),
   at             DateTime64(3)          COMMENT 'Time of the test.' CODEC(LZ4),
   method         LowCardinality(String) COMMENT 'Method of the test: live-v1.' CODEC(LZ4),
   step           Enum8('none' = 0, 'random-path' = 1, 'document' = 2, 'content' = 3, 'one-document' = 4) COMMENT 'The step that gave the verdict; none: a result with no connection.' CODEC(LZ4),
@@ -501,14 +498,14 @@ CREATE TABLE IF NOT EXISTS alias_tests (
   access_ref     LowCardinality(String) COMMENT 'Access answer of the reference: empty, auth, or the CLOSED prefix.' CODEC(LZ4),
   verdict        Enum8('alias' = 1, 'separate' = 2, 'inconclusive' = 3) COMMENT 'The verdict of this run.' CODEC(LZ4)
 ) ENGINE = ReplacingMergeTree
-ORDER BY (reference, at, sipHash64(tuple(relay, url, method, step, catch_all, doc_norm_relay, doc_norm_ref, n_relay, n_ref,
+ORDER BY (reference, at, sipHash64(tuple(relay_url_id, url, method, step, catch_all, doc_norm_relay, doc_norm_ref, n_relay, n_ref,
                                          overlap, access_relay, access_ref, verdict)))
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- Latest check per relay (or host) and type, with the health word of the relay
 CREATE TABLE IF NOT EXISTS relay_latest (
   host   UInt32,
-  relay  UInt32,
+  relay_url_id UInt32,
   type   Enum8('open' = 1, 'read' = 2, 'write' = 3, 'nip11' = 4, 'http' = 5,
                'dns' = 6, 'ssl' = 7, 'net' = 8, 'geo' = 9, 'stored' = 10, 'retained' = 11),
   port   UInt16,                             -- as checks.port: the ssl port; 0 otherwise
@@ -520,12 +517,12 @@ CREATE TABLE IF NOT EXISTS relay_latest (
   cert   Nullable(FixedString(32)),          -- ssl: fingerprint -> certs
   health Enum8('' = 0, 'up' = 1, 'down' = 2, 'unknown' = 3)
 ) ENGINE = ReplacingMergeTree(at)
-ORDER BY (relay, host, type, port)
+ORDER BY (relay_url_id, host, type, port)
 SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 -- Health of a relay per ended UTC day; written by maintain from checks and rounds
 CREATE TABLE IF NOT EXISTS relay_health_day (
-  relay       UInt32           COMMENT 'The address, as checks.relay.',
+  relay_url_id UInt32          COMMENT 'The URL, as checks.relay_url_id.',
   day         Date             COMMENT 'The UTC day.',
   rounds      UInt16           COMMENT 'Rounds of the day that judged the relay: the sum of the five outcomes.',
   answered    UInt16           COMMENT 'Answered rounds of both writers.',
@@ -538,13 +535,13 @@ CREATE TABLE IF NOT EXISTS relay_health_day (
   write_ok    UInt16           COMMENT 'Write checks of the census with status ok.',
   open_p50_ms Nullable(UInt32) COMMENT 'Median time of the ok open checks, ms; NULL with none.',
   read_p50_ms Nullable(UInt32) COMMENT 'Median time of the ok read checks, ms; NULL with none.',
-  state       Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4) COMMENT 'State at the end of the day.',
+  state       Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'excluded' = 4) COMMENT 'State at the end of the day.',
   health      Enum8('' = 0, 'up' = 1, 'down' = 2, 'unknown' = 3) COMMENT 'Health at the end of the day.',
   doc         Nullable(FixedString(32)) COMMENT 'NIP-11 document at the end of the day: SHA-256 of the raw body, a row of docs.',
   doc_norm    Nullable(FixedString(32)) COMMENT 'Hash of the same document without its volatile fields.'
 ) ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(day)
-ORDER BY (relay, day)
+ORDER BY (relay_url_id, day)
 SETTINGS index_granularity = 1024, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 -- The rows of config/kinds.tsv, one per kind, ranges written out. migrate keeps them equal to the file of its build
@@ -554,38 +551,9 @@ CREATE TABLE IF NOT EXISTS kinds (
   name   String                        COMMENT 'Name of the kind in its NIP, in lower case.',
   nip    LowCardinality(String)        COMMENT 'The NIP that defines the kind, such as 01 or B0; empty: none.',
   family LowCardinality(String)        COMMENT 'Group of the kind: profile, note, reaction, message, list, payment, relay, moderation, media, market, group, machine or other.',
-  marks  Array(LowCardinality(String)) COMMENT 'encrypted: the storage group of that name; restricted: relays serve the kind only to a party of the event; one_time_key: a fresh key signs each event, so it makes no author.'
+  marks  Array(LowCardinality(String)) COMMENT 'encrypted: the storage group of that name; one_time_key: a fresh key signs each event, so it makes no author.'
 ) ENGINE = MergeTree ORDER BY kind
 SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
-
--- What was shown, not a statistic: written once per closed insert day, touched by no rebuild, prune or keep
--- (docs/spec/data.md#small-record)
-CREATE TABLE IF NOT EXISTS headline_log (
-  insert_day Date                   COMMENT 'The cut: the closed insert day whose job had ended.' CODEC(LZ4),
-  name       LowCardinality(String) COMMENT 'The headline, from the fixed list of docs/spec/statistics.md#headline-log.' CODEC(LZ4),
-  start      Date                   COMMENT 'First day of the period of the value; 1970-01-01: all time.' CODEC(LZ4),
-  value      Float64                COMMENT 'The value as shown.' CODEC(LZ4),
-  relays_covered   UInt32           COMMENT 'Relays with full coverage of the period at the cut, whatever the kind; 0 when the value has no coverage.' CODEC(LZ4),
-  relays_collected UInt32           COMMENT 'Relays collected in the period at the cut; 0 when the value has no coverage.' CODEC(LZ4),
-  low_coverage     UInt8            COMMENT '1: the value was shown with the mark of low coverage.' CODEC(LZ4),
-  at         DateTime64(3)          COMMENT 'When the row was written; the latest replaces the others.' CODEC(LZ4)
-) ENGINE = ReplacingMergeTree(at) ORDER BY (name, start, insert_day)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
-
--- What the requests to delete and to vanish asked for after one closed insert day: no later count can give it again
--- (docs/spec/data.md#small-record)
-CREATE TABLE IF NOT EXISTS deletion_log (
-  insert_day    Date   COMMENT 'The closed insert day whose job had ended.' CODEC(LZ4),
-  ids_stored      UInt64 COMMENT 'Distinct event ids that their author asked to delete and the record holds.' CODEC(LZ4),
-  ids_not_stored  UInt64 COMMENT 'Distinct event ids of a request that the record does not hold, or of a kind that relays serve only to a party.' CODEC(LZ4),
-  coordinates     UInt64 COMMENT 'Distinct coordinates that their author asked to delete.' CODEC(LZ4),
-  vanish_requests UInt64 COMMENT 'Authors who asked to vanish.' CODEC(LZ4),
-  marked_by_id         UInt64 COMMENT 'Current events that such a request names by id.' CODEC(LZ4),
-  marked_by_coordinate UInt64 COMMENT 'Current events that such a request names by coordinate, at or before it.' CODEC(LZ4),
-  marked_by_vanish     UInt64 COMMENT 'Current events of an author who asked every relay to forget them, at or before the request.' CODEC(LZ4),
-  at            DateTime64(3) COMMENT 'When the row was written; the latest replaces the others.' CODEC(LZ4)
-) ENGINE = ReplacingMergeTree(at) ORDER BY insert_day
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- One row per computation of the ranking, kept for ever: never truncated, never built again, so a table of the record,
 -- as rank is: a backup holds both. run comes from the PostgreSQL sequence rank_run

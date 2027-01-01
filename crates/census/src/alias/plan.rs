@@ -148,7 +148,7 @@ fn endpoints(view: &View<'_>) -> Vec<EndpointKey> {
         let tested = match r.relay.state {
             State::Active => true,
             State::Alias => !view.pair_alias(r),
-            State::Dormant | State::Blocked => false,
+            State::Dormant | State::Excluded => false,
         };
         let own = (tested && !r.alias.operator).then(|| key.clone());
         for k in own.into_iter().chain([root]) {
@@ -242,10 +242,10 @@ fn relay_due(view: &View<'_>, memory: &Memory, r: &RelayEndpoint, now_ms: i64) -
             State::Active => ready || since(twin) || mentioned(),
             State::Dormant => ready || since(twin),
             // The alias counts under the canonical relay of its twin, and a block of the user is never dialled.
-            State::Alias | State::Blocked => false,
+            State::Alias | State::Excluded => false,
         },
         (State::Alias, _) => reference.is_some() && (ready || by_path || mentioned()),
-        (State::Dormant | State::Blocked, _) => false,
+        (State::Dormant | State::Excluded, _) => false,
     }
 }
 
@@ -343,7 +343,7 @@ mod tests {
             relay(6, "wss://h.example/tor", active, None),
             relay(7, "wss://h.example/user", active, None),
             relay(8, "wss://h.example/asleep", State::Dormant, None),
-            relay(9, "wss://h.example/stopped", State::Blocked, None),
+            relay(9, "wss://h.example/stopped", State::Excluded, None),
         ];
         relays[5].relay.network = Network::Tor;
         relays[6].alias.operator = true;

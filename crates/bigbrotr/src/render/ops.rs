@@ -583,7 +583,7 @@ fn damaged(all: &[Damaged], style: &Style) -> Vec<Vec<String>> {
     }
     if all
         .iter()
-        .any(|d| matches!(d.table.as_str(), "events" | "presence_changes"))
+        .any(|d| matches!(d.table.as_str(), "events" | "copy_changes"))
     {
         lines.push(vec![
             "an answer on such a month is \"unknown\", never \"not seen\"".to_owned(),

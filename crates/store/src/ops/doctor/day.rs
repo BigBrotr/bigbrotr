@@ -110,7 +110,7 @@ pub(super) fn over(e: &Error) -> bool {
         if matches!(Limit::of(source), Some(Limit::Rows | Limit::Time)))
 }
 
-/// An insert day: days since 1970-01-01 UTC, the column `ins` of a body and `insert_day` of a copy.
+/// An insert day: days since 1970-01-01 UTC, the column `insert_day` of a body and `insert_day` of a copy.
 pub type Day = i32;
 
 /// The two checks, in the order of the document.
@@ -132,7 +132,7 @@ pub(super) struct Days {
     pub(super) after: Option<Day>,
     pub(super) to: Option<Day>,
     pub(super) partition: Option<u32>,
-    /// The keys `[lo, hi]` of `presence_changes`, by `place`.
+    /// The keys `[lo, hi]` of `copy_changes`, by `place`.
     pub(super) keys: Option<(u128, u128)>,
     /// From this insert day on an event can still wait for its copies (`unread_folder`).
     pub(super) unread: Option<Day>,
@@ -145,7 +145,7 @@ impl Days {
         format!("1{}{}", self.on(day), self.within())
     }
 
-    /// The partition and the part of the keys. The part is a range of `(created_at, id)`, the key of `presence_changes`, so
+    /// The partition and the part of the keys. The part is a range of `(created_at, id)`, the key of `copy_changes`, so
     /// a read of that table takes the granules of the part only, and one of `events` leaves out the months outside it.
     fn within(self) -> String {
         let keys = self.keys.map_or(String::new(), |(lo, hi)| {
@@ -182,14 +182,14 @@ impl Days {
     }
 }
 
-/// `created_at` and the first 8 bytes of the id of a place in the order of `presence_changes`: `created_at` in the high 64 bits,
+/// `created_at` and the first 8 bytes of the id of a place in the order of `copy_changes`: `created_at` in the high 64 bits,
 /// the bytes in the low ones, big-endian, so the places have the order of the key.
 fn split(place: u128) -> (u64, u64) {
     let low = u64::try_from(place & u128::from(u64::MAX)).unwrap_or(u64::MAX);
     (u64::try_from(place >> 64).unwrap_or(u64::MAX), low)
 }
 
-/// A span of the keys of `presence_changes`, by their places (`split`): from `lo`, 2^(`shift` + 16) places, read in 2^16
+/// A span of the keys of `copy_changes`, by their places (`split`): from `lo`, 2^(`shift` + 16) places, read in 2^16
 /// buckets of 2^`shift` places each. At a `shift` of 64 or more a bucket is a range of `created_at`; below it, a range of
 /// the ids of one second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,15 +258,15 @@ fn pack(span: Span, buckets: &[(u16, u64)], most: u64) -> (Vec<(u128, u128)>, Ve
 /// The table whose keys `check` reads, and its column of the insert day.
 const fn keys_of(check: Invariant) -> (&'static str, &'static str) {
     match check {
-        Invariant::CopiesWithoutEvent => ("presence_changes", "insert_day"),
-        Invariant::EventsWithoutCopy => ("events", "ins"),
+        Invariant::CopiesWithoutEvent => ("copy_changes", "insert_day"),
+        Invariant::EventsWithoutCopy => ("events", "insert_day"),
     }
 }
 
 /// The parts of `days` that `check` reads one at a time, each with at most `memory` / `KEY_BYTES` rows of the table
 /// whose keys it reads, so each read stays under its limit at any number of open days (docs/spec/data.md#write-chain).
 /// A key has one part, and each fault belongs to one key, so the parts give the same keys as one read. The rows are
-/// counted per bucket of the key of `presence_changes`; a bucket over the rows of a part is counted again by smaller buckets.
+/// counted per bucket of the key of `copy_changes`; a bucket over the rows of a part is counted again by smaller buckets.
 /// `[days]` when all its rows fit in one part. `read`: the query of a text; `at`: what the read is called in an error.
 pub(super) async fn parts(
     read: impl Fn(&str) -> Query,
@@ -310,9 +310,9 @@ pub async fn unread_folder(store: &Store) -> Result<Option<(BodyWriter, Day)>, E
         .await
 }
 
-/// `ins` of the events whose copies are here, where `unread` is the day of `unread_folder`.
+/// `insert_day` of the events whose copies are here, where `unread` is the day of `unread_folder`.
 pub(super) fn read_before(unread: Option<Day>) -> String {
-    unread.map_or(String::new(), |day| format!(" AND ins < {day}"))
+    unread.map_or(String::new(), |day| format!(" AND insert_day < {day}"))
 }
 
 /// The rows of `days` whose keys `check` reads, in the table of its keys. `events_without_copy` leaves out the
@@ -347,11 +347,11 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
     let (rows, part) = (read_rows(check, days), days.within());
     match check {
         Invariant::CopiesWithoutEvent => format!(
-            "SELECT created_at, id FROM presence_changes \
-             WHERE (created_at, id) IN (SELECT created_at, id FROM presence_changes WHERE {rows}){part} \
+            "SELECT created_at, id FROM copy_changes \
+             WHERE (created_at, id) IN (SELECT created_at, id FROM copy_changes WHERE {rows}){part} \
              GROUP BY created_at, id HAVING 1{first} \
              AND (created_at, id) NOT IN (SELECT created_at, id FROM events \
-               WHERE (created_at, id) IN (SELECT created_at, id FROM presence_changes WHERE {rows}){part})",
+               WHERE (created_at, id) IN (SELECT created_at, id FROM copy_changes WHERE {rows}){part})",
             first = days.on(&format!("min({})", keys_of(check).1)),
         ),
         Invariant::EventsWithoutCopy => format!(
@@ -365,9 +365,9 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
 fn without_copy(days: Days) -> String {
     let rows = read_rows(Invariant::EventsWithoutCopy, days);
     format!(
-        "{rows} AND {unnamed} AND (created_at, id) NOT IN (SELECT created_at, id FROM presence_changes \
+        "{rows} AND {unnamed} AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes \
            WHERE (created_at, id) IN (SELECT created_at, id FROM events WHERE {rows}){part})",
-        unnamed = kept::unnamed(&days.rows("ins")),
+        unnamed = kept::unnamed(&days.rows("insert_day")),
         part = days.within(),
     )
 }
@@ -397,7 +397,7 @@ pub(in crate::ops) async fn without_copy_from(
 }
 
 /// The newest insert day that is closed at `today` (docs/spec/statistics.md#day-job): day *d* is closed when it has
-/// ended and each writer that has not stopped has a `batch` row with `ins` > *d*: a writer has one epoch in flight. The
+/// ended and each writer that has not stopped has a `batch` row with `insert_day` > *d*: a writer has one epoch in flight. The
 /// day is that of the `batch` row, never that of an open number, which can be a later day than the seal of its epoch
 /// (docs/spec/flow.md#epoch-number, rule 1). Each lane of collect is a writer: it seals an epoch
 /// at each epoch length, also an empty one, so a lane with nothing to write closes the day too. A writer that has
@@ -426,9 +426,9 @@ pub async fn last_closed(store: &Store, today: Day) -> Result<Day, Error> {
         .postgres()
         .query_one(
             "SELECT least($1::integer - 1, min(open.top) - 1)::integer FROM ( \
-               SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = open.name) AS top \
+               SELECT (SELECT coalesce(max(insert_day), -1) FROM batch WHERE writer = open.name) AS top \
                FROM unnest($2::text[]) AS open (name) \
-               UNION ALL SELECT min(ins) FROM live_journal) AS open",
+               UNION ALL SELECT min(insert_day) FROM live_journal) AS open",
             &[&today, &writers],
         )
         .await
@@ -450,12 +450,12 @@ pub(super) async fn unclean_stop(
     let row = pg
         .query_opt(
             &format!(
-                "SELECT ins, to_char(w AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS \"UTC\"') FROM \
-                   (SELECT min(top.ins) AS ins, \
+                "SELECT insert_day, to_char(w AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS \"UTC\"') FROM \
+                   (SELECT min(top.insert_day) AS insert_day, \
                       coalesce(max(top.w) FILTER (WHERE lane.name = 'live'), max(top.w)) AS w \
                     FROM unnest(ARRAY['live', 'bulk']) AS lane (name), LATERAL \
-                      (SELECT ins, w FROM batch WHERE writer = lane.name ORDER BY epoch DESC LIMIT 1) AS top) AS last \
-                 WHERE ins < $1 AND NOT (SELECT clean FROM collect_stop WHERE id = 1) AND NOT {} AND NOT {}",
+                      (SELECT insert_day, w FROM batch WHERE writer = lane.name ORDER BY epoch DESC LIMIT 1) AS top) AS last \
+                 WHERE insert_day < $1 AND NOT (SELECT clean FROM collect_stop WHERE id = 1) AND NOT {} AND NOT {}",
                 Key::COLLECT.held_sql(),
                 Key::PRUNE_PAUSE.held_sql()
             ),
@@ -478,7 +478,7 @@ pub async fn closed_days(store: &Store, today: Day) -> Result<Vec<Day>, Error> {
         None => {
             let first: (Option<u16>, Option<u16>) = store
                 .clickhouse()
-                .query("SELECT (SELECT minOrNull(ins) FROM events), (SELECT minOrNull(insert_day) FROM presence_changes)")
+                .query("SELECT (SELECT minOrNull(insert_day) FROM events), (SELECT minOrNull(insert_day) FROM copy_changes)")
                 .fetch_one()
                 .await
                 .map_err(ch_error("read the first insert day"))?;
@@ -542,11 +542,13 @@ pub async fn put_checks(
     took: Duration,
 ) -> Result<(), Error> {
     let of_a_day = took.as_millis() / u128::try_from(days.clone().count().max(1)).unwrap_or(1);
-    for ins in days {
+    for insert_day in days {
         for name in CHECKS {
-            let of = found.iter().filter(|(d, n, _)| *d == ins && *n == name);
+            let of = found
+                .iter()
+                .filter(|(d, n, _)| *d == insert_day && *n == name);
             let check = Check {
-                ins,
+                insert_day,
                 name,
                 value: i64::try_from(of.map(|f| f.2).sum::<u64>()).unwrap_or(i64::MAX),
                 checked_at: at,

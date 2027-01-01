@@ -23,14 +23,17 @@ const DUCKDB_WORDS: &str = "all analyse analyze and any array as asc asymmetric 
 const OTHER_TYPES: &[(&str, &str)] = &[
     ("author_counts", "first_created_at"),
     ("derived_state", "state"),
-    ("follow_span", "followed"),
-    ("follow_span", "t_to"),
+    ("follow_spans", "followed"),
+    ("follow_spans", "valid_to"),
     ("rank", "first_created_at"),
-    ("reading", "t_from"),
-    ("reading", "t_to"),
-    ("write_relay_span", "url"),
-    ("write_relay_span", "relay"),
-    ("write_relay_span", "t_to"),
+    ("relay_health_day", "state"),
+    ("relay_urls", "state"),
+    ("readings", "created_from"),
+    ("readings", "created_to"),
+    ("readings", "listed"),
+    ("write_relay_spans", "url"),
+    ("write_relay_spans", "relay"),
+    ("write_relay_spans", "valid_to"),
 ];
 
 /// `ty` with the values of an enum left out: `Nullable(Enum8('a' = 1))` is `Nullable(Enum8)`.
@@ -133,7 +136,7 @@ async fn no_sentinel() {
     fixture::write(&db).await;
     db.clickhouse()
         .query(
-            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, moved_months, \
+            "INSERT INTO derived_state (tbl, done_insert_day, epoch, map_version, oldest_map_version, kept_months, moved_months, \
                state, updated) \
              VALUES ('author_kind', 0, 1, 1, NULL, [0, 1, 202610], [202609], 'rebuilding', now64(3)), \
                     ('current', 20788, 2, 1, 0, [], [], 'ok', now64(3))",
@@ -147,65 +150,65 @@ async fn no_sentinel() {
     };
     let text = |rows: &[&str]| rows.iter().map(|r| (*r).to_owned()).collect::<Vec<_>>();
     assert_eq!(
-        null("SELECT concat(toString(method), ' ', toString(count())) FROM bb.reading WHERE t_from IS NULL AND t_to IS NULL AND reached IS NULL GROUP BY method").await,
+        null("SELECT concat(looks_at, ' ', toString(count())) FROM bb.readings WHERE created_from IS NULL AND created_to IS NULL AND read_back_to IS NULL GROUP BY looks_at").await,
         text(&["live 2"]),
         "the live readings"
     );
     assert_eq!(
-        null("SELECT DISTINCT toString(outcome) FROM bb.reading WHERE reason IS NULL").await,
+        null("SELECT DISTINCT toString(outcome) FROM bb.readings WHERE reason IS NULL").await,
         text(&["complete"])
     );
     assert_eq!(
         null(
-            "SELECT toString(relay_id) FROM bb.relay WHERE state IS NULL AND health IS NULL \
-             AND state_reason IS NULL AND round_outcome IS NULL AND alias_of IS NULL AND relay_id = 2"
+            "SELECT toString(relay_url_id) FROM bb.relay_urls WHERE state IS NULL AND health IS NULL \
+             AND state_reason IS NULL AND round_outcome IS NULL AND alias_of IS NULL AND relay_url_id = 2"
         )
         .await,
         text(&["2"]),
         "the URL with no log row"
     );
     assert_eq!(
-        null("SELECT DISTINCT concat(method, ' ', toString(assumeNotNull(import_id))) FROM bb.presence_change WHERE import_id IS NOT NULL")
+        null("SELECT DISTINCT concat(method, ' ', toString(assumeNotNull(import_id))) FROM bb.copy_changes WHERE import_id IS NOT NULL")
             .await,
         text(&["import 1"])
     );
     assert_eq!(
-        null("SELECT toString(count()) FROM bb.presence_change WHERE import_id IS NULL").await,
+        null("SELECT toString(count()) FROM bb.copy_changes WHERE import_id IS NULL").await,
         text(&["36"]),
         "what this installation noticed"
     );
     assert_eq!(
-        null("SELECT DISTINCT toString(status) FROM bb.relay_check_latest WHERE reason IS NULL")
+        null("SELECT DISTINCT toString(status) FROM bb.relay_checks_latest WHERE reason IS NULL")
             .await,
         text(&["ok"])
     );
     assert_eq!(
         null(
             "SELECT concat(table_name, ' ', toString(kept_months), ' ', toString(moved_months)) FROM bb.derived_state \
-             WHERE as_of IS NULL AND canon_removed IS NULL"
+             WHERE as_of IS NULL AND oldest_map_version IS NULL"
         )
         .await,
         text(&["author_kind ['1970-01-01','2040-01-01','2026-10-01'] ['2026-09-01']"])
     );
     assert_eq!(
-        null("SELECT table_name FROM bb.derived_state WHERE canon_removed = 0").await,
+        null("SELECT table_name FROM bb.derived_state WHERE oldest_map_version = 0").await,
         text(&["current"]),
         "0 is the relay map before the first alias decision"
     );
 
     // 2026-12-01 is day 20,788: what vanished then is of that day, and one copy of E5 came on the 3rd
     assert_eq!(
-        null("SELECT concat(relay, ' ', toString(seq), ' ', toString(insert_day)) FROM bb.presence_change \
+        null("SELECT concat(relay, ' ', toString(change_number), ' ', toString(insert_day)) FROM bb.copy_changes \
               WHERE id LIKE 'e5%' AND insert_day <= '2026-12-01'").await,
         text(&["wss://live.example 0 2026-10-03"])
     );
     assert_eq!(
-        null("SELECT concat(relay, ' ', toString(seq), ' ', toString(insert_day)) FROM bb.presence_change WHERE insert_day > '2026-12-01'")
+        null("SELECT concat(relay, ' ', toString(change_number), ' ', toString(insert_day)) FROM bb.copy_changes WHERE insert_day > '2026-12-01'")
             .await,
         text(&["wss://twin.example 0 2026-12-03"])
     );
     assert_eq!(
-        null("SELECT concat(toString(countIf(insert_day <= '2026-10-31')), ' ', toString(countIf(insert_day > '2026-10-31'))) FROM bb.event")
+        null("SELECT concat(toString(countIf(insert_day <= '2026-10-31')), ' ', toString(countIf(insert_day > '2026-10-31'))) FROM bb.events")
             .await,
         text(&["1 18"])
     );

@@ -446,7 +446,7 @@ pub(crate) fn document(items: Vec<AddItem>, relays: &Relays, file: &Path) -> Add
                 .iter()
                 .filter(|i| match i.result {
                     AddResult::Added => true,
-                    AddResult::Known => i.state != Some(RelayState::Blocked),
+                    AddResult::Known => i.state != Some(RelayState::Excluded),
                     _ => false,
                 })
                 .filter_map(|i| i.url.clone())
@@ -506,7 +506,7 @@ pub(crate) fn text(doc: &AddDoc, style: &Style) -> String {
                     "already known: relay {}, {}{}{unread}",
                     i.relay_id.unwrap_or_default(),
                     i.state.map(|s| word(&s)).unwrap_or_default(),
-                    if i.state == Some(RelayState::Blocked) {
+                    if i.state == Some(RelayState::Excluded) {
                         " (bigbrotr relay unblock to measure it again)"
                     } else {
                         ""

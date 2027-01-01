@@ -24,10 +24,10 @@ SELECT notes, replies, reactions_recd, reports_recd, reports_sent, first_created
 | reactions_recd | UInt64 | Kind 7 events of other authors whose last p tag is the key. |
 | reports_recd | UInt64 | Kind 1984 events of other authors that name the key. |
 | reports_sent | UInt64 | Kind 1984 events of the key. |
-| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, those of kind 445 and of the restricted kinds left out; NULL when none is stored. |
+| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, those of kind 445 left out; NULL when none is stored. |
 | as_of | Nullable(Date) | The last insert day in the counts, UTC. |
 
-## bb.author_kind
+## bb.author_kinds
 
 Statistics view.
 
@@ -38,7 +38,7 @@ Answers: How many events of each kind does each key have, and since when?
 Cost: seconds: one row per key and kind.
 
 ```sql
-SELECT kind, count() AS authors, sum(events) AS events FROM bb.author_kind GROUP BY kind ORDER BY events DESC LIMIT 20
+SELECT kind, count() AS authors, sum(events) AS events FROM bb.author_kinds GROUP BY kind ORDER BY events DESC LIMIT 20
 ```
 
 | Column | Type | Comment |
@@ -51,50 +51,128 @@ SELECT kind, count() AS authors, sum(events) AS events FROM bb.author_kind GROUP
 | first_insert_day | Date | The insert day on which the first of them entered. |
 | as_of | Nullable(Date) | The last insert day in the count, UTC. |
 
+## bb.copies_at
+
+Lookup view. Parameters: id String, at DateTime64(3).
+
+The copies of the event {id} at the instant {at}, on every relay that collect read up to then and every other one that an import names, one row per relay.
+
+Answers: What is known of this event on each relay at this instant?
+
+Cost: under 1 s: the changes of one event, and the readings of every relay since then.
+
+```sql
+SELECT state, count() AS relays FROM bb.copies_at(id = '9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b', at = '2026-12-01 00:00:00.000') GROUP BY state ORDER BY relays DESC
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| id | String | Event id, lower-case hex. |
+| relay | String | The relay, by its main URL (relay map). |
+| state | String | found, no_longer_found, not_found or not_checked at the instant at. |
+| id_only | Bool | true: found, and the relay lists the id (NIP-77) and did not give the event. |
+| not_found_at | Nullable(DateTime64(3)) | For no_longer_found and not_found: when a reading did not find it; else NULL. |
+| proof | String | What says so, as JSON, as in bb.copy_at. |
+
+## bb.copy_at
+
+Lookup view. Parameters: relay String, id String, at DateTime64(3).
+
+The copy of the event {id} on the relay {relay} at the instant {at}: found, no longer found, not found or not checked, and what says so. relay = '' gives every relay of bb.copies_at.
+
+Answers: What is known of this event on this relay at this instant, and what says so?
+
+Cost: under 1 s: the changes of one event and the readings of one relay since then.
+
+```sql
+SELECT state, not_found_at, proof FROM bb.copy_at(relay = 'wss://relay.damus.io', id = '9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b', at = '2026-12-01 00:00:00.000')
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| id | String | Event id, lower-case hex. |
+| relay | String | The relay, by its main URL (relay map). |
+| state | String | found, no_longer_found, not_found or not_checked at the instant at. |
+| id_only | Bool | true: found, and the relay lists the id (NIP-77) and did not give the event. |
+| not_found_at | Nullable(DateTime64(3)) | For no_longer_found and not_found: when a reading did not find it; else NULL. |
+| proof | String | What says so, as JSON: the change, the reading that did not find it, that says nothing of it or that was refused, or the prune; {} when there is none. |
+
+## bb.copy_changes
+
+Scan view.
+
+One row for each time that a copy, one event at one URL of a relay, was found, not found any more, or found again, by how that was noticed. What is known of it at some moment is bb.copy_at. Slow: give a kind and a created_at range; one event is bb.copy_changes_of. Exact: grouped by the key.
+
+Answers: Anything else over the copies: what was found on a relay, and what was not found there any more.
+
+Cost: slow: always with a kind and a created_at range.
+
+```sql
+SELECT relay, uniqExact(id) AS events FROM bb.copy_changes WHERE change_number = 0 AND kind = 1 AND created_at >= toUnixTimestamp(now() - INTERVAL 1 DAY) GROUP BY relay ORDER BY events DESC LIMIT 20
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| id | String | Event id, lower-case hex. |
+| created_at | UInt64 | created_at of the event, Unix seconds. |
+| kind | UInt16 | Kind of the event. |
+| relay | String | The relay, by its main URL (relay map). |
+| url | String | The URL that was read. Each URL of a relay has changes of its own. |
+| change_number | UInt16 | 0: the event was found at the URL; each change after it adds one. |
+| state | String | The state of the copy since this change: found, not_found or found_again. |
+| method | String | How it was noticed: live as it came, req by a reading, neg by its id in a list of the relay (NIP-77) with no event given, import by an import. A change that was noticed in two ways has two rows. |
+| with_login | Bool | Whether it was noticed after a login (NIP-42). |
+| import_id | Nullable(UInt16) | The import that brought the row; NULL for what this installation noticed. |
+| noticed_at | DateTime64(3) | When it was noticed first, UTC milliseconds. The change itself can be older: bb.readings says when nobody looked. |
+| insert_day | Date | The UTC day on which the first such row entered. |
+
+## bb.copy_changes_of
+
+Lookup view. Parameters: id String.
+
+Where the event {id} was found, and where it was not found any more, URL by URL. No row when provenance was off: config_log tells not recorded from no relay.
+
+Answers: On which relays was this event found, how, and where was it not found any more?
+
+Cost: ms: the changes of one event.
+
+```sql
+SELECT relay, state, method, noticed_at FROM bb.copy_changes_of(id = '9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b') ORDER BY noticed_at
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| id | String | Event id, lower-case hex. |
+| relay | String | The relay, by its main URL (relay map). |
+| url | String | The URL that was read. Each URL of a relay has changes of its own. |
+| change_number | UInt16 | 0: the event was found at the URL; each change after it adds one. |
+| state | String | The state of the copy since this change: found, not_found or found_again. |
+| method | String | live, req, neg (the relay lists the id and did not give the event) or import. |
+| with_login | Bool | Whether it was noticed after a login (NIP-42). |
+| import_id | Nullable(UInt16) | The import that brought the row; NULL for what this installation noticed. |
+| noticed_at | DateTime64(3) | When it was noticed first, UTC milliseconds. |
+| delay_ms | Nullable(Int64) | noticed_at - created_at in milliseconds, for an event that first came live here; else NULL. |
+
 ## bb.coverage
 
-Lookup view. Parameters: relay String, method String, access String.
+Lookup view. Parameters: relay String, with_login Bool.
 
-The stretches of created_at that readings of the relay {relay} got through, by method, access and the kinds that they asked. An event of such a time and kind that bb.presence_change does not name was not there when it was read, but for one that the relay announced and did not serve (unserved of bb.reading). A month that an operator removed counts again from the next reading on.
+The stretches of created_at that readings of the relay {relay} got through, by login and the kinds that they asked. An event of such a time and kind that bb.copy_changes does not name was not found when it was read, but for one whose id the relay listed and that it did not give (ids_not_given of bb.readings). A month that an operator removed counts again from the next reading on.
 
 Answers: Which stretches of created_at did the readings of this relay get through?
 
 Cost: ms: the readings of one relay.
 
 ```sql
-SELECT t_from, t_to, kinds, readings FROM bb.coverage(relay = 'wss://relay.damus.io', method = 'req', access = 'anon') ORDER BY t_from
+SELECT created_from, created_to, kinds, readings FROM bb.coverage(relay = 'wss://relay.damus.io', with_login = false) ORDER BY created_from
 ```
 
 | Column | Type | Comment |
 |---|---|---|
-| t_from | UInt64 | Start of a stretch of created_at that was read, included, Unix seconds. |
-| t_to | UInt64 | Its end, excluded. |
+| created_from | UInt64 | Start of a stretch of created_at that was read, included, Unix seconds. |
+| created_to | UInt64 | Its end, excluded. |
 | kinds | Array(Tuple(first UInt16, last UInt16)) | The kinds that were asked, as runs (first, last), both included. Readings that asked other kinds have stretches of their own. |
 | readings | UInt64 | The readings that make up the stretch. |
-
-## bb.current
-
-Statistics view.
-
-The current version of each replaceable and addressable event: the newest created_at, then the lowest id; a version dated over a day after its arrival does not compete. Give a kind: the table is sorted by it. A removed month leaves it at the next rebuild. The newest profile, contact list and relay list of each author stay.
-
-Answers: Which version of each replaceable event is the current one?
-
-Cost: seconds: one row per coordinate; give a kind.
-
-```sql
-SELECT count() AS authors, avg(versions) AS versions FROM bb.current WHERE kind = 0
-```
-
-| Column | Type | Comment |
-|---|---|---|
-| kind | UInt16 | Event kind, replaceable or addressable. |
-| pubkey | String | Public key of the author, lower-case hex. |
-| d | String | The value of the first d tag; empty for a replaceable kind. |
-| created_at | UInt64 | created_at of the current version. |
-| id | String | Event id of the current version, lower-case hex. |
-| versions | UInt64 | Versions seen that competed. |
-| as_of | Nullable(Date) | The last insert day in the table, UTC. |
 
 ## bb.current_follows
 
@@ -115,11 +193,11 @@ SELECT pubkey, length(tags) AS tags FROM bb.current_follows ORDER BY tags DESC L
 | pubkey | String | Public key of the author, lower-case hex. |
 | created_at | UInt64 | The time the author wrote, Unix seconds, as signed. |
 | id | String | Event id, lower-case hex. |
-| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), as in bb.event. An older version never takes its place. |
+| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), as in bb.events. An older version never takes its place. |
 | content | Nullable(String) | The content; NULL unless stored at level full. |
 | tags | Array(Array(String)) | The tags: one p tag per followed key, as written. |
 
-## bb.current_profile
+## bb.current_profiles
 
 Scan view.
 
@@ -130,7 +208,7 @@ Answers: What is the current profile of each author?
 Cost: seconds: it reads the events of kind 0; one author is in bb.events_of.
 
 ```sql
-SELECT count() AS profiles, countIf(deletion_requested) AS asked_to_delete FROM bb.current_profile
+SELECT count() AS profiles, countIf(deletion_requested) AS asked_to_delete FROM bb.current_profiles
 ```
 
 | Column | Type | Comment |
@@ -138,22 +216,22 @@ SELECT count() AS profiles, countIf(deletion_requested) AS asked_to_delete FROM 
 | pubkey | String | Public key of the author, lower-case hex. |
 | created_at | UInt64 | The time the author wrote, Unix seconds, as signed. |
 | id | String | Event id, lower-case hex. |
-| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), as in bb.event. An older version never takes its place. |
+| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), as in bb.events. An older version never takes its place. |
 | content | Nullable(String) | The profile as JSON text; NULL unless stored at level full. |
 | tags | Array(Array(String)) | The tags. |
 
-## bb.current_relay_list
+## bb.current_relay_lists
 
 Scan view.
 
-The current kind 10002 (relay list, NIP-65) of each author. One author is faster in bb.events_of with kinds = [10002]; the relays are in bb.relay_list.
+The current kind 10002 (relay list, NIP-65) of each author. One author is faster in bb.events_of with kinds = [10002]; the relays are in bb.relay_lists.
 
 Answers: What is the current relay list of each author, as signed?
 
-Cost: seconds: it reads the events of kind 10002; the relays are in bb.relay_list.
+Cost: seconds: it reads the events of kind 10002; the relays are in bb.relay_lists.
 
 ```sql
-SELECT count() AS lists, countIf(deletion_requested) AS asked_to_delete FROM bb.current_relay_list
+SELECT count() AS lists, countIf(deletion_requested) AS asked_to_delete FROM bb.current_relay_lists
 ```
 
 | Column | Type | Comment |
@@ -161,11 +239,35 @@ SELECT count() AS lists, countIf(deletion_requested) AS asked_to_delete FROM bb.
 | pubkey | String | Public key of the author, lower-case hex. |
 | created_at | UInt64 | The time the author wrote, Unix seconds, as signed. |
 | id | String | Event id, lower-case hex. |
-| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), as in bb.event. An older version never takes its place. |
+| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), as in bb.events. An older version never takes its place. |
 | content | Nullable(String) | The content; NULL unless stored at level full. |
 | tags | Array(Array(String)) | The tags: one r tag per relay, as written. |
 
-## bb.deletion
+## bb.current_versions
+
+Statistics view.
+
+The current version of each replaceable and addressable event: the newest created_at, then the lowest id; a version dated over a day after its arrival does not compete. Give a kind: the table is sorted by it. A removed month leaves it at the next rebuild. The newest profile, contact list and relay list of each author stay.
+
+Answers: Which version of each replaceable event is the current one?
+
+Cost: seconds: one row per coordinate; give a kind.
+
+```sql
+SELECT count() AS authors, avg(versions) AS versions FROM bb.current_versions WHERE kind = 0
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| kind | UInt16 | Event kind, replaceable or addressable. |
+| pubkey | String | Public key of the author, lower-case hex. |
+| d | String | The value of the first d tag; empty for a replaceable kind. |
+| created_at | UInt64 | created_at of the current version. |
+| id | String | Event id of the current version, lower-case hex. |
+| versions | UInt64 | Versions seen that competed. |
+| as_of | Nullable(Date) | The last insert day in the table, UTC. |
+
+## bb.deletion_requests
 
 Statistics view.
 
@@ -176,7 +278,7 @@ Answers: What did authors ask to delete, and who asked to vanish?
 Cost: seconds: one row per target and author.
 
 ```sql
-SELECT asked, count() AS requests FROM bb.deletion GROUP BY asked ORDER BY asked
+SELECT asked, count() AS requests FROM bb.deletion_requests GROUP BY asked ORDER BY asked
 ```
 
 | Column | Type | Comment |
@@ -207,48 +309,18 @@ SELECT table_name, as_of, state FROM bb.derived_state ORDER BY table_name
 | table_name | String | The derived table. |
 | as_of | Nullable(Date) | The last insert day that the table holds, UTC; NULL before the first. |
 | epoch | UInt32 | Build epoch; a rebuild starts a new one. |
-| canon | UInt32 | Relay map version the table was built with. |
-| canon_removed | Nullable(UInt32) | Oldest relay map version of the rows that a rebuild kept for removed months; NULL when it kept none. |
+| map_version | UInt32 | Relay map version the table was built with. |
+| oldest_map_version | Nullable(UInt32) | Oldest relay map version of the rows that a rebuild kept for removed months; NULL when it kept none. |
 | kept_months | Array(Date) | Months kept because their source was removed, each as its first day; 1970-01-01: every month before 2020; 2040-01-01: every month from 2040. |
-| moved_months | Array(Date) | Months that still count by an older relay map than canon, in the form of kept_months. |
+| moved_months | Array(Date) | Months that still count by an older relay map than map_version, in the form of kept_months. |
 | state | Enum8('ok' = 1, 'rebuilding' = 2, 'failed' = 3) | ok, rebuilding or failed. |
 | updated | DateTime64(3) | When the row was written, UTC milliseconds. |
-
-## bb.event
-
-Scan view.
-
-One row per event id. Slow: give a kind and a created_at range; one id is bb.event_by_id. content is NULL unless level = full. Exact: rows merged with FINAL, per month.
-
-Answers: Anything else over events.
-
-Cost: slow: always with a kind and a created_at range.
-
-```sql
-SELECT kind, count() AS events FROM bb.event WHERE kind IN (0, 1, 3) AND created_at >= toUnixTimestamp(now() - INTERVAL 1 DAY) GROUP BY kind ORDER BY events DESC
-```
-
-| Column | Type | Comment |
-|---|---|---|
-| id | String | Event id, lower-case hex. |
-| pubkey | String | Public key of the author, lower-case hex. |
-| kind | UInt16 | Event kind. |
-| created_at | UInt64 | The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1. |
-| tags | Array(Array(String)) | The tags; at level meta only the first d of an addressable kind and the first expiration. |
-| content | Nullable(String) | The content; NULL unless level = full. |
-| sig | Nullable(String) | Signature, lower-case hex; NULL at level meta. |
-| level | Enum8('meta' = 10, 'lean' = 20, 'full' = 30) | Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration. |
-| received_bytes | UInt32 | Bytes of content as received, at every level. |
-| insert_day | Date | The UTC day the first body row of this id at its level entered. |
-| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day. |
-| expired | Bool | Its expiration tag (NIP-40) is in the past now. |
-| vanish_requested | Nullable(Bool) | The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested. |
 
 ## bb.event_by_id
 
 Lookup view. Parameters: id String.
 
-The event {id}, as bb.event: through id_index, then the events key. No row: not stored, or its insert day is not indexed yet.
+The event {id}, as bb.events: through id_index, then the events key. No row: not stored, or its insert day is not indexed yet.
 
 Answers: Which event has this id?
 
@@ -274,11 +346,41 @@ SELECT pubkey, kind, created_at, level, content FROM bb.event_by_id(id = '9d2dc5
 | expired | Bool | Its expiration tag (NIP-40) is in the past now. |
 | vanish_requested | Nullable(Bool) | The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested. |
 
+## bb.events
+
+Scan view.
+
+One row per event id. Slow: give a kind and a created_at range; one id is bb.event_by_id. content is NULL unless level = full. Exact: rows merged with FINAL, per month.
+
+Answers: Anything else over events.
+
+Cost: slow: always with a kind and a created_at range.
+
+```sql
+SELECT kind, count() AS events FROM bb.events WHERE kind IN (0, 1, 3) AND created_at >= toUnixTimestamp(now() - INTERVAL 1 DAY) GROUP BY kind ORDER BY events DESC
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| id | String | Event id, lower-case hex. |
+| pubkey | String | Public key of the author, lower-case hex. |
+| kind | UInt16 | Event kind. |
+| created_at | UInt64 | The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1. |
+| tags | Array(Array(String)) | The tags; at level meta only the first d of an addressable kind and the first expiration. |
+| content | Nullable(String) | The content; NULL unless level = full. |
+| sig | Nullable(String) | Signature, lower-case hex; NULL at level meta. |
+| level | Enum8('meta' = 10, 'lean' = 20, 'full' = 30) | Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration. |
+| received_bytes | UInt32 | Bytes of content as received, at every level. |
+| insert_day | Date | The UTC day the first body row of this id at its level entered. |
+| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day. |
+| expired | Bool | Its expiration tag (NIP-40) is in the past now. |
+| vanish_requested | Nullable(Bool) | The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested. |
+
 ## bb.events_of
 
 Lookup view. Parameters: author String, kinds Array(UInt16).
 
-The events of {author} of the kinds {kinds}, newest first, as bb.event; kinds = [] gives every kind, through by_author.
+The events of {author} of the kinds {kinds}, newest first, as bb.events; kinds = [] gives every kind, through by_author.
 
 Answers: Which events of these kinds did this author sign? An empty list gives every kind.
 
@@ -308,7 +410,7 @@ SELECT kind, count() AS events FROM bb.events_of(author = '74b5e5ee60b911b3e732c
 
 Lookup view. Parameters: kind UInt16.
 
-The newest 100 events of kind {kind}, newest first, as bb.event: the newest 100 rows of by_time, each read on its own events key range. Older events of a kind: bb.event with the kind and a created_at range.
+The newest 100 events of kind {kind}, newest first, as bb.events: the newest 100 rows of by_time, each read on its own events key range. Older events of a kind: bb.events with the kind and a created_at range.
 
 Answers: What are the newest 100 events of this kind?
 
@@ -334,26 +436,26 @@ SELECT id, pubkey, created_at, content FROM bb.feed(kind = 1) LIMIT 10
 | expired | Bool | Its expiration tag (NIP-40) is in the past now. |
 | vanish_requested | Nullable(Bool) | The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested. |
 
-## bb.follow_span
+## bb.follow_spans
 
 Statistics view.
 
-Which author followed which key, from when to when: one row per unbroken run of lists that name the key. Only the lists that this installation holds: the follows before a list that it missed or removed hold longer here. A row with t_to = t_from never held.
+Which author followed which key, from when to when: one row per unbroken run of lists that name the key. Only the lists that this installation holds: the follows before a list that it missed or removed hold longer here. A row with valid_to = valid_from never held.
 
 Answers: Who followed a key, and from when to when?
 
 Cost: seconds on a large record: a filter on a key reads every row; bigbrotr.list_span is sorted by kind and target.
 
 ```sql
-SELECT count() AS followers FROM bb.follow_span WHERE followed = '74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742' AND t_to IS NULL
+SELECT count() AS followers FROM bb.follow_spans WHERE followed = '74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742' AND valid_to IS NULL
 ```
 
 | Column | Type | Comment |
 |---|---|---|
 | followed | Nullable(String) | The followed key, lower-case hex; NULL: the row of a list itself, one per list, also of an empty one. |
 | follower | String | The author of the lists, lower-case hex. |
-| t_from | UInt64 | created_at of the first list of the span, Unix seconds. |
-| t_to | Nullable(UInt64) | created_at of the first list after it that does not name the key; NULL: the newest list names it. |
+| valid_from | UInt64 | created_at of the first list of the span, Unix seconds. |
+| valid_to | Nullable(UInt64) | created_at of the first list after it that does not name the key; NULL: the newest list names it. |
 | list_id | String | Id of the first list of the span, a kind 3 event, lower-case hex. |
 | insert_day | Date | The UTC day that list entered. |
 | tags_known | Bool | false: the list is stored at meta, so its follows are not known. |
@@ -422,110 +524,6 @@ SELECT count() AS muted_by FROM bb.mutes WHERE muted = '74b5e5ee60b911b3e732c05b
 | muter | String | The author of the mute list, lower-case hex. |
 | as_of | Nullable(Date) | The last insert day in the table, UTC. |
 
-## bb.presence
-
-Lookup view. Parameters: relay String, id String, at DateTime64(3).
-
-Did the relay {relay} have the event {id} at the instant {at}: served, announced, absent or unknown (with its reason), and the proof. relay = '' gives every relay of bb.presence_of.
-
-Answers: Did this relay have this event at this instant, and what proves it?
-
-Cost: under 1 s: the changes of one event and the readings of one relay since then.
-
-```sql
-SELECT presence, reason, absent_as_of FROM bb.presence(relay = 'wss://relay.damus.io', id = '9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b', at = '2026-12-01 00:00:00.000')
-```
-
-| Column | Type | Comment |
-|---|---|---|
-| id | String | Event id, lower-case hex. |
-| relay | String | The canonical relay (relay map). |
-| presence | String | served, announced (only by NIP-77), absent, or unknown at the instant at. |
-| reason | Nullable(String) | For unknown: not_asked (no reading got to it), refused, not_provable (a reading got to it and cannot say), restricted_kind or removed (an operator removed its copies here); else NULL. |
-| absent_as_of | Nullable(DateTime64(3)) | For absent: when it was noticed that the event vanished, or the start of the reading that did not find it; else NULL. |
-| cause | Nullable(String) | For an event that vanished: superseded, deleted, expired or unexplained, by the record of now; else NULL. |
-| proof | String | The evidence as JSON: the change that says so, the reading that did not find it, that cannot say or that was refused, or the prune; {} when there is none. |
-
-## bb.presence_change
-
-Scan view.
-
-One row for each time that an event appeared at an address of a relay or vanished from it, by how that was noticed. Whether a relay has an event at some moment is bb.presence. Slow: give a kind and a created_at range; one event is bb.presence_changes_of. Exact: grouped by the key.
-
-Answers: Anything else over what appeared on a relay or vanished from it.
-
-Cost: slow: always with a kind and a created_at range.
-
-```sql
-SELECT relay, uniqExact(id) AS events FROM bb.presence_change WHERE seq = 0 AND kind = 1 AND created_at >= toUnixTimestamp(now() - INTERVAL 1 DAY) GROUP BY relay ORDER BY events DESC LIMIT 20
-```
-
-| Column | Type | Comment |
-|---|---|---|
-| id | String | Event id, lower-case hex. |
-| created_at | UInt64 | created_at of the event, Unix seconds. |
-| kind | UInt16 | Kind of the event. |
-| relay | String | The canonical relay: the address, or the relay it is an alias of (relay map). |
-| url | String | The address that was read. Each address of a relay has changes of its own. |
-| seq | UInt16 | 0: the event appeared at the address; each change after it adds one. |
-| change | Enum8('appeared' = 0, 'vanished' = 1) | What changed. |
-| method | String | How it was noticed: live as it came, req by a reading, neg announced by NIP-77 and not served, import by an import. A change that was noticed in two ways has two rows. |
-| access | String | anon, or auth: noticed after a login (NIP-42). |
-| import_id | Nullable(UInt16) | The import that brought the row; NULL for what this installation noticed. |
-| noticed_at | DateTime64(3) | When it was noticed first, UTC milliseconds. The change itself can be older: bb.reading says when nobody looked. |
-| insert_day | Date | The UTC day on which the first such row entered. |
-
-## bb.presence_changes_of
-
-Lookup view. Parameters: id String.
-
-Where the event {id} appeared, and where it vanished, address by address. No row when provenance was off: config_log tells not recorded from no relay.
-
-Answers: On which relays did this event appear, how did it come, and where did it vanish?
-
-Cost: ms: the changes of one event.
-
-```sql
-SELECT relay, change, method, noticed_at FROM bb.presence_changes_of(id = '9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b') ORDER BY noticed_at
-```
-
-| Column | Type | Comment |
-|---|---|---|
-| id | String | Event id, lower-case hex. |
-| relay | String | The canonical relay (relay map). |
-| url | String | The address that was read. Each address of a relay has changes of its own. |
-| seq | UInt16 | 0: the event appeared at the address; each change after it adds one. |
-| change | Enum8('appeared' = 0, 'vanished' = 1) | What changed. |
-| method | String | live, req, neg (announced, not served) or import. |
-| access | String | anon or auth. |
-| import_id | Nullable(UInt16) | The import that brought the row; NULL for what this installation noticed. |
-| noticed_at | DateTime64(3) | When it was noticed first, UTC milliseconds. |
-| delay_ms | Nullable(Int64) | noticed_at - created_at in milliseconds, for an event that first came live here; else NULL. |
-
-## bb.presence_of
-
-Lookup view. Parameters: id String, at DateTime64(3).
-
-The presence of the event {id} at the instant {at} on every relay that collect read up to then and every other one that an import names, one row per canonical relay.
-
-Answers: On which relays was this event at this instant?
-
-Cost: under 1 s: the changes of one event, and the readings of every relay since then.
-
-```sql
-SELECT presence, reason, count() AS relays FROM bb.presence_of(id = '9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b', at = '2026-12-01 00:00:00.000') GROUP BY presence, reason ORDER BY relays DESC
-```
-
-| Column | Type | Comment |
-|---|---|---|
-| id | String | Event id, lower-case hex. |
-| relay | String | The canonical relay (relay map). |
-| presence | String | served, announced, absent or unknown at the instant at. |
-| reason | Nullable(String) | For unknown: not_asked (no reading got to it), refused, not_provable (a reading got to it and cannot say), restricted_kind or removed (an operator removed its copies here); else NULL. |
-| absent_as_of | Nullable(DateTime64(3)) | For absent: when it was noticed that the event vanished, or the start of the reading that did not find it; else NULL. |
-| cause | Nullable(String) | For an event that vanished: superseded, deleted, expired or unexplained, by the record of now; else NULL. |
-| proof | String | The evidence as JSON, as in bb.presence. |
-
 ## bb.rank
 
 Statistics view.
@@ -552,7 +550,7 @@ SELECT pubkey, position, rank, score, followers, run, as_of FROM bb.rank WHERE p
 | reactions_recd | UInt64 | Kind 7 events of other authors whose last p tag is the key. |
 | reports_recd | UInt64 | Kind 1984 events of other authors that name the key. |
 | reports_sent | UInt64 | Kind 1984 events of the key. |
-| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, those of the restricted kinds and of the kinds that one-time keys sign left out; NULL when no other is stored. |
+| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, those of the kinds that one-time keys sign left out; NULL when no other is stored. |
 | run | UInt32 | The run, and with the columns after it what bb.rank_runs says of it. |
 | as_of | Nullable(Date) | The cut of the graph and of the counts: the last insert day in them, UTC. |
 | started | DateTime64(3) | Start of the computation, UTC milliseconds. |
@@ -607,90 +605,61 @@ SELECT run, as_of, length(seeds) AS seeds, nodes, edges, passes, converged FROM 
 | max_score | Float64 | The largest score. |
 | service_key | Nullable(String) | NIP-85 service key that publishes the run, lower-case hex; NULL: publication was off. |
 
-## bb.reading
+## bb.readings
 
 Scan view.
 
-One row per reading of a relay: what was asked, how far it got, and why it ended. A time that no reading reached says nothing of what the relay has. Slow: give a relay_id. Exact: rows merged with FINAL.
+One row per reading of a relay: what was asked, how far it got, and why it ended. A time that no reading got to says nothing of what the relay has. Slow: give a relay_url_id. Exact: rows merged with FINAL.
 
 Answers: What did collect ask of a relay, how far did it get, and why did it end?
 
 Cost: slow: always with a relay_id.
 
 ```sql
-SELECT method, outcome, reason, count() AS readings FROM bb.reading WHERE relay_id = 1 GROUP BY ALL ORDER BY readings DESC
+SELECT looks_at, outcome, reason, count() AS readings FROM bb.readings WHERE relay_url_id = 1 GROUP BY ALL ORDER BY readings DESC
 ```
 
 | Column | Type | Comment |
 |---|---|---|
-| url | String | The address that was read (no relay map: the address is the fact). |
-| relay_id | UInt32 | Registry number of the address. |
+| url | String | The URL that was read, which can be an alias of a relay. |
+| relay_url_id | UInt32 | The number of the URL. |
 | started_at | DateTime64(3) | When the reading began, UTC milliseconds. |
 | ended_at | DateTime64(3) | When it ended, or the last time that it was written while it went on. |
-| method | String | live: it heard what came from started_at to ended_at; req: the past, in pages; neg: the past, its ids compared by NIP-77. |
-| access | String | anon, or auth: after a login (NIP-42). |
+| looks_at | String | live: it heard what came from started_at to ended_at; past: it asked for a time of created_at. |
+| with_login | Bool | Whether it was done after a login (NIP-42). |
 | kinds | Array(Tuple(first UInt16, last UInt16)) | The kinds that were asked, as runs (first, last), both included. |
-| t_from | Nullable(UInt64) | req, neg: start of the created_at that was asked, included, Unix seconds. |
-| t_to | Nullable(UInt64) | req, neg: its end, excluded. |
-| reached | Nullable(UInt64) | req, neg: all from here up to t_to was read but the seconds of unread, and nothing below it. |
-| unread | Array(UInt64) | Seconds with more events than the relay shows in an answer: of these the reading says nothing. |
+| created_from | Nullable(UInt64) | past: start of the created_at that was asked, included, Unix seconds. |
+| created_to | Nullable(UInt64) | past: its end, excluded. |
+| read_back_to | Nullable(UInt64) | past: all from here up to created_to was read but the seconds of incomplete_created_at, and nothing below it. |
+| incomplete_created_at | Array(UInt64) | Seconds with more events than the relay shows in an answer: of these the reading says nothing. |
+| listed | Nullable(UInt32) | How many ids the relay listed (NIP-77); NULL: it gave no list; 0: its lists were empty. |
 | outcome | Enum8('complete' = 1, 'interrupted' = 2, 'refused' = 3) | complete: it got to its end; refused: the relay said no. |
-| reason | Nullable(String) | Why it is not complete: a word of NIP-01 that the relay sent, or one of ours (connection-lost, no-answer, gave-nothing, too-old, too-large, bad-events, turn-over, stopped, paused). |
-| received | UInt64 | Events of the answers. |
-| compared | UInt64 | Copies known before that it judged: still there, or vanished. |
-| rejected | Map(String, UInt32) | Events that were not stored, by reason. |
-| unserved | UInt32 | Announced by NIP-77, asked for, and not served. |
-| served_by_id | UInt32 | Not in the answers, and served when asked by id. |
-| unanswered | UInt32 | Copies known before that did not come, and the relay gave no answer when it was asked for them by id: nothing changes for them. |
-| bytes | UInt64 | Bytes received. |
+| reason | Nullable(String) | Why it is not complete: a word of NIP-01 that the relay sent, or one of ours (connection-lost, no-answer, gave-nothing, too-old, too-large, bad-events, turn-ended, our-limit, program-stopped, lost-in-restore). |
+| events_received | UInt64 | Events of the answers. |
+| copies_compared | UInt64 | Copies known before of which it says whether they are still found. |
+| events_rejected | Map(String, UInt32) | Events that were not stored, by reason. |
+| ids_not_given | UInt32 | Listed by NIP-77, asked for, and not given. |
+| events_given_by_id | UInt32 | Not in the answers, and given when asked by id. |
+| copies_unanswered | UInt32 | Copies known before that did not come, and the relay gave no answer when it was asked for them by id: nothing changes for them. |
+| bytes_received | UInt64 | Bytes received. |
 
-## bb.relay
-
-Scan view.
-
-One row per relay address, with its latest state. url is the address; relay applies the relay map.
-
-Answers: Which relays does the registry hold, and in which state is each?
-
-Cost: ms: one row per relay address.
-
-```sql
-SELECT state, count() AS relays FROM bb.relay GROUP BY state ORDER BY relays DESC
-```
-
-| Column | Type | Comment |
-|---|---|---|
-| relay_id | UInt32 | Registry number of the address. |
-| url | String | The address: canonical URL with its path. |
-| relay | String | The relay that the address counts as in every other view (relay map): url itself unless an alias. |
-| network | Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4, 'import' = 5) | Network of the address; import for the pseudo relay of an import. |
-| state | Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4)) | State from the latest relay_state_log row; NULL when the address has none. |
-| state_reason | Nullable(String) | Reason of the latest row that changed the state, such as down-7d or refused-30d for a dormant relay; NULL when no row did. |
-| health | Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3)) | Health from the latest relay_state_log row; NULL when the address has none. |
-| round_outcome | Nullable(Enum8('answered' = 1, 'limited' = 2, 'failed' = 3, 'refused' = 4, 'unknown' = 5)) | Outcome of the latest census round that changed it; NULL when no round wrote a row. |
-| alias_of | Nullable(String) | The canonical relay of the target when state = alias, else NULL. |
-| discovered_at | DateTime64(3) | When the address entered the registry, UTC milliseconds. |
-| discovered_source | String | Where the address was found first. |
-| software | Nullable(String) | The software that the latest NIP-11 document of the address states; NULL with no document, or when it states none. |
-| version | Nullable(String) | The version that the same document states. |
-
-## bb.relay_check_latest
+## bb.relay_checks_latest
 
 Scan view.
 
-The latest check of each type per canonical relay, the checks of its host included. The rows of one relay and day: bigbrotr.checks, with DISTINCT, as an equal row can be there twice.
+The latest check of each type per relay, the checks of its host included. The rows of one relay and day: bigbrotr.checks, with DISTINCT, as an equal row can be there twice.
 
 Answers: What did the latest check of each type say of a relay?
 
 Cost: ms: a few rows per relay.
 
 ```sql
-SELECT type, status, reason, checked_at FROM bb.relay_check_latest WHERE relay = 'wss://relay.damus.io' ORDER BY type
+SELECT type, status, reason, checked_at FROM bb.relay_checks_latest WHERE relay = 'wss://relay.damus.io' ORDER BY type
 ```
 
 | Column | Type | Comment |
 |---|---|---|
-| relay | String | The canonical relay (relay map). |
+| relay | String | The relay, by its main URL (relay map). |
 | type | Enum8('open' = 1, 'read' = 2, 'write' = 3, 'nip11' = 4, 'http' = 5, 'dns' = 6, 'ssl' = 7, 'net' = 8, 'geo' = 9, 'stored' = 10, 'retained' = 11) | The check; dns, ssl, net and geo are checks of the host of the relay. |
 | checked_at | DateTime64(3) | Start of the latest check of this type, UTC milliseconds. |
 | status | Enum8('ok' = 1, 'fail' = 2, 'skip' = 3, 'unknown' = 4) | Result of the check. |
@@ -702,7 +671,7 @@ SELECT type, status, reason, checked_at FROM bb.relay_check_latest WHERE relay =
 
 Lookup view. Parameters: relay String.
 
-One row per ended UTC day of one relay, by its address, or of each canonical relay with an empty text: its rounds by outcome, the checks that passed, its median times, and its state, health and NIP-11 document at the end of the day.
+One row per ended UTC day of one relay, by one of its URLs, or of each relay with an empty text: its rounds by outcome, the checks that passed, its median times, and its state, health and NIP-11 document at the end of the day.
 
 Answers: How often did this relay answer on each day, how fast, and with which NIP-11 document?
 
@@ -714,7 +683,7 @@ SELECT day, health, answered, rounds, open_p50_ms FROM bb.relay_health_day(relay
 
 | Column | Type | Comment |
 |---|---|---|
-| relay | String | The canonical relay (relay map). |
+| relay | String | The relay, by its main URL (relay map). |
 | day | Date | The UTC day. |
 | rounds | UInt16 | Rounds of the day that judged the relay: the sum of the five outcomes. |
 | answered | UInt16 | Rounds that the relay answered: it was online on the day when above 0. |
@@ -727,12 +696,12 @@ SELECT day, health, answered, rounds, open_p50_ms FROM bb.relay_health_day(relay
 | write_ok | UInt16 | Write checks that passed. |
 | open_p50_ms | Nullable(UInt32) | Median time of the open checks that passed, milliseconds; NULL with none. |
 | read_p50_ms | Nullable(UInt32) | Median time of the read checks that passed, milliseconds; NULL with none. |
-| state | Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4)) | State at the end of the day; NULL when it had none. |
+| state | Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'excluded' = 4)) | State at the end of the day; NULL when it had none. |
 | health | Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3)) | Health at the end of the day; NULL when it had none. |
 | doc | Nullable(String) | The NIP-11 document at the end of the day: SHA-256 of its raw body, lower-case hex (bigbrotr.docs); NULL with none. |
 | doc_norm | Nullable(String) | Hash of the same document without the fields that change at each read, lower-case hex; NULL with none. |
 
-## bb.relay_list
+## bb.relay_lists
 
 Statistics view.
 
@@ -743,16 +712,46 @@ Answers: Which relays does each author list now (NIP-65)?
 Cost: under 1 s: one row per author and listed relay.
 
 ```sql
-SELECT relay, count(DISTINCT pubkey) AS authors FROM bb.relay_list GROUP BY relay ORDER BY authors DESC LIMIT 20
+SELECT relay, count(DISTINCT pubkey) AS authors FROM bb.relay_lists GROUP BY relay ORDER BY authors DESC LIMIT 20
 ```
 
 | Column | Type | Comment |
 |---|---|---|
 | pubkey | String | The author of the current kind 10002, lower-case hex. |
 | url | String | The listed relay, in the canonical form of the URL rules. |
-| relay | String | The canonical relay of the URL (relay map); the URL itself when the registry does not have it. |
+| relay | String | The relay of the URL, by its main URL (relay map); the URL itself when it is not a known one. |
 | marker | Nullable(String) | read or write; NULL for a relay with no marker, which is for both. |
 | as_of | Nullable(Date) | The last insert day in the table, UTC. |
+
+## bb.relay_urls
+
+Scan view.
+
+One row per relay URL, with its latest state. relay is the main URL of the relay that it belongs to.
+
+Answers: Which relay URLs are known, and in which state is each?
+
+Cost: ms: one row per URL.
+
+```sql
+SELECT state, count() AS relays FROM bb.relay_urls GROUP BY state ORDER BY relays DESC
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| relay_url_id | UInt32 | The number of the URL. |
+| url | String | The URL, in its one written form, with its path. |
+| relay | String | The relay that the URL belongs to, by its main URL (relay map): url itself unless an alias. |
+| network | Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4, 'import' = 5) | Network of the URL; import for the pseudo relay of an import. |
+| state | Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'excluded' = 4)) | State from the latest relay_state_log row; NULL when the URL has none. |
+| state_reason | Nullable(String) | Reason of the latest row that changed the state, such as down-7d or refused-30d for a dormant relay; NULL when no row did. |
+| health | Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3)) | Health from the latest relay_state_log row; NULL when the URL has none. |
+| round_outcome | Nullable(Enum8('answered' = 1, 'limited' = 2, 'failed' = 3, 'refused' = 4, 'unknown' = 5)) | Outcome of the latest census round that changed it; NULL when no round wrote a row. |
+| alias_of | Nullable(String) | The relay of the target when state = alias, by its main URL, else NULL. |
+| discovered_at | DateTime64(3) | When the URL was found first, UTC milliseconds. |
+| discovered_source | String | Where the URL was found first. |
+| software | Nullable(String) | The software that the latest NIP-11 document of the URL states; NULL with no document, or when it states none. |
+| version | Nullable(String) | The version that the same document states. |
 
 ## bb.tagged
 
@@ -775,7 +774,7 @@ SELECT kind, count() AS events FROM bb.tagged(name = 't', value = 'bitcoin') GRO
 | pubkey | String | Public key of the author, lower-case hex. |
 | created_at | UInt64 | The time the author wrote, Unix seconds, as signed. |
 
-## bb.write_relay_span
+## bb.write_relay_spans
 
 Statistics view.
 
@@ -786,16 +785,16 @@ Answers: Which relays did an author declare for writes at an instant in the past
 Cost: under 1 s: one row per version of a list and relay.
 
 ```sql
-SELECT relay, count(DISTINCT pubkey) AS authors FROM bb.write_relay_span WHERE t_from <= 1796083200 AND ifNull(t_to > 1796083200, true) AND url IS NOT NULL GROUP BY relay ORDER BY authors DESC LIMIT 20
+SELECT relay, count(DISTINCT pubkey) AS authors FROM bb.write_relay_spans WHERE valid_from <= 1796083200 AND ifNull(valid_to > 1796083200, true) AND url IS NOT NULL GROUP BY relay ORDER BY authors DESC LIMIT 20
 ```
 
 | Column | Type | Comment |
 |---|---|---|
 | pubkey | String | The author of the list, lower-case hex. |
 | url | Nullable(String) | A relay that the list declares for writes, in the canonical form of the URL rules; NULL on the one row that stands for the list itself. |
-| relay | Nullable(String) | The canonical relay of the URL (relay map); the URL itself when the registry does not have it. |
-| t_from | UInt64 | created_at of the list, Unix seconds: it holds from here. |
-| t_to | Nullable(UInt64) | created_at of the next list of the author, excluded; NULL: none is stored. |
+| relay | Nullable(String) | The relay of the URL, by its main URL (relay map); the URL itself when it is not a known one. |
+| valid_from | UInt64 | created_at of the list, Unix seconds: it holds from here. |
+| valid_to | Nullable(UInt64) | created_at of the next list of the author, excluded; NULL: none is stored. |
 | list_id | String | Event id of the kind 10002, lower-case hex. |
 | insert_day | Date | The UTC day that list entered. |
 | tags_known | Bool | false: the list is stored at level meta, so its relays are not known. |

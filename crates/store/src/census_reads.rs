@@ -31,7 +31,7 @@ use crate::{Error, Store, ch_error, pg_error};
 
 type BoxError = Box<dyn std::error::Error + Sync + Send>;
 
-/// The `method` of a `checks` row from which collect wrote it (census from 1, collect from 128).
+/// The `written_by` of a `checks` row from which collect wrote it (census from 1, collect from 128).
 const COLLECT_METHOD: u8 = 128;
 
 /// The UTC bucket of a `live` row of `checks`: its `at` and `last_at` lie in one (docs/spec/census.md#health-evidence).
@@ -176,7 +176,7 @@ const PROBE_ROWS: u8 = 8;
 /// The relays that the census can check, with the columns of `census_registry`.
 const CENSUS_RELAYS: &str = "SELECT r.id, r.url, r.host, r.network, r.state, r.health, r.state_at, r.recheck_at, \
        s.refused_since \
-     FROM relay r JOIN host h ON h.id = r.host LEFT JOIN relay_status s ON s.relay = r.id \
+     FROM relay_url r JOIN host h ON h.id = r.host LEFT JOIN relay_status s ON s.relay_url_id = r.id \
      WHERE r.state IN ('active', 'dormant')";
 
 /// The relays of the rows of `CENSUS_RELAYS`.
@@ -262,18 +262,18 @@ impl Store {
             .postgres_run(Again::Always, |pg| async move {
                 pg.query(
                     &format!(
-                        "SELECT k.relay, {n}, a.at, {c}, coalesce(e.ever, false) \
-                         FROM unnest($1::integer[]) AS k(relay) \
-                         LEFT JOIN LATERAL (SELECT * FROM relay_state_log l WHERE l.relay = k.relay \
+                        "SELECT k.relay_url_id, {n}, a.at, {c}, coalesce(e.ever, false) \
+                         FROM unnest($1::integer[]) AS k(relay_url_id) \
+                         LEFT JOIN LATERAL (SELECT * FROM relay_state_log l WHERE l.relay_url_id = k.relay_url_id \
                            ORDER BY l.at DESC LIMIT 1) n ON true \
-                         LEFT JOIN LATERAL (SELECT max(l.at) AS at FROM relay_state_log l WHERE l.relay = k.relay \
+                         LEFT JOIN LATERAL (SELECT max(l.at) AS at FROM relay_state_log l WHERE l.relay_url_id = k.relay_url_id \
                            AND l.round_outcome = 'answered') a ON true \
-                         LEFT JOIN LATERAL (SELECT * FROM relay_state_log l WHERE l.relay = k.relay \
+                         LEFT JOIN LATERAL (SELECT * FROM relay_state_log l WHERE l.relay_url_id = k.relay_url_id \
                            AND l.from_state IS DISTINCT FROM l.to_state ORDER BY l.at DESC LIMIT 1) c ON true \
                          LEFT JOIN LATERAL (SELECT bool_or(l.to_state IN ('active', 'alias') \
                            OR l.from_state IN ('active', 'alias')) AS ever FROM relay_state_log l \
-                           WHERE l.relay = k.relay) e ON true \
-                         ORDER BY k.relay",
+                           WHERE l.relay_url_id = k.relay_url_id) e ON true \
+                         ORDER BY k.relay_url_id",
                         n = LOG_COLUMNS.replace("{t}", "n"),
                         c = LOG_COLUMNS.replace("{t}", "c"),
                     ),
@@ -336,7 +336,7 @@ impl Store {
             return Ok(Vec::new());
         }
         let only = format!(
-            "(host, relay) IN ({}) AND status != 'skip' AND ",
+            "(host, relay_url_id) IN ({}) AND status != 'skip' AND ",
             keys(relays)
         );
         self.evidence(from, to, &only).await
@@ -352,10 +352,10 @@ impl Store {
         struct R {
             check_type: String,
             host: u32,
-            relay: u32,
+            relay_url_id: u32,
             at_ms: i64,
             round: u32,
-            method: u8,
+            written_by: u8,
             status_word: String,
             reason_word: String,
             http_status: Option<u16>,
@@ -369,7 +369,7 @@ impl Store {
         let rows: Vec<R> = self
             .clickhouse()
             .query(&format!(
-                "SELECT DISTINCT toString(type) AS check_type, host, relay, toUnixTimestamp64Milli(at) AS at_ms, round, method, \
+                "SELECT DISTINCT toString(type) AS check_type, host, relay_url_id, toUnixTimestamp64Milli(at) AS at_ms, round, written_by, \
                    toString(status) AS status_word, toString(reason) AS reason_word, http_status, \
                    retry_after IS NOT NULL AS has_retry_after, cf_mitigated IS NOT NULL AS has_cf_mitigated, \
                    host_sockets, auth_challenge, toUnixTimestamp64Milli(coalesce(last_at, at)) AS last_at_ms \
@@ -379,7 +379,7 @@ impl Store {
                     OR (type = 'live' AND at > fromUnixTimestamp64Milli(?) \
                         AND at < fromUnixTimestamp64Milli(?) \
                         AND coalesce(last_at, at) >= fromUnixTimestamp64Milli(?))) \
-                 ORDER BY at, relay, type, method"
+                 ORDER BY at, relay_url_id, type, written_by"
             ))
             .bind(unix_ms(from))
             .bind(unix_ms(to))
@@ -412,11 +412,11 @@ impl Store {
                     },
                 };
                 Ok(CensusRow {
-                    relay: RelayId(r.relay),
+                    relay: RelayId(r.relay_url_id),
                     host: r.host,
                     at_ms: r.at_ms,
                     round: r.round,
-                    writer: if r.method < COLLECT_METHOD {
+                    writer: if r.written_by < COLLECT_METHOD {
                         Writer::Census
                     } else {
                         Writer::Collect
@@ -498,7 +498,7 @@ impl Store {
     ) -> Result<Vec<CanaryCount>, Error> {
         #[derive(clickhouse::Row, Deserialize)]
         struct R {
-            relay: u32,
+            relay_url_id: u32,
             host: u32,
             status_word: String,
             reason_word: String,
@@ -509,13 +509,13 @@ impl Store {
         let rows: Vec<R> = self
             .clickhouse()
             .query(
-                "SELECT relay, host, toString(status) AS status_word, toString(reason) AS reason_word, \
+                "SELECT relay_url_id, host, toString(status) AS status_word, toString(reason) AS reason_word, \
                    auth_challenge, uniqExact(at) AS rows \
                  FROM checks \
-                 WHERE type = 'read' AND method < ? AND at >= fromUnixTimestamp64Milli(?) \
+                 WHERE type = 'read' AND written_by < ? AND at >= fromUnixTimestamp64Milli(?) \
                    AND at < fromUnixTimestamp64Milli(?) \
-                 GROUP BY relay, host, status, reason, auth_challenge \
-                 ORDER BY relay, host, status, reason, auth_challenge",
+                 GROUP BY relay_url_id, host, status, reason, auth_challenge \
+                 ORDER BY relay_url_id, host, status, reason, auth_challenge",
             )
             .bind(COLLECT_METHOD)
             .bind(unix_ms(from))
@@ -526,7 +526,7 @@ impl Store {
         rows.into_iter()
             .map(|r| {
                 Ok(CanaryCount {
-                    relay: RelayId(r.relay),
+                    relay: RelayId(r.relay_url_id),
                     host: r.host,
                     status: word(&r.status_word, at)?,
                     reason: reason(&r.reason_word, at)?,
@@ -545,7 +545,7 @@ impl Store {
     ) -> Result<Vec<(RelayId, DocVersion)>, Error> {
         #[derive(clickhouse::Row, Deserialize)]
         struct R {
-            relay: u32,
+            relay_url_id: u32,
             sha256: [u8; 32],
             norm: [u8; 32],
             rule_version: u8,
@@ -555,10 +555,10 @@ impl Store {
             let rows: Vec<R> = self
                 .clickhouse()
                 .query(&format!(
-                    "SELECT relay, assumeNotNull(doc) AS sha256, assumeNotNull(doc_norm) AS norm, rule_version \
+                    "SELECT relay_url_id, assumeNotNull(doc) AS sha256, assumeNotNull(doc_norm) AS norm, rule_version \
                      FROM checks \
-                     WHERE type = 'nip11' AND (host, relay) IN ({}) AND doc IS NOT NULL AND doc_norm IS NOT NULL \
-                     ORDER BY relay, at DESC LIMIT 1 BY relay",
+                     WHERE type = 'nip11' AND (host, relay_url_id) IN ({}) AND doc IS NOT NULL AND doc_norm IS NOT NULL \
+                     ORDER BY relay_url_id, at DESC LIMIT 1 BY relay_url_id",
                     keys(relays)
                 ))
                 .fetch_all()
@@ -570,7 +570,7 @@ impl Store {
                     doc_norm: r.norm,
                     rule_version: r.rule_version,
                 };
-                (RelayId(r.relay), version)
+                (RelayId(r.relay_url_id), version)
             }));
         }
         Ok(out)
@@ -668,18 +668,18 @@ impl Store {
         struct R {
             kind: String,
             host: u32,
-            relay: u32,
+            relay_url_id: u32,
             port: u16,
             last: i64,
         }
         let rows: Vec<R> = self
             .clickhouse()
             .query(
-                "SELECT toString(type) AS kind, host, relay, port, toUnixTimestamp64Milli(max(at)) AS last FROM checks \
-                 WHERE type IN ('open', 'nip11', 'http', 'dns', 'ssl') AND method < ? AND status != 'unknown' \
+                "SELECT toString(type) AS kind, host, relay_url_id, port, toUnixTimestamp64Milli(max(at)) AS last FROM checks \
+                 WHERE type IN ('open', 'nip11', 'http', 'dns', 'ssl') AND written_by < ? AND status != 'unknown' \
                    AND NOT (type IN ('open', 'nip11', 'ssl') AND status = 'skip' AND reason = 'monitor') \
                    AND at >= fromUnixTimestamp64Milli(?) \
-                 GROUP BY type, host, relay, port ORDER BY type, host, relay, port",
+                 GROUP BY type, host, relay_url_id, port ORDER BY type, host, relay_url_id, port",
             )
             .bind(COLLECT_METHOD)
             .bind(unix_ms(from))
@@ -690,9 +690,9 @@ impl Store {
             .into_iter()
             .map(|r| {
                 let of = match r.kind.as_str() {
-                    "open" => Periodic::Open(r.relay),
-                    "nip11" => Periodic::Nip11(r.relay),
-                    "http" => Periodic::Http(r.relay),
+                    "open" => Periodic::Open(r.relay_url_id),
+                    "nip11" => Periodic::Nip11(r.relay_url_id),
+                    "http" => Periodic::Http(r.relay_url_id),
                     "dns" => Periodic::Dns(r.host),
                     _ => Periodic::Ssl(r.host, r.port),
                 };
@@ -761,7 +761,7 @@ impl Store {
     pub async fn probe_rows(&self, from: SystemTime) -> Result<Vec<ProbeRow>, Error> {
         #[derive(clickhouse::Row, Deserialize)]
         struct R {
-            relay: u32,
+            relay_url_id: u32,
             is_write: bool,
             at_ms: i64,
             status_word: String,
@@ -774,13 +774,13 @@ impl Store {
             .clickhouse()
             .query(
                 "SELECT * FROM ( \
-                   SELECT DISTINCT relay, type = 'write' AS is_write, toUnixTimestamp64Milli(at) AS at_ms, \
+                   SELECT DISTINCT relay_url_id, type = 'write' AS is_write, toUnixTimestamp64Milli(at) AS at_ms, \
                      toString(status) AS status_word, toString(reason) AS reason_word, auth_challenge = 1 AS authed, \
                      probe_event \
                    FROM checks \
                    WHERE type IN ('write', 'retained') AND at >= fromUnixTimestamp64Milli(?) \
-                   ORDER BY relay, is_write, at_ms DESC LIMIT ? BY relay, is_write) \
-                 ORDER BY at_ms, relay, is_write",
+                   ORDER BY relay_url_id, is_write, at_ms DESC LIMIT ? BY relay_url_id, is_write) \
+                 ORDER BY at_ms, relay_url_id, is_write",
             )
             .bind(unix_ms(from))
             .bind(PROBE_ROWS)
@@ -790,7 +790,7 @@ impl Store {
         rows.into_iter()
             .map(|r| {
                 Ok(ProbeRow {
-                    relay: RelayId(r.relay),
+                    relay: RelayId(r.relay_url_id),
                     kind: match r.is_write {
                         true => CheckKind::Write,
                         false => CheckKind::Retained,
@@ -851,7 +851,7 @@ fn keys(relays: &[(RelayId, u32)]) -> String {
 }
 
 /// The columns of a `relay_state_log` row of table alias `{t}`, in the order of `change`.
-const LOG_COLUMNS: &str = "{t}.relay, {t}.at, {t}.to_state, {t}.health, {t}.alias_of, {t}.round_outcome, {t}.reason, {t}.round";
+const LOG_COLUMNS: &str = "{t}.relay_url_id, {t}.at, {t}.to_state, {t}.health, {t}.alias_of, {t}.round_outcome, {t}.reason, {t}.round";
 
 /// The log row at columns `i..i + 8` (`LOG_COLUMNS`); `None` when the join found none (`relay` is NULL).
 fn change(r: &Row, i: usize, at: &str) -> Result<Option<Change>, Error> {

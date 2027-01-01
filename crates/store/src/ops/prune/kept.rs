@@ -10,10 +10,10 @@ use crate::pg::rows::part_snapshot;
 use crate::{Error, Store, ch_error};
 
 /// The bodies of `events` that no row names, as a filter; `rows`: a filter of the same bodies on the columns that both
-/// tables have (`ins`, `created_at`, `id` and the partition), so that the read holds their keys only.
+/// tables have (`insert_day`, `created_at`, `id` and the partition), so that the read holds their keys only.
 pub(in crate::ops) fn unnamed(rows: &str) -> String {
     format!(
-        "(ins, created_at, id) NOT IN (SELECT ins, created_at, id FROM prune_kept WHERE {rows})"
+        "(insert_day, created_at, id) NOT IN (SELECT insert_day, created_at, id FROM prune_kept WHERE {rows})"
     )
 }
 
@@ -27,7 +27,7 @@ pub(in crate::ops) async fn count(ch: &Client) -> Result<u64, Error> {
         n += ch
             .query(&format!(
                 "SELECT count() FROM prune_kept FINAL WHERE {window} AND (created_at, id) NOT IN ( \
-                   SELECT created_at, id FROM presence_changes WHERE {window} \
+                   SELECT created_at, id FROM copy_changes WHERE {window} \
                    AND (created_at, id) IN (SELECT created_at, id FROM prune_kept WHERE {window}))"
             ))
             .fetch_one::<u64>()
@@ -52,7 +52,7 @@ pub(super) async fn write(store: &Store, lock: &Lock, p: u32, keys: &str) -> Res
     lock.prove().await?;
     bulk::limited(store.clickhouse())
         .query(&format!(
-            "INSERT INTO prune_kept (ins, created_at, id) SELECT DISTINCT ins, created_at, id FROM events \
+            "INSERT INTO prune_kept (insert_day, created_at, id) SELECT DISTINCT insert_day, created_at, id FROM events \
              WHERE {window} AND {must} AND {unnamed} AND (created_at, id) IN ({keys}) {IN_ORDER}",
             must = must_have_copy(),
             unnamed = unnamed(&window),
@@ -70,7 +70,7 @@ pub(super) async fn tidy(store: &Store, lock: &Lock, months: &[u32]) -> Result<(
     for p in held.into_iter().filter(|p| months.contains(p)) {
         let window = window(p);
         let gone = format!(
-            "{window} AND (ins, created_at, id) NOT IN (SELECT ins, created_at, id FROM events \
+            "{window} AND (insert_day, created_at, id) NOT IN (SELECT insert_day, created_at, id FROM events \
              WHERE {window} AND (created_at, id) IN (SELECT created_at, id FROM prune_kept WHERE {window}))"
         );
         let rows: u64 = ch

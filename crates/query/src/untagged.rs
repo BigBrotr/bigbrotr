@@ -10,7 +10,7 @@ use bigbrotr_core::{Kind, Level};
 use bigbrotr_store::lookup::Limit;
 
 use crate::doors::{AGAIN, Rest, USE_SQL, refused};
-use crate::{Budget, Filter, Party, Query, ReadError};
+use crate::{Budget, Filter, Query, ReadError};
 
 /// Why the number of events that a relay has for its filters can be too low (docs/spec/api.md#archive-relay, `COUNT`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -55,18 +55,11 @@ impl Lacks {
 }
 
 impl Query {
-    /// What the number of a relay for `f` lacks, for `party`. A filter that names no kind asks for each one that `party`
-    /// gets, but the ephemeral ones, which no relay keeps. The events that this installation signs are all here, whatever
+    /// What the number of a relay for `f` lacks. A filter that names no kind asks for each one but the ephemeral ones, which no relay keeps. The events that this installation signs are all here, whatever
     /// the level of their kind.
-    pub async fn lacks_of_relay(
-        &self,
-        f: &Filter,
-        party: &Party,
-        budget: Budget,
-    ) -> Result<Lacks, ReadError> {
-        let is_open = |kind: Kind| !(party.is_empty() && kind.is_restricted());
+    pub async fn lacks_of_relay(&self, f: &Filter, budget: Budget) -> Result<Lacks, ReadError> {
         let is_in_part = |kind: &u16| self.kinds.level(Kind(*kind)) != Level::Full;
-        let is_asked = |kind: &u16| is_open(Kind(*kind)) && !EPHEMERAL.contains(kind);
+        let is_asked = |kind: &u16| !EPHEMERAL.contains(kind);
         let mut in_part: BTreeSet<u16> = match f.kinds.is_empty() {
             true => (0..=u16::MAX).filter(is_asked).filter(is_in_part).collect(),
             false => f.kinds.iter().copied().filter(is_in_part).collect(),
@@ -75,25 +68,16 @@ impl Query {
             in_part.clear();
         }
         Ok(Lacks {
-            untagged: self.untagged_by(f, is_open, Rest::of(budget)).await?,
+            untagged: self.untagged(f, Rest::of(budget)).await?,
             in_part,
         })
     }
 
-    /// Those of `f` that this caller gets, each with its number; where `f` names no kind, those of every kind, as ranges.
+    /// Those of `f`, each with its number; where `f` names no kind, those of every kind, as ranges.
     /// A kind of `f` at `skip` is left out: `skipped_kinds` names it.
     pub(crate) async fn untagged(
         &self,
         f: &Filter,
-        rest: Rest,
-    ) -> Result<Vec<KindRange>, ReadError> {
-        self.untagged_by(f, |kind| !self.hides(kind), rest).await
-    }
-
-    async fn untagged_by(
-        &self,
-        f: &Filter,
-        is_open: impl Fn(Kind) -> bool,
         rest: Rest,
     ) -> Result<Vec<KindRange>, ReadError> {
         if f.tags.is_empty() {
@@ -116,7 +100,7 @@ impl Query {
             let mut letters = f.tags.keys();
             letters.any(|letter| !Level::Meta.keeps(kind, *letter))
         };
-        let is_untagged = |kind: &Kind| is_open(*kind) && is_bare(kind.0) && is_lost(*kind);
+        let is_untagged = |kind: &Kind| is_bare(kind.0) && is_lost(*kind);
         // a coordinate names the kind of its events
         let of_coordinates: BTreeSet<u16> = f.coordinates.iter().map(|c| c.kind.0).collect();
         if f.kinds.is_empty() && of_coordinates.is_empty() {

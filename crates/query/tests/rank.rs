@@ -276,7 +276,7 @@ async fn profile(db: &TempDb, author: [u8; 32], (at, id): (u64, u8), level: &str
     let content = quote(content);
     for sql in [
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES \
              (0, unhex('{author}'), {at}, unhex('{id}'), unhex(repeat('00', 64)), [], {content}, 1, '{level}', {INS})"
         ),
         format!(
@@ -551,7 +551,7 @@ async fn states() {
             assert_eq!(first["in_s"], 300, "{problem}");
         }
     }
-    let counted = "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
+    let counted = "INSERT INTO derived_state (tbl, done_insert_day, epoch, map_version, oldest_map_version, kept_months, state, updated) \
                    SELECT arrayJoin(['author_counts', 'author_kind', 'current', 'deletion', 'list_span', \
                      'write_relay_span']), 20788, 1, 0, NULL, [], 'ok', now64(3)";
     run(&db, counted).await;

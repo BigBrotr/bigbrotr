@@ -44,8 +44,7 @@ impl Author<'_> {
 
     /// The events per month, or why they are not known: of a key that has other kinds, without those of the one-time kinds.
     /// The window goes through the rows in the order of the key, so a copy that no merge took yet stands behind its event, and
-    /// it holds none of them, however many the author has. `FINAL` would read the partition of the hidden events too, and
-    /// the cost would tell a visitor of them (docs/spec/api.md#restricted-cost).
+    /// it holds none of them, however many the author has.
     pub(super) async fn months(
         &self,
         one_time_key: bool,

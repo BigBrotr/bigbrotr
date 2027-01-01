@@ -3,9 +3,9 @@
 SELECT min(created_at) AS first, max(created_at) AS last
 FROM (
   SELECT created_at, n, sum(n) OVER (ORDER BY created_at ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS run
-  FROM (SELECT created_at, uniqExact(id) AS n FROM presence_changes
-        WHERE relay IN (SELECT id FROM relays
-                        WHERE dictGetOrDefault('canon', 'canonical', toUInt64(id), id) = {relay:UInt32})
+  FROM (SELECT created_at, uniqExact(id) AS n FROM copy_changes
+        WHERE relay_url_id IN (SELECT id FROM relay_urls
+                        WHERE dictGetOrDefault('relay_of_url_now', 'relay_id', toUInt64(id), id) = {relay:UInt32})
           AND created_at BETWEEN {from:UInt64} AND {to:UInt64} AND insert_day <= {as_of:UInt16}
         GROUP BY created_at)
 )

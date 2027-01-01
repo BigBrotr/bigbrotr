@@ -262,7 +262,7 @@ async fn rows_and_batches() {
     let mut got: Vec<Row> = db
         .clickhouse()
         .query(
-            "SELECT lower(hex(id)), created_at, kind, lower(hex(sig)), content, content_len, toJSONString(tags), ins \
+            "SELECT lower(hex(id)), created_at, kind, lower(hex(sig)), content, content_len, toJSONString(tags), insert_day \
              FROM events",
         )
         .fetch_all()
@@ -307,13 +307,13 @@ async fn rows_and_batches() {
         BTreeSet::from(stated)
     );
 
-    type CopyOf = (String, u32, u16, String, String, u16, i64, u16);
+    type CopyOf = (String, u32, u16, String, bool, u16, i64, u16);
     let copies = async || -> Vec<CopyOf> {
         let mut rows = db
             .clickhouse()
             .query(
-                "SELECT lower(hex(id)), relay, seq, toString(method), toString(access), import_id, \
-                   toUnixTimestamp64Milli(noticed_at), insert_day FROM presence_changes FINAL",
+                "SELECT lower(hex(id)), relay_url_id, change_number, toString(method), with_login, import_id, \
+                   toUnixTimestamp64Milli(noticed_at), insert_day FROM copy_changes FINAL",
             )
             .fetch_all()
             .await
@@ -324,18 +324,13 @@ async fn rows_and_batches() {
     let mut want: Vec<CopyOf> = seen
         .iter()
         .map(|&(i, r, access, ms)| {
-            let access = if access == Access::Auth {
-                "auth"
-            } else {
-                "anon"
-            };
             let id = lower_hex(&events[i]);
             (
                 id,
                 relay[r].0,
                 0,
                 "import".to_owned(),
-                access.to_owned(),
+                access == Access::Auth,
                 7,
                 ms,
                 SEAL_DAY,
@@ -348,7 +343,7 @@ async fn rows_and_batches() {
     let batch: Vec<(i64, i32, i64, i64)> = db
         .postgres()
         .query(
-            "SELECT epoch, ins, rows, (extract(epoch FROM w) * 1000)::bigint FROM batch \
+            "SELECT epoch, insert_day, rows, (extract(epoch FROM w) * 1000)::bigint FROM batch \
              WHERE writer = 'import:7' ORDER BY epoch",
             &[],
         )
@@ -415,8 +410,8 @@ async fn a_failed_sync_sends_the_block_again() {
             Ok(())
         });
         let bodies = ["events", "by_arrival"];
-        let speak = ["presence_changes", "id_index", "by_time", "by_author"];
-        for table in bodies.iter().chain(&speak).chain(&["relays"]) {
+        let speak = ["copy_changes", "id_index", "by_time", "by_author"];
+        for table in bodies.iter().chain(&speak).chain(&["relay_urls"]) {
             let stop = format!("SYSTEM STOP MERGES {table}");
             db.clickhouse().query(&stop).execute().await.unwrap();
         }
@@ -431,7 +426,7 @@ async fn a_failed_sync_sends_the_block_again() {
         for table in speak {
             assert_eq!(rows(table).await, 5 * failed, "call {failed}: {table}");
         }
-        let copies = format!("SELECT count() FROM relays WHERE id = {}", relay.0);
+        let copies = format!("SELECT count() FROM relay_urls WHERE id = {}", relay.0);
         assert_eq!(ch_count(&db, &copies).await, 2, "call {failed}");
         let one = "SELECT uniqExact(epoch) FROM by_arrival";
         assert_eq!(ch_count(&db, one).await, 1, "call {failed}");
@@ -476,7 +471,7 @@ async fn the_blocks_of_a_stopped_import_go_onto_the_disk() {
         good();
         good();
         run.block(poorer, |_| Checkpoint::new()).await.unwrap();
-        let day = "SELECT toUInt64(min(ins)) FROM events";
+        let day = "SELECT toUInt64(min(insert_day)) FROM events";
         let first_day = ch_count(&db, day).await;
         let mut run = run.with_clock(Arc::new(Manual::new(SEAL_MS + 86_400_000)));
         let acknowledged = parts_of(&db).await;
@@ -496,7 +491,7 @@ async fn the_blocks_of_a_stopped_import_go_onto_the_disk() {
         let rows = async || -> (Vec<String>, Vec<String>) {
             let read = async |sql: &str| db.clickhouse().query(sql).fetch_all().await.unwrap();
             (
-                read("SELECT concat(hex(id), ' ', toString(level), ' ', toString(ins)) FROM events FINAL ORDER BY 1").await,
+                read("SELECT concat(hex(id), ' ', toString(level), ' ', toString(insert_day)) FROM events FINAL ORDER BY 1").await,
                 read("SELECT concat(hex(id8), ' ', toString(epoch)) FROM by_arrival FINAL ORDER BY 1").await,
             )
         };
@@ -812,7 +807,7 @@ async fn open_block_keeps_its_day_open() {
             .unwrap();
         if let Some(epoch) = ahead {
             pg.execute(
-                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'live', now(), $2, 0, 1)",
+                "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES ($1, 'live', now(), $2, 0, 1)",
                 &[&epoch, &day],
             )
             .await
@@ -839,7 +834,7 @@ async fn open_block_keeps_its_day_open() {
             .unwrap();
         assert_eq!(b.epoch, u64::try_from(next_day).unwrap());
 
-        let copies = format!("SELECT count() FROM presence_changes WHERE insert_day = {day}");
+        let copies = format!("SELECT count() FROM copy_changes WHERE insert_day = {day}");
         let closed = async || closed_days(db.store(), day + 1).await.unwrap();
         assert!(!a.is_finished(), "block A was not held");
         assert_eq!(ch_count(&db, &copies).await, 0);
@@ -892,7 +887,7 @@ async fn block_is_an_epoch() {
 
     let days: BTreeMap<String, u16> = db
         .clickhouse()
-        .query("SELECT lower(hex(id)), ins FROM events FINAL WHERE level = 'full'")
+        .query("SELECT lower(hex(id)), insert_day FROM events FINAL WHERE level = 'full'")
         .fetch_all::<(String, u16)>()
         .await
         .unwrap()
@@ -1254,11 +1249,11 @@ async fn a_cut_block_is_released_in_slices_of_its_keys() {
     let stop = "SYSTEM STOP MERGES events";
     db.clickhouse().query(stop).execute().await.unwrap();
     a_year_of_others(&db).await;
-    let before = "SELECT count() FROM events WHERE ins = 1";
+    let before = "SELECT count() FROM events WHERE insert_day = 1";
     assert_eq!(ch_count(&db, before).await, 240_000);
     let at = |n: u64| SECOND - 2_678_400 * n.saturating_sub(50_049);
     let own = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
          SELECT 1, unhex(repeat('ab', 32)), {SECOND} - 2678400 * greatest(toInt64(number) - 50049, 0), \
            SHA256(toString(number)), toFixedString('', 64), [['t', concat('cut ', toString(number % 7))]], '', 0, 'full', 2 \
          FROM numbers(50056)"
@@ -1318,7 +1313,7 @@ async fn a_cut_block_is_released_in_slices_of_its_keys() {
     ] {
         let all = format!("SELECT count() FROM {locator} FINAL");
         let lacks = format!(
-            "SELECT count() FROM events FINAL WHERE ins != 1 AND ({of}) NOT IN (SELECT {key} FROM {locator})"
+            "SELECT count() FROM events FINAL WHERE insert_day != 1 AND ({of}) NOT IN (SELECT {key} FROM {locator})"
         );
         assert_eq!(
             (ch_count(&db, &all).await, ch_count(&db, &lacks).await),
@@ -1380,7 +1375,7 @@ async fn a_cut_block_is_whole_whatever_the_parts() {
             }
         }
         run(format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES {}",
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
             bodies.join(", ")
         ))
         .await;
@@ -1516,7 +1511,7 @@ async fn a_block_with_no_stored_body_is_released() {
 async fn a_slice_of_tags_that_does_not_fit_is_cut() {
     let db = TempDb::without_fsync().await;
     let run = async |sql: &str| db.clickhouse().query(sql).execute().await.unwrap();
-    run("INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+    run("INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
          SELECT 1, unhex(repeat('ab', 32)), 1785000000 + number, SHA256(toString(number)), toFixedString('', 64), \
                 arrayMap(i -> ['p', lower(hex(sipHash128(number, i, 2)))], range(100)), '', 0, 'full', 1 \
          FROM numbers(8000)")
@@ -1681,7 +1676,7 @@ async fn a_disk_that_refuses_each_call_bounds_the_copies_of_a_block() {
 async fn cut_after_its_bodies(db: &TempDb, events: &[Event]) {
     let relay = relays(db, 1).await[0];
     let mut run = import(db, &db.store_as("collect").await).await;
-    refuse(db, "presence_changes").await;
+    refuse(db, "copy_changes").await;
     // Boxed: it is part of the future of a test.
     let cut = Box::pin(run.block(block(events, relay), |_| Checkpoint::new())).await;
     assert!(matches!(cut, Err(Error::ClickHouse { .. })), "{cut:?}");
@@ -2058,7 +2053,7 @@ async fn bodies_of_a_block_that_a_cut_took_are_not_known() {
 
 /// The first part of each of `hosts` and `relays`, which a failed call left in the page cache alone, goes away.
 async fn lose_the_first_copies(db: &TempDb) {
-    for table in ["hosts", "relays"] {
+    for table in ["hosts", "relay_urls"] {
         let part: String = db
             .clickhouse()
             .query(
@@ -2086,7 +2081,7 @@ async fn a_failed_call_copies_the_relays_of_the_source_again() {
         false => Err("a test disk that fails".to_owned()),
         true => Ok(()),
     });
-    for table in ["hosts", "relays"] {
+    for table in ["hosts", "relay_urls"] {
         let stop = format!("SYSTEM STOP MERGES {}.{table}", db.name());
         db.clickhouse().query(&stop).execute().await.unwrap();
     }
@@ -2099,8 +2094,11 @@ async fn a_failed_call_copies_the_relays_of_the_source_again() {
     }
     run.finish().await.unwrap();
     lose_the_first_copies(&db).await;
-    let hosts = pg_count(&db, "SELECT count(DISTINCT host) FROM relay").await;
-    assert_eq!(ch_count(&db, "SELECT uniqExact(id) FROM relays").await, 3);
+    let hosts = pg_count(&db, "SELECT count(DISTINCT host) FROM relay_url").await;
+    assert_eq!(
+        ch_count(&db, "SELECT uniqExact(id) FROM relay_urls").await,
+        3
+    );
     assert_eq!(
         ch_count(&db, "SELECT uniqExact(id) FROM hosts").await,
         u64::try_from(hosts).unwrap()

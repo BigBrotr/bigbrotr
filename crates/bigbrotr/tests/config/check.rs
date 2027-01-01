@@ -2309,7 +2309,7 @@ fn the_connections_follow_the_registry() {
     let db = runtime.block_on(bigbrotr_store::testkit::TempDb::postgres_only());
     let grow = |from: u32, to: u32| {
         let sql = format!(
-            "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+            "INSERT INTO relay_url (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
              SELECT 'wss://r' || g || '.example.com', 1, 'clearnet', 'active', now(), now(), 'event' \
              FROM generate_series({from}, {to}) g"
         );
@@ -2447,11 +2447,11 @@ fn the_connections_follow_the_registry() {
 
     // 900 refuse what live asks: 100 sockets of live and 400 of history are the need, 0.24 GB beside the fixed 0.77 GB
     // of collect. One that a limit keeps out of live can be live, so it counts.
-    let refuse = "INSERT INTO relay_status (relay, at, socket, attempts, no_live) \
+    let refuse = "INSERT INTO relay_status (relay_url_id, at, socket, attempts, no_live) \
                   SELECT id, now(), 'revisit', 0, \
-                    CASE n WHEN 1 THEN 'live_budget' WHEN 101 THEN 'blocked' WHEN 102 THEN 'auth_required' \
+                    CASE n WHEN 1 THEN 'live_budget' WHEN 101 THEN 'excluded' WHEN 102 THEN 'auth_required' \
                       ELSE 'broad_filters_refused' END \
-                  FROM (SELECT id, substring(url FROM '[0-9]+')::integer AS n FROM relay) AS r \
+                  FROM (SELECT id, substring(url FROM '[0-9]+')::integer AS n FROM relay_url) AS r \
                   WHERE n = 1 OR n > 100";
     let sql = |text: &str| runtime.block_on(db.postgres().batch_execute(text)).unwrap();
     sql(refuse);
@@ -2529,10 +2529,10 @@ fn registry_relays() {
             db.store().relay_id(&canonical(url).unwrap(), "operator").await.unwrap();
         }
         let pg = db.postgres();
-        for (state, host) in [("blocked", "blocked"), ("dormant", "dormant"), ("alias", "alias")] {
+        for (state, host) in [("excluded", "blocked"), ("dormant", "dormant"), ("alias", "alias")] {
             let sql = format!(
-                "UPDATE relay SET state = '{state}', \
-                   alias_of = CASE WHEN '{state}' = 'alias' THEN (SELECT id FROM relay WHERE url LIKE 'wss://a.%') END \
+                "UPDATE relay_url SET state = '{state}', \
+                   alias_of = CASE WHEN '{state}' = 'alias' THEN (SELECT id FROM relay_url WHERE url LIKE 'wss://a.%') END \
                  WHERE url LIKE 'wss://{host}.%'"
             );
             assert_eq!(pg.execute(&sql, &[]).await.unwrap(), 1);

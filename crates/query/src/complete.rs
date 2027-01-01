@@ -36,8 +36,8 @@ const NOW: &str = "\
     FROM bigbrotr.imports FINAL WHERE started < {NOW} \
     UNION ALL SELECT 'config', toUInt64(toUnixTimestamp64Milli(at)), sipHash64(config_hash), \
     substring(lower(hex(config_hash)), 1, 12) FROM bigbrotr.config_log WHERE at < {NOW} \
-    UNION ALL SELECT 'canon', toUInt64(max(version)), sum(sipHash64(relay, \
-    dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay))), '' FROM bigbrotr.relay_canon \
+    UNION ALL SELECT 'canon', toUInt64(max(version)), sum(sipHash64(relay_url_id, \
+    dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(relay_url_id), relay_url_id))), '' FROM bigbrotr.relay_of_url \
     UNION ALL SELECT 'removed', count(), sum(sipHash64(toString(what), arg, toString(state), updated)), '' \
     FROM bigbrotr.prune_log FINAL";
 
@@ -65,7 +65,6 @@ impl Query {
 
     /// What stands beside a number of the stored events of `f`, read in what is left of the time of a request.
     pub(crate) async fn beside(&self, f: &Filter, rest: Rest) -> Result<Beside, ReadError> {
-        let f = &self.open_part(f);
         let failed = |e| {
             let fix = vec![USE_SQL.to_owned()];
             refused(e, Sought::Relay, Some(rest.budget), fix)

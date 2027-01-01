@@ -33,11 +33,11 @@ impl Store {
             .clickhouse()
             .query(
                 "WITH fromUnixTimestamp64Milli(?) - INTERVAL 1 DAY AS since \
-                 SELECT relay, toUInt64(sum(received * least(1, dateDiff('millisecond', since, ended_at) \
+                 SELECT relay_url_id, toUInt64(sum(events_received * least(1, dateDiff('millisecond', since, ended_at) \
                                             / greatest(1, dateDiff('millisecond', started_at, ended_at))))) AS events \
                  FROM readings FINAL \
-                 WHERE method = 'live' AND started_at >= since - INTERVAL 90 DAY AND ended_at > since \
-                 GROUP BY relay HAVING events > 0",
+                 WHERE looks_at = 'live' AND started_at >= since - INTERVAL 90 DAY AND ended_at > since \
+                 GROUP BY relay_url_id HAVING events > 0",
             )
             .bind(clock::now_ms())
             .fetch_all()
@@ -52,12 +52,12 @@ impl Store {
         let rows: Vec<(u32, u64)> = self
             .clickhouse()
             .query(
-                "SELECT relay, toUInt64(sum(bytes) * 86400 / sum(s)) FROM ( \
-                   SELECT relay, bytes, ended_at, dateDiff('second', started_at, ended_at) AS s, \
-                     max(ended_at) OVER (PARTITION BY relay) AS last \
+                "SELECT relay_url_id, toUInt64(sum(bytes_received) * 86400 / sum(s)) FROM ( \
+                   SELECT relay_url_id, bytes_received, ended_at, dateDiff('second', started_at, ended_at) AS s, \
+                     max(ended_at) OVER (PARTITION BY relay_url_id) AS last \
                    FROM readings FINAL \
-                   WHERE method = 'live' AND started_at >= toDateTime(?, 'UTC') - INTERVAL 90 DAY) \
-                 WHERE ended_at > last - INTERVAL 7 DAY GROUP BY relay HAVING sum(s) >= 3600",
+                   WHERE looks_at = 'live' AND started_at >= toDateTime(?, 'UTC') - INTERVAL 90 DAY) \
+                 WHERE ended_at > last - INTERVAL 7 DAY GROUP BY relay_url_id HAVING sum(s) >= 3600",
             )
             .bind(clock::now_ms() / 1_000)
             .fetch_all()

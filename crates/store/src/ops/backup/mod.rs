@@ -55,7 +55,7 @@ const DRAIN_POLL: Duration = Duration::from_secs(1);
 
 /// The record tables in the reverse order of the write chain: a restored backup has no copy without its event and
 /// no reading beyond the data. The other record tables follow in name order.
-pub(crate) const ORDER: [&str; 3] = ["readings", "presence_changes", "events"];
+pub(crate) const ORDER: [&str; 3] = ["readings", "copy_changes", "events"];
 
 /// The folder of the copies that `config env` makes of the files of the installation, from the install folder
 /// (docs/spec/deploy.md#install-files), and its place in the container of maintain, which has no install folder.
@@ -1320,9 +1320,9 @@ async fn copy_postgres(
     // that epoch are repaired only from the older day on.
     let cut = pg
         .query_opt(
-            "SELECT epoch, least(ins, ( \
-               SELECT min(top.ins) FROM unnest(ARRAY['live', 'bulk']) AS lane (name), LATERAL \
-                 (SELECT b.ins FROM batch AS b WHERE b.writer = lane.name ORDER BY b.epoch DESC LIMIT 1) AS top \
+            "SELECT epoch, least(insert_day, ( \
+               SELECT min(top.insert_day) FROM unnest(ARRAY['live', 'bulk']) AS lane (name), LATERAL \
+                 (SELECT b.insert_day FROM batch AS b WHERE b.writer = lane.name ORDER BY b.epoch DESC LIMIT 1) AS top \
                WHERE NOT (SELECT clean FROM collect_stop WHERE id = 1))) \
              FROM batch ORDER BY epoch DESC LIMIT 1",
             &[],

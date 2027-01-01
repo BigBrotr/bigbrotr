@@ -78,7 +78,7 @@ impl App {
         installation: Installation,
     ) -> App {
         App {
-            anonymous: Some(Arc::new(anonymous.anonymous(&operator))),
+            anonymous: Some(Arc::new(anonymous.anonymous())),
             ..App::private(access, operator, installation)
         }
     }
@@ -178,11 +178,6 @@ impl App {
     /// Whether a relay has nothing to serve for `filter`, whatever is stored later.
     pub(crate) async fn serves_none(&self, filter: &Filter) -> Result<bool, Problem> {
         Ok(self.read.serves_none(filter).await?)
-    }
-
-    /// Whether no kind of `filter` is stored in full: then nobody gets an event of it, with any key.
-    pub(crate) fn stores_none_whole(&self, filter: &Filter) -> bool {
-        self.read.stores_none_whole(filter)
     }
 
     pub(crate) async fn arrivals_end(&self, lane: Lane) -> Result<Position, Problem> {

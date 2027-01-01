@@ -46,7 +46,7 @@ async fn documents_with_vocabulary_names() {
         let mut e = Ev::new(&hex_of(4, n), &author, 30_023, at);
         e.tags = vec![vec!["d".to_owned(), "names".to_owned()]];
         // stored on the day of its first sighting: a version dated days after it is not the current one
-        e.ins = u16::try_from(at / 86_400).unwrap() + 1;
+        e.insert_day = u16::try_from(at / 86_400).unwrap() + 1;
         e
     };
     let (old, new) = (version(1, created), version(2, created + 60));
@@ -59,10 +59,10 @@ async fn documents_with_vocabulary_names() {
             Sg::of(&new, 1, "live", seen + HOUR),
         ],
         readings: vec![
-            Rd::ok(1, "req", created - 10, created + 100, seen),
-            Rd::ok(2, "neg", created - 10, created + 100, seen),
-            Rd::ok(3, "req", created - 10, created + 100, seen),
-            Rd::ok(4, "req", created - 200, created - 100, seen),
+            Rd::ok(1, created - 10, created + 100, seen),
+            Rd::ok(2, created - 10, created + 100, seen),
+            Rd::ok(3, created - 10, created + 100, seen),
+            Rd::ok(4, created - 200, created - 100, seen),
         ],
         ..Rec::default()
     };
@@ -83,7 +83,7 @@ async fn documents_with_vocabulary_names() {
     let day: String = db
         .clickhouse()
         .query_raw(&format!(
-            "SELECT toString(any(toDate32(ins))) FROM events WHERE id = unhex('{}')",
+            "SELECT toString(any(toDate32(insert_day))) FROM events WHERE id = unhex('{}')",
             old.id
         ))
         .fetch_one()
@@ -99,11 +99,11 @@ async fn documents_with_vocabulary_names() {
     let words = numbers(
         &db,
         &format!(
-            "(SELECT uniqExact(relay) FROM readings WHERE started_at < fromUnixTimestamp64Milli({NOW})), \
-             (SELECT uniqExactIf(relay, method = 'live') FROM presence_changes WHERE {of}), \
-             (SELECT uniqExactIf(relay, method = 'neg') FROM presence_changes WHERE {of}), \
-             (SELECT uniqExact(relay) FROM readings WHERE reached <= {created} AND t_to > {created} \
-                AND relay NOT IN (SELECT relay FROM presence_changes WHERE {of}))"
+            "(SELECT uniqExact(relay_url_id) FROM readings WHERE started_at < fromUnixTimestamp64Milli({NOW})), \
+             (SELECT uniqExactIf(relay_url_id, method = 'live') FROM copy_changes WHERE {of}), \
+             (SELECT uniqExactIf(relay_url_id, method = 'neg') FROM copy_changes WHERE {of}), \
+             (SELECT uniqExact(relay_url_id) FROM readings WHERE read_back_to <= {created} AND created_to > {created} \
+                AND relay_url_id NOT IN (SELECT relay_url_id FROM copy_changes WHERE {of}))"
         ),
     )
     .await;
@@ -123,15 +123,15 @@ async fn documents_with_vocabulary_names() {
         json!({ "at_ms": NOW, "relays": relays_at, "served": served, "announced": announced, "absent": 0,
             "gone": 0, "unknown": unknown,
             "gone_by_cause": { "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 0 },
-            "unknown_by_reason": { "not_asked": unknown - silent, "refused": 0, "not_provable": silent, "restricted_kind": 0,
+            "unknown_by_reason": { "not_asked": unknown - silent, "refused": 0, "not_provable": silent,
                 "removed": 0 } })
     );
     assert_eq!(doc["missing"], json!({}));
 
     // Relay 5: what it sent in its readings, and its census checks of the last 24 h.
-    let mut rejected = Rd::ok(5, "req", 0, 100, NOW - 2 * DAY).received(20);
+    let mut rejected = Rd::ok(5, 0, 100, NOW - 2 * DAY).received(20);
     rejected.rejected = 3;
-    let mut unserved = Rd::ok(5, "neg", 0, 100, NOW - 4 * HOUR).received(30);
+    let mut unserved = Rd::ok(5, 0, 100, NOW - 4 * HOUR).received(30);
     unserved.unserved = 7;
     let live = Rd::live(5, NOW - 20 * HOUR, NOW - 10 * HOUR).received(5);
     fixture::readings(&db, &[live, rejected, unserved]).await;
@@ -168,13 +168,13 @@ async fn documents_with_vocabulary_names() {
     let sums = numbers(
         &db,
         &[
-            ("received", &*day),
-            ("received", "1"),
-            ("rejected['kind']", "1"),
-            ("unserved", "1"),
+            ("events_received", &*day),
+            ("events_received", "1"),
+            ("events_rejected['kind']", "1"),
+            ("ids_not_given", "1"),
         ]
         .map(|(value, filter)| {
-            format!("(SELECT sum({value}) FROM readings WHERE relay = 5 AND {filter})")
+            format!("(SELECT sum({value}) FROM readings WHERE relay_url_id = 5 AND {filter})")
         })
         .join(", "),
     )
@@ -189,7 +189,7 @@ async fn documents_with_vocabulary_names() {
         &["open", "read"]
             .map(|kind| {
                 format!(
-                    "(SELECT quantileExact(0.5)(ms) FROM checks WHERE relay = 5 AND type = '{kind}' \
+                    "(SELECT quantileExact(0.5)(ms) FROM checks WHERE relay_url_id = 5 AND type = '{kind}' \
                        AND at >= fromUnixTimestamp64Milli({}))",
                     NOW - DAY
                 )

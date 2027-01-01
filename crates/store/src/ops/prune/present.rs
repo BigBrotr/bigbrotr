@@ -35,10 +35,10 @@ fn kinds() -> String {
 fn newest(of: &str) -> String {
     format!(
         "SELECT kind, pubkey, toUInt64(-version.1) AS created_at, version.2 AS id FROM ( \
-           WITH (-toInt64(created_at), id) AS v, created_at <= (toUInt64(ins) + 1) * 86400 AS is_sure \
+           WITH (-toInt64(created_at), id) AS v, created_at <= (toUInt64(insert_day) + 1) * 86400 AS is_sure \
            SELECT kind, pubkey, max(is_sure) AS has_sure, minIf(v, is_sure) AS sure, \
              groupArraySorted({NEWEST})(v) AS versions \
-           FROM events WHERE kind IN ({}) AND created_at <= (toUInt64(ins) + 2) * 86400{of} GROUP BY kind, pubkey) \
+           FROM events WHERE kind IN ({}) AND created_at <= (toUInt64(insert_day) + 2) * 86400{of} GROUP BY kind, pubkey) \
          ARRAY JOIN if(has_sure, arrayConcat(arrayFilter(x -> x <= sure, versions), if(has(versions, sure), [], [sure])), \
                        versions) AS version",
         kinds()
@@ -95,7 +95,7 @@ pub(super) async fn name(store: &Store, lock: &Lock, id: u64) -> Result<(), Erro
         // Of the copies, those of the keys alone: step 2 can have stopped before it took the others of the month.
         let unseen = format!(
             "SELECT created_at, id FROM prune_keys WHERE run = {id} AND {window} \
-               AND (created_at, id) NOT IN (SELECT created_at, id FROM presence_changes WHERE {window} AND {})",
+               AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes WHERE {window} AND {})",
             keys(id, p)
         );
         kept::write(store, lock, p, &unseen).await?;

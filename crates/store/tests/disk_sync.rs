@@ -145,13 +145,13 @@ async fn a_merged_part_is_synced_and_an_insert_is_in_doubt() {
         "id, url, network, host, norm_version, secret_path, discovered_at, discovered_source";
     for (table, columns, row) in [
         (
-            "relays",
+            "relay_urls",
             relay,
             "number, 'wss://a.example', 'clearnet', 1, 1, 0, now64(3), 'seed'",
         ),
         (
             "relay_state_log",
-            "relay, at, from_state, to_state, health, round_outcome, alias_of, reason, round",
+            "relay_url_id, at, from_state, to_state, health, round_outcome, alias_of, reason, round",
             "number, now64(3), '', 'active', 'up', '', 0, 'x', 0",
         ),
     ] {
@@ -199,7 +199,7 @@ async fn a_merged_part_is_synced_and_an_insert_is_in_doubt() {
             "{table}: {calls} syncs of a merged part"
         );
 
-        let of = if table == "relays" {
+        let of = if table == "relay_urls" {
             "discovered_source"
         } else {
             "reason"

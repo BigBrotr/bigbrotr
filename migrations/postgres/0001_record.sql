@@ -8,25 +8,25 @@
 -- (docs/spec/data.md#migrations, "Search path only"). No role and no grant: the one role bigbrotr, which the image
 -- makes, owns every object (docs/spec/code.md#isolation).
 
-CREATE TABLE host (                      -- one row per host name; relay.host references it
+CREATE TABLE host (                      -- one row per host name; relay_url.host references it
   id      integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   name    text NOT NULL UNIQUE,          -- lower case, IDN in punycode
   network text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki')),
   conns_full timestamptz               -- when all 60 new connections of the budget of the host are back, one each minute; NULL = none taken yet
 );
 
-CREATE TABLE relay (
+CREATE TABLE relay_url (
   id                integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,  -- never reused
   url               text NOT NULL UNIQUE,      -- canonical URL with its path
   norm_version      smallint NOT NULL,
   host              integer REFERENCES host(id),   -- NULL for import pseudo relays
   network           text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki', 'import')),
-  state             text NOT NULL CHECK (state IN ('active', 'dormant', 'alias', 'blocked')),
+  state             text NOT NULL CHECK (state IN ('active', 'dormant', 'alias', 'excluded')),
   health            text NOT NULL DEFAULT 'unknown' CHECK (health IN ('up', 'down', 'unknown')),  -- the word of the last judged round; a reader shows it until health_until
   evidence_at       timestamptz,               -- newest evidence that the census judged of the relay (census.md#health-word); NULL before the first
   health_until      timestamptz,               -- until when that evidence keeps the word of health; NULL: no word holds
   state_at          timestamptz NOT NULL,
-  alias_of          integer REFERENCES relay(id),  -- set only when state = 'alias'
+  alias_of          integer REFERENCES relay_url(id),  -- set only when state = 'alias'
   alias_method      text CHECK (alias_method IN ('live-v1', 'import', 'operator')),  -- import: an alias state an import brought; operator: bigbrotr relay alias
   alias_at          timestamptz,
   recheck_at        timestamptz,               -- next alias test or dormant check
@@ -36,18 +36,18 @@ CREATE TABLE relay (
   discovered_from   bytea,                     -- id of the first source event; NULL for seed, operator, directory
   last_mentioned_at timestamptz
 );
-CREATE INDEX relay_host ON relay (host);  -- each session, pause and new connection asks for the relays of one host: without it, a read of the whole registry
+CREATE INDEX relay_host ON relay_url (host);  -- each session, pause and new connection asks for the relays of one host: without it, a read of the whole registry
 
 CREATE TABLE batch (                     -- one row per acknowledged epoch: the history of W
   epoch    bigint PRIMARY KEY,           -- the number that the writer took in open_epoch: the millisecond of the seal
   writer   text NOT NULL,                -- live | bulk (the lanes of collect) | import:<id>
   w        timestamptz NOT NULL,         -- all rows of this writer up to w are written
-  ins      integer NOT NULL,             -- insert day of the rows of this epoch
+  insert_day integer NOT NULL,             -- insert day of the rows of this epoch
   rows     bigint NOT NULL,
   chain_ms integer NOT NULL
 );
 CREATE INDEX batch_w ON batch (writer, w);      -- for W of a lane, which each answer reads: without it, a read of every epoch since the start
-CREATE INDEX batch_ins ON batch (writer, ins);  -- for the last insert day of a writer, which maintain reads to know whether a day is closed
+CREATE INDEX batch_insert_day ON batch (writer, insert_day);  -- for the last insert day of a writer, which maintain reads to know whether a day is closed
 
 CREATE TABLE open_epoch (                -- one row per epoch number that is taken and not acknowledged: the walk by arrival ends below the lowest
   epoch    bigint PRIMARY KEY,           -- the millisecond of the seal, or 1 above the highest number of batch and open_epoch when that is higher
@@ -78,7 +78,7 @@ CREATE SEQUENCE rank_run;                -- rank_runs.run, one per ranking compu
 CREATE TABLE refetch (                   -- the stored ids that a refetch asks again for a richer body
   job    bigint,                         -- job.id of the refetch
   id     bytea,
-  relays integer[] NOT NULL,             -- relay.id of those that can hold it, the last that gave it first
+  relays integer[] NOT NULL,             -- relay_url.id of those that can hold it, the last that gave it first
   PRIMARY KEY (job, id)
 );
 
@@ -111,12 +111,12 @@ CREATE TABLE path_pace (                 -- at most one row, written by the cens
 );
 
 CREATE TABLE relay_status (              -- one row per relay, upserted at the 10 s tick when values change
-  relay          integer PRIMARY KEY REFERENCES relay(id),
+  relay_url_id   integer PRIMARY KEY REFERENCES relay_url(id),
   at             timestamptz NOT NULL,
   socket         text NOT NULL,          -- socket state of collect.md
   probed_at      timestamptz,
   auth_required  boolean,                -- the relay refused an anonymous read
-  refused_until  timestamptz,            -- end of the host pause, written into every relay row of the host (collect.md#backoff)
+  refused_until  timestamptz,            -- end of the host pause, written into every relay_url row of the host (collect.md#backoff)
   refused_wait   integer,                -- current pause in seconds; doubles at each refusal in a row, up to 6 h
   refused_daily  boolean NOT NULL DEFAULT false,  -- the pause is the 24 h one of HTTP 403 alone (collect.md#backoff, rule 7), not one that the relay asked for
   refused_since  timestamptz,            -- first refused round of the current run of refusals; NULL after an answer or a failure
@@ -190,7 +190,7 @@ CREATE TABLE candidate_day (             -- the URLs found to be no relay: how m
 );
 
 CREATE TABLE relay_state_log (           -- every change of state, health or round outcome
-  relay      integer REFERENCES relay(id),
+  relay_url_id integer REFERENCES relay_url(id),
   at         timestamptz NOT NULL,
   from_state text,
   to_state   text NOT NULL,
@@ -200,17 +200,17 @@ CREATE TABLE relay_state_log (           -- every change of state, health or rou
   reason     text NOT NULL,
   round      integer,
   copied     boolean NOT NULL DEFAULT false,   -- v0.3: the census copied the row to ClickHouse (census.md#registry-writes)
-  PRIMARY KEY (relay, at)
+  PRIMARY KEY (relay_url_id, at)
 );
 
 CREATE TABLE derived (                   -- one row per derived table: the checkpoint
   tbl      text PRIMARY KEY,
-  done_ins integer NOT NULL,             -- last insert day done
+  done_insert_day integer NOT NULL,      -- last insert day done
   epoch    integer NOT NULL DEFAULT 1,   -- rebuild number; a run of a whole table reads it before and after (statistics.md#monthly-whole)
-  canon    integer NOT NULL DEFAULT 0,   -- relay map version the table was built with (data.md#canonical)
-  canon_removed integer,                 -- oldest map version of the rows that a rebuild kept for removed months; NULL: none (statistics.md#rebuild)
+  map_version integer NOT NULL DEFAULT 0, -- relay map version the table was built with (data.md#canonical)
+  oldest_map_version integer,            -- oldest map version of the rows that a rebuild kept for removed months; NULL: none (statistics.md#rebuild)
   kept_months integer[] NOT NULL DEFAULT '{}',  -- months (YYYYMM) a monthly job keeps because their source was removed (statistics.md#month-kept)
-  moved_months integer[] NOT NULL DEFAULT '{}', -- months (YYYYMM) of a monthly table that still count by an older map than canon (statistics.md#moved)
+  moved_months integer[] NOT NULL DEFAULT '{}', -- months (YYYYMM) of a monthly table that still count by an older map than map_version (statistics.md#moved)
   rolled   integer NOT NULL DEFAULT 0,   -- insert day up to which rows are rolled up (statistics.md#roll-up); of by_arrival, up to which they are gone (data.md#arrival-window)
   state    text NOT NULL CHECK (state IN ('ok', 'rebuilding', 'failed')),
   since    timestamptz,                  -- since when state is not 'ok', over every try; NULL while it is
@@ -218,16 +218,16 @@ CREATE TABLE derived (                   -- one row per derived table: the check
 );
 
 CREATE TABLE invariant_day (             -- the invariant checks of one closed insert day (data.md#write-chain)
-  ins        integer,
+  insert_day integer,
   name       text,                       -- 'copies_without_event', 'events_without_copy'
   value      bigint NOT NULL,            -- rows that break it; 0: it holds
   checked_at timestamptz NOT NULL,
   ms         integer NOT NULL,           -- time of the pass that counted it, per day of the pass
-  PRIMARY KEY (ins, name)
+  PRIMARY KEY (insert_day, name)
 );
 
 CREATE TABLE repeats (                   -- harm counters per record partition (data.md#compaction)
-  tbl   text,                            -- 'events' | 'presence_changes'
+  tbl   text,                            -- 'events' | 'copy_changes'
   part  integer,                         -- the partition value: YYYYMM, 0 or 1
   rows  bigint NOT NULL DEFAULT 0,       -- rows known to repeat a stored key; added in the epoch transaction
   pruned_at timestamptz,                 -- last prune action whose space returns with a rewrite of the partition; NULL when none
@@ -316,7 +316,7 @@ CREATE TABLE alert_state (               -- one row per alert rule, written by m
   resolved_at    timestamptz,
   notified_at    timestamptz,            -- last delivery to notify_url (or last heartbeat request)
   notify_error   text,                   -- last delivery error; NULL after a success
-  reading        bigint                  -- the counter that the rule compared last: for InsertRejected the column rejected of governor; else NULL
+  last_count     bigint                  -- the counter that the rule compared last: for InsertRejected the column rejected of governor; else NULL
 );
 
 CREATE TABLE status_hour (               -- v0.3: what maintain saw at its first tick of each UTC hour that ClickHouse answered (flow.md#hours)
@@ -347,7 +347,7 @@ CREATE TABLE epoch_journal (             -- v0.2: the epochs of collect whose bo
   epoch    bigint NOT NULL,              -- the number of the epoch; a retry writes the rows again; a writer numbers its next epoch above every batch and journal row
   part     integer NOT NULL DEFAULT 0,   -- the place of the row among those of its epoch, from 0
   parts    integer NOT NULL DEFAULT 1,   -- how many rows the epoch has: a reader takes no part of it for the whole
-  ins      integer NOT NULL,             -- insert day of the epoch
+  insert_day integer NOT NULL,             -- insert day of the epoch
   n        integer NOT NULL,             -- entries in rows
   rows     bytea NOT NULL,                -- n entries of 89 B, one for each relay where a body of the epoch appeared: kind 2, pubkey 32, created_at 8, id 32 (the events key), relay 4, method 1, access 1, noticed_at 8 (ms), level 1 (the stored number at which the body arrives, 0 when the store held it before the epoch: api.md#arrival); little-endian; relay, method, access and noticed_at 0 for a body with no relay (provenance off)
   PRIMARY KEY (epoch, part)
@@ -357,7 +357,7 @@ CREATE TABLE live_journal (              -- each epoch of live from its seal unt
   epoch    bigint NOT NULL,              -- the number of the epoch
   part     integer NOT NULL,             -- the place of the row among those of its epoch, from 0
   parts    integer NOT NULL,             -- how many rows the epoch has
-  ins      integer NOT NULL,             -- its insert day, which stays open for the day job while the row is there
+  insert_day integer NOT NULL,             -- its insert day, which stays open for the day job while the row is there
   acked    boolean NOT NULL DEFAULT false,  -- the epoch has its batch row
   whole    bytea STORAGE EXTERNAL NOT NULL,  -- a cut of at most 1 MB of the epoch: its rows of each table, as JSON in one zstd frame
   PRIMARY KEY (epoch, part)
@@ -382,8 +382,8 @@ CREATE TABLE seen (                      -- v0.3: one row for each lane, made by
   events        bigint NOT NULL,         -- new bodies: an id that the record held before the epoch is not one
   relays        integer[] NOT NULL,      -- the relays that gave a copy, each once
   since         timestamptz NOT NULL,    -- the seal of the first epoch
-  ins           integer NOT NULL,        -- the insert day of the newest epoch, a day number as ins of the record
-  events_ins    bigint NOT NULL,         -- the new bodies of the day ins
+  insert_day    integer NOT NULL,        -- the insert day of the newest epoch, a day number as insert_day of the record
+  events_of_day bigint NOT NULL,         -- the new bodies of that day
   events_before bigint NOT NULL          -- and of the day before it
 );
 
@@ -408,7 +408,7 @@ CREATE TABLE statement_wait (            -- one row per role that ever waited fo
 
 -- Only the rows that the census has not copied to ClickHouse yet, so the read of each round stays small
 -- (docs/spec/census.md#registry-writes).
-CREATE INDEX relay_state_log_not_copied ON relay_state_log (relay, at) WHERE NOT copied;
+CREATE INDEX relay_state_log_not_copied ON relay_state_log (relay_url_id, at) WHERE NOT copied;
 
 -- The fence of the batch row (docs/spec/deploy.md#upgrade, "Two versions never write at the same time"): an epoch
 -- transaction writes its batch row only while no session holds the schema lock in exclusive mode. The trigger takes

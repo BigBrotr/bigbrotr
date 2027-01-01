@@ -91,10 +91,8 @@ async fn write_relays_at_created_at() {
     rec.sightings
         .push(Sg::of(&list, 1, "live", (1_795_799_000 * 1_000) + 500));
     rec.readings.push(Rd::live(1, S0 - HOUR, S0 + HOUR));
-    rec.readings
-        .push(Rd::ok(2, "req", C0 - 10, C0 + 10, S0 + HOUR));
-    rec.readings
-        .push(Rd::ok(3, "req", C0 - 10, C0 + 10, S0 + HOUR));
+    rec.readings.push(Rd::ok(2, C0 - 10, C0 + 10, S0 + HOUR));
+    rec.readings.push(Rd::ok(3, C0 - 10, C0 + 10, S0 + HOUR));
     rec.sightings.push(Sg::of(&e, 3, "req", S0));
     rec.write(&db).await;
     let store = db.store_as(&db.reader().await).await;
@@ -193,7 +191,7 @@ async fn miss_is_index_incomplete() {
     let day = i64::from(INS) * DAY;
     let off = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 1, C0);
     let mut on = Ev::new(&hex_of(1, 2), &hex_of(2, 1), 1, C0);
-    on.ins = INS + 2;
+    on.insert_day = INS + 2;
     let pending = Ev::new(&hex_of(1, 3), &hex_of(2, 1), 1, C0);
     let mut seen_on = Sg::of(&on, 1, "live", day + 2 * DAY + 5 * HOUR);
     seen_on.insert_day = INS + 2;
@@ -201,7 +199,7 @@ async fn miss_is_index_incomplete() {
         relays: vec![relay(1)],
         events: vec![off.clone(), on.clone(), pending.clone()],
         sightings: vec![seen_on],
-        readings: vec![Rd::ok(1, "req", C0 - 10, C0 + 10, S0)],
+        readings: vec![Rd::ok(1, C0 - 10, C0 + 10, S0)],
         config: vec![(day - HOUR, "off"), (day + 2 * DAY + 4 * HOUR, "all")],
         ..Rec::default()
     };
@@ -292,7 +290,7 @@ async fn miss_is_index_incomplete() {
     let rec = Rec {
         relays: vec![relay(1)],
         events: vec![off.clone()],
-        readings: vec![Rd::ok(1, "req", C0 + 100, C0 + 200, S0)],
+        readings: vec![Rd::ok(1, C0 + 100, C0 + 200, S0)],
         ..Rec::default()
     };
     rec.write(&db2).await;
@@ -321,7 +319,7 @@ async fn presence_defaults_to_now_before_collect() {
         relays: vec![relay(1)],
         events: vec![e.clone()],
         sightings: vec![Sg::of(&e, 1, "live", S0)],
-        readings: vec![Rd::ok(1, "req", C0 - 10, C0 + 10, S0)],
+        readings: vec![Rd::ok(1, C0 - 10, C0 + 10, S0)],
         ..Rec::default()
     };
     rec.write(&db).await;
@@ -343,7 +341,7 @@ async fn presence_defaults_to_now_before_collect() {
     let batch = async |epoch: i64, w_ms: i64| {
         db.postgres()
             .execute(
-                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+                "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) \
                  VALUES ($1, 'live', to_timestamp($2::bigint / 1000.0), $3, 1, 1)",
                 &[&epoch, &w_ms, &i32::from(INS + 1)],
             )
@@ -618,10 +616,7 @@ async fn prefix_twins_are_told_apart() {
         relays: vec![relay(1), relay(2)],
         events: vec![a.clone(), b.clone()],
         sightings: vec![Sg::of(&a, 1, "live", S0), Sg::of(&b, 2, "req", S0 + HOUR)],
-        readings: vec![
-            Rd::ok(1, "req", C0 + 1, C0 + 2, S0),
-            Rd::ok(2, "req", C0 + 1, C0 + 2, S0),
-        ],
+        readings: vec![Rd::ok(1, C0 + 1, C0 + 2, S0), Rd::ok(2, C0 + 1, C0 + 2, S0)],
         ..Rec::default()
     };
     rec.write(&db).await;
@@ -662,7 +657,7 @@ async fn event_relays_items() {
     let mut import = Sg::of(&e, 2, "import", S0 + 20);
     import.import_id = 7;
     let (from, to) = (C0 - 10, C0 + 10);
-    let refused = Rd::ok(8, "req", from, to, S0 + 2 * HOUR).cut(to, "refused", "auth-required");
+    let refused = Rd::ok(8, from, to, S0 + 2 * HOUR).cut(to, "refused", "auth-required");
     let rec = Rec {
         relays: (1..=8).map(relay).collect(),
         events: vec![e.clone()],
@@ -687,19 +682,19 @@ async fn event_relays_items() {
         ],
         readings: vec![
             Rd::live(1, S0 - HOUR, S0 + 2 * HOUR),
-            Rd::ok(3, "req", from, to, S0 + HOUR),
-            Rd::ok(6, "req", C0 + 100, C0 + 200, S0 + HOUR),
+            Rd::ok(3, from, to, S0 + HOUR),
+            Rd::ok(6, C0 + 100, C0 + 200, S0 + HOUR),
             refused,
         ],
         ..Rec::default()
     };
     rec.write(&db).await;
     let sql = format!(
-        "INSERT INTO {}.relay_canon VALUES (5, 4, 1, now64(3), 'alias-test')",
+        "INSERT INTO {}.relay_of_url VALUES (5, 4, 1, now64(3), 'alias-test')",
         db.name()
     );
     db.clickhouse().query(&sql).execute().await.unwrap();
-    let sql = format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name());
+    let sql = format!("SYSTEM RELOAD DICTIONARY {}.relay_of_url_now", db.name());
     db.clickhouse().query(&sql).execute().await.unwrap();
     let store = db.store_as(&db.reader().await).await;
     let created = 1_000 * i64::try_from(C0).unwrap();
@@ -709,7 +704,7 @@ async fn event_relays_items() {
     };
     let appeared = |at: i64, method: &str| json!({ "change": "appeared", "at_ms": at, "cause": null, "method": method });
     let vanished = |at: i64| json!({ "change": "vanished", "at_ms": at, "cause": "unexplained", "method": null });
-    let proof = |method: &str, import: Option<u16>, at: i64| json!({ "change": { "method": method, "access": "anon", "import_id": import, "noticed_ms": at } });
+    let proof = |method: &str, import: Option<u16>, at: i64| json!({ "change": { "method": method, "with_login": false, "import_id": import, "noticed_ms": at } });
     let served = |relay: &str, first: i64, sightings: Value, moves: Value, proof: Value| {
         json!({ "relay": relay, "presence": "served", "reason": null, "absent_as_of_ms": null, "first_seen_ms": first,
                 "sightings": sightings, "transitions": moves, "proof": proof })
@@ -783,9 +778,9 @@ async fn event_relays_items() {
         json!({ "relay": url, "presence": word, "reason": reason, "absent_as_of_ms": as_of, "first_seen_ms": null,
                 "sightings": [], "transitions": [], "proof": proof })
     };
-    let reading = |started: i64, reached: u64, outcome: &str, reason: &str| {
-        json!({ "reading": { "method": "req", "access": "anon", "started_ms": started, "ended_ms": started + HOUR,
-                             "t_from": from, "t_to": to, "reached": reached, "outcome": outcome, "reason": reason } })
+    let reading = |started: i64, read_back_to: u64, outcome: &str, reason: &str| {
+        json!({ "reading": { "with_login": false, "started_ms": started, "ended_ms": started + HOUR, "listed": null,
+                             "created_from": from, "created_to": to, "read_back_to": read_back_to, "outcome": outcome, "reason": reason } })
     };
     let mut gone = of(
         "wss://w7.example",
@@ -836,7 +831,7 @@ async fn event_relays_items() {
         serde_json::to_value(others.presence.unwrap()).unwrap(),
         json!({ "relays": 7, "served": 3, "announced": 0, "absent": 2, "gone": 1, "unknown": 2,
                 "gone_by_cause": { "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 1 },
-                "unknown_by_reason": { "not_asked": 1, "refused": 1, "not_provable": 0, "restricted_kind": 0,
+                "unknown_by_reason": { "not_asked": 1, "refused": 1, "not_provable": 0,
                                        "removed": 0 } })
     );
     for (url, item) in [
@@ -1026,9 +1021,7 @@ async fn cursor_is_bound_to_its_page() {
             Sg::of(&b, 2, "req", S0 + 2 * HOUR),
             Sg::of(&b, 3, "req", S0 + 3 * HOUR),
         ],
-        readings: (1..=3)
-            .map(|r| Rd::ok(r, "req", C0 - 10, C0 + 10, S0))
-            .collect(),
+        readings: (1..=3).map(|r| Rd::ok(r, C0 - 10, C0 + 10, S0)).collect(),
         ..Rec::default()
     };
     rec.write(&db).await;
@@ -1089,7 +1082,7 @@ async fn cursor_is_bound_to_its_page() {
     // with no instant, the cursor binds none: a walk at as_of, the W of the newest batch row of collect
     db.postgres()
         .execute(
-            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+            "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) \
              VALUES (1, 'live', to_timestamp($1::bigint), $2, 1, 1)",
             &[&((S0 + DAY) / 1000), &i32::from(INS + 1)],
         )
@@ -1110,7 +1103,7 @@ async fn cursor_is_bound_to_its_page() {
 async fn one_instant_of_a_span() {
     let db = fixture::database().await;
     let e = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 1, C0);
-    let read = |relay, ended| Rd::ok(relay, "req", C0 - 10, C0 + 10, ended);
+    let read = |relay, ended| Rd::ok(relay, C0 - 10, C0 + 10, ended);
     let late = NOW_MS - 12 * HOUR + HOUR / 2;
     Rec {
         relays: (1..=4)

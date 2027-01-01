@@ -337,7 +337,7 @@ async fn admin(db: &TempDb, bandwidth: u64) {
         ),
         format!("GRANT CURRENT GRANTS ON *.* TO {name}"),
         "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
-        format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
+        format!("GRANT SELECT ON {}.relay_of_url TO canon_loader", db.name()),
     ] {
         db.clickhouse().query_raw(&sql).execute().await.unwrap();
     }
@@ -497,7 +497,7 @@ async fn no_heavy_step_without_go_ahead() {
     repeats(&db).await;
     queue(&db, Locator::Tags).await;
     let _lock = db.store().collect_lock().await.unwrap();
-    let epoch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+    let epoch = "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) \
                  VALUES ($1, 'live', now(), $2, 0, 1), ($1 + 1, 'bulk', now(), $2, 0, 1)";
     let today = i32::try_from(TODAY).unwrap();
     db.postgres()
@@ -1446,7 +1446,7 @@ async fn a_stopped_prune_ends_at_a_tick() {
     let key = hex::encode(author.0);
     let of_author = format!("unhex('{key}')");
     let counted = format!(
-        "INSERT INTO author_kind (pubkey, kind, n, first_ca, last_ca, first_ins) VALUES ({of_author}, 1, 5, 1, 2, {TODAY})"
+        "INSERT INTO author_kind (pubkey, kind, n, first_ca, last_ca, first_insert_day) VALUES ({of_author}, 1, 5, 1, 2, {TODAY})"
     );
     db.clickhouse().query(&counted).execute().await.unwrap();
     let mut m = working(&db, no_target()).await;
@@ -1690,8 +1690,7 @@ async fn daily_jobs() {
         let url = canonical(&format!("wss://{name}.example.com")).unwrap();
         relays.push(i32::try_from(db.store().relay_id(&url, "operator").await.unwrap().0).unwrap());
     }
-    let sql =
-        "UPDATE relay SET state = 'alias', alias_of = $2, alias_method = 'import' WHERE id = $1";
+    let sql = "UPDATE relay_url SET state = 'alias', alias_of = $2, alias_method = 'import' WHERE id = $1";
     db.postgres()
         .execute(sql, &[&relays[0], &relays[1]])
         .await
@@ -1758,9 +1757,9 @@ async fn a_refetch_goes_in_steps() {
     db.postgres()
         .batch_execute(
             r#"INSERT INTO job (name, args, state) VALUES ('refetch:7', '{"level":"full","since":0}', 'queued');
-               INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source)
+               INSERT INTO relay_url (url, norm_version, network, state, state_at, discovered_at, discovered_source)
                  VALUES ('wss://r1', 1, 'clearnet', 'active', now(), now(), 'operator');
-               INSERT INTO refetch (job, id, relays) SELECT j.id, decode(repeat('ab', 32), 'hex'), ARRAY[r.id] FROM relay r, job j WHERE j.name = 'refetch:7'"#,
+               INSERT INTO refetch (job, id, relays) SELECT j.id, decode(repeat('ab', 32), 'hex'), ARRAY[r.id] FROM relay_url r, job j WHERE j.name = 'refetch:7'"#,
         )
         .await
         .unwrap();
@@ -2112,7 +2111,7 @@ async fn relay(db: &TempDb, name: &str) -> RelayId {
 
 /// The last insert day of each table of `tables` in `derived`.
 async fn done(db: &TempDb, tables: &[&str]) -> Vec<i64> {
-    let sql = "SELECT done_ins FROM derived WHERE tbl = ANY($1) ORDER BY tbl";
+    let sql = "SELECT done_insert_day FROM derived WHERE tbl = ANY($1) ORDER BY tbl";
     let rows = db.postgres().query(sql, &[&tables]).await.unwrap();
     rows.iter().map(|r| i64::from(r.get::<_, i32>(0))).collect()
 }
@@ -2478,7 +2477,7 @@ async fn rank_daily_after_follow_span() {
     // The third day: the governor stops the bulk work at the quiet hour.
     bring(list(2, second(1), &[0]), 1).await;
     let _lock = db.store().collect_lock().await.unwrap();
-    let epoch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+    let epoch = "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) \
                  VALUES ($1, 'live', now(), $2, 0, 1), ($1 + 1, 'bulk', now(), $2, 0, 1)";
     let today = i32::try_from(day(2) / DAY_MS).unwrap();
     db.postgres()
@@ -2856,7 +2855,7 @@ async fn day_of_the_census() {
              (1, 1, fromUnixTimestamp64Milli({round}), fromUnixTimestamp64Milli({round} + 300000), 'ok', 'ok')"
         ),
         format!(
-            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, ms) VALUES \
+            "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status, ms) VALUES \
              ('open', 1, 1, fromUnixTimestamp64Milli({round}), 1, 1, 1, 'ok', 40), \
              ('read', 1, 1, fromUnixTimestamp64Milli({round}), 1, 1, 1, 'ok', 60)"
         ),
@@ -2867,7 +2866,7 @@ async fn day_of_the_census() {
     let quarter = JUNE + DAY_MS + 15 * MINUTE_MS;
     let (started, _) = until_idle(&mut m, quarter).await;
     assert!(started.contains(&"statistics"), "{started:?}");
-    let rows = "SELECT concat(toString(relay), ' ', toString(day), ' ', toString(rounds), ' ', toString(answered)) \
+    let rows = "SELECT concat(toString(relay_url_id), ' ', toString(day), ' ', toString(rounds), ' ', toString(answered)) \
                 FROM relay_health_day FINAL";
     let rows: Vec<String> = db.clickhouse().query(rows).fetch_all().await.unwrap();
     assert_eq!(rows, ["1 2027-06-01 1 1"]);
@@ -3688,7 +3687,7 @@ fn age(ms: i64) -> Option<f64> {
 // maintain::lag_stats. Property: with no statistics table in `derived`, but a name that this build does not know, there
 // is no series. With two closed insert days and the statistics done for the first, the lag is the time since the end of
 // the second; after the job it is 0, also for a clock that goes back before the days that are done. A table in
-// `rebuilding` whose `done_ins` is 3 days behind gives the time since the end of the first of those 3 days; one whose
+// `rebuilding` whose `done_insert_day` is 3 days behind gives the time since the end of the first of those 3 days; one whose
 // first build runs holds no day and changes nothing, and with only such tables there is no series. Source of
 // truth: docs/spec/flow.md#metrics, the days written here: 2027-05-31, 2027-06-01, and the tick on 2027-06-02.
 #[tokio::test]
@@ -3714,7 +3713,7 @@ async fn lag_stats() {
     };
     let pg = db.postgres();
     pg.batch_execute(
-        "INSERT INTO derived (tbl, done_ins, epoch, canon, kept_months, rolled, state, updated) \
+        "INSERT INTO derived (tbl, done_insert_day, epoch, map_version, kept_months, rolled, state, updated) \
          VALUES ('unknown_table', 7, 0, 0, '{}', 0, 'ok', now())",
     )
     .await
@@ -3747,21 +3746,22 @@ async fn lag_stats() {
     assert_eq!(names, ["statistics"]);
     assert_eq!(lag(&registry, "stats"), Some(0.0));
 
-    let behind = "UPDATE derived SET state = 'rebuilding', done_ins = done_ins - 3 WHERE tbl = 'author_kind'";
+    let behind = "UPDATE derived SET state = 'rebuilding', done_insert_day = done_insert_day - 3 WHERE tbl = 'author_kind'";
     pg.batch_execute(behind).await.unwrap();
     m.jobs.table = &[];
     m.tick(at(now)).await;
     assert_eq!(lag(&registry, "stats"), age(now - day(-1)));
-    let first = "UPDATE derived SET state = 'rebuilding', done_ins = 0 WHERE tbl = 'current'";
+    let first =
+        "UPDATE derived SET state = 'rebuilding', done_insert_day = 0 WHERE tbl = 'current'";
     pg.batch_execute(first).await.unwrap();
     m.tick(at(now)).await;
     assert_eq!(lag(&registry, "stats"), age(now - day(-1)));
-    let all =
-        "CREATE TABLE days AS SELECT tbl, done_ins FROM derived; UPDATE derived SET done_ins = 0";
+    let all = "CREATE TABLE days AS SELECT tbl, done_insert_day FROM derived; UPDATE derived SET done_insert_day = 0";
     pg.batch_execute(all).await.unwrap();
     m.tick(at(now)).await;
     assert_eq!(lag(&registry, "stats"), None);
-    let back = "UPDATE derived d SET done_ins = b.done_ins FROM days b WHERE b.tbl = d.tbl";
+    let back =
+        "UPDATE derived d SET done_insert_day = b.done_insert_day FROM days b WHERE b.tbl = d.tbl";
     pg.batch_execute(back).await.unwrap();
     m.tick(at(day(-3))).await;
     assert_eq!(lag(&registry, "stats"), Some(0.0));

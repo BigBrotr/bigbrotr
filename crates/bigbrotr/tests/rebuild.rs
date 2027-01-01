@@ -91,7 +91,7 @@ async fn record(db: &TempDb) -> Vec<&'static str> {
     ] {
         db.clickhouse()
             .query(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                  SELECT 1, unhex(repeat(?, 32)), ?, unhex(repeat(?, 32)), unhex(repeat('00', 64)), [], '', 0, \
                  'full', 20797",
             )
@@ -215,7 +215,7 @@ async fn beside_collect<T>(
     }
 }
 
-// Property: `rebuild` of a record table (`events`, `presence_changes`), of a name that is no table, of a name with SQL in
+// Property: `rebuild` of a record table (`events`, `copy_changes`), of a name that is no table, of a name with SQL in
 // it or of a locator in upper case exits 2 and names each table that a rebuild takes. The record, `id_index` and the `derived` rows stay as they were. Source of truth:
 // docs/spec/cli.md#rebuild ("A record table is refused with exit 2") and #exit-codes; the rows written here.
 #[tokio::test]
@@ -228,7 +228,7 @@ async fn refuses_what_no_rebuild_takes() {
     let file = config(&db, None);
     for args in [
         &["rebuild", "events"][..],
-        &["rebuild", "presence_changes"],
+        &["rebuild", "copy_changes"],
         &["rebuild", "nothing"],
         // Hostile: SQL in the name, and a locator in another case, are no table name.
         &["rebuild", "id_index; TRUNCATE TABLE events"],
@@ -425,8 +425,8 @@ async fn by_arrival_at_the_top_level() {
     // The record arrived on day 20797: its last epoch is 7.
     db.postgres()
         .batch_execute(
-            "INSERT INTO batch SELECT epoch, 'live', now(), ins, 0, 0 \
-             FROM (VALUES (3, 20796), (5, 20797), (7, 20797), (9, 20798)) AS b (epoch, ins); \
+            "INSERT INTO batch SELECT epoch, 'live', now(), insert_day, 0, 0 \
+             FROM (VALUES (3, 20796), (5, 20797), (7, 20797), (9, 20798)) AS b (epoch, insert_day); \
              SELECT pg_advisory_lock(hashtext('rebuild:by_arrival'))",
         )
         .await

@@ -19,7 +19,7 @@ text_enum! {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Check {
     /// The insert day, days since 1970-01-01 UTC.
-    pub ins: i32,
+    pub insert_day: i32,
     pub name: Invariant,
     /// Rows that break it; 0: it holds.
     pub value: i64,
@@ -31,11 +31,11 @@ pub struct Check {
 /// Writes the result of `check`: a check of a day run again replaces the row.
 pub async fn put(c: &impl GenericClient, check: &Check) -> Result<(), Error> {
     c.execute(
-        "INSERT INTO invariant_day (ins, name, value, checked_at, ms) VALUES ($1, $2, $3, $4, $5) \
-         ON CONFLICT (ins, name) DO UPDATE SET value = EXCLUDED.value, checked_at = EXCLUDED.checked_at, \
+        "INSERT INTO invariant_day (insert_day, name, value, checked_at, ms) VALUES ($1, $2, $3, $4, $5) \
+         ON CONFLICT (insert_day, name) DO UPDATE SET value = EXCLUDED.value, checked_at = EXCLUDED.checked_at, \
            ms = EXCLUDED.ms",
         &[
-            &check.ins,
+            &check.insert_day,
             &check.name.as_str(),
             &check.value,
             &check.checked_at,
@@ -49,7 +49,7 @@ pub async fn put(c: &impl GenericClient, check: &Check) -> Result<(), Error> {
 
 /// Deletes the checks of the insert days from `day` on.
 pub async fn forget_from(c: &impl GenericClient, day: i32) -> Result<(), Error> {
-    c.execute("DELETE FROM invariant_day WHERE ins >= $1", &[&day])
+    c.execute("DELETE FROM invariant_day WHERE insert_day >= $1", &[&day])
         .await
         .map_err(pg_error("delete the checks of days that have not ended"))?;
     Ok(())
@@ -60,8 +60,8 @@ pub async fn last_whole(c: &impl GenericClient, to: i32) -> Result<Option<i32>, 
     let at = "read the last checked insert day";
     let row = c
         .query_one(
-            "SELECT max(ins) FROM \
-               (SELECT ins FROM invariant_day WHERE ins <= $1 GROUP BY ins HAVING count(*) = 2) AS whole",
+            "SELECT max(insert_day) FROM \
+               (SELECT insert_day FROM invariant_day WHERE insert_day <= $1 GROUP BY insert_day HAVING count(*) = 2) AS whole",
             &[&to],
         )
         .await
@@ -82,8 +82,8 @@ pub struct Sum {
 pub async fn sums(c: &impl GenericClient, to: i32) -> Result<Vec<Sum>, Error> {
     let at = "read the stored invariant checks";
     c.query(
-        "SELECT name, sum(value)::bigint, coalesce(array_agg(ins ORDER BY ins) FILTER (WHERE value > 0), '{}') \
-         FROM invariant_day WHERE ins <= $1 GROUP BY name",
+        "SELECT name, sum(value)::bigint, coalesce(array_agg(insert_day ORDER BY insert_day) FILTER (WHERE value > 0), '{}') \
+         FROM invariant_day WHERE insert_day <= $1 GROUP BY name",
         &[&to],
     )
     .await

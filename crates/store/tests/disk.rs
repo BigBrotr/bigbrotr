@@ -289,7 +289,7 @@ fn partition(table: &str, bytes: u64, record: bool) -> PartitionSize {
 #[test]
 fn tables_of_a_step_are_no_growth() {
     let of = |table: &str| partition(table, 20 * GB, false);
-    let stay = ["presence_changes", "author_kind", "partners"].map(of);
+    let stay = ["copy_changes", "author_kind", "partners"].map(of);
     assert_eq!(disk::table_bytes(&stay), 60 * GB);
     let step = [
         "author_kind_next",
@@ -322,7 +322,7 @@ fn auto_value() {
         (vec![partition("events", 9 * GB, true)], 10_800 * mb),
         (
             vec![
-                partition("presence_changes", 40 * GB, true),
+                partition("copy_changes", 40 * GB, true),
                 partition("events", 150 * GB, true),
             ],
             180 * GB,

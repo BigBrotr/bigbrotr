@@ -5,9 +5,10 @@
 use std::fmt::Write;
 
 use bigbrotr_core::doc::{
-    Asked, CheckStatus, ChecksDoc, Health, Nip11VersionsDoc, OpenCheck, ReadingsDoc, Received,
-    Refused, RelayCountsDoc, RelayDoc, RelayItem, RelayState, RelaysBy, RelaysDoc,
+    Asked, CheckStatus, ChecksDoc, Health, Nip11VersionsDoc, OpenCheck, ReadingItem, ReadingsDoc,
+    Received, Refused, RelayCountsDoc, RelayDoc, RelayItem, RelayState, RelaysBy, RelaysDoc,
 };
+use bigbrotr_core::reading::LooksAt;
 use bigbrotr_core::relay_lines;
 use bigbrotr_core::relay_state::{
     Failing, NotAsked, Standing, Words, sentence, waits_for_its_check,
@@ -183,8 +184,8 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
     }
     if let Some(m) = month.filter(|_| columns.shows(NO_OTHER, style)) {
         meaning.push(format!(
-            "on no other: events of {} seen on this relay and on no other collected relay, restricted kinds left \
-             out, as a share of its events that month; \"of {} covering\" is relays_covered, the collected relays \
+            "on no other: events of {} seen on this relay and on no other collected relay, \
+             as a share of its events that month; \"of {} covering\" is relays_covered, the collected relays \
              that covered the month and could have held its events: {}",
             inert_line(&m.month),
             or_dash(m.relays_covered, thousands),
@@ -644,7 +645,7 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
             let is = "This URL is another address of a relay.";
             return (is.to_owned(), Vec::new());
         }
-        RelayState::Blocked => {
+        RelayState::Excluded => {
             let is = "This relay is blocked: it is not read and not checked.";
             return (is.to_owned(), Vec::new());
         }
@@ -1062,6 +1063,15 @@ fn result(
     out
 }
 
+/// How many ids a reading of the past was given as a list.
+fn listed(x: &ReadingItem, style: &Style) -> String {
+    match (x.looks_at, x.listed) {
+        (_, Some(n)) => count(style, u64::from(n)),
+        (LooksAt::Past, None) => "no list".to_owned(),
+        (LooksAt::Live, None) => DASH.to_owned(),
+    }
+}
+
 /// `relay show --readings`: one row per reading, newest first, then the cursor of the next page.
 pub(crate) fn readings(doc: &ReadingsDoc, style: &Style, listing: &mut Listing) -> String {
     let mut s = String::new();
@@ -1071,10 +1081,11 @@ pub(crate) fn readings(doc: &ReadingsDoc, style: &Style, listing: &mut Listing) 
             let reached = x.reached.zip(x.t_to).filter(|(from, to)| from < to);
             vec![
                 minute(x.started_ms),
-                word(&x.method),
+                word(&x.looks_at),
                 word(&x.access),
                 or_dash(x.t_from.zip(x.t_to), span),
                 or_dash(reached, span),
+                listed(x, style),
                 count(style, x.received),
                 count(style, x.compared),
                 word(&x.outcome),
@@ -1086,19 +1097,20 @@ pub(crate) fn readings(doc: &ReadingsDoc, style: &Style, listing: &mut Listing) 
     let columns = Columns {
         header: &[
             "STARTED (UTC)",
-            "METHOD",
+            "LOOKS AT",
             "ACCESS",
             "ASKED (UTC)",
             "READ (UTC)",
+            "LISTED",
             "RECEIVED",
             "COMPARED",
             "OUTCOME",
             "REASON",
             "TOOK",
         ],
-        right: &[5, 6],
-        from: &[(6, 120), (2, 120), (9, 140), (3, 160)],
-        cut: Some(8),
+        right: &[5, 6, 7],
+        from: &[(7, 120), (2, 120), (10, 140), (3, 160)],
+        cut: Some(9),
     };
     listing.rows(&mut s, style, &columns, &rows);
     listing.next(&mut s, style, doc.next.as_ref());

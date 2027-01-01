@@ -36,11 +36,11 @@ pub(super) struct Source {
 /// The sources, in the order of `TABLES`.
 pub(super) const SOURCES: [Source; 6] = {
     use Key::{Bytes, Number};
-    let [relays, readings, checks, events, asked, changes] = &TABLES;
+    let [relay_urls, readings, checks, events, asked, changes] = &TABLES;
     [
         Source {
-            table: relays,
-            rows: include_str!("sql/relays.sql"),
+            table: relay_urls,
+            rows: include_str!("sql/relay_urls.sql"),
             key: &[Number("UInt32")],
             cut: None,
             twice: false,
@@ -81,7 +81,7 @@ pub(super) const SOURCES: [Source; 6] = {
         },
         Source {
             table: changes,
-            rows: include_str!("sql/presence_changes.sql"),
+            rows: include_str!("sql/copy_changes.sql"),
             key: &[
                 Number("UInt64"),
                 Bytes,
@@ -105,7 +105,7 @@ pub(super) struct Select {
     pub to: u64,
     /// The canonical relay; 0: every relay.
     pub relay: u32,
-    pub first_ins: u16,
+    pub first_insert_day: u16,
     pub as_of: u16,
     /// The secret paths of the relay URLs are replaced.
     pub public: bool,
@@ -124,7 +124,7 @@ impl Select {
             from: 0,
             to: u64::MAX,
             relay: 0,
-            first_ins: 0,
+            first_insert_day: 0,
             as_of: u16::MAX,
             public: false,
             own: Vec::new(),
@@ -281,7 +281,7 @@ impl Source {
         )
     }
 
-    /// Of `presence_changes`: the events of which this installation noticed a change itself (`true`) and the others, each
+    /// Of `copy_changes`: the events of which this installation noticed a change itself (`true`) and the others, each
     /// with their count and with the own and the imported changes of them.
     pub(super) async fn seen(
         &self,
@@ -290,7 +290,7 @@ impl Source {
     ) -> Result<Vec<(bool, u64, u64, u64)>, Error> {
         let sql = self.fill(include_str!("sql/seen.sql"), select, Form::Parquet, "1");
         let params = self.params(select, None);
-        run::rows(job, &sql, &params, "export.presence_changes.seen").await
+        run::rows(job, &sql, &params, "export.copy_changes.seen").await
     }
 
     /// The rows of `select` by the count of the engine.
@@ -394,7 +394,7 @@ impl Source {
             ("from", select.from.into()),
             ("to", select.to.into()),
             ("relay", select.relay.into()),
-            ("first_ins", select.first_ins.into()),
+            ("first_insert_day", select.first_insert_day.into()),
             ("as_of", select.as_of.into()),
             ("public", u8::from(select.public).into()),
             ("author_from", authors.0.into()),

@@ -34,9 +34,9 @@ async fn one_count_everywhere() {
     relays.push(R::active(8, "wss://unlisted.example.com", 8, "up"));
     record::registry(&db, &relays, now).await;
     super::conformance::tick(&db).await;
-    let sql = "UPDATE relay SET health_until = now() - interval '1 hour' WHERE id = 3; \
-               UPDATE relay SET health_until = NULL WHERE id = 6; \
-               INSERT INTO relay_status (relay, at, socket, attempts, refused_since) \
+    let sql = "UPDATE relay_url SET health_until = now() - interval '1 hour' WHERE id = 3; \
+               UPDATE relay_url SET health_until = NULL WHERE id = 6; \
+               INSERT INTO relay_status (relay_url_id, at, socket, attempts, refused_since) \
                  VALUES (5, now(), 'backoff', 1, now() - interval '8 days'); \
                INSERT INTO role_status VALUES ('census', now(), 'running', now(), '{}')";
     record::pg(&db, sql).await;

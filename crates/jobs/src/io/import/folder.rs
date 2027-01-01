@@ -48,11 +48,11 @@ const LINES: &str = ".jsonl.zst";
 const BODIES: [&str; 2] = ["events", "requests"];
 /// The tables that an import opens. A folder can lack each but `events` (docs/spec/data.md#own-folder).
 const READ: [(&str, &Table); 5] = [
-    ("relays", &RELAYS),
+    ("relay_urls", &RELAYS),
     ("checks", &CHECKS),
     ("events", &EVENTS),
     ("requests", &EVENTS),
-    ("presence_changes", &CHANGES),
+    ("copy_changes", &CHANGES),
 ];
 
 /// A folder that is as its manifest says.
@@ -166,7 +166,7 @@ impl Source {
         let files: Vec<&FileEntry> = self.files(name).collect();
         let lines = self.has_lines(name);
         let end = if lines { LINES } else { PARQUET };
-        if lines && ["relays", "checks"].contains(&name)
+        if lines && ["relay_urls", "checks"].contains(&name)
             || files.iter().any(|f| !f.path.ends_with(end))
         {
             return Err(format!(
@@ -242,21 +242,21 @@ impl Source {
     /// name.
     pub(super) async fn addresses(&self, job: Job<'_>) -> Result<Vec<Address>, Stop> {
         let mut addresses = Vec::new();
-        for file in self.files("relays") {
+        for file in self.files("relay_urls") {
             let sql = "SELECT url, network, state, alias_of FROM rows ORDER BY n";
             let loaded = self.load(job, file, &RELAYS, "import.relays").await?;
             addresses.extend(loaded.rows::<Address>(sql).await?);
-            bounded("relays/", addresses.len())?;
+            bounded("relay_urls/", addresses.len())?;
         }
-        if self.files("relays").next().is_some() {
+        if self.files("relay_urls").next().is_some() {
             return Ok(addresses);
         }
         let mut urls = BTreeSet::new();
-        for file in self.files("presence_changes") {
+        for file in self.files("copy_changes") {
             let sql = format!("SELECT DISTINCT url FROM rows LIMIT {}", URLS_MAX + 1);
             let loaded = self.load(job, file, &URLS, "import.urls").await?;
             urls.extend(loaded.rows::<String>(&sql).await?);
-            bounded("presence_changes/", urls.len())?;
+            bounded("copy_changes/", urls.len())?;
         }
         Ok(urls.into_iter().map(Address::of_url).collect())
     }
@@ -617,14 +617,14 @@ impl Source {
             created_at: u64,
             kind: u16,
             url: String,
-            access: String,
+            with_login: Option<bool>,
             noticed_ms: i64,
-            seq: Option<u16>,
+            change_number: Option<u16>,
             second_hand: bool,
             stored: bool,
         }
         let sql = format!(
-            "SELECT n, whole, key, created_at, kind, url, access, noticed_ms, seq, second_hand, {STORED} AS stored \
+            "SELECT n, whole, key, created_at, kind, url, with_login, noticed_ms, change_number, second_hand, {STORED} AS stored \
              FROM rows AS r ORDER BY n"
         );
         let loaded = self.load(job, file, &CHANGES, "import.changes").await?;
@@ -636,15 +636,12 @@ impl Source {
                 return Err(more(file));
             }
             counts.read += 1;
-            let access = match c.access.as_str() {
-                "anon" => Some(Access::Anon),
-                "auth" => Some(Access::Auth),
-                _ => None,
-            };
             // First what is wrong in the row itself, then what the folder and this installation do not have for it.
             let wrong = [
-                (!c.whole || c.seq.is_none(), "bad_field"),
-                (access.is_none(), "unknown_access"),
+                (
+                    !c.whole || c.change_number.is_none() || c.with_login.is_none(),
+                    "bad_field",
+                ),
                 (!(0..self.end_ms).contains(&c.noticed_ms), "bad_time"),
             ];
             if let Some((_, why)) = wrong.into_iter().find(|(is, _)| *is) {
@@ -652,7 +649,7 @@ impl Source {
                 rejects.row(&file.path, c.n, why, None)?;
                 continue;
             }
-            let (Some(seq), Some(access)) = (c.seq, access) else {
+            let (Some(seq), Some(with_login)) = (c.change_number, c.with_login) else {
                 continue;
             };
             if c.url.ends_with(HIDDEN_PATH) {
@@ -660,8 +657,8 @@ impl Source {
                 continue;
             }
             // The source counted its own changes of a copy and those of each of its imports apart, and here they are of
-            // one run: with the two in one count, the word of a third party could say that a copy vanished which the
-            // source itself saw later. That the copy appeared is true whoever says it.
+            // one run: with the two in one count, the word of a third party could say that a copy was not found any more which
+            // the source itself found later. That it was found is true whoever says it.
             if c.second_hand && seq > 0 {
                 *counts.left_out.entry("second_hand").or_default() += 1;
                 continue;
@@ -679,7 +676,7 @@ impl Source {
                         method: Method::Import,
                         noticed_ms: c.noticed_ms,
                     };
-                    block.push_change(change, relay, access);
+                    block.push_change(change, relay, Access::of_login(with_login));
                 }
             }
         }
@@ -697,7 +694,7 @@ impl Source {
     ) -> Result<Vec<Unseen>, Stop> {
         let sql = format!(
             "SELECT key, created_at, kind FROM rows AS r WHERE whole AND {STORED} \
-               AND (r.created_at, r.key) NOT IN (SELECT created_at, id FROM presence_changes \
+               AND (r.created_at, r.key) NOT IN (SELECT created_at, id FROM copy_changes \
                  WHERE created_at BETWEEN {SPAN} AND import_id IN (0, {run}) AND id IN (SELECT key FROM rows WHERE whole))"
         );
         let loaded = self.load(job, file, &PLACES, "import.unseen").await?;
@@ -771,7 +768,7 @@ mod tests {
     #[test]
     fn a_path_of_a_folder() {
         for path in [
-            "relays/part-0000.parquet",
+            "relay_urls/part-0000.parquet",
             "events/month=1970-01/part-0001.parquet",
             "SCHEMA.md",
             "views.sql",

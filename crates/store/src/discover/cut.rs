@@ -221,7 +221,7 @@ impl Store {
                 let sampled = self
                     .sampled(&format!(
                         "SELECT kind, toUInt64(0) AS events, arraySort(groupArray((pubkey, created_at, id))) AS places \
-                         FROM events PREWHERE ins BETWEEN {from} AND {to} AND {} AND rand() % {share} = 0 WHERE {}{} \
+                         FROM events PREWHERE insert_day BETWEEN {from} AND {to} AND {} AND rand() % {share} = 0 WHERE {}{} \
                          GROUP BY kind ORDER BY kind",
                         of.levels(),
                         of.kinds(),

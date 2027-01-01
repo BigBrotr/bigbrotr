@@ -1,5 +1,5 @@
 //! The storage level of every kind by the precedence of docs/spec/config.md#kinds, the NIP-01 class of a kind, and the
-//! kinds that the requests of collect ask for by a policy. The encrypted group and the restricted set are lines of the
+//! kinds that the requests of collect ask for by a policy. The encrypted group is a set of lines of the
 //! kind registry (`kinds`).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::kinds::LINES;
-pub use crate::kinds::{ENCRYPTED, READABLE, RESTRICTED};
+pub use crate::kinds::{ENCRYPTED, READABLE};
 use crate::{Digest, Event, EventId, Kind, Level, PubKey, Sha256};
 
 /// The ephemeral kinds of NIP-01.
@@ -475,7 +475,7 @@ impl KindList {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveLists {
     pub known: KindList,
-    /// `known` without the kinds that a relay can refuse to an anonymous reader (`Kind::is_private`).
+    /// `known` without the kinds that a relay can refuse to an anonymous reader (`Kind::is_often_refused`).
     pub public: KindList,
 }
 
@@ -511,7 +511,11 @@ impl LiveLists {
             }
             known.insert(k);
         }
-        let public: BTreeSet<Kind> = known.iter().copied().filter(|k| !k.is_private()).collect();
+        let public: BTreeSet<Kind> = known
+            .iter()
+            .copied()
+            .filter(|k| !k.is_often_refused())
+            .collect();
         // Some relays read an empty list as every kind.
         if public.is_empty() {
             return None;
@@ -550,7 +554,10 @@ impl KindRuns {
                 .filter(|k| !EPHEMERAL.contains(&k.0) && policy.level(*k) != Level::Skip)
                 .collect(),
         };
-        named.into_iter().filter(|k| !k.is_private()).collect()
+        named
+            .into_iter()
+            .filter(|k| !k.is_often_refused())
+            .collect()
     }
 
     /// The kinds of a question; one that names none asks for all.

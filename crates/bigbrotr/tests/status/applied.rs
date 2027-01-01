@@ -217,7 +217,7 @@ async fn one_status_by_the_file_of_each_role() {
     let added = Added {
         events: 38_151,
         relays: vec![1, 2],
-        ins: 20_000,
+        insert_day: 20_000,
         at: SystemTime::now(),
     };
     seen::add(f.db.postgres(), Lane::Live, &added)

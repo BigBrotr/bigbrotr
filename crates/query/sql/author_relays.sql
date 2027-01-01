@@ -5,20 +5,20 @@
 WITH
   (toUInt64({T}) + 1) * 86400 AS w_to,
   w_to - 7776000 AS w_from,               -- 90 days (start value)
-  dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) AS canonical,
-  known AS (SELECT id, url, canonical AS relay FROM bigbrotr.relays FINAL WHERE network != 'import'),
+  dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(id), id) AS canonical,
+  known AS (SELECT id, url, canonical AS relay FROM bigbrotr.relay_urls FINAL WHERE network != 'import'),
   ev AS (
     SELECT created_at, id, {OFF} AS is_off, count() OVER () AS of_events
     FROM bigbrotr.events
-    WHERE kind IN (SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {P}) AND kind NOT IN {RESTRICTED}
+    WHERE kind IN (SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {P})
       AND kind NOT IN bigbrotr.one_time_kinds
-      AND kind != 62 AND pubkey = {P} AND created_at >= w_from AND created_at < w_to AND ins <= {T}
+      AND kind != 62 AND pubkey = {P} AND created_at >= w_from AND created_at < w_to AND insert_day <= {T}
     GROUP BY created_at, id
     ORDER BY created_at DESC, id LIMIT {N}),
   -- each write relay that a version names, 0 for one that the registry does not hold, and the time that the version held
-  (SELECT groupUniqArray((k.relay, w.t_from, w.t_to))
+  (SELECT groupUniqArray((k.relay, w.valid_from, w.valid_to))
    FROM bigbrotr.write_relay_span AS w FINAL LEFT JOIN known AS k ON k.url = w.url
-   WHERE w.pubkey = {P} AND w.t_from < w.t_to AND w.t_to > w_from AND w.t_from < w_to
+   WHERE w.pubkey = {P} AND w.valid_from < w.valid_to AND w.valid_to > w_from AND w.valid_from < w_to
      AND w.url != '' AND w.marker IN ('', 'write')) AS lists,
   held AS (
     SELECT s.created_at AS created_at, s.id AS event, groupUniqArray(k.relay) AS relays

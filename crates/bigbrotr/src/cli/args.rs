@@ -322,7 +322,7 @@ pub(crate) enum State {
     Active,
     Dormant,
     Alias,
-    Blocked,
+    Excluded,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]

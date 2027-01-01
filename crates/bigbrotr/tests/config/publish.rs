@@ -16,7 +16,7 @@ const KEYS: [(&str, &str); 1] = [("identity_key", SECRET)];
 pub(super) async fn stated(db: &TempDb, url: &str, facts: &str) {
     let url = canonical(url).unwrap();
     let id = db.store().relay_id(&url, "operator").await.unwrap().0;
-    let up = "UPDATE relay SET health = 'up' WHERE id = $1 RETURNING host";
+    let up = "UPDATE relay_url SET health = 'up' WHERE id = $1 RETURNING host";
     let row = db.postgres().query_one(up, &[&id.cast_signed()]).await;
     let host: i32 = row.unwrap().get(0);
     for sql in [
@@ -25,7 +25,7 @@ pub(super) async fn stated(db: &TempDb, url: &str, facts: &str) {
              (toFixedString('doc{id}', 32), '{{}}', now64(3), '{facts}')"
         ),
         format!(
-            "INSERT INTO checks (type, host, relay, at, status, doc, doc_norm) VALUES \
+            "INSERT INTO checks (type, host, relay_url_id, at, status, doc, doc_norm) VALUES \
              ('nip11', {host}, {id}, now64(3), 'ok', toFixedString('doc{id}', 32), toFixedString('doc{id}', 32))"
         ),
     ] {
@@ -63,13 +63,13 @@ fn publish_block_golden() {
         db.postgres()
             .batch_execute(
                 "INSERT INTO host (name, network) SELECT 'r' || n || '.example', 'clearnet' FROM generate_series(1, 1801) n; \
-                 INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+                 INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, discovered_at, \
                                     discovered_source) \
                    SELECT 'wss://' || name, 1, id, 'clearnet', 'active', 'up', now(), now(), 'seed' \
                    FROM host WHERE name LIKE 'r%.example'; \
-                 UPDATE relay SET state = 'dormant' WHERE url = 'wss://r1.example'; \
-                 UPDATE relay SET health = 'down' WHERE url = 'wss://r2.example'; \
-                 UPDATE relay SET secret_path = true, url = url || '/0123456789abcdef0123456789abcdef' \
+                 UPDATE relay_url SET state = 'dormant' WHERE url = 'wss://r1.example'; \
+                 UPDATE relay_url SET health = 'down' WHERE url = 'wss://r2.example'; \
+                 UPDATE relay_url SET secret_path = true, url = url || '/0123456789abcdef0123456789abcdef' \
                    WHERE url = 'wss://r3.example'",
             )
             .await

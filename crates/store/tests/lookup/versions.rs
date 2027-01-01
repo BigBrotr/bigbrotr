@@ -53,7 +53,7 @@ fn facts(doc: &EventDoc) -> (&str, Option<u64>, bool) {
 // lookup by address gives the winner of the SQL below, the lookup by id gives each asked version with
 // `marks.replaced`, and both give the number of versions of that SQL; a version of another `d` or another author is
 // not counted. Source of truth: the current-state rule of docs/spec/data.md#current-state, as one statement of the
-// admin user on `events` and `presence_changes`.
+// admin user on `events` and `copy_changes`.
 #[tokio::test]
 async fn author_with_3000_versions() {
     let db = fixture::database().await;
@@ -87,7 +87,7 @@ async fn author_with_3000_versions() {
         .query(
             "SELECT argMinIf(lower(hex(e.id)), (-toInt64(e.created_at), e.id), \
                  toInt64(e.created_at) * 1000 <= toUnixTimestamp64Milli(s.arrival) + 86400000), uniqExact(e.id) \
-             FROM events AS e INNER JOIN (SELECT id, min(noticed_at) AS arrival FROM presence_changes GROUP BY id) AS s \
+             FROM events AS e INNER JOIN (SELECT id, min(noticed_at) AS arrival FROM copy_changes GROUP BY id) AS s \
                ON s.id = e.id \
              WHERE e.kind = 30166 AND e.pubkey = unhex(?) AND e.tags[1][2] = 'x'",
         )
@@ -154,13 +154,13 @@ async fn other_addresses_cost_nothing() {
     rec.write(&db).await;
     for sql in [
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT 30382, unhex('{author}'), {C0} + number % 9000, SHA256(toString(number)), \
                     toFixedString('', 64), [['d', lower(hex(SHA256(concat('d', toString(number)))))]], '', 0, 'full', 20000 \
              FROM numbers(300000)"
         ),
         "INSERT INTO tags SELECT 'd', tags[1][2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4) \
-         FROM events WHERE ins = 20000"
+         FROM events WHERE insert_day = 20000"
             .to_owned(),
         "OPTIMIZE TABLE events FINAL".to_owned(),
         "OPTIMIZE TABLE tags FINAL".to_owned(),
@@ -230,13 +230,13 @@ async fn a_d_that_everybody_uses_costs_nothing() {
     rec.write(&db).await;
     for sql in [
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT 30315, SHA256(toString(number)), {C0} + number % 9000, SHA256(concat('s', toString(number))), \
                     toFixedString('', 64), [['d', 'general']], '', 0, 'full', 20000 \
              FROM numbers(300000)"
         ),
         "INSERT INTO tags SELECT 'd', tags[1][2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4) \
-         FROM events WHERE ins = 20000"
+         FROM events WHERE insert_day = 20000"
             .to_owned(),
         "OPTIMIZE TABLE events FINAL".to_owned(),
         "OPTIMIZE TABLE tags FINAL".to_owned(),
@@ -278,14 +278,14 @@ async fn an_address_that_is_being_stored_is_there() {
     let late = hex_of(1, 1);
     for sql in [
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT 30382, unhex('{author}'), {C0} + number, SHA256(toString(number)), toFixedString('', 64), \
                     [['d', concat('d', toString(number))]], '', 0, 'full', 20000 FROM numbers(30000)"
         ),
         "INSERT INTO tags SELECT 'd', tags[1][2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4) FROM events"
             .to_owned(),
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              VALUES (30382, unhex('{author}'), {C0}, unhex('{late}'), unhex(repeat('00', 64)), [['d', 'late']], '', 0, 'full', 20000)"
         ),
         format!(
@@ -316,7 +316,7 @@ async fn an_address_that_is_being_stored_is_there() {
         pg("DELETE FROM open_epoch".to_owned()).await;
     }
     pg(format!(
-        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({NUMBER}, 'live', now(), 20000, 1, 1)"
+        "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES ({NUMBER}, 'live', now(), 20000, 1, 1)"
     ))
     .await;
     assert_eq!(stored(&asked).await, [0, 1, 0]);
@@ -499,7 +499,7 @@ async fn current_since_the_last_closed_day() {
     // the version of the closed days of each author, and 20,000 older ones of the first
     let old = |author: u64| hex_of(5, author);
     let mut sql = vec![format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
          SELECT 0, unhex('{}'), {yesterday} - number, SHA256(toString(number)), toFixedString('', 64), [], '', 0, \
                 'full', {} FROM numbers(1, 20000)",
         hex_of(2, 1),
@@ -625,8 +625,7 @@ async fn long_relay_urls() {
     };
     for (n, _) in &relays {
         rec.sightings.push(Sg::of(&e, *n, "req", S0));
-        rec.readings
-            .push(Rd::ok(*n, "req", C0 - 10, C0 + 10, S0 + HOUR));
+        rec.readings.push(Rd::ok(*n, C0 - 10, C0 + 10, S0 + HOUR));
     }
     rec.write(&db).await;
     let log = "INSERT INTO relay_state_log SELECT 1 + number % 140, 1 + number, 'active', 'active', 'up', 'answered', 0, \

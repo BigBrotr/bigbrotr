@@ -54,7 +54,7 @@ async fn relay(
 ) -> i32 {
     db.postgres()
         .query_one(
-            "INSERT INTO relay (url, norm_version, host, network, state, health, state_at, recheck_at, discovered_at, \
+            "INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, recheck_at, discovered_at, \
                discovered_source) VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $6, 'operator') RETURNING id",
             &[
                 &url,
@@ -85,7 +85,7 @@ async fn log(
 ) {
     db.postgres()
         .execute(
-            "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason, round) \
+            "INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, round_outcome, reason, round) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $6::text IS NULL THEN NULL ELSE 7 END)",
             &[&relay, &t(at), &from, &to, &health, &outcome, &reason],
         )
@@ -191,7 +191,7 @@ async fn registry_equals_sql() {
         "wss://b.example.com/x",
         Some(b),
         "clearnet",
-        "blocked",
+        "excluded",
         "unknown",
         t0,
         None,
@@ -223,8 +223,8 @@ async fn registry_equals_sql() {
     let refused = t(t0 + HOUR);
     db.postgres()
         .execute(
-            "INSERT INTO relay_status (relay, at, socket, attempts, refused_since) \
-             SELECT id, $2, 'probing', 0, $2 FROM relay WHERE host = $1",
+            "INSERT INTO relay_status (relay_url_id, at, socket, attempts, refused_since) \
+             SELECT id, $2, 'probing', 0, $2 FROM relay_url WHERE host = $1",
             &[&b, &refused],
         )
         .await
@@ -372,7 +372,7 @@ async fn registry_equals_sql() {
     )
     .await;
     log(
-        &db, blocked, t0, None, "blocked", "unknown", None, "operator",
+        &db, blocked, t0, None, "excluded", "unknown", None, "operator",
     )
     .await;
     let ids: Vec<RelayId> = [blocked, failed_one, up, dormant, alias, up]
@@ -458,7 +458,7 @@ async fn registry_equals_sql() {
             Some(change(
                 blocked,
                 t0,
-                RelayState::Blocked,
+                RelayState::Excluded,
                 Health::Unknown,
                 None,
                 "operator",
@@ -467,7 +467,7 @@ async fn registry_equals_sql() {
             Some(change(
                 blocked,
                 t0,
-                RelayState::Blocked,
+                RelayState::Excluded,
                 Health::Unknown,
                 None,
                 "operator",
@@ -559,7 +559,7 @@ async fn registry_equals_sql() {
             let r = pg
                 .query_one(
                     "SELECT coalesce(sum(conns_day) FILTER (WHERE day = ($2::timestamptz AT TIME ZONE 'UTC')::date), 0)::bigint \
-                     FROM relay_status s JOIN relay r ON r.id = s.relay WHERE r.host = $1",
+                     FROM relay_status s JOIN relay_url r ON r.id = s.relay_url_id WHERE r.host = $1",
                     &[&a, &t(at - at.rem_euclid(DAY))],
                 )
                 .await
@@ -594,8 +594,8 @@ async fn registry_equals_sql() {
 async fn host_rows(db: &TempDb, host: i32) -> Vec<(i32, Option<SystemTime>, i32)> {
     db.postgres()
         .query(
-            "SELECT s.relay, s.refused_until, s.conns_day FROM relay_status s JOIN relay r ON r.id = s.relay \
-             WHERE r.host = $1 ORDER BY s.relay",
+            "SELECT s.relay_url_id, s.refused_until, s.conns_day FROM relay_status s JOIN relay_url r ON r.id = s.relay_url_id \
+             WHERE r.host = $1 ORDER BY s.relay_url_id",
             &[&host],
         )
         .await
@@ -773,7 +773,7 @@ fn check(
     )
 }
 
-const CHECK_COLUMNS: &str = "type, host, relay, at, round, monitor, method, status, reason, http_status, \
+const CHECK_COLUMNS: &str = "type, host, relay_url_id, at, round, monitor, written_by, status, reason, http_status, \
                              retry_after, cf_mitigated, host_sockets, auth_challenge, last_at";
 
 async fn insert_checks(db: &TempDb, rows: &[String]) {
@@ -1046,23 +1046,23 @@ async fn a_row_that_is_there_twice_counts_once() {
             at("300000")
         ),
         format!(
-            "INSERT INTO checks (type, host, relay, at, monitor, method, status, reason) \
+            "INSERT INTO checks (type, host, relay_url_id, at, monitor, written_by, status, reason) \
              SELECT 'open', 1001, 1, {}, 1, 1, 'fail', 'timeout' FROM numbers(24)",
             at("1000")
         ),
         format!(
-            "INSERT INTO checks (type, host, relay, at, monitor, method, status, last_at) \
+            "INSERT INTO checks (type, host, relay_url_id, at, monitor, written_by, status, last_at) \
              SELECT 'live', 1001, 1, {}, 1, 128, 'ok', {} FROM numbers(24)",
             at("0"),
             at("299000")
         ),
         format!(
-            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, ms) \
+            "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status, ms) \
              SELECT arrayJoin(['open', 'read']), 1002, 2, {}, number + 1, 1, 1, 'ok', number * number FROM numbers(24)",
             at("2000")
         ),
         format!(
-            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, probe_event) \
+            "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status, probe_event) \
              SELECT arrayJoin(['write', 'retained']), 1002, 2, {}, number + 1, 1, 1, 'ok', \
                     toFixedString(toString(number), 32) FROM numbers(24) WHERE number % 3 = 0",
             at("3000")
@@ -1302,7 +1302,7 @@ async fn documents() {
         (4, "nip11", 1, "fail", MONTH + HOUR, 0),
         (5, "nip11", 1, "ok", MONTH - 1, 1),
     ];
-    let columns = "type, host, relay, at, method, status, doc, doc_norm, rule_version";
+    let columns = "type, host, relay_url_id, at, written_by, status, doc, doc_norm, rule_version";
     let insert = |table: &str, rows: Vec<String>| {
         let sql = format!("INSERT INTO {table} VALUES {}", rows.join(", "));
         db.clickhouse().query(&sql).execute()
@@ -1400,7 +1400,7 @@ async fn refused_url_fails_only_its_relay() {
     .await;
     db.postgres()
         .execute(
-            "INSERT INTO relay (id, url, norm_version, host, network, state, state_at, discovered_at, \
+            "INSERT INTO relay_url (id, url, norm_version, host, network, state, state_at, discovered_at, \
                discovered_source) OVERRIDING SYSTEM VALUE \
              VALUES (-7, 'wss://relay.example.com/n', 1, $1, 'clearnet', 'active', now(), now(), 'operator')",
             &[&h],
@@ -1463,7 +1463,7 @@ async fn periodic_checks_and_stored_content() {
         row("nip11", 1, 6, 0, MONTH + 7, 1, "skip", "monitor"),
     ];
     insert(
-        "checks (type, host, relay, port, at, method, status, reason)",
+        "checks (type, host, relay_url_id, port, at, written_by, status, reason)",
         rows.join(", "),
     )
     .await

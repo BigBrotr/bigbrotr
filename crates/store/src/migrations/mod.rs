@@ -33,7 +33,7 @@ mod views;
 use std::time::Duration;
 
 use bigbrotr_core::clock;
-use bigbrotr_core::kinds::{LINES, Line, RESTRICTED};
+use bigbrotr_core::kinds::{LINES, Line};
 use serde::{Deserialize, Serialize};
 
 pub use self::cmd::{
@@ -44,7 +44,7 @@ pub use self::limits::{Machine, most_statements};
 pub(crate) use self::lock::SCHEMA;
 pub use self::lock::{SCHEMA_WAIT, SchemaLock, announcement};
 use self::statistics::Change;
-pub use self::statistics::{Reads, STATISTICS};
+pub use self::statistics::STATISTICS;
 pub(crate) use self::statistics::{columns_now as statistics_columns, kept_columns};
 pub use self::views::{VIEWS, view};
 use crate::chain::{Clock, Wall};
@@ -233,8 +233,6 @@ pub type TargetOf<'a> = dyn Fn() -> Result<BackupTarget, Error> + Sync + 'a;
 /// What one run of `migrate` does besides the engines.
 pub struct Options<'a> {
     pub files: Files<'a>,
-    /// The tables of the statistics that are counted again with those that they read; none: the database is new.
-    pub reads: Reads<'a>,
     /// The kind registry that the table `kinds` holds after the run.
     pub kinds: &'a [Line],
     /// `--dry-run`: read what is pending and print it; write nothing.
@@ -262,7 +260,6 @@ impl Options<'static> {
     pub fn new() -> Options<'static> {
         Options {
             files: Files::BINARY,
-            reads: &[],
             kinds: &LINES,
             dry_run: false,
             confirm: None,
@@ -330,10 +327,10 @@ impl Todo<'_> {
 
     /// Refuses what would lose a number that no count gives again (`statistics::check`), before anything is changed. A new
     /// database has none, nor the tables that say it.
-    async fn check(&mut self, store: &Store, reads: Reads<'_>) -> Result<(), Error> {
+    async fn check(&mut self, store: &Store) -> Result<(), Error> {
         let is_new = self.files.iter().any(|(_, m)| m.version == 1);
         if let Some((file, change)) = self.statistics.as_ref().filter(|_| !is_new) {
-            self.counted_again = statistics::check(store, file, reads, change).await?;
+            self.counted_again = statistics::check(store, file, change).await?;
         }
         Ok(())
     }
@@ -384,7 +381,7 @@ async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
     let mut todo = pending(store, o.files, On::Lock(store.postgres()))
         .await?
         .todo;
-    todo.check(store, o.reads).await?;
+    todo.check(store).await?;
     let confirm = o
         .confirm
         .map(|name| cmd::confirmed(o.files, name))
@@ -398,7 +395,7 @@ async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
         let applied = async {
             lock::exclusive(pg, o.wait, o.clock).await?;
             held = true;
-            apply(store, &mut todo, o.reads).await
+            apply(store, &mut todo).await
         }
         .await;
         let ended = lock::end(pg, announced, held).await;
@@ -662,11 +659,7 @@ fn check_fingerprints(files: Files<'_>, engine: Engine, rows: &[Row]) -> Result<
 }
 
 /// Runs what `todo` has, and asks nothing of an engine that has nothing there.
-pub(crate) async fn apply(
-    store: &Store,
-    todo: &mut Todo<'_>,
-    reads: Reads<'_>,
-) -> Result<(), Error> {
+pub(crate) async fn apply(store: &Store, todo: &mut Todo<'_>) -> Result<(), Error> {
     let of = |engine| todo.files.iter().any(|(e, _)| *e == engine);
     let mut target = Target {
         database: String::new(),
@@ -693,19 +686,12 @@ pub(crate) async fn apply(
         }
     }
     if let Some((file, _)) = &todo.statistics {
-        todo.counted_again = statistics::apply(store, file, reads, &target).await?;
+        todo.counted_again = statistics::apply(store, file, &target).await?;
     }
     match todo.views {
         Some(file) => views::apply(store, file, &target).await,
         None => Ok(()),
     }
-}
-
-/// `sql` with what this build writes into it: the hidden kinds, `RESTRICTED`, because the engine takes no query parameter
-/// in a column or a row policy. Every fingerprint is of this text (docs/spec/data.md#fingerprint).
-fn filled(sql: &str) -> String {
-    let kinds = RESTRICTED.map(|kind| kind.0.to_string()).join(", ");
-    sql.replace("{restricted_kinds}", &kinds)
 }
 
 /// What a ClickHouse statement needs from the engine that runs it: the database of the engine URL.
@@ -726,10 +712,10 @@ impl Target {
     /// such as the source query of a dictionary, is read in another session that has no current database: there
     /// the file writes `bigbrotr.`, and a test database puts its own name in its place. The views of the database
     /// `bigbrotr` are in the database `bb`; a test database D has no `bb` of its own, so its views are in D with the
-    /// prefix `bb_` (`bb.event` is `D.bb_event`, the database `bb` is D), and the drop of D removes them.
+    /// prefix `bb_` (`bb.events` is `D.bb_events`, the database `bb` is D), and the drop of D removes them.
     pub fn statement(&self, statement: &str) -> String {
         let database = &self.database;
-        let text = filled(statement).replace("bigbrotr.", &format!("{database}."));
+        let text = statement.replace("bigbrotr.", &format!("{database}."));
         if database == "bigbrotr" {
             return text;
         }
@@ -969,31 +955,26 @@ mod tests {
     }
 
     // Property: a statement names the objects of its engine: `bigbrotr.` the database of the URL, `bb` the views,
-    // which a test database keeps in itself with the prefix `bb_`; `{restricted_kinds}` the kinds of docs/spec/collect.md#restricted. A name that
+    // which a test database keeps in itself with the prefix `bb_`. A name that
     // only holds the letters bb is left alone. Source of truth: the layout of docs/spec/data.md#conventions (databases
     // `bigbrotr` and `bb`), read by hand.
     #[test]
     fn statement_names_the_views_of_its_database() {
         let sql = "CREATE DATABASE IF NOT EXISTS bb; GRANT SELECT ON bb.* TO reader; \
-                   CREATE VIEW bb.event AS SELECT dictGet('bigbrotr.canon', 'c', 1) FROM bigbrotr.events \
-                   JOIN bb.relay USING (x) SETTINGS profile_bb = 'bb_reader', bbx = abb, workload = 'bb'; \
-                   CREATE ROW POLICY OR REPLACE p ON bigbrotr.tags USING kind NOT IN ({restricted_kinds}) TO reader";
+                   CREATE VIEW bb.events AS SELECT dictGet('bigbrotr.relay_of_url_now', 'c', 1) FROM bigbrotr.events \
+                   JOIN bb.relay_urls USING (x) SETTINGS profile_bb = 'bb_reader', bbx = abb, workload = 'bb'";
         let at = |database: &str| {
             super::Target {
                 database: database.to_owned(),
             }
             .statement(sql)
         };
-        assert_eq!(
-            at("bigbrotr"),
-            sql.replace("{restricted_kinds}", "4, 78, 1059, 30078")
-        );
+        assert_eq!(at("bigbrotr"), sql);
         assert_eq!(
             at("t_1_ab"),
             "CREATE DATABASE IF NOT EXISTS t_1_ab; GRANT SELECT ON t_1_ab.bb_* TO reader; \
-             CREATE VIEW t_1_ab.bb_event AS SELECT dictGet('t_1_ab.canon', 'c', 1) FROM t_1_ab.events \
-             JOIN t_1_ab.bb_relay USING (x) SETTINGS profile_bb = 'bb_reader', bbx = abb, workload = 't_1_ab'; \
-             CREATE ROW POLICY OR REPLACE p ON t_1_ab.tags USING kind NOT IN (4, 78, 1059, 30078) TO reader"
+             CREATE VIEW t_1_ab.bb_events AS SELECT dictGet('t_1_ab.relay_of_url_now', 'c', 1) FROM t_1_ab.events \
+             JOIN t_1_ab.bb_relay_urls USING (x) SETTINGS profile_bb = 'bb_reader', bbx = abb, workload = 't_1_ab'"
         );
     }
 

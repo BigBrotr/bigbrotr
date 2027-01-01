@@ -190,7 +190,7 @@ pub enum VerifiedAt {
 }
 
 /// The sightings of the event by method: a relay, a method, an access and an import run count once
-/// (`bb.presence_changes_of`).
+/// (`bb.copy_changes_of`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SightingCounts {
     pub rows: u64,
@@ -215,7 +215,7 @@ pub struct ByMethod {
     pub import: u64,
 }
 
-/// The presence summary at `at_ms` (`bb.presence_of`).
+/// The presence summary at `at_ms` (`bb.copies_at`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EventPresence {
     /// The instant that the answer is about, in Unix milliseconds.
@@ -359,7 +359,6 @@ pub enum UnknownReason {
     NotAsked,
     Refused,
     NotProvable,
-    RestrictedKind,
     Removed,
 }
 
@@ -409,8 +408,9 @@ pub enum Proof {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProofChange {
+    /// `neg`: the relay lists the id and did not give the event.
     pub method: Method,
-    pub access: Access,
+    pub with_login: bool,
     /// The import run that brought it; null for this installation.
     pub import_id: Option<u16>,
     pub noticed_ms: i64,
@@ -418,15 +418,16 @@ pub struct ProofChange {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProofReading {
-    pub method: Method,
-    pub access: Access,
+    pub with_login: bool,
     pub started_ms: i64,
     pub ended_ms: i64,
-    /// The `created_at` that it asked for, `[t_from, t_to)`.
-    pub t_from: u64,
-    pub t_to: u64,
+    /// The `created_at` that it asked for, `[created_from, created_to)`.
+    pub created_from: u64,
+    pub created_to: u64,
     /// Down to where it read all.
-    pub reached: u64,
+    pub read_back_to: u64,
+    /// How many ids the relay listed by NIP-77; null: it gave no list.
+    pub listed: Option<u32>,
     pub outcome: super::ReadingOutcome,
     /// Why it is not complete; empty when it is.
     pub reason: String,

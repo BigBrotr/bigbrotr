@@ -43,7 +43,7 @@ pub(crate) async fn indexed(select: &str) -> TempDb {
     let index = TextIndex::of(db.store()).await.unwrap();
     index.on(&KindRuns::all()).await.unwrap();
     let events = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
          SETTINGS exclude_materialize_skip_indexes_on_insert = '' \
          SELECT 1, unhex('{AUTHOR}'), at, id, toFixedString('', 64), [], content, length(content), 'full', {D} \
          FROM ({select})"
@@ -294,7 +294,7 @@ async fn a_search_names_what_it_reads() {
     let index = TextIndex::of(db.store()).await.unwrap();
     index.on(&KindRuns::readable()).await.unwrap();
     let events = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
          SETTINGS exclude_materialize_skip_indexes_on_insert = '' \
          SELECT k, unhex('{AUTHOR}'), 1795000000 + k, unhex(repeat(leftPad(toString(k), 2, '0'), 32)), \
                 toFixedString('', 64), [], if(k = 7, 'giraffe', 'zebra'), 7, 'full', {D} FROM (SELECT arrayJoin([1, 7]) AS k)"

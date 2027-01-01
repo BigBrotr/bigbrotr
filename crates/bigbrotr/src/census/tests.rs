@@ -267,7 +267,7 @@ async fn checks_dial() {
         .execute(
             "INSERT INTO endpoint (host, scheme, port, catch_all, catch_all_at) \
              SELECT r.host, 'ws', p.port, false, to_timestamp($3::bigint / 1000) \
-             FROM relay r JOIN (VALUES (1, $1::int), (2, $2::int)) AS p (id, port) ON p.id = r.id",
+             FROM relay_url r JOIN (VALUES (1, $1::int), (2, $2::int)) AS p (id, port) ON p.id = r.id",
             &[&port(0), &port(1), &now],
         )
         .await
@@ -358,7 +358,7 @@ async fn checks_dial() {
 
     let rows: Vec<(u32, String, String, String)> = db
         .clickhouse()
-        .query("SELECT relay, toString(type), toString(status), toString(reason) FROM checks ORDER BY relay, type")
+        .query("SELECT relay_url_id, toString(type), toString(status), toString(reason) FROM checks ORDER BY relay_url_id, type")
         .fetch_all()
         .await
         .unwrap();

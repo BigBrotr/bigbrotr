@@ -15,7 +15,6 @@ mod conformance;
 mod limits;
 mod nip85;
 mod own;
-mod party;
 mod req;
 mod sync;
 mod tail;

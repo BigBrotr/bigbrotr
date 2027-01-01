@@ -151,7 +151,7 @@ async fn written(db: &TempDb, url: &str) -> (i64, i64, i64) {
     let row = db
         .postgres()
         .query_one(
-            "SELECT (SELECT count(*) FROM relay WHERE url = $1), (SELECT count(*) FROM candidate WHERE url = $1), \
+            "SELECT (SELECT count(*) FROM relay_url WHERE url = $1), (SELECT count(*) FROM candidate WHERE url = $1), \
                (SELECT count(*) FROM relay_state_log)",
             &[&url],
         )
@@ -175,7 +175,7 @@ async fn exit_codes() {
     let out = bigbrotr(&["--json", "event", &missing], &env, "");
     assert_eq!(out.status.code(), Some(4), "{}", text(&out.stderr));
     assert_eq!(problem(&out), "/docs/problems#not-found");
-    let waits = "INSERT INTO derived (tbl, done_ins, state, since, updated) \
+    let waits = "INSERT INTO derived (tbl, done_insert_day, state, since, updated) \
                  VALUES ('id_index', 0, 'rebuilding', now(), now())";
     record::pg(&db, waits).await;
     let out = bigbrotr(&["--json", "event", &missing], &env, "");
@@ -231,11 +231,11 @@ async fn exit_codes() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let state: String = db
         .postgres()
-        .query_one("SELECT state::text FROM relay WHERE url = $1", &[&url])
+        .query_one("SELECT state::text FROM relay_url WHERE url = $1", &[&url])
         .await
         .unwrap()
         .get(0);
-    assert_eq!(state, "blocked");
+    assert_eq!(state, "excluded");
 }
 
 // Property: a `not-found` says what does not exist: an unknown id is `event`, an unknown coordinate is `coordinate`, an
@@ -478,7 +478,7 @@ async fn terminal_output_is_inert() {
     };
     record::event(&db, &profile).await;
     let key = format!("unhex('{}')", e.pubkey);
-    let (at, day) = (e.created_at, e.ins());
+    let (at, day) = (e.created_at, e.insert_day());
     for sql in [
         format!("INSERT INTO author_kind SELECT {key}, arrayJoin([0, 1]), 1, {at}, {at}, {day}"),
         format!(
@@ -539,7 +539,7 @@ async fn show_lists_seen_on_no_other() {
     let rows: Vec<R> = relays
         .iter()
         .map(|(id, url)| R {
-            state: if *id == 4 { "blocked" } else { "active" },
+            state: if *id == 4 { "excluded" } else { "active" },
             ..R::active(*id, url, *id, "up")
         })
         .collect();
@@ -548,7 +548,7 @@ async fn show_lists_seen_on_no_other() {
         db.postgres()
             .execute(
                 &format!(
-                    "INSERT INTO relay_status (relay, at, socket, attempts, seen_on_no_other) \
+                    "INSERT INTO relay_status (relay_url_id, at, socket, attempts, seen_on_no_other) \
                      VALUES ({id}, now(), 'backoff', 3, {share})"
                 ),
                 &[],
@@ -651,7 +651,7 @@ async fn add_block_unblock() {
         .postgres()
         .query_one(
             "SELECT r.id, r.state::text, r.discovered_source, (SELECT count(*) FROM relay_state_log l \
-               WHERE l.relay = r.id AND l.reason = 'validated') FROM relay r WHERE r.url = $1",
+               WHERE l.relay_url_id = r.id AND l.reason = 'validated') FROM relay_url r WHERE r.url = $1",
             &[&url.as_str()],
         )
         .await
@@ -691,7 +691,7 @@ async fn add_block_unblock() {
     let row = db
         .postgres()
         .query_one(
-            "SELECT id, state::text FROM relay WHERE url = $1",
+            "SELECT id, state::text FROM relay_url WHERE url = $1",
             &[&url.as_str()],
         )
         .await
@@ -701,7 +701,7 @@ async fn add_block_unblock() {
     let logged: Vec<String> = db
         .postgres()
         .query(
-            "SELECT reason FROM relay_state_log WHERE relay = $1 ORDER BY at, reason",
+            "SELECT reason FROM relay_state_log WHERE relay_url_id = $1 ORDER BY at, reason",
             &[&id],
         )
         .await

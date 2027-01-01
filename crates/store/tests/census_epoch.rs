@@ -31,7 +31,7 @@ const T0: i64 = 1_796_854_400_000;
 /// rounds; relay_latest.
 const STEPS: [(&str, u8); 9] = [
     ("hosts", 0),
-    ("relays", 1),
+    ("relay_urls", 1),
     ("docs", 2),
     ("certs", 2),
     ("ip_info", 2),
@@ -252,17 +252,17 @@ async fn orphans(db: &TempDb) -> Vec<(&'static str, u64)> {
         .clickhouse()
         .query(
             "SELECT arrayMap(n -> assumeNotNull(n), [\
-             (SELECT count() FROM checks WHERE relay != 0 AND relay NOT IN (SELECT id FROM relays)), \
+             (SELECT count() FROM checks WHERE relay_url_id != 0 AND relay_url_id NOT IN (SELECT id FROM relay_urls)), \
              (SELECT count() FROM checks WHERE host NOT IN (SELECT id FROM hosts)), \
-             (SELECT count() FROM relay_state_log WHERE relay NOT IN (SELECT id FROM relays)), \
-             (SELECT count() FROM relays WHERE host NOT IN (SELECT id FROM hosts)), \
+             (SELECT count() FROM relay_state_log WHERE relay_url_id NOT IN (SELECT id FROM relay_urls)), \
+             (SELECT count() FROM relay_urls WHERE host NOT IN (SELECT id FROM hosts)), \
              (SELECT count() FROM checks WHERE doc IS NOT NULL AND doc NOT IN (SELECT sha256 FROM docs)), \
              (SELECT count() FROM checks WHERE cert IS NOT NULL AND cert NOT IN (SELECT fingerprint FROM certs)), \
              (SELECT count() FROM checks WHERE ip_edition IS NOT NULL \
               AND (ip, ip_edition) NOT IN (SELECT ip, edition FROM ip_info)), \
              (SELECT count() FROM relay_latest AS l LEFT ANTI JOIN \
-              (SELECT toString(type) AS t, host, relay, at, port FROM checks) AS c \
-              ON toString(l.type) = c.t AND l.host = c.host AND l.relay = c.relay AND l.at = c.at \
+              (SELECT toString(type) AS t, host, relay_url_id, at, port FROM checks) AS c \
+              ON toString(l.type) = c.t AND l.host = c.host AND l.relay_url_id = c.relay_url_id AND l.at = c.at \
               AND l.port = c.port), \
              (SELECT count() FROM rounds AS r LEFT JOIN (SELECT round, count() AS n FROM checks GROUP BY round) AS c \
               ON r.round = c.round WHERE c.n < r.subjects)])",
@@ -396,9 +396,10 @@ async fn a_view_that_failed_gets_its_rows() {
     let run = async |sql: &str| db.clickhouse().query(sql).execute().await.unwrap();
     run("CREATE TABLE fails (n UInt8) ENGINE = MergeTree ORDER BY n").await;
     run("INSERT INTO fails VALUES (1)").await;
-    run("CREATE TABLE seen_checks (relay UInt32) ENGINE = MergeTree ORDER BY relay").await;
+    run("CREATE TABLE seen_checks (relay_url_id UInt32) ENGINE = MergeTree ORDER BY relay_url_id")
+        .await;
     run(
-        "CREATE MATERIALIZED VIEW seen_view TO seen_checks SQL SECURITY NONE AS SELECT relay FROM checks \
+        "CREATE MATERIALIZED VIEW seen_view TO seen_checks SQL SECURITY NONE AS SELECT relay_url_id FROM checks \
          WHERE throwIf((SELECT count() FROM fails) > 0) = 0",
     )
     .await;
@@ -688,8 +689,8 @@ async fn random_epochs(seed: u64, epochs: u32) -> u32 {
         u64::try_from(latest.len()).unwrap()
     );
     assert_eq!(
-        count(&db, "SELECT count() FROM relays").await,
-        count(&db, "SELECT uniqExact(id) FROM relays").await
+        count(&db, "SELECT count() FROM relay_urls").await,
+        count(&db, "SELECT uniqExact(id) FROM relay_urls").await
     );
     refused
 }
@@ -813,7 +814,7 @@ async fn inserts_carry_the_census_id() {
     }
     for (table, rows) in [
         ("hosts", 2),
-        ("relays", 3),
+        ("relay_urls", 3),
         ("docs", 1),
         ("certs", 1),
         ("ip_info", 1),
@@ -1101,7 +1102,7 @@ async fn registered(db: &TempDb, url: &str) -> (RelayCopy, HostCopy) {
         .query_one(
             "SELECT r.url, r.host, h.name, r.norm_version, r.secret_path, \
              (extract(epoch FROM r.discovered_at) * 1000)::bigint, r.discovered_source \
-             FROM relay r JOIN host h ON h.id = r.host WHERE r.id = $1",
+             FROM relay_url r JOIN host h ON h.id = r.host WHERE r.id = $1",
             &[&i32::try_from(id.0).unwrap()],
         )
         .await
@@ -1167,7 +1168,7 @@ async fn census_and_collect_write_at_once() {
     let copies: Vec<(u32, String, u32, String)> = db
         .clickhouse()
         .query(
-            "SELECT r.id, r.url, r.host, h.name FROM relays AS r FINAL JOIN hosts AS h FINAL ON h.id = r.host \
+            "SELECT r.id, r.url, r.host, h.name FROM relay_urls AS r FINAL JOIN hosts AS h FINAL ON h.id = r.host \
              ORDER BY r.id",
         )
         .fetch_all()
@@ -1176,7 +1177,7 @@ async fn census_and_collect_write_at_once() {
     let registry: Vec<(u32, String, u32, String)> = db
         .postgres()
         .query(
-            "SELECT r.id, r.url, r.host, h.name FROM relay r JOIN host h ON h.id = r.host ORDER BY r.id",
+            "SELECT r.id, r.url, r.host, h.name FROM relay_url r JOIN host h ON h.id = r.host ORDER BY r.id",
             &[],
         )
         .await
@@ -1222,7 +1223,7 @@ async fn stop_mid_epoch_leaves_no_orphan() {
     });
     let ch = db.clickhouse();
     ch.query(
-        "CREATE MATERIALIZED VIEW held ENGINE = Null AS SELECT relay FROM relay_state_log CROSS JOIN \
+        "CREATE MATERIALIZED VIEW held ENGINE = Null AS SELECT relay_url_id FROM relay_state_log CROSS JOIN \
          (SELECT count() FROM numbers(1000000) WHERE sleepEachRow(0.001) = 0 SETTINGS max_block_size = 100) AS slept",
     )
     .execute()
@@ -1265,7 +1266,7 @@ async fn stop_mid_epoch_leaves_no_orphan() {
     let ack = next.commit_census(&mut again).await.unwrap();
     assert_eq!(ack.rows, 2 + 3 + 3 + 9 + 2 + 1 + 9);
     assert_eq!(count(&db, "SELECT uniqExact(id) FROM hosts").await, 2);
-    assert_eq!(count(&db, "SELECT uniqExact(id) FROM relays").await, 3);
+    assert_eq!(count(&db, "SELECT uniqExact(id) FROM relay_urls").await, 3);
     assert_eq!(count(&db, "SELECT count() FROM rounds").await, 1);
     assert_eq!(orphans(&db).await, []);
 }
@@ -1387,7 +1388,7 @@ async fn collect_rows_and_missing_copies_refused() {
     assert_eq!(
         count(
             &db,
-            "SELECT count() FROM checks WHERE method >= 128 OR type = 'live'"
+            "SELECT count() FROM checks WHERE written_by >= 128 OR type = 'live'"
         )
         .await,
         0
@@ -1507,8 +1508,8 @@ async fn check_columns_read_back() {
     let row: Vec<String> = db
         .clickhouse()
         .query(
-            "SELECT arrayMap(x -> ifNull(x, 'NULL'), [toString(type), toString(host), toString(relay), toString(toUnixTimestamp64Milli(at)), \
-             toString(port), toString(round), toString(monitor), toString(method), toString(status), \
+            "SELECT arrayMap(x -> ifNull(x, 'NULL'), [toString(type), toString(host), toString(relay_url_id), toString(toUnixTimestamp64Milli(at)), \
+             toString(port), toString(round), toString(monitor), toString(written_by), toString(status), \
              toString(reason), reason_text, toString(http_status), toString(ms), toString(dns_ms), toString(tcp_ms), \
              toString(tls_ms), toString(upgrade_ms), toString(family), toString(ip), toString(tcp_v4), \
              toString(tcp_v6), cdn, toString(host_sockets), toString(retry_after), toString(auth_challenge), \
@@ -1594,7 +1595,7 @@ async fn check_columns_read_back() {
         .clickhouse()
         .query(
             "SELECT toString(c.reason), l.reason FROM checks AS c JOIN relay_latest AS l \
-             ON l.relay = c.relay AND l.at = c.at AND toString(l.type) = toString(c.type) \
+             ON l.relay_url_id = c.relay_url_id AND l.at = c.at AND toString(l.type) = toString(c.type) \
              WHERE c.round = 8 ORDER BY c.at",
         )
         .fetch_all()

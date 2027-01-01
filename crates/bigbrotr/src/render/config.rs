@@ -18,7 +18,7 @@ use super::inert::{inert, wide};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH, words};
 use crate::cli::Style;
-use crate::config::exposed::{ExposedDoc, MARKED, restricted_events};
+use crate::config::exposed::{ExposedDoc, MARKED};
 use crate::config::{Cause, Finding, NO_FILE, Setting, kinds};
 use crate::date::Date;
 use crate::deploy::{self, FilesPlan};
@@ -452,7 +452,7 @@ fn exposed(s: &mut String, x: &ExposedDoc, style: &Style) {
 fn relay_readers(x: &ExposedDoc) -> Vec<String> {
     let has_url = x.relay_url.is_some();
     let is_public = x.anonymous.is_some();
-    let mut lines = match (is_public, has_url) {
+    match (is_public, has_url) {
         (true, _) => vec![
             "to anyone, read-only:".to_owned(),
             "only events that are stored full, each as its author signed it".to_owned(),
@@ -461,19 +461,11 @@ fn relay_readers(x: &ExposedDoc) -> Vec<String> {
             "with a token, or after a login with a key of the tokens file".to_owned(),
             "(NIP-42)".to_owned(),
         ],
-        (false, false) => vec!["with a token only".to_owned()],
-    };
-    let of_a_party = restricted_events();
-    lines.push(if has_url {
-        format!("{of_a_party}: only to their author and to the keys that they name, after a login with that key")
-    } else {
-        let keys = match is_public {
-            true => "",
-            false => "no key of the tokens file opens the relay, and ",
-        };
-        format!("no url in [serve]: a Nostr client cannot log in with its key, so {keys}nobody gets {of_a_party}")
-    });
-    lines
+        (false, false) => vec![
+            "with a token only".to_owned(),
+            "no url in [serve]: no key of the tokens file opens the relay".to_owned(),
+        ],
+    }
 }
 
 fn exposed_lines(x: &ExposedDoc, style: &Style) -> Vec<(&'static str, Vec<String>)> {
@@ -520,8 +512,7 @@ fn exposed_lines(x: &ExposedDoc, style: &Style) -> Vec<(&'static str, Vec<String
         let lines = vec![
             "to anyone, read-only: the record as it is stored".to_owned(),
             format!("with a token only: {operators}"),
-            "the path of a relay with a secret path,".to_owned(),
-            restricted_events(),
+            "the path of a relay with a secret path".to_owned(),
             "never on this port: SQL, /metrics".to_owned(),
         ];
         (label, lines)

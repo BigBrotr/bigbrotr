@@ -35,7 +35,7 @@ pub(super) const NO_DROP_LIMIT: &str =
 /// The rows of a locator that `events` gives (docs/spec/data.md#locators).
 pub(crate) struct Rows {
     tbl: Locator,
-    /// The epoch of a row of `by_arrival` as an expression over `ins`; empty for the other locators, which have none.
+    /// The epoch of a row of `by_arrival` as an expression over `insert_day`; empty for the other locators, which have none.
     epoch: String,
     /// The last insert day that `by_arrival` no longer holds; 0 for the other locators, which hold every day.
     gone: i32,
@@ -120,7 +120,7 @@ impl Rows {
             }
             // The bodies of one month can have arrived in any week.
             Locator::ByArrival => format!(
-                " AND ins > {} SETTINGS max_partitions_per_insert_block = 0",
+                " AND insert_day > {} SETTINGS max_partitions_per_insert_block = 0",
                 self.gone
             ),
             Locator::IdIndex | Locator::ByTime | Locator::ByAuthor => String::new(),
@@ -222,7 +222,7 @@ pub(super) async fn insert_in_parts(
     Ok(())
 }
 
-/// The epoch of each rebuilt row of `by_arrival`, as an expression over the `ins` of its body: `events` does not hold the
+/// The epoch of each rebuilt row of `by_arrival`, as an expression over the `insert_day` of its body: `events` does not hold the
 /// number of the row, so the row gets the last acknowledged one of its insert day, of any writer. A client then reads the
 /// day of its cursor and each later one again, and lacks no row. A day with no acknowledged epoch holds bodies of epochs
 /// that a stop cut only, and gets the last number of all.
@@ -233,7 +233,7 @@ async fn last_epochs(pg: &impl GenericClient) -> Result<String, Error> {
     };
     let (days, epochs): (Vec<i32>, Vec<i64>) = last.into_iter().unzip();
     Ok(format!(
-        "toUInt64(transform(toInt32(ins), {days:?}, {epochs:?}, {highest}))"
+        "toUInt64(transform(toInt32(insert_day), {days:?}, {epochs:?}, {highest}))"
     ))
 }
 
@@ -391,7 +391,7 @@ async fn steps(
         .fetch_all()
         .await
         .map_err(ch_error("read the months of events"))?;
-    // Step 4: one statement per month, every row of `events` in it, with no `ins` limit and no token.
+    // Step 4: one statement per month, every row of `events` in it, with no `insert_day` limit and no token.
     for (i, month) in months.iter().enumerate() {
         let _turn = loop {
             match governor::may_start(store, disk_free_min, turns, false).await {
@@ -574,7 +574,7 @@ pub(super) async fn lost(
 
 /// The tables of `derived` that no rebuild of the record gives: they hold what a pass or a day printed
 /// (docs/spec/statistics.md#rebuild, "When a table is rebuilt").
-const NOT_REBUILT: [&str; 4] = ["rank", "rank_runs", "headline_log", "deletion_log"];
+const NOT_REBUILT: [&str; 2] = ["rank", "rank_runs"];
 
 /// The statistics tables that an event of the whole record makes due (`queue_statistics`), in the order of their names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -638,7 +638,7 @@ pub(crate) async fn statistics_lost(
         };
         (row.state, row.updated) = (State::Rebuilding, clock::now());
         if left == Left::Nothing {
-            (row.done_ins, row.canon_removed) = (0, None);
+            (row.done_insert_day, row.oldest_map_version) = (0, None);
             row.kept_months.clear();
             row.moved_months.clear();
         }
@@ -659,10 +659,10 @@ async fn with_state(pg: &impl GenericClient, tbl: Locator, state: State) -> Resu
         },
         None => Derived {
             tbl: tbl.as_str().to_owned(),
-            done_ins: 0,
+            done_insert_day: 0,
             epoch: 1,
-            canon: 0,
-            canon_removed: None,
+            map_version: 0,
+            oldest_map_version: None,
             kept_months: Vec::new(),
             moved_months: Vec::new(),
             rolled: 0,
@@ -681,15 +681,15 @@ pub(crate) async fn copy_state(store: &Store, row: &Derived) -> Result<(), Error
     store
         .clickhouse()
         .query(
-            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, moved_months, state, \
+            "INSERT INTO derived_state (tbl, done_insert_day, epoch, map_version, oldest_map_version, kept_months, moved_months, state, \
                updated) \
              SELECT ?, ?, ?, ?, ?, ?, ?, ?, fromUnixTimestamp64Milli(?)",
         )
         .bind(&row.tbl)
-        .bind(row.done_ins)
+        .bind(row.done_insert_day)
         .bind(row.epoch)
-        .bind(row.canon)
-        .bind(row.canon_removed)
+        .bind(row.map_version)
+        .bind(row.oldest_map_version)
         .bind(&row.kept_months)
         .bind(&row.moved_months)
         .bind(row.state.as_str())

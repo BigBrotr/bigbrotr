@@ -40,7 +40,7 @@ async fn collect_user_cannot_drop() {
 
     collect
         .query(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              VALUES (1, unhex(repeat('aa', 32)), 1700000000, unhex(repeat('bb', 32)), unhex(repeat('cc', 64)), \
              [['p', 'x']], 'hello', 5, 'full', 20000)",
         )
@@ -217,7 +217,7 @@ async fn without_fsync_writes_parts_with_no_fsync() {
     let (synced, unsynced) = tokio::join!(TempDb::new(), TempDb::without_fsync());
     let fsync_tables = "SELECT count() FROM system.tables WHERE database = currentDatabase() \
                         AND match(create_table_query, 'fsync_(after_insert|part_directory) = 1')";
-    let insert = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+    let insert = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                   VALUES (1, unhex(repeat('aa', 32)), 1700000000, unhex(repeat('bb', 32)), unhex(repeat('cc', 64)), \
                   [], '', 0, 'full', 20000)";
     let fsyncs = "SELECT ProfileEvents['FileSync'] FROM system.query_log WHERE current_database = ? \

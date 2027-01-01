@@ -11,15 +11,15 @@ use crate::ops::PER_PARTITION;
 use crate::ops::prune::{Poorer, window};
 use crate::{Error, Store};
 
-/// Writes the `meta` row of the stored event `id` with `lowered = 1` and its `ins`, as a mark leaves it
+/// Writes the `meta` row of the stored event `id` with `lowered = 1` and its `insert_day`, as a mark leaves it
 /// (docs/spec/data.md#marked-level): the rows that a test needs beside the code that respects them.
 #[cfg(feature = "testkit")]
 pub(crate) async fn lower(store: &Store, id: &bigbrotr_core::EventId) -> Result<(), Error> {
     store
         .clickhouse()
         .query(
-            "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins, lowered) \
-             SELECT kind, pubkey, created_at, id, content_len, 'meta', ins, 1 FROM events FINAL WHERE id = unhex(?)",
+            "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, insert_day, lowered) \
+             SELECT kind, pubkey, created_at, id, content_len, 'meta', insert_day, 1 FROM events FINAL WHERE id = unhex(?)",
         )
         .bind(hex::encode(id.0))
         .execute()
@@ -81,7 +81,7 @@ fn poorer_columns(to: Poorer) -> &'static str {
     }
 }
 
-/// Copies the stored rows that `filter` keeps to `to`, with their `ins`: one `INSERT` into the one partition that the
+/// Copies the stored rows that `filter` keeps to `to`, with their `insert_day`: one `INSERT` into the one partition that the
 /// filter names, below the engine's limit of partitions per insert. `level` and `lowered` are the values of the copy as
 /// expressions over the stored row.
 async fn copy_rows(
@@ -93,8 +93,8 @@ async fn copy_rows(
     at: String,
 ) -> Result<(), Error> {
     let copy = store.clickhouse().query(&format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins, lowered) \
-         SELECT kind, pubkey, created_at, id, {}, content_len, {level}, ins, {lowered} FROM events FINAL \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day, lowered) \
+         SELECT kind, pubkey, created_at, id, {}, content_len, {level}, insert_day, {lowered} FROM events FINAL \
          WHERE {filter} {PER_PARTITION}",
         poorer_columns(to)
     ));

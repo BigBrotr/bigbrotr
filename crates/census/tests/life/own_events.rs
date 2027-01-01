@@ -250,7 +250,7 @@ async fn one_per_address() {
     let opened: u32 = w
         .db
         .clickhouse()
-        .query("SELECT toUnixTimestamp(at) FROM checks WHERE type = 'open' AND status = 'ok' AND relay = ?")
+        .query("SELECT toUnixTimestamp(at) FROM checks WHERE type = 'open' AND status = 'ok' AND relay_url_id = ?")
         .bind(up.id.0)
         .fetch_one()
         .await
@@ -884,7 +884,7 @@ async fn connections_of_the_others_stay() {
     let relay = w.relay(out.as_str(), 0, T0 - MIN).await;
     w.db.postgres()
         .execute(
-            "INSERT INTO relay_status (relay, at, socket, attempts, conns_full) \
+            "INSERT INTO relay_status (relay_url_id, at, socket, attempts, conns_full) \
              VALUES ($1, $2, 'backoff', 0, $2::timestamptz + interval '30 min')",
             &[&relay.id.0.cast_signed(), &at(T0)],
         )

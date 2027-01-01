@@ -504,7 +504,7 @@ async fn acknowledged(db: &TempDb, writer: BodyWriter, epoch: u64, events: &[Ev]
         record::ch(db, &sql).await;
     }
     let sql = format!(
-        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+        "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) \
          VALUES ({epoch}, '{writer}', to_timestamp({epoch} / 1000.0), 0, {}, 1)",
         events.len()
     );

@@ -10,9 +10,9 @@ use bigbrotr_core::doc::{AuthorDoc, EventDoc};
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::url::{RelayUrl, UrlError, escape};
 use bigbrotr_core::{EventId, Kind, PubKey, shell_word};
+use bigbrotr_query::ReadError;
 use bigbrotr_query::resolve::Target;
 use bigbrotr_query::search::SearchNow;
-use bigbrotr_query::{NOT_SHOWN, ReadError};
 
 use super::address::Address;
 use super::blocks::{Notice, Title, Tone};
@@ -325,7 +325,7 @@ struct GoPage {
 
 impl GoPage {
     fn new(base: Page, input: &str, answer: Answer) -> GoPage {
-        let notice = notice(&answer, base.login().is_some());
+        let notice = notice(&answer);
         let is_secret = matches!(answer, Answer::Secret);
         let is_form = matches!(
             answer,
@@ -404,8 +404,7 @@ fn url_line(url: &RelayUrl, what: &'static str) -> Html {
     })
 }
 
-/// `needs_token`: an event of this id can be one that a token opens.
-fn notice(answer: &Answer, needs_token: bool) -> Option<Html> {
+fn notice(answer: &Answer) -> Option<Html> {
     let note = |lead: &str, lines: Vec<Html>| {
         Some(
             Notice {
@@ -421,10 +420,7 @@ fn notice(answer: &Answer, needs_token: bool) -> Option<Html> {
         Answer::NoId => note(
             "No event or author with this id",
             vec![
-                nothing(&match needs_token {
-                    true => format!("this id is {NOT_SHOWN}, and no stored event is by this key"),
-                    false => "no stored event has this id, and no stored event is by this key".to_owned(),
-                }),
+                nothing("no stored event has this id, and no stored event is by this key"),
                 Html::text(
                     "That does not mean that it does not exist: this installation holds only what its relays gave it.",
                 ),

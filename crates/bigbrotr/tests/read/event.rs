@@ -134,7 +134,7 @@ async fn absent_relays_all() {
     record::pg(
         &db,
         &format!(
-            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+            "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) \
              VALUES (1, 'live', to_timestamp({at} / 1000.0), 0, 1, 0)"
         ),
     )
@@ -186,8 +186,8 @@ mod event_relays {
         };
         record::event(&db, &e).await;
         record::change(&db, &e, 1, now - 2 * DAY + 1_500).await;
-        let announced = "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
-                         SELECT created_at, id, 2, 'neg', noticed_at, insert_day, kind FROM presence_changes WHERE relay = 1";
+        let announced = "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
+                         SELECT created_at, id, 2, 'neg', noticed_at, insert_day, kind FROM copy_changes WHERE relay_url_id = 1";
         record::ch(&db, announced).await;
         // the relays 1 to 3 asked the time of the event, the relay 4 another one
         read_each(&db, 3, (created - 3_600, created + 3_600), now - DAY).await;

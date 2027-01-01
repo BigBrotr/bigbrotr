@@ -23,7 +23,7 @@ pub struct Covered {
     /// The first and the last second of `created_at` of that part.
     pub since: u64,
     pub until: u64,
-    /// The canonical relays that collect read since `since`.
+    /// The relays that collect read since `since`.
     pub relays_collected: u64,
     /// Those of them whose readings got through that time, for the kinds that are asked.
     pub relays_covered: u64,
@@ -36,7 +36,7 @@ type Range = (u64, u64);
 /// A row of `covered_window.sql`.
 #[derive(Row, Deserialize)]
 struct Part {
-    canonical: u32,
+    relay_id: u32,
     kinds: KindRuns,
     starts: Vec<u64>,
     ends: Vec<u64>,
@@ -112,12 +112,12 @@ pub struct CoverageAt {
 
 impl CoverageAt {
     /// Reads what a question about the time from `since` to `until`, both included, needs, on every relay or on the
-    /// canonical relay `relay`, at the time `now`; with 0 and `u64::MAX` what every question needs. `None`: it takes more
+    /// relay `relay_id`, at the time `now`; with 0 and `u64::MAX` what every question needs. `None`: it takes more
     /// than `most` bytes.
     pub async fn read(
         door: impl Into<Door<'_>>,
         (since, until): (u64, u64),
-        relay: Option<u32>,
+        relay_id: Option<u32>,
         now: SystemTime,
         most: usize,
     ) -> Result<Option<CoverageAt>, LookupError> {
@@ -136,7 +136,7 @@ impl CoverageAt {
                 .query(include_str!("../../sql/covered_window.sql"))
                 .param("from", window.t_from)
                 .param("to", window.t_to)
-                .param("relay", relay.unwrap_or(0))
+                .param("relay_id", relay_id.unwrap_or(0))
                 .fetch_each(|part: Part| {
                     of.add(part);
                     of.bytes <= most
@@ -150,7 +150,7 @@ impl CoverageAt {
 
     fn add(&mut self, part: Part) {
         self.bytes += part.bytes();
-        let relay = self.relays.entry(part.canonical).or_default();
+        let relay = self.relays.entry(part.relay_id).or_default();
         if part.read_ms > 0 {
             relay.read_ms = part.read_ms;
             return;
@@ -195,7 +195,7 @@ impl CoverageAt {
     }
 
     /// The history of `kinds`, none for every kind, from `since` to `until`, both included, on every relay or on the
-    /// canonical relay `relay`. `None`: history asks for nothing of that time. A count of every kind needs the kinds by
+    /// relay `relay_id`. `None`: history asks for nothing of that time. A count of every kind needs the kinds by
     /// which collect itself knows a time as read (`KindRuns::wanted`).
     pub fn covered(&self, time: (u64, u64), kinds: &[u16], relay: Option<u32>) -> Option<Covered> {
         let (asked, window) = (self.asked.as_ref()?, self.window(time)?);
@@ -205,8 +205,6 @@ impl CoverageAt {
         if of.is_empty() && !kinds.is_empty() {
             return None;
         }
-        // No reading gives every event of a restricted kind.
-        let is_provable = !of.iter().any(|kind| kind.is_restricted());
         let needed = match kinds {
             [] => KindRuns::wanted(&asked.policy),
             _ => of.into_iter().collect(),
@@ -221,7 +219,7 @@ impl CoverageAt {
         for (_, relay) in self.relays.range(first..=last) {
             if relay.read_ms.saturating_add(LIVE_ROW_MS) >= from_ms {
                 relays_collected += 1;
-                relays_covered += u64::from(is_provable && relay.gave(window, &counts));
+                relays_covered += u64::from(relay.gave(window, &counts));
             }
         }
         Some(Covered {

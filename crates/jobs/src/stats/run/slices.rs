@@ -147,8 +147,8 @@ pub type Counted<'a> = (&'a str, u64);
 /// The column of `table` that holds the insert day of a row.
 pub(super) fn insert_day_of(table: &str) -> &'static str {
     match table {
-        "presence_changes" => "insert_day",
-        _ => "ins",
+        "copy_changes" => "insert_day",
+        _ => "insert_day",
     }
 }
 

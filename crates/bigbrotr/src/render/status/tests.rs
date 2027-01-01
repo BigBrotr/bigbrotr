@@ -2720,8 +2720,8 @@ fn stored_with_no_relay_written_down() {
             events: 38_151,
             relays,
             since: at(NOW - 3_600_000),
-            ins: i32::try_from(NOW / 86_400_000).unwrap(),
-            events_ins: 38_151,
+            insert_day: i32::try_from(NOW / 86_400_000).unwrap(),
+            events_of_day: 38_151,
             events_before: 0,
         });
         rows.stored = Some(38_151);

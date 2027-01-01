@@ -32,7 +32,7 @@ pub(super) fn state_word(s: RelayState) -> &'static str {
         RelayState::Active => "active",
         RelayState::Dormant => "dormant",
         RelayState::Alias => "alias",
-        RelayState::Blocked => "blocked",
+        RelayState::Excluded => "excluded",
     }
 }
 
@@ -54,7 +54,7 @@ impl<'a> FromSql<'a> for State {
             RelayState::Active,
             RelayState::Dormant,
             RelayState::Alias,
-            RelayState::Blocked,
+            RelayState::Excluded,
         ]
         .into_iter()
         .find(|s| state_word(*s) == word)
@@ -101,10 +101,10 @@ pub async fn apply(c: &impl GenericClient, judged: &Judged) -> Result<Judgement,
     let row = c
         .query_opt(
             "WITH changed AS ( \
-               UPDATE relay SET state = $2, health = $3, alias_of = $4, \
+               UPDATE relay_url SET state = $2, health = $3, alias_of = $4, \
                  state_at = CASE WHEN state = $2 THEN state_at ELSE $5 END, recheck_at = coalesce($9, recheck_at) \
                WHERE id = $1 AND state = $10 AND health = $11 RETURNING old.state AS from_state) \
-             INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, alias_of, reason, round) \
+             INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, round_outcome, alias_of, reason, round) \
              SELECT $1, $5, from_state, $2, $3, $6, $4, $7, $8 FROM changed \
              RETURNING from_state",
             &[
@@ -134,7 +134,7 @@ pub async fn apply(c: &impl GenericClient, judged: &Judged) -> Result<Judgement,
 pub async fn recheck(c: &impl GenericClient, relay: i32, at: SystemTime) -> Result<bool, Error> {
     let changed = c
         .execute(
-            "UPDATE relay SET recheck_at = $2 WHERE id = $1 AND state = 'dormant'",
+            "UPDATE relay_url SET recheck_at = $2 WHERE id = $1 AND state = 'dormant'",
             &[&relay, &at],
         )
         .await
@@ -148,7 +148,7 @@ pub async fn was_active(c: &impl GenericClient, relay: i32) -> Result<bool, Erro
     let row = c
         .query_opt(
             "SELECT from_state IS NOT DISTINCT FROM $2 FROM relay_state_log \
-             WHERE relay = $1 AND to_state = 'blocked' ORDER BY at DESC LIMIT 1",
+             WHERE relay_url_id = $1 AND to_state = 'excluded' ORDER BY at DESC LIMIT 1",
             &[&relay, &state_word(RelayState::Active)],
         )
         .await
@@ -165,7 +165,7 @@ pub async fn after_newest(
     now: SystemTime,
 ) -> Result<SystemTime, Error> {
     let at = "read the newest log row of a relay";
-    let sql = "SELECT greatest($2::timestamptz, max(at) + interval '1 ms') FROM relay_state_log WHERE relay = $1";
+    let sql = "SELECT greatest($2::timestamptz, max(at) + interval '1 ms') FROM relay_state_log WHERE relay_url_id = $1";
     let row = c.query_one(sql, &[&relay, &now]).await;
     get(&row.map_err(pg_error(at))?, 0, at)
 }
@@ -183,7 +183,7 @@ pub async fn log(
     reason: &str,
 ) -> Result<(), Error> {
     c.execute(
-        "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, alias_of, reason) \
+        "INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, alias_of, reason) \
          VALUES ($1, $2, $3, $4, 'unknown', $5, $6)",
         &[
             &relay,
@@ -225,12 +225,12 @@ pub async fn decide(c: &impl GenericClient, d: &Decided<'_>) -> Result<(), Error
     };
     c.execute(
         "WITH decided AS ( \
-           UPDATE relay SET alias_method = $4, alias_at = $5, recheck_at = coalesce($6, recheck_at), state = $2, \
+           UPDATE relay_url SET alias_method = $4, alias_at = $5, recheck_at = coalesce($6, recheck_at), state = $2, \
              alias_of = $3, \
              health = CASE WHEN state = $2 AND alias_of IS NOT DISTINCT FROM $3 THEN health ELSE 'unknown' END, \
              state_at = CASE WHEN state = $2 AND alias_of IS NOT DISTINCT FROM $3 THEN state_at ELSE $5 END \
            WHERE id = $1 RETURNING old.state AS from_state, old.alias_of AS from_target) \
-         INSERT INTO relay_state_log (relay, at, from_state, to_state, health, alias_of, reason) \
+         INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, alias_of, reason) \
          SELECT $1, $5, from_state, $2, 'unknown', $3, $7 FROM decided \
          WHERE from_state <> $2 OR from_target IS DISTINCT FROM $3",
         &[
@@ -307,7 +307,7 @@ pub struct Logged {
 }
 
 /// The columns of a `Logged`, with `at` in milliseconds rounded down: `floor` of the exact `numeric` epoch.
-const LOGGED: &str = "relay, at, floor(extract(epoch FROM at) * 1000)::bigint, from_state, to_state, health, \
+const LOGGED: &str = "relay_url_id, at, floor(extract(epoch FROM at) * 1000)::bigint, from_state, to_state, health, \
                       round_outcome, alias_of, reason, round";
 
 fn logged(r: &tokio_postgres::Row, at: &str) -> Result<Logged, Error> {
@@ -337,8 +337,8 @@ pub async fn not_copied(
     let rows = c
         .query(
             &format!(
-                "SELECT {LOGGED} FROM relay_state_log WHERE NOT copied AND (relay, at) > ($1, $2) \
-                 ORDER BY relay, at LIMIT $3"
+                "SELECT {LOGGED} FROM relay_state_log WHERE NOT copied AND (relay_url_id, at) > ($1, $2) \
+                 ORDER BY relay_url_id, at LIMIT $3"
             ),
             &[&after.0, &after.1, &limit],
         )
@@ -355,7 +355,7 @@ pub async fn copied_in(c: &impl GenericClient, keys: &[(i32, i64)]) -> Result<Ve
         .query(
             &format!(
                 "SELECT {LOGGED} FROM relay_state_log l \
-                 JOIN unnest($1::integer[], $2::bigint[]) AS k(key_relay, key_ms) ON l.relay = k.key_relay \
+                 JOIN unnest($1::integer[], $2::bigint[]) AS k(key_relay, key_ms) ON l.relay_url_id = k.key_relay \
                    AND l.at >= timestamptz 'epoch' + k.key_ms * interval '1 millisecond' \
                    AND l.at < timestamptz 'epoch' + (k.key_ms + 1) * interval '1 millisecond' \
                  WHERE l.copied"
@@ -372,8 +372,8 @@ pub async fn copied_in(c: &impl GenericClient, keys: &[(i32, i64)]) -> Result<Ve
 pub async fn mark_copied(c: &impl GenericClient, keys: &[(i32, SystemTime)]) -> Result<u64, Error> {
     let (relays, ats): (Vec<i32>, Vec<SystemTime>) = keys.iter().copied().unzip();
     c.execute(
-        "UPDATE relay_state_log l SET copied = true FROM unnest($1::integer[], $2::timestamptz[]) AS k(relay, at) \
-         WHERE l.relay = k.relay AND l.at = k.at",
+        "UPDATE relay_state_log l SET copied = true FROM unnest($1::integer[], $2::timestamptz[]) AS k(relay_url_id, at) \
+         WHERE l.relay_url_id = k.relay_url_id AND l.at = k.at",
         &[&relays, &ats],
     )
     .await

@@ -8,4 +8,4 @@ SELECT
   lower(hex(s.target)) AS followed,
   lower(hex(s.author)) AS follower
 FROM list_span AS s FINAL
-WHERE s.kind = 3 AND s.target != toFixedString('', 32) AND s.t_to = 18446744073709551615
+WHERE s.kind = 3 AND s.target != toFixedString('', 32) AND s.valid_to = 18446744073709551615

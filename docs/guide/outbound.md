@@ -35,8 +35,8 @@ Docker gets the images of a version by itself, from where they are published.
 | The pages | the same | `"web"` in `surfaces` | on, with a token |
 | The relay: the events that are stored whole, and what the installation itself published | the same, and a person who logs in with a key that stands in `secrets/serve_tokens` | `"relay"` in `surfaces` | on, with a token |
 
-All of them only read. No setting lets a stranger write into the record. With `access = "public"` a stranger still gets no private
-message or application data of others, and nothing of the status and the configuration.
+All of them only read. No setting lets a stranger write into the record. With `access = "public"` a stranger still gets nothing of
+the status and the configuration.
 
 ## Who can tell that it is you
 

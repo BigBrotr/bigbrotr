@@ -205,7 +205,7 @@ day_closed() {
     tables=$(git show "$s:crates/jobs/src/stats/day/step.rs" | sed -n "s/^ *table: \"\([a-z0-9_]*\)\",\$/'\1'/p" | sort -u | paste -sd, -)
     case $tables in *"'current'"*) ;; *) acc_fail "crates/jobs/src/stats/day/step.rs of $s names no table 'current': day_closed must learn where the day job lists its tables" ;; esac
   fi
-  until [ "$(pg "$1" "SELECT count(*) FILTER (WHERE state != 'ok' OR done_ins < $2), count(*) FILTER (WHERE tbl = '${4:-current}')
+  until [ "$(pg "$1" "SELECT count(*) FILTER (WHERE state != 'ok' OR done_insert_day < $2), count(*) FILTER (WHERE tbl = '${4:-current}')
                       FROM derived WHERE tbl IN ($tables)")" = "0 1" ]; do
     [ "$(date -u +%s)" -lt "$stop" ] \
       || acc_fail "maintain has not closed the insert day $(date -u -d "@$(($2 * 86400))" +%F) on $(basename "$1") after $3 h (a derived row not ok or behind)"

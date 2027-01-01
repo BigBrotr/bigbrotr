@@ -125,14 +125,14 @@ async fn relays_and_sequences() {
 
     let ch = db.clickhouse();
     let copy_of = async |id: u32| -> String {
-        ch.query("SELECT formatRow('TSV', *) FROM relays FINAL WHERE id = ?")
+        ch.query("SELECT formatRow('TSV', *) FROM relay_urls FINAL WHERE id = ?")
             .bind(id)
             .fetch_one()
             .await
             .unwrap()
     };
     let deleted = copy_of(r[1].0).await;
-    ch.query("DELETE FROM relays WHERE id = ?")
+    ch.query("DELETE FROM relay_urls WHERE id = ?")
         .bind(r[1].0)
         .execute()
         .await
@@ -143,14 +143,14 @@ async fn relays_and_sequences() {
     let host_of_r0: i32 = db
         .postgres()
         .query_one(
-            "SELECT host FROM relay WHERE id = $1",
+            "SELECT host FROM relay_url WHERE id = $1",
             &[&i32::try_from(r[0].0).unwrap()],
         )
         .await
         .unwrap()
         .get(0);
     ch.query(
-        "INSERT INTO relays (id, url, network, host, norm_version, secret_path, discovered_at, discovered_source) \
+        "INSERT INTO relay_urls (id, url, network, host, norm_version, secret_path, discovered_at, discovered_source) \
          VALUES (500, 'wss://lost.example.com', 'clearnet', 400, 1, 0, '2026-12-01 10:00:00.250', 'seed'), \
                 (501, 'wss://relay0.example.com', 'clearnet', 401, 1, 0, '2026-12-01 10:00:00', 'seed'), \
                 (502, 'wss://taken.example.com', 'clearnet', ?, 1, 0, '2026-12-01 10:00:00', 'seed'), \
@@ -162,13 +162,13 @@ async fn relays_and_sequences() {
     .unwrap();
     // An import that a restore cut has copies and no `imports` row.
     for sql in [
-        "INSERT INTO presence_changes (created_at, id, relay, method, import_id) VALUES (1, 'x', 503, 'import', 7)",
+        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id) VALUES (1, 'x', 503, 'import', 7)",
         "INSERT INTO rank_runs (run) VALUES (9)",
     ] {
         ch.query(sql).execute().await.unwrap();
     }
     // The next relay id is the highest id held (503, below): one more is no longer enough.
-    for (sequence, next) in [("relay_id_seq", 503), ("host_id_seq", 1)] {
+    for (sequence, next) in [("relay_url_id_seq", 503), ("host_id_seq", 1)] {
         db.postgres()
             .execute(&format!("SELECT setval('{sequence}', {next}, false)"), &[])
             .await
@@ -197,7 +197,7 @@ async fn relays_and_sequences() {
         .query_one(
             "SELECT r.url, r.host, h.name, r.network, r.discovered_source, \
                     (extract(epoch FROM r.discovered_at) * 1000)::bigint, r.secret_path, r.norm_version \
-             FROM relay r JOIN host h ON h.id = r.host WHERE r.id = 500",
+             FROM relay_url r JOIN host h ON h.id = r.host WHERE r.id = 500",
             &[],
         )
         .await
@@ -213,7 +213,7 @@ async fn relays_and_sequences() {
     let import = db
         .postgres()
         .query_one(
-            "SELECT url, host, network, secret_path, discovered_source FROM relay WHERE id = 503",
+            "SELECT url, host, network, secret_path, discovered_source FROM relay_url WHERE id = 503",
             &[],
         )
         .await
@@ -225,7 +225,7 @@ async fn relays_and_sequences() {
     assert_eq!(import.get::<_, &str>(4), "import:1");
     let conflicts: i64 = db
         .postgres()
-        .query_one("SELECT count(*) FROM relay WHERE id IN (501, 502)", &[])
+        .query_one("SELECT count(*) FROM relay_url WHERE id IN (501, 502)", &[])
         .await
         .unwrap()
         .get(0);
@@ -247,7 +247,7 @@ async fn relays_and_sequences() {
         ]
     );
     // The next ids, for real.
-    assert_eq!(next(&db, "relay_id_seq").await, 504);
+    assert_eq!(next(&db, "relay_url_id_seq").await, 504);
     assert_eq!(next(&db, "host_id_seq").await, 402);
     assert_eq!(next(&db, "import_id").await, 8);
     assert_eq!(next(&db, "rank_run").await, 10);
@@ -350,8 +350,8 @@ impl Relay {
 async fn coordination(db: &TempDb) -> Vec<String> {
     let mut out = Vec::new();
     for sql in [
-        "SELECT id || ' ' || url || ' ' || coalesce(host::text, '-') FROM relay ORDER BY 1",
-        "SELECT 'relay ' || CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM relay_id_seq",
+        "SELECT id || ' ' || url || ' ' || coalesce(host::text, '-') FROM relay_url ORDER BY 1",
+        "SELECT 'relay ' || CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM relay_url_id_seq",
         "SELECT 'import ' || CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM import_id",
     ] {
         for row in db.postgres().query(sql, &[]).await.unwrap() {
@@ -369,7 +369,7 @@ async fn engine_down_exits_1() {
     let db = TempDb::new().await;
     relays(&db, 2).await;
     db.postgres()
-        .batch_execute("SELECT setval('relay_id_seq', 1, false)")
+        .batch_execute("SELECT setval('relay_url_id_seq', 1, false)")
         .await
         .unwrap();
     let before = coordination(&db).await;

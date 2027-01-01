@@ -49,7 +49,7 @@ impl Store {
         self.postgres_run(Again::Always, |pg| async move {
             let r = pg
                 .query_one(
-                    "SELECT (SELECT count(*) FROM relay WHERE network <> 'import' AND discovered_at >= $1) \
+                    "SELECT (SELECT count(*) FROM relay_url WHERE network <> 'import' AND discovered_at >= $1) \
                           + (SELECT count(*) FROM candidate WHERE discovered_at >= $1), \
                        count(*) FILTER (WHERE l.reason = 'validated'), \
                        count(*) FILTER (WHERE l.to_state = 'alias' AND l.reason IN ('alias-test', 'alias-retest')), \
@@ -57,7 +57,7 @@ impl Store {
                        count(*) FILTER (WHERE l.health = 'up' AND b.health = 'down') \
                      FROM relay_state_log l LEFT JOIN LATERAL \
                        (SELECT p.health FROM relay_state_log p \
-                        WHERE l.health IN ('up', 'down') AND p.relay = l.relay AND p.at < l.at \
+                        WHERE l.health IN ('up', 'down') AND p.relay_url_id = l.relay_url_id AND p.at < l.at \
                         ORDER BY p.at DESC LIMIT 1) AS b ON true \
                      WHERE l.at >= $1",
                     &[&since],
@@ -90,23 +90,25 @@ impl Store {
     ) -> Result<Vec<Option<u32>>, Error> {
         #[derive(clickhouse::Row, Deserialize)]
         struct Opens {
-            relay: u32,
+            relay_url_id: u32,
             times: Vec<u32>,
         }
         let rows: Vec<Opens> = self
             .clickhouse()
             .query(&format!(
-                "SELECT relay, groupArray(assumeNotNull(ms)) AS times FROM ( \
-                   SELECT DISTINCT relay, at, ms FROM checks \
-                   WHERE type = 'open' AND method < {COLLECT_METHOD} AND status = 'ok' AND ms IS NOT NULL \
-                     AND at >= fromUnixTimestamp64Milli(?)) GROUP BY relay"
+                "SELECT relay_url_id, groupArray(assumeNotNull(ms)) AS times FROM ( \
+                   SELECT DISTINCT relay_url_id, at, ms FROM checks \
+                   WHERE type = 'open' AND written_by < {COLLECT_METHOD} AND status = 'ok' AND ms IS NOT NULL \
+                     AND at >= fromUnixTimestamp64Milli(?)) GROUP BY relay_url_id"
             ))
             .bind(unix_ms(since))
             .fetch_all()
             .await
             .map_err(ch_error("read the open times"))?;
-        let of_relay: HashMap<u32, Vec<u32>> =
-            rows.into_iter().map(|r| (r.relay, r.times)).collect();
+        let of_relay: HashMap<u32, Vec<u32>> = rows
+            .into_iter()
+            .map(|r| (r.relay_url_id, r.times))
+            .collect();
         Ok(sets
             .iter()
             .map(|set| {
@@ -120,9 +122,9 @@ impl Store {
     pub async fn writes_since(&self, since: SystemTime) -> Result<Writes, Error> {
         self.clickhouse()
             .query(
-                "SELECT uniqExact(relay) AS relays, countIf(status = 'ok') AS ok, countIf(status = 'fail') AS fail, \
+                "SELECT uniqExact(relay_url_id) AS relays, countIf(status = 'ok') AS ok, countIf(status = 'fail') AS fail, \
                    countIf(status = 'skip') AS skip, countIf(status = 'unknown') AS unknown \
-                 FROM (SELECT DISTINCT relay, at, status FROM checks \
+                 FROM (SELECT DISTINCT relay_url_id, at, status FROM checks \
                        WHERE type = 'write' AND at >= fromUnixTimestamp64Milli(?))",
             )
             .bind(unix_ms(since))

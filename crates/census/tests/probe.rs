@@ -100,7 +100,7 @@ mod probe {
                 let url = canonical(&format!("ws://{host}:{}", addr.port())).unwrap();
                 hosts.0.insert(host.clone(), addr.ip());
                 let sql = "WITH h AS (INSERT INTO host (name, network) VALUES ($1, 'clearnet') RETURNING id) \
-                     INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+                     INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, discovered_at, \
                        discovered_source) \
                      SELECT $2, 1, h.id, 'clearnet', 'active', 'up', now(), now(), 'seed' FROM h RETURNING id";
                 let row = db.postgres().query_one(sql, &[&host, &url.as_str()]).await;
@@ -216,7 +216,7 @@ mod probe {
 
         /// The `open` rows of `relay` in the store.
         async fn opens(&self, relay: usize) -> usize {
-            let sql = "SELECT count() FROM checks WHERE type = 'open' AND relay = ?";
+            let sql = "SELECT count() FROM checks WHERE type = 'open' AND relay_url_id = ?";
             let opens = self.db.clickhouse().query(sql).bind(self.ids[relay].0);
             usize::try_from(opens.fetch_one::<u64>().await.unwrap()).unwrap()
         }
@@ -453,13 +453,13 @@ mod probe {
             (Some(limited), None),
         ])
         .await;
-        w.sql("UPDATE relay SET state = 'dormant' WHERE id = $1", 0)
+        w.sql("UPDATE relay_url SET state = 'dormant' WHERE id = $1", 0)
             .await;
-        w.sql("UPDATE relay SET health = 'down' WHERE id = $1", 1)
+        w.sql("UPDATE relay_url SET health = 'down' WHERE id = $1", 1)
             .await;
         w.sql(
-            "INSERT INTO relay_status (relay, at, socket, attempts, refused_since) VALUES ($1, now(), 'probe', 0, now()) \
-             ON CONFLICT (relay) DO UPDATE SET refused_since = excluded.refused_since",
+            "INSERT INTO relay_status (relay_url_id, at, socket, attempts, refused_since) VALUES ($1, now(), 'probe', 0, now()) \
+             ON CONFLICT (relay_url_id) DO UPDATE SET refused_since = excluded.refused_since",
             2,
         )
         .await;
@@ -611,7 +611,7 @@ mod nip66 {
     /// The event of `relay` after its newest check, with the reason of its refused `write`.
     async fn event(w: &World, relay: usize) -> (Template, Option<CheckReason>) {
         let id = w.ids[relay];
-        let sql = "SELECT url, host FROM relay WHERE id = $1";
+        let sql = "SELECT url, host FROM relay_url WHERE id = $1";
         let row = w.db.postgres().query_one(sql, &[&id.0.cast_signed()]).await;
         let row = row.unwrap();
         let (url, host) = (canonical(row.get(0)).unwrap(), row.get::<_, i32>(1));

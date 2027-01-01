@@ -2,9 +2,7 @@
 
 use std::fmt::Write;
 
-use bigbrotr_core::doc::{
-    CoverageDoc, CoverageItems, MethodCoverage, MonthRelays, RelayCoverage, Window,
-};
+use bigbrotr_core::doc::{CoverageDoc, CoverageItems, MonthRelays, RelayCoverage, Window};
 
 use super::form::{
     Columns, DASH, Listing, count, day, or_dash, percent, percent_whole, ratio, secs_ms, word,
@@ -38,10 +36,7 @@ pub(crate) fn coverage(doc: &CoverageDoc, style: &Style, listing: &mut Listing) 
             }
         }
         CoverageItems::Relays(items) => {
-            let mut rows: Vec<Vec<String>> = items.iter().map(|r| relay(r, style)).collect();
-            if let ([one], true) = (items.as_slice(), style.tty) {
-                rows.extend(one.methods.iter().map(|of| method(of, style)));
-            }
+            let rows: Vec<Vec<String>> = items.iter().map(|r| relay(r, style)).collect();
             // the words of the history are a sentence, which leaves no room for the relay in 80 columns
             let (header, right): (&[_], &[_]) = if style.tty {
                 (&["RELAY", "COVERED OF ASKED", "REFUSED"], &[1, 2])
@@ -109,44 +104,23 @@ fn month(m: &MonthRelays, style: &Style) -> Vec<String> {
     row
 }
 
+/// The cells of a relay; on a terminal the words of its history go before its windows, on the line under it.
 fn relay(r: &RelayCoverage, style: &Style) -> Vec<String> {
-    line(
-        inert(&r.relay),
-        Some(r.history.to_string()),
-        (r.covered_of_asked, r.refused),
-        &r.windows,
-        style,
-    )
-}
-
-/// What one method gave, under the row of its relay.
-fn method(of: &MethodCoverage, style: &Style) -> Vec<String> {
-    let name = format!("  by {}", word(&of.method));
-    let of_method = (of.covered_of_asked, of.refused);
-    line(name, None, of_method, &of.windows, style)
-}
-
-/// The cells of a row; on a terminal the words of the history go before the windows, on the line under it.
-fn line(
-    name: String,
-    mut history: Option<String>,
-    (covered, refused): (Option<f64>, u64),
-    windows: &[Window],
-    style: &Style,
-) -> Vec<String> {
-    let mut row = vec![name];
+    let mut history = Some(r.history.to_string());
+    let windows = &r.windows;
+    let mut row = vec![inert(&r.relay)];
     if !style.tty {
         row.extend(history.take());
     }
     row.extend([
-        or_dash(covered, |share| {
+        or_dash(r.covered_of_asked, |share| {
             if style.tty {
                 percent(share)
             } else {
                 share.to_string()
             }
         }),
-        count(style, refused),
+        count(style, r.refused),
     ]);
     let window = |w: &Window| {
         let (from, to) = (day(secs_ms(w.t_from)), day(secs_ms(w.t_to)));

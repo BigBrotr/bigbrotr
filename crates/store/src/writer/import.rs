@@ -1,6 +1,6 @@
 //! The writer of one import run: the one door by which the events of another source, and what it says of their relays,
 //! enter the record beside a running collect. Each block is an epoch of the writer `import:<run>`: its number, its
-//! `by_arrival` rows, its bodies, then its `presence_changes` and the rows of the other locators, and one PostgreSQL
+//! `by_arrival` rows, its bodies, then its `copy_changes` and the rows of the other locators, and one PostgreSQL
 //! transaction. Every change has `import_id` = the run, so a run is counted apart and removed again.
 
 use std::collections::{HashMap, HashSet};
@@ -267,7 +267,7 @@ async fn acknowledge(
         writer,
         epoch.number,
         epoch.w_ms,
-        epoch.ins,
+        epoch.insert_day,
         epoch.rows(&Found::new()),
         chain_ms,
     )
@@ -303,7 +303,7 @@ impl<'a> Turn<'a> {
     /// Writes one block and acknowledges it. `checkpoint` gives the keys that the block sets in the checkpoint of the run
     /// from what the block wrote, so the counts of a run are as exact as its progress: one transaction holds both. A body
     /// goes in when the record does not hold its id, or holds it at a poorer level: then with the stored insert day
-    /// (docs/spec/data.md#events, "`ins` of a stored id"). While the block waits for the disk, `waits` hears since when:
+    /// (docs/spec/data.md#events, "`insert_day` of a stored id"). While the block waits for the disk, `waits` hears since when:
     /// a disk that hangs or refuses has no bound here, so the caller tells the person.
     pub async fn block(
         self,
@@ -519,7 +519,7 @@ impl ImportWriter {
         let (id_index, tags) = (id_index_rows(epoch, found), tag_rows(epoch, found));
         let (by_time, by_author) = (by_time_rows(epoch, found), by_author_rows(epoch, found));
         tokio::try_join!(
-            self.insert_refs(lock, "presence_changes", &changes),
+            self.insert_refs(lock, "copy_changes", &changes),
             self.insert(lock, "id_index", &id_index),
             self.insert(lock, "tags", &tags),
             self.insert(lock, "by_time", &by_time),
@@ -559,7 +559,7 @@ impl ImportWriter {
         let (hosts, relays) = self.answer("read the registry rows", rows).await?;
         self.insert(lock, "hosts", &hosts).await?;
         self.hosts.extend(hosts.iter().map(|h| h.id));
-        self.insert(lock, "relays", &relays).await?;
+        self.insert(lock, "relay_urls", &relays).await?;
         self.relays.extend(relays.iter().map(|r| r.id));
         Ok(())
     }

@@ -1,11 +1,11 @@
-//! The rows of `presence_changes` and of `readings`: what a relay has and since when, and what was asked of it. A copy
+//! The rows of `copy_changes` and of `readings`: what a relay has and since when, and what was asked of it. A copy
 //! vanished only where a reading looked, so such a row goes out with its reading, never alone.
 
 use bigbrotr_core::reading::{self, End, Reason};
 use bigbrotr_core::{Access, EventId, Kind, KindRuns, Method, RelayId, Window};
 use serde::{Deserialize, Serialize};
 
-use super::{access_value, day};
+use super::day;
 use crate::Error;
 
 /// A copy of an event appeared on a relay, vanished, or appeared again. Whose relay it is, and if a login was needed, says
@@ -115,7 +115,7 @@ impl ReadingRows {
     }
 
     pub(super) fn relay(&self) -> RelayId {
-        RelayId(self.reading.relay)
+        RelayId(self.reading.relay_url_id)
     }
 
     /// Unix milliseconds: what was received up to then goes out before the reading.
@@ -128,10 +128,10 @@ impl ReadingRows {
 pub(super) struct ChangeRow {
     pub(super) created_at: u64,
     pub(super) id: [u8; 32],
-    pub(super) relay: u32,
-    pub(super) seq: u16,
+    pub(super) relay_url_id: u32,
+    pub(super) change_number: u16,
     pub(super) method: i8,
-    pub(super) access: i8,
+    pub(super) with_login: bool,
     pub(super) import_id: u16,
     pub(super) noticed_at: i64,
     pub(super) insert_day: u16,
@@ -143,15 +143,21 @@ pub(super) struct ChangeRow {
 const LATE_MS: i64 = 60_000;
 
 /// What makes two rows of one epoch the same: all of the key but `created_at`, which the id holds.
-pub(super) type ChangeKey = ([u8; 32], u32, u16, i8, i8);
+pub(super) type ChangeKey = ([u8; 32], u32, u16, i8, bool);
 
 impl ChangeRow {
     pub(super) fn key(&self) -> ChangeKey {
-        (self.id, self.relay, self.seq, self.method, self.access)
+        (
+            self.id,
+            self.relay_url_id,
+            self.change_number,
+            self.method,
+            self.with_login,
+        )
     }
 
     pub(super) fn access(&self) -> Access {
-        access_of(self.access)
+        Access::of_login(self.with_login)
     }
 
     /// Live brought it, `LATE_MS` or more after the event was made, and nobody compared it with the record yet.
@@ -160,15 +166,8 @@ impl ChangeRow {
             .unwrap_or(i64::MAX)
             .saturating_mul(1_000);
         self.method == method_value(Method::Live)
-            && self.seq == 0
+            && self.change_number == 0
             && self.noticed_at.saturating_sub(made_ms) >= LATE_MS
-    }
-}
-
-fn access_of(value: i8) -> Access {
-    match value == access_value(Access::Auth) {
-        true => Access::Auth,
-        false => Access::Anon,
     }
 }
 
@@ -187,10 +186,10 @@ impl ChangeRow {
         ChangeRow {
             created_at: c.created_at,
             id: c.id.0,
-            relay: relay.0,
-            seq: c.seq,
+            relay_url_id: relay.0,
+            change_number: c.seq,
             method: method_value(c.method),
-            access: access_value(access),
+            with_login: access == Access::Auth,
             import_id: 0,
             noticed_at: c.noticed_ms,
             // The seal sets it.
@@ -206,26 +205,26 @@ const PAST: i8 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq, clickhouse::Row, Serialize, Deserialize)]
 pub(super) struct ReadingRow {
-    pub(super) relay: u32,
+    pub(super) relay_url_id: u32,
     started_at: i64,
     looks_at: i8,
-    access: i8,
+    with_login: bool,
     kinds: KindRuns,
-    t_from: u64,
-    t_to: u64,
-    reached: u64,
-    unread: Vec<u64>,
+    created_from: u64,
+    created_to: u64,
+    read_back_to: u64,
+    incomplete_created_at: Vec<u64>,
     ended_at: i64,
     outcome: i8,
     reason: String,
-    received: u64,
-    compared: u64,
-    rejected: Vec<(String, u32)>,
+    events_received: u64,
+    copies_compared: u64,
+    events_rejected: Vec<(String, u32)>,
     listed: Option<u32>,
-    unserved: u32,
-    served_by_id: u32,
-    unanswered: u32,
-    bytes: u64,
+    ids_not_given: u32,
+    events_given_by_id: u32,
+    copies_unanswered: u32,
+    bytes_received: u64,
     pub(super) insert_day: u16,
 }
 
@@ -249,15 +248,15 @@ impl From<&Reading> for ReadingRow {
             }
         };
         ReadingRow {
-            relay: r.relay.0,
+            relay_url_id: r.relay.0,
             started_at: r.started_ms,
             looks_at,
-            access: access_value(r.access),
+            with_login: r.access == Access::Auth,
             kinds: r.kinds.clone(),
-            t_from: asked.t_from,
-            t_to: asked.t_to,
-            reached,
-            unread: judged.unread,
+            created_from: asked.t_from,
+            created_to: asked.t_to,
+            read_back_to: reached,
+            incomplete_created_at: judged.unread,
             ended_at: r.ended_ms,
             outcome: match why {
                 None => 1,
@@ -265,14 +264,14 @@ impl From<&Reading> for ReadingRow {
                 Some(_) => 2,
             },
             reason: why.map(Reason::word).unwrap_or_default(),
-            received: r.received,
-            compared: judged.compared,
-            rejected: r.rejected.clone(),
+            events_received: r.received,
+            copies_compared: judged.compared,
+            events_rejected: r.rejected.clone(),
             listed,
-            unserved: judged.unserved,
-            served_by_id: judged.served_by_id,
-            unanswered: judged.unanswered,
-            bytes: r.bytes,
+            ids_not_given: judged.unserved,
+            events_given_by_id: judged.served_by_id,
+            copies_unanswered: judged.unanswered,
+            bytes_received: r.bytes,
             insert_day: day(r.ended_ms),
         }
     }
@@ -299,8 +298,8 @@ pub enum LookedAt {
 impl ReadingRow {
     pub(super) fn looked(&self) -> Looked {
         Looked {
-            relay: RelayId(self.relay),
-            access: access_of(self.access),
+            relay: RelayId(self.relay_url_id),
+            access: Access::of_login(self.with_login),
             kinds: self.kinds.clone(),
             at: if self.looks_at == LIVE {
                 LookedAt::Heard {
@@ -310,8 +309,8 @@ impl ReadingRow {
             } else {
                 LookedAt::Read {
                     window: Window {
-                        t_from: self.reached,
-                        t_to: self.t_to,
+                        t_from: self.read_back_to,
+                        t_to: self.created_to,
                     },
                     started_ms: self.started_at,
                 }

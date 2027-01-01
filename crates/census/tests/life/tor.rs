@@ -32,7 +32,7 @@ async fn checks(w: &World, r: &Relay, from: i64, to: i64) -> Vec<String> {
     w.db.clickhouse()
         .query(
             "SELECT concat(toString(type), ' ', toString(status), ' ', toString(reason)) \
-             FROM (SELECT DISTINCT at, type, status, reason FROM checks WHERE relay = ? AND at >= fromUnixTimestamp64Milli(?) AND at < fromUnixTimestamp64Milli(?) \
+             FROM (SELECT DISTINCT at, type, status, reason FROM checks WHERE relay_url_id = ? AND at >= fromUnixTimestamp64Milli(?) AND at < fromUnixTimestamp64Milli(?) \
              AND type IN ('open', 'read')) ORDER BY at, type",
         )
         .bind(r.id.0)

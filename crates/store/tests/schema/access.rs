@@ -287,7 +287,7 @@ async fn the_programs_run_with_it(server: &Server, pair: &TempDb) {
     // The source user of the relay map, which an installation has from its `users.d`.
     let canon = "CREATE USER canon_loader IDENTIFIED WITH no_password";
     server.admin().query(canon).execute().await.unwrap();
-    let grant = "GRANT SELECT ON bigbrotr.relay_canon TO canon_loader";
+    let grant = "GRANT SELECT ON bigbrotr.relay_of_url TO canon_loader";
     server.admin().query(grant).execute().await.unwrap();
     migrations::migrate(&store, Mode::Apply).await.unwrap();
     for user in ["collect", "census", "reader"] {

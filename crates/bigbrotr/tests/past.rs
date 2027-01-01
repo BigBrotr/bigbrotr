@@ -40,9 +40,15 @@ async fn relays(corpus: &[Event]) -> Handle {
     net.await.unwrap()
 }
 
+const DAY: u64 = 86_400;
+
+fn note(at: u64, text: &str) -> Event {
+    signed(&keys()[0], at, Kind(1), Vec::new(), text.to_owned())
+}
+
 /// The number of each of `urls` in the registry, in their order.
 async fn numbers(db: &TempDb, urls: &[String]) -> Vec<u32> {
-    let rows = db.postgres().query("SELECT url, id FROM relay", &[]);
+    let rows = db.postgres().query("SELECT url, id FROM relay_url", &[]);
     let rows = rows.await.unwrap();
     let ids: HashMap<String, i32> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
     let id = |url: &String| u32::try_from(ids[canonical(url).unwrap().as_str()]).unwrap();
@@ -50,30 +56,39 @@ async fn numbers(db: &TempDb, urls: &[String]) -> Vec<u32> {
 }
 
 /// The relays with a reading that got down to the first second.
-const DONE: &str = "SELECT uniqExact(relay) FROM readings FINAL \
-     WHERE method != 'live' AND outcome = 'complete' AND t_from = 0";
+const DONE: &str = "SELECT uniqExact(relay_url_id) FROM readings FINAL \
+     WHERE looks_at = 'past' AND outcome = 'complete' AND created_from = 0";
 
 /// Each (event, relay) of the record that is there now, the id in hex.
 async fn there(db: &TempDb) -> BTreeSet<(String, u32)> {
-    let sql = "SELECT lower(hex(id)), relay FROM presence_changes GROUP BY id, relay HAVING max(seq) % 2 = 0";
+    let sql = "SELECT lower(hex(id)), relay_url_id FROM copy_changes GROUP BY id, relay_url_id \
+               HAVING max(change_number) % 2 = 0";
     let rows = db.clickhouse().query(sql).fetch_all::<(String, u32)>();
     rows.await.unwrap().into_iter().collect()
 }
 
 // Property: once each relay was read to its first second, the record has all that each of them holds, each event once, and
 // says of nothing that it went; so it is after three kills in the middle of it. Source of truth: the corpus
-// of the relays.
+// of the relays. Of 16 old months each epoch writes four, so a start that is killed at its first epoch has rows left that
+// it never wrote, on any machine.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn all_that_a_relay_has_is_in_the_record() {
     let db = TempDb::new().await;
-    let corpus = recent(3_000);
+    let new = recent(3_000);
+    let old = |n: u64| {
+        note(
+            new[0].created_at - (n / 3 + 1) * 31 * DAY - n,
+            &n.to_string(),
+        )
+    };
+    let corpus = [(0..48).rev().map(old).collect(), new.clone()].concat();
     let net = relays(&corpus).await;
     let env = env(&db, &urls(&net));
     let run = || Collect::spawn(&env, &[], Stdio::null());
     let done = async || count(&db, DONE).await;
     for ms in [0, 100, 400] {
         let c = run();
-        let stored = async || count(&db, "SELECT count() FROM presence_changes").await;
+        let stored = async || count(&db, "SELECT count() FROM copy_changes").await;
         let before = stored().await;
         wait_until("history gives copies", &c, || async {
             stored().await > before || done().await == 5
@@ -83,6 +98,9 @@ async fn all_that_a_relay_has_is_in_the_record() {
         c.kill();
         let done = done().await;
         assert!(done < 5, "the kill after {ms} ms came when all was read");
+        // It starts again an hour later: the relays have their budget of new connections back.
+        let rested = "UPDATE relay_status SET conns_full = NULL; UPDATE host SET conns_full = NULL";
+        db.postgres().batch_execute(rested).await.unwrap();
     }
     let c = run();
     wait_until("each relay is read", &c, || async { done().await == 5 }).await;
@@ -98,14 +116,17 @@ async fn all_that_a_relay_has_is_in_the_record() {
     };
     assert_eq!(there(&db).await, relays.iter().flat_map(at).collect());
     for (what, sql) in [
-        ("went", "SELECT count() FROM presence_changes WHERE seq > 0"),
+        (
+            "went",
+            "SELECT count() FROM copy_changes WHERE change_number > 0",
+        ),
         (
             "no event",
-            "SELECT count() FROM presence_changes WHERE id NOT IN (SELECT id FROM events)",
+            "SELECT count() FROM copy_changes WHERE id NOT IN (SELECT id FROM events)",
         ),
         (
             "not read",
-            "SELECT count() FROM readings FINAL WHERE notEmpty(unread)",
+            "SELECT count() FROM readings FINAL WHERE notEmpty(incomplete_created_at)",
         ),
     ] {
         assert_eq!(count(&db, sql).await, 0, "{what}; log:\n{log}");
@@ -119,12 +140,10 @@ async fn all_that_a_relay_has_is_in_the_record() {
 // ask that day again. Source of truth: `strfry scan`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_real_relay_is_in_the_record_as_it_is() {
-    const DAY: u64 = 86_400;
     let db = TempDb::new().await;
     // An answer of strfry has 500 events at most.
     let corpus = recent(800);
     let day = (corpus[0].created_at / DAY - 3) * DAY;
-    let note = |at: u64, text: &str| signed(&keys()[0], at, Kind(1), Vec::new(), text.to_owned());
     let old: Vec<Event> = (0..20)
         .map(|n| note(day + n * 60, &n.to_string()))
         .collect();
@@ -143,11 +162,11 @@ async fn a_real_relay_is_in_the_record_as_it_is() {
     })
     .await;
     let relays = numbers(&db, &urls).await;
-    let ways = "SELECT relay, toString(any(method)) FROM readings FINAL WHERE method != 'live' GROUP BY relay ORDER BY relay";
-    let ways: Vec<(u32, String)> = db.clickhouse().query(ways).fetch_all().await.unwrap();
-    let mut expected = vec![(relays[0], "neg".to_owned()), (relays[1], "req".to_owned())];
-    expected.sort();
-    assert_eq!(ways, expected);
+    let listed = "SELECT relay_url_id, max(listed) FROM readings FINAL WHERE looks_at = 'past' GROUP BY relay_url_id";
+    let listed: Vec<(u32, Option<u32>)> = db.clickhouse().query(listed).fetch_all().await.unwrap();
+    let listed: HashMap<u32, Option<u32>> = listed.into_iter().collect();
+    assert!(listed[&relays[0]].is_some(), "{listed:?}");
+    assert_eq!(listed[&relays[1]], None);
 
     // Both hear it as it comes: the author takes one of the old notes back.
     let gone = hex::encode(old[7].id.0);
@@ -171,7 +190,7 @@ async fn a_real_relay_is_in_the_record_as_it_is() {
     .await;
     both.iter()
         .for_each(|relay| relay.publish(std::slice::from_ref(&deletion)));
-    let heard = "SELECT count() FROM presence_changes WHERE kind = 5 AND method = 'live'";
+    let heard = "SELECT count() FROM copy_changes WHERE kind = 5 AND method = 'live'";
     wait_until("the deletion came", &c, || async {
         count(&db, heard).await == 2
     })
@@ -190,7 +209,7 @@ async fn a_real_relay_is_in_the_record_as_it_is() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    let went = "SELECT count() FROM presence_changes WHERE seq = 1";
+    let went = "SELECT count() FROM copy_changes WHERE change_number = 1";
     wait_until("the day was asked again", &c, || async {
         count(&db, went).await == 2
     })

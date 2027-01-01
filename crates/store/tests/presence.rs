@@ -1,4 +1,4 @@
-//! What a relay has, from the write to the answer: the two tables `presence_changes` and `readings`, written by the chain
+//! What a relay has, from the write to the answer: the two tables `copy_changes` and `readings`, written by the chain
 //! and stopped at each of its steps, and the views that say of an event where it is.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -29,10 +29,10 @@ const HOUR: i64 = 3_600_000;
 
 /// The tables of one epoch in the order in which the chain writes them, and the transaction that ends it.
 const STEPS: [&str; 10] = [
-    "relays",
+    "relay_urls",
     "by_arrival",
     "events",
-    "presence_changes",
+    "copy_changes",
     "id_index",
     "tags",
     "by_time",
@@ -131,11 +131,11 @@ async fn answer(
     at_ms: i64,
 ) -> Option<(String, String, String)> {
     let url = canonical(&format!("wss://relay{relay}.example.com")).unwrap();
+    let id = hex::encode(e.id.0);
     let sql = format!(
-        "SELECT presence, ifNull(reason, ''), ifNull(cause, '') FROM bb.presence(relay = '{}', id = '{}', \
-         at = fromUnixTimestamp64Milli({at_ms}, 'UTC'))",
-        url.as_str(),
-        hex::encode(e.id.0)
+        "SELECT state, ifNull(reason, ''), ifNull(cause, '') FROM bigbrotr.event_copies(relay = '{}', id = '{id}', \
+         at = fromUnixTimestamp64Milli({at_ms}, 'UTC'), event = (SELECT facts FROM bigbrotr.event_facts(id = '{id}')))",
+        url.as_str()
     );
     let sql = Target {
         database: db.name().to_owned(),
@@ -171,17 +171,17 @@ async fn a_kill_at_each_write_leaves_nothing_that_is_not_true() {
             .collect();
         let ids = format!("id IN ({})", ids.join(","));
         let lone = format!(
-            "SELECT count() FROM presence_changes WHERE {ids} AND (created_at, id) NOT IN (SELECT created_at, id FROM events)"
+            "SELECT count() FROM copy_changes WHERE {ids} AND (created_at, id) NOT IN (SELECT created_at, id FROM events)"
         );
         let read = format!(
-            "SELECT count() FROM readings FINAL WHERE t_from = {} AND t_to = {}",
+            "SELECT count() FROM readings FINAL WHERE created_from = {} AND created_to = {}",
             window.t_from, window.t_to
         );
-        let copies = format!("SELECT uniqExact(id, seq) FROM presence_changes WHERE {ids}");
+        let copies = format!("SELECT uniqExact(id, change_number) FROM copy_changes WHERE {ids}");
 
         match step {
             "batch" => db.refuse_insert_postgres(step).await,
-            "relays" if n > 1 => {}
+            "relay_urls" if n > 1 => {}
             _ => db.revoke_insert(step).await,
         }
         let mut writer = db.writers().await.bulk;
@@ -358,7 +358,7 @@ async fn live_brings_back_what_had_vanished() {
         ((0, NOON + 3 * HOUR), (0, NOON + 3 * HOUR))
     );
     // Three came by the past, two of them vanished, and live brought one back and two that are new on this relay.
-    let rows = number(&db, "SELECT count() FROM presence_changes").await;
+    let rows = number(&db, "SELECT count() FROM copy_changes").await;
     assert_eq!(rows, 3 + 2 + 3);
 }
 
@@ -399,19 +399,23 @@ async fn an_event_is_where_its_last_change_says() {
         .await
         .unwrap();
 
-    let word = |presence: &str, reason: &str, cause: &str| {
-        Some((presence.to_owned(), reason.to_owned(), cause.to_owned()))
+    let word = |state: &str, reason: &str, cause: &str| {
+        Some((state.to_owned(), reason.to_owned(), cause.to_owned()))
     };
     let later = NOON + 5 * HOUR;
     let cases = [
-        (0, NOON + HOUR / 2, word("served", "", "")),
-        (0, NOON + HOUR + HOUR / 2, word("absent", "", "unexplained")),
-        (0, NOON + 3 * HOUR, word("served", "", "")),
-        (0, later, word("absent", "", "unexplained")),
-        (1, NOON + HOUR / 2, word("unknown", "not_asked", "")),
-        (1, later, word("absent", "", "")),
-        (2, later, word("unknown", "refused", "")),
-        (3, later, word("unknown", "not_asked", "")),
+        (0, NOON + HOUR / 2, word("found", "", "")),
+        (
+            0,
+            NOON + HOUR + HOUR / 2,
+            word("no_longer_found", "", "unexplained"),
+        ),
+        (0, NOON + 3 * HOUR, word("found", "", "")),
+        (0, later, word("no_longer_found", "", "unexplained")),
+        (1, NOON + HOUR / 2, word("not_checked", "not_asked", "")),
+        (1, later, word("not_found", "", "")),
+        (2, later, word("not_checked", "refused", "")),
+        (3, later, word("not_checked", "not_asked", "")),
         // Nobody ever read it.
         (4, later, None),
     ];
@@ -506,12 +510,12 @@ async fn a_day_with_provenance_off_proves_nothing() {
     }
     let is = async |at_ms| answer(&db, 0, e, at_ms).await.unwrap().0;
     writer.commit(&seal(off, NOON + 2 * HOUR)).await.unwrap();
-    assert_eq!(is(NOON + 2 * HOUR).await, "unknown");
+    assert_eq!(is(NOON + 2 * HOUR).await, "not_checked");
     writer
         .commit(&seal(all, NOON + 3 * DAY + HOUR))
         .await
         .unwrap();
-    assert_eq!(is(NOON + 3 * DAY + HOUR).await, "absent");
+    assert_eq!(is(NOON + 3 * DAY + HOUR).await, "not_found");
 }
 
 // Property: what a relay has is, for each event of the window, its last change, by `created_at` and id: when it was
@@ -522,7 +526,7 @@ async fn a_day_with_provenance_off_proves_nothing() {
 async fn what_a_relay_has_is_the_last_change_of_each_event() {
     const FROM: u64 = 1_796_688_000;
     let db = TempDb::without_fsync().await;
-    let stop = "SYSTEM STOP MERGES presence_changes";
+    let stop = "SYSTEM STOP MERGES copy_changes";
     db.clickhouse().query(stop).execute().await.unwrap();
     // Per row: the event, its relay, `seq`, whether it was announced, whether behind a login, the run of an import.
     type Row = (u64, u32, u16, bool, bool, u16);
@@ -567,9 +571,8 @@ async fn what_a_relay_has_is_the_last_change_of_each_event() {
                     (0, true) => "neg",
                     (0, false) => "req",
                 };
-                let access = if is_auth { "auth" } else { "anon" };
                 format!(
-                    "({}, unhex('{}'), {relay}, {seq}, '{method}', '{access}', {run}, \
+                    "({}, unhex('{}'), {relay}, {seq}, '{method}', {is_auth}, {run}, \
                      fromUnixTimestamp64Milli({NOON} + {ms}), 20796, {})",
                     at(n),
                     hex::encode(id(n)),
@@ -578,8 +581,8 @@ async fn what_a_relay_has_is_the_last_change_of_each_event() {
             })
             .collect();
         let sql = format!(
-            "INSERT INTO presence_changes \
-             (created_at, id, relay, seq, method, access, import_id, noticed_at, insert_day, kind) VALUES {}",
+            "INSERT INTO copy_changes \
+             (created_at, id, relay_url_id, change_number, method, with_login, import_id, noticed_at, insert_day, kind) VALUES {}",
             values.join(", ")
         );
         db.clickhouse().query(&sql).execute().await.unwrap();

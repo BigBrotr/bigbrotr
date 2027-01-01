@@ -318,7 +318,7 @@ pub fn document(
                     measured.then(|| with.map(|c| c.relays).sum())
                 };
                 let dormant = relays(RelayState::Dormant);
-                let some = relays(RelayState::Active) + dormant + relays(RelayState::Blocked);
+                let some = relays(RelayState::Active) + dormant + relays(RelayState::Excluded);
                 (some > 0).then(|| NetworkRelays {
                     network,
                     up: active(Health::Up),
@@ -687,7 +687,7 @@ mod tests {
                 pair(RelayState::Active, Health::Up, 3),
                 refuse,
                 pair(RelayState::Alias, Health::Unknown, 3),
-                pair(RelayState::Blocked, Health::Unknown, 2),
+                pair(RelayState::Excluded, Health::Unknown, 2),
                 pair(RelayState::Dormant, Health::Down, 7),
             ],
             dormant_refused: 3,

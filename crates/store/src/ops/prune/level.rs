@@ -1,5 +1,5 @@
 //! One kind of `prune --kinds <list> --to lean|meta [--before M]` (docs/spec/data.md#prune, "Order of `--to`"): step 2
-//! inserts the poorer copy of each row of kind K above the target, with the same `ins`, one partition at a time; step 3
+//! inserts the poorer copy of each row of kind K above the target, with the same `insert_day`, one partition at a time; step 3
 //! deletes the richer rows with a lightweight delete. `level` feeds the version of `events`, so `ALTER … UPDATE level`
 //! is refused by the engine, and between the two steps the richer row wins by the version rule: a crash loses nothing.
 //! The bodies stay, so collect is not paused.
@@ -159,7 +159,7 @@ pub(super) async fn next(
         .copied())
 }
 
-/// Step 2: the poorer copy of each row above the target that has none yet, with its `ins`, one partition at a time,
+/// Step 2: the poorer copy of each row above the target that has none yet, with its `insert_day`, one partition at a time,
 /// smallest first, each under a check of its room and a proof of the lock: one `INSERT` writes into one partition,
 /// below the engine's limit of partitions per insert. A step that runs again writes only the copies still missing, by
 /// `copied`, so a run that stopped for room takes no room twice.

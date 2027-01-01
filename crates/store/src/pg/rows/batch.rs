@@ -16,7 +16,7 @@ pub struct Batch {
     /// Every row of the writer received up to this time is written.
     pub w: SystemTime,
     /// The insert day of the rows of the epoch, days since 1970-01-01 UTC.
-    pub ins: i32,
+    pub insert_day: i32,
     pub rows: i64,
     pub chain_ms: i32,
 }
@@ -28,19 +28,19 @@ pub(crate) async fn add(
     writer: BodyWriter,
     epoch: u64,
     w_ms: i64,
-    ins: u16,
+    insert_day: u16,
     rows: u64,
     chain_ms: u64,
 ) -> Result<String, Error> {
     c.query_one(
-        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+        "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) \
          VALUES ($1, $2, timestamptz 'epoch' + $3::bigint * interval '1 millisecond', $4, $5, $6) \
          RETURNING pg_current_xact_id()::text",
         &[
             &i64::try_from(epoch).unwrap_or(i64::MAX),
             &writer.to_string(),
             &w_ms,
-            &i32::from(ins),
+            &i32::from(insert_day),
             &i64::try_from(rows).unwrap_or(i64::MAX),
             &i32::try_from(chain_ms).unwrap_or(i32::MAX),
         ],
@@ -107,11 +107,11 @@ pub(crate) async fn epochs_from(
     })
 }
 
-/// The last acknowledged epoch of each insert day, of any writer, in the order of the days: (`ins`, `epoch`).
+/// The last acknowledged epoch of each insert day, of any writer, in the order of the days: (`insert_day`, `epoch`).
 pub(crate) async fn last_of_days(c: &impl GenericClient) -> Result<Vec<(i32, i64)>, Error> {
     let at = "read the last epoch of each insert day";
     c.query(
-        "SELECT ins, max(epoch) FROM batch GROUP BY ins ORDER BY ins",
+        "SELECT insert_day, max(epoch) FROM batch GROUP BY insert_day ORDER BY insert_day",
         &[],
     )
     .await
@@ -131,7 +131,7 @@ pub(crate) async fn days_between(
     let at = "read the insert days of the epochs";
     let number = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
     c.query(
-        "SELECT ins, min(epoch) FROM batch WHERE epoch BETWEEN $1 AND $2 GROUP BY ins ORDER BY ins",
+        "SELECT insert_day, min(epoch) FROM batch WHERE epoch BETWEEN $1 AND $2 GROUP BY insert_day ORDER BY insert_day",
         &[&number(from), &number(end)],
     )
     .await
@@ -145,7 +145,7 @@ pub(crate) async fn days_between(
 }
 
 /// The rows of the acknowledged epochs of each insert day `first` to `last`, of any writer, in the order of the days:
-/// (`ins`, the rows). A day with no epoch is absent.
+/// (`insert_day`, the rows). A day with no epoch is absent.
 pub async fn rows_of_days(
     c: &impl GenericClient,
     first: i32,
@@ -154,7 +154,7 @@ pub async fn rows_of_days(
     let at = "read the rows of the insert days";
     let days = c
         .query(
-            "SELECT ins, sum(rows)::bigint FROM batch WHERE ins BETWEEN $1 AND $2 GROUP BY ins ORDER BY ins",
+            "SELECT insert_day, sum(rows)::bigint FROM batch WHERE insert_day BETWEEN $1 AND $2 GROUP BY insert_day ORDER BY insert_day",
             &[&first, &last],
         )
         .await
@@ -173,7 +173,7 @@ pub async fn rows_of_days(
 pub(crate) async fn first_day(c: &impl GenericClient) -> Result<Option<i32>, Error> {
     let at = "read the first insert day";
     c.query_opt(
-        "SELECT ins FROM batch WHERE rows > 0 ORDER BY epoch LIMIT 1",
+        "SELECT insert_day FROM batch WHERE rows > 0 ORDER BY epoch LIMIT 1",
         &[],
     )
     .await
@@ -192,7 +192,7 @@ pub async fn newest(
     let at = "read the newest batch rows";
     let rows = c
         .query(
-            "SELECT epoch, w, ins, rows, chain_ms FROM batch WHERE writer = $1 ORDER BY epoch DESC LIMIT $2",
+            "SELECT epoch, w, insert_day, rows, chain_ms FROM batch WHERE writer = $1 ORDER BY epoch DESC LIMIT $2",
             &[&writer.to_string(), &i64::from(n)],
         )
         .await
@@ -202,7 +202,7 @@ pub async fn newest(
             Ok(Batch {
                 epoch: get(r, 0, at)?,
                 w: get(r, 1, at)?,
-                ins: get(r, 2, at)?,
+                insert_day: get(r, 2, at)?,
                 rows: get(r, 3, at)?,
                 chain_ms: get(r, 4, at)?,
             })

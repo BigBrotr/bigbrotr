@@ -112,7 +112,7 @@ impl Previous {
         for row in stored {
             let Some(r) = rule(&row.alert) else { continue };
             if r.name == INSERT_REJECTED {
-                previous.rejected = row.reading.and_then(|n| u64::try_from(n).ok());
+                previous.rejected = row.last_count.and_then(|n| u64::try_from(n).ok());
             }
             previous.rules.insert(
                 r.name,
@@ -330,7 +330,7 @@ pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
                     resolved_at: None,
                     notified_at,
                     notify_error,
-                    reading: None,
+                    last_count: None,
                 };
                 changes.push(Change {
                     rule: r,
@@ -360,11 +360,11 @@ pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
                 resolved_at: None,
                 notified_at: None,
                 notify_error: None,
-                reading: None,
+                last_count: None,
             }),
         };
         let row = row.map(|w| Alert {
-            reading: next
+            last_count: next
                 .rejected
                 .filter(|_| r.name == INSERT_REJECTED)
                 .and_then(|n| i64::try_from(n).ok()),

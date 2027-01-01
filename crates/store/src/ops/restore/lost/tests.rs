@@ -77,16 +77,16 @@ async fn put(db: &TempDb, rows: &[Row]) {
     let rows: Vec<String> = rows
         .iter()
         .map(|(relay, start, end, t_from, t_to, reached, outcome, reason, received)| {
-            let method = if *t_to == 0 { "live" } else { "req" };
+            let looks_at = if *t_to == 0 { "live" } else { "past" };
             format!(
-                "({relay}, fromUnixTimestamp64Milli({start}), fromUnixTimestamp64Milli({end}), '{method}', 'anon', \
+                "({relay}, fromUnixTimestamp64Milli({start}), fromUnixTimestamp64Milli({end}), '{looks_at}', false, \
                  {t_from}, {t_to}, {reached}, '{outcome}', '{reason}', {received}, map('bad_sig', 2))"
             )
         })
         .collect();
     let sql = format!(
-        "INSERT INTO readings (relay, started_at, ended_at, method, access, t_from, t_to, reached, outcome, reason, \
-           received, rejected) SETTINGS optimize_on_insert = 0 VALUES {}",
+        "INSERT INTO readings (relay_url_id, started_at, ended_at, looks_at, with_login, created_from, created_to, read_back_to, outcome, reason, \
+           events_received, events_rejected) SETTINGS optimize_on_insert = 0 VALUES {}",
         rows.join(", ")
     );
     db.clickhouse().query(&sql).execute().await.unwrap();
@@ -94,9 +94,9 @@ async fn put(db: &TempDb, rows: &[Row]) {
 
 /// Every reading as its last row has it, by relay and start.
 async fn standing(db: &TempDb) -> Vec<Row> {
-    let sql = "SELECT relay, toUnixTimestamp64Milli(started_at) AS start, toUnixTimestamp64Milli(ended_at), \
-                 toInt64(t_from), toInt64(t_to), toInt64(reached), toString(outcome), toString(reason), received \
-               FROM readings FINAL ORDER BY relay, start";
+    let sql = "SELECT relay_url_id, toUnixTimestamp64Milli(started_at) AS start, toUnixTimestamp64Milli(ended_at), \
+                 toInt64(created_from), toInt64(created_to), toInt64(read_back_to), toString(outcome), toString(reason), events_received \
+               FROM readings FINAL ORDER BY relay_url_id, start";
     db.clickhouse().query(sql).fetch_all().await.unwrap()
 }
 
@@ -142,7 +142,7 @@ async fn no_reading_claims_a_lost_month() {
         }
         for reached in ends.into_iter().filter(|r| (from..=to).contains(r)) {
             relay += 1;
-            let reason = if reached == from { "" } else { "turn-over" };
+            let reason = if reached == from { "" } else { "turn-ended" };
             let last = past(relay, [from, to, reached], reason);
             let above = ends.into_iter().filter(|r| (reached + 1..=to).contains(r));
             rows.extend((1..).zip(above).map(|(n, r)| earlier(&last, n, r)));
@@ -204,7 +204,7 @@ async fn what_is_left_of_a_reading_says_why() {
         // inside, over the lower end, over the upper one, over both
         (
             past(1, [NOV + 10, NOV + 20, NOV + 10], ""),
-            vec![past(1, [NOV + 10, NOV + 20, NOV + 20], "lost")],
+            vec![past(1, [NOV + 10, NOV + 20, NOV + 20], "lost-in-restore")],
         ),
         (
             past(2, [below, NOV + 20, below], ""),
@@ -212,11 +212,11 @@ async fn what_is_left_of_a_reading_says_why() {
         ),
         (
             past(3, [DEC - 20, above, DEC - 20], ""),
-            vec![past(3, [DEC - 20, above, DEC], "lost")],
+            vec![past(3, [DEC - 20, above, DEC], "lost-in-restore")],
         ),
         (
             past(4, [below, above, below], ""),
-            vec![past(4, [below, above, DEC], "lost")],
+            vec![past(4, [below, above, DEC], "lost-in-restore")],
         ),
         // stopped in the month, and below it
         (
@@ -224,13 +224,13 @@ async fn what_is_left_of_a_reading_says_why() {
             vec![past(5, [below, above, DEC], "no-answer")],
         ),
         (
-            past(6, [below, NOV + 20, NOV - 10], "turn-over"),
-            vec![past(6, [below, NOV, NOV - 10], "turn-over")],
+            past(6, [below, NOV + 20, NOV - 10], "turn-ended"),
+            vec![past(6, [below, NOV, NOV - 10], "turn-ended")],
         ),
         // not down to the month, next to it, refused
         (
-            past(7, [below, above, DEC], "turn-over"),
-            vec![past(7, [below, above, DEC], "turn-over")],
+            past(7, [below, above, DEC], "turn-ended"),
+            vec![past(7, [below, above, DEC], "turn-ended")],
         ),
         (
             past(8, [below, NOV, below], ""),
@@ -248,7 +248,12 @@ async fn what_is_left_of_a_reading_says_why() {
         (live(11, [NOV + 10, NOV + 20], ""), vec![]),
         (
             live(12, [below, NOV + 20], "connection-lost"),
-            vec![part(live(12, [0, 0], "lost"), below * ms + 1, NOV * ms, 5)],
+            vec![part(
+                live(12, [0, 0], "lost-in-restore"),
+                below * ms + 1,
+                NOV * ms,
+                5,
+            )],
         ),
         (
             live(13, [DEC - 20, above], "connection-lost"),
@@ -262,7 +267,12 @@ async fn what_is_left_of_a_reading_says_why() {
         (
             live(14, [below, above], ""),
             vec![
-                part(live(14, [0, 0], "lost"), below * ms + 1, NOV * ms, 5),
+                part(
+                    live(14, [0, 0], "lost-in-restore"),
+                    below * ms + 1,
+                    NOV * ms,
+                    5,
+                ),
                 part(live(14, [0, 0], ""), DEC * ms, above * ms, 0),
             ],
         ),
@@ -274,7 +284,7 @@ async fn what_is_left_of_a_reading_says_why() {
     forget(db.store(), MONTH).await.unwrap();
     let want: Vec<Row> = cases.into_iter().flat_map(|(_, left)| left).collect();
     assert_eq!(standing(&db).await, want);
-    let sql = "SELECT relay FROM readings WHERE rejected != map('bad_sig', 2)";
+    let sql = "SELECT relay_url_id FROM readings WHERE events_rejected != map('bad_sig', 2)";
     let bare: Vec<u32> = db.clickhouse().query(sql).fetch_all().await.unwrap();
     assert_eq!(
         bare,

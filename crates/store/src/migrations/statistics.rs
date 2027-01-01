@@ -28,10 +28,6 @@ const MARK: &str = "statistics.sql ";
 /// The wait for the last sessions of maintain, which has let go of the schema lock, to end.
 const LET_GO: Duration = Duration::from_secs(5);
 
-/// The tables that are made from other ones of the file, each with those that it reads, as the steps that count them say
-/// it (`jobs::stats::rebuild::reads`).
-pub type Reads<'a> = &'a [(&'static str, &'static [&'static str])];
-
 /// A table as the file makes it.
 struct Table<'a> {
     statement: &'a str,
@@ -168,30 +164,12 @@ pub(super) async fn change(ch: &Client, file: &str) -> Result<Option<Change>, Er
     Ok((!made.is_empty() || !gone.is_empty()).then_some(Change { made, gone }))
 }
 
-/// `tables` and every table that is made from one of them: it has other numbers when they are counted by another rule.
-fn with_readers(mut tables: BTreeSet<String>, reads: Reads<'_>) -> BTreeSet<String> {
-    loop {
-        let more: Vec<&str> = reads
-            .iter()
-            .filter(|(name, reads)| {
-                !tables.contains(*name) && reads.iter().any(|read| tables.contains(*read))
-            })
-            .map(|(name, _)| *name)
-            .collect();
-        if more.is_empty() {
-            return tables;
-        }
-        tables.extend(more.into_iter().map(str::to_owned));
-    }
-}
-
-/// The tables whose numbers `change` counts again: those that lose their rows, and those that are made from them. Refuses
+/// The tables whose numbers `change` counts again: those that lose their rows. Refuses
 /// a file with no place for the numbers of a removed month: one that gives their table other columns, or has it no more.
 /// The columns are compared and not the statements, because a row fits a table with another key or codec.
 pub(super) async fn check(
     store: &Store,
     file: &str,
-    reads: Reads<'_>,
     change: &Change,
 ) -> Result<Vec<String>, Error> {
     let wanted = wanted(file);
@@ -213,26 +191,17 @@ pub(super) async fn check(
         let tables: Vec<String> = (lost.iter())
             .map(|(table, months)| format!("{table} ({months})"))
             .collect();
-        let gives_up = (lost.iter()).map(|(table, _)| {
-            format!("\nbigbrotr rebuild {table} --drop-removed --confirm={table}")
-        });
         return Err(Error::MigrateRefused {
             reason: format!(
                 "this release has other columns in tables of the statistics, and the numbers of months that a prune \
                  removed stand only in rows of the old ones: {}",
                 tables.join("; ")
             ),
-            fix: format!(
-                "{OLD_RELEASE}\nthat release goes on with every number; or give up those of these months there, then \
-                 upgrade again:{}",
-                gives_up.collect::<String>()
-            ),
+            fix: format!("{OLD_RELEASE}\nthat release goes on with every number"),
         });
     }
-    let changed = (change.made.iter().chain(&change.gone)).cloned().collect();
-    let changed = with_readers(changed, reads);
     let mut names = derived::names(store.postgres()).await?;
-    names.retain(|name| changed.contains(name) && !change.gone.contains(name));
+    names.retain(|name| change.made.contains(name));
     Ok(names)
 }
 
@@ -242,7 +211,6 @@ pub(super) async fn check(
 pub(super) async fn apply(
     store: &Store,
     file: &str,
-    reads: Reads<'_>,
     target: &Target,
 ) -> Result<Vec<String>, Error> {
     let ch = store.clickhouse();
@@ -254,7 +222,7 @@ pub(super) async fn apply(
     let Some(change) = change(ch, file).await? else {
         return Ok(Vec::new());
     };
-    let counted_again = check(store, file, reads, &change).await?;
+    let counted_again = check(store, file, &change).await?;
     wait_for_count(store, &change, &counted_again).await?;
     let wanted = wanted(file);
     for name in &change.made {

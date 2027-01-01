@@ -182,7 +182,7 @@ fn newest(
         let _ = write!(stored, " AND (kind, pubkey, address) IN ({of})");
     }
     format!(
-        "SELECT kind, pubkey, {address} AS address, created_at, id, min(ins) AS day, \
+        "SELECT kind, pubkey, {address} AS address, created_at, id, min(insert_day) AS day, \
                 count() OVER (PARTITION BY kind, pubkey, address) AS versions \
          FROM bigbrotr.events WHERE {stored} GROUP BY kind, pubkey, address, created_at, id \
          ORDER BY kind, pubkey, address, created_at DESC, id LIMIT {from}, {take} BY kind, pubkey, address"
@@ -345,7 +345,7 @@ impl Reads<'_> {
                     .iter()
                     .map(|v| format!("({}, {})", v.created_at, unhex(&v.id)));
                 let sql = format!(
-                    "SELECT id, toUnixTimestamp64Milli(min(noticed_at)) AS ms FROM bigbrotr.presence_changes \
+                    "SELECT id, toUnixTimestamp64Milli(min(noticed_at)) AS ms FROM bigbrotr.copy_changes \
                      WHERE (created_at, id) IN ({}) GROUP BY id",
                     keys.collect::<Vec<_>>().join(", ")
                 );

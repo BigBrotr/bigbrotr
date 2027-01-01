@@ -41,7 +41,7 @@ async fn sync(args: &[&str], env: &[(&'static str, String)], exit: i32) -> Value
 /// The rows of each table that a window writes.
 async fn written(db: &TempDb) -> [u64; 4] {
     let mut counts = [0; 4];
-    let tables = ["readings", "presence_changes", "events"];
+    let tables = ["readings", "copy_changes", "events"];
     for (n, table) in counts.iter_mut().zip(tables) {
         let sql = format!("SELECT count() FROM {table}");
         *n = db.clickhouse().query(&sql).fetch_one().await.unwrap();
@@ -241,11 +241,11 @@ async fn errors() {
         .zip(&urls)
         .map(|(id, url)| R::active(id, url, id, "up"))
         .collect();
-    relays[2].state = "blocked";
+    relays[2].state = "excluded";
     record::registry(&db, &relays, 0).await;
     record::pg(
         &db,
-        "UPDATE relay_status SET refused_until = '2100-01-02 03:04:05+00', refused_wait = 3600 WHERE relay = 4",
+        "UPDATE relay_status SET refused_until = '2100-01-02 03:04:05+00', refused_wait = 3600 WHERE relay_url_id = 4",
     )
     .await;
     let env = env(

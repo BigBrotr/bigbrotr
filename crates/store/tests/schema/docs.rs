@@ -77,7 +77,7 @@ async fn schema_md_is_fresh() {
 
     db.clickhouse()
         .query_raw(&format!(
-            "ALTER TABLE {}.bb_event MODIFY COMMENT 'A comment that no file holds.'",
+            "ALTER TABLE {}.bb_events MODIFY COMMENT 'A comment that no file holds.'",
             db.name()
         ))
         .execute()
@@ -140,7 +140,7 @@ async fn reader_reads_what_admin_reads() {
     let reader = db.store_as(&db.reader().await).await;
     let read = views(&reader).await.unwrap();
     assert_eq!(read, views(db.store()).await.unwrap());
-    let event = read.iter().find(|v| v.name == "event").unwrap();
+    let event = read.iter().find(|v| v.name == "events").unwrap();
     assert!(
         event.comment.contains("one id is bb.event_by_id."),
         "{}",
@@ -149,9 +149,9 @@ async fn reader_reads_what_admin_reads() {
     let help = event.help.as_ref().unwrap();
     assert_eq!(
         (help.view.as_str(), help.family.as_str()),
-        ("bb.event", "scan")
+        ("bb.events", "scan")
     );
-    assert!(help.example.contains(" FROM bb.event WHERE "), "{help:?}");
+    assert!(help.example.contains(" FROM bb.events WHERE "), "{help:?}");
     let latest = read
         .iter()
         .find(|v| v.name == "relay_check_latest")
@@ -357,8 +357,8 @@ async fn a_running_migration_is_read_whole() {
     .await
     .unwrap();
     for (view, comment) in [
-        ("event", "First half of a migration."),
-        ("presence_change", "Second half of a migration."),
+        ("events", "First half of a migration."),
+        ("copy_changes", "Second half of a migration."),
     ] {
         db.clickhouse()
             .query_raw(&format!(

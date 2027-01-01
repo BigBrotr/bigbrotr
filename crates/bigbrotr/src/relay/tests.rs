@@ -226,8 +226,8 @@ async fn all_added(db: &TempDb, added: &Added, urls: &[String]) {
             .postgres()
             .query_one(
                 "SELECT r.state::text, r.discovered_source, \
-                   (SELECT count(*) FROM relay_state_log l WHERE l.relay = r.id AND l.reason = 'validated') \
-                 FROM relay r WHERE r.url = $1",
+                   (SELECT count(*) FROM relay_state_log l WHERE l.relay_url_id = r.id AND l.reason = 'validated') \
+                 FROM relay_url r WHERE r.url = $1",
                 &[&canonical.as_str()],
             )
             .await
@@ -482,7 +482,11 @@ async fn add_own_relay() {
     let item = items.unwrap().remove(0);
     assert_eq!(item.result, AddResult::Rejected, "{item:?}");
     assert!(item.reason.unwrap().contains("[serve] url"));
-    let rows = db.postgres().query("SELECT FROM relay", &[]).await.unwrap();
+    let rows = db
+        .postgres()
+        .query("SELECT FROM relay_url", &[])
+        .await
+        .unwrap();
     assert_eq!(rows.len(), 0);
 }
 
@@ -827,7 +831,7 @@ fn an_added_relay_that_the_file_does_not_name() {
             item("new", AddResult::Added, RelayState::Active),
             item("known", AddResult::Known, RelayState::Active),
             item("listed", AddResult::Known, RelayState::Active),
-            item("blocked", AddResult::Known, RelayState::Blocked),
+            item("blocked", AddResult::Known, RelayState::Excluded),
         ]
     };
     let unread = |relays: &Relays| -> (Vec<bool>, Option<Vec<String>>) {

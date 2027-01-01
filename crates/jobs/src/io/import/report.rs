@@ -100,8 +100,8 @@ pub struct Copies {
     pub written: u64,
     /// The changes of a folder that name nothing that the record can hold.
     pub left_out: u64,
-    /// Those by the reason. Wrong in the row itself: `bad_field` (an id, a `created_at` or a kind that no event has),
-    /// `unknown_access`, `bad_time` (before 1970, or after the cut of the folder). Right, with nothing here to stand on:
+    /// Those by the reason. Wrong in the row itself: `bad_field` (an id, a `created_at` or a kind that no event has, or
+    /// no word on a login), `bad_time` (before 1970, or after the cut of the folder). Right, with nothing here to stand on:
     /// `second_hand` (after the first one, and from an import of the source), `refused_url` (the URL rules refuse it), `unlisted_url` (the table of relays of the folder does
     /// not have it), `no_event` (its event is not stored: rejected, of a `skip` kind here, or not in the folder).
     pub left_out_by: BTreeMap<String, u64>,
@@ -253,13 +253,14 @@ impl Copies {
 }
 
 /// The reasons that say that a change is wrong, whatever this installation holds.
-const WRONG: [&str; 3] = ["bad_field", "unknown_access", "bad_time"];
+const WRONG: [&str; 2] = ["bad_field", "bad_time"];
 
 /// The words of the reason why a change is left out.
 fn why_left_out(reason: &str) -> &str {
     match reason {
-        "bad_field" => "with an id, a created_at or a kind that no event has",
-        "unknown_access" => "with an access that is none of anon, auth",
+        "bad_field" => {
+            "with an id, a created_at or a kind that no event has, or no word on a login"
+        }
         "bad_time" => "of a time before 1970 or after the cut",
         "second_hand" => "after the first one, and from an import of the source",
         "refused_url" => "of a URL that the URL rules refuse",

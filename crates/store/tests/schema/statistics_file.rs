@@ -3,7 +3,6 @@
 
 use std::time::Duration;
 
-use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::migrations::{
     self, FileState, Files, MigrateDoc, Mode, Options, STATISTICS, Step, statements,
@@ -55,17 +54,17 @@ async fn ch(db: &TempDb, sql: &str) {
 /// An event with its copy, and the rows of two tables that a day fills, each up to the day 20796.
 async fn counted(db: &TempDb) {
     for sql in [
-        "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, level, insert_day) \
          VALUES (1, repeat('a', 32), 1700000000, repeat('b', 32), 'full', 20796)",
-        "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
+        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
          VALUES (1700000000, repeat('b', 32), 1, 'live', now64(3), 20796, 1)",
         "INSERT INTO current (kind, d) VALUES (30023, 'a')",
         "INSERT INTO deletion (tk, target) VALUES ('a', 'b')",
-        "INSERT INTO derived_state (tbl, done_ins, epoch, state) SELECT arrayJoin(['current', 'deletion']), 20796, 1, 'ok'",
+        "INSERT INTO derived_state (tbl, done_insert_day, epoch, state) SELECT arrayJoin(['current', 'deletion']), 20796, 1, 'ok'",
     ] {
         ch(db, sql).await;
     }
-    let sql = "INSERT INTO derived (tbl, done_ins, epoch, state, updated) SELECT t, 20796, 1, 'ok', now() \
+    let sql = "INSERT INTO derived (tbl, done_insert_day, epoch, state, updated) SELECT t, 20796, 1, 'ok', now() \
                FROM unnest(ARRAY['current', 'deletion']) t";
     db.postgres().batch_execute(sql).await.unwrap();
 }
@@ -91,14 +90,14 @@ async fn rows(db: &TempDb) -> Vec<(String, u64)> {
 /// jobs that wait.
 async fn states(db: &TempDb) -> (Vec<(String, String, i32)>, Vec<String>) {
     let pg = db.postgres();
-    let sql = "SELECT tbl, state::text, done_ins::integer FROM derived ORDER BY tbl";
+    let sql = "SELECT tbl, state::text, done_insert_day::integer FROM derived ORDER BY tbl";
     let states: Vec<(String, String, i32)> = (pg.query(sql, &[]).await.unwrap().iter())
         .map(|r| (r.get(0), r.get(1), r.get(2)))
         .collect();
     let copy: Vec<(String, String, i32)> = db
         .clickhouse()
         .query(
-            "SELECT tbl, toString(argMax(state, updated)), toInt32(argMax(done_ins, updated)) FROM derived_state \
+            "SELECT tbl, toString(argMax(state, updated)), toInt32(argMax(done_insert_day, updated)) FROM derived_state \
              GROUP BY tbl ORDER BY tbl",
         )
         .fetch_all()
@@ -110,8 +109,8 @@ async fn states(db: &TempDb) -> (Vec<(String, String, i32)>, Vec<String>) {
     (states, jobs.iter().map(|r| r.get(0)).collect())
 }
 
-fn state(tbl: &str, state: &str, done_ins: i32) -> (String, String, i32) {
-    (tbl.to_owned(), state.to_owned(), done_ins)
+fn state(tbl: &str, state: &str, done_insert_day: i32) -> (String, String, i32) {
+    (tbl.to_owned(), state.to_owned(), done_insert_day)
 }
 
 /// The key of `current` in the engine.
@@ -433,25 +432,4 @@ async fn a_copy_of_a_person_stays() {
         let again = run(db.store(), &file).await.unwrap();
         assert_eq!(again.statistics, FileState::Current);
     }
-}
-
-// Property: the mark names the statement that the engine got, in which the list of the hidden kinds of the binary stands:
-// with the same list written out a table is current, and with another one it is made new. Source of truth: `RESTRICTED`,
-// and what the engine says of a row of a kind that only the other list has.
-#[tokio::test]
-async fn another_list_of_hidden_kinds_is_another_table() {
-    let db = TempDb::unmigrated().await;
-    migrations::migrate(db.store(), Mode::Apply).await.unwrap();
-    let hidden = |kinds: &str| with("author_kind", "{restricted_kinds}", kinds);
-    let same = RESTRICTED.map(|kind| kind.0.to_string()).join(", ");
-    let doc = run(db.store(), &hidden(&same)).await.unwrap();
-    assert_eq!(doc.statistics, FileState::Current);
-    let doc = run(db.store(), &hidden(&format!("{same}, 9")))
-        .await
-        .unwrap();
-    assert_eq!(doc.statistics, FileState::Applied);
-    ch(&db, "INSERT INTO author_kind (kind) VALUES (9)").await;
-    let sql = "SELECT restricted FROM author_kind";
-    let is_hidden: u8 = db.clickhouse().query(sql).fetch_one().await.unwrap();
-    assert_eq!(is_hidden, 1);
 }

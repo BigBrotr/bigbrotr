@@ -63,14 +63,14 @@ pub async fn relays(store: &Store) -> Result<Copied, Error> {
     // A restore comes here after hours of ClickHouse, in which the connection of PostgreSQL can have ended.
     let (ch, pg) = (store.clickhouse(), super::open_postgres(store).await?);
     let in_clickhouse: Vec<RelayCopy> = ch
-        .query("SELECT ?fields FROM relays FINAL ORDER BY id")
+        .query("SELECT ?fields FROM relay_urls FINAL ORDER BY id")
         .fetch_all()
         .await
         .map_err(ch_error("read the relays copies"))?;
     let in_postgres: Vec<RelayCopy> = pg
         .query(
             "SELECT id, url, network, coalesce(host, 0), norm_version, secret_path, \
-             floor(extract(epoch FROM discovered_at) * 1000)::bigint, discovered_source FROM relay ORDER BY id",
+             floor(extract(epoch FROM discovered_at) * 1000)::bigint, discovered_source FROM relay_url ORDER BY id",
             &[],
         )
         .await
@@ -99,7 +99,7 @@ pub async fn relays(store: &Store) -> Result<Copied, Error> {
         .filter(|c| !ch_ids.contains(&c.id))
         .collect();
     if !to_clickhouse.is_empty() {
-        ch.insert::<RelayCopy>("relays", &to_clickhouse, &[])
+        ch.insert::<RelayCopy>("relay_urls", &to_clickhouse, &[])
             .await
             .map_err(ch_error("insert relays"))?;
         copied.to_clickhouse = u64::try_from(to_clickhouse.len()).unwrap_or(u64::MAX);
@@ -125,7 +125,7 @@ pub async fn relays(store: &Store) -> Result<Copied, Error> {
         let id = i32::try_from(c.id).unwrap_or(i32::MAX);
         let inserted = pg
             .execute(
-                "INSERT INTO relay (id, url, norm_version, host, network, state, state_at, secret_path, \
+                "INSERT INTO relay_url (id, url, norm_version, host, network, state, state_at, secret_path, \
                                     discovered_at, discovered_source) OVERRIDING SYSTEM VALUE \
                  VALUES ($1, $2, $3, $4, $5, 'active', $9, $6, \
                          timestamptz 'epoch' + $7::bigint * interval '1 millisecond', $8) \
@@ -194,10 +194,10 @@ pub struct SequenceMove {
 
 /// The highest number of an import that the record names, as SQL: a run that a restore cut can have copies and no
 /// `imports` row, and of one that `prune --import` removed only the `prune_log` row is left. It reads every copy;
-/// without `presence_changes`, the two small tables alone.
+/// without `copy_changes`, the two small tables alone.
 pub(crate) fn highest_import(copies: bool) -> String {
     let copies = if copies {
-        "UNION ALL SELECT max(import_id) FROM presence_changes "
+        "UNION ALL SELECT max(import_id) FROM copy_changes "
     } else {
         ""
     };
@@ -209,14 +209,14 @@ pub(crate) fn highest_import(copies: bool) -> String {
 
 /// Moves the identity sequences above the highest id that either engine holds, so that no id is used twice
 /// (docs/spec/data.md#write-chain): `relay` above `relays.id` and `relay.id`, `host` above `relays.host` and
-/// `host.id`, `import_id` above `imports.id`, `presence_changes.import_id` and each run that `prune_log` says was
+/// `host.id`, `import_id` above `imports.id`, `copy_changes.import_id` and each run that `prune_log` says was
 /// removed, `rank_run` above `rank_runs.run`. A sequence never moves down.
 pub async fn sequences(store: &Store) -> Result<Vec<SequenceMove>, Error> {
     let (ch_relay, ch_host, ch_import, ch_rank): (u32, u32, u16, u32) = store
         .clickhouse()
         // A scalar subquery is Nullable; max over no row is 0.
         .query(&format!(
-            "SELECT assumeNotNull((SELECT max(id) FROM relays)), assumeNotNull((SELECT max(host) FROM relays)), \
+            "SELECT assumeNotNull((SELECT max(id) FROM relay_urls)), assumeNotNull((SELECT max(host) FROM relay_urls)), \
                     {}, assumeNotNull((SELECT max(run) FROM rank_runs))",
             highest_import(true)
         ))
@@ -226,7 +226,7 @@ pub async fn sequences(store: &Store) -> Result<Vec<SequenceMove>, Error> {
     let pg = store.postgres();
     let row = pg
         .query_one(
-            "SELECT (SELECT coalesce(max(id), 0) FROM relay), (SELECT coalesce(max(id), 0) FROM host)",
+            "SELECT (SELECT coalesce(max(id), 0) FROM relay_url), (SELECT coalesce(max(id), 0) FROM host)",
             &[],
         )
         .await
@@ -237,7 +237,7 @@ pub async fn sequences(store: &Store) -> Result<Vec<SequenceMove>, Error> {
     let targets = [
         (
             "relay",
-            "relay_id_seq",
+            "relay_url_id_seq",
             wide(u64::from(ch_relay)).max(i64::from(pg_relay)),
         ),
         (

@@ -135,14 +135,14 @@ async fn the_past_of_a_relay_flows() {
         let db = TempDb::new().await;
         let at = format!("toDateTime64({FROM}, 3)");
         let readings = format!(
-            "INSERT INTO readings (relay, started_at, method, access, kinds, t_from, t_to, reached, ended_at, outcome) \
-             SELECT number % 10, {at} + number, 'req', 'anon', [(0, 65535)], number, number + 60, number, \
+            "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome) \
+             SELECT number % 10, {at} + number, 'past', false, [(0, 65535)], number, number + 60, number, \
                     {at} + number + 1, 'complete' FROM numbers({rows})"
         );
         let copies = format!(
-            "INSERT INTO presence_changes \
-             (created_at, id, relay, seq, method, access, noticed_at, insert_day, kind) \
-             SELECT {FROM} + number % 1000, SHA256(toString(number)), 1, number % 2, 'neg', 'anon', {at}, 20796, 1 \
+            "INSERT INTO copy_changes \
+             (created_at, id, relay_url_id, change_number, method, with_login, noticed_at, insert_day, kind) \
+             SELECT {FROM} + number % 1000, SHA256(toString(number)), 1, number % 2, 'neg', false, {at}, 20796, 1 \
              FROM numbers({rows})"
         );
         for sql in [readings, copies] {

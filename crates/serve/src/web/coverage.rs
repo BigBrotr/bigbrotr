@@ -5,11 +5,10 @@
 use askama::Template;
 use axum::extract::RawQuery;
 use bigbrotr_core::doc::{
-    CollectionRole, CoverageDoc, CoverageItems, HistoryReach, MethodCoverage, MonthRelays,
-    ReadingOutcome, RelayCoverage, Window,
+    CollectionRole, CoverageDoc, CoverageItems, MonthRelays, ReadingOutcome, RelayCoverage, Window,
 };
+use bigbrotr_core::num;
 use bigbrotr_core::time::created_day;
-use bigbrotr_core::{Method, num};
 use bigbrotr_query::{By, CoverageFilter};
 
 use super::address::Address;
@@ -54,9 +53,8 @@ const ROW: usize = 200;
 /// The filters of the relays: each value is a link. The first list of names takes several values.
 const SEVERAL: [(&str, &[&str]); 2] = [
     ("network", &["clearnet", "tor", "i2p", "loki"]),
-    ("state", &["active", "dormant", "blocked"]),
+    ("state", &["active", "dormant", "excluded"]),
 ];
-const METHODS: [Method; 2] = [Method::Req, Method::Neg];
 
 pub(super) async fn coverage(
     visit: Visit,
@@ -295,18 +293,16 @@ fn month(m: &MonthRelays, address: &Address, runs: bool) -> Month {
     }
 }
 
-/// One relay, on its own page by one method.
+/// One relay.
 struct Relay {
     relay: Html,
-    method: &'static str,
     band: Html,
-    /// Of a method, the share that it covered of the time that it was asked for; of a relay, how far back it is, with that
-    /// share when a part is missing.
-    covered: Option<Html>,
+    /// How far back it is read, with the share of the asked time when a part of it is missing.
+    history: Html,
     stopped: Html,
 }
 
-/// The stopped windows of a method, the first ones by name.
+/// The stopped windows of the relay whose page it is, the first ones by name.
 #[derive(Template)]
 #[template(
     source = r#"{% if first.is_empty() %}<span class="muted">none</span>{% endif %}{% for of in first %}{% if !loop.first %}, {% endif %}{% for months in of.months %}{% if loop.first %}<span class="nowrap">{{ of.outcome }} <span class="d">{{ months }}</span></span>{% else %}, <span class="d nowrap">{{ months }}</span>{% endif %}{% endfor %}{% endfor %}{% if more > 0 %} and {{ fmt::number(more) }} more{% endif %}{% if let Some(all) = all %}&nbsp;· {{ all }} in all{% endif %}{% if refused > 0 %}&nbsp;· {{ fmt::number(refused) }} refused {{ fmt::things(refused, "reading") }}{% endif %}"#,
@@ -376,83 +372,46 @@ struct Bands {
     is_one: bool,
 }
 
-/// The table of the relays with their bands: a row for each relay, whatever the method, or, with `is_one` on the page of
-/// the one relay that they are of, for each of its methods.
+/// The table of the relays with their bands. `is_one`: on the page of the one relay, which names its stopped windows.
 pub(super) fn relays(
     context: &Context,
     items: &[RelayCoverage],
     axis: Period,
     is_one: bool,
 ) -> Html {
-    struct Row<'a> {
-        band: Band<'a>,
-        relay: &'a RelayCoverage,
-        method: &'static str,
-        history: Option<HistoryReach>,
-        windows: &'a [Window],
-        covered: Option<f64>,
-        refused: u64,
-    }
-    fn of_relay(relay: &RelayCoverage) -> Row<'_> {
-        Row {
-            band: Band::of_relay(relay),
-            relay,
-            method: "",
-            history: Some(relay.history),
-            windows: &relay.windows,
-            covered: relay.covered_of_asked,
-            refused: relay.refused,
-        }
-    }
-    fn of_methods(relay: &RelayCoverage) -> impl Iterator<Item = Row<'_>> {
-        relay.methods.iter().map(move |of| Row {
-            band: Band::of_method(None, of.method, &of.windows),
-            relay,
-            method: state::method(of.method),
-            history: None,
-            windows: &of.windows,
-            covered: of.covered_of_asked,
-            refused: of.refused,
-        })
-    }
-    let rows: Vec<Row<'_>> = if is_one {
-        items.iter().flat_map(of_methods).collect()
-    } else {
-        items.iter().map(of_relay).collect()
-    };
+    let bands: Vec<Band<'_>> = items.iter().map(Band::of).collect();
     let frame = Frame {
         id: "bands",
         what: "History asked for",
         is_narrow: false,
     };
-    let texts = rows.iter().map(|row| {
-        let windows = row
-            .windows
-            .iter()
-            .filter(|w| w.outcome != ReadingOutcome::Complete);
-        let all: Vec<&Window> = windows.collect();
-        let time = row.band.stopped(axis);
+    let texts = items.iter().zip(&bands).map(|(item, band)| {
+        let windows = item.windows.iter();
+        let all: Vec<&Window> = windows
+            .filter(|w| w.outcome != ReadingOutcome::Complete)
+            .collect();
+        let time = band.stopped(axis);
         // where the months that name them say more than there is
         let time = (1..MONTH).contains(&time);
-        let time = time.then(|| fmt::said(&fmt::lasted(row.band.stopped(axis))));
+        let time = time.then(|| fmt::said(&fmt::lasted(band.stopped(axis))));
         let stopped = if is_one {
             Html::of(&StoppedWindows {
                 first: stopped(all.get(..STOPPED).unwrap_or(&all)),
                 more: all.len().saturating_sub(STOPPED),
                 all: time,
-                refused: row.refused,
+                refused: item.refused,
             })
         } else {
-            let readings = relay::whole(&row.relay.relay);
+            let readings = relay::whole(&item.relay);
             let readings = readings.and_then(|url| relay::path(context, &url));
             Html::of(&StoppedOf {
                 windows: all.len(),
                 readings: readings.map(|path| format!("{path}?view=readings")),
                 all: time,
-                refused: row.refused,
+                refused: item.refused,
             })
         };
-        (relay::link(context, &row.relay.relay), stopped)
+        (relay::link(context, &item.relay), stopped)
     });
     let texts: Vec<(Html, Html)> = texts.collect();
     let of_texts = texts
@@ -460,22 +419,17 @@ pub(super) fn relays(
         .map(|(relay, stopped)| relay.as_str().len() + stopped.as_str().len());
     let taken: usize = of_texts.map(|bytes| bytes + ROW).sum();
     let room = (!is_one).then(|| ROOM.saturating_sub(taken));
-    let bands: Vec<Band<'_>> = rows.iter().map(|row| row.band.clone()).collect();
     let drawn = chart::band_lines(&frame, axis, &bands, room);
-    let rows = rows.iter().zip(texts).zip(drawn.lines);
-    let rows = rows.map(|((row, (relay, stopped)), band)| Relay {
-        relay,
-        method: row.method,
-        band,
-        covered: match &row.history {
-            None => row.covered.map(fmt::share),
-            Some(history) => {
-                let part = row.covered.filter(|share| num::is_part(*share));
-                let part = part.map(|share| cells::with("{} of the asked time", fmt::share(share)));
-                Some(cells::how_far(history, part))
-            }
-        },
-        stopped,
+    let rows = items.iter().zip(texts).zip(drawn.lines);
+    let rows = rows.map(|((item, (relay, stopped)), band)| {
+        let part = item.covered_of_asked.filter(|share| num::is_part(*share));
+        let part = part.map(|share| cells::with("{} of the asked time", fmt::share(share)));
+        Relay {
+            relay,
+            band,
+            history: cells::how_far(&item.history, part),
+            stopped,
+        }
     });
     Html::of(&Bands {
         rows: rows.collect(),
@@ -519,11 +473,6 @@ fn choices(address: &Address, filter: &CoverageFilter) -> Html {
         choices.several(name, words);
     }
     choices.more();
-    choices.named(
-        "method",
-        "method",
-        &METHODS.map(|m| (m.as_str(), state::method(m))),
-    );
     choices.into()
 }
 
@@ -559,7 +508,7 @@ impl CoveragePage {
         let as_of_ms = doc.map_or(0, |doc| doc.page.as_of_ms);
         // the last day that is over
         let yesterday = created_day(second_of(as_of_ms).saturating_sub(DAY));
-        let own_months = &["network", "state", "method", "relay", "limit", "cursor"];
+        let own_months = &["network", "state", "relay", "limit", "cursor"];
         // On a page of its own each list has the parameters of the reader.
         let is_alone = lists.relays.is_none() && lists.failed.is_none();
         let months_json = base.context.json(match is_alone {
@@ -598,7 +547,7 @@ impl CoveragePage {
         if lists.months.is_some() {
             sources.push(Source {
                 json: months_json,
-                ..Source::new(&["bb.reading"], as_of_ms)
+                ..Source::new(&["bb.readings"], as_of_ms)
             });
         }
         if of_relays.is_some() {
@@ -656,18 +605,13 @@ impl CoveragePage {
     }
 }
 
-/// The windows of the first relay of the list by the method that covered the most of it: the view takes one of each.
+/// The stretches of the first relay of the list that readings without a login got through: the view takes one relay.
 fn sql(item: &RelayCoverage) -> Option<String> {
     let is_text = item.relay.contains(['\'', '\\', '…']);
-    let share = |of: &MethodCoverage| of.covered_of_asked.unwrap_or_default();
-    let most = item.methods.iter();
-    let most = most.max_by(|a, b| share(a).total_cmp(&share(b)));
-    let of = most.filter(|_| !is_text);
-    of.map(|of| {
+    (!is_text).then(|| {
         format!(
-            "SELECT t_from, t_to, kinds, readings\nFROM bb.coverage(relay = '{}', method = '{}', access = 'anon')\nORDER BY t_from",
-            item.relay,
-            of.method.as_str()
+            "SELECT created_from, created_to, kinds, readings\nFROM bb.coverage(relay = '{}', with_login = false)\nORDER BY created_from",
+            item.relay
         )
     })
 }
@@ -694,11 +638,6 @@ fn method(from: Option<u64>) -> Vec<Html> {
         lines.push(
             "Stopped windows: the times that were asked for and that no reading got to. The number leads to the readings \
              of the relay, which say what stopped each."
-                .to_owned(),
-        );
-        lines.push(
-            "The methods: history asks for the events of a time (NIP-01, req), a comparison of ids asks for the ids of a \
-             time first and then for the events that are missing here (NIP-77, neg)."
                 .to_owned(),
         );
     }

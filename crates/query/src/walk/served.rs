@@ -14,14 +14,39 @@ use serde::Deserialize;
 
 use super::estimate::sum;
 use super::marks::Versioned;
-use super::{Body, FINAL, Item, Reads, SET, Source, between, of_kinds, tagged};
+use super::{Body, FINAL, Item, Reads, SET, Source, between, of_kinds, service_keys, tagged};
 use crate::cursor::Key;
-use crate::doors::USE_SQL;
 use crate::filter::Filter;
-use crate::party::{Part, Share};
 use crate::plan;
 use crate::slice::Slicer;
-use crate::{ReadError, ServedEvent};
+use crate::{ReadError, ServedEvent, Signer};
+
+/// The parts of a filter that share no event: each is read in a place of its own.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Parts {
+    /// What the record answers; `None` when the filter names service keys alone.
+    record: Option<Filter>,
+    /// The filter of the service keys among the authors, whose events the table of own events alone has.
+    service: Option<Filter>,
+}
+
+impl Parts {
+    pub(crate) fn of(f: &Filter, signers: &[Signer]) -> Parts {
+        let keys = service_keys(signers, f);
+        let others = f.authors.iter().copied().filter(|a| !keys.contains(a));
+        let of = |authors| Filter {
+            authors,
+            ..f.clone()
+        };
+        let others: Vec<_> = others.collect();
+        // with no author left the filter would be of everybody
+        let is_service_alone = !keys.is_empty() && others.is_empty();
+        Parts {
+            record: (!is_service_alone).then(|| of(others)),
+            service: (!keys.is_empty()).then(|| of(keys)),
+        }
+    }
+}
 
 /// The key of an event, and what says which version it is.
 #[derive(Clone, Debug, clickhouse::Row, Deserialize)]
@@ -82,12 +107,11 @@ pub(crate) fn json(event: &EventBody) -> Result<String, ReadError> {
 }
 
 impl Reads<'_> {
-    /// The first `limit` events of `parts` and of the service keys of `ranks` after `page`, newest first, and the position
+    /// The first `limit` events of `parts` after `page`, newest first, and the position
     /// after them; `None` when there are no more. They have at most `bytes`, or are one event.
     pub(crate) async fn served(
         mut self,
-        parts: &[Part],
-        ranks: Option<&Filter>,
+        parts: &Parts,
         limit: u16,
         page: Option<Key>,
         bytes: u64,
@@ -96,14 +120,11 @@ impl Reads<'_> {
         let mut events: Vec<(Key, String)> = Vec::new();
         // the nearest place where a part has stopped before its end: behind it, that part can have more
         let mut reached: Option<Key> = None;
-        for part in parts {
-            self.turn_to(part);
-            let read = self.page_of(&part.filter, page).await;
-            let (more, end) = read.map_err(|e| self.of_party(e))?;
-            events.extend(more);
-            reached = reached.into_iter().chain(end).min_by_key(|key| place(*key));
+        self.is_served = true;
+        if let Some(f) = &parts.record {
+            (events, reached) = self.page_of(f, page).await?;
         }
-        if let Some(f) = ranks {
+        if let Some(f) = &parts.service {
             let (more, end) = self.ranks(f, page).await?;
             events.extend(more);
             reached = reached.into_iter().chain(end).min_by_key(|key| place(*key));
@@ -129,32 +150,6 @@ impl Reads<'_> {
             json,
         });
         Ok((events.collect(), reached))
-    }
-
-    /// Reads `part` from now on: its walk starts at the start, and the budget goes on.
-    fn turn_to(&mut self, part: &Part) {
-        self.is_served = true;
-        self.q = match part.share {
-            Share::Open => self.asked,
-            _ => self.asked.whole(),
-        };
-        self.share = part.share.clone();
-        (self.first, self.at, self.full, self.held) = (None, None, None, 0);
-    }
-
-    /// A refusal in the words of the filter of the client, which has neither the kinds nor the keys of a party's part.
-    fn of_party(&self, e: ReadError) -> ReadError {
-        match e {
-            ReadError::QueryTooBroad { budget, cause, .. } if self.share != Share::Open => {
-                ReadError::QueryTooBroad {
-                    budget,
-                    cause,
-                    fix: vec!["narrow since/until".to_owned(), USE_SQL.to_owned()],
-                    fits: None,
-                }
-            }
-            e => e,
-        }
     }
 
     /// The events of the page of `f` after `page`, in no order, and the position where the read of the record stopped
@@ -200,19 +195,14 @@ impl Reads<'_> {
         Ok((events, next))
     }
 
-    /// The number of the events of `parts` and `ranks`.
-    pub(crate) async fn served_count(
-        mut self,
-        parts: &[Part],
-        ranks: Option<&Filter>,
-    ) -> Result<u64, ReadError> {
+    /// The number of the events of `parts`.
+    pub(crate) async fn served_count(mut self, parts: &Parts) -> Result<u64, ReadError> {
         let mut n = 0u64;
-        for part in parts {
-            self.turn_to(part);
-            let count = self.count_of(&part.filter).await;
-            n = n.saturating_add(count.map_err(|e| self.of_party(e))?);
+        self.is_served = true;
+        if let Some(f) = &parts.record {
+            n = self.count_of(f).await?;
         }
-        if let Some(f) = ranks {
+        if let Some(f) = &parts.service {
             n = n.saturating_add(self.rank_count(f).await?);
         }
         self.none_missed().await?;
@@ -244,23 +234,18 @@ impl Reads<'_> {
         Ok(u64::try_from(n).unwrap_or(u64::MAX))
     }
 
-    /// The `created_at` and the id of the events of `parts` and `ranks`, in no order; more than `most` when there are more.
+    /// The `created_at` and the id of the events of `parts`, in no order; more than `most` when there are more.
     pub(crate) async fn served_ids(
         mut self,
-        parts: &[Part],
-        ranks: Option<&Filter>,
+        parts: &Parts,
         most: usize,
     ) -> Result<Vec<(u64, EventId)>, ReadError> {
         let mut ids = Vec::new();
-        for part in parts {
-            if ids.len() > most {
-                return Ok(ids);
-            }
-            self.turn_to(part);
-            let more = self.ids_of(&part.filter, most).await;
-            ids.extend(more.map_err(|e| self.of_party(e))?);
+        self.is_served = true;
+        if let Some(f) = &parts.record {
+            ids = self.ids_of(f, most).await?;
         }
-        if let Some(f) = ranks {
+        if let Some(f) = parts.service.as_ref().filter(|_| ids.len() <= most) {
             ids.extend(self.rank_ids(f, most).await?);
         }
         self.none_missed().await?;
@@ -327,10 +312,6 @@ impl Reads<'_> {
         if self.named(f).is_some() {
             return Ok(None);
         }
-        // the key of `events` has no `p` tag: a scan would read the events of others
-        if matches!(self.share, Share::Addressed { .. }) {
-            return Ok(None);
-        }
         let range = between(f.since.unwrap_or(0), f.until);
         let mut key: Vec<String> = of_kinds("kind", f).into_iter().collect();
         if !f.authors.is_empty() {
@@ -349,7 +330,7 @@ impl Reads<'_> {
             let (day, all) = (self.last_day(f).await?, format!("1{key}"));
             costs.push(format!("SELECT kind FROM bigbrotr.current WHERE 1{key}"));
             costs.push(format!(
-                "SELECT created_at FROM bigbrotr.events WHERE 1{key} AND ins > {day}"
+                "SELECT created_at FROM bigbrotr.events WHERE 1{key} AND insert_day > {day}"
             ));
             let is_addressable = |kind: &u16| Kind(*kind).class() == Some(KindClass::Addressable);
             // only then the tags are read
@@ -401,7 +382,7 @@ impl Reads<'_> {
 
     /// About the rows that a walk over every event of `f` reads, as the estimate of its best path says it.
     async fn walk_cost(&mut self, f: &Filter) -> Result<u64, ReadError> {
-        let path = self.cheapest(f, self.paths(f)).await?;
+        let path = self.cheapest(f, plan::paths(f)).await?;
         let source = Source::of(&path, f, &self.relay);
         let whole =
             Slicer::new(f.since, super::now_s(), self.budget.max_rows_to_read).whole(f.until);

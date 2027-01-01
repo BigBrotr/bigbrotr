@@ -110,10 +110,10 @@ async fn fields_per_installation() {
         "INSERT INTO by_arrival (epoch, id8, kind, created_at, pk4) \
          SELECT 86400000 * (20790 + number), toString(10000000 + number), 1, 1, 'aaaa' FROM numbers(2)",
         // one that read nothing, of September 2026, and two that did, of October and December
-        "INSERT INTO readings (relay, started_at, method, access, t_from, t_to, reached, ended_at, outcome, reason) VALUES \
-         (1, 1, 'req', 'anon', 1789000000, 1789900000, 1789900000, 2, 'refused', 'blocked'), \
-         (1, 3, 'req', 'anon', 1791500000, 1791600000, 1791500000, 4, 'complete', ''), \
-         (2, 5, 'neg', 'anon', 1796100000, 1796200000, 1796100000, 6, 'complete', '')",
+        "INSERT INTO readings (relay_url_id, started_at, looks_at, created_from, created_to, read_back_to, ended_at, outcome, reason) VALUES \
+         (1, 1, 'past', 1789000000, 1789900000, 1789900000, 2, 'refused', 'blocked'), \
+         (1, 3, 'past', 1791500000, 1791600000, 1791500000, 4, 'complete', ''), \
+         (2, 5, 'past', 1796100000, 1796200000, 1796100000, 6, 'complete', '')",
         "INSERT INTO imports (id, job, source, format, started, ended) VALUES \
          (3, 1, 'export:staging', 'export', 1796083200, 1796083260), (7, 2, 'jsonl:v0l', 'jsonl', 1796169600, 1796256001)",
         "INSERT INTO imports (id, job, source, format, started, ended) VALUES \

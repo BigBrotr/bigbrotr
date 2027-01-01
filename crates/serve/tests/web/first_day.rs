@@ -62,7 +62,7 @@ pub(crate) async fn first_hour() -> TempDb {
     ];
     registry(&db, &relays).await;
     candidates(&db, &["wss://waits.example"]).await;
-    let checked = "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) \
+    let checked = "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status) \
          SELECT 'open', number, number, now64(3), 1, 1, 1, 'ok' FROM numbers(1, 3)";
     ch(&db, checked).await;
     let list = "[['r', 'wss://r1.example'], ['r', 'wss://waits.example', 'write'], ['r', 'wss://r3.example', 'read']]";
@@ -82,7 +82,7 @@ pub(crate) async fn first_hour() -> TempDb {
         )
     });
     let rows = rows.join(", ");
-    let insert = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins)";
+    let insert = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day)";
     ch(&db, &format!("{insert} VALUES {rows}")).await;
     let log = format!(
         "INSERT INTO config_log (at, provenance, levels, since) VALUES ({}, 'all', '{{\"default\":\"full\"}}', 0)",
@@ -90,7 +90,7 @@ pub(crate) async fn first_hour() -> TempDb {
     );
     ch(&db, &log).await;
     let sighted = format!(
-        "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
+        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
          SELECT created_at, id, 1, 'live', now64(3), {D}, kind FROM events"
     );
     ch(&db, &sighted).await;
@@ -110,7 +110,7 @@ pub(crate) async fn first_hour() -> TempDb {
     let hour = seen::Added {
         events: EVENTS,
         relays: vec![1],
-        ins: D,
+        insert_day: D,
         at: SystemTime::now() - Duration::from_secs(3_600),
     };
     seen::add(db.postgres(), Lane::Live, &hour).await.unwrap();
@@ -371,7 +371,7 @@ async fn a_clock_ahead_is_not_first() {
     };
     let mut values: Vec<String> = (8..=10).map(|n| rows_of(n, at)).collect();
     values.push(rows_of(11, ago(1)));
-    let insert = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+    let insert = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                   SETTINGS exclude_materialize_skip_indexes_on_insert = '' VALUES";
     ch(&db, &format!("{insert} {}", values.join(", "))).await;
     testkit::locate(
@@ -502,7 +502,7 @@ async fn reads_no_relay() {
     for says in [
         "asks no relay: it shows what was imported",
         "kind 1 (short text note) 3",
-        "bb.event",
+        "bb.events",
     ] {
         assert!(home.contains(says), "{says}: {home}");
     }

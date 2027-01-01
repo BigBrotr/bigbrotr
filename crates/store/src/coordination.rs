@@ -348,7 +348,7 @@ impl Coordination {
     /// The URLs of at most `most` relays whose host has `word`, the `active` ones first and of them the shortest, for a
     /// person who wrote a part of a host. None of them has a secret path.
     pub async fn relays_named(&self, word: &str, most: i64) -> Result<Vec<String>, Error> {
-        let sql = "SELECT url FROM relay WHERE host IS NOT NULL AND state <> 'alias' AND NOT secret_path \
+        let sql = "SELECT url FROM relay_url WHERE host IS NOT NULL AND state <> 'alias' AND NOT secret_path \
                    AND strpos(split_part(url, '/', 3), $1) > 0 \
                    ORDER BY state <> 'active', length(url), url LIMIT $2";
         let rows = self
@@ -825,7 +825,7 @@ async fn pause(
 ) -> Result<u64, Error> {
     let key = relay_key(relay)?;
     let host: i32 = c
-        .query_opt("SELECT host FROM relay WHERE id = $1", &[&key])
+        .query_opt("SELECT host FROM relay_url WHERE id = $1", &[&key])
         .await
         .map_err(pg_error("read the host of a relay"))?
         .ok_or(Error::NoRelay { relay: relay.0 })?
@@ -840,7 +840,7 @@ async fn url_row(c: &Client, url: &RelayUrl) -> Result<Option<UrlRow>, Error> {
     let row = c
         .query_opt(
             "SELECT r.id, r.host, r.url, r.state, s.conns_full \
-             FROM host h JOIN relay r ON r.host = h.id LEFT JOIN relay_status s ON s.relay = r.id \
+             FROM host h JOIN relay_url r ON r.host = h.id LEFT JOIN relay_status s ON s.relay_url_id = r.id \
              WHERE h.name = $1 ORDER BY r.url = $2 DESC, r.id LIMIT 1",
             &[&url.host(), &url.as_str()],
         )
@@ -931,7 +931,7 @@ mod tests {
         counted.unwrap();
         let day: i32 = pg
             .query_one(
-                "SELECT conns_day FROM relay_status WHERE relay = $1",
+                "SELECT conns_day FROM relay_status WHERE relay_url_id = $1",
                 &[&relay_key(relay).unwrap()],
             )
             .await

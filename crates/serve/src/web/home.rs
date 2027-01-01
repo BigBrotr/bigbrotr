@@ -190,7 +190,7 @@ impl HomePage {
             page: Page {
                 as_of_ms: Some(as_of_ms),
                 sources: vec![Source::new(
-                    &["PostgreSQL: relays, status rows", "bb.event"],
+                    &["PostgreSQL: relays, status rows", "bb.events"],
                     as_of_ms,
                 )],
                 json,

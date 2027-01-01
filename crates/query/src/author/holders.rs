@@ -7,7 +7,6 @@ use bigbrotr_core::doc::{
     CHECKED_EVENTS, DeletionRequest, DeletionRequests, DeletionTarget, MissingWord, RelaysBucket,
     RelaysPerEvent,
 };
-use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup::LookupError;
 use clickhouse::Row;
@@ -73,14 +72,13 @@ impl Author<'_> {
             let off: Vec<Days> = self.q.unrecorded_days(rest).await?;
             let is_off = match off.is_empty() {
                 true => "false".to_owned(),
-                false => is_in("min(ins)", &off),
+                false => is_in("min(insert_day)", &off),
             };
             let sql = include_str!("../../sql/author_relays.sql")
                 .replace("{P}", &self.key)
                 .replace("{T}", &day.to_string())
                 .replace("{N}", &CHECKED_EVENTS.to_string())
-                .replace("{OFF}", &is_off)
-                .replace("{RESTRICTED}", &restricted());
+                .replace("{OFF}", &is_off);
             self.q
                 .read::<Held>(&sql, "relays per event of the author", rest)
                 .await
@@ -172,8 +170,7 @@ impl Author<'_> {
             .replace("{P}", &self.key)
             .replace("{REQUESTS}", &format!("[{}]", ids.join(", ")))
             .replace("{TIMES}", &times.join(", "))
-            .replace("{N}", &TARGETS.to_string())
-            .replace("{RESTRICTED}", &restricted());
+            .replace("{N}", &TARGETS.to_string());
         let look = async || {
             let coordination = self.q.coordination.lock().await;
             coordination
@@ -191,12 +188,6 @@ impl Author<'_> {
         }
         Ok(Some(rows.into_iter().map(|row| (row.at, row)).collect()))
     }
-}
-
-/// The kinds of the `restricted` set as SQL: no number of the two parts counts one (docs/spec/api.md#outbox-counted).
-pub(super) fn restricted() -> String {
-    let kinds: Vec<String> = RESTRICTED.iter().map(|k| k.0.to_string()).collect();
-    format!("({})", kinds.join(", "))
 }
 
 fn per_event(rows: &[Held]) -> RelaysPerEvent {

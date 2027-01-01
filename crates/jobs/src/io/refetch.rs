@@ -453,7 +453,7 @@ async fn active(session: &Session) -> Result<Vec<u32>, crate::Error> {
     let rows = session
         .pg
         .query(
-            "SELECT id FROM relay WHERE state = 'active' AND network <> 'import' AND id >= 0 ORDER BY id",
+            "SELECT id FROM relay_url WHERE state = 'active' AND network <> 'import' AND id >= 0 ORDER BY id",
             &[],
         )
         .await

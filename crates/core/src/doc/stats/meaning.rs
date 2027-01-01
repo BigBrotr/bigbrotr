@@ -386,7 +386,7 @@ meanings! {
             periods: &[Period::Month],
             params: &[],
             denominator: PER_MONTH,
-            views: &["bb.kind_day", "bb.deletion", "bb.current", "bb.coverage_month"],
+            views: &["bb.kind_day", "bb.deletion_requests", "bb.current_versions", "bb.coverage_month"],
             field: Some("requests"),
             headline: None,
         });

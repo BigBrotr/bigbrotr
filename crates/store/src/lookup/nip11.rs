@@ -35,9 +35,9 @@ async fn addresses(
         .ok_or(LookupError::NoRelay)?;
     let rows: Vec<(String, u32, u32)> = reads
         .query(
-            "SELECT DISTINCT url, host, id FROM bigbrotr.relays \
-             WHERE dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) \
-                 = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(?), toUInt32(?)) ORDER BY id",
+            "SELECT DISTINCT url, host, id FROM bigbrotr.relay_urls \
+             WHERE dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(id), id) \
+                 = dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(?), toUInt32(?)) ORDER BY id",
         )
         .bind(r.id)
         .bind(r.id)
@@ -57,8 +57,8 @@ fn versions(keys: &str, more: &str) -> String {
     format!(
         "SELECT lower(hex(assumeNotNull(doc))) AS sha256, toUnixTimestamp64Milli(min(at)) AS first_ms, \
            toUnixTimestamp64Milli(max(at)) AS last_ms \
-         FROM checks WHERE type = 'nip11' AND method < {COLLECT_METHOD} AND doc IS NOT NULL \
-           AND (host, relay) IN ({keys}) \
+         FROM checks WHERE type = 'nip11' AND written_by < {COLLECT_METHOD} AND doc IS NOT NULL \
+           AND (host, relay_url_id) IN ({keys}) \
          GROUP BY doc {more}"
     )
 }

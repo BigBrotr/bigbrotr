@@ -1,5 +1,5 @@
 //! `bigbrotr.event_relays/1` (docs/spec/api.md#res-event-relays) and the presence summary of an event: the words of
-//! `bb.presence_of` (every relay that collect read up to the instant or that has a sighting) joined with the sightings of
+//! `bb.copies_at` (every relay that collect read up to the instant or that has a sighting) joined with the sightings of
 //! the event, each with the alias URL that it came by.
 
 use std::cmp::Ordering;
@@ -91,7 +91,7 @@ fn each_once(words: &[PresenceWord]) -> Vec<&'static str> {
 pub(super) struct Row {
     relay: String,
     pub(super) method: String,
-    access: String,
+    with_login: bool,
     pub(super) import_id: Option<u16>,
     pub(super) first_seen_ms: i64,
     delay_ms: Option<i64>,
@@ -116,9 +116,10 @@ pub(super) struct Answer {
 #[derive(clickhouse::Row, Deserialize)]
 struct WordRow {
     relay: String,
-    presence: String,
+    state: String,
+    id_only: bool,
     reason: Option<String>,
-    absent_as_of: Option<i64>,
+    not_found_at: Option<i64>,
     cause: Option<String>,
     proof: String,
     moves: Vec<(String, i64, String)>,
@@ -136,28 +137,27 @@ fn bad(view: &'static str, detail: String) -> LookupError {
 
 impl WordRow {
     fn answer(self) -> Result<Answer, LookupError> {
-        let bad = |detail: String| bad("bb.presence_of", detail);
+        let bad = |detail: String| bad("bb.copies_at", detail);
         let mut reason = None;
-        let word = match (self.presence.as_str(), self.reason.as_deref()) {
-            ("served", None) => PresenceWord::Served,
-            ("announced", None) => PresenceWord::Announced,
-            ("absent", None) if self.absent_as_of.is_some() => PresenceWord::Absent,
-            ("unknown", Some(why)) => {
+        let word = match (self.state.as_str(), self.reason.as_deref()) {
+            ("found", None) if self.id_only => PresenceWord::Announced,
+            ("found", None) => PresenceWord::Served,
+            ("no_longer_found" | "not_found", None) if self.not_found_at.is_some() => {
+                PresenceWord::Absent
+            }
+            ("not_checked", Some(why)) => {
                 reason = Some(match why {
                     "not_asked" => UnknownReason::NotAsked,
                     "refused" => UnknownReason::Refused,
                     "not_provable" => UnknownReason::NotProvable,
-                    "restricted_kind" => UnknownReason::RestrictedKind,
                     "removed" => UnknownReason::Removed,
                     other => return Err(bad(format!("reason {other}"))),
                 });
                 PresenceWord::Unknown
             }
             (word, reason) => {
-                let as_of = self.absent_as_of;
-                return Err(bad(format!(
-                    "word {word} reason {reason:?} as of {as_of:?}"
-                )));
+                let at = self.not_found_at;
+                return Err(bad(format!("state {word} reason {reason:?} at {at:?}")));
             }
         };
         let cause = |cause: String| {
@@ -170,11 +170,11 @@ impl WordRow {
                 Some(read.map_err(|e| bad(format!("proof {proof}: {e}")))?)
             }
         };
-        // the last text is the cause of a `vanished` and the method of an `appeared`
-        let moved = |(change, at_ms, how): (String, i64, String)| {
-            let (change, cause, method) = match change.as_str() {
-                "vanished" => (TransitionState::Vanished, Some(cause(how)?), None),
-                "appeared" => (TransitionState::Appeared, None, Some(method(&how)?)),
+        // the last text is the fact beside a `not_found`, and how a `found` was noticed
+        let moved = |(state, at_ms, how): (String, i64, String)| {
+            let (change, cause, method) = match state.as_str() {
+                "not_found" => (TransitionState::Vanished, Some(cause(how)?), None),
+                "found" | "found_again" => (TransitionState::Appeared, None, Some(method(&how)?)),
                 other => return Err(bad(format!("change {other}"))),
             };
             Ok(Transition {
@@ -188,7 +188,7 @@ impl WordRow {
             relay: self.relay,
             word,
             reason,
-            absent_as_of_ms: self.absent_as_of,
+            absent_as_of_ms: self.not_found_at,
             proof,
             gone: self.cause.map(cause).transpose()?,
             transitions: self
@@ -205,12 +205,12 @@ impl WordRow {
 pub(super) async fn seen(reads: &Reads<'_>, id: &str) -> Result<Vec<Row>, Error> {
     reads
         .query(&format!(
-            "SELECT relay, method, access, import_id, toUnixTimestamp64Milli(min(noticed_at)) AS first_seen_ms, \
+            "SELECT relay, method, with_login, import_id, toUnixTimestamp64Milli(min(noticed_at)) AS first_seen_ms, \
                     argMin(tuple(delay_ms), (noticed_at, url != relay, url)).1 AS delay_ms, \
                     argMin(url, (noticed_at, url != relay, url)) AS address \
-             FROM {} WHERE change = 'appeared' GROUP BY relay, method, access, import_id \
-             ORDER BY first_seen_ms, relay, method, access, import_id",
-            view("bb.presence_changes_of", &[("id", &format!("'{id}'"))])
+             FROM {} WHERE state != 'not_found' GROUP BY relay, method, with_login, import_id \
+             ORDER BY first_seen_ms, relay, method, with_login, import_id",
+            view("bb.copy_changes_of", &[("id", &format!("'{id}'"))])
         ))
         .fetch_all()
         .await
@@ -218,7 +218,7 @@ pub(super) async fn seen(reads: &Reads<'_>, id: &str) -> Result<Vec<Row>, Error>
 }
 
 /// The words of the stored event `id` at `at_ms` on every relay that collect read up to then or that has a sighting of it: the rule of
-/// `bb.presence_of`. The rule names the facts of the event some 40 times, and the engine reads a scalar query again for
+/// `bb.copies_at`. The rule names the facts of the event some 40 times, and the engine reads a scalar query again for
 /// each name, so they come first and go in as a value.
 pub(super) async fn answers(
     reads: &Reads<'_>,
@@ -237,7 +237,7 @@ pub(super) async fn answers(
     let facts = facts.ok_or(LookupError::NotFound)?;
     let id = format!("'{id}'");
     let rule = view(
-        "event_presence",
+        "event_copies",
         &[
             ("relay", "''"),
             ("id", &id),
@@ -247,7 +247,7 @@ pub(super) async fn answers(
     );
     let rows: Vec<WordRow> = reads
         .query(&format!(
-            "SELECT relay, presence, reason, toUnixTimestamp64Milli(absent_as_of) AS absent_as_of, cause, proof, moves \
+            "SELECT relay, state, id_only, reason, toUnixTimestamp64Milli(not_found_at) AS not_found_at, cause, proof, moves \
              FROM {rule} ORDER BY relay"
         ))
         .fetch_all()
@@ -279,11 +279,10 @@ pub(super) fn summary(answers: &[Answer]) -> Result<Presence, LookupError> {
             not_asked: by(UnknownReason::NotAsked),
             refused: by(UnknownReason::Refused),
             not_provable: by(UnknownReason::NotProvable),
-            restricted_kind: by(UnknownReason::RestrictedKind),
             removed: by(UnknownReason::Removed),
         },
     })
-    .map_err(|e| bad("bb.presence_of", e.to_string()))
+    .map_err(|e| bad("bb.copies_at", e.to_string()))
 }
 
 fn method(text: &str) -> Result<Method, LookupError> {
@@ -292,15 +291,7 @@ fn method(text: &str) -> Result<Method, LookupError> {
         "req" => Ok(Method::Req),
         "neg" => Ok(Method::Neg),
         "import" => Ok(Method::Import),
-        other => Err(bad("bb.presence_changes_of", format!("method {other}"))),
-    }
-}
-
-fn access(text: &str) -> Result<Access, LookupError> {
-    match text {
-        "anon" => Ok(Access::Anon),
-        "auth" => Ok(Access::Auth),
-        other => Err(bad("bb.presence_changes_of", format!("access {other}"))),
+        other => Err(bad("bb.copy_changes_of", format!("method {other}"))),
     }
 }
 
@@ -468,7 +459,7 @@ fn items(sightings: &Sightings<'_>, page: &[&Answer]) -> Result<Vec<EventRelay>,
     let sighting = |r: &&Row| -> Result<RelaySighting, LookupError> {
         Ok(RelaySighting {
             method: method(&r.method)?,
-            access: access(&r.access)?,
+            access: Access::of_login(r.with_login),
             import_id: r.import_id,
             first_seen_ms: r.first_seen_ms,
             delay_ms: r.delay_ms,
@@ -502,7 +493,7 @@ async fn numbers(
     let mut numbers = HashMap::new();
     for list in lists(secret) {
         let rows: Vec<(String, u32)> = reads
-            .query("SELECT url, min(id) FROM bigbrotr.relays WHERE has(?, url) GROUP BY url")
+            .query("SELECT url, min(id) FROM bigbrotr.relay_urls WHERE has(?, url) GROUP BY url")
             .bind(list)
             .fetch_all()
             .await

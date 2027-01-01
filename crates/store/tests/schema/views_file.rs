@@ -28,7 +28,7 @@ fn statement(part: &str) -> &'static str {
 
 /// `views.sql` as another build has it: a view with another answer, and one view less.
 fn another() -> String {
-    let gone = statement("CREATE OR REPLACE VIEW bb.relay_list (");
+    let gone = statement("CREATE OR REPLACE VIEW bb.relay_lists (");
     let text = with(VIEWS, gone, "SELECT 1");
     with(
         &text,
@@ -88,11 +88,11 @@ async fn ch(db: &TempDb, sql: &str) {
 /// An event with its copy, and a row of the statistics.
 async fn record(db: &TempDb) {
     for sql in [
-        "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, level, insert_day) \
          VALUES (1, repeat('a', 32), 1700000000, repeat('b', 32), 'full', 20796)",
-        "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
+        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
          VALUES (1700000000, repeat('b', 32), 1, 'live', now64(3), 20796, 1)",
-        "INSERT INTO write_relay_span (url, ins) VALUES ('wss://a.example', 20796)",
+        "INSERT INTO write_relay_span (url, insert_day) VALUES ('wss://a.example', 20796)",
     ] {
         ch(db, sql).await;
     }
@@ -123,7 +123,7 @@ async fn another_file_keeps_every_row() {
         only.map(|row| row.split(" CREATE").next().unwrap().to_owned())
             .collect()
     };
-    assert_eq!(of(&first, &second), ["bb_relay_list"]);
+    assert_eq!(of(&first, &second), ["bb_relay_lists"]);
     assert_eq!(of(&second, &first), ["of_another_build"]);
     assert!(second.iter().any(|row| row.starts_with("mine ")));
 
@@ -170,7 +170,7 @@ async fn a_view_of_a_stopped_run_goes() {
         .unwrap_err();
     assert!(left().await);
     let more = "INSERT INTO schema_views SELECT now64(6), '', arrayConcat(argMax(names, applied), \
-                ['restricted ON bigbrotr.events']) FROM schema_views";
+                ['of_no_build']) FROM schema_views";
     ch(&db, more).await;
     migrations::migrate(db.store(), Mode::Apply).await.unwrap();
     assert!(!left().await);
@@ -290,28 +290,5 @@ async fn a_sentence_is_no_other_table() {
             ),
             Err(e) => assert!(!same && matches!(e, Error::Changed { .. }), "{to}: {e}"),
         }
-    }
-}
-
-// Property: the list of the hidden kinds of the binary is a part of each file that has it: a build with the same list is
-// the one that made the database, and one that hides one kind more is refused, with what to do, because the tables of the
-// record were made with the list before. Source of truth: the list of docs/spec/collect.md#restricted, written here.
-#[tokio::test]
-async fn one_more_hidden_kind_is_another_schema() {
-    let db = TempDb::unmigrated().await;
-    migrations::migrate(db.store(), Mode::Apply).await.unwrap();
-    let hides = |file: &str, kinds: &str| {
-        assert!(file.contains("({restricted_kinds})"));
-        file.replace("{restricted_kinds}", kinds)
-    };
-    let (same, more) = ("4, 78, 1059, 30078", "4, 78, 1059, 9000, 30078");
-    let record = CLICKHOUSE[0].sql;
-    let doc = check(&db, hides(record, same)).await.unwrap();
-    assert!(doc.pending.is_empty());
-    let e = check(&db, hides(record, more)).await.unwrap_err();
-    assert_eq!(e.exit_code(), 2);
-    let e = e.to_string();
-    for part in ["migrations/clickhouse/0001_record.sql", "BIGBROTR_DATA"] {
-        assert!(e.contains(part), "{e}");
     }
 }

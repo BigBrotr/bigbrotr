@@ -319,18 +319,16 @@ pub(super) fn reason(reason: UnknownReason) -> &'static str {
         UnknownReason::NotAsked => "not asked",
         UnknownReason::Refused => "refused",
         UnknownReason::NotProvable => "not provable",
-        UnknownReason::RestrictedKind => "private kind",
         UnknownReason::Removed => "removed here",
     }
 }
 
 /// The reasons of the summary, each with its count, in the order of the line.
-pub(super) fn reasons(by: &UnknownByReason) -> [(UnknownReason, u64); 5] {
+pub(super) fn reasons(by: &UnknownByReason) -> [(UnknownReason, u64); 4] {
     [
         (UnknownReason::NotAsked, by.not_asked),
         (UnknownReason::Refused, by.refused),
         (UnknownReason::NotProvable, by.not_provable),
-        (UnknownReason::RestrictedKind, by.restricted_kind),
         (UnknownReason::Removed, by.removed),
     ]
 }
@@ -882,14 +880,14 @@ impl<'a> EventPage<'a> {
         let relays_json = context.json(format!("/v1/events/{id}/relays"));
         let at = doc.presence.as_ref().map_or(as_of_ms, |p| p.at_ms);
         let relays_sql =
-            format!("SELECT * FROM bb.presence_changes_of(id = '{id}') ORDER BY noticed_at");
+            format!("SELECT * FROM bb.copy_changes_of(id = '{id}') ORDER BY noticed_at");
         let of_relays = Source {
             json: relays_json
                 .as_ref()
                 .map(|json| format!("{json}?presence=served,announced")),
             sql: Some(relays_sql),
             as_of: Some(fmt::instant(at, To::Second)),
-            ..Source::new(&["bb.presence_changes_of", "bb.presence_of"], at)
+            ..Source::new(&["bb.copy_changes_of", "bb.copies_at"], at)
         };
         let of_event = Source {
             json: json.clone(),
@@ -1370,9 +1368,6 @@ pub(super) fn title(context: &Context, doc: &EventDoc) -> Html {
     ];
     if kind.is_encrypted() {
         facts.push(Html::text("encrypted kind"));
-    }
-    if kind.is_restricted() {
-        facts.push(Html::text("shown only with a token"));
     }
     if let Some(id) = event_id(&doc.event.id) {
         facts.push(fmt::short_note(&nip19::encode(&Input::Event(id))));

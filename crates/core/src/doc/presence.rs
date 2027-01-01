@@ -65,13 +65,7 @@ impl TryFrom<PresenceCounts> for Presence {
             [c.served, c.announced, c.absent, c.unknown],
         )?;
         let r = &c.unknown_by_reason;
-        let reasons = [
-            r.not_asked,
-            r.refused,
-            r.not_provable,
-            r.restricted_kind,
-            r.removed,
-        ];
+        let reasons = [r.not_asked, r.refused, r.not_provable, r.removed];
         add_up("unknown_by_reason", "unknown", c.unknown, &reasons)?;
         let g = &c.gone_by_cause;
         let known = [g.superseded, g.expired, g.unexplained];
@@ -85,7 +79,7 @@ impl TryFrom<PresenceCounts> for Presence {
 }
 
 // docs/spec/api.md#presence.
-/// The five reasons of an `unknown` presence.
+/// The four reasons of an `unknown` presence.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct UnknownByReason {
     /// No reading asked for that time and kind.
@@ -94,8 +88,6 @@ pub struct UnknownByReason {
     pub refused: u64,
     /// A reading got through, and cannot prove absence.
     pub not_provable: u64,
-    /// A kind that relays serve only to a party of the event.
-    pub restricted_kind: u64,
     /// The window was removed by `prune` or `keep`.
     pub removed: u64,
 }

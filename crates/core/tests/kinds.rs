@@ -1,6 +1,5 @@
 //! The kind registry (docs/spec/data.md#kind-registry). Sources of truth: the file `config/kinds.tsv`, read here again
-//! by its rules of form, and the kind tables of docs/spec/config.md#encrypted, #search-kinds and
-//! docs/spec/collect.md#restricted.
+//! by its rules of form, and the kind tables of docs/spec/config.md#encrypted and #search-kinds.
 
 // clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -9,7 +8,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::Kind;
-use bigbrotr_core::kinds::{ENCRYPTED, Family, LINES, ONE_TIME_KEY, READABLE, RESTRICTED};
+use bigbrotr_core::kinds::{ENCRYPTED, Family, LINES, ONE_TIME_KEY, READABLE};
 
 const FAMILIES: [&str; 13] = [
     "profile",
@@ -78,7 +77,7 @@ fn file_parses() {
         assert!(
             marks
                 .iter()
-                .all(|m| ["encrypted", "restricted", "text", "one_time_key"].contains(m)),
+                .all(|m| ["encrypted", "text", "one_time_key"].contains(m)),
             "{line:?}: the marks"
         );
         let want = (name, nip, family, marks);
@@ -115,7 +114,6 @@ fn read(kind: u16) -> (&'static str, &'static str, &'static str, Vec<&'static st
     let marks = k.line().map_or(&[][..], |l| l.marks);
     let marks: Vec<&str> = marks.iter().map(|m| m.as_str()).collect();
     assert_eq!(k.is_encrypted(), marks.contains(&"encrypted"), "{kind}");
-    assert_eq!(k.is_restricted(), marks.contains(&"restricted"), "{kind}");
     assert_eq!(
         k.has_one_time_key(),
         marks.contains(&"one_time_key"),
@@ -129,20 +127,13 @@ fn read(kind: u16) -> (&'static str, &'static str, &'static str, Vec<&'static st
 fn one_list() {
     let numbers = |set: &[Kind]| set.iter().map(|k| k.0).collect::<BTreeSet<u16>>();
     assert_eq!(numbers(&ENCRYPTED), table("config.md", "encrypted"));
-    assert_eq!(numbers(&RESTRICTED), table("collect.md", "restricted"));
-    assert_eq!(numbers(&RESTRICTED), BTreeSet::from([4, 78, 1059, 30078]));
     assert_eq!(numbers(&READABLE), table("config.md", "search-kinds"));
     assert_eq!(numbers(&ONE_TIME_KEY), BTreeSet::from([445, 1059]));
     for k in 0..=u16::MAX {
         assert_eq!(Kind(k).is_encrypted(), ENCRYPTED.contains(&Kind(k)), "{k}");
-        assert_eq!(
-            Kind(k).is_restricted(),
-            RESTRICTED.contains(&Kind(k)),
-            "{k}"
-        );
     }
 
-    let sets = [&ENCRYPTED[..], &RESTRICTED[..], &READABLE[..]].map(numbers);
+    let sets = [&ENCRYPTED[..], &READABLE[..]].map(numbers);
     let mut read = 0;
     for file in code() {
         let text = std::fs::read_to_string(&file).unwrap();
@@ -156,15 +147,9 @@ fn one_list() {
         }
     }
     assert!(read > 200, "{read} files of code read");
-    // The search finds a list in each form that code gives it, and passes a number that stands alone.
-    for list in [
-        "const R: [u16; 4] = [4, 78, 1059, 30078];",
-        "[\n    Kind(4),\n    Kind(78),\n    Kind(1_059),\n    Kind(30_078),\n]",
-        "WHERE kind IN (4, 1059, 78)",
-        "4 | 13 | 445 | 1059 | 1234 | 7374 | 7375 | 7376 | 10013 | 17375 | 31234 => true,",
-    ] {
-        assert!(sets.iter().any(|set| listed(list, set).is_some()), "{list}");
-    }
+    // The search finds a list in the form that code gives it, and passes a number that stands alone.
+    let list = "4 | 13 | 445 | 1059 | 1234 | 7374 | 7375 | 7376 | 10013 | 17375 | 31234 => true,";
+    assert!(sets.iter().any(|set| listed(list, set).is_some()));
     for other in [
         "AND kind != 1059",
         "// kinds 4, 78, 1059 and 30078",

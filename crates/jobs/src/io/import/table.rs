@@ -33,6 +33,7 @@ enum Holds {
     Text,
     Whole,
     Time,
+    Truth,
     /// The tags: lists of lists of texts.
     Tags,
 }
@@ -57,7 +58,7 @@ const NO_TEXT: &str = "CAST(NULL AS Nullable(String))";
 const NO_NUMBER: &str = "CAST(NULL AS Nullable(UInt32))";
 
 pub(super) const RELAYS: Table = Table {
-    name: "relays",
+    name: "relay_urls",
     parquet: &[
         must("url", Holds::Text),
         may("network", Holds::Text, NO_TEXT),
@@ -66,7 +67,7 @@ pub(super) const RELAYS: Table = Table {
     ],
     columns: "url String, network String, state String, alias_of String",
     of_parquet: "toValidUTF8(ifNull(toString(url), '')), toValidUTF8(ifNull(toString(network), '')), \
-                 if(ifNull(toString(state), '') IN ('active', 'dormant', 'alias', 'blocked'), assumeNotNull(toString(state)), ''), \
+                 if(ifNull(toString(state), '') IN ('active', 'dormant', 'alias', 'excluded'), assumeNotNull(toString(state)), ''), \
                  toValidUTF8(ifNull(toString(alias_of), ''))",
     of_lines: None,
 };
@@ -178,39 +179,39 @@ pub(super) const PLACES: Table = Table {
 
 /// `second_hand`: the row came to the source with an import.
 pub(super) const CHANGES: Table = Table {
-    name: "presence_changes",
+    name: "copy_changes",
     parquet: &[
         must("id", Holds::Text),
         must("created_at", Holds::Whole),
         must("kind", Holds::Whole),
         must("url", Holds::Text),
-        must("access", Holds::Text),
+        must("with_login", Holds::Truth),
         must("noticed_at", Holds::Time),
-        may("seq", Holds::Whole, "0"),
+        may("change_number", Holds::Whole, "0"),
         may("import_id", Holds::Whole, NO_NUMBER),
     ],
     columns: concat!(
         place!(columns),
-        ", url String, access String, noticed_ms Int64, seq Nullable(UInt16), second_hand Bool"
+        ", url String, with_login Nullable(Bool), noticed_ms Int64, change_number Nullable(UInt16), second_hand Bool"
     ),
     of_parquet: concat!(
         place!(parquet),
-        ", toValidUTF8(ifNull(toString(url), '')), toValidUTF8(ifNull(toString(access), '')), \
-         ifNull(toUnixTimestamp64Milli(toDateTime64(noticed_at, 3, 'UTC')), -1), accurateCastOrNull(seq, 'UInt16'), \
+        ", toValidUTF8(ifNull(toString(url), '')), with_login, \
+         ifNull(toUnixTimestamp64Milli(toDateTime64(noticed_at, 3, 'UTC')), -1), accurateCastOrNull(change_number, 'UInt16'), \
          import_id IS NOT NULL"
     ),
     of_lines: Some(concat!(
         place!(lines),
-        ", toValidUTF8(JSONExtractString(line, 'url')), toValidUTF8(JSONExtractString(line, 'access')), \
+        ", toValidUTF8(JSONExtractString(line, 'url')), JSONExtract(line, 'with_login', 'Nullable(Bool)'), \
          ifNull(JSONExtract(line, 'noticed_ms', 'Nullable(Int64)'), -1), \
-         if(JSONHas(line, 'seq'), JSONExtract(line, 'seq', 'Nullable(UInt16)'), 0), \
+         if(JSONHas(line, 'change_number'), JSONExtract(line, 'change_number', 'Nullable(UInt16)'), 0), \
          JSONExtract(line, 'import_id', 'Nullable(UInt16)') IS NOT NULL"
     )),
 };
 
 /// The relay URLs of a folder with no table of relays.
 pub(super) const URLS: Table = Table {
-    name: "presence_changes",
+    name: "copy_changes",
     parquet: &[must("url", Holds::Text)],
     columns: "url String",
     of_parquet: "toValidUTF8(ifNull(toString(url), ''))",
@@ -239,6 +240,7 @@ impl Holds {
             Holds::Text => of == "String" || of.starts_with("FixedString("),
             Holds::Whole => whole(&of),
             Holds::Time => of.starts_with("DateTime"),
+            Holds::Truth => of == "Bool",
             Holds::Tags => {
                 let list = |of: &str| {
                     let of = of.strip_prefix("Array(")?.strip_suffix(')')?;
@@ -254,6 +256,7 @@ impl Holds {
             Holds::Text => "text",
             Holds::Whole => "whole numbers",
             Holds::Time => "times",
+            Holds::Truth => "true or false",
             Holds::Tags => "lists of lists of text",
         }
     }

@@ -4,11 +4,11 @@
 -- rows.
 WITH
   asked AS (
-    SELECT created_at, id, has_body, ins FROM day_faults
+    SELECT created_at, id, has_body, insert_day FROM day_faults
     WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}))
 SELECT has_body, day, count() AS n
 FROM (
-  SELECT 0 AS has_body, created_at, id, min(insert_day) AS day FROM presence_changes
+  SELECT 0 AS has_body, created_at, id, min(insert_day) AS day FROM copy_changes
   WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
     AND (created_at, id) IN (SELECT created_at, id FROM asked WHERE has_body = 0)
     AND (created_at, id) NOT IN (
@@ -17,15 +17,15 @@ FROM (
         AND (created_at, id) IN (SELECT created_at, id FROM asked WHERE has_body = 0))
   GROUP BY created_at, id
   UNION ALL
-  SELECT 1, created_at, id, ins AS day FROM asked
+  SELECT 1, created_at, id, insert_day AS day FROM asked
   WHERE has_body = 1
     AND (created_at, id) NOT IN (
-      SELECT created_at, id FROM presence_changes
+      SELECT created_at, id FROM copy_changes
       WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
         AND (created_at, id) IN (SELECT created_at, id FROM asked WHERE has_body = 1))
-    AND (ins, created_at, id) NOT IN (
-      SELECT ins, created_at, id FROM prune_kept
-      WHERE ins BETWEEN {d1:UInt16} AND {d2:UInt16} AND created_at BETWEEN {a:UInt64} AND {b:UInt64}
+    AND (insert_day, created_at, id) NOT IN (
+      SELECT insert_day, created_at, id FROM prune_kept
+      WHERE insert_day BETWEEN {d1:UInt16} AND {d2:UInt16} AND created_at BETWEEN {a:UInt64} AND {b:UInt64}
         AND id BETWEEN unhex({i:String}) AND unhex({j:String})
         AND (created_at, id) IN (SELECT created_at, id FROM asked WHERE has_body = 1)))
 WHERE day BETWEEN {d1:UInt16} AND {d2:UInt16}

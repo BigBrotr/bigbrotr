@@ -70,8 +70,8 @@ mod chain {
     /// What the record must hold after the epochs of `announced_needs_known_id`.
     #[derive(Default)]
     struct Model {
-        /// `(id, relay, access)` of every announcement written through a `KnownId`.
-        neg: HashSet<(String, u32, String)>,
+        /// `(id, relay, with_login)` of every announcement written through a `KnownId`.
+        neg: HashSet<(String, u32, bool)>,
         /// The announcements of ids that the map did not know: no row.
         unknown: usize,
         number: u64,
@@ -111,7 +111,7 @@ mod chain {
                 m.number += 1;
                 let n = m.number;
                 // A relay new to the writer, so that a failure of the relays step has a copy to refuse.
-                let fresh = c.new_relay || c.fault.is_some_and(|f| STEPS[f] == "relays");
+                let fresh = c.new_relay || c.fault.is_some_and(|f| STEPS[f] == "relay_urls");
                 if fresh {
                     let new = rt.block_on(relays_of(&db, &format!("epoch{n}.example.com"), 1));
                     relays.extend(new);
@@ -140,8 +140,7 @@ mod chain {
                     let relay = relays[r % relays.len()];
                     let access = if auth { Access::Auth } else { Access::Anon };
                     epoch.push_change(testkit::announced(id, 1_796_860_000_000), relay, access);
-                    m.neg
-                        .insert((id_hex(&pool[i]), relay.0, access.as_str().to_owned()));
+                    m.neg.insert((id_hex(&pool[i]), relay.0, auth));
                 }
                 testkit::seal(&mut epoch, SEAL_MS, W_MS);
                 rt.block_on(async {
@@ -160,13 +159,13 @@ mod chain {
         let m = model.borrow();
         assert_eq!(m.number, u64::from(cases), "every case ran one epoch");
         assert!(m.unknown > 0 && !m.neg.is_empty(), "both paths ran");
-        let rows: HashSet<(String, u32, String)> = rt
+        let rows: HashSet<(String, u32, bool)> = rt
             .block_on(
                 db.clickhouse()
                     .query(
-                        "SELECT hex(id), relay, toString(access) FROM presence_changes FINAL WHERE method = 'neg'",
+                        "SELECT hex(id), relay_url_id, with_login FROM copy_changes FINAL WHERE method = 'neg'",
                     )
-                    .fetch_all::<(String, u32, String)>(),
+                    .fetch_all::<(String, u32, bool)>(),
             )
             .unwrap()
             .into_iter()
@@ -177,7 +176,7 @@ mod chain {
     /// The quota of one relay (docs/spec/flow.md#path, step 6).
     const RELAY_QUOTA: u64 = 32_000_000;
 
-    /// Every partition of `events` and `presence_changes`: the two overflow partitions, then each month of 2020 to 2039
+    /// Every partition of `events` and `copy_changes`: the two overflow partitions, then each month of 2020 to 2039
     /// (docs/spec/data.md#partitions).
     fn all_months() -> Vec<u32> {
         let months: Vec<u32> = [0, 1]
@@ -191,7 +190,7 @@ mod chain {
     /// The ids of the copies of `relay` in the record.
     async fn present(db: &TempDb, relay: RelayId) -> HashSet<String> {
         db.clickhouse()
-            .query("SELECT DISTINCT hex(id) FROM presence_changes WHERE relay = ?")
+            .query("SELECT DISTINCT hex(id) FROM copy_changes WHERE relay_url_id = ?")
             .bind(relay.0)
             .fetch_all()
             .await
@@ -229,7 +228,7 @@ mod chain {
         db.clickhouse()
             .query(
                 "SELECT toUnixTimestamp64Milli(ended_at) FROM readings FINAL \
-                 WHERE relay = ? AND toUnixTimestamp64Milli(started_at) = ?",
+                 WHERE relay_url_id = ? AND toUnixTimestamp64Milli(started_at) = ?",
             )
             .bind(relay.0)
             .bind(STARTED_MS + nth)
@@ -479,7 +478,7 @@ mod chain {
 
         // The kill: the number of the cut epoch stays open until the next start.
         let mut run = Run::start_hot(&db, CLOCK0 + 60_000, COLD_QUOTA_MAX, Hot::Every).await;
-        db.revoke_insert("presence_changes").await;
+        db.revoke_insert("copy_changes").await;
         run.send(Item::Copy(
             copy(&events[2], relay, RECV0),
             Seen::New,
@@ -494,7 +493,7 @@ mod chain {
         run.crash().await;
         let cut = u64::try_from(cut).unwrap();
         assert_eq!(open_rows(&db).await, [import.clone(), collect(cut)]);
-        db.grant_insert("presence_changes").await;
+        db.grant_insert("copy_changes").await;
         let done = db.writer().await.complete_journal().await.unwrap();
         assert_eq!(done.iter().map(|d| d.epoch).collect::<Vec<_>>(), [cut]);
         assert_eq!(open_rows(&db).await, [import]);
@@ -607,7 +606,7 @@ mod chain {
             u64::try_from(sent + 1).unwrap()
         );
         assert_eq!(
-            ch_count(&db, "SELECT count() FROM presence_changes FINAL").await,
+            ch_count(&db, "SELECT count() FROM copy_changes FINAL").await,
             u64::try_from(sent + 2).unwrap()
         );
         assert_eq!(broken(&db).await, []);
@@ -693,42 +692,6 @@ mod chain {
         assert!(ack.locators_ms >= 3_000, "{ack:?}");
         assert_eq!(rows().await, [30, 10, 30, 30]);
         assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 30);
-    }
-
-    // Property: the threshold of the governor is of a partition: with 160 parts of open and 160 of restricted events in
-    // `tags` and in `id_index` it reads 160.
-    // Source of truth: docs/spec/data.md#restricted-partition, and the parts that the test made.
-    #[tokio::test]
-    async fn locator_parts_are_of_a_partition() {
-        let db = TempDb::without_fsync().await;
-        let ch = db.clickhouse();
-        for (table, columns, row) in [
-            (
-                "tags",
-                "name, value, created_at, kind, pk4, id4",
-                "'p', toString(number), number, if(number % 2 = 0, 1, 1059), 'abcd', 'abcd'",
-            ),
-            (
-                "id_index",
-                "id8, created_at, kind, pk4",
-                "toString(number), number, if(number % 2 = 0, 1, 1059), 'abcd'",
-            ),
-        ] {
-            for sql in [
-                format!("SYSTEM STOP MERGES {table}"),
-                format!(
-                    "INSERT INTO {table} ({columns}) SELECT {row} FROM numbers(320) \
-                     SETTINGS max_block_size = 1, max_insert_block_size = 1, min_insert_block_size_rows = 1, \
-                     min_insert_block_size_bytes = 0"
-                ),
-            ] {
-                ch.query(&sql).execute().await.unwrap();
-            }
-            let sizes = bigbrotr_store::disk::partitions(db.store()).await.unwrap();
-            let sizes = sizes.iter().filter(|p| p.table == table);
-            let sizes: Vec<_> = sizes.map(|p| (p.partition.as_str(), p.parts)).collect();
-            assert_eq!(sizes, [("0", 160), ("1", 160)], "{table}");
-        }
     }
 
     // Property: one relay that serves events of 242 months (the two overflow partitions included) fills cold
@@ -857,7 +820,7 @@ mod chain {
         let n = u64::try_from(sent.len()).unwrap();
         assert_eq!(present(&db, relay).await.len(), sent.len());
         assert_eq!(
-            ch_count(&db, "SELECT count() FROM presence_changes FINAL").await,
+            ch_count(&db, "SELECT count() FROM copy_changes FINAL").await,
             n
         );
         assert_eq!(ch_count(&db, "SELECT count() FROM events FINAL").await, n);
@@ -936,8 +899,7 @@ mod chain {
         run.stop().await;
     }
 
-    /// The kinds of the events of `many_months`: a regular kind and each kind of the restricted set, which is
-    /// stored at its level like any kind (docs/spec/collect.md#restricted).
+    /// The kinds of the events of `many_months`: regular ones, of messages and of application data.
     const MONTH_KINDS: [u16; 5] = [1, 4, 78, 1059, 30078];
 
     /// `n` events, event `i` in partition `months[i % 242]` and of kind `MONTH_KINDS[i % 5]`, with the partition
@@ -992,10 +954,10 @@ mod chain {
 
     // Property: one relay that sends, in one epoch, events of more than 100 partitions (101, and 1,000 events over
     // all 242) stops no chain: the epoch is acknowledged at once with W, each event and each copy is stored once,
-    // the restricted kinds among them like any kind, and the next epoch of another relay is acknowledged too.
+    // and the next epoch of another relay is acknowledged too.
     // ClickHouse refuses an insert into more than 100 partitions by default (code 252); the partition key holds at
     // most 242. Source of truth: the input list, compared by SQL with the rows FINAL; the partitions of the parts in
-    // `system.parts`; docs/spec/data.md#partitions and docs/spec/collect.md#restricted.
+    // `system.parts`; docs/spec/data.md#partitions.
     #[tokio::test]
     async fn many_months_in_one_epoch() {
         // A refused epoch is sent again for ever, so without a bound a regression hangs `cargo test` and never turns
@@ -1034,7 +996,7 @@ mod chain {
                 w1,
                 "{n}"
             );
-            for table in ["events", "presence_changes"] {
+            for table in ["events", "copy_changes"] {
                 assert_eq!(ids_of(&db, table).await, sorted_ids(&sent), "{n}: {table}");
                 assert_eq!(by_kind(&db, table).await, kinds_of(&sent), "{n}: {table}");
                 assert_eq!(
@@ -1054,7 +1016,7 @@ mod chain {
                 ch_count(
                     &db,
                     &format!(
-                        "SELECT count() FROM presence_changes FINAL WHERE relay != {} OR method != 'req'",
+                        "SELECT count() FROM copy_changes FINAL WHERE relay_url_id != {} OR method != 'req'",
                         hostile.0
                     )
                 )
@@ -1090,7 +1052,7 @@ mod chain {
                 ch_count(
                     &db,
                     &format!(
-                        "SELECT count() FROM presence_changes FINAL WHERE relay = {}",
+                        "SELECT count() FROM copy_changes FINAL WHERE relay_url_id = {}",
                         other.0
                     )
                 )
@@ -1109,7 +1071,7 @@ mod chain {
     // again: the start writes the copies of the bodies that landed, the relay serves every event again, and each
     // body keeps the insert day of its first row. Every invariant of `doctor` is 0. The cut is made by dropping the
     // parts of the months that did not land. Source of truth: the input list, compared by SQL with the rows FINAL;
-    // docs/spec/data.md#events ("`ins` of a stored id").
+    // docs/spec/data.md#events ("`insert_day` of a stored id").
     #[tokio::test]
     async fn months_together() {
         const MONTHS: usize = 4;
@@ -1139,9 +1101,9 @@ mod chain {
                 epoch
             };
             let first = epoch(number, RECV0, SEAL_MS, W_MS);
-            db.revoke_insert("presence_changes").await;
+            db.revoke_insert("copy_changes").await;
             assert!(db.writer().await.commit(&first).await.is_err(), "{at}");
-            db.grant_insert("presence_changes").await;
+            db.grant_insert("copy_changes").await;
             assert_eq!(ids_of(&db, "events").await, sorted_ids(&with(sent)), "{at}");
             let (there, lost) = sent.split_at(landed);
             for (_, month) in lost {
@@ -1154,7 +1116,7 @@ mod chain {
                 "{at}"
             );
             assert_eq!(
-                ids_of(&db, "presence_changes").await,
+                ids_of(&db, "copy_changes").await,
                 sorted_ids(before),
                 "{at}"
             );
@@ -1162,7 +1124,7 @@ mod chain {
             let mut w = db.writer().await;
             if restart {
                 w.complete_journal().await.unwrap();
-                let copies = ids_of(&db, "presence_changes").await;
+                let copies = ids_of(&db, "copy_changes").await;
                 assert_eq!(copies, sorted_ids(&with(there)), "{at}");
                 // A day later: no W covers the rows, so the relay serves each again.
                 let second = epoch(number + 1, CLOCK0 - 1_000, CLOCK0, CLOCK0);
@@ -1171,20 +1133,20 @@ mod chain {
                 w.commit(&first).await.unwrap();
             }
             let now = with(sent);
-            for table in ["events", "presence_changes"] {
+            for table in ["events", "copy_changes"] {
                 assert_eq!(ids_of(&db, table).await, sorted_ids(&now), "{at} {table}");
                 assert_eq!(by_kind(&db, table).await, kinds_of(&now), "{at} {table}");
             }
-            for (rows, ins) in [(there, day), (lost, day + u16::from(restart))] {
+            for (rows, insert_day) in [(there, day), (lost, day + u16::from(restart))] {
                 let ids: Vec<String> = rows.iter().map(|(e, _)| id_hex(e)).collect();
                 let days: Vec<u16> = db
                     .clickhouse()
-                    .query("SELECT DISTINCT ins FROM events FINAL WHERE has(?, hex(id))")
+                    .query("SELECT DISTINCT insert_day FROM events FINAL WHERE has(?, hex(id))")
                     .bind(ids)
                     .fetch_all()
                     .await
                     .unwrap();
-                let want: &[u16] = if rows.is_empty() { &[] } else { &[ins] };
+                let want: &[u16] = if rows.is_empty() { &[] } else { &[insert_day] };
                 assert_eq!(days, want, "{at}");
             }
             assert_eq!(broken(&db).await, [], "{at}");
@@ -1432,7 +1394,7 @@ mod chain {
             assert_eq!(all, i64::try_from(n).unwrap(), "{case}");
             batches = epochs;
         }
-        let ids = "SELECT uniqExact(id) FROM presence_changes";
+        let ids = "SELECT uniqExact(id) FROM copy_changes";
         assert_eq!(ch_count(&db, ids).await, n);
     }
 
@@ -1543,7 +1505,7 @@ mod chain {
         assert_eq!(
             ch_count(
                 &db,
-                "SELECT count() FROM presence_changes WHERE created_at < 1700000000"
+                "SELECT count() FROM copy_changes WHERE created_at < 1700000000"
             )
             .await,
             8_692
@@ -1672,7 +1634,7 @@ mod chain {
         assert_eq!(
             (
                 of(&db, &x, "events").await,
-                of(&db, &x, "presence_changes").await
+                of(&db, &x, "copy_changes").await
             ),
             (1, 3)
         );
@@ -1699,7 +1661,7 @@ mod chain {
         db.allow_insert_postgres("batch").await;
         w.commit(&sealed).await.unwrap();
         assert_eq!(broken(&db).await, []);
-        assert_eq!(of(&db, &y, "presence_changes").await, 0);
+        assert_eq!(of(&db, &y, "copy_changes").await, 0);
         cold.fill(&mut epoch, CLOCK0 + 4_000, false);
         testkit::seal(&mut epoch, CLOCK0 + 4_000, RECV0 + 4);
         w.commit(&epoch).await.unwrap();
@@ -1707,7 +1669,7 @@ mod chain {
         assert_eq!(
             (
                 of(&db, &y, "events").await,
-                of(&db, &y, "presence_changes").await
+                of(&db, &y, "copy_changes").await
             ),
             (1, 2)
         );
@@ -1728,7 +1690,7 @@ mod chain {
         cold.copy(&mut epoch, b, seen, permit(), hot(2));
         drop((w, cold, epoch, map));
         assert_eq!(broken(&db).await, []);
-        assert_eq!(of(&db, &z, "presence_changes").await, 0);
+        assert_eq!(of(&db, &z, "copy_changes").await, 0);
         assert_eq!(end_of(&db, r[0], 0).await, None);
         let (mut w, mut cold) = random_writer(&db).await;
         let mut epoch = testkit::epoch(6);
@@ -1747,7 +1709,7 @@ mod chain {
         assert_eq!(
             (
                 of(&db, &z, "events").await,
-                of(&db, &z, "presence_changes").await
+                of(&db, &z, "copy_changes").await
             ),
             (1, 1)
         );

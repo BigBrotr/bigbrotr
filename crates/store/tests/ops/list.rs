@@ -114,7 +114,7 @@ async fn list_reads_manifests() {
     proven(
         &target,
         &first.id,
-        &[&nov.piece, "pieces/presence_changes/202412/other"],
+        &[&nov.piece, "pieces/copy_changes/202412/other"],
     )
     .await;
     proven(&target, &second.id, &[&dec2.piece]).await;
@@ -386,7 +386,7 @@ async fn pages_of_a_target() {
         put(id).await;
     }
     for id in ["2027-01-01T0000Z", "2027-01-03T0000Z"] {
-        let path = format!("backups/{id}/postgres/relay.copy.zst");
+        let path = format!("backups/{id}/postgres/relay_url.copy.zst");
         target.put(&path, b"x".to_vec()).await.unwrap();
     }
     let (first, next) = read(2, None).await.unwrap();

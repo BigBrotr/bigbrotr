@@ -506,8 +506,8 @@ async fn database(f: &Fixture) -> TempDb {
     let db = TempDb::without_fsync().await;
     for sql in [
         "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
-        format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
-        format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
+        format!("GRANT SELECT ON {}.relay_of_url TO canon_loader", db.name()),
+        format!("SYSTEM RELOAD DICTIONARY {}.relay_of_url_now", db.name()),
     ] {
         db.clickhouse().query_raw(&sql).execute().await.unwrap();
     }
@@ -556,7 +556,7 @@ async fn database(f: &Fixture) -> TempDb {
     db.writer().await.commit(&epoch).await.unwrap();
     db.clickhouse()
         .query(&format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES {}",
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, insert_day, kind) VALUES {}",
             rows.join(", ")
         ))
         .execute()

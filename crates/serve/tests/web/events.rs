@@ -200,7 +200,7 @@ async fn events_total() {
         ("b", 3, "4102444800 + number"),
     ] {
         let events = format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT 7, unhex('{AUTHOR}'), {at}, SHA256(concat('{salt}', toString(number))), toFixedString('', 64), [], \
              '+', 1, 'full', {D} FROM numbers({n})"
         );
@@ -240,7 +240,7 @@ async fn a_refused_number_takes_no_page() {
     let whole = words().await;
     assert!(whole.contains("read for this time"), "{whole}");
     let reader = db.reader().await;
-    let sql = format!("REVOKE SELECT ON {}.relay_canon FROM {reader}", db.name());
+    let sql = format!("REVOKE SELECT ON {}.relay_of_url FROM {reader}", db.name());
     db.clickhouse().query(&sql).execute().await.unwrap();
     let left = words().await;
     assert!(

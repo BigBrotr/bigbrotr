@@ -444,7 +444,7 @@ async fn the_largest_kinds() {
     assert_eq!(q.largest_kinds(3, ANSWER).await.unwrap().kinds, []);
     let insert = |from: u32, n: u32, kind: &str| {
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT {kind}, unhex('{A1}'), {T0} + number, unhex(leftPad(lower(hex(number)), 64, '0')), \
                     unhex(repeat('00', 64)), [], '', 0, 'full', {INS} FROM numbers({from}, {n})"
         )

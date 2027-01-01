@@ -187,7 +187,7 @@ async fn other_roles(db: &TempDb, at: SystemTime, ended_h: [(&str, u64); 2]) {
         resolved_at,
         notified_at: None,
         notify_error: None,
-        reading: None,
+        last_count: None,
     };
     let mut alerts = vec![alert("BackupLate", hours(5), None, "last backup 31 h ago")];
     alerts.extend(ended_h.map(|(name, h)| alert(name, hours(h + 1), Some(hours(h)), "x")));
@@ -351,7 +351,7 @@ async fn relays_and_backup_parts() {
     // one pause that lasts, and one that has ended
     for (relay, from, to) in [(paused, 0, 7_200), (ticks[5].relay, 7_200, 3_600)] {
         let host: i32 = pg
-            .query_one("SELECT host FROM relay WHERE id = $1", &[&relay])
+            .query_one("SELECT host FROM relay_url WHERE id = $1", &[&relay])
             .await
             .unwrap()
             .get(0);
@@ -574,7 +574,7 @@ async fn an_installation_with_no_collect() {
         });
     }
     relay_status::upsert_changed(pg, now, &ticks).await.unwrap();
-    let sql = "SELECT host FROM relay WHERE id = $1";
+    let sql = "SELECT host FROM relay_url WHERE id = $1";
     let host = pg.query_one(sql, &[&ticks[2].relay]).await.unwrap().get(0);
     let end = now + Duration::from_secs(7_200);
     relay_status::pause_host(pg, host, now, end, 60)

@@ -1423,7 +1423,7 @@ fn auth_read() {
 /// Property: an `AuthReadOwn` relay refuses a `REQ` and a `NEG-OPEN` before AUTH with `auth-required:`. After AUTH it
 /// serves both, with a direct message only when its author is the key, as `AuthorOnly`. A `RefuseOpen` relay refuses a
 /// `NEG-OPEN` with an open filter with `blocked:` and serves one that names kinds. Source of truth: the corpus signed
-/// here, and docs/spec/collect.md#restricted.
+/// here.
 #[test]
 fn refused_neg() {
     let rt = runtime();

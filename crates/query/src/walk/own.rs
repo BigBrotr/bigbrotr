@@ -17,7 +17,6 @@ use super::{Item, Reads, join, unhex};
 use crate::cursor::Key;
 use crate::filter::{Filter, MAX_LIMIT, MAX_VALUES};
 use crate::live::signed;
-use crate::party::Share;
 use crate::{Publication, Query, ReadError, RowCount, Signer};
 
 /// The keys of a set of NIP-85 events in one read (start value).
@@ -160,12 +159,8 @@ impl Query {
 }
 
 impl Reads<'_> {
-    /// The keys whose own events `f` reads beside the record: those among its authors, or every one for ids alone. The
-    /// installation signs no event of a restricted kind, so a party has none of them.
+    /// The keys whose own events `f` reads beside the record: those among its authors, or every one for ids alone.
     pub(super) fn owned(&self, f: &Filter) -> Vec<[u8; 32]> {
-        if self.share != Share::Open {
-            return Vec::new();
-        }
         let is_asked = |key: &[u8; 32]| f.authors.is_empty() || f.authors.contains(&PubKey(*key));
         let keys = self.signers.iter().map(|s| s.pubkey);
         keys.filter(is_asked).collect()

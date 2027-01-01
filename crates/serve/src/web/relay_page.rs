@@ -293,7 +293,7 @@ fn head(context: &Context, doc: &RelayDoc, now_ms: i64) -> Vec<Html> {
             false => "dormant (down)",
         },
         RelayState::Alias => "alias",
-        RelayState::Blocked => "blocked by the operator of this installation",
+        RelayState::Excluded => "blocked by the operator of this installation",
     })];
     let health = relay_facts::health(doc);
     facts.push(health.unwrap_or_else(|| {
@@ -605,7 +605,7 @@ async fn not_collected(visit: &Visit, doc: &RelayDoc) -> String {
     }
     let cause = match (doc.state, doc.not_asked) {
         (RelayState::Alias, _) => "the address is another name of a relay",
-        (RelayState::Blocked, _) => "the operator of this installation blocked the relay",
+        (RelayState::Excluded, _) => "the operator of this installation blocked the relay",
         (_, Some(word @ NotAsked::NetworkOff)) => word.says(doc.network),
         (_, Some(NotAsked::Imported)) => {
             "an import brought the relay, and no check has said that it answers"

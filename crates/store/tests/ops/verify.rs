@@ -45,7 +45,7 @@ use super::restore::through;
 const OCT: u64 = 1_727_740_800;
 
 /// A record as collect writes it with 20 signed events in each of 2024-10, 2024-11 and 2024-12: three partitions of
-/// `events` and of `presence_changes`.
+/// `events` and of `copy_changes`.
 async fn seed(db: &TempDb) {
     let mut events = Vec::new();
     for month in [OCT, NOV, DEC] {
@@ -211,7 +211,7 @@ async fn verify_order() {
     let second = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
     let m2 = manifest(&target, &second.id).await;
     let pairs = |month: &str| {
-        ["events", "presence_changes"]
+        ["events", "copy_changes"]
             .map(|t| (t.to_owned(), month.to_owned()))
             .into()
     };
@@ -265,7 +265,7 @@ async fn every_partition_gets_a_turn() {
     let all = done(&db, &collect, &target, None, Scope::All).await;
     assert!(all.ok, "{all:?}");
     let order = proven(&all);
-    let month = ("presence_changes".to_owned(), "202411".to_owned());
+    let month = ("copy_changes".to_owned(), "202411".to_owned());
     let place = order.iter().position(|p| *p == month).unwrap();
     let before = &order[..place];
     assert!(!before.is_empty(), "{order:?}");
@@ -751,7 +751,7 @@ async fn verify_fails_on_each_damage() {
     let base = inc.chain[0].clone();
     let oct = entry(&m, "events", "202410").clone();
     let data = data_file(&target, &oct.piece).await;
-    let relay = format!("backups/{}/postgres/relay.copy.zst", second.id);
+    let relay = format!("backups/{}/postgres/relay_url.copy.zst", second.id);
 
     type Damage = Box<dyn FnOnce(&mut Vec<u8>)>;
     let cases: Vec<(&str, String, Option<Damage>, &str, &str)> = vec![
@@ -829,7 +829,7 @@ async fn verify_fails_on_each_damage() {
             "file: ",
         ),
         (
-            "pg:relay",
+            "pg:relay_url",
             relay.clone(),
             Some(Box::new(|b: &mut Vec<u8>| b.push(0))),
             "",
@@ -844,13 +844,13 @@ async fn verify_fails_on_each_damage() {
         }
         let doc = done(&db, &collect, &target, Some(&second.id), Scope::All).await;
         assert!(!doc.ok, "{path}");
-        if table == "pg:relay" {
-            // `relay` fails its BLAKE3 and loads nothing; the one table with rows whose foreign key names `relay`
+        if table == "pg:relay_url" {
+            // `relay_url` fails its BLAKE3 and loads nothing; the one table with rows whose foreign key names `relay_url`
             // (docs/spec/data.md#postgresql) fails with it, as a restore of this backup would:
             // `relay_state_log`, which holds the entry of each listed URL (reason `listed`, docs/spec/data.md#relays).
             let bad: Vec<_> = doc.postgres.iter().filter(|p| !p.ok).collect();
             let names: Vec<&str> = bad.iter().map(|p| p.table.as_str()).collect();
-            assert_eq!(names, ["relay", "relay_state_log"], "{path}: {doc:?}");
+            assert_eq!(names, ["relay_url", "relay_state_log"], "{path}: {doc:?}");
             assert!(bad.iter().all(|p| p.loaded.is_none()), "{bad:?}");
             assert!(
                 bad[0].detail.as_deref().unwrap().starts_with(step),
@@ -1796,8 +1796,8 @@ async fn verify_all_goes_on() {
     insert(&db, NOV, 3, 10).await;
     let backup = run(db.store(), &target, plan(start())).await.unwrap();
     let mut m = manifest(&target, &backup.id).await;
-    // The five partitions of the box: the months of `events` and `presence_changes`, and one more.
-    let of_events = |t: &str| t == "events" || t == "presence_changes";
+    // The five partitions of the box: the months of `events` and `copy_changes`, and one more.
+    let of_events = |t: &str| t == "events" || t == "copy_changes";
     let one = m.tables.iter().position(|e| !of_events(&e.table)).unwrap();
     let mut i = 0;
     m.tables.retain(|e| {

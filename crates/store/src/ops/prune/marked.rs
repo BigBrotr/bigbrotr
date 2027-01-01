@@ -98,7 +98,7 @@ impl Marks {
                 progress: Some(0),
             });
         }
-        if deletion.done_ins <= 0 {
+        if deletion.done_insert_day <= 0 {
             return Ok(None);
         }
         let requests: Vec<(u8, u64)> = bulk::limited(store.clickhouse())
@@ -111,14 +111,14 @@ impl Marks {
             .map_err(ch_error("count the requests to delete"))?;
         let own = own_events::signers(pg).await?;
         Ok(Some(Marks {
-            day: deletion.done_ins,
+            day: deletion.done_insert_day,
             own: own.iter().map(|signer| signer.pubkey).collect(),
             slices: slices(&requests, MOST_REQUESTS),
         }))
     }
 
     /// The marked events of the authors `slice` that are not lowered to `to` yet, each once with its key, its level and
-    /// the first of its reasons. The marks are those of the view `bb.event`, at the end of the day `day`.
+    /// the first of its reasons. The marks are those of the view `bb.events`, at the end of the day `day`.
     fn select(&self, (lowest, highest): (u8, u8), to: Poorer) -> String {
         let authors = |column: &str| {
             format!(
@@ -149,7 +149,7 @@ impl Marks {
                  arrayFirst(t -> t[1] = 'expiration', tags)[2] AS expiration, \
                  match(expiration, '^0*[1-9][0-9]{{0,18}}$') AND toUInt64OrZero(expiration) < {end} AS is_expired \
                FROM events FINAL \
-               WHERE {pubkey} AND kind NOT IN {REQUESTS} AND ins <= {day} AND NOT (lowered = 1 AND level <= '{to}')) AS e \
+               WHERE {pubkey} AND kind NOT IN {REQUESTS} AND insert_day <= {day} AND NOT (lowered = 1 AND level <= '{to}')) AS e \
              LEFT ANY JOIN (SELECT target, author, true AS is_named FROM deletion WHERE tk = 'e' AND {author}) AS n \
                ON n.target = e.target AND n.author = e.pubkey \
              LEFT ANY JOIN (SELECT target, author, max(del_ca) AS until FROM deletion \

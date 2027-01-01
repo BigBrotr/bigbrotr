@@ -6,10 +6,9 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use bigbrotr_core::doc::{CountBasis, CountGroup, DayCount, GroupBy, KindCount};
-use bigbrotr_core::kinds::RESTRICTED;
 
 use super::estimate::sum;
-use super::{FINAL, Id, Reads, SET, Source, Start, between, fix, now_s, one_of};
+use super::{FINAL, Id, Reads, SET, Source, Start, between, fix, now_s};
 use crate::error::{date, first_of_month};
 use crate::filter::Filter;
 use crate::plan::{self, Path, Table};
@@ -251,21 +250,6 @@ impl Reads<'_> {
             },
             plan: self.plan,
         })
-    }
-
-    /// The number of the events of the restricted kinds, by the start of the key of `events`: `by_time` would be read whole
-    /// for them.
-    pub(crate) async fn restricted(self) -> Result<u64, ReadError> {
-        let f = Filter {
-            kinds: RESTRICTED.map(|kind| kind.0).to_vec(),
-            ..Filter::default()
-        };
-        let sql = format!(
-            "SELECT count() FROM bigbrotr.events FINAL WHERE {} {}",
-            one_of("kind", &f.kinds),
-            self.q.settings(FINAL)
-        );
-        Ok(self.fetch::<u64>(&sql, &f).await?.into_iter().sum())
     }
 
     /// The number of the distinct events of `f`, up to `most`: a number for a person beside a list. A filter with more of

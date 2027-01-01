@@ -1,5 +1,5 @@
 //! One relay (docs/spec/api.md#res-relay): the registry row and the status row of collect from PostgreSQL, the
-//! aliases from the relay map, the readings from `bb.reading`, and the census evidence of `evidence`.
+//! aliases from the relay map, the readings from `bb.readings`, and the census evidence of `evidence`.
 //! An alias address has no measurements: it is never contacted.
 
 use std::collections::BTreeMap;
@@ -321,7 +321,7 @@ fn pace(
     lines: &[evidence::Line],
     (host_active, delivers): (u64, bool),
 ) -> Result<Option<Pace>, LookupError> {
-    if matches!(r.state, RelayState::Alias | RelayState::Blocked)
+    if matches!(r.state, RelayState::Alias | RelayState::Excluded)
         || !collect.holds(&r.url, r.network.as_str())
     {
         return Ok(None);
@@ -418,7 +418,7 @@ async fn census_alerts(
              FROM (SELECT at, doc, doc_norm, \
                      lagInFrame(doc_norm) OVER (ORDER BY at ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS before \
                    FROM checks \
-                   WHERE type = 'nip11' AND host = ? AND relay = ? AND method < ? AND doc IS NOT NULL) \
+                   WHERE type = 'nip11' AND host = ? AND relay_url_id = ? AND written_by < ? AND doc IS NOT NULL) \
              WHERE doc_norm != before ORDER BY at DESC LIMIT 1",
         )
         .bind(host)
@@ -543,14 +543,14 @@ async fn asked(store: &Store, r: &Registered, now_ms: i64) -> Result<Option<Aske
     }))
 }
 
-/// The addresses that the relay map counts under `url`, in URL order, from the registry and the map alone (`bb.relay` finds
+/// The addresses that the relay map counts under `url`, in URL order, from the registry and the map alone (`bb.relay_urls` finds
 /// the state and the NIP-11 document of every relay first).
 async fn aliases(reads: &Reads<'_>, url: &str) -> Result<Vec<String>, Error> {
     reads
         .query(
-            "SELECT DISTINCT url FROM bigbrotr.relays WHERE url != ? \
-               AND dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) \
-                 IN (SELECT id FROM bigbrotr.relays WHERE url = ?) ORDER BY url",
+            "SELECT DISTINCT url FROM bigbrotr.relay_urls WHERE url != ? \
+               AND dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(id), id) \
+                 IN (SELECT id FROM bigbrotr.relay_urls WHERE url = ?) ORDER BY url",
         )
         .bind(url)
         .bind(url)
@@ -608,14 +608,14 @@ impl Readings {
         let login = "'auth-required', 'restricted', 'http-401'";
         reads
             .query(&format!(
-                "SELECT sumIf(received, {day}) AS last_24h, sum(received) AS total, \
-                   sum(arraySum(mapValues(rejected))) AS rejected, sum(unserved) AS unserved, \
+                "SELECT sumIf(events_received, {day}) AS last_24h, sum(events_received) AS total, \
+                   sum(arraySum(mapValues(events_rejected))) AS rejected, sum(ids_not_given) AS unserved, \
                    {} AS login_7d, {} AS rate_7d, {} AS payment_7d, {} AS blocked_7d, \
-                   toUnixTimestamp64Milli(maxIf(started_at, method = 'live')) AS live_ms, \
-                   argMaxIf(access = 'auth', started_at, method = 'live') AS admitted, \
+                   toUnixTimestamp64Milli(maxIf(started_at, looks_at = 'live')) AS live_ms, \
+                   argMaxIf(with_login, started_at, looks_at = 'live') AS admitted, \
                    toUnixTimestamp64Milli(maxIf(ended_at, outcome = 'refused' AND reason IN ({login}))) AS login_ms, \
-                   toUnixTimestamp64Milli(maxIf(ended_at, received > 0 OR outcome = 'complete')) AS gave_ms \
-                 FROM bb.reading WHERE relay_id = ?",
+                   toUnixTimestamp64Milli(maxIf(ended_at, events_received > 0 OR outcome = 'complete')) AS gave_ms \
+                 FROM bb.readings WHERE relay_url_id = ?",
                 refused(login),
                 refused("'rate-limited', 'http-429', 'http-503'"),
                 refused("'payment-required', 'http-402'"),

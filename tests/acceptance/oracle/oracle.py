@@ -981,7 +981,7 @@ def judge_relay(rounds, rows, start, want=None):
         nxt = {}
         for b in branches.values():
             st = b[0]
-            if st in ("alias", "blocked"):
+            if st in ("alias", "excluded"):
                 nxt[b] = b
                 continue
             cur, own = [b], False
@@ -1209,7 +1209,7 @@ def check_states(opt):
     for relay, entries, rows in side_by_side(entries_of, rows_of_relay):
         if not entries:
             # Checks rows in the run and no relay_state_log row at all: a new relay that wrote no row.
-            if states.get(relay) in ("alias", "blocked") or not any(start <= f["at"] < end for f in rows):
+            if states.get(relay) in ("alias", "excluded") or not any(start <= f["at"] < end for f in rows):
                 continue
             s0 = start_state("active", "unknown", "", since=start)
             judged += 1
@@ -1524,7 +1524,7 @@ def self_test():
     assert jr(rds[4:5], b503, "up", "answered", 0, None) == [(5, "up", "failed")], "503 after 7 days: failed"
     # Rows with no round: only a user transition, a validation or an alias test leaves the relay out.
     assert no_round_row((0, "waiting", "active", "unknown", "", "validated", 0))
-    assert no_round_row((0, "active", "blocked", "unknown", "", "relay-block", 0))
+    assert no_round_row((0, "active", "excluded", "unknown", "", "relay-block", 0))
     for why in NO_ROUND_REASONS + ("import:12",):
         assert no_round_row((0, "active", "active", "unknown", "", why, 0)), why
     for why in ("relay-add", "relay-other", "import:", "import:x", "Validated", "round", "down-7d", "refused-30d", ""):
@@ -1610,7 +1610,7 @@ def self_test():
     r = judge_log(rk, set(), [old, (300100, "active", "active", "down", "failed", "round", 1), alias], rws, 0, hz)
     assert r["want"] == [(1, "active", "down", "failed", "")], r
     # Blocked, then unblocked in the run: the next answered round writes up, with or without the old outcome.
-    blk = [old, (100000, "active", "blocked", "", "", "relay-block", 0), (320000, "blocked", "active", "unknown", "", "relay-unblock", 0)]
+    blk = [old, (100000, "active", "excluded", "", "", "relay-block", 0), (320000, "excluded", "active", "unknown", "", "relay-unblock", 0)]
     r = judge_log(rk, set(), blk + [(1200100, "active", "active", "up", "answered", "round", 4)], ans(910000, 4), 0, hz)
     assert r["want"] is None and r["given"] == 2, r
     # No row before RUN_START and a round row first: it starts as a new relay (active, unknown).

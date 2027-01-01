@@ -4,7 +4,7 @@
 INSERT INTO relay_urls_slice
 SELECT t[2] AS url, '' AS canonical
 FROM events ARRAY JOIN tags AS t
-WHERE kind = 10002 AND ins BETWEEN {d1:UInt16} AND {d2:UInt16}
+WHERE kind = 10002 AND insert_day BETWEEN {d1:UInt16} AND {d2:UInt16}
   AND (kind, pubkey, created_at, id) IN (
     SELECT kind, author, created_at, id FROM list_versions
     WHERE kind = 10002 AND now = 1 AND tags_known = 1 AND author BETWEEN unhex({p:String}) AND unhex({q:String}))

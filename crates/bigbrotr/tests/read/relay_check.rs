@@ -51,9 +51,9 @@ async fn well_known(env: &mut [(&'static str, String)]) -> (String, Handle) {
 /// `n` of the 12 connections that an hour gives relay `relay` are used now, and none comes back in the next 4 min.
 async fn used(db: &TempDb, relay: u32, n: u32) {
     let sql = format!(
-        "INSERT INTO relay_status (relay, at, socket, attempts, conns_full) \
+        "INSERT INTO relay_status (relay_url_id, at, socket, attempts, conns_full) \
          VALUES ({relay}, now(), 'connected', 0, now() + {n} * interval '5 minutes' - interval '30 seconds') \
-         ON CONFLICT (relay) DO UPDATE SET conns_full = excluded.conns_full"
+         ON CONFLICT (relay_url_id) DO UPDATE SET conns_full = excluded.conns_full"
     );
     record::pg(db, &sql).await;
 }
@@ -97,7 +97,7 @@ async fn check(relay: &str, env: &[(&'static str, String)], exit: i32) -> Value 
 async fn row(db: &TempDb, relay: i32) -> Value {
     db.postgres()
         .query_one(
-            "SELECT to_jsonb(s)::text FROM relay_status s WHERE relay = $1",
+            "SELECT to_jsonb(s)::text FROM relay_status s WHERE relay_url_id = $1",
             &[&relay],
         )
         .await
@@ -280,7 +280,7 @@ async fn check_prints_not_stores() {
 
 // Property: a relay that answers every broad filter with an empty EOSE and serves ids is flagged: with a known id of
 // the relay itself, and on a database with no sighting of it and ids held elsewhere, where it is no relay of the
-// registry; with no id to ask the flag is null, and an imported or restricted id is none. Source of truth: the replay
+// registry; with no id to ask the flag is null, and an imported id is none. Source of truth: the replay
 // mode `EmptyAnswer` with its corpus, the sightings written here, and the ids of the `REQ`s that the relay parsed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn broad_filters_flag() {
@@ -313,12 +313,8 @@ async fn broad_filters_flag() {
         (&doc["class"], &doc["broad_filters_refused"]),
         (&json!("live"), &Value::Null)
     );
-    // A restricted kind is no id to ask. The connections of the relay for an hour are not enough for three checks.
+    // The connections of the relay for an hour are not enough for two checks.
     let rested = || record::pg(&db, "UPDATE relay_status SET conns_full = NULL");
-    rested().await;
-    record::change(&db, &seen(1, 1059), 7, record::now_ms()).await;
-    let doc = check("7", &env, 0).await;
-    assert_eq!(doc["broad_filters_refused"], Value::Null, "{doc}");
     rested().await;
     record::change(&db, &seen(0, 1), 7, record::now_ms()).await;
     let doc = check("7", &env, 0).await;
@@ -360,7 +356,7 @@ async fn the_well_known_relays_keep_their_connections() {
     let relays = [
         R::active(1, &known, 1, "up"),
         state(2, "dormant"),
-        state(3, "blocked"),
+        state(3, "excluded"),
         state(4, "active"),
     ];
     let (_, names) = env.iter_mut().find(|(k, _)| *k == "BB_TEST_HOSTS").unwrap();
@@ -382,7 +378,7 @@ async fn the_well_known_relays_keep_their_connections() {
         used(&db, 1, spent).await;
         record::pg(
             &db,
-            "UPDATE relay_status SET conns_full = NULL WHERE relay > 1",
+            "UPDATE relay_status SET conns_full = NULL WHERE relay_url_id > 1",
         )
         .await;
         let before = asked.counters(0).upgrades.len();
@@ -593,7 +589,7 @@ async fn writes_without_collect() {
     record::registry(&db, &[R::active(7, &url, 1, "up")], record::now_ms()).await;
     record::pg(
         &db,
-        "INSERT INTO relay_status (relay, at, socket, attempts, probed_at, auth_required, \
+        "INSERT INTO relay_status (relay_url_id, at, socket, attempts, probed_at, auth_required, \
            broad_filters_refused, outcome, outcome_at, wanted, last_error, seen_on_no_other) \
          VALUES (7, '2026-01-01Z', 'backoff', 4, '2026-01-01Z', true, true, 'failed', \
            '2026-01-01Z', 12, 'timeout', 0.5)",
@@ -610,7 +606,7 @@ async fn writes_without_collect() {
     let probed: i64 = db
         .postgres()
         .query_one(
-            "SELECT floor(extract(epoch FROM probed_at) * 1000)::bigint FROM relay_status WHERE relay = 7",
+            "SELECT floor(extract(epoch FROM probed_at) * 1000)::bigint FROM relay_status WHERE relay_url_id = 7",
             &[],
         )
         .await
@@ -709,7 +705,7 @@ async fn no_write_while_collect_uses() {
         (&json!("paged"), &json!(true))
     );
     assert_eq!(takes().await, "all");
-    record::pg(&db, "UPDATE relay_status SET history_filter = NULL; UPDATE relay SET state = 'blocked', health = 'unknown'").await;
+    record::pg(&db, "UPDATE relay_status SET history_filter = NULL; UPDATE relay_url SET state = 'excluded', health = 'unknown'").await;
     for env in [&listed, &discovered] {
         rested().await;
         let doc = check("7", env, 0).await;

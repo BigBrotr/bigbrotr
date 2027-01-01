@@ -45,7 +45,7 @@ fn row(n: u32, s: i64) -> String {
 async fn stored(db: &TempDb) -> Vec<String> {
     db.clickhouse()
         .query(
-            "SELECT concat(toString(relay), '|', url, '|', toString(reference), '|', \
+            "SELECT concat(toString(relay_url_id), '|', url, '|', toString(reference), '|', \
                toString(toUnixTimestamp64Milli(at)), '|', toString(step), '|', ifNull(toString(catch_all), '-'), '|', \
                ifNull(lower(hex(doc_norm_relay)), '-'), ',', ifNull(lower(hex(doc_norm_ref)), '-'), '|', \
                toString(n_relay), ',', toString(n_ref), '|', toString(overlap), '|', access_relay, ',', access_ref, \
@@ -347,7 +347,7 @@ async fn ten_thousand_a_round() {
         .await
         .unwrap();
     pg.execute(
-        "INSERT INTO alias_journal (test) SELECT jsonb_build_object('relay', 0, 'url', 'wss://many.test/' || n, \
+        "INSERT INTO alias_journal (test) SELECT jsonb_build_object('relay_url_id', 0, 'url', 'wss://many.test/' || n, \
            'reference', 1, 'at', $1::bigint + n, 'method', 'live-v1', 'step', 3, 'catch_all', null, \
            'doc_norm_relay', null, 'doc_norm_ref', null, 'n_relay', 0, 'n_ref', 0, 'overlap', 0.5, \
            'access_relay', '', 'access_ref', '', 'verdict', 3) FROM generate_series(1, 10007) AS n",
@@ -426,7 +426,7 @@ async fn the_next_census_stops_the_insert() {
     let lock = census.census_lock().await.unwrap();
     lock.alias_tests(&[test(1, 1), test(2, 2)]).await.unwrap();
     ch.query(
-        "CREATE MATERIALIZED VIEW held ENGINE = Null AS SELECT relay FROM alias_tests CROSS JOIN \
+        "CREATE MATERIALIZED VIEW held ENGINE = Null AS SELECT relay_url_id FROM alias_tests CROSS JOIN \
          (SELECT count() FROM numbers(1000000) WHERE sleepEachRow(0.001) = 0 SETTINGS max_block_size = 100) AS slept",
     )
     .execute()

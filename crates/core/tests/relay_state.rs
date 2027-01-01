@@ -420,7 +420,7 @@ fn transition_table() {
     }
 
     // An alias or blocked relay is never judged.
-    for state in [RelayState::Alias, RelayState::Blocked] {
+    for state in [RelayState::Alias, RelayState::Excluded] {
         let r = Relay {
             state,
             ..Relay::validated(T0)
@@ -739,11 +739,11 @@ fn says(r: &Relay, checks: &[Round]) -> String {
 
 /// A relay that nothing asks has one word for it, and no sentence that speaks of its answers, whatever an old row says of
 /// its health: brought by an import and never checked, or on a network that `[collect] networks` does not hold. A failed
-/// round, a turn of the network or `relay unblock` ends the first; an alias and a blocked relay keep their own
+/// round, a turn of the network or `relay unblock` ends the first; an alias and an excluded relay keep their own
 /// sentence. Source of truth: docs/spec/census.md#sentence.
 #[test]
 fn not_asked_has_one_word() {
-    use RelayState::{Active, Alias, Blocked, Dormant};
+    use RelayState::{Active, Alias, Dormant, Excluded};
     let (import, off) = (Some(NotAsked::Imported), Some(NotAsked::NetworkOff));
     let cases = [
         (Dormant, "import:3", true, false, import),
@@ -758,7 +758,7 @@ fn not_asked_has_one_word() {
         (Active, "validated", false, false, off),
         (Active, "validated", false, true, off),
         (Alias, "import:3", false, false, None),
-        (Blocked, "import:3", false, false, None),
+        (Excluded, "import:3", false, false, None),
     ];
     for (state, reason, is_on, was_asked, want) in cases {
         let not_asked = NotAsked::of(state, is_on, is_imported(reason) && !was_asked);
@@ -851,7 +851,7 @@ fn three_words() {
         (RelayState::Active, "not known yet"),
         (RelayState::Dormant, silent),
         (RelayState::Alias, "it is a copy of wss://real.example"),
-        (RelayState::Blocked, "you blocked it"),
+        (RelayState::Excluded, "you blocked it"),
     ] {
         assert_eq!(says(&of(state), &[first]), said);
     }
@@ -1274,7 +1274,7 @@ fn table_outcome(a: &Attempt) -> Option<Outcome> {
 /// `unknown`; a slice with a `live` row and no other round is one answered round; a slice stored `unknown` is one
 /// unknown round when it holds a row of the relay. An `alias` or `blocked` relay has none.
 fn table_rounds(relay: &Relay, slices: &[Slice]) -> Vec<Vec<Outcome>> {
-    let judged = !matches!(relay.state, RelayState::Alias | RelayState::Blocked);
+    let judged = !matches!(relay.state, RelayState::Alias | RelayState::Excluded);
     let mut last_answered = relay.last_answered_ms;
     let mut collect_run = relay.collect_failed_run;
     let mut out = Vec::new();

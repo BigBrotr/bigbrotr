@@ -120,7 +120,7 @@ async fn resolve_over_http() {
     let db = world().await;
     // the id of the event 1 is also the key of the author of one event
     let sql = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES \
          (1, unhex('{}'), 1795824000, unhex(repeat('ee', 32)), unhex(repeat('00', 64)), [], 'x', 1, 'full', {D})",
         id(1)
     );

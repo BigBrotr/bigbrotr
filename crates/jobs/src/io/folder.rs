@@ -303,7 +303,7 @@ const KIND: Column = col("kind", "USMALLINT", "Event kind.");
 const RELAY: Column = col(
     "relay",
     "VARCHAR",
-    "The canonical relay: the URL itself, or the relay it is an alias of (relay map).",
+    "The relay, by its main URL (relay map): the URL itself, or the one it is an alias of.",
 );
 const INSERT_DAY: Column = col(
     "insert_day",
@@ -313,22 +313,22 @@ const INSERT_DAY: Column = col(
 const URL: Column = col(
     "url",
     "VARCHAR",
-    "The address that was read: each address of a relay has rows of its own.",
+    "The URL that was read: each URL of a relay has rows of its own.",
 );
-const SEQ: Column = col(
-    "seq",
+const CHANGE_NUMBER: Column = col(
+    "change_number",
     "USMALLINT",
-    "0: the event appeared at the address; each change after it adds one, so an odd one says that it vanished.",
+    "0: the event was found at the URL; each change after it adds one, so of an odd one it was not found any more.",
 );
 const METHOD: Column = col(
     "method",
     "VARCHAR",
-    "How it was noticed: live as it came, req by a reading, neg announced by NIP-77 and not served, import by an import.",
+    "How it was noticed: live as it came, req by a reading, neg by its id in a list of the relay (NIP-77) with no event given, import by an import.",
 );
-const ACCESS: Column = col(
-    "access",
-    "VARCHAR",
-    "anon, or auth: noticed after a login (NIP-42).",
+const WITH_LOGIN: Column = col(
+    "with_login",
+    "BOOLEAN",
+    "Whether it was noticed after a login (NIP-42).",
 );
 const IMPORT_ID: Column = col(
     "import_id",
@@ -405,11 +405,11 @@ const EVENT_LINE: &[Column] = &[
 /// The tables of a folder, in the order in which `export` writes them.
 pub const TABLES: [Table; 6] = [
     Table {
-        name: "relays",
+        name: "relay_urls",
         what: "One row per relay URL of the registry, with its state at the cut.",
         monthly: false,
         parquet: &[
-            col("relay_id", "UINTEGER", "Registry number of the URL."),
+            col("relay_url_id", "UINTEGER", "The number of the URL."),
             col("url", "VARCHAR", "The URL: canonical form with its path."),
             RELAY,
             col(
@@ -420,7 +420,7 @@ pub const TABLES: [Table; 6] = [
             col(
                 "state",
                 "VARCHAR",
-                "active, dormant, alias or blocked; NULL when the URL has no state yet.",
+                "active, dormant, alias or excluded; NULL when the URL has no state yet.",
             ),
             col(
                 "state_reason",
@@ -440,7 +440,7 @@ pub const TABLES: [Table; 6] = [
             col(
                 "alias_of",
                 "VARCHAR",
-                "The canonical relay of the target when state = alias, else NULL.",
+                "The relay of the target when state = alias, by its main URL, else NULL.",
             ),
             col(
                 "discovered_at",
@@ -473,7 +473,7 @@ pub const TABLES: [Table; 6] = [
         monthly: false,
         parquet: &[
             URL,
-            col("relay_id", "UINTEGER", "Registry number of the address."),
+            col("relay_url_id", "UINTEGER", "The number of the URL."),
             col(
                 "started_at",
                 "TIMESTAMP WITH TIME ZONE",
@@ -485,15 +485,14 @@ pub const TABLES: [Table; 6] = [
                 "When it ended, or the last time that it was written while it went on.",
             ),
             col(
-                "method",
+                "looks_at",
                 "VARCHAR",
-                "live: it heard what came from started_at to ended_at; req: the past, in pages; neg: the past, its ids \
-                 compared by NIP-77.",
+                "live: it heard what came from started_at to ended_at; past: it asked for a time of created_at.",
             ),
             col(
-                "access",
-                "VARCHAR",
-                "anon, or auth: after a login (NIP-42).",
+                "with_login",
+                "BOOLEAN",
+                "Whether it was done after a login (NIP-42).",
             ),
             col(
                 "kinds",
@@ -501,20 +500,26 @@ pub const TABLES: [Table; 6] = [
                 "The kinds that were asked, as runs (first, last), both included.",
             ),
             col(
-                "t_from",
+                "created_from",
                 "UBIGINT",
-                "req, neg: start of the created_at that was asked, included, Unix seconds; NULL for live.",
+                "past: start of the created_at that was asked, included, Unix seconds; NULL for live.",
             ),
-            col("t_to", "UBIGINT", "req, neg: its end, excluded."),
+            col("created_to", "UBIGINT", "past: its end, excluded."),
             col(
-                "reached",
+                "read_back_to",
                 "UBIGINT",
-                "req, neg: all from here up to t_to was read but the seconds of unread, and nothing below it.",
+                "past: all from here up to created_to was read but the seconds of incomplete_created_at, and nothing \
+                 below it.",
             ),
             col(
-                "unread",
+                "incomplete_created_at",
                 "UBIGINT[]",
                 "Seconds with more events than the relay shows in an answer: of these the reading says nothing.",
+            ),
+            col(
+                "listed",
+                "UINTEGER",
+                "How many ids the relay listed (NIP-77); NULL: it gave no list; 0: its lists were empty.",
             ),
             col(
                 "outcome",
@@ -526,28 +531,34 @@ pub const TABLES: [Table; 6] = [
                 "VARCHAR",
                 "Why it is not complete: a word of NIP-01 that the relay sent, or one of the installation; else NULL.",
             ),
-            col("received", "UBIGINT", "Events of the answers."),
+            col("events_received", "UBIGINT", "Events of the answers."),
             col(
-                "compared",
+                "copies_compared",
                 "UBIGINT",
-                "Copies known before that it judged: still there, or vanished.",
+                "Copies known before of which it says whether they are still found.",
             ),
             col(
-                "rejected",
+                "events_rejected",
                 "MAP(VARCHAR, UINTEGER)",
                 "Events that were not stored, by reason.",
             ),
             col(
-                "unserved",
+                "ids_not_given",
                 "UINTEGER",
-                "Announced by NIP-77, asked for, and not served.",
+                "Listed by NIP-77, asked for, and not given.",
             ),
             col(
-                "served_by_id",
+                "events_given_by_id",
                 "UINTEGER",
-                "Not in the answers, and served when asked by id.",
+                "Not in the answers, and given when asked by id.",
             ),
-            col("bytes", "UBIGINT", "Bytes received."),
+            col(
+                "copies_unanswered",
+                "UINTEGER",
+                "Copies known before that did not come, and the relay gave no answer when it was asked for them by id: \
+                 nothing changes for them.",
+            ),
+            col("bytes_received", "UBIGINT", "Bytes received."),
         ],
         jsonl: None,
     },
@@ -570,7 +581,7 @@ pub const TABLES: [Table; 6] = [
             col(
                 "relay",
                 "VARCHAR",
-                "The canonical relay of the URL; NULL for a check of the host.",
+                "The relay of the URL, by its main URL; NULL for a check of the host.",
             ),
             col(
                 "checked_at",
@@ -589,9 +600,9 @@ pub const TABLES: [Table; 6] = [
             ),
             col("monitor", "USMALLINT", "Vantage id of the census."),
             col(
-                "method",
+                "written_by",
                 "UTINYINT",
-                "Version of the check: from 1 for the census, from 128 for collect.",
+                "The part that wrote it, by its version: from 1 the census, from 128 collect.",
             ),
             col("status", "VARCHAR", "ok, fail, skip or unknown."),
             col(
@@ -737,9 +748,9 @@ pub const TABLES: [Table; 6] = [
         jsonl: Some(EVENT_LINE),
     },
     Table {
-        name: "presence_changes",
-        what: "One row for each time that an event appeared at an address of a relay or vanished from it, by how that \
-               was noticed.",
+        name: "copy_changes",
+        what: "One row for each time that a copy, one event at one URL of a relay, was found, not found any more, or \
+               found again, by how that was noticed.",
         monthly: true,
         parquet: &[
             ID,
@@ -747,9 +758,9 @@ pub const TABLES: [Table; 6] = [
             KIND,
             URL,
             RELAY,
-            SEQ,
+            CHANGE_NUMBER,
             METHOD,
-            ACCESS,
+            WITH_LOGIN,
             IMPORT_ID,
             col(
                 "noticed_at",
@@ -764,9 +775,9 @@ pub const TABLES: [Table; 6] = [
             KIND,
             URL,
             RELAY,
-            SEQ,
+            CHANGE_NUMBER,
             METHOD,
-            ACCESS,
+            WITH_LOGIN,
             IMPORT_ID,
             col(
                 "noticed_ms",
@@ -890,7 +901,7 @@ pub const GRAPH: [Table; 4] = [
             col(
                 "first_created_at",
                 "UBIGINT",
-                "Smallest created_at of the events of the key, those of the restricted kinds and of the kinds that one-time keys sign left out; NULL when no other is stored.",
+                "Smallest created_at of the events of the key, those of the kinds that one-time keys sign left out; NULL when no other is stored.",
             ),
             col("run", "UINTEGER", "The run (rank_runs.run)."),
         ],

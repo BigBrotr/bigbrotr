@@ -1,6 +1,9 @@
 //! How a reading of a relay ended, whole or before its end and why, and what it proves. One list of reasons for net, which
 //! meets them, the store, which writes them, and the pages, which show them.
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
 use crate::policy::KindRuns;
 use crate::refusal::Closed;
 use crate::{Kind, Window};
@@ -73,22 +76,34 @@ impl Reason {
             Reason::NoAnswer => "no-answer",
             Reason::GaveNothing => "gave-nothing",
             Reason::BadEvents => "bad-events",
-            Reason::TurnOver => "turn-over",
-            Reason::Stopped => "stopped",
-            Reason::Paused => "paused",
-            Reason::Lost => "lost",
+            Reason::TurnOver => "turn-ended",
+            Reason::Stopped => "program-stopped",
+            Reason::Paused => "our-limit",
+            Reason::Lost => "lost-in-restore",
         };
         word.to_owned()
     }
 }
 
 /// What a reading of a relay looks at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
 pub enum LooksAt {
     /// What comes between its start and its end.
     Live,
     /// The events of a `created_at` that it asks.
     Past,
+}
+
+impl LooksAt {
+    pub const ALL: [LooksAt; 2] = [LooksAt::Live, LooksAt::Past];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LooksAt::Live => "live",
+            LooksAt::Past => "past",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

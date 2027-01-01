@@ -54,7 +54,7 @@ const READS: u64 = 1_000_000_000;
 /// The phase that looks for the events with no copy: each gets one on the relay of the import.
 const NO_RELAY: &str = "no relay";
 /// The table of a folder with the copies of its events.
-const COPIES: &str = "presence_changes";
+const COPIES: &str = "copy_changes";
 /// The time between two lines of progress.
 const PROGRESS: Duration = Duration::from_secs(10);
 
@@ -795,13 +795,13 @@ impl<'s> Work<'s> {
         let mut entered = |done| {
             let done = addresses - new + count(done);
             if done < addresses {
-                self.tell("relays", done, addresses, said);
+                self.tell("relay_urls", done, addresses, said);
             }
         };
         let relays = registry::enter(pg, number, found, &open, now_ms, &mut entered).await?;
         writer.brings(relays.relays());
         let placeholder = export.manifest.placeholder();
-        self.tell("relays", addresses, addresses, said);
+        self.tell("relay_urls", addresses, addresses, said);
         let (mut read, mut seen, mut looked) = (0, 0, 0);
         for (n, step) in (1..).zip(steps(export)) {
             let todo = n > self.progress.done;

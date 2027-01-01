@@ -28,7 +28,7 @@ pub(crate) const WHOLE: &str = "all";
 
 /// The tables whose partition is a month of `created_at` and that name an event: a row of them without its body would
 /// say of an event that it is here.
-const OF_AN_EVENT: [&str; 2] = ["presence_changes", "prune_kept"];
+const OF_AN_EVENT: [&str; 2] = ["copy_changes", "prune_kept"];
 
 /// One part of the record that the backup does not give back as it was written.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -178,10 +178,7 @@ pub(super) async fn settle(
             .filter(|d| tables.contains(&d.table.as_str()));
         of.filter_map(|d| d.partition.parse().ok()).collect()
     };
-    let (bodies, copies) = (
-        months(&["events"]),
-        months(&["presence_changes", "prune_kept"]),
-    );
+    let (bodies, copies) = (months(&["events"]), months(&["copy_changes", "prune_kept"]));
     for &month in bodies.difference(&copies) {
         remove_without_copy(store, month).await?;
     }
@@ -198,7 +195,7 @@ pub(super) async fn settle(
     for month in copies {
         name_without_copy(store, month).await?;
     }
-    for month in months(&["events", "presence_changes"]) {
+    for month in months(&["events", "copy_changes"]) {
         forget(store, month).await?;
     }
     for d in damaged {
@@ -287,7 +284,7 @@ async fn delete(ch: &Client, table: &str, month: u32, gone: &str) -> Result<(), 
 /// (docs/spec/data.md#prune-kept), as a filter of `events`.
 fn without_copy(day: &str) -> String {
     format!(
-        "{day} AND {} AND {} AND (created_at, id) NOT IN (SELECT created_at, id FROM presence_changes WHERE {day})",
+        "{day} AND {} AND {} AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes WHERE {day})",
         must_have_copy(),
         kept::unnamed(day)
     )
@@ -307,7 +304,7 @@ pub(crate) async fn empty(ch: &Client, table: &str, partition: &str) -> Result<(
 async fn name_without_copy(store: &Store, month: u32) -> Result<(), Error> {
     for day in days(month) {
         let sql = format!(
-            "INSERT INTO prune_kept (ins, created_at, id) SELECT DISTINCT ins, created_at, id FROM events WHERE {}",
+            "INSERT INTO prune_kept (insert_day, created_at, id) SELECT DISTINCT insert_day, created_at, id FROM events WHERE {}",
             without_copy(&day)
         );
         let named = store.clickhouse().query(&sql).execute().await;
@@ -335,23 +332,23 @@ fn forgetting(month: u32) -> [String; 4] {
     let instant = |s: u64| format!("fromUnixTimestamp64Milli({}, 'UTC')", s.min(LAST) * 1_000);
     let (from_at, to_at) = (instant(from), instant(to));
     let lost = Reason::Lost.word();
-    let live = format!("method = 'live' AND started_at < {to_at} AND ended_at > {from_at}");
-    // The rows of one reading, not merged yet, must agree on `t_to`, so it follows from the time that was asked alone.
-    let is_below = format!("(t_from < {from} AND t_to <= {to})");
+    let live = format!("looks_at = 'live' AND started_at < {to_at} AND ended_at > {from_at}");
+    // The rows of one reading, not merged yet, must agree on `created_to`, so it follows from the time that was asked alone.
+    let is_below = format!("(created_from < {from} AND created_to <= {to})");
     [
         format!(
             "ALTER TABLE readings UPDATE \
-               reached = multiIf({is_below}, least(reached, {from}), t_to > {to}, {to}, t_to), \
-               t_to = if({is_below}, {from}, t_to), \
+               read_back_to = multiIf({is_below}, least(read_back_to, {from}), created_to > {to}, {to}, created_to), \
+               created_to = if({is_below}, {from}, created_to), \
                reason = if(NOT {is_below} AND outcome = 'complete', '{lost}', toString(reason)), \
                outcome = if(NOT {is_below} AND outcome = 'complete', 'interrupted', toString(outcome)) \
-             WHERE method != 'live' AND t_from < {to} AND t_to > {from} AND (t_to <= {to} OR reached < {to}) \
+             WHERE looks_at = 'past' AND created_from < {to} AND created_to > {from} AND (created_to <= {to} OR read_back_to < {to}) \
              SETTINGS mutations_sync = 2"
         ),
         // A row of an earlier moment, not merged yet, would stand again once the last row of its reading goes.
         format!(
-            "ALTER TABLE readings DELETE WHERE method = 'live' AND ended_at <= {from_at} \
-               AND (relay, started_at) IN (SELECT relay, started_at FROM readings WHERE {live}) \
+            "ALTER TABLE readings DELETE WHERE looks_at = 'live' AND ended_at <= {from_at} \
+               AND (relay_url_id, started_at) IN (SELECT relay_url_id, started_at FROM readings WHERE {live}) \
              SETTINGS mutations_sync = 2"
         ),
         // The part below the month starts a millisecond late: with the key of the whole reading, which ended later, a
@@ -361,8 +358,8 @@ fn forgetting(month: u32) -> [String; 4] {
                part.1 AS started_at, part.2 AS ended_at, \
                if(part.3 = 'below', 'interrupted', toString(outcome)) AS outcome, \
                if(part.3 = 'below', '{lost}', toString(reason)) AS reason, \
-               if(part.3 = 'rest', 0, received) AS received, if(part.3 = 'rest', 0, bytes) AS bytes, \
-               if(part.3 = 'rest', mapFilter((k, v) -> 0, rejected), rejected) AS rejected) \
+               if(part.3 = 'rest', 0, events_received) AS events_received, if(part.3 = 'rest', 0, bytes_received) AS bytes_received, \
+               if(part.3 = 'rest', mapFilter((k, v) -> 0, events_rejected), events_rejected) AS events_rejected) \
              FROM (SELECT *, arrayJoin(arrayFilter(p -> p.1 < p.2, [ \
                      (started_at + toIntervalMillisecond(1), {from_at}, 'below'), \
                      ({to_at}, ended_at, if(started_at + toIntervalMillisecond(1) < {from_at}, 'rest', 'above'))])) AS part \

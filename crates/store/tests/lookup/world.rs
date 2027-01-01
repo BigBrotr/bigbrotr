@@ -130,7 +130,7 @@ impl R {
 }
 
 /// Writes `relays` into PostgreSQL (hosts, relays) and their copies into ClickHouse (`hosts`, `relays`, and a
-/// `relay_canon` row per alias, then the dictionary reloaded: the relay map), beside a census that runs at `NOW`.
+/// `relay_of_url` row per alias, then the dictionary reloaded: the relay map), beside a census that runs at `NOW`.
 pub(crate) async fn registry(db: &TempDb, relays: &[R]) {
     let mut hosts: Vec<(u32, String, &str)> = relays
         .iter()
@@ -163,7 +163,7 @@ pub(crate) async fn registry(db: &TempDb, relays: &[R]) {
     ordered.extend(relays.iter().filter(|r| r.alias_of.is_some()));
     for r in ordered {
         sql.push_str(&format!(
-            "INSERT INTO relay (id, url, norm_version, host, network, state, health, health_until, state_at, alias_of, \
+            "INSERT INTO relay_url (id, url, norm_version, host, network, state, health, health_until, state_at, alias_of, \
                discovered_at, discovered_source, secret_path) OVERRIDING SYSTEM VALUE \
              VALUES ({}, {}, 1, {}, '{}', '{}', '{}', {}, {}, {}, {}, 'seed', {});",
             r.id,
@@ -197,7 +197,7 @@ pub(crate) async fn registry(db: &TempDb, relays: &[R]) {
     ch(
         db,
         &format!(
-            "INSERT INTO relays (id, url, network, host, norm_version, secret_path, discovered_at, \
+            "INSERT INTO relay_urls (id, url, network, host, norm_version, secret_path, discovered_at, \
              discovered_source) VALUES {}",
             rows.join(", ")
         ),
@@ -213,11 +213,15 @@ pub(crate) async fn registry(db: &TempDb, relays: &[R]) {
     if !canon.is_empty() {
         ch(
             db,
-            &format!("INSERT INTO relay_canon VALUES {}", canon.join(", ")),
+            &format!("INSERT INTO relay_of_url VALUES {}", canon.join(", ")),
         )
         .await;
     }
-    ch(db, &format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name())).await;
+    ch(
+        db,
+        &format!("SYSTEM RELOAD DICTIONARY {}.relay_of_url_now", db.name()),
+    )
+    .await;
     role(db, "census", NOW, "running").await;
 }
 
@@ -250,7 +254,7 @@ pub(crate) async fn status(db: &TempDb, relay: u32, s: &Status) {
     pg(
         db,
         &format!(
-            "INSERT INTO relay_status (relay, at, socket, refused_until, refused_since, seen_on_no_other, \
+            "INSERT INTO relay_status (relay_url_id, at, socket, refused_until, refused_since, seen_on_no_other, \
              attempts) \
              VALUES ({relay}, {}, '{}', {}, {}, {}, 0)",
             ts(s.at),
@@ -275,7 +279,7 @@ pub(crate) async fn log(
     pg(
         db,
         &format!(
-            "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, reason) \
+            "INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, reason) \
              VALUES ({relay}, {}, {}, '{to}', {}, {})",
             ts(at),
             from.map_or("NULL".to_owned(), pq),
@@ -291,7 +295,7 @@ pub(crate) async fn round_log(db: &TempDb, relay: u32, at: i64, health: &str, ou
     pg(
         db,
         &format!(
-            "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason) \
+            "INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, round_outcome, reason) \
              VALUES ({relay}, {}, 'active', 'active', '{health}', '{outcome}', 'round')",
             ts(at)
         ),
@@ -468,7 +472,7 @@ pub(crate) async fn checks(db: &TempDb, rows: &[Chk]) {
         ch(
             db,
             &format!(
-                "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, reason, reason_text, \
+                "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status, reason, reason_text, \
                    http_status, ms, dns_ms, tcp_ms, tls_ms, upgrade_ms, family, ip, cdn, host_sockets, retry_after, \
                    cf_mitigated, server, auth_challenge, events, last_at) VALUES {}",
                 values.join(", ")
@@ -525,7 +529,7 @@ pub(crate) async fn placed(db: &TempDb, at: i64) {
             8,
             "up",
         ),
-        R::active(9, "wss://p9.example", 9, "up").state("blocked"),
+        R::active(9, "wss://p9.example", 9, "up").state("excluded"),
     ];
     registry(db, &relays).await;
     let ips = [
@@ -564,7 +568,7 @@ pub(crate) async fn placed(db: &TempDb, at: i64) {
         );
         ch(db, &place).await;
         let check = format!(
-            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, ip, ip_edition) \
+            "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status, ip, ip_edition) \
              VALUES ('geo', 1, 0, {}, 1, 1, 1, 'ok', toIPv6('{ip}'), '{edition}')",
             ch_ms(at - days * DAY)
         );
@@ -587,8 +591,8 @@ pub(crate) async fn fetched(db: &TempDb, relay: u32, body: &[u8], at: &[i64]) ->
     engine.query_raw(&doc).execute().await.unwrap();
     for at in at {
         let check = format!(
-            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, doc) \
-             SELECT 'nip11', host, id, {}, 1, 1, 1, 'ok', unhex('{sha256}') FROM relays WHERE id = {relay}",
+            "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status, doc) \
+             SELECT 'nip11', host, id, {}, 1, 1, 1, 'ok', unhex('{sha256}') FROM relay_urls WHERE id = {relay}",
             ch_ms(*at)
         );
         ch(db, &check).await;

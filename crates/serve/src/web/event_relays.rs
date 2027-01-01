@@ -5,6 +5,7 @@ use askama::Template;
 use bigbrotr_core::doc::{EventRelay, EventRelaysDoc, PresenceWord, Proof, UnknownReason};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::escape;
+use bigbrotr_core::{Access, Method};
 use bigbrotr_query::EventRelayFilter;
 
 use super::blocks::Source;
@@ -60,11 +61,11 @@ pub(super) async fn page(
             sources: vec![Source {
                 json: of_page,
                 sql: Some(format!(
-                    "SELECT * FROM bb.presence_of(id = '{}', at = '{}') ORDER BY relay",
+                    "SELECT * FROM bb.copies_at(id = '{}', at = '{}') ORDER BY relay",
                     doc.event.id,
                     fmt::moment(list.at_ms, To::Milli)
                 )),
-                ..Source::new(&["bb.presence_of"], list.as_of_ms)
+                ..Source::new(&["bb.copies_at"], list.as_of_ms)
             }],
             ..visit
                 .page(format!("Relays of event {}", fmt::cut_id(&doc.event.id)))
@@ -175,7 +176,6 @@ fn why(why: UnknownReason) -> (&'static str, &'static str) {
         UnknownReason::NotProvable => {
             "a reading asked for that time, but its answer cannot prove an absence"
         }
-        UnknownReason::RestrictedKind => "relays serve this kind only to the keys it names",
         UnknownReason::Removed => "the copies of that time were removed here by prune or keep",
     };
     (reason(why), means)

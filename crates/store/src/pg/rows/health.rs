@@ -12,11 +12,11 @@ use crate::applied::STALE_MS;
 use crate::{Error, pg_error};
 
 /// The status row `s` of the relay `r`, and the row `t` of a census that was not stopped.
-pub(crate) const BESIDE: &str = "LEFT JOIN relay_status s ON s.relay = r.id \
+pub(crate) const BESIDE: &str = "LEFT JOIN relay_status s ON s.relay_url_id = r.id \
      LEFT JOIN role_status t ON t.role = 'census' AND t.state != 'stopped'";
 
 /// `BESIDE` for the census itself, which lives at `$1` also before its first tick.
-pub(crate) const BESIDE_ITSELF: &str = "LEFT JOIN relay_status s ON s.relay = r.id \
+pub(crate) const BESIDE_ITSELF: &str = "LEFT JOIN relay_status s ON s.relay_url_id = r.id \
      CROSS JOIN (SELECT $1::timestamptz AS at) t";
 
 /// The word of the relay `r` at `$1`, with the rows of `BESIDE` or `BESIDE_ITSELF`. `$2`: the URLs that the census
@@ -61,7 +61,7 @@ pub async fn words(
         "SELECT EXISTS (SELECT FROM role_status WHERE role = 'census' AND state != 'stopped'), \
            count(*) FILTER (WHERE w.word = 'up'), count(*) FILTER (WHERE w.word = 'down'), \
            count(*) FILTER (WHERE w.word = 'unknown'), count(*) FILTER (WHERE w.word IS NOT NULL AND w.refuses) \
-         FROM relay r {BESIDE} \
+         FROM relay_url r {BESIDE} \
          CROSS JOIN LATERAL (SELECT {} AS word, {} AS refuses) w \
          WHERE r.state = 'active' AND r.host IS NOT NULL",
         word(),
@@ -96,11 +96,11 @@ pub async fn hold(c: &impl GenericClient, holds: &[Holds]) -> Result<(), Error> 
     let evidence: Vec<Option<SystemTime>> = holds.iter().map(|h| h.evidence_at).collect();
     let until: Vec<SystemTime> = holds.iter().map(|h| h.until).collect();
     c.execute(
-        "WITH held AS (SELECT r.id, h.evidence_at, h.until FROM relay r \
+        "WITH held AS (SELECT r.id, h.evidence_at, h.until FROM relay_url r \
            JOIN unnest($1::integer[], $2::timestamptz[], $3::timestamptz[]) AS h(relay, evidence_at, until) \
              ON h.relay = r.id \
            WHERE r.state = 'active' ORDER BY r.id FOR NO KEY UPDATE OF r) \
-         UPDATE relay r SET evidence_at = coalesce(h.evidence_at, r.evidence_at), \
+         UPDATE relay_url r SET evidence_at = coalesce(h.evidence_at, r.evidence_at), \
            health_until = CASE WHEN h.evidence_at IS NOT NULL THEN h.until \
              WHEN r.evidence_at IS NULL THEN r.health_until \
              ELSE greatest(r.health_until, least(h.until, r.evidence_at + interval '3 days')) END \

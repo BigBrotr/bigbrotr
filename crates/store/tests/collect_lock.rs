@@ -252,7 +252,7 @@ fn in_flight<T>(r: Result<T, Error>) -> Option<u64> {
 }
 
 // Property: the backend that holds the collect lock ends while an epoch of collect is between its `events` and its
-// `presence_changes` step. Once the writer sends the epoch again, a new backend holds the lock, and `doctor` waits for that
+// `copy_changes` step. Once the writer sends the epoch again, a new backend holds the lock, and `doctor` waits for that
 // epoch as before the end: it gives no count with a wait of 0, and with no bound it counts 0 after the epoch is
 // acknowledged on the new backend. The lock and the writer are those of a store of the ClickHouse user `collect`,
 // with the grants of the migrations. Source of truth: `pg_locks` and the `batch` rows, read with the SQL of this
@@ -269,7 +269,7 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
     let live = BodyWriter::Collect(Lane::Live);
     let number = open_epoch::take(db.postgres(), live, 2).await.unwrap();
     let epoch = bodies(&db, number).await;
-    let held = "ALTER TABLE presence_changes ADD CONSTRAINT held CHECK relay = 0";
+    let held = "ALTER TABLE copy_changes ADD CONSTRAINT held CHECK relay_url_id = 0";
     db.clickhouse().query(held).execute().await.unwrap();
     assert!(matches!(
         w.commit(&epoch).await,
@@ -287,7 +287,7 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
         .unwrap();
     // The chain sends the epoch again. A try can still go to the ended connection, where the journal row of the epoch
     // fails before any body (PostgreSQL); a later one opens a new one, which takes the lock before the first row, and
-    // fails at `presence_changes` (ClickHouse).
+    // fails at `copy_changes` (ClickHouse).
     let again = within("the writer takes the lock again", async {
         loop {
             let tried = w.commit(&epoch).await;
@@ -330,7 +330,7 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
             {
                 assert!(!run.is_finished());
             }
-            let release = "ALTER TABLE presence_changes DROP CONSTRAINT held";
+            let release = "ALTER TABLE copy_changes DROP CONSTRAINT held";
             db.clickhouse().query(release).execute().await.unwrap();
             db.postgres().batch_execute("COMMIT").await.unwrap();
             // Collect lives on: the held epoch, then one with no row at each epoch length. Doctor's wait ends whichever
@@ -817,7 +817,7 @@ async fn clean_mark_follows_the_writer() {
 }
 
 // Property (fault injection): the backend of the writer ends between two epochs, and again inside an epoch between
-// its `presence_changes` and `readings` steps (INSERT on `readings` revoked from the user `collect` until then): through
+// its `copy_changes` and `readings` steps (INSERT on `readings` revoked from the user `collect` until then): through
 // each gap and each take again the mark stays false; once the input closes, it is true. Source of truth: the row read
 // with SQL, `pg_terminate_backend`, the copies and readings counted in ClickHouse, the `batch` rows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -867,7 +867,7 @@ async fn lost_session_keeps_the_mark_false() {
     chain.tx.send(Item::Reading(heard)).await.unwrap();
     let before = readings_steps();
     chain.seal().await;
-    // The `readings` step of the epoch ran and was refused: its `presence_changes` step is done.
+    // The `readings` step of the epoch ran and was refused: its `copy_changes` step is done.
     within("the readings step of the epoch is refused", async {
         while readings_steps() == before {
             tokio::task::yield_now().await;
@@ -875,7 +875,7 @@ async fn lost_session_keeps_the_mark_false() {
     })
     .await;
     let count = async |sql: &str| -> u64 { db.clickhouse().query(sql).fetch_one().await.unwrap() };
-    assert_eq!(count("SELECT count() FROM presence_changes").await, 5);
+    assert_eq!(count("SELECT count() FROM copy_changes").await, 5);
     assert_eq!(count("SELECT count() FROM readings").await, 0);
     end_holder(&db).await;
     assert!(!clean(&db).await, "inside the epoch");
@@ -924,7 +924,7 @@ async fn clean_mark_never_beside_a_row_of_the_next_writer() {
                 let (ch, pg) = (ch.clone(), Arc::clone(&pg));
                 async move {
                     let rows: u64 = ch
-                        .query("SELECT count() FROM presence_changes WHERE relay = ?")
+                        .query("SELECT count() FROM copy_changes WHERE relay_url_id = ?")
                         .bind(relay.0)
                         .fetch_one()
                         .await

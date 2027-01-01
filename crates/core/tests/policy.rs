@@ -3,7 +3,7 @@
 //! Sources of truth: the case table below, written from config.md#kinds (kind > narrower range > wider range >
 //! `encrypted` > class > `default`; partly overlapping ranges are an error; ephemeral kinds `skip` unless named by
 //! number or range; `lean` for an ephemeral kind and the class `ephemeral` are errors), the kind table of
-//! config.md#encrypted and the set of collect.md#restricted, both copied by hand, and the class rule of NIP-01 as its
+//! config.md#encrypted, copied by hand, and the class rule of NIP-01 as its
 //! text states it.
 //!
 //! `Kinds`: the kinds that a request asks for and the note of a session row, against runs written here by hand from the
@@ -15,8 +15,8 @@
 use std::collections::{HashMap, HashSet};
 
 use bigbrotr_core::policy::{
-    ENCRYPTED, KindClass, KindList, Kinds, LISTED_MAX, LiveLists, PolicyError, RESTRICTED,
-    RUNS_MAX, Removed, Selector,
+    ENCRYPTED, KindClass, KindList, Kinds, LISTED_MAX, LiveLists, PolicyError, RUNS_MAX, Removed,
+    Selector,
 };
 use bigbrotr_core::{Event, EventId, Kind, KindPolicy, Level, PubKey};
 
@@ -410,13 +410,10 @@ const ENCRYPTED_TABLE: [u16; 12] = [
     4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234,
 ];
 
-/// The two sets that `core::policy` takes from the kind registry are the lists of the specification: under
-/// `encrypted = "lean"` a kind is `lean` when it is in the encrypted table and only then, and only 4, 78, 1059 and 30078
-/// are restricted, so 4 and 1059 are in both sets and 78 and 30078 keep the default level.
+/// Under `encrypted = "lean"` a kind is `lean` when it is in the encrypted table and only then.
 #[test]
-fn sets_from_registry() {
+fn encrypted_from_registry() {
     assert_eq!(ENCRYPTED.map(|k| k.0), ENCRYPTED_TABLE);
-    assert_eq!(RESTRICTED.map(|k| k.0), [4, 78, 1059, 30078]);
     let p = KindPolicy::new(&[(Selector::Encrypted, Lean)], Full).unwrap();
     for n in 0..=u16::MAX {
         let want = match n {
@@ -425,8 +422,6 @@ fn sets_from_registry() {
             _ => Full,
         };
         assert_eq!(p.level(Kind(n)), want, "kind {n}");
-        let restricted = matches!(n, 4 | 78 | 1059 | 30078);
-        assert_eq!(Kind(n).is_restricted(), restricted, "kind {n}");
     }
 }
 

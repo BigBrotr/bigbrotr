@@ -302,7 +302,7 @@
       ]
     },
     "EventPresence": {
-      "description": "The presence summary at `at_ms` (`bb.presence_of`).",
+      "description": "The presence summary at `at_ms` (`bb.copies_at`).",
       "type": "object",
       "properties": {
         "absent": {
@@ -360,7 +360,7 @@
         },
         "unknown_by_reason": {
           "title": "Unknown by reason",
-          "description": "The five reasons of an `unknown` presence.",
+          "description": "The four reasons of an `unknown` presence.",
           "$ref": "#/$defs/UnknownByReason"
         }
       },
@@ -549,11 +549,6 @@
           "const": "no_login"
         },
         {
-          "description": "Every kind of the filter is one that a public installation shows only with a token.",
-          "type": "string",
-          "const": "restricted_kind"
-        },
-        {
           "description": "A scan found the event: it reads the body only.",
           "type": "string",
           "const": "not_scanned"
@@ -609,7 +604,7 @@
       ]
     },
     "SightingCounts": {
-      "description": "The sightings of the event by method: a relay, a method, an access and an import run count once (`bb.presence_changes_of`).",
+      "description": "The sightings of the event by method: a relay, a method, an access and an import run count once (`bb.copy_changes_of`).",
       "type": "object",
       "properties": {
         "by_method": {
@@ -657,7 +652,7 @@
       ]
     },
     "UnknownByReason": {
-      "description": "The five reasons of an `unknown` presence.",
+      "description": "The four reasons of an `unknown` presence.",
       "type": "object",
       "properties": {
         "not_asked": {
@@ -687,20 +682,12 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0
-        },
-        "restricted_kind": {
-          "title": "Restricted kind",
-          "description": "A kind that relays serve only to a party of the event.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
         }
       },
       "required": [
         "not_asked",
         "refused",
         "not_provable",
-        "restricted_kind",
         "removed"
       ]
     },

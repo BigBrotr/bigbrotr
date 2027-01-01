@@ -11,7 +11,7 @@ WITH
            320 + if(events.level = 'full', content_len, 0)
              + arraySum(x -> 16 + arraySum(y -> 8 + length(y), x), tags) AS weight
     FROM events ARRAY JOIN tags AS t
-    WHERE kind IN (5, 62) AND ins <= {as_of:UInt16}
+    WHERE kind IN (5, 62) AND insert_day <= {as_of:UInt16}
       AND (kind = 5 AND t[1] IN ('e', 'a') OR kind = 62 AND t[1] = 'relay')
       AND pubkey BETWEEN unhex({author_from:String}) AND unhex({author_to:String}))
 SELECT DISTINCT kind, pubkey, created_at, id, weight, level, false

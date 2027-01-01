@@ -47,7 +47,7 @@ async fn events(db: &TempDb) {
         })
         .collect();
     let sql = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES {}",
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
         rows.join(", ")
     );
     db.clickhouse().query(&sql).execute().await.unwrap();
@@ -166,7 +166,7 @@ async fn relay_path_vs_subresource() {
     }
     let stored: Vec<String> = db
         .postgres()
-        .query("SELECT url FROM relay ORDER BY id", &[])
+        .query("SELECT url FROM relay_url ORDER BY id", &[])
         .await
         .unwrap()
         .iter()
@@ -349,7 +349,7 @@ async fn problem_types() {
         get(addr, "/v1/probe/problem/store").await,
     ];
     // maintain removed the arrivals up to a day of 2024
-    let removed = "INSERT INTO derived (tbl, done_ins, rolled, state, updated) \
+    let removed = "INSERT INTO derived (tbl, done_insert_day, rolled, state, updated) \
                    VALUES ('by_arrival', 0, 20000, 'ok', now())";
     db.postgres().batch_execute(removed).await.unwrap();
     let old = "/v1/probe/events?sort=arrived_ms&arrived_since=2020-01-01";

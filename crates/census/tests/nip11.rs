@@ -119,10 +119,10 @@ mod nip11 {
         /// Registers the relay at `path` of `relay`, a root, on the same host and port.
         async fn beside(&self, relay: RelayId, path: &str, state: &str, health: &str) -> RelayId {
             let sql = format!(
-                "INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+                "INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, discovered_at, \
                    discovered_source) \
                  SELECT url || '{path}', 1, host, network, '{state}', '{health}', now(), now(), 'seed' \
-                 FROM relay WHERE id = {} RETURNING id",
+                 FROM relay_url WHERE id = {} RETURNING id",
                 relay.0
             );
             let row = self.db.postgres().query_one(&sql, &[]).await.unwrap();
@@ -197,7 +197,7 @@ mod nip11 {
 
         /// The connections of the day in the row of `relay` in the shared budget.
         async fn conns(&self, relay: RelayId) -> i64 {
-            let sql = "SELECT conns_day::bigint FROM relay_status WHERE relay = $1";
+            let sql = "SELECT conns_day::bigint FROM relay_status WHERE relay_url_id = $1";
             let row = self
                 .db
                 .postgres()
@@ -301,7 +301,7 @@ mod nip11 {
         names.lock().unwrap().insert(host.clone(), vec![addr.ip()]);
         let url = canonical(&format!("ws://{host}:{}", addr.port())).unwrap();
         let sql = "WITH h AS (INSERT INTO host (name, network) VALUES ($1, 'clearnet') RETURNING id) \
-             INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+             INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, discovered_at, \
                discovered_source) \
              SELECT $2, 1, h.id, 'clearnet', $3, $4, now(), now(), 'seed' FROM h RETURNING id";
         let row = db
@@ -496,7 +496,7 @@ mod nip11 {
     /// The answered `open` rows.
     const OPENED: &str = "SELECT count() FROM checks WHERE type = 'open' AND status = 'ok'";
 
-    // Property: a check that found no room takes nothing from what its relay stated before: `nip11_facts`, which `bb.relay`
+    // Property: a check that found no room takes nothing from what its relay stated before: `nip11_facts`, which `bb.relay_urls`
     // reads, has the version of the document of the round before, and the new one once the check has run. Source of truth:
     // docs/spec/census.md#round-memory ("the document of the relay keeps the last result before it"); the versions here.
     #[tokio::test]
@@ -560,7 +560,7 @@ mod nip11 {
                 (CheckStatus::Fail, Some(reason), status)
             );
             let empty = format!(
-                "SELECT count() FROM checks WHERE type = 'nip11' AND relay = {} AND doc IS NULL AND doc_norm IS NULL \
+                "SELECT count() FROM checks WHERE type = 'nip11' AND relay_url_id = {} AND doc IS NULL AND doc_norm IS NULL \
                  AND ms IS NULL AND conformance = [] AND rule_version = 0",
                 relay.0
             );
@@ -594,17 +594,17 @@ mod nip11 {
         net.kill(3).await;
         net.kill(4).await;
         let recheck =
-            "UPDATE relay SET recheck_at = to_timestamp(1796853600) WHERE state = 'dormant'";
+            "UPDATE relay_url SET recheck_at = to_timestamp(1796853600) WHERE state = 'dormant'";
         w.db.postgres().batch_execute(recheck).await.unwrap();
         let got = || [0, 1, 2, 3, 4].map(|i| gets(&net, i));
 
         let mut checks = w.checks();
         w.round(&mut checks, T0).await;
         assert_eq!(got(), [1, 1, 1, 0, 0]);
-        let checked = "SELECT uniqExact(relay) FROM checks WHERE type = 'open'";
+        let checked = "SELECT uniqExact(relay_url_id) FROM checks WHERE type = 'open'";
         assert_eq!(w.count(checked).await, 5);
         // What the judgement of an answered round makes of the two.
-        let up = "UPDATE relay SET state = 'active', health = 'up' WHERE url LIKE '%back%' OR url LIKE '%awake%'";
+        let up = "UPDATE relay_url SET state = 'active', health = 'up' WHERE url LIKE '%back%' OR url LIKE '%awake%'";
         w.db.postgres().batch_execute(up).await.unwrap();
         for n in 1..=12 {
             w.round(&mut checks, T0 + n * HALF).await;
@@ -730,7 +730,11 @@ mod nip11 {
             .into_iter()
             .enumerate()
         {
-            let state = if name == "later" { "blocked" } else { "active" };
+            let state = if name == "later" {
+                "excluded"
+            } else {
+                "active"
+            };
             ids.push(w.relay(name, net.addr(i), state, "up").await.0);
         }
         let mut checks = w.checks();
@@ -792,7 +796,7 @@ mod nip11 {
         assert_eq!(stored.facts, r#"{"retention":[{"time":null}]}"#);
         assert_eq!(stored.check().retention.unwrap()[0].time, Some(None));
 
-        let unblock = "UPDATE relay SET state = 'active' WHERE state = 'blocked'";
+        let unblock = "UPDATE relay_url SET state = 'active' WHERE state = 'excluded'";
         w.db.postgres().batch_execute(unblock).await.unwrap();
         let (rows, docs) = w.round(&mut checks, T0 + GET).await;
         assert_eq!((rows.len(), docs), (5, 0));
@@ -822,7 +826,7 @@ mod nip11 {
             ),
         ] {
             let sql = format!(
-                "SELECT count() FROM checks WHERE type = 'nip11' AND relay = {} AND conformance = {codes} \
+                "SELECT count() FROM checks WHERE type = 'nip11' AND relay_url_id = {} AND conformance = {codes} \
                  AND rule_version = 1",
                 relay.0
             );
@@ -1139,8 +1143,8 @@ mod nip11 {
                 .await;
             away.push((name, target, from, opened, url));
         }
-        let rest = "UPDATE relay SET recheck_at = to_timestamp(1796940000) WHERE state = 'dormant'; \
-             UPDATE relay SET state = 'blocked' WHERE url LIKE '%whole%'";
+        let rest = "UPDATE relay_url SET recheck_at = to_timestamp(1796940000) WHERE state = 'dormant'; \
+             UPDATE relay_url SET state = 'excluded' WHERE url LIKE '%whole%'";
         w.db.postgres().batch_execute(rest).await.unwrap();
         let hour = Duration::from_secs(3_600);
         let paused = away.last().unwrap();
@@ -1219,22 +1223,22 @@ mod nip11 {
             let now = UNIX_EPOCH + Duration::from_millis(T0.unsigned_abs());
             others.count_connection(full, now).await.unwrap();
             let due = format!(
-                "UPDATE relay SET recheck_at = to_timestamp({0} + 86400) WHERE id = {1}; \
-                 UPDATE relay SET recheck_at = to_timestamp({0} + 1800) WHERE url LIKE '%/beside'",
+                "UPDATE relay_url SET recheck_at = to_timestamp({0} + 86400) WHERE id = {1}; \
+                 UPDATE relay_url SET recheck_at = to_timestamp({0} + 1800) WHERE url LIKE '%/beside'",
                 T0 / 1_000,
                 full.0
             );
             w.db.postgres().batch_execute(&due).await.unwrap();
             let spent = format!(
                 "DROP TRIGGER IF EXISTS refuse_count ON relay_status; \
-                 UPDATE relay_status SET conns_full = to_timestamp({} + 7200) WHERE relay = {}",
+                 UPDATE relay_status SET conns_full = to_timestamp({} + 7200) WHERE relay_url_id = {}",
                 T0 / 1_000,
                 full.0
             );
             let refused = format!(
                 "CREATE FUNCTION refuse_count() RETURNS trigger LANGUAGE plpgsql AS \
                  $$BEGIN RAISE EXCEPTION 'count refused by the test'; END$$; \
-                 CREATE TRIGGER refuse_count BEFORE UPDATE ON relay_status FOR EACH ROW WHEN (NEW.relay = {}) \
+                 CREATE TRIGGER refuse_count BEFORE UPDATE ON relay_status FOR EACH ROW WHEN (NEW.relay_url_id = {}) \
                  EXECUTE FUNCTION refuse_count()",
                 full.0
             );
@@ -1276,11 +1280,14 @@ mod nip11 {
             site(reply, false)
         };
         let mut barred = Vec::new();
-        for (state, pause) in [("blocked", false), ("blocked", true), ("alias", false)] {
+        for (state, pause) in [("excluded", false), ("excluded", true), ("alias", false)] {
             let name = format!("{state}-{pause}");
             let (addr, opened) = site(|_| answer(OK, "{}"), false).await;
             let there = w.relay(&name, addr, "dormant", "down").await;
-            let sql = format!("UPDATE relay SET state = '{state}' WHERE id = {}", there.0);
+            let sql = format!(
+                "UPDATE relay_url SET state = '{state}' WHERE id = {}",
+                there.0
+            );
             pg.batch_execute(&sql).await.unwrap();
             if pause {
                 let hour = Duration::from_secs(3_600);
@@ -1389,8 +1396,8 @@ mod nip11 {
         let path = w.relay("home", addr, "active", "unknown").await;
         let root = w.beside(path, "/b", "active", "unknown").await;
         let sql = format!(
-            "UPDATE relay SET url = url || '/a' WHERE id = {}; \
-             UPDATE relay SET url = replace(url, '/b', '') WHERE id = {}",
+            "UPDATE relay_url SET url = url || '/a' WHERE id = {}; \
+             UPDATE relay_url SET url = replace(url, '/b', '') WHERE id = {}",
             path.0, root.0
         );
         w.db.postgres().batch_execute(&sql).await.unwrap();
@@ -1554,10 +1561,10 @@ mod nip11 {
         let read =
             "SELECT count() FROM docs WHERE JSONExtractString(facts, 'software') = 'mark-software'";
         assert_eq!(count(&db, read).await, 1);
-        let rows = "SELECT uniqExact(relay) FROM checks WHERE type = 'nip11' AND relay IN (SELECT id FROM relays \
+        let rows = "SELECT uniqExact(relay_url_id) FROM checks WHERE type = 'nip11' AND relay_url_id IN (SELECT id FROM relay_urls \
              WHERE url NOT LIKE '%canary%')";
         assert_eq!(count(&db, rows).await, 5);
-        let none = "SELECT state, health FROM relay WHERE url LIKE '%none%'";
+        let none = "SELECT state, health FROM relay_url WHERE url LIKE '%none%'";
         let none = db.postgres().query_one(none, &[]).await.unwrap();
         assert_eq!((none.get(0), none.get(1)), ("active", "up"));
         let text = log.take();

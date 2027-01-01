@@ -35,8 +35,8 @@ a, b = levels(sys.argv[1]), levels(sys.argv[2])
 sys.exit(None if a == b else "the levels are %s, those of init --yes %s" % (a, b))' "$DIR/bigbrotr.toml" "$w/bigbrotr.toml" \
   || acc_fail "the stack does not keep what init --yes keeps, so the estimate is of another record"
 
-if [ "$length" = 7d ]; then days="ins > $((START / 86400000)) AND ins < $(((START + 604800000) / 86400000))"   # the whole UTC days
-else days="ins BETWEEN $((START / 86400000)) AND $(($(tail -n 1 "$RUN/status.jsonl" | jq .t) / 86400))"; fi
+if [ "$length" = 7d ]; then days="insert_day > $((START / 86400000)) AND insert_day < $(((START + 604800000) / 86400000))"   # the whole UTC days
+else days="insert_day BETWEEN $((START / 86400000)) AND $(($(tail -n 1 "$RUN/status.jsonl" | jq .t) / 86400))"; fi
 events=$(ch "$DIR" "SELECT count() FROM bigbrotr.events FINAL WHERE $days")
 check "$events" ">" 0 "events of the days of the run"
 

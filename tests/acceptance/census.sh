@@ -20,7 +20,7 @@ same_build "$d" collect census maintain
 date +%s%3N > "$RUN/RUN_START"; start=$(cat "$RUN/RUN_START"); day0=$((start / 86400000))
 since="fromUnixTimestamp64Milli(toInt64($start))"; pgsince="to_timestamp($start / 1000.0)"
 run_marks "$RUN" "$d" collect census maintain
-rowsum="count(), sum(cityHash64(created_at, id, relay, method, src, first_seen, ins, kind))"
+rowsum="count(), sum(cityHash64(created_at, id, relay, method, src, first_seen, insert_day, kind))"
 
 # old_rows: per month, the count and the sum of the sightings that the two hours must leave as they are: of an insert day
 # before the start, or of a live or req session of this installation, first seen more than 10 min before the start.
@@ -28,7 +28,7 @@ rowsum="count(), sum(cityHash64(created_at, id, relay, method, src, first_seen, 
 old_rows() {
   ch "$d" "SELECT multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1, toYYYYMM(toDateTime(least(created_at, 4294967295)))) AS p, $rowsum
            FROM bigbrotr.sightings FINAL
-           WHERE ins < $day0 OR (src = 0 AND method IN ('live', 'req', 'live_auth', 'req_auth') AND first_seen < $since - INTERVAL 10 MINUTE)
+           WHERE insert_day < $day0 OR (src = 0 AND method IN ('live', 'req', 'live_auth', 'req_auth') AND first_seen < $since - INTERVAL 10 MINUTE)
            GROUP BY p ORDER BY p SETTINGS do_not_merge_across_partitions_select_final = 1 FORMAT TSV" || acc_fail "the sightings cannot be read"
 }
 pg "$d" "SELECT url, attempts FROM candidate" > "$RUN/candidates.start"
@@ -93,16 +93,16 @@ pg "$d" "SELECT r.id, r.alias_of FROM relay AS r WHERE r.state = 'alias' AND r.a
 gone=$(ch "$d" "SELECT arrayStringConcat(groupUniqArray(replaceAll(m, '-', '')), ',') FROM bigbrotr.prune_log FINAL
                 ARRAY JOIN extractAll(arg, '\\\\d{4}-?\\\\d{2}') AS m WHERE what IN ('months', 'keep', 'provenance')") || acc_fail "prune_log cannot be read"
 kept="NOT IN [${gone:-0}]"
-state() { pg "$d" "SELECT canon, done_ins, epoch, state FROM derived WHERE tbl = 'relay_day'"; }
+state() { pg "$d" "SELECT canon, done_insert_day, epoch, state FROM derived WHERE tbl = 'relay_day'"; }
 uuid() { ch "$d" "SELECT uuid FROM system.tables WHERE database = 'bigbrotr' AND name = 'relay_day'"; }
 read -r canon0 done0 epoch0 _ << EOT
 $(state)
 EOT
 [ -n "${done0:-}" ] || acc_fail "derived has no row of relay_day"
-ch "$d" "SELECT DISTINCT relay FROM bigbrotr.sightings WHERE relay IN ($(cut -d' ' -f1 "$RUN/changed.txt" | paste -sd, -)) AND ins <= $done0 AND ins < $day0
+ch "$d" "SELECT DISTINCT relay FROM bigbrotr.sightings WHERE relay IN ($(cut -d' ' -f1 "$RUN/changed.txt" | paste -sd, -)) AND insert_day <= $done0 AND insert_day < $day0
            AND toYYYYMM(toDateTime(least(created_at, 4294967295))) $kept" | awk 'FILENAME == ARGV[1] { k[$1] = 1; next } $1 in k' - "$RUN/changed.txt" > "$RUN/judged.txt"
 [ -s "$RUN/judged.txt" ] || acc_fail "no relay with a changed alias decision has sightings from before the day of the start: run again"
-closed="SELECT $rowsum FROM bigbrotr.sightings FINAL WHERE ins <= $done0 SETTINGS do_not_merge_across_partitions_select_final = 1"
+closed="SELECT $rowsum FROM bigbrotr.sightings FINAL WHERE insert_day <= $done0 SETTINGS do_not_merge_across_partitions_select_final = 1"
 uuid0=$(uuid); sum0=$(ch "$d" "$closed")
 rebuild "$d" relay_day
 i=0
@@ -118,7 +118,7 @@ EOT
 check "$epoch" ">" "$epoch0" "epoch of relay_day after its rebuild"
 check "$canon" ">=" "$canon0" "version of the relay map of relay_day after its rebuild"
 # "<A> <B> <O>": O is the relay that A counted for at the start, by the newest map before it.
-ch "$d" "SELECT relay, argMaxIf(canonical, version, version <= $canon), argMaxIf(canonical, version, at < $since) FROM bigbrotr.relay_canon
+ch "$d" "SELECT relay, argMaxIf(canonical, version, version <= $canon), argMaxIf(canonical, version, at < $since) FROM bigbrotr.relay_of_url
          WHERE relay IN ($(cut -d' ' -f1 "$RUN/judged.txt" | paste -sd, -)) GROUP BY relay" \
   | awk 'FILENAME == ARGV[1] { m[$1] = $2; o[$1] = $3; next } { b = m[$1] ? m[$1] : $1; if (b != $2) print $1, $2 > "/dev/stderr"; else print $1, $2, o[$1] ? o[$1] : $1 }' \
     - "$RUN/judged.txt" > "$RUN/map.txt" 2> "$RUN/unmapped.txt"
@@ -128,12 +128,12 @@ as=$(awk '$1 != $2 && $2 != $3 { print $1 }' "$RUN/map.txt" | paste -sd, -)
 [ -z "$as" ] || check "$(ch "$d" "SELECT count() FROM bigbrotr.relay_day FINAL WHERE relay IN ($as) AND toYYYYMM(day) $kept")" == 0 "rows of relay_day that still count an alias apart"
 # relay_day of each B and O against a count of the pairs (event, relay) through the map, without the relays of an import.
 xs=$(awk '{ print $2; print $3 }' "$RUN/map.txt" | sort -un | paste -sd, -)
-ch "$d" "SELECT relay, day, sum(n) FROM bigbrotr.relay_day FINAL WHERE relay IN ($xs) AND ins <= $upto AND toYYYYMM(day) $kept
+ch "$d" "SELECT relay, day, sum(n) FROM bigbrotr.relay_day FINAL WHERE relay IN ($xs) AND insert_day <= $upto AND toYYYYMM(day) $kept
          GROUP BY relay, day ORDER BY relay, day" > "$RUN/relay_day.tsv"
-ch "$d" "WITH m AS (SELECT relay, argMax(canonical, version) AS c FROM bigbrotr.relay_canon WHERE version <= $canon GROUP BY relay)
+ch "$d" "WITH m AS (SELECT relay, argMax(canonical, version) AS c FROM bigbrotr.relay_of_url WHERE version <= $canon GROUP BY relay)
          SELECT k, toDate(toDateTime(least(created_at, 4294967295))) AS day, count() FROM (
            SELECT DISTINCT if(m.c = 0, s.relay, m.c) AS k, s.created_at AS created_at, s.id AS id FROM bigbrotr.sightings AS s LEFT JOIN m ON m.relay = s.relay
-           WHERE s.ins <= $upto AND s.relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
+           WHERE s.insert_day <= $upto AND s.relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
              AND (s.relay IN (SELECT relay FROM m WHERE c IN ($xs)) OR s.relay IN ($xs) AND s.relay NOT IN (SELECT relay FROM m)))
          GROUP BY k, day HAVING toYYYYMM(day) $kept ORDER BY k, day SETTINGS join_use_nulls = 0" > "$RUN/direct.tsv"
 test -s "$RUN/direct.tsv" || acc_fail "the direct count is empty"
@@ -143,9 +143,9 @@ cmp -s "$RUN/relay_day.tsv" "$RUN/direct.tsv" || { diff "$RUN/relay_day.tsv" "$R
 pairs=$(awk '$1 != $2 { a = a "," $1; b = b "," $2 } END { print substr(a, 2), substr(b, 2) }' "$RUN/map.txt")
 if [ "$pairs" != " " ]; then
   as=${pairs% *} bs=${pairs#* }
-  check "$(ch "$d" "SELECT count() FROM bigbrotr.sightings FINAL WHERE relay IN ($bs) AND ins >= $day0 AND (relay, created_at, id, method, src, first_seen) IN (
+  check "$(ch "$d" "SELECT count() FROM bigbrotr.sightings FINAL WHERE relay IN ($bs) AND insert_day >= $day0 AND (relay, created_at, id, method, src, first_seen) IN (
                       SELECT transform(relay, CAST([$as] AS Array(UInt32)), CAST([$bs] AS Array(UInt32)), toUInt32(0)), created_at, id, method, src, first_seen
-                      FROM bigbrotr.sightings FINAL WHERE relay IN ($as) AND ins < $day0)")" == 0 "sightings copied from an alias to its relay"
+                      FROM bigbrotr.sightings FINAL WHERE relay IN ($as) AND insert_day < $day0)")" == 0 "sightings copied from an alias to its relay"
 fi
 [ "$(ch "$d" "$closed")" = "$sum0" ] || acc_fail "the rebuild changed rows of sightings"
 removed=$(ch "$d" "SELECT arrayStringConcat(groupUniqArray(replaceAll(m, '-', '')), ' ') FROM bigbrotr.prune_log FINAL

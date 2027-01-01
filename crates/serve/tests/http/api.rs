@@ -6,9 +6,10 @@ use std::sync::Arc;
 use bigbrotr_core::doc::{CheckType, GroupBy, PresenceWord, RelayState, RelaysBy};
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::nip19::Input;
+use bigbrotr_core::reading::LooksAt;
 use bigbrotr_core::time::Time;
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_core::{EventId, Method, PubKey};
+use bigbrotr_core::{EventId, PubKey};
 use bigbrotr_query::meta;
 use bigbrotr_query::{
     By, CheckFilter, CoverageFilter, EventRelayFilter, Filter, KindsAsk, Newest, ReadError,
@@ -180,13 +181,12 @@ async fn data_routes_equal_query() {
 
     let f = CoverageFilter {
         relay: Some(relay(1)),
-        method: Some(Method::Req),
         since: Some(1_793_491_200),
         until: Some(1_796_083_199),
         ..CoverageFilter::default()
     };
     let doc = q.coverage(By::Relay, &f, 100, None, ANSWER).await;
-    let target = "/v1/coverage?relay=wss://r1.example&method=req&month=2026-11";
+    let target = "/v1/coverage?relay=wss://r1.example&month=2026-11";
     same(addr, target, doc, "\"covered_of_asked\":1.0").await;
     let f = CoverageFilter::default();
     let doc = q.coverage(By::Month, &f, 1, None, ANSWER).await;
@@ -260,12 +260,12 @@ async fn relay_routes_equal_query() {
     let target = format!("{checks}?type=read&since=2026-12-09&until=2026-12-09");
     same(addr, &target, doc, "\"events\":5").await;
     let f = ReadingFilter {
-        method: Some(Method::Req),
+        looks_at: Some(LooksAt::Past),
         ..ReadingFilter::default()
     };
     let doc = q.readings(&relay(2), &f, 1, None, ANSWER).await;
-    let target = "/v1/relays/wss/r2.example/-/readings?method=req&limit=1";
-    same(addr, target, doc, "\"method\":\"req\"").await;
+    let target = "/v1/relays/wss/r2.example/-/readings?looks_at=past&limit=1";
+    same(addr, target, doc, "\"looks_at\":\"past\"").await;
 
     let f = RelayFilter {
         scope: Some(Scope::Known),

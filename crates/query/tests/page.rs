@@ -62,11 +62,11 @@ async fn envelope_schema() {
     let tags = "[['d', 'a'], ['t', 'x']]";
     bodies(&db, "p", 30, [kind, &author, &at, tags]).await;
     for sql in [
-        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+        "INSERT INTO relay_urls (id, url, network, host, discovered_at, discovered_source) VALUES \
          (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')"
             .to_owned(),
         format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
              SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind \
              FROM events"
         ),
@@ -389,7 +389,7 @@ async fn not_found_and_limit() {
     run(
         &db,
         &format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
              SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind \
              FROM events WHERE kind = 30023"
         ),
@@ -698,7 +698,7 @@ async fn marks_of_items() {
         run(
             &db,
             &format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES \
                  ({kind}, unhex('{author}'), {at}, unhex('{}'), unhex(repeat('00', 64)), {tags}, 'x', 1, '{level}', \
                  {INS})",
                 id(*n)
@@ -1006,16 +1006,16 @@ mod events {
         .await;
         let off = i64::from(INS + 2) * 86_400_000;
         for sql in [
-            "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+            "INSERT INTO relay_urls (id, url, network, host, discovered_at, discovered_source) VALUES \
              (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test'), \
              (2, 'wss://r2.example.com', 'clearnet', 2, now64(3), 'test'), \
              (3, 'wss://r1.example.com/other', 'clearnet', 1, now64(3), 'test')"
                 .to_owned(),
-            "INSERT INTO relay_canon VALUES (3, 1, 1, now64(3), 'alias-test')".to_owned(),
-            format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
+            "INSERT INTO relay_of_url VALUES (3, 1, 1, now64(3), 'alias-test')".to_owned(),
+            format!("SYSTEM RELOAD DICTIONARY {}.relay_of_url_now", db.name()),
             // two more arrive on a day without provenance
             format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                  SELECT 1, {author}, {T0} + 100 + number, SHA256(concat('off', toString(number))), \
                  unhex(repeat('00', 64)), [], 'x', 1, 'full', {INS} + 2 FROM numbers(2)"
             ),
@@ -1027,11 +1027,11 @@ mod events {
         ] {
             run(&db, &sql).await;
         }
-        let sighted = |relay: u8, method: &str, src: u8, ms: u32, ins: i32, cond: &str| {
+        let sighted = |relay: u8, method: &str, src: u8, ms: u32, insert_day: i32, cond: &str| {
             format!(
-                "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
+                "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
                  SELECT created_at, id, {relay}, '{method}', {src}, \
-                 fromUnixTimestamp64Milli(toInt64(created_at) * 1000 + {ms}), {ins}, kind FROM events WHERE {cond}"
+                 fromUnixTimestamp64Milli(toInt64(created_at) * 1000 + {ms}), {insert_day}, kind FROM events WHERE {cond}"
             )
         };
         for sql in [
@@ -1153,7 +1153,7 @@ mod events {
         bodies(&db, "s", 8, ["1", &author, &at, "[]"]).await;
         run(
             &db,
-            "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) \
+            "INSERT INTO relay_urls (id, url, network, host, discovered_at, discovered_source) \
              SELECT number, concat('wss://r', toString(number), '.example.com'), 'clearnet', number, now64(3), 'test' \
              FROM numbers(1, 6000)",
         )
@@ -1168,7 +1168,7 @@ mod events {
             run(
                 &db,
                 &format!(
-                    "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
+                    "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
                      SELECT created_at, id, n, '{method}', 0, \
                      fromUnixTimestamp64Milli(toInt64(created_at) * 1000 + n), {INS}, kind \
                      FROM events CROSS JOIN (SELECT number AS n FROM numbers(1, 6000)) AS r WHERE {of}"
@@ -1230,17 +1230,17 @@ mod events {
         )
         .await;
         for sql in [
-            "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) SELECT \
+            "INSERT INTO relay_urls (id, url, network, host, discovered_at, discovered_source) SELECT \
              number + 1, concat('wss://r', toString(number), '.example.com'), 'clearnet', 1, now64(3), 'test' \
              FROM numbers(7)"
                 .to_owned(),
             // 4,000 rows of other events in each second: one granule for each event of the page, 204,800 rows for 100
             format!(
-                "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
+                "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
                  SELECT {T0} + number % 200, SHA256(toString(number)), 1, 'live', 0, now64(3), {INS}, 1 FROM numbers(800000)"
             ),
             format!(
-                "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
+                "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
                  SELECT created_at, id, created_at % 7 + 1, 'live', 0, now64(3), {INS}, kind FROM events"
             ),
         ] {
@@ -1248,7 +1248,7 @@ mod events {
         }
         done(&db, "deletion", INS, "ok").await;
         rebuild(&db, &ALL).await;
-        merge(&db, &["events", "by_time", "presence_changes"]).await;
+        merge(&db, &["events", "by_time", "copy_changes"]).await;
         let q = query(&db).await;
         let max = 100_000;
         let f = filter(r#"{"kinds": [1], "limit": 100, "with": ["relays"]}"#);

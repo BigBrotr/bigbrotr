@@ -42,7 +42,7 @@ const PRESETS: [(&str, &str, &str); 4] = [
 ];
 const NETWORKS: [&str; 4] = ["clearnet", "tor", "i2p", "loki"];
 const HEALTH: [&str; 3] = ["up", "down", "unknown"];
-const STATES: [&str; 4] = ["active", "dormant", "alias", "blocked"];
+const STATES: [&str; 4] = ["active", "dormant", "alias", "excluded"];
 const NIPS: [(&str, &str); 4] = [
     ("77", "77 tested"),
     ("42", "42 tested"),
@@ -475,8 +475,7 @@ fn record(c: &mut Columns<'_>) {
         }
     };
     let about = "On no other relay: the share of the events of the last complete month on the relay that were seen on no \
-                 other collected relay, among the relays that covered the month. Kinds that are shown only with a token \
-                 are left out.";
+                 other collected relay, among the relays that covered the month.";
     c.push(
         "seen_on_no_other",
         ("on no other relay", head, "num", about),
@@ -534,7 +533,7 @@ fn state_of(item: &RelayItem) -> Html {
         RelayState::Active => "active",
         RelayState::Dormant => "dormant",
         RelayState::Alias => "alias",
-        RelayState::Blocked => "blocked",
+        RelayState::Excluded => "excluded",
     });
     match why {
         Some(why) => cells::based(word, fmt::said(&why), None),
@@ -683,7 +682,7 @@ impl ListPage {
         let own = |with: &[(&str, &str)]| asked.address.to(PATH, &["cursor"], with);
         let source = Source {
             sql: sql(asked),
-            ..Source::new(&["bb.relay", "bigbrotr.relays/1"], doc.as_of_ms)
+            ..Source::new(&["bb.relay_urls", "bigbrotr.relays/1"], doc.as_of_ms)
                 .of_list(context.json(asked.json()))
         };
         let size = |rows: &u16| Size {
@@ -1038,7 +1037,7 @@ struct Find {
     given: Html,
 }
 
-/// The relays of the registry with the state that the page prints; `None` for a list that `bb.relay` does not give.
+/// The relays of the registry with the state that the page prints; `None` for a list that `bb.relay_urls` does not give.
 fn sql(asked: &Asked) -> Option<String> {
     // every field by name: a new filter does not compile before it has its place here
     let RelayFilter {
@@ -1090,7 +1089,7 @@ fn sql(asked: &Asked) -> Option<String> {
         }
     }
     Some(format!(
-        "SELECT url, network, state, state_reason\n-- the census copies the states once a round: a later change is not here yet\nFROM bb.relay\nWHERE {}\nORDER BY url",
+        "SELECT url, network, state, state_reason\n-- the census copies the states once a round: a later change is not here yet\nFROM bb.relay_urls\nWHERE {}\nORDER BY url",
         conditions.join(" AND ")
     ))
 }

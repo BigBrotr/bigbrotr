@@ -1,6 +1,6 @@
 -- The bb.* views of BigBrotr over the files of this folder, for DuckDB. Start DuckDB in the folder that holds this file:
 --   duckdb -init views.sql
---   SELECT kind, count(*) AS events FROM bb.event GROUP BY kind ORDER BY events DESC;
+--   SELECT kind, count(*) AS events FROM bb.events GROUP BY kind ORDER BY events DESC;
 -- A folder and the ones that were exported after it read as one, at the cut of the newest:
 --   SET VARIABLE folders = ['../2026-12-09', '.'];
 -- SCHEMA.md says what each column is, MANIFEST.json what the folder holds. A view of the installation that is not in
@@ -46,16 +46,20 @@ CREATE OR REPLACE VIEW folder.cut AS
 SELECT max(m.as_of) AS as_of, arg_max(m.path, (m.as_of, m.created_ms, m.path)) AS newest FROM folder.manifest AS m;
 
 -- One row per relay URL, with its state at the cut of the newest folder that has it. In a public folder a URL that ends in
--- /… stands for each secret path of the host: they are one relay, their own before the canonical one of an alias.
-CREATE OR REPLACE VIEW bb.relay AS
-SELECT r.relay_id, r.url, r.relay, r.network, r.state, r.state_reason, r.health, r.round_outcome, r.alias_of,
+-- /… stands for each secret path of the host: they are one relay, their own before the main one of an alias.
+CREATE OR REPLACE VIEW bb.relay_urls AS
+SELECT r.relay_url_id, r.url, r.relay, r.network, r.state, r.state_reason, r.health, r.round_outcome, r.alias_of,
        r.discovered_at, r.discovered_source, r.software, r.version
-FROM read_parquet(folder.files('relays/*.parquet'), filename = true) AS r
-JOIN folder.manifest AS m ON m.path = folder.path(r.filename, 'relays')
+FROM read_parquet(folder.files('relay_urls/*.parquet'), filename = true) AS r
+JOIN folder.manifest AS m ON m.path = folder.path(r.filename, 'relay_urls')
 QUALIFY row_number() OVER (PARTITION BY r.url ORDER BY m.as_of DESC, m.created_ms DESC, m.path DESC,
-                                       r.relay <> r.url, r.relay_id) = 1;
+                                       r.relay <> r.url, r.relay_url_id) = 1;
 
--- The canonical relay of a URL. The rows of a URL that ends in /… say it alone, because its relays can differ.
+-- The relay of a URL, by its main URL. The rows of a URL that ends in /… say it alone, because its relays can differ.
 CREATE OR REPLACE VIEW folder.canonical AS
-SELECT r.url, r.relay FROM bb.relay AS r WHERE NOT suffix(r.url, '/…');
+SELECT r.url, r.relay FROM bb.relay_urls AS r WHERE NOT suffix(r.url, '/…');
 
+-- The state of a copy since the change of the number n. A parameter here has the name of no column: DuckDB would take one
+-- for the other.
+CREATE OR REPLACE MACRO folder.state(n) AS
+  CASE WHEN n = 0 THEN 'found' WHEN n % 2 = 1 THEN 'not_found' ELSE 'found_again' END;

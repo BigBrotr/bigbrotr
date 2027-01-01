@@ -62,7 +62,7 @@ fn relay(id: u32, url: &str, network: &str, state: &str, health: &str, discovere
     let alias_of = if state == "alias" { "1" } else { "NULL" };
     format!(
         "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE VALUES ({id}, 'h{id}', '{network}'); \
-         INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, alias_of, discovered_at, \
+         INSERT INTO relay_url (id, url, norm_version, host, network, state, health, state_at, alias_of, discovered_at, \
            discovered_source) OVERRIDING SYSTEM VALUE \
          VALUES ({id}, '{url}', 1, {id}, '{network}', '{state}', '{health}', {when}, {alias_of}, {when}, 'seed');"
     )
@@ -82,7 +82,7 @@ async fn checks(db: &TempDb, rows: &[Row]) {
         })
         .collect();
     let sql = format!(
-        "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, ms) VALUES {}",
+        "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status, ms) VALUES {}",
         rows.join(", ")
     );
     db.clickhouse().query(&sql).execute().await.unwrap();
@@ -111,7 +111,7 @@ async fn networks() {
         (4, "active", "down"),
         (5, "active", "unknown"),
         (6, "dormant", "unknown"),
-        (7, "blocked", "unknown"),
+        (7, "excluded", "unknown"),
         (8, "alias", "unknown"),
     ] {
         let url = format!("wss://r{id}.example.com");
@@ -132,7 +132,7 @@ async fn networks() {
     // 2 refuses for 8 days, 12 for 6.
     for (id, days) in [(2, 8), (12, 6)] {
         sql += &format!(
-            "INSERT INTO relay_status (relay, at, socket, attempts, refused_since) \
+            "INSERT INTO relay_status (relay_url_id, at, socket, attempts, refused_since) \
              VALUES ({id}, {}, 'refused', 0, {});",
             at(T0),
             at(T0 - days * DAY)
@@ -166,7 +166,7 @@ async fn networks() {
     let mut want = Vec::new();
     for (network, p50) in [("clearnet", Some(200)), ("tor", Some(1_910)), ("i2p", None)] {
         let refuses = format!(
-            "EXISTS (SELECT FROM relay_status s WHERE s.relay = r.id AND s.refused_since <= {})",
+            "EXISTS (SELECT FROM relay_status s WHERE s.relay_url_id = r.id AND s.refused_since <= {})",
             at(T0 - 7 * DAY)
         );
         let active = |health: &str| {
@@ -176,7 +176,7 @@ async fn networks() {
         };
         let sql = format!(
             "SELECT {}, {}, {}, count(*) FILTER (WHERE state = 'active' AND {refuses}), \
-               count(*) FILTER (WHERE state = 'dormant') FROM relay r WHERE network = '{network}'",
+               count(*) FILTER (WHERE state = 'dormant') FROM relay_url r WHERE network = '{network}'",
             active("up"),
             active("down"),
             active("unknown")
@@ -249,7 +249,7 @@ async fn last_24h() {
         sql += &relay(id, &url, "clearnet", "active", "up", discovered);
     }
     sql += &format!(
-        "INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+        "INSERT INTO relay_url (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
            discovered_source) OVERRIDING SYSTEM VALUE \
          VALUES (7, 'import:x', 1, NULL, 'import', 'dormant', 'unknown', {0}, {0}, 'import:7');",
         at(ago(1))
@@ -293,7 +293,7 @@ async fn last_24h() {
     ] {
         let alias_of = if state == "alias" { "1" } else { "NULL" };
         sql += &format!(
-            "INSERT INTO relay_state_log (relay, at, to_state, health, round_outcome, alias_of, reason) \
+            "INSERT INTO relay_state_log (relay_url_id, at, to_state, health, round_outcome, alias_of, reason) \
              VALUES ({relay}, {}, '{state}', '{health}', nullif('{outcome}', ''), {alias_of}, '{reason}');",
             at(at_ms)
         );
@@ -324,8 +324,8 @@ async fn last_24h() {
     let n = numbers(
         &db,
         &format!(
-            "WITH log AS (SELECT *, lag(health) OVER (PARTITION BY relay ORDER BY at) AS was FROM relay_state_log) \
-             SELECT (SELECT count(*) FROM (SELECT discovered_at FROM relay WHERE network <> 'import' \
+            "WITH log AS (SELECT *, lag(health) OVER (PARTITION BY relay_url_id ORDER BY at) AS was FROM relay_state_log) \
+             SELECT (SELECT count(*) FROM (SELECT discovered_at FROM relay_url WHERE network <> 'import' \
                        UNION ALL SELECT discovered_at FROM candidate) AS d WHERE discovered_at >= {0}), \
                count(*) FILTER (WHERE reason = 'validated'), \
                count(*) FILTER (WHERE to_state = 'alias' AND reason LIKE 'alias-%'), \
@@ -533,11 +533,11 @@ async fn census_not_announced() {
         &db,
         &format!(
             "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE VALUES (1, 'many.example', 'clearnet'); \
-             INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+             INSERT INTO relay_url (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
                discovered_source) OVERRIDING SYSTEM VALUE \
              SELECT i, 'wss://many.example/' || i, 1, 1, 'clearnet', 'active', 'up', {when}, {when}, 'seed' \
              FROM generate_series(1, 100) i; \
-             INSERT INTO relay_status (relay, at, socket, attempts) \
+             INSERT INTO relay_status (relay_url_id, at, socket, attempts) \
              SELECT i, {when}, CASE WHEN i <= 32 THEN 'connected' ELSE 'revisit' END, 1 \
              FROM generate_series(1, 100) i;"
         ),

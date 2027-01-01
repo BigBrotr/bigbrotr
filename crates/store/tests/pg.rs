@@ -149,7 +149,7 @@ async fn registry_gives_every_relay() {
             "relay.example.com",
             "wss://relay.example.com/b".into(),
             "clearnet",
-            "blocked",
+            "excluded",
         ),
         (
             "relay.example.com",
@@ -164,7 +164,7 @@ async fn registry_gives_every_relay() {
     for (host, url, network, state) in &cases {
         let id: i32 = pg
             .query_one(
-                "INSERT INTO relay (url, norm_version, host, network, state, state_at, discovered_at, \
+                "INSERT INTO relay_url (url, norm_version, host, network, state, state_at, discovered_at, \
                    discovered_source) \
                  VALUES ($1, 1, (SELECT id FROM host WHERE name = $2), $3, $4, now(), now(), 'operator') \
                  RETURNING id",
@@ -176,7 +176,7 @@ async fn registry_gives_every_relay() {
         want.push((u32::try_from(id).unwrap(), url.clone(), *network, *state));
     }
     pg.execute(
-        "INSERT INTO relay (id, url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+        "INSERT INTO relay_url (id, url, norm_version, network, state, state_at, discovered_at, discovered_source) \
          OVERRIDING SYSTEM VALUE VALUES (-7, 'wss://negative.example.com', 1, 'clearnet', 'active', now(), now(), \
          'operator')",
         &[],
@@ -217,10 +217,10 @@ async fn registry_gives_every_relay() {
     }
 }
 
-/// `SELECT id, host FROM relay`: each relay id with the host of its row, `None` for NULL.
+/// `SELECT id, host FROM relay_url`: each relay id with the host of its row, `None` for NULL.
 async fn hosts_by_sql(db: &TempDb) -> BTreeMap<i32, Option<i32>> {
     db.postgres()
-        .query("SELECT id, host FROM relay", &[])
+        .query("SELECT id, host FROM relay_url", &[])
         .await
         .unwrap()
         .iter()
@@ -252,7 +252,7 @@ async fn read_hosts(store: &Store) -> BTreeMap<i32, u32> {
 // (`relays`), is the host of the relay's row: two relays on one host give the id of that host, a relay on another host
 // the id of its own, and the `import` pseudo relay, which has no host, gives 0. A second call for a listed URL gives the
 // same pair, and `relay_id` its relay.
-// Source of truth: `SELECT id, host FROM relay` and `SELECT id FROM host WHERE name = ...`, written here
+// Source of truth: `SELECT id, host FROM relay_url` and `SELECT id FROM host WHERE name = ...`, written here
 // (docs/spec/data.md#postgresql: `relay.host` references `host(id)` and is NULL for import pseudo relays).
 #[tokio::test]
 async fn relay_host_equals_sql() {
@@ -261,7 +261,7 @@ async fn relay_host_equals_sql() {
     let import: i32 = db
         .postgres()
         .query_one(
-            "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+            "INSERT INTO relay_url (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
              VALUES ('import:folder-7', 1, 'import', 'active', now(), now(), 'import:folder-7') RETURNING id",
             &[],
         )
@@ -315,7 +315,7 @@ async fn relay_host_reads_the_row_at_each_call() {
     let late = canonical("wss://late.example.com").unwrap();
     let relay: i32 = pg
         .query_one(
-            "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+            "INSERT INTO relay_url (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
              VALUES ($1, 1, 'clearnet', 'active', now(), now(), 'seed') RETURNING id",
             &[&late.as_str()],
         )
@@ -347,9 +347,12 @@ async fn relay_host_reads_the_row_at_each_call() {
     let own = host_named(&db, "late.example.com").await;
     let moved = host_named(&db, "moved.example.net").await;
     for host in [own, moved] {
-        pg.execute("UPDATE relay SET host = $1 WHERE id = $2", &[&host, &relay])
-            .await
-            .unwrap();
+        pg.execute(
+            "UPDATE relay_url SET host = $1 WHERE id = $2",
+            &[&host, &relay],
+        )
+        .await
+        .unwrap();
         let host = u32::try_from(host).unwrap();
         assert_eq!(
             collect.relay_host(&late, "operator").await.unwrap(),
@@ -363,7 +366,7 @@ async fn relay_host_reads_the_row_at_each_call() {
         .query_one(
             "WITH h AS (INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE \
                         VALUES (-5, 'below.example.com', 'clearnet') RETURNING id) \
-             INSERT INTO relay (url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
+             INSERT INTO relay_url (url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
              SELECT $1, 1, h.id, 'clearnet', 'active', now(), now(), 'seed' FROM h RETURNING id",
             &[&below.as_str()],
         )
@@ -400,7 +403,7 @@ async fn relay_host_races_an_insert_of_the_same_url() {
         pg.batch_execute("BEGIN").await.unwrap();
         let other: i32 = pg
             .query_one(
-                "INSERT INTO relay (url, norm_version, host, network, state, state_at, discovered_at, \
+                "INSERT INTO relay_url (url, norm_version, host, network, state, state_at, discovered_at, \
                    discovered_source) \
                  VALUES ($1, 1, $2, 'clearnet', 'active', now(), now(), 'seed') RETURNING id",
                 &[&url.as_str(), &host],
@@ -415,7 +418,7 @@ async fn relay_host_races_an_insert_of_the_same_url() {
         let got = call.await.unwrap();
         let rows = pg
             .query(
-                "SELECT id, host, discovered_source FROM relay WHERE url = $1",
+                "SELECT id, host, discovered_source FROM relay_url WHERE url = $1",
                 &[&url.as_str()],
             )
             .await
@@ -445,7 +448,7 @@ async fn status_row(db: &TempDb, relay: RelayId) -> serde_json::Map<String, serd
     let text: String = db
         .postgres()
         .query_one(
-            "SELECT to_jsonb(s)::text FROM relay_status s WHERE relay = $1",
+            "SELECT to_jsonb(s)::text FROM relay_status s WHERE relay_url_id = $1",
             &[&key(relay)],
         )
         .await
@@ -470,7 +473,7 @@ async fn probed(db: &TempDb, relay: RelayId) -> ProbeColumns {
         .postgres()
         .query_one(
             "SELECT probed_at, auth_required, broad_filters_refused, history_filter \
-             FROM relay_status WHERE relay = $1",
+             FROM relay_status WHERE relay_url_id = $1",
             &[&key(relay)],
         )
         .await
@@ -509,7 +512,7 @@ async fn probe_fields_read_and_write() {
     // Every column set, the probe fields at the ends of their types.
     db.postgres()
         .execute(
-            "INSERT INTO relay_status (relay, at, socket, probed_at, auth_required, \
+            "INSERT INTO relay_status (relay_url_id, at, socket, probed_at, auth_required, \
                refused_until, refused_wait, refused_daily, refused_since, outcome, outcome_reason, outcome_at, failed_run, \
                conns_full, day, conns_day, requests_day, refusals_day, \
                broad_filters_refused, attempts, next_attempt, last_error, live_rate, live_event_at, \
@@ -636,7 +639,7 @@ async fn probe_fields_read_and_write() {
         db.postgres()
             .execute(
                 "UPDATE relay_status SET socket = 'backoff', attempts = 9, next_attempt = $2, last_error = $3 \
-                 WHERE relay = $1",
+                 WHERE relay_url_id = $1",
                 &[&key(none), &next, &error],
             )
             .await
@@ -759,7 +762,7 @@ async fn conns(db: &TempDb, relay: RelayId) -> (i16, i32) {
         .postgres()
         .query_one(
             "SELECT round(extract(epoch FROM conns_full - $2) / 300)::smallint, conns_day \
-             FROM relay_status WHERE relay = $1",
+             FROM relay_status WHERE relay_url_id = $1",
             &[&key(relay), &t(DAY_START)],
         )
         .await
@@ -1139,7 +1142,7 @@ async fn requests_refusals(db: &TempDb, relay: RelayId) -> (i32, i32) {
     let r = db
         .postgres()
         .query_one(
-            "SELECT requests_day, coalesce((refusals_day ->> '429')::integer, 0) FROM relay_status WHERE relay = $1",
+            "SELECT requests_day, coalesce((refusals_day ->> '429')::integer, 0) FROM relay_status WHERE relay_url_id = $1",
             &[&key(relay)],
         )
         .await
@@ -1198,7 +1201,7 @@ async fn no_second_count() {
         }]
     };
     let bytes = async || -> i64 {
-        let sql = "SELECT served_today FROM relay_status WHERE relay = $1";
+        let sql = "SELECT served_today FROM relay_status WHERE relay_url_id = $1";
         let row = db.postgres().query_one(sql, &[&key(a)]).await.unwrap();
         row.get(0)
     };

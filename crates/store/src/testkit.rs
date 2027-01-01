@@ -203,7 +203,7 @@ impl TempDb {
             files: POSTGRES.iter().map(|m| (Engine::Postgres, m)).collect(),
             ..Todo::default()
         };
-        if let Err(e) = apply(&store, &mut todo, &[]).await {
+        if let Err(e) = apply(&store, &mut todo).await {
             panic!("the PostgreSQL files in {name}: {e}");
         }
         TempDb {
@@ -228,7 +228,7 @@ impl TempDb {
         db.shares = Shares::Both;
         for sql in [
             "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
-            format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name),
+            format!("GRANT SELECT ON {}.relay_of_url TO canon_loader", db.name),
         ] {
             let made = db.clickhouse().query_raw(&sql).execute().await;
             made.unwrap_or_else(|e| panic!("{sql}: {e}"));
@@ -780,7 +780,7 @@ impl TempDb {
         let lacks: Vec<&Key> = keys.iter().filter(|k| !known.contains(&k.id)).collect();
         assert!(lacks.is_empty(), "the known read leaves out {lacks:?}");
         let alone = ch
-            .query("SELECT uniqExact(id) FROM presence_changes WHERE id NOT IN (SELECT id FROM events)")
+            .query("SELECT uniqExact(id) FROM copy_changes WHERE id NOT IN (SELECT id FROM events)")
             .fetch_one::<u64>()
             .await
             .expect("count the copies with no body");
@@ -858,7 +858,7 @@ impl TempDb {
                     ON CONFLICT (role) DO UPDATE SET at = $1, state = 'running'";
         let beat = self.postgres().execute(role, &[&at]).await;
         beat.expect("the heartbeat of the census");
-        let hold = "UPDATE relay SET evidence_at = $1, health_until = $1::timestamptz + interval '1 day' WHERE state = 'active'";
+        let hold = "UPDATE relay_url SET evidence_at = $1, health_until = $1::timestamptz + interval '1 day' WHERE state = 'active'";
         let held = self.postgres().execute(hold, &[&at]).await;
         held.expect("the words of the relays");
     }
@@ -1265,14 +1265,14 @@ pub fn epoch(number: u64) -> Epoch {
     Epoch::new(number, Provenance::All)
 }
 
-/// Seals `epoch` at `at_ms` with the watermark `w_ms`, as the chain of a lane does when the epoch is due: the `ins` of
+/// Seals `epoch` at `at_ms` with the watermark `w_ms`, as the chain of a lane does when the epoch is due: the `insert_day` of
 /// its rows is the UTC day of `at_ms`, and `w_ms` is the `w` of its `batch` row.
 pub fn seal(epoch: &mut Epoch, at_ms: i64, w_ms: i64) {
     epoch.seal(at_ms, w_ms);
 }
 
 /// The rows pushed into `epoch` from now on follow provenance `off`, as in an epoch of a writer `with_provenance(Off)`:
-/// no row of `presence_changes`, and a copy after the first of its id only counted (docs/spec/config.md#provenance). A copy pushed
+/// no row of `copy_changes`, and a copy after the first of its id only counted (docs/spec/config.md#provenance). A copy pushed
 /// before stays, and `Writer::commit` refuses the epoch.
 pub fn provenance_off(epoch: &mut Epoch) {
     epoch.set_provenance_off();
@@ -1728,7 +1728,7 @@ pub async fn locate(store: &Store, locators: &[Locator], filter: &str) {
 pub async fn is_whole(pg: &tokio_postgres::Client, locator: Locator, whole: bool) {
     let state = if whole { "ok" } else { "rebuilding" };
     pg.execute(
-        "INSERT INTO derived (tbl, done_ins, state, updated) VALUES ($1, 0, $2, now()) \
+        "INSERT INTO derived (tbl, done_insert_day, state, updated) VALUES ($1, 0, $2, now()) \
          ON CONFLICT (tbl) DO UPDATE SET state = EXCLUDED.state, updated = EXCLUDED.updated",
         &[&locator.as_str(), &state],
     )

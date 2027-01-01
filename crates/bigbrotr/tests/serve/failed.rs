@@ -67,7 +67,7 @@ async fn a_failed_discovery_is_said_everywhere() {
     record::ch(
         &db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT 1, unhex(repeat('9b', 32)), {day} * 86400, unhex(repeat('07', 32)), unhex(repeat('00', 64)), \
                [['r', 'wss://named.example.com'], ['e', '', arrayStringConcat(arrayMap(i -> repeat('0123456789', 1000000), \
                  range(6)))]], '', 0, 'full', {day}"
@@ -77,7 +77,7 @@ async fn a_failed_discovery_is_said_everywhere() {
     // both lanes of collect have an epoch of today, so yesterday is closed
     let today = now / DAY;
     let epochs = format!(
-        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+        "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) \
          VALUES ({today}, 'live', now(), {today}, 0, 1), (1000000 + {today}, 'bulk', now(), {today}, 0, 1)"
     );
     record::pg(&db, &epochs).await;

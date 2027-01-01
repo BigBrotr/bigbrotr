@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use bigbrotr_core::doc::EventBody;
 use bigbrotr_core::sign::{Signer, Template};
 use bigbrotr_core::{Digest, Kind, Sha256};
-use bigbrotr_query::{Budget, Party, Query};
+use bigbrotr_query::{Budget, Query};
 use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication};
 use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A3, Ev, TWIN1, fixture, id_of};
@@ -56,10 +56,7 @@ async fn pages(q: &Query, json: &str, limit: u16) -> Vec<String> {
     let f = filter(&with_limit(json, limit));
     let (mut ids, mut after) = (Vec::new(), None);
     loop {
-        let page = q
-            .served(&f, &Party::default(), after.as_ref(), 1 << 20, ANSWER)
-            .await
-            .unwrap();
+        let page = q.served(&f, after.as_ref(), 1 << 20, ANSWER).await.unwrap();
         assert!(page.events.len() <= usize::from(limit), "{json}");
         for e in page.events {
             let event: EventBody = serde_json::from_str(&e.json).unwrap();
@@ -81,7 +78,7 @@ async fn pages(q: &Query, json: &str, limit: u16) -> Vec<String> {
 /// The ids of the set of `json`, in the order of a page.
 async fn set(q: &Query, json: &str, budget: Budget) -> Vec<String> {
     let mut ids = q
-        .served_ids(&filter(json), &Party::default(), 1_000, budget)
+        .served_ids(&filter(json), 1_000, budget)
         .await
         .unwrap_or_else(|e| panic!("{json}: {e}"));
     ids.sort_by_key(|(at, id)| (Reverse(*at), id.0));
@@ -99,7 +96,7 @@ async fn long_list_of_a_walk() {
     run(
         &db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT {kind}, unhex('{A1}'), {T0} + intDiv(number, 3), SHA256(toString(number)), \
                     unhex(repeat('00', 64)), [{tag}], 'text', 4, 'full', 20000 FROM numbers({n})"
         ),
@@ -113,8 +110,8 @@ async fn long_list_of_a_walk() {
     .await;
     let q = query(&db).await;
     let list = async |most| {
-        let (f, party) = (filter(r##"{"#t": ["long"]}"##), Party::default());
-        let ids = q.served_ids(&f, &party, most, ANSWER).await.unwrap();
+        let f = filter(r##"{"#t": ["long"]}"##);
+        let ids = q.served_ids(&f, most, ANSWER).await.unwrap();
         let mut ids: Vec<String> = ids.iter().map(|(_, id)| hex::encode(id.0)).collect();
         ids.sort();
         ids
@@ -191,10 +188,7 @@ async fn one_set() {
         for (json, want) in &cases {
             assert_eq!(&pages(&q, json, 7).await, want, "{json}");
             assert_eq!(&set(&q, json, ANSWER).await, want, "{json}");
-            let n = q
-                .served_count(&filter(json), &Party::default(), ANSWER)
-                .await
-                .unwrap();
+            let n = q.served_count(&filter(json), ANSWER).await.unwrap();
             assert_eq!(n, exact(want.len()), "{json}");
         }
     }
@@ -220,21 +214,14 @@ async fn a_set_by_a_walk() {
     assert_eq!(set(&q, &json, small).await, whole);
     assert_eq!(set(&q, &json, ANSWER).await, whole);
     assert_eq!(
-        q.served_count(&filter(&json), &Party::default(), small)
-            .await
-            .unwrap(),
+        q.served_count(&filter(&json), small).await.unwrap(),
         exact(90)
     );
     for budget in [small, ANSWER] {
-        let cut = q
-            .served_ids(&filter(&json), &Party::default(), 20, budget)
-            .await
-            .unwrap();
+        let cut = q.served_ids(&filter(&json), 20, budget).await.unwrap();
         assert!((21..=90).contains(&cut.len()), "{}", cut.len());
     }
-    let e = q
-        .served_count(&filter(r#"{"kinds": [1]}"#), &Party::default(), small)
-        .await;
+    let e = q.served_count(&filter(r#"{"kinds": [1]}"#), small).await;
     let (_, fix) = too_broad(&e.unwrap_err());
     assert!(fix.iter().any(|f| f == "add authors"), "{fix:?}");
 }
@@ -271,6 +258,6 @@ async fn an_own_key_by_a_walk() {
     common::rebuild(&db, &common::ALL).await;
     let q = query(&db).await.with_own_events(&[Publication::Nip66]);
     let f = filter(&format!(r#"{{"authors": ["{key}"]}}"#));
-    let n = q.served_count(&f, &Party::default(), budget(60_000)).await;
+    let n = q.served_count(&f, budget(60_000)).await;
     assert_eq!(n.unwrap(), exact(6));
 }

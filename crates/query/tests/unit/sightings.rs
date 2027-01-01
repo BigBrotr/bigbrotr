@@ -12,9 +12,9 @@ const PAIRS: u64 = 100_000;
 /// A record with no closed day, and its reads as `reader`.
 async fn a_first_day() -> (TempDb, Store) {
     let db = TempDb::new().await;
-    let loader = format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name());
+    let loader = format!("GRANT SELECT ON {}.relay_of_url TO canon_loader", db.name());
     let rows = format!(
-        "INSERT INTO presence_changes SELECT 1700000000 + number, toFixedString(toString(number), 32), 1, 'live', 0, \
+        "INSERT INTO copy_changes SELECT 1700000000 + number, toFixedString(toString(number), 32), 1, 'live', 0, \
          now64(3), 1, 1 FROM numbers({PAIRS})"
     );
     // the user of the dictionary of the relay map (docs/spec/security.md#secrets), which every test makes
@@ -40,8 +40,7 @@ async fn the_rows_are_known_with_no_read_of_them() {
     let (db, store) = a_first_day().await;
     let limited = limited_by(store.clickhouse());
     for pairs in [PAIRS, PAIRS / 2] {
-        let prune =
-            format!("DELETE FROM presence_changes WHERE created_at >= 1700000000 + {pairs}");
+        let prune = format!("DELETE FROM copy_changes WHERE created_at >= 1700000000 + {pairs}");
         db.clickhouse().query(&prune).execute().await.unwrap();
         let read = limited(SIGHTING_ROWS, WITHIN, ROWS);
         let (rows, read) = read.fetch_counted::<(u64, u64)>().await.unwrap();

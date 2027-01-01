@@ -176,7 +176,7 @@ async fn paths_equal_direct() {
         ("{}".to_owned(), "1".to_owned()),
         (
             r#"{"relay": "wss://r1.example.com"}"#.to_owned(),
-            "id IN (SELECT id FROM presence_changes WHERE relay IN (1, 3))".to_owned(),
+            "id IN (SELECT id FROM copy_changes WHERE relay_url_id IN (1, 3))".to_owned(),
         ),
         (
             format!(
@@ -185,19 +185,20 @@ async fn paths_equal_direct() {
                 T0 + 12
             ),
             format!(
-                "id IN (SELECT id FROM presence_changes WHERE relay = 2) AND created_at BETWEEN {} AND {}",
+                "id IN (SELECT id FROM copy_changes WHERE relay_url_id = 2) AND created_at BETWEEN {} AND {}",
                 T0 + 2,
                 T0 + 12
             ),
         ),
         (
             r#"{"kinds": [1], "relay": "wss://r1-alias.example.com"}"#.to_owned(),
-            "kind = 1 AND id IN (SELECT id FROM presence_changes WHERE relay IN (1, 3))".to_owned(),
+            "kind = 1 AND id IN (SELECT id FROM copy_changes WHERE relay_url_id IN (1, 3))"
+                .to_owned(),
         ),
         (
             format!(r#"{{"authors": ["{A2}"], "relay": "wss://r2.example.com"}}"#),
             format!(
-                "{} AND id IN (SELECT id FROM presence_changes WHERE relay = 2)",
+                "{} AND id IN (SELECT id FROM copy_changes WHERE relay_url_id = 2)",
                 by(A2)
             ),
         ),
@@ -351,12 +352,12 @@ async fn mixed() -> (TempDb, u64) {
     ];
     bodies(&db, "mixed", 100_000, row).await;
     for sql in [
-        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+        "INSERT INTO relay_urls (id, url, network, host, discovered_at, discovered_source) VALUES \
          (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test'), \
          (2, 'wss://r2.example.com', 'clearnet', 2, now64(3), 'test')"
             .to_owned(),
         format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
              SELECT created_at, id, arrayJoin(if(cityHash64(id) % 100 = 0, [1, 2], [1])), 'live', 0, \
              fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events"
         ),
@@ -613,7 +614,7 @@ async fn every_door_has_one_current_version() {
     let db = database().await;
     run(&db, "SYSTEM STOP MERGES events").await;
     let day = u64::try_from(INS).unwrap() * 86_400;
-    for (n, created_at, ins) in [
+    for (n, created_at, insert_day) in [
         (1, day, INS),
         (2, day + 2 * 86_400 + 100, INS),
         (2, day + 2 * 86_400 + 100, INS + 2),
@@ -622,8 +623,8 @@ async fn every_door_has_one_current_version() {
         run(
             &db,
             &format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
-                 (0, unhex('{A1}'), {created_at}, unhex('{id}'), unhex(repeat('00', 64)), [], '{{}}', 2, 'full', {ins})"
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES \
+                 (0, unhex('{A1}'), {created_at}, unhex('{id}'), unhex(repeat('00', 64)), [], '{{}}', 2, 'full', {insert_day})"
             ),
         )
         .await;
@@ -904,7 +905,7 @@ async fn limits_run() {
     run(
         &db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT 30023, unhex('{A5}'), {T0} + created, SHA256(concat(toString(created), 'v')), \
              unhex(repeat('00', 64)), [['d', concat('d', toString(number % 1000))], ['t', 'x']], 'x', 1, 'full', {INS} \
              FROM (SELECT number, multiIf(number < 1000, 1000 + number, number < 2000, number - 1000, \
@@ -916,7 +917,7 @@ async fn limits_run() {
     run(
         &db,
         &format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
              SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(if(created_at > {T0} + 300000, \
              {T0} * 1000, created_at * 1000 + 500))), {INS}, kind FROM events WHERE pubkey = unhex('{A5}')"
         ),
@@ -1049,7 +1050,7 @@ async fn many(db: &TempDb, n: u64) {
     run(
         db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT 1, unhex('{A1}'), {T0} + number, SHA256(toString(number)), unhex(repeat('00', 64)), [], 'x', 1, \
              'full', {INS} FROM numbers({n})"
         ),
@@ -1073,7 +1074,7 @@ async fn budget_refuses_before_running() {
     run(
         &db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT 30023, unhex('{A2}'), {T0} + number, SHA256(concat(toString(number), 'v')), \
              unhex(repeat('00', 64)), [['d', 'a']], 'x', 1, 'full', {INS} FROM numbers(5000)"
         ),

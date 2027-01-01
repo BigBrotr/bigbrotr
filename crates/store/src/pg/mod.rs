@@ -182,7 +182,7 @@ impl Store {
         let why = relay_status::NoLive::TrafficLimit.as_str();
         let rows = self
             .postgres_run(Again::Always, |pg| async move {
-                let sql = "SELECT relay FROM relay_status WHERE no_live = $1";
+                let sql = "SELECT relay_url_id FROM relay_status WHERE no_live = $1";
                 pg.query(sql, &[&why]).await.map_err(pg_error(at))
             })
             .await?;
@@ -204,9 +204,9 @@ impl Store {
         let rows = self
             .postgres_run(Again::Always, |pg| async move {
                 pg.query(
-                    "SELECT relay, probed_at, auth_required, broad_filters_refused, history_filter, socket, attempts, \
+                    "SELECT relay_url_id, probed_at, auth_required, broad_filters_refused, history_filter, socket, attempts, \
                        next_attempt, last_error \
-                     FROM relay_status WHERE relay = ANY($1) ORDER BY relay",
+                     FROM relay_status WHERE relay_url_id = ANY($1) ORDER BY relay_url_id",
                     &[&keys],
                 )
                 .await
@@ -251,10 +251,10 @@ impl Store {
         // The row gets the same values again: the write runs again after an end of its connection.
         self.postgres_run(Again::Always, |pg| async move {
             pg.execute(
-                "INSERT INTO relay_status AS s (relay, at, socket, attempts, failed_run, probed_at, \
+                "INSERT INTO relay_status AS s (relay_url_id, at, socket, attempts, failed_run, probed_at, \
                    auth_required, broad_filters_refused, history_filter) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
-                 ON CONFLICT (relay) DO UPDATE SET probed_at = EXCLUDED.probed_at, \
+                 ON CONFLICT (relay_url_id) DO UPDATE SET probed_at = EXCLUDED.probed_at, \
                    auth_required = EXCLUDED.auth_required, \
                    broad_filters_refused = EXCLUDED.broad_filters_refused, \
                    history_filter = EXCLUDED.history_filter",
@@ -438,7 +438,7 @@ pub(crate) async fn endpoints(
                floor(extract(epoch FROM r.recheck_at) * 1000)::bigint, \
                floor(extract(epoch FROM r.state_at) * 1000)::bigint, r.health = 'down', \
                floor(extract(epoch FROM r.last_mentioned_at) * 1000)::bigint \
-             FROM relay r WHERE r.id >= 0 AND ($1::text IS NULL OR r.host = (SELECT id FROM host WHERE name = $1)) \
+             FROM relay_url r WHERE r.id >= 0 AND ($1::text IS NULL OR r.host = (SELECT id FROM host WHERE name = $1)) \
              ORDER BY r.id",
             &[&host],
         )
@@ -551,7 +551,7 @@ fn endpoint_row(r: &tokio_postgres::Row) -> Result<Option<Endpoint>, tokio_postg
 /// Every relay of the registry in id order, without the import pseudo relays.
 pub(crate) async fn registered(pg: &tokio_postgres::Client) -> Result<Vec<Registered>, Error> {
     let at = "read the registry";
-    let sql = "SELECT id, url, network, state, host FROM relay WHERE id >= 0 ORDER BY id";
+    let sql = "SELECT id, url, network, state, host FROM relay_url WHERE id >= 0 ORDER BY id";
     let rows = pg.query(sql, &[]).await.map_err(pg_error(at))?;
     rows.iter()
         .map(|r| {
@@ -590,7 +590,7 @@ text_enum! {
         Active = "active",
         Dormant = "dormant",
         Alias = "alias",
-        Blocked = "blocked",
+        Excluded = "excluded",
     }
 }
 
@@ -1077,7 +1077,7 @@ pub(crate) async fn commit_epoch(
         BodyWriter::Collect(lane),
         ack.epoch,
         ack.w_ms,
-        epoch.ins(),
+        epoch.insert_day(),
         ack.rows,
         u64::from(ack.chain_ms),
     )

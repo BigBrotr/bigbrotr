@@ -224,10 +224,10 @@ fn the_server_has_the_generated_settings(stack: &Stack, backups: &Path) {
     }
     stack.admin("DROP DATABASE small");
     for sql in [
-        "CREATE TABLE bigbrotr.relay_canon (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'record'",
+        "CREATE TABLE bigbrotr.relay_of_url (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'record'",
         "CREATE TABLE bigbrotr.other (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'derived'",
-        "INSERT INTO bigbrotr.relay_canon VALUES (41)",
-        "BACKUP TABLE bigbrotr.relay_canon TO Disk('backups', 'one') FORMAT Null",
+        "INSERT INTO bigbrotr.relay_of_url VALUES (41)",
+        "BACKUP TABLE bigbrotr.relay_of_url TO Disk('backups', 'one') FORMAT Null",
     ] {
         stack.admin(sql);
     }
@@ -237,7 +237,7 @@ fn the_server_has_the_generated_settings(stack: &Stack, backups: &Path) {
 
 // Property: `admin` logs in from another container with the password of secrets/ch_admin, and may make users and named
 // collections; `default` does not exist; `canon_loader` logs in from inside the container alone, with no password, and
-// reads `bigbrotr.relay_canon` and no other table. Source of truth: the logins and the grants that ClickHouse enforces,
+// reads `bigbrotr.relay_of_url` and no other table. Source of truth: the logins and the grants that ClickHouse enforces,
 // and docs/spec/security.md#secrets.
 fn the_users_are_the_generated_ones(stack: &Stack) {
     let one = |from: From, user: &str, password: &str| stack.ask(from, user, password, "SELECT 1");
@@ -265,7 +265,7 @@ fn the_users_are_the_generated_ones(stack: &Stack) {
             &format!("SELECT x FROM bigbrotr.{table}"),
         )
     };
-    assert_eq!(read("relay_canon"), Ok("41\n".into()));
+    assert_eq!(read("relay_of_url"), Ok("41\n".into()));
     refused(read("other"), "ACCESS_DENIED");
 }
 
@@ -326,8 +326,8 @@ fn a_target_that_is_away_stops_no_role(stack: &Stack, backups: &Path) {
         let error = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{args:?}: {error}");
     }
-    assert_eq!(stack.admin("SELECT x FROM bigbrotr.relay_canon"), "41\n");
-    let backup = "BACKUP TABLE bigbrotr.relay_canon TO Disk('backups', 'two')";
+    assert_eq!(stack.admin("SELECT x FROM bigbrotr.relay_of_url"), "41\n");
+    let backup = "BACKUP TABLE bigbrotr.relay_of_url TO Disk('backups', 'two')";
     let error = stack
         .ask(From::Inside, "admin", PASSWORD, backup)
         .unwrap_err();

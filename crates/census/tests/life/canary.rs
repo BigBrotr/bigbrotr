@@ -233,8 +233,8 @@ async fn inside_the_budget(w: &World) {
     let rows: Vec<(u32, i64)> =
         w.db.clickhouse()
             .query(
-                "SELECT relay, toUnixTimestamp64Milli(at) FROM checks \
-                 WHERE type IN ('open', 'nip11') AND method < 128 ORDER BY relay, at",
+                "SELECT relay_url_id, toUnixTimestamp64Milli(at) FROM checks \
+                 WHERE type IN ('open', 'nip11') AND written_by < 128 ORDER BY relay_url_id, at",
             )
             .fetch_all()
             .await
@@ -411,7 +411,7 @@ async fn the_ipv4_of_the_canary() {
                 .query(
                     "SELECT countIf(type IN ('open', 'nip11')), countIf(type = 'read' AND status != 'skip'), \
                        countIf(type = 'open' AND status = 'ok'), uniqExactIf(at, type = 'open' AND status = 'ok') \
-                     FROM checks WHERE relay = ? AND method < 128",
+                     FROM checks WHERE relay_url_id = ? AND written_by < 128",
                 )
                 .bind(r.id.0)
                 .fetch_one()
@@ -437,7 +437,7 @@ async fn day(w: &World, r: &Relay) -> (i64, i64, Option<String>) {
         w.db.postgres()
             .query_one(
                 "SELECT conns_day::bigint, requests_day::bigint, refusals_day::text \
-             FROM relay_status WHERE relay = $1",
+             FROM relay_status WHERE relay_url_id = $1",
                 &[&r.id.0.cast_signed()],
             )
             .await
@@ -493,8 +493,8 @@ async fn spent(w: &World, relays: &[Relay], until: i64) {
     for r in relays {
         w.db.postgres()
             .execute(
-                "INSERT INTO relay_status (relay, at, socket, attempts, conns_full) VALUES ($1, $2, 'idle', 0, $3) \
-                 ON CONFLICT (relay) DO UPDATE SET conns_full = excluded.conns_full",
+                "INSERT INTO relay_status (relay_url_id, at, socket, attempts, conns_full) VALUES ($1, $2, 'idle', 0, $3) \
+                 ON CONFLICT (relay_url_id) DO UPDATE SET conns_full = excluded.conns_full",
                 &[&r.id.0.cast_signed(), &at(w.clock.now()), &at(until + HOUR + MIN)],
             )
             .await
@@ -596,7 +596,7 @@ async fn relays_of_one_host() {
         w.db.clickhouse()
             .query(
                 "SELECT count(), max(host_sockets) FROM checks \
-                 WHERE type = 'open' AND method < 128 AND at >= fromUnixTimestamp64Milli(?)",
+                 WHERE type = 'open' AND written_by < 128 AND at >= fromUnixTimestamp64Milli(?)",
             )
             .bind(T0 + SLICE_MS)
             .fetch_one()
@@ -709,7 +709,7 @@ async fn mass_failure_guard() {
 
 /// Every one of the ten relays of `mass_failure_guard` is `active` and `up`.
 async fn up(w: &World) {
-    let sql = "SELECT count(*) FROM relay WHERE state = 'active' AND health = 'up'";
+    let sql = "SELECT count(*) FROM relay_url WHERE state = 'active' AND health = 'up'";
     let n: i64 = w.db.postgres().query_one(sql, &[]).await.unwrap().get(0);
     assert_eq!(n, 10);
 }
@@ -758,7 +758,7 @@ async fn families(w: &World, r: &Relay) -> Vec<(String, String, String, String)>
     w.db.clickhouse()
         .query(
             "SELECT toString(status), toString(reason), ifNull(toString(tcp_v4), ''), ifNull(toString(tcp_v6), '') \
-             FROM checks WHERE type = 'open' AND method < 128 AND relay = ? ORDER BY at",
+             FROM checks WHERE type = 'open' AND written_by < 128 AND relay_url_id = ? ORDER BY at",
         )
         .bind(r.id.0)
         .fetch_all()
@@ -800,7 +800,7 @@ async fn ipv6_route_lost() {
     w.db.postgres()
         .batch_execute(
             "UPDATE host SET network = 'tor' WHERE name LIKE '%.onion'; \
-             UPDATE relay SET network = 'tor', health = 'up' WHERE url LIKE '%.onion'",
+             UPDATE relay_url SET network = 'tor', health = 'up' WHERE url LIKE '%.onion'",
         )
         .await
         .unwrap();

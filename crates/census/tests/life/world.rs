@@ -176,12 +176,12 @@ impl World {
         }
     }
 
-    /// Lets the relay map load in this database: the dictionary `canon` logs in as `canon_loader`
+    /// Lets the relay map load in this database: the dictionary `relay_of_url_now` logs in as `canon_loader`
     /// (docs/spec/security.md#secrets), made here by SQL, which reads the map table alone.
     pub(crate) async fn load_map(&self) {
         for sql in [
             "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
-            format!("GRANT SELECT ON {}.relay_canon TO canon_loader", self.db.name()),
+            format!("GRANT SELECT ON {}.relay_of_url TO canon_loader", self.db.name()),
         ] {
             let ch = self.db.clickhouse();
             ch.query_raw(&sql).execute().await.unwrap();
@@ -207,7 +207,7 @@ impl World {
         }
         let pg = self.db.postgres();
         let taken: Vec<i32> = pg
-            .query("SELECT id FROM relay", &[])
+            .query("SELECT id FROM relay_url", &[])
             .await
             .unwrap()
             .iter()
@@ -228,7 +228,7 @@ impl World {
         .unwrap();
         let host: i32 = pg
             .query_one(
-                "INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+                "INSERT INTO relay_url (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
                    discovered_source) OVERRIDING SYSTEM VALUE \
                  VALUES ($1, $2, 1, (SELECT id FROM host WHERE name = $3), $5, 'active', 'unknown', $4, $4, \
                    'seed') RETURNING host",
@@ -238,7 +238,7 @@ impl World {
             .unwrap()
             .get(0);
         pg.execute(
-            "INSERT INTO relay_state_log (relay, at, to_state, health, reason) \
+            "INSERT INTO relay_state_log (relay_url_id, at, to_state, health, reason) \
              VALUES ($1, $2, 'active', 'unknown', 'validated')",
             &[&id, &at(at_ms)],
         )
@@ -416,7 +416,7 @@ impl World {
         self.db
             .postgres()
             .query_opt(
-                "SELECT conns_full, conns_day FROM relay_status WHERE relay = $1",
+                "SELECT conns_full, conns_day FROM relay_status WHERE relay_url_id = $1",
                 &[&r.id.0.cast_signed()],
             )
             .await
@@ -477,7 +477,7 @@ impl World {
             .db
             .postgres()
             .query_one(
-                "SELECT state, health FROM relay WHERE id = $1",
+                "SELECT state, health FROM relay_url WHERE id = $1",
                 &[&r.id.0.cast_signed()],
             )
             .await
@@ -492,7 +492,7 @@ impl World {
             .postgres()
             .query(
                 "SELECT floor(extract(epoch FROM at) * 1000)::bigint, to_state, health, round_outcome, reason \
-                 FROM relay_state_log WHERE relay = $1 AND round IS NOT NULL ORDER BY at",
+                 FROM relay_state_log WHERE relay_url_id = $1 AND round IS NOT NULL ORDER BY at",
                 &[&r.id.0.cast_signed()],
             )
             .await
@@ -508,7 +508,7 @@ impl World {
             .db
             .postgres()
             .query_opt(
-                "SELECT floor(extract(epoch FROM refused_since) * 1000)::bigint FROM relay_status WHERE relay = $1",
+                "SELECT floor(extract(epoch FROM refused_since) * 1000)::bigint FROM relay_status WHERE relay_url_id = $1",
                 &[&r.id.0.cast_signed()],
             )
             .await
@@ -557,8 +557,8 @@ impl World {
         self.db
             .postgres()
             .execute(
-                "INSERT INTO relay_status (relay, at, socket, attempts) VALUES ($1, $2, $3, 0) \
-                 ON CONFLICT (relay) DO UPDATE SET socket = excluded.socket",
+                "INSERT INTO relay_status (relay_url_id, at, socket, attempts) VALUES ($1, $2, $3, 0) \
+                 ON CONFLICT (relay_url_id) DO UPDATE SET socket = excluded.socket",
                 &[&r.id.0.cast_signed(), &at(self.clock.now()), &state],
             )
             .await

@@ -4,15 +4,14 @@
 
 use std::collections::BTreeMap;
 
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{
-    Cost, CoverageDoc, CoverageFormat, CoverageItems, HistoryReach, Link, MethodCoverage,
-    MonthRelays, Network, Page, ProblemField, ReadingOutcome, RelayCoverage, RelayState, Sought,
-    Window, share,
+    Cost, CoverageDoc, CoverageFormat, CoverageItems, HistoryReach, Link, MonthRelays, Network,
+    Page, ProblemField, ReadingOutcome, RelayCoverage, RelayState, Sought, Window, share,
 };
 use bigbrotr_core::policy::KindRuns;
 use bigbrotr_core::time::Date;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{Method, clock};
 use bigbrotr_store::config_log;
 use bigbrotr_store::coverage::CoverageAt;
 use bigbrotr_store::lookup::{LookupError, RelayPlace};
@@ -54,8 +53,6 @@ pub struct CoverageFilter {
     pub network: Vec<Network>,
     /// The state of the canonical relay.
     pub state: Vec<RelayState>,
-    /// `req` or `neg`.
-    pub method: Option<Method>,
     /// The first second of a day.
     pub since: Option<u64>,
     /// The last second of a day.
@@ -73,7 +70,6 @@ impl CoverageFilter {
                 ("relay", self.relay.is_some()),
                 ("network", !self.network.is_empty()),
                 ("state", !self.state.is_empty()),
-                ("method", self.method.is_some()),
             ] {
                 if is_given {
                     refuse(
@@ -82,12 +78,6 @@ impl CoverageFilter {
                     );
                 }
             }
-        }
-        if self
-            .method
-            .is_some_and(|m| !matches!(m, Method::Req | Method::Neg))
-        {
-            refuse("method", "not req or neg, the methods of history");
         }
         if self.since.is_some_and(|s| !s.is_multiple_of(DAY_S)) {
             refuse("since", "not a day or a month");
@@ -131,7 +121,6 @@ impl CoverageFilter {
             ("relay", json!(self.relay.as_ref().map(RelayUrl::as_str))),
             ("network", set(&self.network)),
             ("state", set(&self.state)),
-            ("method", json!(self.method.map(Method::as_str))),
             ("since", json!(self.since)),
             ("until", json!(self.until)),
         ] {
@@ -158,30 +147,22 @@ fn set<T: Serialize>(values: &[T]) -> Value {
     }
 }
 
-/// The stretches of one relay by one method that readings of one set of kinds and one outcome have: what those that say
+/// The stretches of one relay that readings of one set of kinds and one outcome have: what those that say
 /// `complete` got through, and what the others did not get to.
 #[derive(Debug, Row, Deserialize)]
 struct Stretches {
-    canonical: u32,
-    method: String,
+    relay_id: u32,
     kinds: KindRuns,
     outcome: String,
     starts: Vec<u64>,
     ends: Vec<u64>,
     /// The seconds in them of which the readings say nothing.
-    unread: Vec<u64>,
+    incomplete_created_at: Vec<u64>,
     /// The readings that the relay refused.
     refused: u64,
 }
 
 impl Stretches {
-    fn method(&self) -> Method {
-        match self.method.as_str() {
-            "neg" => Method::Neg,
-            _ => Method::Req,
-        }
-    }
-
     fn ranges(&self) -> impl Iterator<Item = Range> {
         let ends = self.ends.iter().copied();
         self.starts.iter().copied().zip(ends)
@@ -199,7 +180,7 @@ impl Query {
         after: Option<&str>,
         budget: Budget,
     ) -> Result<CoverageDoc, ReadError> {
-        costed(self, budget, async {
+        costed(budget, async {
             f.check(by)?;
             let (limit, rest, fields) = (rows(limit)?, Rest::of(budget), f.fields(by));
             let as_of_ms = self.as_of().await?;
@@ -249,18 +230,13 @@ impl Query {
         after: Option<RelayPlace>,
         rest: Rest,
     ) -> Result<(Vec<RelayCoverage>, Option<RelayPlace>), LookupError> {
-        let of_method = match f.method {
-            Some(method) => format!("method = '{}'", method.as_str()),
-            None => "method != 'live'".to_owned(),
-        };
         let mut cond = vec![match &f.relay {
             Some(url) => format!("id = {}", self.canonical(url, rest).await?.0),
-            None => format!(
-                "id IN (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) \
-                 FROM (SELECT DISTINCT relay FROM bigbrotr.readings WHERE {of_method}))"
-            ),
+            None => "id IN (SELECT dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(relay_url_id), relay_url_id) \
+                 FROM (SELECT DISTINCT relay_url_id FROM bigbrotr.readings WHERE looks_at = 'past'))"
+                .to_owned(),
         }];
-        let of_state = "id IN (SELECT relay FROM bigbrotr.relay_state_log GROUP BY relay \
+        let of_state = "id IN (SELECT relay_url_id FROM bigbrotr.relay_state_log GROUP BY relay_url_id \
                         HAVING toString(argMax(to_state, at))";
         for (is_one, words, end) in [
             ("toString(any(network))", set(&f.network), ""),
@@ -273,7 +249,7 @@ impl Query {
             }
         }
         let sql = format!(
-            "SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id HAVING {}",
+            "SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relay_urls GROUP BY id HAVING {}",
             cond.join(" AND ")
         );
         let found: Vec<(u32, String)> = self.read(&sql, "relays of the coverage", rest).await?;
@@ -290,8 +266,8 @@ impl Query {
 
         let ids: Vec<u32> = found.iter().map(|(_, id, _)| *id).collect();
         let mut of: BTreeMap<u32, Vec<Stretches>> = BTreeMap::new();
-        for stretches in self.stretches(&ids, &of_method, rest).await? {
-            of.entry(stretches.canonical).or_default().push(stretches);
+        for stretches in self.stretches(&ids, rest).await? {
+            of.entry(stretches.relay_id).or_default().push(stretches);
         }
         // nothing is asked for before it is signed
         let end = u64::try_from(clock::now_ms() / 1_000).unwrap_or(0);
@@ -304,22 +280,15 @@ impl Query {
         Ok((found.into_iter().map(item).collect(), next))
     }
 
-    /// The stretches of the canonical relays `ids`, of each reading that asked for every kind that collect wants now.
-    async fn stretches(
-        &self,
-        ids: &[u32],
-        of_method: &str,
-        rest: Rest,
-    ) -> Result<Vec<Stretches>, LookupError> {
+    /// The stretches of the relays `ids`, of each reading that asked for every kind that collect wants now.
+    async fn stretches(&self, ids: &[u32], rest: Rest) -> Result<Vec<Stretches>, LookupError> {
         let last = "SELECT levels FROM bigbrotr.config_log ORDER BY at DESC LIMIT 1";
         let levels: Vec<String> = self.read(last, "kinds of the coverage", rest).await?;
         let policy = levels.first().and_then(|levels| config_log::policy(levels));
         let (Some(policy), false) = (policy, ids.is_empty()) else {
             return Ok(Vec::new());
         };
-        let sql = include_str!("../sql/coverage.sql")
-            .replace("{RELAYS}", &format!("{ids:?}"))
-            .replace("{METHOD}", of_method);
+        let sql = include_str!("../sql/coverage.sql").replace("{RELAYS}", &format!("{ids:?}"));
         let mut found: Vec<Stretches> = self.read(&sql, "coverage of the relays", rest).await?;
         let wanted = KindRuns::wanted(&policy);
         found.retain(|of| of.kinds.covers(&wanted));
@@ -375,12 +344,9 @@ impl Query {
 
 /// The item of the relay `url` inside `range`, from its stretches.
 fn of_one(url: String, rows: &[Stretches], range: Range) -> RelayCoverage {
-    let windows = Windows::of(rows.iter(), range);
+    let windows = Windows::of(rows, range);
     let read: Vec<Range> = windows.of_outcome(ReadingOutcome::Complete);
     let first = read.iter().map(|w| w.0).min();
-    let mut methods: Vec<Method> = rows.iter().map(Stretches::method).collect();
-    methods.sort_unstable_by_key(|m| std::cmp::Reverse(m.as_str() == "neg"));
-    methods.dedup();
     RelayCoverage {
         relay: url,
         history: HistoryReach {
@@ -390,33 +356,20 @@ fn of_one(url: String, rows: &[Stretches], range: Range) -> RelayCoverage {
         },
         covered_of_asked: windows.covered_of_asked(),
         refused: rows.iter().map(|row| row.refused).sum(),
-        methods: methods
-            .into_iter()
-            .map(|method| {
-                let of = || rows.iter().filter(move |row| row.method() == method);
-                let windows = Windows::of(of(), range);
-                MethodCoverage {
-                    method,
-                    covered_of_asked: windows.covered_of_asked(),
-                    refused: of().map(|row| row.refused).sum(),
-                    windows: windows.0,
-                }
-            })
-            .collect(),
         windows: windows.0,
     }
 }
 
-/// The windows of some stretches of one relay: those of a method, or all of them.
+/// The windows of the stretches of one relay.
 struct Windows(Vec<Window>);
 
 impl Windows {
     /// The windows of `rows` inside `range`, the newest first. A second is `complete` when a reading got through it, else it
     /// has the outcome of each reading that asked for it and did not get to it.
-    fn of<'a>(rows: impl Iterator<Item = &'a Stretches> + Clone, range: Range) -> Windows {
+    fn of(rows: &[Stretches], range: Range) -> Windows {
         let with = |outcome: ReadingOutcome| {
-            let of = rows.clone().filter(move |row| row.outcome == word(outcome));
-            of.map(|row| (row.ranges().collect(), row.unread.clone()))
+            let of = rows.iter().filter(move |row| row.outcome == word(outcome));
+            of.map(|row| (row.ranges().collect(), row.incomplete_created_at.clone()))
         };
         let read = covered(with(ReadingOutcome::Complete));
         let mut list = Vec::new();

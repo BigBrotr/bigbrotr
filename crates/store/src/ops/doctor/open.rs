@@ -161,7 +161,7 @@ async fn epochs(store: &Store, after: Day) -> Result<(u64, Vec<i64>), Error> {
         .query(
             "SELECT n, epoch FROM ( \
                SELECT epoch, row_number() OVER (ORDER BY epoch DESC) - 1 AS i, count(*) OVER () AS n FROM batch \
-               WHERE epoch >= ($1::bigint + 1) * 86400000 AND ins > $1 AND rows > 0 \
+               WHERE epoch >= ($1::bigint + 1) * 86400000 AND insert_day > $1 AND rows > 0 \
                  AND epoch NOT IN (SELECT epoch FROM live_journal)) AS open \
              WHERE i % ((n + $2 - 1) / $2) = 0 ORDER BY epoch DESC",
             &[&i64::from(after), &EPOCHS],
@@ -239,7 +239,7 @@ async fn stored(
     let ch = store.clickhouse();
     let stored: Vec<(Key, u8)> = ch
         .query(&limits.on(&format!(
-            "SELECT created_at, id, ins > {after}{} AND {} AND {} FROM events WHERE {}",
+            "SELECT created_at, id, insert_day > {after}{} AND {} AND {} FROM events WHERE {}",
             read_before(unread),
             must_have_copy(),
             kept::unnamed(&format!("created_at IN ({times})")),
@@ -255,7 +255,7 @@ async fn stored(
         .map_err(ch_error("read the bodies of a sample"))?;
     let seen: Vec<(Key, u8)> = ch
         .query(&limits.on(&format!(
-            "SELECT created_at, id, min(insert_day) > {after} FROM presence_changes WHERE {} GROUP BY created_at, id",
+            "SELECT created_at, id, min(insert_day) > {after} FROM copy_changes WHERE {} GROUP BY created_at, id",
             any(&|b| format!("({})", key(b))),
         )))
         .fetch_all()

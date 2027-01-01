@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 
-use bigbrotr_core::Kind;
 use bigbrotr_store::migrations::access::ACCESS;
 use bigbrotr_store::testkit::TempDb;
 
@@ -31,7 +30,7 @@ fn refused(error: Option<&str>, code: &str) -> bool {
 
 // Property: reader and reader_public change nothing: INSERT, ALTER, DROP and CREATE fail in both their databases, and
 // the record is unchanged after them; each reads the raw tables and the views of its database, reader_public those of
-// its grants and without the rows of a restricted kind, and no table of another database or of the access system, no query
+// its grants, and no table of another database or of the access system, no query
 // of another user and no file; and PostgreSQL has no such user. Source of truth: docs/spec/api.md#sql-limits (readonly = 2
 // and 1; the grants; the READONLY error of its example), docs/spec/code.md#isolation (PostgreSQL has the one role of
 // the image) and the row count that the admin user reads before and after.
@@ -61,17 +60,17 @@ async fn reader_cannot_write() {
     ];
     for ((role, user), sql) in users.iter().flat_map(|u| {
         [
-            "INSERT INTO bigbrotr.relays (id, url) VALUES (99, 'wss://x.example')",
+            "INSERT INTO bigbrotr.relay_urls (id, url) VALUES (99, 'wss://x.example')",
             "INSERT INTO bigbrotr.events (kind) VALUES (1)",
             "ALTER TABLE bigbrotr.events DELETE WHERE 1",
             "ALTER TABLE bigbrotr.events ADD COLUMN x UInt8",
             "DROP TABLE bigbrotr.events",
-            "DROP VIEW bb.event",
-            "TRUNCATE TABLE bigbrotr.presence_changes",
+            "DROP VIEW bb.events",
+            "TRUNCATE TABLE bigbrotr.copy_changes",
             "CREATE TABLE bigbrotr.x (a UInt8) ENGINE = Memory",
             "CREATE VIEW bb.x AS SELECT 1",
-            "CREATE OR REPLACE VIEW bb.event AS SELECT 1 AS id",
-            "SYSTEM RELOAD DICTIONARY bigbrotr.canon",
+            "CREATE OR REPLACE VIEW bb.events AS SELECT 1 AS id",
+            "SYSTEM RELOAD DICTIONARY bigbrotr.relay_of_url_now",
         ]
         .map(|sql| (u, sql.to_owned()))
         .into_iter()
@@ -98,23 +97,11 @@ async fn reader_cannot_write() {
     }
     assert_eq!(count().await, before);
 
-    // The rows of each user: `reader_public` gets no event of a restricted kind (docs/spec/security.md#public-mode), and
-    // the fixture has one, of kind 4.
-    let bodies = |is_read: fn(&fixture::Body) -> bool| {
-        let ids: BTreeSet<&str> = fixture::BODIES
-            .iter()
-            .filter(|body| is_read(body))
-            .map(|body| body.id)
-            .collect();
-        u64::try_from(ids.len()).unwrap()
-    };
-    let of_users = [
-        bodies(|_| true),
-        bodies(|body| !Kind(body.kind).is_restricted()),
-    ];
-    assert_eq!(of_users, [19, 18]);
-    for ((role, user), rows) in users.iter().zip(of_users) {
-        for from in ["bb.event", "bigbrotr.events FINAL"] {
+    // Each user gets every event: no kind is hidden.
+    let ids: BTreeSet<&str> = fixture::BODIES.iter().map(|body| body.id).collect();
+    let rows = u64::try_from(ids.len()).unwrap();
+    for (role, user) in &users {
+        for from in ["bb.events", "bigbrotr.events FINAL"] {
             let events: u64 = db
                 .clickhouse_as(user)
                 .query(&fixture::views(&db, &format!("SELECT count() FROM {from}")))
@@ -377,10 +364,10 @@ async fn workloads_split_the_cores() {
 async fn a_read_opens_no_statistics() {
     let db = TempDb::new().await;
     let run = async |sql: &str| db.clickhouse().query_raw(sql).execute().await.unwrap();
-    run("SYSTEM STOP MERGES presence_changes").await;
+    run("SYSTEM STOP MERGES copy_changes").await;
     for n in 1..=3 {
         let sql = format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
              SELECT 1700000000, SHA256(toString({n})), 1, 'live', now64(3), 20000, 1"
         );
         run(&sql).await;
@@ -396,14 +383,14 @@ async fn a_read_opens_no_statistics() {
     for (n, value) in asked.iter().enumerate() {
         // Two conditions, whose order the engine takes from the statistics; no cache, which it may have filled by now.
         let sql = format!(
-            "SELECT id FROM presence_changes WHERE relay = 1 AND kind = 1 SETTINGS use_statistics = {value}, use_statistics_cache = 0, \
+            "SELECT id FROM copy_changes WHERE relay_url_id = 1 AND kind = 1 SETTINGS use_statistics = {value}, use_statistics_cache = 0, \
              log_comment = 'statistics {n}'"
         );
         run(&sql).await;
     }
     for role in ["collect", "census"] {
         let sql = format!(
-            "SELECT id FROM presence_changes WHERE relay = 1 AND kind = 1 SETTINGS use_statistics_cache = 0, \
+            "SELECT id FROM copy_changes WHERE relay_url_id = 1 AND kind = 1 SETTINGS use_statistics_cache = 0, \
              log_comment = 'statistics {role}'"
         );
         let user = db.clickhouse_as(&db.user(role));

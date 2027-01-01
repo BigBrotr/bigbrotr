@@ -84,7 +84,7 @@ async fn candidate_enters_once() {
     );
     let r = pg
         .query_one(
-            "SELECT r.norm_version, r.network, h.name FROM relay r JOIN host h ON h.id = r.host WHERE r.id = $1",
+            "SELECT r.norm_version, r.network, h.name FROM relay_url r JOIN host h ON h.id = r.host WHERE r.id = $1",
             &[&id],
         )
         .await
@@ -522,7 +522,7 @@ async fn lost_lock_and_kills() {
     pg.batch_execute("ROLLBACK").await.unwrap();
     assert_eq!(registry(&pg).await, before);
 
-    pg.batch_execute("BEGIN; LOCK TABLE relay IN EXCLUSIVE MODE")
+    pg.batch_execute("BEGIN; LOCK TABLE relay_url IN EXCLUSIVE MODE")
         .await
         .unwrap();
     {

@@ -48,7 +48,7 @@ pub(super) struct Estimate {
 /// rows that a prune hid; the marks count those too.
 pub(crate) const SIGHTING_ROWS: &str = "SELECT \
      assumeNotNull((SELECT sum(rows_in_granule) FROM mergeTreeIndex(currentDatabase(), 'sightings'))), \
-     assumeNotNull((SELECT count() FROM relays WHERE network = 'import'))";
+     assumeNotNull((SELECT count() FROM relay_urls WHERE network = 'import'))";
 
 /// What a way costs for a range of `created_at`.
 #[derive(Clone, Copy)]

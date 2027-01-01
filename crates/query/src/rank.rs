@@ -222,7 +222,7 @@ impl Query {
         after: Option<&str>,
         budget: Budget,
     ) -> Result<RankDoc, ReadError> {
-        costed(self, budget, async {
+        costed(budget, async {
             if let Some(day) = ask.as_of {
                 return Err(ReadError::CutNotKept {
                     as_of: date(day.into()),

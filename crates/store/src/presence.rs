@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::{Access, EventId, Kind, KindRuns, Method, RelayId, Window};
 use clickhouse::{RowOwned, RowRead};
 use futures_util::stream::{self, Stream};
@@ -61,10 +60,10 @@ impl Copy {
 }
 
 /// What the last change of each event on a relay says, over the rows of `p`: as `Copy::adds`.
-const LAST: &str = "any(p.kind) AS kind, max(p.seq) AS seq, \
-   toUnixTimestamp64Milli(argMin(p.noticed_at, (-toInt32(p.seq), p.noticed_at))) AS noticed_ms, \
-   argMin(p.access, (-toInt32(p.seq), p.access)) = 'auth' AS is_auth, \
-   argMin(p.method, (-toInt32(p.seq), p.method = 'neg')) = 'neg' AS is_only_announced";
+const LAST: &str = "any(p.kind) AS kind, max(p.change_number) AS change_number, \
+   toUnixTimestamp64Milli(argMin(p.noticed_at, (-toInt32(p.change_number), p.noticed_at))) AS noticed_ms, \
+   argMin(p.with_login, (-toInt32(p.change_number), p.with_login)) AS with_login, \
+   argMin(p.method, (-toInt32(p.change_number), p.method = 'neg')) = 'neg' AS id_only";
 
 /// A place in the order of the copies. Under it come the older ones, and those of its second with a smaller id.
 pub type Place = (u64, EventId);
@@ -125,19 +124,18 @@ pub async fn newest(
     Ok((copies, is_cut))
 }
 
-/// The `most` events of `window` that most relays gave this installation without a login. None is of a kind that must not be
-/// asked, or of one with versions: a relay can lack an old one and hide nothing.
+/// The `most` events of `window` that most relays gave this installation without a login. None is of a kind with versions:
+/// a relay can lack an old one and hide nothing.
 pub async fn most_held(store: &Store, window: Window, most: usize) -> Result<Vec<EventId>, Error> {
     let sql = format!(
-        "SELECT id FROM presence_changes WHERE created_at >= ? AND created_at < ? AND import_id = 0 AND seq = 0 \
-           AND access = 'anon' AND method != 'neg' AND kind NOT IN ? \
+        "SELECT id FROM copy_changes WHERE created_at >= ? AND created_at < ? AND import_id = 0 AND change_number = 0 \
+           AND NOT with_login AND method != 'neg' \
            AND NOT (kind IN (0, 3) OR kind >= 10000 AND kind < 20000 OR kind >= 30000 AND kind < 40000) \
-         GROUP BY created_at, id ORDER BY uniqExact(relay) DESC, id LIMIT {most} \
+         GROUP BY created_at, id ORDER BY uniqExact(relay_url_id) DESC, id LIMIT {most} \
          SETTINGS optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 1000000"
     );
     let rows = store.clickhouse().query(&sql);
     let rows: Vec<Id> = (rows.bind(window.t_from).bind(window.t_to))
-        .bind(RESTRICTED.map(|k| k.0))
         .fetch_all()
         .await
         .map_err(ch_error("read the events that most relays have"))?;
@@ -154,11 +152,7 @@ pub async fn given_id(
     let time = (now.saturating_sub(GIVEN_S), (now, EventId([0; 32])));
     let (copies, _) = newest(store, relay, time, &KindRuns::asked(None), GIVEN).await?;
     let is_given = |c: &&Copy| {
-        c.is_there()
-            && !c.is_only_announced
-            && c.access == Access::Anon
-            && !c.kind.is_restricted()
-            && !c.kind.has_versions()
+        c.is_there() && !c.is_only_announced && c.access == Access::Anon && !c.kind.has_versions()
     };
     Ok(copies.iter().find(is_given).map(|c| c.id))
 }
@@ -205,11 +199,11 @@ fn changes(
     };
     let limit = most.map_or(String::new(), |most| format!("LIMIT {most} "));
     let sql = format!(
-        "SELECT p.created_at, p.id, p.kind, p.seq, toUnixTimestamp64Milli(p.noticed_at) AS noticed_ms, \
-           p.access = 'auth' AS is_auth, p.method = 'neg' AS is_only_announced \
-         FROM presence_changes AS p \
-         WHERE p.created_at >= ? AND (p.created_at, p.id) < (?, unhex(?)) AND p.relay = ? AND p.import_id = 0{of_kinds} \
-         ORDER BY p.created_at DESC, p.id DESC, p.relay DESC, p.seq DESC {limit}\
+        "SELECT p.created_at, p.id, p.kind, p.change_number, toUnixTimestamp64Milli(p.noticed_at) AS noticed_ms, \
+           p.with_login, p.method = 'neg' AS id_only \
+         FROM copy_changes AS p \
+         WHERE p.created_at >= ? AND (p.created_at, p.id) < (?, unhex(?)) AND p.relay_url_id = ? AND p.import_id = 0{of_kinds} \
+         ORDER BY p.created_at DESC, p.id DESC, p.relay_url_id DESC, p.change_number DESC {limit}\
          SETTINGS max_threads = 1, max_block_size = 8192"
     );
     let rows = store.clickhouse().query(&sql);
@@ -224,10 +218,10 @@ struct Change {
     created_at: u64,
     id: [u8; 32],
     kind: u16,
-    seq: u16,
+    change_number: u16,
     noticed_ms: i64,
-    is_auth: bool,
-    is_only_announced: bool,
+    with_login: bool,
+    id_only: bool,
 }
 
 impl Change {
@@ -236,18 +230,11 @@ impl Change {
             created_at: self.created_at,
             id: EventId(self.id),
             kind: Kind(self.kind),
-            seq: self.seq,
+            seq: self.change_number,
             noticed_ms: self.noticed_ms,
-            access: access(self.is_auth),
-            is_only_announced: self.is_only_announced,
+            access: Access::of_login(self.with_login),
+            is_only_announced: self.id_only,
         }
-    }
-}
-
-fn access(is_auth: bool) -> Access {
-    match is_auth {
-        true => Access::Auth,
-        false => Access::Anon,
     }
 }
 
@@ -255,12 +242,12 @@ fn access(is_auth: bool) -> Access {
 struct Last {
     created_at: u64,
     id: [u8; 32],
-    relay: u32,
+    relay_url_id: u32,
     kind: u16,
-    seq: u16,
+    change_number: u16,
     noticed_ms: i64,
-    is_auth: bool,
-    is_only_announced: bool,
+    with_login: bool,
+    id_only: bool,
 }
 
 impl Last {
@@ -269,10 +256,10 @@ impl Last {
             created_at: self.created_at,
             id: EventId(self.id),
             kind: Kind(self.kind),
-            seq: self.seq,
+            seq: self.change_number,
             noticed_ms: self.noticed_ms,
-            access: access(self.is_auth),
-            is_only_announced: self.is_only_announced,
+            access: Access::of_login(self.with_login),
+            is_only_announced: self.id_only,
         }
     }
 }
@@ -295,12 +282,12 @@ pub(crate) async fn last(
         let keys = "FROM (SELECT arrayJoin(range(intDiv(length(bytes), 44))) AS n)";
         let id = "toFixedString(substring(bytes, n * 44 + 9, 32), 32)";
         let sql = format!(
-            "SELECT p.created_at AS created_at, p.id AS id, p.relay AS relay, {LAST} \
-             FROM presence_changes AS p PREWHERE p.id IN ({bytes} SELECT {id} {keys}) \
-             WHERE (p.created_at, p.id, p.relay) IN ({bytes} \
+            "SELECT p.created_at AS created_at, p.id AS id, p.relay_url_id AS relay_url_id, {LAST} \
+             FROM copy_changes AS p PREWHERE p.id IN ({bytes} SELECT {id} {keys}) \
+             WHERE (p.created_at, p.id, p.relay_url_id) IN ({bytes} \
                SELECT reinterpretAsUInt64(substring(bytes, n * 44 + 1, 8)), {id}, \
                       reinterpretAsUInt32(substring(bytes, n * 44 + 41, 4)) {keys}) AND p.import_id = 0 \
-             GROUP BY created_at, id, relay SETTINGS local_filesystem_read_method = 'pread'"
+             GROUP BY created_at, id, relay_url_id SETTINGS local_filesystem_read_method = 'pread'"
         );
         let rows = fallback::with_fields(ch.query(&sql), &fields);
         let rows: Vec<Last> = rows
@@ -309,7 +296,7 @@ pub(crate) async fn last(
             .map_err(ch_error("read what relays had before"))?;
         found.extend(
             rows.into_iter()
-                .map(|r| ((EventId(r.id), RelayId(r.relay)), r.copy())),
+                .map(|r| ((EventId(r.id), RelayId(r.relay_url_id)), r.copy())),
         );
     }
     Ok(found)
@@ -320,28 +307,28 @@ pub(crate) async fn last(
 pub fn looked(store: &Store) -> impl Stream<Item = Result<Looked, Error>> + use<> {
     #[derive(clickhouse::Row, Deserialize)]
     struct Row {
-        relay: u32,
+        relay_url_id: u32,
         is_live: bool,
-        is_auth: bool,
+        with_login: bool,
         started_ms: i64,
         ended_ms: i64,
-        reached: u64,
-        t_to: u64,
+        read_back_to: u64,
+        created_to: u64,
         kinds: KindRuns,
     }
     // The last row of a reading got furthest: no FINAL.
-    let sql = "SELECT relay, method = 'live' AS is_live, max(access = 'auth') AS is_auth, \
+    let sql = "SELECT relay_url_id, looks_at = 'live' AS is_live, max(r.with_login) AS with_login, \
                  toUnixTimestamp64Milli(started_at) AS started_ms, \
                  max(toUnixTimestamp64Milli(ended_at)) AS ended_ms, \
-                 argMax(r.reached, r.ended_at) AS reached, any(r.t_to) AS t_to, \
+                 argMax(r.read_back_to, r.ended_at) AS read_back_to, any(r.created_to) AS created_to, \
                  any(r.kinds) AS kinds \
-               FROM readings AS r GROUP BY relay, started_at, method \
-               HAVING is_live OR reached < t_to ORDER BY relay, started_at, method \
+               FROM readings AS r GROUP BY relay_url_id, started_at, looks_at \
+               HAVING is_live OR read_back_to < created_to ORDER BY relay_url_id, started_at, looks_at \
                SETTINGS optimize_aggregation_in_order = 1, max_threads = 2";
     let rows = store.clickhouse().query(sql).fetch::<Row>();
     let looked = |r: Row| Looked {
-        relay: RelayId(r.relay),
-        access: access(r.is_auth),
+        relay: RelayId(r.relay_url_id),
+        access: Access::of_login(r.with_login),
         kinds: r.kinds,
         at: if r.is_live {
             LookedAt::Heard {
@@ -351,8 +338,8 @@ pub fn looked(store: &Store) -> impl Stream<Item = Result<Looked, Error>> + use<
         } else {
             LookedAt::Read {
                 window: Window {
-                    t_from: r.reached,
-                    t_to: r.t_to,
+                    t_from: r.read_back_to,
+                    t_to: r.created_to,
                 },
                 started_ms: r.started_ms,
             }

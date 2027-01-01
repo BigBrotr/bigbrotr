@@ -148,7 +148,7 @@ pub(crate) fn insert_events(rows: &[Ev]) -> String {
         })
         .collect();
     format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES {}",
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
         rows.join(", ")
     )
 }
@@ -166,7 +166,7 @@ pub(crate) async fn fixture() -> TempDb {
     run(&db, &insert_events(&[raised])).await;
     run(
         &db,
-        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+        "INSERT INTO relay_urls (id, url, network, host, discovered_at, discovered_source) VALUES \
          (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test'), \
          (2, 'wss://r2.example.com', 'clearnet', 2, now64(3), 'test'), \
          (3, 'wss://r1-alias.example.com', 'clearnet', 3, now64(3), 'test'), \
@@ -199,15 +199,15 @@ pub(crate) async fn fixture() -> TempDb {
     run(
         &db,
         &format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) VALUES {}",
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) VALUES {}",
             sightings.join(", ")
         ),
     )
     .await;
     for sql in [
-        "INSERT INTO relay_canon (relay, canonical, version, at, reason) VALUES (3, 1, 1, now64(3), 'alias-test')"
+        "INSERT INTO relay_of_url (relay_url_id, relay_id, version, at, reason) VALUES (3, 1, 1, now64(3), 'alias-test')"
             .to_owned(),
-        format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
+        format!("SYSTEM RELOAD DICTIONARY {}.relay_of_url_now", db.name()),
     ] {
         run(&db, &sql).await;
     }

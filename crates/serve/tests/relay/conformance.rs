@@ -22,7 +22,6 @@ const EVENTS: usize = 2_000;
 const CLIENTS: usize = 8;
 /// The kind that this installation keeps without its content.
 const LEAN: u16 = 30_315;
-const RESTRICTED: [u16; 4] = [4, 78, 1_059, 30_078];
 const WORDS: [&str; 6] = [
     "nostr",
     "bitcoin",
@@ -109,7 +108,7 @@ fn hashed(text: &str) -> String {
 }
 
 /// The record: `EVENTS` events of 40 authors and 90 days, a tenth of them in one second with another, with replaced
-/// versions, a kind that is kept `lean`, the restricted kinds, and three whose author, or whose own tag, asks for their
+/// versions, a kind that is kept `lean`, direct messages and data of applications, and three whose author, or whose own tag, asks for their
 /// end: two are stored whole and one was lowered to `lean`.
 fn record() -> Vec<Ev> {
     const KINDS: [u16; 20] = [
@@ -198,7 +197,7 @@ async fn world() -> TempDb {
         run(
             &db,
             &format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES {}",
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
                 rows.join(", ")
             ),
         )
@@ -328,10 +327,7 @@ struct Seen {
 
 /// Why the relay does not serve an item of HTTP; `None`: it does.
 fn reason(item: &Value) -> Option<&'static str> {
-    let kind = item["event"]["kind"].as_u64().unwrap();
-    if RESTRICTED.map(u64::from).contains(&kind) {
-        Some("restricted")
-    } else if item["level"] != "full" {
+    if item["level"] != "full" {
         Some("level")
     } else if item["marks"]["replaced"] == true {
         Some("version")
@@ -401,11 +397,6 @@ async fn compared(client: &mut Client, addr: SocketAddr, filter: &Value) -> Seen
         .collect();
     let refused = if kinds == [u64::from(LEAN)] {
         Some("unsupported:")
-    } else if RESTRICTED
-        .iter()
-        .any(|kind| kinds.contains(&(*kind).into()))
-    {
-        Some("auth-required:")
     } else {
         None
     };
@@ -482,13 +473,13 @@ async fn equal(of: &str, (part, parts): (usize, usize), reasons: &[&str]) {
 
 /// `conformance::relay_equals_http`. Property of its tests, one or two for each read path: for each filter of the file the
 /// events of the relay before `EOSE` are the items of HTTP that it serves, field by field and in the same order, up to the
-/// `limit`; an item that it leaves out is not stored whole, has a newer version or is of a restricted kind; a deleted, a
+/// `limit`; an item that it leaves out is not stored whole or has a newer version; a deleted, a
 /// vanished and an expired event is in the answers of both. Source of truth: `POST /v1/events/query`,
 /// docs/spec/api.md#relay-equals-http.
 mod relay_equals_http {
     use super::*;
 
-    const ALL: [&str; 3] = ["level", "restricted", "version"];
+    const ALL: [&str; 2] = ["level", "version"];
 
     #[tokio::test(flavor = "multi_thread")]
     async fn of_addresses_one() {
@@ -556,10 +547,7 @@ mod relay_equals_http {
         };
         let expired = record.iter().find(|e| {
             let is_expired = e.tags.iter().any(|tag| tag[0] == "expiration");
-            is_expired
-                && e.address().is_none()
-                && !RESTRICTED.contains(&e.kind)
-                && e.level == "full"
+            is_expired && e.address().is_none() && e.level == "full"
         });
         let mut client = client(addr).await;
         for (mark, e, is_served) in [

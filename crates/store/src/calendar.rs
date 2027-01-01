@@ -73,14 +73,18 @@ pub(crate) fn days(date: &str) -> Option<u64> {
 pub(crate) mod insert_day {
     use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error, ser};
 
-    pub(crate) fn serialize<S: Serializer>(ins: &Option<i32>, s: S) -> Result<S::Ok, S::Error> {
-        ins.map(|ins| {
-            u64::try_from(ins)
-                .map(super::date)
-                .map_err(|_| ser::Error::custom(format!("{ins} is no insert day")))
-        })
-        .transpose()?
-        .serialize(s)
+    pub(crate) fn serialize<S: Serializer>(
+        insert_day: &Option<i32>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        insert_day
+            .map(|insert_day| {
+                u64::try_from(insert_day)
+                    .map(super::date)
+                    .map_err(|_| ser::Error::custom(format!("{insert_day} is no insert day")))
+            })
+            .transpose()?
+            .serialize(s)
     }
 
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i32>, D::Error> {
@@ -94,7 +98,7 @@ pub(crate) mod insert_day {
     }
 }
 
-/// `ins`: the days since 1970-01-01, UTC, of a time in milliseconds.
+/// `insert_day`: the days since 1970-01-01, UTC, of a time in milliseconds.
 pub(crate) fn day(ms: i64) -> u16 {
     const DAY_MS: i64 = 86_400_000;
     u16::try_from(ms.div_euclid(DAY_MS).clamp(0, i64::from(u16::MAX))).unwrap_or(u16::MAX)
@@ -105,7 +109,7 @@ pub(crate) const BEFORE_2020: u32 = Partition::BEFORE_2020.value();
 /// The one partition of every `created_at` from 2040.
 pub(crate) const FROM_2040: u32 = Partition::FROM_2040.value();
 
-/// The partition of `events` and `presence_changes`: `mon(created_at)` of docs/spec/data.md#conventions.
+/// The partition of `events` and `copy_changes`: `mon(created_at)` of docs/spec/data.md#conventions.
 pub(crate) fn partition(created_at: u64) -> u32 {
     Partition::of(created_at).value()
 }

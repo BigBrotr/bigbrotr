@@ -145,7 +145,7 @@ async fn slow_clients_hold_one_tail() {
         run(
             &db,
             &format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                  SELECT 1, unhex('{A1}'), {T0} + {epoch}, SHA256(toString(number)), unhex(repeat('00', 64)), [], \
                  repeat('x', 100000), 100000, 'full', {INS} FROM numbers({epoch} * {EVENTS}, {EVENTS})"
             ),
@@ -185,7 +185,7 @@ async fn floor_set() -> TempDb {
         .await
         .unwrap();
     let copies = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
          SELECT 30382, unhex('{SERVICE}'), {T0}, concat(MD5(concat('i', n)), MD5(concat('j', n))), unhex(repeat('00', 64)), \
            [['d', lower(hex(concat(MD5(concat('d', n)), MD5(concat('e', n)))))], ['rank', '7']], '', 0, 'full', {INS} \
          FROM (SELECT toString(number + 1) AS n FROM numbers({SUBJECTS}))"

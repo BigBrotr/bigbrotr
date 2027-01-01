@@ -3,7 +3,6 @@
 
 mod common;
 
-use bigbrotr_core::Method;
 use bigbrotr_core::doc::{CoverageItems, ReadingOutcome, Window};
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::{By, CoverageFilter};
@@ -25,7 +24,7 @@ async fn world() -> TempDb {
     let db = database().await;
     run(
         &db,
-        "INSERT INTO relays (id, url, network, discovered_at, discovered_source) \
+        "INSERT INTO relay_urls (id, url, network, discovered_at, discovered_source) \
          SELECT number + 1, concat('wss://', ['a', 'b', 'c', 'd'][number + 1], '.example'), 'clearnet', \
                 toDateTime64('2026-09-01 00:00:00', 3, 'UTC'), 'seed' FROM numbers(4)",
     )
@@ -39,18 +38,21 @@ async fn world() -> TempDb {
         ),
     )
     .await;
-    for (relay, method, from, to, reached, outcome, reason) in [
-        (1, "req", OCT, MID, OCT, "complete", ""),
-        (1, "neg", OCT, DEC, OCT, "complete", ""),
-        (2, "req", OCT, DEC, MID, "interrupted", "closed"),
-        (3, "req", OCT, DEC, DEC, "refused", "blocked"),
-    ] {
+    for (n, (relay, from, to, read_back_to, outcome, reason)) in [
+        (1, OCT, MID, OCT, "complete", ""),
+        (1, OCT, DEC, OCT, "complete", ""),
+        (2, OCT, DEC, MID, "interrupted", "closed"),
+        (3, OCT, DEC, DEC, "refused", "blocked"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         run(
             &db,
             &format!(
-                "INSERT INTO readings (relay, started_at, method, access, kinds, t_from, t_to, reached, ended_at, outcome, \
+                "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome, \
                  reason, insert_day) VALUES \
-                 ({relay}, fromUnixTimestamp({DEC} + {relay}), '{method}', 'anon', [(0, 65535)], {from}, {to}, {reached}, \
+                 ({relay}, fromUnixTimestamp({DEC} + {n}), 'past', false, [(0, 65535)], {from}, {to}, {read_back_to}, \
                   fromUnixTimestamp({DEC} + 600), '{outcome}', '{reason}', 20788)"
             ),
         )
@@ -125,18 +127,6 @@ async fn the_times_of_each_relay() {
                     Some(0.0),
                     1
                 ),
-            ]
-        );
-        let methods: Vec<_> = found[0]
-            .methods
-            .iter()
-            .map(|m| (m.method, m.windows.clone()))
-            .collect();
-        assert_eq!(
-            methods,
-            [
-                (Method::Neg, vec![window(OCT, DEC, Complete)]),
-                (Method::Req, vec![window(OCT, MID, Complete)]),
             ]
         );
         assert_eq!(found[1].history.t_from, Some(MID));

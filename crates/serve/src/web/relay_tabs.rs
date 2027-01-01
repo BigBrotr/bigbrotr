@@ -4,12 +4,12 @@
 use std::collections::BTreeSet;
 
 use askama::Template;
-use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
     CheckItem, CheckStatus, CheckType, ChecksDoc, CoverageDoc, CoverageItems, Missing, MissingWord,
     Nip11VersionDoc, Nip11VersionsDoc, OpenCheck, ReadingItem, ReadingOutcome, ReadingsDoc,
     RelayDoc, Removals,
 };
+use bigbrotr_core::reading::LooksAt;
 use bigbrotr_core::time::End;
 use bigbrotr_query::filter::DEFAULT_LIMIT;
 use bigbrotr_query::{By, CheckFilter, CoverageFilter, ReadError, ReadingFilter};
@@ -44,8 +44,6 @@ const TYPES: [CheckType; 11] = [
     CheckType::Geo,
 ];
 const SINCE: [(&str, &str); 3] = [("24h", "24 h"), ("7d", "7 d"), ("30d", "30 d")];
-/// The methods of a relay: an import is of none.
-const METHODS: [Method; 3] = [Method::Live, Method::Req, Method::Neg];
 /// The bytes of a NIP-11 document in the HTML, the characters of one of its values, and the fields of a difference that a
 /// page writes: the text is that of a stranger.
 const DOCUMENT: usize = 24_000;
@@ -78,7 +76,7 @@ impl List {
                 };
             } else {
                 list.readings = ReadingFilter {
-                    method: p.one("method", params::word),
+                    looks_at: p.one("looks_at", params::word),
                     outcome: p.one("outcome", params::word),
                     since,
                     until,
@@ -573,8 +571,10 @@ struct Readings {
 struct Reading {
     outcome: Html,
     reason: String,
-    method: &'static str,
+    looks_at: &'static str,
     access: &'static str,
+    /// How many ids the relay listed; `no list` where it gave none.
+    listed: Html,
     /// The time that was asked, and what of it was read.
     asked: Html,
     read: Html,
@@ -611,8 +611,13 @@ impl Reading {
         Reading {
             outcome: state::read(r.outcome),
             reason: r.reason.clone().unwrap_or_default(),
-            method: state::method(r.method),
+            looks_at: r.looks_at.as_str(),
             access: r.access.as_str(),
+            listed: match (r.looks_at, r.listed) {
+                (_, Some(n)) => fmt::number(u64::from(n)),
+                (LooksAt::Past, None) => Html::text("no list"),
+                (LooksAt::Live, None) => Html::text("–"),
+            },
             asked: window(r.t_from),
             read: window(r.reached),
             ran: fmt::said(&ran),
@@ -632,9 +637,9 @@ fn of_readings(of: &Of<'_>, doc: &RelayDoc, readings: &ReadingsDoc, list: &List)
     let path = of.path();
     let mut filters = Filters::new(of.address, &path, &["cursor"]);
     filters.named(
-        "method",
-        "method",
-        &METHODS.map(|m| (m.as_str(), state::method(m))),
+        "looks_at",
+        "looks at",
+        &LooksAt::ALL.map(|l| (l.as_str(), l.as_str())),
     );
     let outcomes = OUTCOMES.map(|o| (state::outcome(o), state::outcome(o)));
     filters.named("outcome", "outcome", &outcomes);
@@ -654,7 +659,7 @@ fn of_readings(of: &Of<'_>, doc: &RelayDoc, readings: &ReadingsDoc, list: &List)
         numbers: Vec::new(),
         method: vec![Html::text(
             "A reading is one run of questions to the relay. A time that no reading got to says nothing of what the \
-             relay has.",
+             relay has. Listed: how many ids the relay gave as a list (NIP-77), to compare with those known here.",
         )],
         sources: vec![of.source(
             "bigbrotr.readings/1",

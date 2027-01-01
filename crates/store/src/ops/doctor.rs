@@ -231,7 +231,7 @@ pub struct Data {
 /// Rules that the record holds to; each counts the rows that break it and must be 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Invariants {
-    /// Event keys `(created_at, id)` of `presence_changes` with no row in `events`.
+    /// Event keys `(created_at, id)` of `copy_changes` with no row in `events`.
     pub copies_without_event: u64,
     // docs/spec/data.md#write-chain.
     /// The events with no copy, without those of the days and the months that keep no copy. An event whose
@@ -240,10 +240,10 @@ pub struct Invariants {
     /// `readings` whose `ended_at` is after W, the `w` of the newest `batch` row of the lane that wrote them: a claim
     /// that no acknowledged epoch holds.
     pub readings_beyond_data: u64,
-    /// Relays that a `presence_changes` or `readings` row names and the ClickHouse table `relays` does not hold.
+    /// Relays that a `copy_changes` or `readings` row names and the ClickHouse table `relays` does not hold.
     pub relays_missing_in_clickhouse: u64,
     /// PostgreSQL sequences whose next value gives an id that ClickHouse already holds: `relay` against
-    /// `relays.id`, `import_id` against `imports.id`, `presence_changes.import_id` and the runs that `prune --import`
+    /// `relays.id`, `import_id` against `imports.id`, `copy_changes.import_id` and the runs that `prune --import`
     /// removed, `rank_run` against `rank_runs.run`.
     pub identity_sequences_behind_data: u64,
 }
@@ -1276,7 +1276,7 @@ async fn invariants(
     let w_before = w_now(pg).await?;
     let ended: Vec<(String, i64)> = ch
         .query(
-            "SELECT toString(method) AS m, toUnixTimestamp64Milli(ended_at) FROM readings FINAL \
+            "SELECT toString(looks_at) AS m, toUnixTimestamp64Milli(ended_at) FROM readings FINAL \
              WHERE ended_at > fromUnixTimestamp64Milli(if(m = 'live', ?, ?))",
         )
         .bind(w_before.live)
@@ -1286,7 +1286,7 @@ async fn invariants(
         .map_err(ch_error("read the readings after W"))?;
     let (relay_max, rank_max): (u32, u32) = ch
         .query(
-            "SELECT assumeNotNull((SELECT max(id) FROM relays)), assumeNotNull((SELECT max(run) FROM rank_runs))",
+            "SELECT assumeNotNull((SELECT max(id) FROM relay_urls)), assumeNotNull((SELECT max(run) FROM rank_runs))",
         )
         .fetch_one()
         .await
@@ -1298,7 +1298,7 @@ async fn invariants(
 
     let progress = Progress::read(store).await?;
     let beyond = |w: &Lanes<i64>| {
-        let after = |(method, ended): &&(String, i64)| *ended > written(w, method);
+        let after = |(looks_at, ended): &&(String, i64)| *ended > written(w, looks_at);
         ended.iter().filter(after).count()
     };
     let readings_beyond_data = match beyond(&progress.w) {
@@ -1468,13 +1468,13 @@ async fn room(store: &Store) -> Result<(), Error> {
     Ok(())
 }
 
-/// The relays that `presence_changes` and `readings` name and `relays` does not hold. Over the bound those of `readings`
+/// The relays that `copy_changes` and `readings` name and `relay_urls` does not hold. Over the bound those of `readings`
 /// alone: a relay gives a copy only in a reading, which is one row for thousands of copies. The relays of an import, which
 /// has no reading, are then left out.
 async fn relays_missing(ch: &Client, limits: Limits) -> Result<u64, Error> {
     let count = |rows: &str, limits: Limits| {
         let sql = limits.on(&format!(
-            "SELECT uniqExact(relay) FROM ({rows}) WHERE relay NOT IN (SELECT id FROM relays)"
+            "SELECT uniqExact(relay_url_id) FROM ({rows}) WHERE relay_url_id NOT IN (SELECT id FROM relay_urls)"
         ));
         async move {
             ch.query(&sql)
@@ -1483,20 +1483,24 @@ async fn relays_missing(ch: &Client, limits: Limits) -> Result<u64, Error> {
                 .map_err(ch_error("count the relays missing in clickhouse"))
         }
     };
-    let all = "SELECT relay FROM presence_changes UNION ALL SELECT relay FROM readings";
+    let all = "SELECT relay_url_id FROM copy_changes UNION ALL SELECT relay_url_id FROM readings";
     match count(all, limits).await {
         Err(e) if day::over(&e) => {
-            count("SELECT relay FROM readings", Limits::full(limits.memory)).await
+            count(
+                "SELECT relay_url_id FROM readings",
+                Limits::full(limits.memory),
+            )
+            .await
         }
         read => read,
     }
 }
 
-/// The `created_at` partitions of `events` and `presence_changes`, as the values of `PARTITION BY` (0, 1 or `YYYYMM`).
+/// The `created_at` partitions of `events` and `copy_changes`, as the values of `PARTITION BY` (0, 1 or `YYYYMM`).
 async fn record_partitions(ch: &Client) -> Result<Vec<u32>, Error> {
     ch.query(
         "SELECT DISTINCT toUInt32(partition_id) AS p FROM system.parts \
-         WHERE active AND database = currentDatabase() AND table IN ('events', 'presence_changes') ORDER BY p",
+         WHERE active AND database = currentDatabase() AND table IN ('events', 'copy_changes') ORDER BY p",
     )
     .fetch_all()
     .await
@@ -1555,11 +1559,11 @@ fn cut(again: &HashSet<Key>, journal: &[Journal]) -> (u64, Vec<Cut>) {
 
 /// The copies that the start of collect writes for the entries `of` of `row`.
 fn copies(row: &Journal, of: impl Fn(&epoch_journal::Entry) -> bool) -> usize {
-    let of: HashSet<([u8; 32], u32, i8, i8)> = row
+    let of: HashSet<([u8; 32], u32, i8, bool)> = row
         .entries
         .iter()
         .filter(|e| e.has_relay() && of(e))
-        .map(|e| (e.id, e.relay, e.method, e.access))
+        .map(|e| (e.id, e.relay_url_id, e.method, e.with_login))
         .collect();
     of.len()
 }
@@ -1746,9 +1750,9 @@ async fn w_now(pg: &tokio_postgres::Client) -> Result<Lanes<i64>, Error> {
     })
 }
 
-/// The time up to which the readings of `method` are written: the W of the lane that writes them.
-fn written(w: &Lanes<i64>, method: &str) -> i64 {
-    match method {
+/// The time up to which the readings of `looks_at` are written: the W of the lane that writes them.
+fn written(w: &Lanes<i64>, looks_at: &str) -> i64 {
+    match looks_at {
         "live" => w.live,
         _ => w.bulk,
     }
@@ -1770,7 +1774,7 @@ impl Progress {
             .query_one(
                 &format!(
                     "SELECT {}, {}, \
-                     (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM relay_id_seq), \
+                     (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM relay_url_id_seq), \
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM import_id), \
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM rank_run)",
                     w_ms(Lane::Live),

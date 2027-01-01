@@ -608,7 +608,7 @@ fn event_references() -> Vec<Reference> {
         "unknown": 5 * n,
         "gone_by_cause": { "superseded": causes[0], "deleted": causes[1], "expired": causes[2],
             "unexplained": n - causes.iter().sum::<u64>() },
-        "unknown_by_reason": { "not_asked": n, "refused": n, "not_provable": n, "restricted_kind": n, "removed": n } });
+        "unknown_by_reason": { "not_asked": n, "refused": n, "not_provable": n, "removed": n } });
     let write = json!({ "relay_list": "5c1e88a0…a0b2", "list_created_at": 1_809_252_900_u64, "declared": 120,
         "served": 70, "announced": 30, "absent": 15, "unknown": 5 });
     largest.write_relays = serde_json::from_value(write).unwrap();
@@ -678,7 +678,7 @@ fn event_of_an_import(named: usize) -> (EventDoc, EventRelaysDoc) {
     let counts: Presence = serde_json::from_value(json!({
         "relays": named, "served": named, "announced": 0, "absent": 0, "gone": 0, "unknown": 0,
         "gone_by_cause": { "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 0 },
-        "unknown_by_reason": { "not_asked": 0, "refused": 0, "not_provable": 0, "restricted_kind": 0, "removed": 0 }
+        "unknown_by_reason": { "not_asked": 0, "refused": 0, "not_provable": 0, "removed": 0 }
     }))
     .unwrap();
     doc.presence.as_mut().unwrap().counts = counts.clone();
@@ -1472,7 +1472,7 @@ fn attic_event() -> (EventDoc, EventRelaysDoc) {
     let at_ms = 1_810_287_672_000_i64;
     let presence = json!({ "relays": 100, "served": 4, "announced": 1, "absent": 61, "gone": 1, "unknown": 34,
         "gone_by_cause": { "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 1 },
-        "unknown_by_reason": { "not_asked": 29, "refused": 3, "not_provable": 2, "restricted_kind": 0, "removed": 0 } });
+        "unknown_by_reason": { "not_asked": 29, "refused": 3, "not_provable": 2, "removed": 0 } });
     let mut event_presence = presence.clone();
     event_presence["at_ms"] = json!(at_ms);
     let id = "a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18";

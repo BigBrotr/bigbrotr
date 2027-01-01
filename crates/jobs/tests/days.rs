@@ -172,7 +172,7 @@ fn answers() -> Vec<(&'static str, String, [Vec<&'static str>; 2])> {
         (
             "author_kind",
             format!(
-                "SELECT {}, kind, sum(n), min(toInt64(first_ca) - {T}), max(toInt64(last_ca) - {T}), min(first_ins) - {D} \
+                "SELECT {}, kind, sum(n), min(toInt64(first_ca) - {T}), max(toInt64(last_ca) - {T}), min(first_insert_day) - {D} \
                  FROM author_kind GROUP BY pubkey, kind ORDER BY pubkey, kind",
                 key("pubkey")
             ),
@@ -242,8 +242,8 @@ fn answers() -> Vec<(&'static str, String, [Vec<&'static str>; 2])> {
         (
             "list_span",
             format!(
-                "SELECT kind, {}, {}, toInt64(t_from) - {T}, {}, {}, tags_known FROM list_span FINAL WHERE gone = 0 \
-                 ORDER BY kind, target, author, t_from, list",
+                "SELECT kind, {}, {}, toInt64(valid_from) - {T}, {}, {}, tags_known FROM list_span FINAL WHERE gone = 0 \
+                 ORDER BY kind, target, author, valid_from, list",
                 key("target"),
                 key("author"),
                 key("list"),
@@ -270,7 +270,7 @@ fn answers() -> Vec<(&'static str, String, [Vec<&'static str>; 2])> {
         (
             "write_relay_span",
             format!(
-                "SELECT {}, url, marker, toInt64(t_from) - {T}, {} FROM write_relay_span FINAL ORDER BY pubkey, url, marker",
+                "SELECT {}, url, marker, toInt64(valid_from) - {T}, {} FROM write_relay_span FINAL ORDER BY pubkey, url, marker",
                 key("pubkey"),
                 at("t_to")
             ),
@@ -315,12 +315,12 @@ fn answers() -> Vec<(&'static str, String, [Vec<&'static str>; 2])> {
 async fn database() -> TempDb {
     let db = TempDb::new().await;
     for sql in [
-        "INSERT INTO relays (id, url, network, host) VALUES (1, 'wss://a.example', 'clearnet', 1), \
+        "INSERT INTO relay_urls (id, url, network, host) VALUES (1, 'wss://a.example', 'clearnet', 1), \
          (2, 'wss://b.example', 'clearnet', 2), (3, 'wss://alias.example', 'clearnet', 3), (4, 'import:corpus', 'import', 0)",
-        "INSERT INTO relay_canon VALUES (3, 1, 1, now64(3), 'alias-test')",
+        "INSERT INTO relay_of_url VALUES (3, 1, 1, now64(3), 'alias-test')",
         "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'",
-        &format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
-        &format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
+        &format!("GRANT SELECT ON {}.relay_of_url TO canon_loader", db.name()),
+        &format!("SYSTEM RELOAD DICTIONARY {}.relay_of_url_now", db.name()),
     ] {
         ch(&db, sql).await;
     }
@@ -344,7 +344,7 @@ async fn arrives(db: &TempDb, day: u64) {
         ch(
             db,
             &format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, tags, level, ins) \
+                "INSERT INTO events (kind, pubkey, created_at, id, tags, level, insert_day) \
                  VALUES ({kind}, unhex(repeat('{author}', 32)), {at}, unhex(repeat('{id}', 32)), {tags}, 'full', {day})"
             ),
         )
@@ -363,7 +363,7 @@ async fn arrives(db: &TempDb, day: u64) {
                 ch(
                     db,
                     &format!(
-                        "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
+                        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
                          VALUES ({at}, unhex(repeat('{id}', 32)), {relay}, '{method}', {of}, toDateTime64({noticed}, 3, 'UTC'), {day}, {kind})"
                     ),
                 )
@@ -374,7 +374,7 @@ async fn arrives(db: &TempDb, day: u64) {
     pg(
         db,
         &format!(
-            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({day}, 'live', now(), {day}, 9, 1), \
+            "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES ({day}, 'live', now(), {day}, 9, 1), \
              (1000000 + {day}, 'bulk', now(), {day}, 0, 1)"
         ),
     )
@@ -417,7 +417,7 @@ async fn holds(db: &TempDb, n: usize, when: &str) {
             .unwrap_or_else(|e| panic!("{table}: {e}"));
         let read = String::from_utf8(read.to_vec()).unwrap().replace('\t', " ");
         assert_eq!(read.lines().collect::<Vec<_>>(), want[n], "{table}, {when}");
-        let sql = "SELECT done_ins, state::text FROM derived WHERE tbl = $1";
+        let sql = "SELECT done_insert_day, state::text FROM derived WHERE tbl = $1";
         let row = db.postgres().query_one(sql, &[&table]).await.unwrap();
         let (day, state): (i32, String) = (row.get(0), row.get(1));
         assert_eq!(

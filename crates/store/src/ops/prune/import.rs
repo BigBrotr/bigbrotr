@@ -38,7 +38,7 @@ pub struct ImportDoc {
     pub source: Option<String>,
     /// The day on which it started, `YYYY-MM-DD` UTC; `null` with no `source`.
     pub day: Option<String>,
-    /// The rows of `presence_changes` that it brought, each key once: all of them go.
+    /// The rows of `copy_changes` that it brought, each key once: all of them go.
     pub copies: u64,
     /// The events with no copy but its own that stay: since they came, provenance was off or `prune --provenance`
     /// took their copies, so collect can have received them too with no trace.
@@ -102,8 +102,8 @@ fn by_event(run: NonZeroU16, p: u32) -> String {
     format!(
         "SELECT created_at, id, min(import_id) = {run} AND max(import_id) = {run} AS only, \
            only AND (created_at, id) IN (SELECT created_at, id FROM events WHERE {window} AND {local}) AS local, \
-           uniqExactIf((relay, seq, method, access), import_id = {run}) AS n \
-         FROM presence_changes WHERE {window} GROUP BY created_at, id",
+           uniqExactIf((relay_url_id, change_number, method, with_login), import_id = {run}) AS n \
+         FROM copy_changes WHERE {window} GROUP BY created_at, id",
         local = local(p),
     )
 }
@@ -114,8 +114,8 @@ fn by_event(run: NonZeroU16, p: u32) -> String {
 /// 0, on which no body came.
 fn local(p: u32) -> String {
     format!(
-        "(ins <= (SELECT max(off) FROM ({OFF_DAYS})) \
-           OR ins <= (SELECT max(intDiv(toUnixTimestamp64Milli(updated), 86400000)) FROM prune_log \
+        "(insert_day <= (SELECT max(off) FROM ({OFF_DAYS})) \
+           OR insert_day <= (SELECT max(intDiv(toUnixTimestamp64Milli(updated), 86400000)) FROM prune_log \
              FINAL WHERE what = 'provenance' AND has(JSONExtract(arg, 'Array(UInt32)'), {p})))"
     )
 }
@@ -124,11 +124,11 @@ fn local(p: u32) -> String {
 /// `local`. Inside the pause those that are not are of the run that is undone: collect ends an epoch with a copy of
 /// each body, and another import that did not end writes its own again (`cut_off`).
 fn unseen(since: u16, p: u32) -> String {
-    let rows = format!("{} AND ins >= {since}", window(p));
+    let rows = format!("{} AND insert_day >= {since}", window(p));
     let copies = format!("{} AND insert_day >= {since}", window(p));
     format!(
         "SELECT created_at, id, max({local}) AS local FROM events WHERE {rows} \
-           AND (created_at, id) NOT IN (SELECT created_at, id FROM presence_changes WHERE {copies}) GROUP BY created_at, id",
+           AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes WHERE {copies}) GROUP BY created_at, id",
         local = local(p),
     )
 }
@@ -150,7 +150,7 @@ fn keys_sql(undo: &Undo, p: u32, local: bool) -> String {
     }
 }
 
-/// The key of `presence_changes` is the order of its rows, so a partition of any size is grouped as it is read
+/// The key of `copy_changes` is the order of its rows, so a partition of any size is grouped as it is read
 /// (docs/spec/statistics.md#rebuild).
 pub(super) const IN_ORDER: &str = "SETTINGS optimize_aggregation_in_order = 1";
 
@@ -158,7 +158,7 @@ pub(super) const IN_ORDER: &str = "SETTINGS optimize_aggregation_in_order = 1";
 async fn copied(store: &Store, run: NonZeroU16) -> Result<Vec<u32>, Error> {
     bulk::limited(store.clickhouse())
         .query(
-            "SELECT DISTINCT toUInt32(_partition_id) AS p FROM presence_changes WHERE import_id = ? ORDER BY p",
+            "SELECT DISTINCT toUInt32(_partition_id) AS p FROM copy_changes WHERE import_id = ? ORDER BY p",
         )
         .bind(run.get())
         .fetch_all()
@@ -172,7 +172,7 @@ async fn partitions(store: &Store, undo: &Undo) -> Result<Vec<u32>, Error> {
     if let Some(since) = undo.since {
         let brought: Vec<u32> = bulk::limited(store.clickhouse())
             .query(&format!(
-                "SELECT DISTINCT {PARTITION} AS p FROM events WHERE ins >= {since}"
+                "SELECT DISTINCT {PARTITION} AS p FROM events WHERE insert_day >= {since}"
             ))
             .fetch_all()
             .await
@@ -331,7 +331,7 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, undo: &Undo) -> R
 fn gone(id: u64, p: u32) -> String {
     let (window, keys) = (window(p), keys::keys(id, p));
     format!(
-        "{keys} AND (created_at, id) NOT IN (SELECT created_at, id FROM presence_changes WHERE {window} AND {keys}) \
+        "{keys} AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes WHERE {window} AND {keys}) \
          AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {window} AND {keys} AND {local})",
         local = local(p),
     )
@@ -395,7 +395,7 @@ pub(super) async fn left(store: &Store, lock: &Lock, id: u64) -> Result<(), Erro
         let (window, keys) = (window(p), keys::keys(id, p));
         let left = format!(
             "SELECT created_at, id FROM events WHERE {window} AND {keys} AND (created_at, id) NOT IN \
-             (SELECT created_at, id FROM presence_changes WHERE {window} AND {keys})"
+             (SELECT created_at, id FROM copy_changes WHERE {window} AND {keys})"
         );
         kept::write(store, lock, p, &left).await?;
     }

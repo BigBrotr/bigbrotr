@@ -400,7 +400,7 @@ impl Courier {
             resolved_at: None,
             notified_at: Some(at(b.at_ms)),
             notify_error: b.error.clone(),
-            reading: None,
+            last_count: None,
         })
     }
 

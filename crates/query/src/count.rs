@@ -13,9 +13,7 @@ use crate::cost::costed;
 use crate::doors::Rest;
 use crate::filter::invalid;
 use crate::walk::Counted;
-use crate::{
-    Budget, EventSort, Filter, Path, Plan, Query, ReadError, first_plan, no_kind_left, walk,
-};
+use crate::{Budget, EventSort, Filter, Path, Query, ReadError, first_plan, no_kind_left, walk};
 
 /// The number of a count, with all of its document but how complete it is.
 pub struct Number {
@@ -86,7 +84,7 @@ impl Query {
         budget: Budget,
         parts: impl Future<Output = (Result<Number, ReadError>, Result<Beside, ReadError>)>,
     ) -> Result<CountDoc, ReadError> {
-        costed(self, budget, async {
+        costed(budget, async {
             let (number, beside) = parts.await;
             Ok(number?.with(self, beside?))
         })
@@ -137,30 +135,16 @@ impl Query {
         Ok(number.doc)
     }
 
-    /// The number of all events: the one that `status` shows, less those of the restricted kinds for a reader who does not
-    /// get them (`open_alone`). `None` where that number is not the one of the record: the writers have counted nothing
+    /// The number of all events: the one that `status` shows. `None` where that number is not the one of the record: the writers have counted nothing
     /// yet, or a prune has removed events, which they still count.
-    pub(crate) async fn stored(
-        &self,
-        open_alone: bool,
-        rest: Rest,
-    ) -> Result<Option<u64>, ReadError> {
+    pub(crate) async fn stored(&self, rest: Rest) -> Result<Option<u64>, ReadError> {
         let Some(all) = self.coordination.lock().await.stored().await? else {
             return Ok(None);
         };
         if self.has_pruned(rest.left().max_time).await? {
             return Ok(None);
         }
-        if !open_alone {
-            return Ok(Some(all));
-        }
-        // the engine hides their rows from a reader without a token, who gets no number of them
-        let reads = walk::Reads::new(self.whole(), Plan::EventsKey, rest.left(), None);
-        match reads.restricted().await {
-            Ok(n) => Ok(Some(all.saturating_sub(n))),
-            Err(ReadError::QueryTooBroad { .. }) => Ok(None),
-            Err(e) => Err(e),
-        }
+        Ok(Some(all))
     }
 
     async fn number(
@@ -193,24 +177,21 @@ impl Query {
             cite: None,
             skipped_kinds: self.skipped(f),
             untagged_kinds: Vec::new(),
-            restricted_kinds: self.left_out(&f.kinds),
             missing: Missing::default(),
             plan: plan.as_str().to_owned(),
             cost: Cost::default(),
             as_of_ms: self.as_of().await?,
             links: f.link_of_count(by),
         };
-        if let Some(word) = no_kind_left(f, &doc.skipped_kinds, &doc.restricted_kinds) {
+        if let Some(word) = no_kind_left(f, &doc.skipped_kinds) {
             doc.missing = Missing(vec![("count".to_owned(), word)]);
             return Ok(Number { doc, cited: None });
         }
         doc.untagged_kinds = self.untagged(f, rest).await?;
         let is_of_all = f.is_of_all() && by.is_none() && path.is_none();
-        // the number and all that is said of it are of the kinds that this caller gets
-        let f = &self.open_part(f);
         let reads = walk::Reads::new(self, plan, rest.budget, question);
         let stored = match is_of_all {
-            true => self.stored(f.without_restricted, rest).await?,
+            true => self.stored(rest).await?,
             false => None,
         };
         let counted = match stored {

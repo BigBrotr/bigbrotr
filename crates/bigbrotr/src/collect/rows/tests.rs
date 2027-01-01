@@ -113,7 +113,7 @@ async fn end_of_the_403_rule() {
     let relay = db.store().relay_id(&url, "operator").await.unwrap();
     let host: i32 = db
         .postgres()
-        .query_one("SELECT host FROM relay", &[])
+        .query_one("SELECT host FROM relay_url", &[])
         .await
         .unwrap()
         .get(0);

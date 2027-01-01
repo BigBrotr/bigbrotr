@@ -167,7 +167,7 @@ async fn rare_match_small_page() {
     let expected = direct(
         &db,
         &format!(
-            "pubkey = unhex('{author}') AND id IN (SELECT id FROM presence_changes WHERE relay = 1)"
+            "pubkey = unhex('{author}') AND id IN (SELECT id FROM copy_changes WHERE relay_url_id = 1)"
         ),
     )
     .await;

@@ -37,10 +37,10 @@ mod chain {
     /// The steps of the chain, by the table each one inserts into, in order; `batch` is the transaction.
     const CHAIN_STEPS: [&str; 12] = [
         "hosts",
-        "relays",
+        "relay_urls",
         "by_arrival",
         "events",
-        "presence_changes",
+        "copy_changes",
         "checks",
         "id_index",
         "tags",
@@ -57,7 +57,7 @@ mod chain {
             let host: i32 = db
                 .postgres()
                 .query_one(
-                    "SELECT host FROM relay WHERE id = $1",
+                    "SELECT host FROM relay_url WHERE id = $1",
                     &[&i32::try_from(r.0).unwrap()],
                 )
                 .await
@@ -109,7 +109,7 @@ mod chain {
     async fn rows_v03(db: &TempDb) -> Vec<(&'static str, Vec<String>)> {
         let mut out = Vec::new();
         for table in &CHAIN_STEPS[..11] {
-            let columns = if *table == "relays" {
+            let columns = if *table == "relay_urls" {
                 "* EXCEPT (discovered_at)"
             } else {
                 "*"
@@ -131,11 +131,11 @@ mod chain {
         for (table, sql) in [
             (
                 "batch",
-                "SELECT concat_ws(' ', epoch, writer, w, ins, rows) FROM batch ORDER BY epoch",
+                "SELECT concat_ws(' ', epoch, writer, w, insert_day, rows) FROM batch ORDER BY epoch",
             ),
             (
                 "seen",
-                "SELECT concat_ws(' ', lane, events, relays, ins, events_ins, events_before) FROM seen",
+                "SELECT concat_ws(' ', lane, events, relays, insert_day, events_of_day, events_before) FROM seen",
             ),
         ] {
             let rows = db.postgres().query(sql, &[]).await.unwrap();
@@ -205,7 +205,7 @@ mod chain {
             t.ok(batches == done, "W moved");
             t.eq(counted, done * i64::try_from(EVENTS).unwrap());
             t.eq(copies_without_event(&db).await, 0);
-            if ["hosts", "relays", "events"].contains(&step) {
+            if ["hosts", "relay_urls", "events"].contains(&step) {
                 let bodies = ch_count(&db, "SELECT count() FROM events").await;
                 t.eq(bodies, (n - 1) * u64::try_from(EVENTS).unwrap());
             }
@@ -261,7 +261,7 @@ mod chain {
     // Property: `by_arrival` has one row for every body row of every acknowledged epoch, under the number of that epoch,
     // and no other row. The epochs: new bodies of two months; no body; richer rows of stored ids beside new ones, one that
     // failed at `events` first and was sent again. Source of truth: the `batch` rows and the `events` rows read by SQL: each epoch seals on a day of its own,
-    // a new body here is lean with that day as `ins`, and a full row is a richer one of the third epoch.
+    // a new body here is lean with that day as `insert_day`, and a full row is a richer one of the third epoch.
     #[tokio::test]
     async fn by_arrival_has_each_body() {
         let db = TempDb::without_fsync().await;
@@ -284,8 +284,8 @@ mod chain {
                 epoch.push(known_copy_at(e, relays[0], 1, Level::Lean), Seen::New);
             }
             for e in richer {
-                let ins = u16::try_from(seal_of(1) / 86_400_000).unwrap();
-                epoch.push_stored(known_copy_at(e, relays[0], 1, Level::Full), ins);
+                let insert_day = u16::try_from(seal_of(1) / 86_400_000).unwrap();
+                epoch.push_stored(known_copy_at(e, relays[0], 1, Level::Full), insert_day);
             }
             testkit::seal(&mut epoch, sealed, sealed - 1_000);
             if number == 3 {
@@ -297,7 +297,7 @@ mod chain {
         }
         let batch: Vec<(i64, i32)> = db
             .postgres()
-            .query("SELECT epoch, ins FROM batch ORDER BY epoch", &[])
+            .query("SELECT epoch, insert_day FROM batch ORDER BY epoch", &[])
             .await
             .unwrap()
             .iter()
@@ -306,12 +306,12 @@ mod chain {
         assert_eq!(batch.len(), 3);
         let columns = "hex(substring(id, 1, 8)), kind, created_at, hex(substring(pubkey, 1, 4))";
         let mut want: Vec<(u64, String, u16, u64, String)> = Vec::new();
-        for (epoch, ins) in batch {
+        for (epoch, insert_day) in batch {
             let rows: Vec<(String, u16, u64, String)> = ch
                 .query(&format!(
-                    "SELECT {columns} FROM events WHERE level = 'lean' AND ins = ? OR level = 'full' AND ? = 3"
+                    "SELECT {columns} FROM events WHERE level = 'lean' AND insert_day = ? OR level = 'full' AND ? = 3"
                 ))
-                .bind(ins)
+                .bind(insert_day)
                 .bind(epoch)
                 .fetch_all()
                 .await
@@ -357,8 +357,8 @@ mod chain {
             for &i in &c.events {
                 let e = &pool[i];
                 match stored.get(&i) {
-                    Some(&ins) => {
-                        epoch.push_stored(copy_at(e, relays[0], Level::Full), ins);
+                    Some(&insert_day) => {
+                        epoch.push_stored(copy_at(e, relays[0], Level::Full), insert_day);
                         richer += 1;
                     }
                     None => epoch.push(copy_at(e, relays[1], Level::Lean), Seen::New),
@@ -379,9 +379,9 @@ mod chain {
                         .unwrap_or_else(|e| panic!("{at}: {e}"));
                 }
             });
-            let ins = u16::try_from(sealed.div_euclid(86_400_000)).unwrap();
+            let insert_day = u16::try_from(sealed.div_euclid(86_400_000)).unwrap();
             for &i in &c.events {
-                stored.entry(i).or_insert(ins);
+                stored.entry(i).or_insert(insert_day);
             }
         }
         assert!(richer > 0, "no richer row");
@@ -424,7 +424,7 @@ mod chain {
         });
     }
 
-    // Property: an epoch whose `events` or `presence_changes` insert failed and was sent again adds every row of that table to
+    // Property: an epoch whose `events` or `copy_changes` insert failed and was sent again adds every row of that table to
     // `repeats.rows` of its partition, in the transaction of W; a body of a stored id adds 1; a failed transaction adds
     // nothing, and a step that the engine acknowledged adds nothing. Source of truth: docs/spec/data.md#compaction and
     // the partitions of the rows the test sent, computed here from `created_at`.
@@ -448,7 +448,7 @@ mod chain {
             e.created_at = at;
             e.id = e.computed_id();
         }
-        for (table, rows) in [("events", [20, 10]), ("presence_changes", [40, 20])] {
+        for (table, rows) in [("events", [20, 10]), ("copy_changes", [40, 20])] {
             let db = TempDb::without_fsync().await;
             let relays = relays(&db, 2).await;
             let epoch = walk_of(testkit::epoch(1), &events, &relays, 1_000, known_copy);
@@ -549,7 +549,7 @@ mod chain {
             w.commit(&richer).await.unwrap();
             assert_eq!(counted().await, [(5, 1), (7, 1), (62, 1)]);
         }
-        let row = "SELECT concat(toString(level), ' ', toString(ins)) FROM events FINAL WHERE id = unhex(?)";
+        let row = "SELECT concat(toString(level), ' ', toString(insert_day)) FROM events FINAL WHERE id = unhex(?)";
         let row: String = db
             .clickhouse()
             .query(row)
@@ -584,7 +584,7 @@ mod chain {
     // before; at the stored level or below it, or of a lowered row, it changes no stored value. It is a richer row when
     // it is richer than the stored row, once with the other copies of the id in its epoch and over the attempts of that
     // epoch, which find the richer row that the first one left. A new id and one that a prune removed get the day of
-    // the epoch and add nothing. Source of truth: docs/spec/data.md#events ("`ins` of a stored id"),
+    // the epoch and add nothing. Source of truth: docs/spec/data.md#events ("`insert_day` of a stored id"),
     // docs/spec/statistics.md#richer-rows, and the bodies that the test sent.
     #[tokio::test]
     async fn unsure_copy_keeps_first_day() {
@@ -663,7 +663,7 @@ mod chain {
         second.push_stored(known_copy_at(&ev[8], r[0], 1, Level::Full), SEAL_DAY);
         testkit::seal(&mut second, SEAL_MS + DAY_MS, W_MS);
         let richer = "SELECT coalesce(sum(rows), 0)::bigint FROM richer_rows";
-        for step in ["events", "presence_changes", "batch"] {
+        for step in ["events", "copy_changes", "batch"] {
             refuse(&db, step).await;
             assert!(w.commit(&second).await.is_err(), "{step}");
             assert_eq!(pg_count(&db, richer).await, 0, "{step}");
@@ -693,7 +693,7 @@ mod chain {
             .into_iter()
             .enumerate()
             {
-                let days = "DISTINCT toString(ins) FROM events";
+                let days = "DISTINCT toString(insert_day) FROM events";
                 let tags = "DISTINCT concat(toString(name), ' ', value) FROM tags";
                 let day = day.to_string();
                 assert_eq!(
@@ -701,7 +701,7 @@ mod chain {
                     [&day, "e target"],
                     "id {i}, merged: {merged}"
                 );
-                let row = "concat(toString(level), ' ', toString(ins)) FROM events FINAL";
+                let row = "concat(toString(level), ' ', toString(insert_day)) FROM events FINAL";
                 let kept = body_rows(&db, &ev[i], row, "'' FROM tags").await;
                 assert_eq!(kept.last(), Some(&format!("{level} {day}")), "id {i}");
             }
@@ -722,7 +722,7 @@ mod chain {
     async fn key_reads(db: &TempDb, n: usize) -> usize {
         db.query_log::<String>(
             "SELECT query_id FROM system.query_log WHERE current_database = ? AND endsWith(user, '_collect') \
-             AND type = 'QueryStart' AND startsWith(query, 'SELECT id, max(level) AS level, min(ins) AS ins')",
+             AND type = 'QueryStart' AND startsWith(query, 'SELECT id, max(level) AS level, min(insert_day) AS insert_day')",
             n,
         )
         .await
@@ -804,7 +804,7 @@ mod chain {
                 let rows = ch_count(&db, &format!("SELECT count() FROM {table}")).await;
                 assert_eq!(rows, bodies, "{table} after epoch {n}");
             }
-            let copies = ch_count(&db, "SELECT count() FROM presence_changes").await;
+            let copies = ch_count(&db, "SELECT count() FROM copy_changes").await;
             assert_eq!(copies, bodies + known, "epoch {n}");
             assert_eq!(events_repeats(&db).await, 0, "epoch {n}");
             reads += usize::from(known > found);
@@ -916,12 +916,12 @@ mod chain {
         // The bodies land; the next step of the chain is refused.
         admin(
             &db,
-            "ALTER TABLE presence_changes ADD CONSTRAINT none CHECK relay < 0",
+            "ALTER TABLE copy_changes ADD CONSTRAINT none CHECK relay_url_id < 0",
         )
         .await;
         assert!(w.commit(&second).await.is_err());
         assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 3);
-        admin(&db, "ALTER TABLE presence_changes DROP CONSTRAINT none").await;
+        admin(&db, "ALTER TABLE copy_changes DROP CONSTRAINT none").await;
         assert_eq!(w.commit(&second).await.unwrap().unsure.known, 1);
         assert_eq!(key_reads(&db, 1).await, 1);
     }
@@ -992,8 +992,9 @@ mod chain {
         raised.push(copy_at(&ev[0], r[0], Level::Full), Seen::Unsure);
         testkit::seal(&mut raised, next, next);
         w.commit(&raised).await.unwrap();
-        let full =
-            format!("SELECT count() FROM events FINAL WHERE level = 'full' AND ins = {SEAL_DAY}");
+        let full = format!(
+            "SELECT count() FROM events FINAL WHERE level = 'full' AND insert_day = {SEAL_DAY}"
+        );
         assert_eq!(ch_count(&db, &full).await, 2);
         assert_eq!(read(next).await, (4, 3, [1, 3, 0]));
 
@@ -1155,7 +1156,7 @@ mod chain {
         for (table, rows) in [
             (
                 "events",
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                  SELECT 1, SHA256('author'), 1700000000 + number, SHA256(toString(number)), \
                  toFixedString('', 64), [], '', 0, 'meta', 20796",
             ),
@@ -1280,9 +1281,9 @@ mod chain {
                 "events",
                 "hosts",
                 "id_index",
-                "presence_changes",
+                "copy_changes",
                 "readings",
-                "relays",
+                "relay_urls",
                 "tags"
             ])
         );
@@ -1403,7 +1404,7 @@ mod chain {
     async fn retry_beside_own_insert_fails_the_epoch() {
         let db = TempDb::without_fsync().await;
         let token = token(&db).await;
-        let id = chain_id(&db, "presence_changes", &token);
+        let id = chain_id(&db, "copy_changes", &token);
         let held = hold(db.clickhouse_as("collect"), &id);
         until_running(&db, &id, &held).await;
 
@@ -1415,7 +1416,7 @@ mod chain {
             matches!(
                 e,
                 bigbrotr_store::Error::ChainHeld {
-                    table: "presence_changes",
+                    table: "copy_changes",
                     form: "chain"
                 }
             ),
@@ -1544,7 +1545,7 @@ mod chain {
     async fn answered_id_waits_for_its_listed_query() {
         let db = TempDb::without_fsync().await;
         let token = token(&db).await;
-        let id = chain_id(&db, "presence_changes", &token);
+        let id = chain_id(&db, "copy_changes", &token);
         let relays = relays(&db, 2).await;
         let epoch = |n: u64| walk(n, &months(2, 10, n * 1_000), &relays, 0);
         let mut w = db.writer().await;
@@ -1565,7 +1566,7 @@ mod chain {
             matches!(
                 e,
                 bigbrotr_store::Error::ChainHeld {
-                    table: "presence_changes",
+                    table: "copy_changes",
                     form: "chain"
                 }
             ),
@@ -1579,7 +1580,7 @@ mod chain {
         kill(&db, &id).await;
         assert!(held.await.unwrap().is_err());
 
-        // The stop answered the id (no step before `presence_changes` sends it).
+        // The stop answered the id (no step before `copy_changes` sends it).
         w.stop_earlier_inserts().await.unwrap();
         let (w, done) = commit_beside_held(&db, db.clickhouse_as("collect"), &id, w, first).await;
         done.unwrap();
@@ -1599,13 +1600,13 @@ mod chain {
     // the held id goes, its request on the lock session fails (or, when it saw the end first, its new session finds the
     // token of the other collect: `CollectFenced`), and no copy of that epoch is written. So a live insert of
     // another writer with the id stops this one, and the wait never lets a writer without the lock go on. Source of
-    // truth: `pg_terminate_backend`, the lock taken here by a second store, and `presence_changes` and the batch rows read by
+    // truth: `pg_terminate_backend`, the lock taken here by a second store, and `copy_changes` and the batch rows read by
     // SQL.
     #[tokio::test]
     async fn lost_lock_in_the_wait_sends_nothing() {
         let db = TempDb::without_fsync().await;
         let token = token(&db).await;
-        let id = chain_id(&db, "presence_changes", &token);
+        let id = chain_id(&db, "copy_changes", &token);
         let relays = relays(&db, 2).await;
         let collect = db.store_as("collect").await;
         let mut a = collect
@@ -1617,10 +1618,7 @@ mod chain {
         a.commit(&walk(1, &synthetic(10), &relays, 100))
             .await
             .unwrap();
-        assert_eq!(
-            ch_count(&db, "SELECT count() FROM presence_changes").await,
-            20
-        );
+        assert_eq!(ch_count(&db, "SELECT count() FROM copy_changes").await, 20);
 
         let held = hold(db.clickhouse_as("collect"), &id);
         until_running(&db, &id, &held).await;
@@ -1650,10 +1648,7 @@ mod chain {
                 || matches!(&e, bigbrotr_store::Error::Postgres { at, .. } if at == "prove the collect lock"),
             "{e}"
         );
-        assert_eq!(
-            ch_count(&db, "SELECT count() FROM presence_changes").await,
-            20
-        );
+        assert_eq!(ch_count(&db, "SELECT count() FROM copy_changes").await, 20);
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
     }
 }

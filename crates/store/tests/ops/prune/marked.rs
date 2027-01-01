@@ -227,14 +227,14 @@ async fn close(db: &TempDb) {
     let day = i32::try_from(D).unwrap();
     db.postgres()
         .execute(
-            "INSERT INTO derived (tbl, done_ins, state, updated) VALUES ('deletion', $1, 'ok', now())",
+            "INSERT INTO derived (tbl, done_insert_day, state, updated) VALUES ('deletion', $1, 'ok', now())",
             &[&day],
         )
         .await
         .unwrap();
     db.clickhouse()
         .query(
-            "INSERT INTO derived_state (tbl, done_ins, epoch, state, updated) \
+            "INSERT INTO derived_state (tbl, done_insert_day, epoch, state, updated) \
              SELECT 'deletion', ?, 1, 'ok', now64(3)",
         )
         .bind(day)
@@ -248,7 +248,7 @@ async fn stored(db: &TempDb) -> BTreeMap<String, String> {
     db.clickhouse()
         .query(
             "SELECT lower(hex(id)), toJSONString(tuple(kind, hex(pubkey), created_at, hex(sig), tags, content, content_len, \
-                                                       toString(level), ins, lowered)) FROM events FINAL",
+                                                       toString(level), insert_day, lowered)) FROM events FINAL",
         )
         .fetch_all::<(String, String)>()
         .await
@@ -381,14 +381,14 @@ const PARTS: [i32; 3] = [202_411, 202_412, 202_501];
 // the request, one that expires a second later or whose `expiration` is no positive number of up to 19 digits, one of a
 // vanish that names a relay, a request, an event of this installation, nor one that came a day later. A lowered row has
 // the columns of its level and its first insert day; every other row of `events`, every copy and every other table
-// of the record is as before, column by column, and the marks of `bb.event` are the same. Source of truth: the reasons
+// of the record is as before, column by column, and the marks of `bb.events` are the same. Source of truth: the reasons
 // written in `cases`, docs/spec/data.md#marked-level and #levels, and the rows read before.
 #[tokio::test]
 async fn marked_form() {
     let (db, cases) = setup().await;
     fill_statistics(&db).await;
-    let marks_sql = "SELECT toJSONString(tuple(id, deletion_requested, vanish_requested, expired)) FROM bb.event ORDER BY id";
-    let marks_sql = marks_sql.replace("bb.event", &format!("{}.bb_event", db.name()));
+    let marks_sql = "SELECT toJSONString(tuple(id, deletion_requested, vanish_requested, expired)) FROM bb.events ORDER BY id";
+    let marks_sql = marks_sql.replace("bb.events", &format!("{}.bb_events", db.name()));
     let marks_of =
         async || -> Vec<String> { db.clickhouse().query(&marks_sql).fetch_all().await.unwrap() };
     let (before, kept, shown) = (stored(&db).await, kept_tables(&db).await, marks_of().await);
@@ -504,7 +504,7 @@ async fn marks_wait_for_the_rebuild_of_deletion() {
     let day = i32::try_from(D).unwrap();
     let stands = async |state: &str, day: i32, job: &str| {
         let pg = db.postgres();
-        let row = "UPDATE derived SET state = $1, done_ins = $2 WHERE tbl = 'deletion'";
+        let row = "UPDATE derived SET state = $1, done_insert_day = $2 WHERE tbl = 'deletion'";
         assert_eq!(pg.execute(row, &[&state, &day]).await.unwrap(), 1);
         pg.execute("UPDATE job SET state = $1", &[&job])
             .await
@@ -669,7 +669,7 @@ async fn marked_of_an_author_with_millions_of_requests() {
                  SELECT 'e', {id}, unhex('{author}'), '', 1 FROM numbers({named})"
             ),
             format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                  SELECT 1, unhex('{author}'), {first} + number % 1000, {id}, '', [], 'x', 1, 'full', {D} \
                  FROM numbers({events})"
             ),

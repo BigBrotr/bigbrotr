@@ -215,10 +215,18 @@ async fn block(c: &mut Client, url: &RelayUrl, clock: &dyn Clock) -> Result<Bloc
                 None => Was::Unknown,
             };
             let discovery = taken.unwrap_or_else(|| operator(now));
-            match enter(&tx, url, RelayState::Blocked, now, &discovery).await? {
+            match enter(&tx, url, RelayState::Excluded, now, &discovery).await? {
                 Some(id) => {
-                    relay_state::log(&tx, id, now, None, RelayState::Blocked, None, "relay-block")
-                        .await?;
+                    relay_state::log(
+                        &tx,
+                        id,
+                        now,
+                        None,
+                        RelayState::Excluded,
+                        None,
+                        "relay-block",
+                    )
+                    .await?;
                     Blocked {
                         relay: relay_id(id),
                         was,
@@ -242,15 +250,15 @@ async fn block_row(
     l: rows::Locked,
     clock: &dyn Clock,
 ) -> Result<Blocked, Error> {
-    if l.state != RelayState::Blocked {
+    if l.state != RelayState::Excluded {
         let now = relay_state::after_newest(c, l.id, time(clock)).await?;
-        rows::set_state(c, l.id, RelayState::Blocked, now, None).await?;
+        rows::set_state(c, l.id, RelayState::Excluded, now, None).await?;
         relay_state::log(
             c,
             l.id,
             now,
             Some(l.state),
-            RelayState::Blocked,
+            RelayState::Excluded,
             None,
             "relay-block",
         )
@@ -267,7 +275,7 @@ async fn unblock(c: &mut Client, url: &RelayUrl, clock: &dyn Clock) -> Result<Un
     let tx = c.transaction().await.map_err(pg_error(at))?;
     rows::lock(&tx, url).await?;
     let unblocked = match rows::relay_for_update(&tx, url).await? {
-        Some(l) if l.state == RelayState::Blocked => {
+        Some(l) if l.state == RelayState::Excluded => {
             let now = relay_state::after_newest(&tx, l.id, time(clock)).await?;
             let state = match relay_state::was_active(&tx, l.id).await? {
                 true => RelayState::Active,
@@ -275,7 +283,7 @@ async fn unblock(c: &mut Client, url: &RelayUrl, clock: &dyn Clock) -> Result<Un
             };
             let recheck_at = (state == RelayState::Dormant).then_some(now);
             rows::set_state(&tx, l.id, state, now, recheck_at).await?;
-            let blocked = Some(RelayState::Blocked);
+            let blocked = Some(RelayState::Excluded);
             relay_state::log(&tx, l.id, now, blocked, state, None, UNBLOCKED).await?;
             Unblocked::Back(relay_id(l.id), state)
         }
@@ -375,7 +383,7 @@ pub(crate) async fn entered(
     };
     if let Some(d) = decision {
         c.execute(
-            "UPDATE relay SET alias_of = $2, alias_method = $3, alias_at = $4, recheck_at = $5 WHERE id = $1",
+            "UPDATE relay_url SET alias_of = $2, alias_method = $3, alias_at = $4, recheck_at = $5 WHERE id = $1",
             &[&id, &alias_of, &METHOD, &now, &d.recheck_at],
         )
         .await

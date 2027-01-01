@@ -898,20 +898,23 @@ async fn rows_of_the_rules_are_enough() {
         ("busy", "active", NOW, 2),
         ("recheck", "dormant", NOW, 3),
         ("old", "dormant", NOW - DAY_MS, 9),
-        ("shut", "blocked", NOW - 9 * DAY_MS, 9),
+        ("shut", "excluded", NOW - 9 * DAY_MS, 9),
     ] {
         let url = format!("wss://{name}.example.org");
         let id = relay(&db, &url, Some(0.3)).await;
         pg.execute(
             "UPDATE relay_status SET day = ($2::timestamptz AT TIME ZONE 'UTC')::date, \
-               refusals_day = jsonb_build_object('429', $3::bigint) WHERE relay = $1",
+               refusals_day = jsonb_build_object('429', $3::bigint) WHERE relay_url_id = $1",
             &[&id, &at(day), &refused],
         )
         .await
         .unwrap();
-        pg.execute("UPDATE relay SET state = $2 WHERE id = $1", &[&id, &state])
-            .await
-            .unwrap();
+        pg.execute(
+            "UPDATE relay_url SET state = $2 WHERE id = $1",
+            &[&id, &state],
+        )
+        .await
+        .unwrap();
         of.push((url, id));
     }
     let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
@@ -1197,7 +1200,7 @@ fn rules_of_collect_end_with_it() {
         resolved_at: None,
         notified_at: None,
         notify_error: None,
-        reading: None,
+        last_count: None,
     });
     let rows = rows(governor(NOW, Some(part(NOW - 3_600_000))));
     let beside = with_others(Beside {
@@ -1563,7 +1566,7 @@ fn calm_row() -> Alert {
         resolved_at: None,
         notified_at: None,
         notify_error: None,
-        reading: None,
+        last_count: None,
     }
 }
 

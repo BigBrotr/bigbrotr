@@ -35,7 +35,7 @@ pub struct Kept {
 pub const TABLES: [Kept; 1] = [Kept {
     table: "write_relay_span",
     // the month of the list, which holds also in the months after it
-    month: "multiIf(t_from < 1577836800, 0, t_from >= 2208988800, 1, toYYYYMM(toDateTime(least(t_from, 4294967295))))",
+    month: "multiIf(valid_from < 1577836800, 0, valid_from >= 2208988800, 1, toYYYYMM(toDateTime(least(valid_from, 4294967295))))",
 }];
 
 /// Each table with its checkpoint, `None` for one that no job made or that holds no row.
@@ -43,7 +43,7 @@ async fn standing(store: &Store) -> Result<Vec<(&'static Kept, Option<Derived>)>
     let mut tables = Vec::new();
     for table in &TABLES {
         let row = derived::get(store.postgres(), table.table).await?;
-        tables.push((table, row.filter(|row| row.done_ins != 0)));
+        tables.push((table, row.filter(|row| row.done_insert_day != 0)));
     }
     Ok(tables)
 }
@@ -155,7 +155,14 @@ pub(super) async fn copy(
             continue;
         }
         lock.prove().await?;
-        one(store, table, &gone, &earlier, (row.done_ins, row.canon)).await?;
+        one(
+            store,
+            table,
+            &gone,
+            &earlier,
+            (row.done_insert_day, row.map_version),
+        )
+        .await?;
     }
     Ok(now)
 }
@@ -178,16 +185,19 @@ async fn one(
     let at = at.max(earlier.iter().map(|c| c.at + 1).max().unwrap_or(0));
     let month = table.month;
     ch.query(&format!(
-        "INSERT INTO {COPIES} (month, tbl, at, row, done, canon, rows) \
-         SELECT toUInt32({month}), '{name}', {at}, toString(tuple(*)), ins, 0, 0 FROM {name} \
+        "INSERT INTO {COPIES} (month, tbl, at, row, done, oldest_map_version, rows) \
+         SELECT toUInt32({month}), '{name}', {at}, toString(tuple(*)), insert_day, 0, 0 FROM {name} \
          WHERE {month} IN {gone:?} SETTINGS final = 1, max_partitions_per_insert_block = 0"
     ))
     .execute()
     .await
     .map_err(failed())?;
-    let (of, maps): (Vec<u32>, Vec<u32>) = earlier.iter().map(|c| (c.month, c.canon)).unzip();
+    let (of, maps): (Vec<u32>, Vec<u32>) = earlier
+        .iter()
+        .map(|c| (c.month, c.oldest_map_version))
+        .unzip();
     ch.query(&format!(
-        "INSERT INTO {COPIES} (month, tbl, at, row, done, canon, rows) \
+        "INSERT INTO {COPIES} (month, tbl, at, row, done, oldest_map_version, rows) \
          SELECT month, tbl, at, '', greatest(toUInt16({done}), max(done)), \
            least(toUInt32({canon}), transform(month, CAST({of:?}, 'Array(UInt32)'), CAST({maps:?}, 'Array(UInt32)'), \
              toUInt32({canon}))), count() \
@@ -241,7 +251,7 @@ pub struct Copied {
     /// The last insert day that the rows count: a rebuild reads the record from the next one on.
     pub done: u16,
     /// The oldest relay map that a row counts by.
-    pub canon: u32,
+    pub oldest_map_version: u32,
     pub rows: u64,
 }
 
@@ -250,7 +260,7 @@ pub async fn copies(store: &Store, table: &str) -> Result<Vec<Copied>, Error> {
     store
         .clickhouse()
         .query(&format!(
-            "SELECT month, at, done, canon, rows FROM {COPIES} WHERE tbl = ? AND row = '' \
+            "SELECT month, at, done, oldest_map_version, rows FROM {COPIES} WHERE tbl = ? AND row = '' \
              ORDER BY month, at DESC LIMIT 1 BY month"
         ))
         .bind(table)
@@ -305,7 +315,7 @@ pub async fn forget(store: &Store, table: &str, months: &[u32]) -> Result<(), Er
 /// ended.
 pub async fn lacking(store: &Store, now: SystemTime) -> Result<Vec<&'static str>, Error> {
     let ended = i32::try_from(unix_ms(now).div_euclid(86_400_000) - 1).unwrap_or(i32::MAX);
-    let is_whole = |row: &Derived| row.state == State::Ok && row.done_ins >= ended;
+    let is_whole = |row: &Derived| row.state == State::Ok && row.done_insert_day >= ended;
     let mut tables = standing(store).await?;
     tables.retain(|(_, row)| !row.as_ref().is_some_and(is_whole));
     Ok(tables.into_iter().map(|(table, _)| table.table).collect())

@@ -245,7 +245,7 @@ async fn robots_and_noindex() {
             R::active(1, "wss://b.example", 1, "up"),
             R::active(2, "wss://a.example/x&y", 2, "down"),
             R::active(3, &format!("wss://c.example/{}", "5e".repeat(32)), 3, "up"),
-            R::active(4, "wss://d.example", 4, "up").state("blocked"),
+            R::active(4, "wss://d.example", 4, "up").state("excluded"),
         ],
     )
     .await;

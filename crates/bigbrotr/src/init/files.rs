@@ -485,10 +485,8 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
         "serve.access" => of_default(
             "every request needs a token (bigbrotr open); \"public\": anyone reads the pages, /v1 and the relay",
         ),
-        "serve.url" => format!(
-            "the address of the relay for Nostr clients, as \"wss://…/relay\"; empty: none can log in with its key, and \
-             nobody gets {} from it",
-            config::exposed::restricted_events()
+        "serve.url" => of_default(
+            "the address of the relay for Nostr clients, as \"wss://…/relay\"; empty: none can log in with its key",
         ),
         "search.enabled" => of_default("the text index of the search; false: no index, no search"),
         "search.kinds" => of_default(

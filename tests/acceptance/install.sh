@@ -161,11 +161,11 @@ if ! awk -v u="$url" '{ r = tolower($1); sub(/\/+$/, "", r) } r == u && $2 == "s
       | (.[0] | ascii_downcase | sub("/+$"; "")) == $u and .[1] != "neg" and .[2] == null)' "$a/sightings-of.json" > /dev/null \
     || acc_fail "neither event nor bb.sightings_of lists $url, where the oracle got $id, as served"
 fi
-on ./bigbrotr sql "SELECT id, currentUser() AS user FROM bb.event WHERE kind = $kind AND created_at = $created AND id = '$id'" --json > "$a/sql.json" \
+on ./bigbrotr sql "SELECT id, currentUser() AS user FROM bb.events WHERE kind = $kind AND created_at = $created AND id = '$id'" --json > "$a/sql.json" \
   || acc_fail "sql exited $?"
 jq -e --arg id "$id" '.format == "bigbrotr.sql/1" and (.items | length) == 1
   and (.items[0] | if type == "object" then [.id, .user] else . end) == [$id, "reader"]' "$a/sql.json" > /dev/null \
-  || acc_fail "sql does not return $id from bb.event as the user reader: $(head -c 300 "$a/sql.json")"
+  || acc_fail "sql does not return $id from bb.events as the user reader: $(head -c 300 "$a/sql.json")"
 echo "$ACC_NAME: a person who is not root has an archive that works after 1 h"
 
 # 3. The images beside BigBrotr and the engines, on arm64.

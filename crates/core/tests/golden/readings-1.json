@@ -3,7 +3,7 @@
   "relay": "wss://relay.primal.net",
   "items": [
     {
-      "method": "neg",
+      "looks_at": "past",
       "access": "anon",
       "kinds": [
         [
@@ -25,10 +25,11 @@
       "reason": null,
       "received": 1204,
       "compared": 1204,
+      "listed": 1204,
       "unserved": 0
     },
     {
-      "method": "live",
+      "looks_at": "live",
       "access": "anon",
       "kinds": [
         [
@@ -46,6 +47,7 @@
       "reason": "connection-lost",
       "received": 41022,
       "compared": 0,
+      "listed": null,
       "unserved": 0
     }
   ],

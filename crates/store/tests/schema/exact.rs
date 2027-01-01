@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 const KEYS: [(&str, &[&str]); 3] = [
     ("events", &["kind", "pubkey", "created_at", "id"]),
     (
-        "presence_changes",
+        "copy_changes",
         &[
             "created_at",
             "id",
@@ -248,10 +248,10 @@ fn plain_counts_are_refused() {
         "crates/store/src/grouped.rs",
         "// one row per kind, and still every copy of each event\n\
          const A: &str = \"SELECT kind, count() FROM events \\\n    GROUP BY kind\";\n\
-         const B: &str = \"SELECT uniq(id) FROM presence_changes WHERE created_at > 0\";\n\
+         const B: &str = \"SELECT uniq(id) FROM copy_changes WHERE created_at > 0\";\n\
          const C: &str = \"SELECT count() FROM events FINAL\";\n\
-         const D: &str = \"SELECT count() FROM (SELECT 1 FROM presence_changes GROUP BY created_at, id, relay, seq, method, access, import_id)\";\n\
-         const E: &str = \"SELECT uniqExact(created_at, id) FROM presence_changes\";\n\
+         const D: &str = \"SELECT count() FROM (SELECT 1 FROM copy_changes GROUP BY created_at, id, relay_url_id, change_number, method, with_login, import_id)\";\n\
+         const E: &str = \"SELECT uniqExact(created_at, id) FROM copy_changes\";\n\
          const F: &str = \"SELECT count() FROM readings AS s FINAL\";\n\
          #[cfg(test)]\n\
          mod tests { const G: &str = \"SELECT count() FROM events\"; }\n",
@@ -282,7 +282,7 @@ fn plain_counts_are_refused() {
     file(ESTIMATE, &format!("{}{sum}", count("Q")));
     file(
         "crates/query/src/readings.rs",
-        "const W: &str = \"SELECT sum(received) FROM readings GROUP BY relay\";\n",
+        "const W: &str = \"SELECT sum(received) FROM readings GROUP BY relay_url_id\";\n",
     );
     file("crates/query/src/walk/ranked.rs", &count("S"));
     file("crates/query/src/walk/estimate/more.rs", &count("T"));
@@ -308,7 +308,7 @@ fn plain_counts_are_refused() {
             "crates/query/src/walk/estimate.rs:2: a plain count of events",
             "crates/query/src/walk/ranked.rs:1: a plain count of events",
             "crates/store/src/grouped.rs:2: a plain count of events",
-            "crates/store/src/grouped.rs:4: a plain count of presence_changes",
+            "crates/store/src/grouped.rs:4: a plain count of copy_changes",
             "crates/store/src/planted.rs:1: a plain count of events",
             "crates/store/src/walk/estimate.rs:1: a plain count of events",
         ]
@@ -571,11 +571,11 @@ fn equal_rows_are_read_as_one() {
             .collect()
     };
     for clear in [
-        "SELECT count() FROM (SELECT DISTINCT relay, at FROM checks WHERE at > 0)",
-        "SELECT relay, max(at), argMax(status, at), uniqExact(at) FROM bigbrotr.checks GROUP BY relay",
+        "SELECT count() FROM (SELECT DISTINCT relay_url_id, at FROM checks WHERE at > 0)",
+        "SELECT relay_url_id, max(at), argMax(status, at), uniqExact(at) FROM bigbrotr.checks GROUP BY relay_url_id",
         "SELECT status FROM rounds ORDER BY round DESC LIMIT 1",
         "SELECT * FROM checks ORDER BY at DESC LIMIT 1 BY type",
-        "SELECT count() FROM events FINAL WHERE relay IN (SELECT relay FROM relay_state_log WHERE at > 0)",
+        "SELECT count() FROM events FINAL WHERE relay_url_id IN (SELECT relay_url_id FROM relay_state_log WHERE at > 0)",
         "SELECT count() FROM relay_checks -- FROM checks",
         "SELECT (SELECT max(at) FROM checks) AS last, count() FROM events FINAL",
     ] {
@@ -584,11 +584,11 @@ fn equal_rows_are_read_as_one() {
     for (text, table) in [
         ("SELECT count() FROM checks", "checks"),
         (
-            "SELECT max(at), sum(ms) FROM checks AS c GROUP BY relay",
+            "SELECT max(at), sum(ms) FROM checks AS c GROUP BY relay_url_id",
             "checks",
         ),
         (
-            "SELECT quantileExact(0.5)(ms) FROM checks GROUP BY relay",
+            "SELECT quantileExact(0.5)(ms) FROM checks GROUP BY relay_url_id",
             "checks",
         ),
         ("SELECT groupArray(started) FROM bigbrotr.rounds", "rounds"),
@@ -601,23 +601,23 @@ fn equal_rows_are_read_as_one() {
             "rounds",
         ),
         (
-            "SELECT DISTINCT r FROM (SELECT relay AS r, count() FROM relay_state_log GROUP BY r)",
+            "SELECT DISTINCT r FROM (SELECT relay_url_id AS r, count() FROM relay_state_log GROUP BY r)",
             "relay_state_log",
         ),
         (
-            "SELECT max(e.at) FROM events AS e FINAL JOIN (SELECT relay FROM checks) AS c USING (relay)",
+            "SELECT max(e.at) FROM events AS e FINAL JOIN (SELECT relay_url_id FROM checks) AS c USING (relay_url_id)",
             "checks",
         ),
         (
-            "SELECT relay, max(at) FROM checks GROUP BY relay HAVING count() > 3",
+            "SELECT relay_url_id, max(at) FROM checks GROUP BY relay_url_id HAVING count() > 3",
             "checks",
         ),
         (
-            "SELECT relay, max(at) FROM checks GROUP BY relay ORDER BY count() DESC",
+            "SELECT relay_url_id, max(at) FROM checks GROUP BY relay_url_id ORDER BY count() DESC",
             "checks",
         ),
         (
-            "SELECT relay, count() AS n FROM checks GROUP BY relay ORDER BY n DESC LIMIT 1",
+            "SELECT relay_url_id, count() AS n FROM checks GROUP BY relay_url_id ORDER BY n DESC LIMIT 1",
             "checks",
         ),
         (
@@ -625,11 +625,11 @@ fn equal_rows_are_read_as_one() {
             "rounds",
         ),
         (
-            "SELECT url FROM relays FINAL WHERE id IN (SELECT relay FROM checks GROUP BY relay HAVING count() > 3)",
+            "SELECT url FROM relay_urls FINAL WHERE id IN (SELECT relay_url_id FROM checks GROUP BY relay_url_id HAVING count() > 3)",
             "checks",
         ),
         (
-            "SELECT url FROM relays FINAL WHERE id IN (SELECT relay FROM checks ORDER BY at DESC LIMIT 10)",
+            "SELECT url FROM relay_urls FINAL WHERE id IN (SELECT relay_url_id FROM checks ORDER BY at DESC LIMIT 10)",
             "checks",
         ),
     ] {

@@ -498,9 +498,9 @@ pub(super) mod tests {
             good.files.insert(piece.clone(), files);
         }
         good.postgres.push(PostgresFile {
-            table: "relay".into(),
+            table: "relay_url".into(),
             rows: 1,
-            file: "postgres/relay.copy.zst".into(),
+            file: "postgres/relay_url.copy.zst".into(),
             parts: 1,
             bytes: 1,
             blake3: String::new(),

@@ -58,14 +58,14 @@ async fn insert(
     created_at: u64,
     tags: &str,
     level: &str,
-    ins: u16,
+    insert_day: u16,
 ) {
     run(
         db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES \
              ({kind}, unhex('{}'), {created_at}, unhex(repeat('{n:02x}', 32)), unhex(repeat('00', 64)), {tags}, 'x', 1, \
-              '{level}', {ins})",
+              '{level}', {insert_day})",
             hex::encode(key)
         ),
     )
@@ -80,15 +80,15 @@ async fn insert(
     .await;
 }
 
-/// A sighting of the event `n` on the address `relay` at noon of the insert day `ins`.
-async fn seen(db: &TempDb, n: u8, relay: u32, ins: u16) {
+/// A sighting of the event `n` on the address `relay` at noon of the insert day `insert_day`.
+async fn seen(db: &TempDb, n: u8, relay: u32, insert_day: u16) {
     run(
         db,
         &format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
-             SELECT created_at, id, {relay}, 'req', 0, fromUnixTimestamp64Milli({}), {ins}, kind FROM events \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
+             SELECT created_at, id, {relay}, 'req', 0, fromUnixTimestamp64Milli({}), {insert_day}, kind FROM events \
              WHERE id = unhex(repeat('{n:02x}', 32))",
-            (u64::from(ins) * DAY + DAY / 2) * 1_000
+            (u64::from(insert_day) * DAY + DAY / 2) * 1_000
         ),
     )
     .await;
@@ -103,7 +103,7 @@ async fn relays(db: &TempDb, ids: impl IntoIterator<Item = u32>) {
     run(
         db,
         &format!(
-            "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES {}",
+            "INSERT INTO relay_urls (id, url, network, host, discovered_at, discovered_source) VALUES {}",
             rows.join(", ")
         ),
     )
@@ -137,8 +137,8 @@ async fn lists(db: &TempDb, key: [u8; 32], versions: &[(u64, u8, &[u32])], reads
         run(
             db,
             &format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-                 SELECT kind, pubkey, created_at, id, sig, [{tags}], content, content_len, level, ins FROM events \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+                 SELECT kind, pubkey, created_at, id, sig, [{tags}], content, content_len, level, insert_day FROM events \
                  WHERE id = unhex(repeat('{n:02x}', 32)) LIMIT 1"
             ),
         )
@@ -146,7 +146,7 @@ async fn lists(db: &TempDb, key: [u8; 32], versions: &[(u64, u8, &[u32])], reads
     }
     run(
         db,
-        &format!("INSERT INTO write_relay_span (pubkey, url, marker, t_from, list, t_to, tags_known) VALUES {}", rows.join(", ")),
+        &format!("INSERT INTO write_relay_span (pubkey, url, marker, valid_from, list, valid_to, tags_known) VALUES {}", rows.join(", ")),
     )
     .await;
 }
@@ -157,15 +157,15 @@ async fn close(db: &TempDb, day: u16) {
     for sql in [
         "TRUNCATE TABLE author_kind".to_owned(),
         format!(
-            "INSERT INTO author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), min(ins) \
-             FROM events FINAL WHERE ins <= {day} GROUP BY pubkey, kind"
+            "INSERT INTO author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), min(insert_day) \
+             FROM events FINAL WHERE insert_day <= {day} GROUP BY pubkey, kind"
         ),
         format!(
             "INSERT INTO current \
              SELECT kind, pubkey, if(kind >= 30000, arrayFirst(t -> t[1] = 'd', tags)[2], '') AS dt, \
                     max((created_at, bitNot(id))), 1 \
              FROM events FINAL \
-             WHERE ins <= {day} AND created_at <= toUInt64(ins) * 86400 + 43200 + 86400 \
+             WHERE insert_day <= {day} AND created_at <= toUInt64(insert_day) * 86400 + 43200 + 86400 \
                AND (kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999) \
              GROUP BY kind, pubkey, dt"
         ),
@@ -174,7 +174,7 @@ async fn close(db: &TempDb, day: u16) {
              SELECT if(t[1] = 'e', 'e', 'a') AS tk, if(t[1] = 'e', unhex(t[2]), t[2]) AS target, pubkey, '', \
                     max(created_at) \
              FROM events FINAL ARRAY JOIN tags AS t \
-             WHERE kind = 5 AND ins <= {day} AND t[1] IN ('e', 'a') GROUP BY tk, target, pubkey"
+             WHERE kind = 5 AND insert_day <= {day} AND t[1] IN ('e', 'a') GROUP BY tk, target, pubkey"
         ),
         format!(
             "INSERT INTO deletion (tk, target, author, scope, del_ca) \
@@ -183,7 +183,7 @@ async fn close(db: &TempDb, day: u16) {
                     max(created_at) \
              FROM (SELECT pubkey, created_at, \
                           arraySort(arrayMap(t -> t[2], arrayFilter(t -> t[1] = 'relay', tags))) AS r \
-                   FROM events FINAL WHERE kind = 62 AND ins <= {day}) GROUP BY pubkey, scope"
+                   FROM events FINAL WHERE kind = 62 AND insert_day <= {day}) GROUP BY pubkey, scope"
         ),
     ] {
         run(db, &sql).await;
@@ -247,18 +247,18 @@ async fn one_time_key() {
         (ago(10), 0x13, &[1, 2]),
     ];
     lists(&db, A, versions, &[]).await;
-    for (n, relay, ins) in [
+    for (n, relay, insert_day) in [
         (0x11, 1, D - 3),
         (0x12, 1, D - 8),
         (0x13, 1, D),
         (0x15, 2, D - 1),
     ] {
-        seen(&db, n, relay, ins).await;
+        seen(&db, n, relay, insert_day).await;
     }
     run(
         &db,
-        "INSERT INTO author_relay SELECT substring(e.pubkey, 1, 8), s.relay, s.ins, 0, count() \
-         FROM presence_changes AS s INNER JOIN events AS e ON e.id = s.id GROUP BY 1, 2, 3",
+        "INSERT INTO author_relay SELECT substring(e.pubkey, 1, 8), s.relay_url_id, s.insert_day, 0, count() \
+         FROM copy_changes AS s INNER JOIN events AS e ON e.id = s.id GROUP BY 1, 2, 3",
     )
     .await;
     // A follows the one-time key too.
@@ -311,8 +311,8 @@ async fn one_time_key() {
     let first: Vec<(String, String)> = db
         .clickhouse()
         .query(
-            "SELECT concat('wss://r', toString(relay), '.example'), toString(toDate(min(ins))) FROM presence_changes \
-             GROUP BY relay ORDER BY relay",
+            "SELECT concat('wss://r', toString(relay_url_id), '.example'), toString(toDate(min(insert_day))) FROM copy_changes \
+             GROUP BY relay_url_id ORDER BY relay_url_id",
         )
         .fetch_all()
         .await
@@ -643,7 +643,7 @@ async fn months_over_the_budget() {
     run(
         &db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, level, insert_day) \
              SELECT 1, unhex('{}'), 1700000000 + number, SHA256(toString(number)), 'meta', {D} FROM numbers(200000)",
             hex::encode(A)
         ),
@@ -684,7 +684,7 @@ async fn levels_over_the_budget() {
     run(
         &db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, level, insert_day) \
              SELECT 2000 + number % 300, if(number < 300, unhex('{}'), SHA256(toString(number))), {}, \
                     SHA256(concat('e', toString(number))), 'full', {D} FROM numbers(90000)",
             hex::encode(A),
@@ -723,12 +723,12 @@ async fn notes(db: &TempDb, key: [u8; 32], (list, days): (u8, u64), n: u64, tie:
     let last = start(0) + DAY - 60;
     for sql in [
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, level, insert_day) \
              SELECT 1, unhex('{key}'), {last} - 60 * least(number, {tie}), SHA256(concat('{key}', toString(number))), \
                     'full', {D} FROM numbers({n})"
         ),
         format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
              SELECT created_at, id, 1, 'req', 0, fromUnixTimestamp64Milli({last}000), {D}, kind FROM events \
              WHERE pubkey = unhex('{key}') AND kind = 1 AND cityHash64(id) % 3 = 0"
         ),
@@ -751,8 +751,8 @@ async fn located(db: &TempDb) {
 async fn named(db: &TempDb, kind: u16, author: [u8; 32], versions: &[(u64, u8, &[[u8; 32]], u16)]) {
     let from = |i: usize| versions.get(i).map_or(u64::MAX, |version| version.0);
     let mut rows = Vec::new();
-    for (i, (at, id, keys, ins)) in versions.iter().enumerate() {
-        rows.push((ZERO, *at, *id, from(i + 1), *ins));
+    for (i, (at, id, keys, insert_day)) in versions.iter().enumerate() {
+        rows.push((ZERO, *at, *id, from(i + 1), *insert_day));
         for key in *keys {
             let names = |j: usize| {
                 versions
@@ -763,16 +763,16 @@ async fn named(db: &TempDb, kind: u16, author: [u8; 32], versions: &[(u64, u8, &
                 continue; // the span goes on
             }
             let end = (i + 1..=versions.len()).find(|j| !names(*j)).unwrap();
-            rows.push((*key, *at, *id, from(end), *ins));
+            rows.push((*key, *at, *id, from(end), *insert_day));
         }
     }
     let author = hex::encode(author);
     let rows: Vec<String> = rows
         .iter()
-        .map(|(target, at, id, to, ins)| {
+        .map(|(target, at, id, to, insert_day)| {
             let target = hex::encode(target);
             format!(
-                "({kind}, unhex('{target}'), unhex('{author}'), {at}, unhex(repeat('{id:02x}', 32)), {to}, {ins}, 1, {D}, 0)"
+                "({kind}, unhex('{target}'), unhex('{author}'), {at}, unhex(repeat('{id:02x}', 32)), {to}, {insert_day}, 1, {D}, 0)"
             )
         })
         .collect();
@@ -785,13 +785,14 @@ async fn named(db: &TempDb, kind: u16, author: [u8; 32], versions: &[(u64, u8, &
 
 const ZERO: [u8; 32] = [0; 32];
 
-/// The row of `key` in `author_counts` for the insert day `ins`: the first `created_at`, posts, replies, reactions and
+/// The row of `key` in `author_counts` for the insert day `insert_day`: the first `created_at`, posts, replies, reactions and
 /// reports received, reports sent.
-async fn counted(db: &TempDb, key: [u8; 32], ins: u16, [first, counts @ ..]: [u64; 6]) {
+async fn counted(db: &TempDb, key: [u8; 32], insert_day: u16, [first, counts @ ..]: [u64; 6]) {
     let counts = counts.map(|n| n.to_string()).join(", ");
     let key = hex::encode(key);
-    let sql =
-        format!("INSERT INTO author_counts VALUES (unhex('{key}'), {ins}, {first}, {counts})");
+    let sql = format!(
+        "INSERT INTO author_counts VALUES (unhex('{key}'), {insert_day}, {first}, {counts})"
+    );
     run(db, &sql).await;
 }
 
@@ -1131,7 +1132,7 @@ async fn only_the_months_of_the_author() {
     assert_eq!(doc.deletions.as_ref().map(|d| d.requests), Some(1));
 
     let others = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, level, insert_day) \
          SELECT [0, 1, 3, 5, 10002][number % 5 + 1], SHA256(toString(number)), \
                 {} - 2592000 * (1 + intDiv(number, 500)), SHA256(concat('other', toString(number))), 'full', {D} \
          FROM numbers(12000)",
@@ -1158,7 +1159,7 @@ async fn a_month_that_by_author_lacks() {
     let old = ago(200);
     for (n, kind, at) in [(2, 0, old), (3, 5, old - 40 * DAY)] {
         let sql = format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, content, level, ins) VALUES \
+            "INSERT INTO events (kind, pubkey, created_at, id, content, level, insert_day) VALUES \
              ({kind}, unhex('{}'), {at}, unhex(repeat('{n:02x}', 32)), 'x', 'full', {D})",
             hex::encode(A)
         );
@@ -1209,7 +1210,7 @@ async fn a_key_with_many_versions() {
     let key = hex::encode(A);
     let (first, dated) = (ago(30), u64::from(D) * DAY + 90 * DAY);
     let versions = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
          SELECT 0, unhex('{key}'), if(number < 95000, {first} + number, {dated} + number), \
                 unhex(leftPad(lower(hex(number)), 64, '0')), unhex(repeat('00', 64)), [], \
                 concat('{{\"name\":\"', toString(number), '\"}}'), 16, 'full', {D} FROM numbers(100000)"
@@ -1249,7 +1250,7 @@ async fn an_author_of_every_kind() {
     notes(&db, A, (0xe1, 80), 0, 0).await;
     // none of a relay list, and none of a restricted kind
     let events = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, content, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, content, level, insert_day) \
          SELECT 2000 + number AS k, unhex('{}'), {} + number, SHA256(toString(number)), 'x', 'full', {D} \
          FROM numbers({KINDS}) WHERE k NOT IN (10002, 30078)",
         hex::encode(A),

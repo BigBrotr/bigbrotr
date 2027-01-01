@@ -40,9 +40,9 @@ pub(super) fn read(rows: &[&Body], most: usize, settings: &str) -> String {
     let ids = rows.iter().map(|b| format!("'{}'", b.id));
     format!(
         "SELECT lower(hex(s.id)) AS id, r.url AS relay, r.id AS number, replaceOne(toString(s.method), '_auth', '') AS method, \
-         toUnixTimestamp64Milli(min(s.first_seen)) AS first_seen_ms, groupUniqArrayIf(s.ins, s.src = 0) AS days \
-         FROM bigbrotr.sightings AS s FINAL INNER JOIN bigbrotr.relays AS r \
-         ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay) \
+         toUnixTimestamp64Milli(min(s.first_seen)) AS first_seen_ms, groupUniqArrayIf(s.insert_day, s.src = 0) AS days \
+         FROM bigbrotr.sightings AS s FINAL INNER JOIN bigbrotr.relay_urls AS r \
+         ON r.id = dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(s.relay), s.relay) \
          WHERE (s.created_at, s.id) IN ({}) GROUP BY s.id, r.url, r.id, method \
          ORDER BY indexOf([{}], id) LIMIT {most} WITH TIES {settings}",
         join(keys),
@@ -53,8 +53,8 @@ pub(super) fn read(rows: &[&Body], most: usize, settings: &str) -> String {
 /// Whether nothing says where `body` was seen: it was written on a day of `off`, and no sighting of that day was
 /// (docs/spec/api.md#res-event).
 fn is_not_recorded(body: &Body, seen: &[Seen], off: &[Days]) -> bool {
-    let is_off = |(first, last): &Days| (*first..=*last).contains(&body.ins);
-    off.iter().any(is_off) && !seen.iter().any(|s| s.days.contains(&body.ins))
+    let is_off = |(first, last): &Days| (*first..=*last).contains(&body.insert_day);
+    off.iter().any(is_off) && !seen.iter().any(|s| s.days.contains(&body.insert_day))
 }
 
 impl Reads<'_> {

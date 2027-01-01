@@ -816,11 +816,6 @@ fn method(doc: &AuthorDoc) -> Vec<Html> {
             "The profile is the current one of the versions stored here. A name and a text of a profile are what \
              its author wrote; nothing in them is checked.",
         ),
-        (
-            !doc.restricted_kinds.is_empty(),
-            "Private messages and the data of applications are in no number of this page, stored or not: this \
-             installation shows them only with a token.",
-        ),
     ];
     let said = lines.into_iter().filter(|(is_here, _)| *is_here);
     said.map(|(_, line)| fmt::said(line)).collect()

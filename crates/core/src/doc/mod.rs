@@ -69,7 +69,7 @@ pub use count::{
     KindCount,
 };
 pub use coverage::{
-    CoverageDoc, CoverageFormat, CoverageItems, MethodCoverage, MonthRelays, RelayCoverage, Window,
+    CoverageDoc, CoverageFormat, CoverageItems, MonthRelays, RelayCoverage, Window,
 };
 pub use cut::{
     AnswerRange, Citation, Cited, Complete, CountBy, Cut, Denominator, FirstCount, KeptMonth,
@@ -480,8 +480,6 @@ pub enum MissingWord {
     NotRead,
     /// The program has no login for the engine that holds it, so nobody asked.
     NoLogin,
-    /// Every kind of the filter is one that a public installation shows only with a token.
-    RestrictedKind,
     /// A scan found the event: it reads the body only.
     NotScanned,
 }
@@ -506,7 +504,6 @@ impl MissingWord {
             MissingWord::OverBudget => "over budget",
             MissingWord::NotRead => "not read this time",
             MissingWord::NoLogin => "no login here",
-            MissingWord::RestrictedKind => "needs a token",
             MissingWord::NotScanned => "not in a scan",
         }
     }
@@ -525,7 +522,6 @@ impl MissingWord {
             MissingWord::OverBudget => "do not fit the budget of one request",
             MissingWord::NotRead => "could not be read this time",
             MissingWord::NoLogin => "cannot be read here",
-            MissingWord::RestrictedKind => "need a token",
             MissingWord::NotScanned => "are not in a scan",
         }
     }
@@ -613,7 +609,8 @@ pub enum RelayState {
     Active,
     Dormant,
     Alias,
-    Blocked,
+    /// The operator took it out (`relay block`): nobody contacts it.
+    Excluded,
 }
 
 /// How the last rounds went, from this installation; `down` reads "unreachable from this installation". A closed list.

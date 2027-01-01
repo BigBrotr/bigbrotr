@@ -198,7 +198,7 @@ async fn lost_on_end() {
 async fn check(db: &TempDb, round: u32, method: u8, at_ms: i64) {
     db.clickhouse()
         .query(
-            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) \
+            "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status) \
              SELECT 'open', 1, 1, fromUnixTimestamp64Milli(?), ?, 1, ?, 'ok'",
         )
         .bind(at_ms)
@@ -249,7 +249,7 @@ async fn maxes(db: &TempDb) -> [u32; 4] {
         .get(0);
     [
         ch("SELECT max(round) FROM rounds").await,
-        ch("SELECT max(round) FROM checks WHERE method BETWEEN 1 AND 127").await,
+        ch("SELECT max(round) FROM checks WHERE written_by BETWEEN 1 AND 127").await,
         u32::try_from(log).unwrap(),
         ch("SELECT max(round) FROM relay_state_log").await,
     ]
@@ -284,7 +284,7 @@ async fn last_round_never_reused() {
     let relay_key = i32::try_from(relay.0).unwrap();
     db.postgres()
         .execute(
-            "INSERT INTO relay_state_log (relay, at, to_state, reason, round) \
+            "INSERT INTO relay_state_log (relay_url_id, at, to_state, reason, round) \
              VALUES ($1, now() - interval '1 day', 'active', 'operator', -3)",
             &[&relay_key],
         )
@@ -300,7 +300,7 @@ async fn last_round_never_reused() {
     assert_eq!(last(&db, &census).await, (13, 13, [12, 13, 0, 0]));
     db.postgres()
         .execute(
-            "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason, round) \
+            "INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, round_outcome, reason, round) \
              VALUES ($1, now(), 'active', 'active', 'down', 'failed', 'round', 14)",
             &[&relay_key],
         )
@@ -310,7 +310,7 @@ async fn last_round_never_reused() {
 
     db.clickhouse()
         .query(
-            "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason, round) \
+            "INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, round_outcome, reason, round) \
              SELECT ?, fromUnixTimestamp64Milli(?), 'active', 'active', 'down', 'failed', 'round', 15",
         )
         .bind(relay.0)
@@ -568,7 +568,7 @@ async fn counted(db: &TempDb) -> (Vec<RelayCount>, u64, u64, u64) {
         "active" => RelayState::Active,
         "dormant" => RelayState::Dormant,
         "alias" => RelayState::Alias,
-        "blocked" => RelayState::Blocked,
+        "excluded" => RelayState::Excluded,
         _ => panic!("{w}"),
     };
     let pg = db.postgres();
@@ -577,7 +577,7 @@ async fn counted(db: &TempDb) -> (Vec<RelayCount>, u64, u64, u64) {
             "WITH w AS (SELECT r.state, r.network, \
                  r.state = 'active' AND s.refused_since <= to_timestamp(1796774400) - interval '7 days' AS refusing, \
                  r.state = 'active' AND s.refused_since > to_timestamp(1796774400) - interval '7 days' AS paused, r.health \
-               FROM relay r LEFT JOIN relay_status s ON s.relay = r.id WHERE r.network <> 'import') \
+               FROM relay_url r LEFT JOIN relay_status s ON s.relay_url_id = r.id WHERE r.network <> 'import') \
              SELECT state, CASE WHEN refusing THEN 'unknown' ELSE health END, network, count(*), \
                count(*) FILTER (WHERE refusing), count(*) FILTER (WHERE paused) \
              FROM w GROUP BY 1, 2, 3 ORDER BY 1, 2, 3",
@@ -673,7 +673,7 @@ async fn newest_round(db: &TempDb) -> Option<StoredRound> {
 async fn latest(db: &TempDb, kind: &str, relay: u32, at_ms: i64) {
     db.clickhouse()
         .query(
-            "INSERT INTO relay_latest (host, relay, type, port, at, status, reason, health) \
+            "INSERT INTO relay_latest (host, relay_url_id, type, port, at, status, reason, health) \
              SELECT 1, ?, ?, 0, fromUnixTimestamp64Milli(?), 'ok', '', 'up'",
         )
         .bind(relay)
@@ -716,31 +716,31 @@ async fn status_equals_sql() {
     db.postgres()
         .batch_execute(
             "INSERT INTO host (name, network) VALUES ('h.example.com', 'clearnet'); \
-             INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+             INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, discovered_at, \
                discovered_source) \
              SELECT 'wss://h.example.com/' || s || '/' || h || '/' || n, 1, (SELECT id FROM host), 'clearnet', s, h, \
                now(), now(), 'seed' \
-             FROM unnest(ARRAY['active', 'dormant', 'alias', 'blocked']) WITH ORDINALITY AS st(s, i), \
+             FROM unnest(ARRAY['active', 'dormant', 'alias', 'excluded']) WITH ORDINALITY AS st(s, i), \
                   unnest(ARRAY['up', 'down', 'unknown']) WITH ORDINALITY AS he(h, j), \
                   generate_series(1, (i + j)::integer % 3 + 1) AS n; \
-             INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+             INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, discovered_at, \
                discovered_source) \
              SELECT 'ws://' || n || '.onion', 1, (SELECT id FROM host), 'tor', 'active', 'up', now(), now(), 'seed' \
              FROM generate_series(1, 2) AS n; \
-             INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+             INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, discovered_at, \
                discovered_source) \
              VALUES ('import:x', 1, NULL, 'import', 'dormant', 'unknown', now(), now(), 'import:7'); \
              INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status) \
              SELECT 'wss://c' || n || '.example.com', 'clearnet', now(), 'seed', now(), \
                CASE WHEN n <= 3 THEN 'waiting' ELSE 'expired' END FROM generate_series(1, 5) AS n; \
-             INSERT INTO relay_status (relay, at, socket, attempts, refused_since) \
+             INSERT INTO relay_status (relay_url_id, at, socket, attempts, refused_since) \
              SELECT id, now(), 'refused', 0, \
                CASE WHEN health <> 'down' THEN to_timestamp(1796774400) - id * interval '1 day' END \
-             FROM relay WHERE state IN ('active', 'dormant'); \
-             INSERT INTO relay_state_log (relay, at, to_state, health, reason) \
+             FROM relay_url WHERE state IN ('active', 'dormant'); \
+             INSERT INTO relay_state_log (relay_url_id, at, to_state, health, reason) \
              SELECT id, now() - n * interval '1 day', 'dormant', 'unknown', \
                CASE WHEN health = 'up' AND n = 1 THEN 'down-7d' ELSE 'refused-30d' END \
-             FROM relay, generate_series(1, 2) AS n WHERE state = 'dormant' AND health IN ('up', 'down')",
+             FROM relay_url, generate_series(1, 2) AS n WHERE state = 'dormant' AND health IN ('up', 'down')",
         )
         .await
         .unwrap();
@@ -874,7 +874,7 @@ async fn status_is_one_snapshot() {
     other
         .batch_execute(
             "INSERT INTO host (name, network) VALUES ('h.example.com', 'clearnet'); \
-             INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+             INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, discovered_at, \
                discovered_source) \
              SELECT 'wss://h.example.com', 1, id, 'clearnet', 'active', 'up', now(), now(), 'seed' FROM host",
         )
@@ -907,7 +907,7 @@ async fn copies_by_sql(pg: &Client, ids: &[i32]) -> Vec<(RelayCopy, HostCopy)> {
     pg.query(
         "SELECT r.id, r.url, r.network, r.host, h.name, h.network, r.norm_version, r.secret_path, \
            floor(extract(epoch FROM r.discovered_at) * 1000)::bigint, r.discovered_source \
-         FROM relay r JOIN host h ON h.id = r.host WHERE r.id = ANY($1) ORDER BY r.id",
+         FROM relay_url r JOIN host h ON h.id = r.host WHERE r.id = ANY($1) ORDER BY r.id",
         &[&ids],
     )
     .await
@@ -964,7 +964,7 @@ async fn copies_of_checked_relays() {
         ids.push(i32::try_from(id.0).unwrap());
     }
     pg.execute(
-        "UPDATE relay SET secret_path = true, discovered_source = 'seed', \
+        "UPDATE relay_url SET secret_path = true, discovered_source = 'seed', \
            discovered_at = '2026-12-09 22:13:20.123756+00' WHERE id = $1",
         &[&ids[1]],
     )
@@ -972,7 +972,7 @@ async fn copies_of_checked_relays() {
     .unwrap();
     let pseudo: i32 = pg
         .query_one(
-            "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+            "INSERT INTO relay_url (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
              VALUES ('import:1', 1, 'import', 'active', now(), now(), 'import:1') RETURNING id",
             &[],
         )
@@ -1017,7 +1017,7 @@ async fn copies_of_checked_relays() {
         .clickhouse()
         .query(
             "SELECT r.id, r.url, r.host, r.norm_version, r.secret_path, toUnixTimestamp64Milli(r.discovered_at), \
-               r.discovered_source, h.name FROM relays AS r FINAL JOIN hosts AS h FINAL ON h.id = r.host ORDER BY r.id",
+               r.discovered_source, h.name FROM relay_urls AS r FINAL JOIN hosts AS h FINAL ON h.id = r.host ORDER BY r.id",
         )
         .fetch_all()
         .await

@@ -145,14 +145,14 @@ const HEARD: u32 = 19;
 /// In the registry, and nothing more.
 const UNREAD: u32 = 20;
 
-/// One body row: id, pubkey, kind, created_at, level, ins, content, tags as SQL.
+/// One body row: id, pubkey, kind, created_at, level, insert_day, content, tags as SQL.
 pub(crate) struct Body {
     pub(crate) id: &'static str,
     pub(crate) pubkey: &'static str,
     pub(crate) kind: u16,
     pub(crate) created_at: u64,
     pub(crate) level: &'static str,
-    pub(crate) ins: u16,
+    pub(crate) insert_day: u16,
     pub(crate) content: &'static str,
     pub(crate) tags: &'static str,
 }
@@ -163,7 +163,7 @@ const OTHER: Body = Body {
     kind: 7,
     created_at: C2,
     level: "full",
-    ins: INS,
+    insert_day: INS,
     content: "",
     tags: "[]",
 };
@@ -177,7 +177,7 @@ pub(crate) const BODIES: [Body; 21] = [
         kind: 1,
         created_at: C1,
         level: "full",
-        ins: INS,
+        insert_day: INS,
         content: "hello",
         tags: "[['p', 'b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2'], ['t', 'nostr']]",
     },
@@ -187,7 +187,7 @@ pub(crate) const BODIES: [Body; 21] = [
         kind: 1,
         created_at: C1 + 20,
         level: "lean",
-        ins: INS,
+        insert_day: INS,
         content: "",
         tags: "[['t', 'nostr']]",
     },
@@ -197,7 +197,7 @@ pub(crate) const BODIES: [Body; 21] = [
         kind: 1,
         created_at: C1 + 20,
         level: "full",
-        ins: INS,
+        insert_day: INS,
         content: "two",
         tags: "[['t', 'nostr']]",
     },
@@ -207,7 +207,7 @@ pub(crate) const BODIES: [Body; 21] = [
         kind: 0,
         created_at: C1 + 30,
         level: "meta",
-        ins: INS,
+        insert_day: INS,
         content: "",
         tags: "[]",
     },
@@ -217,7 +217,7 @@ pub(crate) const BODIES: [Body; 21] = [
         kind: 4,
         created_at: C1 + 10,
         level: "full",
-        ins: INS,
+        insert_day: INS,
         content: "dm",
         tags: "[]",
     },
@@ -227,7 +227,7 @@ pub(crate) const BODIES: [Body; 21] = [
         kind: 1,
         created_at: C5,
         level: "full",
-        ins: INS_OLD,
+        insert_day: INS_OLD,
         content: "old",
         tags: "[]",
     },
@@ -237,7 +237,7 @@ pub(crate) const BODIES: [Body; 21] = [
         kind: 1,
         created_at: C_MAX,
         level: "full",
-        ins: INS,
+        insert_day: INS,
         content: "far",
         tags: "[]",
     },
@@ -247,7 +247,7 @@ pub(crate) const BODIES: [Body; 21] = [
         kind: 1,
         created_at: C1,
         level: "full",
-        ins: INS,
+        insert_day: INS,
         content: "decoy",
         tags: "[['t', 'bitcoin']]",
     },
@@ -257,7 +257,7 @@ pub(crate) const BODIES: [Body; 21] = [
         kind: 1,
         created_at: C1 + 1,
         level: "full",
-        ins: INS + 2,
+        insert_day: INS + 2,
         content: "late",
         tags: "[]",
     },
@@ -267,7 +267,7 @@ pub(crate) const BODIES: [Body; 21] = [
         kind: 1,
         created_at: C1 + 1,
         level: "full",
-        ins: INS,
+        insert_day: INS,
         content: "late",
         tags: "[]",
     },
@@ -315,7 +315,7 @@ pub(crate) const BODIES: [Body; 21] = [
         id: NOTE_NEW,
         kind: 30_023,
         created_at: C2 + 1,
-        ins: INS + 1,
+        insert_day: INS + 1,
         tags: "[['d', 'x']]",
         ..OTHER
     },
@@ -335,19 +335,19 @@ pub(crate) const BODIES: [Body; 21] = [
         id: NOTE_AHEAD,
         kind: 30_023,
         created_at: C1 + 4 * 86_400,
-        ins: INS + 1,
+        insert_day: INS + 1,
         tags: "[['d', 'z']]",
         ..OTHER
     },
 ];
 
-/// One row of `presence_changes`.
+/// One row of `copy_changes`.
 struct Change {
     id: &'static str,
     relay: u32,
     seq: u16,
     method: &'static str,
-    access: &'static str,
+    with_login: bool,
     import_id: u16,
     noticed_ms: i64,
 }
@@ -358,12 +358,12 @@ fn changes() -> Vec<Change> {
         relay,
         seq,
         method,
-        access: "anon",
+        with_login: false,
         import_id: 0,
         noticed_ms,
     };
     let login = |id, relay, noticed_ms| Change {
-        access: "auth",
+        with_login: true,
         ..ours(id, relay, 0, "req", noticed_ms)
     };
     let import = |id, relay, seq, noticed_ms| Change {
@@ -393,7 +393,7 @@ fn changes() -> Vec<Change> {
         ours(E2, ANNOUNCED, 0, "neg", F1 + 20_000),
         ours(E2, ANNOUNCED, 0, "req", h(2, 0)),
         login(E3, LIVE, F1 + 30_000),
-        // Of a restricted kind, which nobody says is gone.
+        // A direct message is an event like the others.
         ours(E4, LIVE, 0, "live", F1 + 10_000),
         import(E4, IMPORT, 0, F1),
         import(E4, IMPORT, 1, h(6, 0)),
@@ -424,8 +424,8 @@ fn changes() -> Vec<Change> {
 #[derive(Clone)]
 struct Reading {
     relay: u32,
-    method: &'static str,
-    access: &'static str,
+    looks_at: &'static str,
+    with_login: bool,
     kinds: &'static str,
     t_from: u64,
     t_to: u64,
@@ -434,7 +434,8 @@ struct Reading {
     ended_ms: i64,
     outcome: &'static str,
     reason: &'static str,
-    unserved: u32,
+    listed: Option<u32>,
+    not_given: u32,
     unread: &'static [u64],
     /// What its row said before the end: when, and how far it was.
     before: (i64, u64),
@@ -449,8 +450,8 @@ const FAR: u64 = 4_000_000_000;
 fn readings() -> Vec<Reading> {
     let whole = |relay, started_ms, ended_ms| Reading {
         relay,
-        method: "req",
-        access: "anon",
+        looks_at: "past",
+        with_login: false,
         kinds: "[(0, 65535)]",
         t_from: FROM,
         t_to: TO,
@@ -459,7 +460,8 @@ fn readings() -> Vec<Reading> {
         ended_ms,
         outcome: "complete",
         reason: "",
-        unserved: 0,
+        listed: None,
+        not_given: 0,
         unread: &[],
         before: (started_ms + (ended_ms - started_ms) / 2, TO),
     };
@@ -477,7 +479,7 @@ fn readings() -> Vec<Reading> {
         ..from_0(at(relay, 2))
     };
     let live = |relay, until| Reading {
-        method: "live",
+        looks_at: "live",
         t_from: 0,
         t_to: 0,
         reached: 0,
@@ -486,9 +488,9 @@ fn readings() -> Vec<Reading> {
         before: (F1, 0),
         ..whole(relay, F1 - HOUR, until)
     };
-    let neg = |r| Reading {
-        method: "neg",
-        unserved: 1,
+    let with_a_list = |r| Reading {
+        listed: Some(1),
+        not_given: 1,
         ..r
     };
     vec![
@@ -505,7 +507,7 @@ fn readings() -> Vec<Reading> {
             ..from_0(at(NEVER, 3))
         },
         short(REFUSED, "refused", "auth-required"),
-        short(CUT, "interrupted", "turn-over"),
+        short(CUT, "interrupted", "turn-ended"),
         Reading {
             kinds: "[(0, 0), (2, 65535)]",
             ..at(KINDS, 2)
@@ -521,8 +523,8 @@ fn readings() -> Vec<Reading> {
             ..whole(OFF, h(119, 0), h(121, 0))
         },
         at(ANNOUNCED, 3),
-        neg(whole(UNSERVED, F1 + HOUR, F1 + 2 * HOUR)),
-        neg(at(UNSERVED_LATER, 2)),
+        with_a_list(whole(UNSERVED, F1 + HOUR, F1 + 2 * HOUR)),
+        with_a_list(at(UNSERVED_LATER, 2)),
         at(LOGIN, 2),
         Reading {
             unread: &[C1 - 7, C1],
@@ -553,13 +555,13 @@ fn statements() -> Vec<String> {
         )
     });
     out.push(format!(
-        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES {}",
+        "INSERT INTO relay_urls (id, url, network, host, discovered_at, discovered_source) VALUES {}",
         list(relays.to_vec())
     ));
     let aliases =
         ALIASES.map(|(alias, relay)| format!("({alias}, {relay}, 1, now64(3), 'alias-test')"));
     out.push(format!(
-        "INSERT INTO relay_canon VALUES {}",
+        "INSERT INTO relay_of_url VALUES {}",
         list(aliases.to_vec())
     ));
     // The day with provenance `off` is 6 December.
@@ -570,7 +572,7 @@ fn statements() -> Vec<String> {
         time(h(132, 0))
     ));
     out.push(format!(
-        "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, alias_of, reason, round) VALUES \
+        "INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, round_outcome, alias_of, reason, round) VALUES \
          (1, {}, '', 'active', 'up', '', 0, 'validated', 0), \
          (1, {}, 'active', 'dormant', 'down', 'failed', 0, 'down-7d', 7), \
          (1, {}, 'dormant', 'dormant', 'down', 'refused', 0, 'round', 8), \
@@ -598,11 +600,11 @@ fn statements() -> Vec<String> {
             b.content,
             b.content.len() + 1,
             b.level,
-            b.ins
+            b.insert_day
         )
     });
     out.push(format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES {}",
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
         list(bodies.collect())
     ));
     // The locators, as the chain writes them for every body row.
@@ -617,13 +619,13 @@ fn statements() -> Vec<String> {
     let changes = changes().into_iter().map(|c| {
         let body = BODIES.iter().find(|b| b.id == c.id).unwrap();
         format!(
-            "({}, unhex('{}'), {}, {}, '{}', '{}', {}, {}, {}, {})",
+            "({}, unhex('{}'), {}, {}, '{}', {}, {}, {}, {}, {})",
             body.created_at,
             c.id,
             c.relay,
             c.seq,
             c.method,
-            c.access,
+            c.with_login,
             c.import_id,
             time(c.noticed_ms),
             c.noticed_ms / DAY,
@@ -631,28 +633,28 @@ fn statements() -> Vec<String> {
         )
     });
     out.push(format!(
-        "INSERT INTO presence_changes (created_at, id, relay, seq, method, access, import_id, noticed_at, insert_day, kind) \
+        "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, with_login, import_id, noticed_at, insert_day, kind) \
          VALUES {}",
         list(changes.collect())
     ));
     let readings = readings().into_iter().flat_map(|r| {
         let (ended_ms, reached) = r.before;
-        let whole = r.method == "live" || reached <= r.t_from;
+        let whole = r.looks_at == "live" || reached <= r.t_from;
         let before = Reading {
             reached,
             ended_ms,
             outcome: if whole { "complete" } else { "interrupted" },
-            reason: if whole { "" } else { "turn-over" },
-            unserved: 0,
+            reason: if whole { "" } else { "turn-ended" },
+            not_given: 0,
             ..r.clone()
         };
         [before, r].map(|r| {
             format!(
-                "({}, {}, '{}', '{}', {}, {}, {}, {}, {}, '{}', '{}', {}, {:?}, {})",
+                "({}, {}, '{}', {}, {}, {}, {}, {}, {}, '{}', '{}', {}, {}, {:?}, {})",
                 r.relay,
                 time(r.started_ms),
-                r.method,
-                r.access,
+                r.looks_at,
+                r.with_login,
                 r.kinds,
                 r.t_from,
                 r.t_to,
@@ -660,20 +662,21 @@ fn statements() -> Vec<String> {
                 time(r.ended_ms),
                 r.outcome,
                 r.reason,
-                r.unserved,
+                r.listed.map_or("NULL".to_owned(), |n| n.to_string()),
+                r.not_given,
                 r.unread,
                 r.ended_ms / DAY
             )
         })
     });
     out.push(format!(
-        "INSERT INTO readings (relay, started_at, method, access, kinds, t_from, t_to, reached, ended_at, outcome, reason, \
-           unserved, unread, insert_day) VALUES {}",
+        "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome, reason, \
+           listed, ids_not_given, incomplete_created_at, insert_day) VALUES {}",
         list(readings.collect())
     ));
     out.push(format!(
         "INSERT INTO current SELECT kind, pubkey, arrayFirst(t -> t[1] = 'd', tags)[2] AS d, max((created_at, bitNot(id))), \
-           count() FROM events WHERE kind IN (10002, 30023) AND ins = {INS} GROUP BY kind, pubkey, d"
+           count() FROM events WHERE kind IN (10002, 30023) AND insert_day = {INS} GROUP BY kind, pubkey, d"
     ));
     out.push(format!(
         "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES \
@@ -681,7 +684,7 @@ fn statements() -> Vec<String> {
          ('v', unhex('{P3}'), unhex('{P3}'), 'wss://live.example wss://nowhere.example', {C2} + 5)"
     ));
     out.push(format!(
-        "INSERT INTO relay_latest (host, relay, type, port, at, status, reason, ms, health) VALUES \
+        "INSERT INTO relay_latest (host, relay_url_id, type, port, at, status, reason, ms, health) VALUES \
          (1, 1, 'open', 0, {}, 'ok', '', 40, 'up'), \
          (1, 0, 'dns', 0, {}, 'ok', '', 5, ''), \
          (2, 3, 'open', 0, {}, 'ok', '', 30, 'up'), \
@@ -700,7 +703,7 @@ fn statements() -> Vec<String> {
     ));
     // The prune of 2026-10 still runs, which already marks the month removed.
     out.push(format!(
-        "INSERT INTO prune_log VALUES (1, {0}, 'months', '[202610]', ['presence_changes', 'events'], 'running', 2, 2, {0})",
+        "INSERT INTO prune_log VALUES (1, {0}, 'months', '[202610]', ['copy_changes', 'events'], 'running', 2, 2, {0})",
         time(h(1, 0))
     ));
     out
@@ -708,18 +711,18 @@ fn statements() -> Vec<String> {
 
 /// The tables that the fixture writes and that a merge changes.
 const TABLES: [&str; 14] = [
-    "relays",
+    "relay_urls",
     "events",
     "id_index",
     "by_time",
     "by_author",
     "tags",
-    "presence_changes",
+    "copy_changes",
     "readings",
     "current",
     "deletion",
     "relay_latest",
-    "relay_canon",
+    "relay_of_url",
     "derived_state",
     "prune_log",
 ];
@@ -737,7 +740,11 @@ pub(crate) async fn write(db: &TempDb) {
     }
     crate::canon_loader(db).await;
     again(db).await;
-    run(db, &format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name())).await;
+    run(
+        db,
+        &format!("SYSTEM RELOAD DICTIONARY {}.relay_of_url_now", db.name()),
+    )
+    .await;
 }
 
 /// Writes the fixture once more, as a replayed epoch does. The engine keeps every row of an insert, as it does for

@@ -139,7 +139,7 @@ async fn collected(db: &TempDb) {
     let added = seen::Added {
         events: 3,
         relays: vec![1],
-        ins: u16::try_from(record::now_ms() / DAY).unwrap(),
+        insert_day: u16::try_from(record::now_ms() / DAY).unwrap(),
         at: SystemTime::now(),
     };
     seen::add(db.postgres(), Lane::Live, &added).await.unwrap();
@@ -177,7 +177,7 @@ async fn sightings_are_one_count() {
     }
     let done = async |table: &str, day: u16| {
         ch(&format!(
-            "INSERT INTO derived_state (tbl, done_ins, state, updated) VALUES ('{table}', {day}, 'ok', now64(3))"
+            "INSERT INTO derived_state (tbl, done_insert_day, state, updated) VALUES ('{table}', {day}, 'ok', now64(3))"
         ))
         .await;
     };
@@ -291,19 +291,20 @@ async fn first_day_so_far() {
         record::change(&db, e, relay, first + at).await;
     }
     // Event 0 again on relay 1 by a second method; relay 3 becomes an alias of relay 2, and event 0 is on both.
-    ch("INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
-        SELECT created_at, id, relay, 'neg', noticed_at + 5, insert_day, kind FROM presence_changes WHERE relay = 1 LIMIT 1")
+    ch("INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
+        SELECT created_at, id, relay_url_id, 'neg', noticed_at + 5, insert_day, kind FROM copy_changes WHERE relay_url_id = 1 LIMIT 1")
     .await;
-    ch("INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
-        SELECT created_at, id, 3, method, noticed_at + 5, insert_day, kind FROM presence_changes WHERE relay = 2")
+    ch("INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
+        SELECT created_at, id, 3, method, noticed_at + 5, insert_day, kind FROM copy_changes WHERE relay_url_id = 2")
         .await;
-    ch("INSERT INTO relay_canon (relay, canonical, version) SELECT 3, 2, max(version) + 1 FROM relay_canon").await;
-    ch("SYSTEM RELOAD DICTIONARY canon").await;
+    ch("INSERT INTO relay_of_url (relay_url_id, relay_id, version) SELECT 3, 2, max(version) + 1 FROM relay_of_url").await;
+    ch("SYSTEM RELOAD DICTIONARY relay_of_url_now").await;
     // An import from a dump that names no relay.
-    ch("INSERT INTO relays (id, url, network, host, norm_version, secret_path, discovered_at, discovered_source) \
+    ch("INSERT INTO relay_urls (id, url, network, host, norm_version, secret_path, discovered_at, discovered_source) \
         VALUES (9, 'import:x', 'import', 0, 1, 0, now64(3), 'import:1')")
     .await;
-    ch("INSERT INTO sightings SELECT created_at, id, 9, 'import', 1, first_seen - 86400, ins, kind FROM sightings WHERE relay = 1")
+    ch("INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
+        SELECT created_at, id, 9, 'import', 1, noticed_at - 86400, insert_day, kind FROM copy_changes WHERE relay_url_id = 1")
         .await;
     let times = json!([first, first + 9_250, 9]);
     let want = so_far(4, 2, times);
@@ -328,11 +329,12 @@ async fn first_day_so_far() {
     let few = scans().await;
     assert!(few > 0, "no read of the pairs in the log");
 
-    let many = "INSERT INTO sightings SELECT 1700000000 + number % 50, toFixedString(toString(number), 32), 1, 'live', 0, \
+    let many = "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
+                SELECT 1700000000 + number % 50, toFixedString(toString(number), 32), 1, 'live', \
                 now64(3), 1, 1 FROM numbers(2000000)";
     ch(many).await;
     surfaces.all_have(&none("not_yet"), "sightings not counted yet");
-    ch("ALTER TABLE relays DELETE WHERE id = 9 SETTINGS mutations_sync = 2").await;
+    ch("ALTER TABLE relay_urls DELETE WHERE id = 9 SETTINGS mutations_sync = 2").await;
     let mut at_most = none("not_yet");
     // the rows of `many`, and eight from above: four pairs, one by a second method, one of the alias, two of the import
     at_most["count_at_most"] = json!(2_000_008);
@@ -383,8 +385,8 @@ async fn imported(db: &TempDb, new: u64) {
 }
 
 /// Property: the count with no condition is the number of `status` on the command, on `/v1` and on the archive relay,
-/// with a `limit` too and beside another filter, and the home and the list of the events have it; the relay leaves out
-/// the restricted kinds, for a client that has proven no key, and says that its number is about. Source of truth: the
+/// with a `limit` too and beside another filter, and the home and the list of the events have it; the relay
+/// says that its number is about. Source of truth: the
 /// number written here into the tables of the writers, which the record has no rows for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn events_are_one_count() {
@@ -428,7 +430,7 @@ async fn events_are_one_count() {
     let mut socket = super::Socket::open(surfaces.addr, &ops());
     for filters in ["{}", r#"{"kinds":[1]},{}"#] {
         let answer = socket.ask(&format!(r#"["COUNT","c",{filters}]"#), &["[\"C"]);
-        let want = r#"["COUNT","c",{"count":41,"approximate":true}]"#;
+        let want = r#"["COUNT","c",{"count":42,"approximate":true}]"#;
         assert_eq!(answer, want, "{filters}");
     }
     let one = socket.ask(r#"["COUNT","c",{"kinds":[1]}]"#, &["[\"C"]);
@@ -464,7 +466,7 @@ async fn not_known_is_no_zero() {
     let added = seen::Added {
         events: 38_151,
         relays: Vec::new(),
-        ins: u16::try_from(record::now_ms() / DAY).unwrap(),
+        insert_day: u16::try_from(record::now_ms() / DAY).unwrap(),
         at: SystemTime::now(),
     };
     seen::add(db.postgres(), Lane::Live, &added).await.unwrap();

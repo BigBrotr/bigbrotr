@@ -180,7 +180,7 @@ impl Archive {
             });
             let rows: Vec<String> = rows.collect();
             let sql = format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins, lowered) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day, lowered) \
                  VALUES {}",
                 rows.join(", ")
             );
@@ -310,7 +310,7 @@ impl Second {
         let role = Role::spawn(&env, &["-v"], Stdio::null());
         // history goes from the newest second down
         let covered = format!(
-            "SELECT uniqExact(relay) FROM readings FINAL WHERE method != 'live' AND reached <= {} AND t_to > reached",
+            "SELECT uniqExact(relay_url_id) FROM readings FINAL WHERE looks_at = 'past' AND read_back_to <= {} AND created_to > read_back_to",
             archive.start
         );
         let names = u64::try_from(names).unwrap();
@@ -326,7 +326,7 @@ impl Second {
 
     /// The ids that the record has on the relay with this number.
     async fn found(&self, relay: u32) -> BTreeSet<String> {
-        let sql = "SELECT DISTINCT lower(hex(id)) FROM presence_changes WHERE relay = ?";
+        let sql = "SELECT DISTINCT lower(hex(id)) FROM copy_changes WHERE relay_url_id = ?";
         let ids = self.db.clickhouse().query(sql).bind(relay);
         ids.fetch_all::<String>()
             .await
@@ -337,7 +337,7 @@ impl Second {
 
     /// The readings that hold a fault of the relay.
     async fn faults(&self) -> u64 {
-        let sql = "SELECT count() FROM readings FINAL WHERE outcome = 'refused' OR unserved > 0 OR notEmpty(rejected)";
+        let sql = "SELECT count() FROM readings FINAL WHERE outcome = 'refused' OR ids_not_given > 0 OR notEmpty(events_rejected)";
         count(&self.db, sql).await
     }
 }
@@ -403,7 +403,7 @@ async fn judged_by_collect() {
     let news = signed(&keys()[5], now_s(), Kind(1), Vec::new(), "news".to_owned());
     net.publish(0, news.clone());
     let came = format!(
-        "SELECT uniqExact(relay) FROM presence_changes WHERE method = 'live' AND id = unhex('{}')",
+        "SELECT uniqExact(relay_url_id) FROM copy_changes WHERE method = 'live' AND id = unhex('{}')",
         hex(&news)
     );
     wait_until("the new event comes live", &role, || async {
@@ -423,13 +423,14 @@ async fn judged_by_collect() {
     assert_eq!(again, [""; 0], "{log}");
     // of the first name, whose events the record had
     let compared = format!(
-        "SELECT toUInt64(sum(compared)) FROM readings FINAL WHERE relay = {} AND method = 'neg'",
+        "SELECT toUInt64(sum(copies_compared)) FROM readings FINAL WHERE relay_url_id = {} AND listed IS NOT NULL",
         second.relays[0]
     );
     let compared = count(&second.db, &compared).await;
     assert_eq!(compared, u64::try_from(archive.served.len()).unwrap());
 
-    let said = "SELECT broad_filters_refused, auth_required FROM relay_status ORDER BY relay";
+    let said =
+        "SELECT broad_filters_refused, auth_required FROM relay_status ORDER BY relay_url_id";
     let rows = second.db.postgres().query(said, &[]).await.unwrap();
     let flags = [0, 1].map(|column| rows[0].get::<_, Option<bool>>(column));
     assert!(!flags.contains(&Some(true)), "{flags:?}");

@@ -97,11 +97,11 @@ impl Store {
         struct R {
             kind: String,
             host: u32,
-            relay: u32,
+            relay_url_id: u32,
             at_ms: i64,
             port: u16,
             round: u32,
-            method: u8,
+            written_by: u8,
             status_word: String,
             reason_word: String,
             asked: String,
@@ -131,15 +131,15 @@ impl Store {
         let rows: Vec<R> = self
             .clickhouse()
             .query(&format!(
-                "SELECT DISTINCT toString(type) AS kind, host, relay, toUnixTimestamp64Milli(at) AS at_ms, port, round, method, \
+                "SELECT DISTINCT toString(type) AS kind, host, relay_url_id, toUnixTimestamp64Milli(at) AS at_ms, port, round, written_by, \
                    toString(status) AS status_word, toString(reason) AS reason_word, \
                    if(reason = 'pow', reason_text, '') AS asked, http_status, ms, ip, \
                    auth_challenge AS auth, events, doc, CAST(server AS Nullable(String)) AS server_text, \
                    arrayMap(x -> toUInt32(x), a) AS ipv4, aaaa, cname, cert, toString(verify) AS verify_word, \
                    CAST(tls_version AS Nullable(String)) AS tls, probe_age_s \
                  FROM checks \
-                 WHERE type IN ({}) AND (host, relay) IN ({}) AND method < ? AND at >= fromUnixTimestamp64Milli(?) \
-                 ORDER BY at, type, host, relay, port",
+                 WHERE type IN ({}) AND (host, relay_url_id) IN ({}) AND written_by < ? AND at >= fromUnixTimestamp64Milli(?) \
+                 ORDER BY at, type, host, relay_url_id, port",
                 kinds.join(", "),
                 keys.join(", ")
             ))
@@ -167,7 +167,7 @@ impl Store {
                 Ok(CheckRow {
                     port: r.port,
                     round: r.round,
-                    method: r.method,
+                    method: r.written_by,
                     reason: reason(&r.reason_word, at)?,
                     reason_text: r.asked,
                     http_status: r.http_status,
@@ -184,7 +184,7 @@ impl Store {
                     verify,
                     tls_version: r.tls,
                     probe_age_s: r.probe_age_s,
-                    ..CheckRow::new(*kind, r.host, r.relay, r.at_ms, status)
+                    ..CheckRow::new(*kind, r.host, r.relay_url_id, r.at_ms, status)
                 })
             })
             .collect()

@@ -148,7 +148,7 @@ pub(super) fn readme(manifest: &Manifest, form: Form, site: &str) -> String {
          ## Open it\n\n\
          Start DuckDB (https://duckdb.org) in this folder: `duckdb -init views.sql`. The views `bb.*` are those of the \
          installation, so a query runs on both. Only the parameter of a view has another sign: \
-         `FROM bb.presence_changes_of(id := '…')` here, and `=` in place of `:=` there.\n\
+         `FROM bb.copy_changes_of(id := '…')` here, and `=` in place of `:=` there.\n\
          {queries}{joined}\n\
          ## What it cannot say\n\n\
          {limits}\n\
@@ -297,7 +297,7 @@ fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
         match &coverage.months {
             Some([first, last]) => format!(
                 "{ended} Those of the past got through `created_at` from {first} to {last}, each its own stretch of its \
-                 own relay (`bb.reading`): only in such a stretch does \"not here\" mean \"the relay did not serve it\"."
+                 own relay (`bb.readings`): only in such a stretch does \"not here\" mean \"the relay did not serve it\"."
             ),
             None => format!(
                 "{ended} None of them got through a time of the past, so the folder can say \"seen\" and never \"not \

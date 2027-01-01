@@ -87,10 +87,10 @@ async fn closed(limited: &impl Limited) -> Result<Option<Sightings>, Error> {
     // The day job adds a day to `seen_day` first, so what `relay_span` holds is up to `day`; it is ahead only while the
     // step of `seen_day` fails. Two rows of a relay that no merge has joined change no minimum, no maximum and no set.
     let sql = format!(
-        "WITH (SELECT max(done_ins) FROM derived_state FINAL WHERE tbl = 'seen_day') AS counted, \
-           (SELECT max(done_ins) FROM derived_state FINAL WHERE tbl = 'relay_span') AS held, least(counted, held) AS day \
+        "WITH (SELECT max(done_insert_day) FROM derived_state FINAL WHERE tbl = 'seen_day') AS counted, \
+           (SELECT max(done_insert_day) FROM derived_state FINAL WHERE tbl = 'relay_span') AS held, least(counted, held) AS day \
          SELECT assumeNotNull(toUInt16(day)), assumeNotNull(held > counted), n.events, n.pairs, r.* \
-         FROM (SELECT sum(events) AS events, sum(events_on_relays) AS pairs FROM seen_day FINAL WHERE ins <= day) AS n \
+         FROM (SELECT sum(events) AS events, sum(events_on_relays) AS pairs FROM seen_day FINAL WHERE insert_day <= day) AS n \
          CROSS JOIN (SELECT {} FROM relay_span) AS r",
         arrivals("relay", "first_seen", "last_seen")
     );
@@ -115,11 +115,11 @@ async fn closed(limited: &impl Limited) -> Result<Option<Sightings>, Error> {
 async fn so_far(limited: &impl Limited) -> Result<Sightings, Error> {
     let sql = format!(
         "SELECT assumeNotNull((SELECT count() FROM (SELECT 1 FROM events LIMIT 1))), count(), {} FROM ( \
-           SELECT if(c.canonical = 0, s.relay, c.canonical) AS canon, minOrNullIf(s.first_seen, s.src = 0) AS at \
+           SELECT if(c.relay_id = 0, s.relay_url_id, c.relay_id) AS canon, minOrNullIf(s.first_seen, s.src = 0) AS at \
            FROM sightings AS s \
-           LEFT ANY JOIN (SELECT relay, argMax(canonical, version) AS canonical FROM relay_canon GROUP BY relay) AS c \
-             ON c.relay = s.relay \
-           WHERE s.relay NOT IN (SELECT id FROM relays WHERE network = 'import') \
+           LEFT ANY JOIN (SELECT relay_url_id, argMax(relay_id, version) AS relay_id FROM relay_of_url GROUP BY relay_url_id) AS c \
+             ON c.relay_url_id = s.relay_url_id \
+           WHERE s.relay_url_id NOT IN (SELECT id FROM relay_urls WHERE network = 'import') \
            GROUP BY s.created_at, s.id, canon)",
         arrivals("canon", "at", "at")
     );
@@ -154,11 +154,9 @@ fn counted(events: bool, count: u64, (relays, first_seen_ms, last_seen_ms): Arri
 }
 
 impl Query {
-    /// `sightings` of this record, the same for every caller: it counts the rows that the engine hides from a visitor too,
-    /// and names nobody.
+    /// `sightings` of this record.
     pub async fn sightings(&self) -> Sightings {
-        let q = self.whole();
-        read(|sql, left, rows| q.statement(sql, left, rows, "query sightings".to_owned())).await
+        read(|sql, left, rows| self.statement(sql, left, rows, "query sightings".to_owned())).await
     }
 }
 

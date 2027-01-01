@@ -90,11 +90,11 @@ async fn state(db: &TempDb) -> (Vec<String>, u64, Vec<String>) {
         return (tables, 0, rows);
     }
     let copies = ch
-        .query("SELECT count() FROM relays")
+        .query("SELECT count() FROM relay_urls")
         .fetch_one()
         .await
         .unwrap();
-    let sql = "SELECT 'relay_id_seq ' || last_value || ' ' || is_called FROM relay_id_seq \
+    let sql = "SELECT 'relay_url_id_seq ' || last_value || ' ' || is_called FROM relay_url_id_seq \
                UNION ALL SELECT 'host_id_seq ' || last_value || ' ' || is_called FROM host_id_seq \
                UNION ALL SELECT 'import_id ' || last_value || ' ' || is_called FROM import_id";
     let sequences = pg.query(sql, &[]).await.unwrap();
@@ -193,7 +193,7 @@ async fn refused_on_a_schema_behind() {
         super::record(&db, &synthetic(3)).await;
         relays(&db, 1).await;
         db.postgres()
-            .batch_execute("SELECT setval('relay_id_seq', 1, false)")
+            .batch_execute("SELECT setval('relay_url_id_seq', 1, false)")
             .await
             .unwrap();
         let at = ledger_behind(&db, engine).await;

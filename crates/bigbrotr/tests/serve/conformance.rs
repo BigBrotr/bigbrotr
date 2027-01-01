@@ -114,7 +114,7 @@ pub(super) async fn recorded(db: &TempDb) -> [String; 2] {
         );
         record::ch(db, &doc).await;
         let check = format!(
-            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, doc) \
+            "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status, doc) \
              VALUES ('nip11', 1, 1, {at}, 1, 1, 1, 'ok', unhex('{}'))",
             sha256(byte)
         );

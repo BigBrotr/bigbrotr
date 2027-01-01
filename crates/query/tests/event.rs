@@ -50,7 +50,8 @@ async fn events(db: &TempDb, events: &[(u8, u16, &str, u64, String)]) {
             )
         })
         .collect();
-    let columns = "kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins";
+    let columns =
+        "kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day";
     run(
         db,
         &format!("INSERT INTO events ({columns}) VALUES {}", rows.join(", ")),
@@ -666,8 +667,8 @@ async fn one_slot_has_one_statement() {
 // has closed a day, and after it closed one that does not have the request; the document names the request, and says up to
 // when no request found is none. One of another author changes nothing, also where the two public keys begin alike, nor
 // one whose address begins as that of the event or names another kind, author or `d`. The view of one event in SQL says
-// the same; where it finds none it is null before the first closed day. A visitor gets the same document of each, and of
-// a private message whose deletion was asked the answer of an id that nothing has. An author of 60,000 requests costs
+// the same; where it finds none it is null before the first closed day. A visitor gets the same document of each, and
+// for an id that nothing has the answer that there is none. An author of 60,000 requests costs
 // the rows of one. Source of truth: docs/spec/data.md#current-state, the requests written here, and `system.query_log`.
 #[tokio::test]
 async fn deletion_of_today() {
@@ -757,10 +758,8 @@ async fn deletion_of_today() {
         }
     }
     assert!(get(&q, 7).await.deletion_request.is_some());
-    for hidden_or_none in [7, 99] {
-        let refused = visitor.event(&input(hidden_or_none), None, ANSWER).await;
-        assert!(matches!(refused, Err(ReadError::NotShown)), "{refused:?}");
-    }
+    let none = visitor.event(&input(99), None, ANSWER).await;
+    assert!(matches!(none, Err(ReadError::NotFound { .. })), "{none:?}");
     let asked = get(&q, 1).await.asked();
     let said = format!(
         "its author asked for its deletion 2026-11-29 00:54:58 UTC, request {}…",

@@ -18,7 +18,7 @@ use crate::locator::Locator;
 
 /// The latest `created_at` with which a row of `events` competes whatever its arrival: a day after it. An epoch gives an
 /// event its insert day at most an hour after the arrival (start value).
-const SURE: &str = "(toUInt64(ins) + 1) * 86400 - 3600";
+const SURE: &str = "(toUInt64(insert_day) + 1) * 86400 - 3600";
 
 /// The best version of a coordinate that `best` or `latest` finds.
 #[derive(clickhouse::Row, Deserialize)]
@@ -72,26 +72,26 @@ pub struct Keys<'a> {
 /// bits of its id turned. `day`: the last closed insert day of the table `current`, read before this: the job puts the rows
 /// of a day in place and then writes the day.
 ///
-/// The index `ins_mm` of `events` says which granules hold a later day, so no other is read. The arrival of a version is
+/// The index `insert_day_mm` of `events` says which granules hold a later day, so no other is read. The arrival of a version is
 /// asked only where it matters (`SURE`). One that arrived long before it was stored, by an import or by a start after a
 /// crash that stored its body again, can compete until its insert day is closed.
 pub fn latest(day: u16, of: &Keys<'_>) -> String {
     let Keys { closed, stored, d } = of;
     format!(
         "WITH since AS (\
-           SELECT kind, pubkey, {d} AS d, created_at, id, ins FROM bigbrotr.events \
-           WHERE {stored} AND ins > {day} AND {}\
+           SELECT kind, pubkey, {d} AS d, created_at, id, insert_day FROM bigbrotr.events \
+           WHERE {stored} AND insert_day > {day} AND {}\
          ), ahead AS (\
-           SELECT created_at, id, ins FROM since WHERE created_at > {SURE}\
+           SELECT created_at, id, insert_day FROM since WHERE created_at > {SURE}\
          ) \
          SELECT kind, pubkey, d, max(w) AS w FROM (\
            SELECT kind, pubkey, d, w FROM bigbrotr.current WHERE {closed} \
            UNION ALL \
            SELECT kind, pubkey, d, (created_at, bitNot(id)) FROM since WHERE (created_at, id) NOT IN (\
              SELECT created_at, id FROM (\
-               SELECT created_at, id, NULL AS seen, (toInt64(ins) + 1) * {DAY_MS} AS stored FROM ahead \
+               SELECT created_at, id, NULL AS seen, (toInt64(insert_day) + 1) * {DAY_MS} AS stored FROM ahead \
                UNION ALL \
-               SELECT created_at, id, toUnixTimestamp64Milli(noticed_at), NULL FROM bigbrotr.presence_changes \
+               SELECT created_at, id, toUnixTimestamp64Milli(noticed_at), NULL FROM bigbrotr.copy_changes \
                WHERE (created_at, id) IN (SELECT created_at, id FROM ahead)) \
              GROUP BY created_at, id \
              HAVING created_at > intDiv(coalesce(min(seen), min(stored)) + {FUTURE_MS}, 1000))) \
@@ -110,7 +110,7 @@ fn best(day: u16, of: &Keys<'_>) -> String {
            SELECT kind, pubkey, d, w AS v, true AS is_sure FROM bigbrotr.current WHERE {closed} \
            UNION ALL \
            SELECT kind, pubkey, {d}, (created_at, bitNot(id)), created_at <= {SURE} \
-           FROM bigbrotr.events WHERE {stored} AND ins > {day}) \
+           FROM bigbrotr.events WHERE {stored} AND insert_day > {day}) \
          GROUP BY kind, pubkey, d"
     )
 }
@@ -141,7 +141,7 @@ impl Reads<'_> {
         let (named, others): (Vec<_>, Vec<_>) = of.iter().partition(is_named);
         let (mut found, mut read) = self.since(day, &others, None).await?;
         if !named.is_empty() {
-            let stored = format!("{} AND ins > {day}", of_authors(&named));
+            let stored = format!("{} AND insert_day > {day}", of_authors(&named));
             let times = Box::pin(self.times_of(&named, Locator::Tags, &stored)).await?;
             let at_times = times.as_ref().map(|(_, times)| times.as_str());
             let (mut versions, rows) = self.since(day, &named, at_times).await?;

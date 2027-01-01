@@ -116,5 +116,5 @@ pub(super) fn can_lack(select: &Select) -> bool {
     !(select.kinds.is_empty()
         && (select.from, select.to) == (0, u64::MAX)
         && select.relay == 0
-        && select.first_ins == 0)
+        && select.first_insert_day == 0)
 }

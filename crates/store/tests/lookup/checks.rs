@@ -198,7 +198,7 @@ async fn one_window_of_a_span() {
         .map(|h| Chk::collect("open", 1, HOST, NOW - h * HOUR - MIN, "ok"))
         .collect();
     checks(&db, &rows).await;
-    let all = hours.map(|h| Rd::ok(1, "req", 0, 100, NOW - (h - 1) * HOUR - MIN));
+    let all = hours.map(|h| Rd::ok(1, 0, 100, NOW - (h - 1) * HOUR - MIN));
     fixture::readings(&db, &all).await;
     let relay = url(PLAIN);
 
@@ -312,9 +312,9 @@ async fn own(db: &TempDb, relay: u32, port: u16, ip: Ipv4Addr) -> BTreeMap<Strin
                c.probe_age_s AS probe_age_s, \
                arrayMap(x -> CAST(x AS String), c.conformance) AS conformance, c.rule_version AS rule_version \
              FROM (SELECT * EXCEPT (ip), ip AS used, row_number() OVER (PARTITION BY type ORDER BY at DESC) AS n FROM checks \
-                   WHERE method < 128 AND status IN ('ok', 'fail', 'unknown') \
-                     AND multiIf(type = 'ssl', port = {port}, type = 'dns', relay = 0, \
-                                 type IN ('net', 'geo'), ip = toIPv6('{ip}'), relay = {relay})) AS c \
+                   WHERE written_by < 128 AND status IN ('ok', 'fail', 'unknown') \
+                     AND multiIf(type = 'ssl', port = {port}, type = 'dns', relay_url_id = 0, \
+                                 type IN ('net', 'geo'), ip = toIPv6('{ip}'), relay_url_id = {relay})) AS c \
              LEFT JOIN certs ON certs.fingerprint = c.cert \
              LEFT JOIN ip_info ON ip_info.ip = c.used AND ip_info.edition = c.ip_edition \
              WHERE n = 1"
@@ -887,7 +887,7 @@ async fn nip11_changed() {
     ch(
         &db,
         &format!(
-            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, reason, doc, doc_norm) VALUES {}",
+            "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status, reason, doc, doc_norm) VALUES {}",
             rows.join(", ")
         ),
     )
@@ -946,7 +946,7 @@ async fn health_days() {
     ch(
         &db,
         &format!(
-            "INSERT INTO relay_health_day (relay, day, rounds, answered, limited, failed, refused, unknown, \
+            "INSERT INTO relay_health_day (relay_url_id, day, rounds, answered, limited, failed, refused, unknown, \
                open_p50_ms, read_p50_ms) VALUES {}",
             rows.join(", ")
         ),
@@ -971,7 +971,7 @@ async fn health_days() {
         .query(
             "SELECT toJSONString(map('day', toString(day), 'n', concat_ws(',', rounds, answered, limited, failed, \
                refused, unknown, ifNull(toString(open_p50_ms), 'null'), ifNull(toString(read_p50_ms), 'null')))) \
-             FROM relay_health_day WHERE relay = 1 AND dateDiff('day', day, toDate('2026-12-10')) BETWEEN 1 AND 30 \
+             FROM relay_health_day WHERE relay_url_id = 1 AND dateDiff('day', day, toDate('2026-12-10')) BETWEEN 1 AND 30 \
              ORDER BY day",
         )
         .fetch_all()

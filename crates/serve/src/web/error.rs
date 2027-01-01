@@ -3,7 +3,7 @@
 
 use askama::Template;
 use axum::http::Uri;
-use bigbrotr_core::doc::{ProblemDoc, Sought, StatusDoc};
+use bigbrotr_core::doc::{ProblemDoc, StatusDoc};
 use bigbrotr_core::service::Service;
 use bigbrotr_query::status::roles::ENGINE_DOWN;
 
@@ -35,11 +35,8 @@ struct ErrorPage<'a> {
 }
 
 impl ErrorPage<'_> {
-    /// Whether a token can open what this address names. A reader without one gets the same words for an id that nothing
-    /// has (docs/spec/api.md#without-a-token).
     fn needs_token(&self) -> bool {
-        matches!(self.kind, "token-required" | "restricted-kind")
-            || self.doc.what == Some(Sought::Event)
+        self.kind == "token-required"
     }
 }
 

@@ -88,7 +88,7 @@ pub(super) async fn last_closed(
     }
     let row = session
         .pg
-        .query_one("SELECT max(ins) FROM invariant_day", &[])
+        .query_one("SELECT max(insert_day) FROM invariant_day", &[])
         .await
         .map_err(pg_failed("read the last checked insert day"))?;
     Ok(row.get(0))
@@ -362,10 +362,10 @@ impl Tables {
             }
             let runs = !held.contains(&step.table) && !rebuild && row.state != State::Rebuilding;
             // A table that has its last day gets none in either case, so no prune is read for it.
-            let is_behind = runs && Some(row.done_ins) < closed;
+            let is_behind = runs && Some(row.done_insert_day) < closed;
             let is_out = is_behind && is_pruned(job, session, step).await?;
             let stands = At {
-                done: row.done_ins,
+                done: row.done_insert_day,
                 last: closed,
                 runs: runs && !is_out,
             };

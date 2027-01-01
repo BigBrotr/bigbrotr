@@ -1908,7 +1908,7 @@ async fn row_carries_collect_part() {
         .await
         .unwrap();
     }
-    ch.query("INSERT INTO events (kind, pubkey, created_at, id, level, ins) VALUES (1, repeat('a', 32), 1, repeat('b', 32), 'full', 1)")
+    ch.query("INSERT INTO events (kind, pubkey, created_at, id, level, insert_day) VALUES (1, repeat('a', 32), 1, repeat('b', 32), 'full', 1)")
         .execute()
         .await
         .unwrap();

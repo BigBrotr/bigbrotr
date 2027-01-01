@@ -838,7 +838,7 @@ mod nip66 {
                 ..w.clone()
             });
         }
-        for state in [RelayState::Dormant, RelayState::Alias, RelayState::Blocked] {
+        for state in [RelayState::Dormant, RelayState::Alias, RelayState::Excluded] {
             none(&World { state, ..w.clone() });
         }
         let secret = "wss://relay.example.com/0123456789abcdef0123456789abcdef0123456789abcdef";

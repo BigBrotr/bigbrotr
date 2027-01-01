@@ -84,8 +84,7 @@ impl Source {
             };
             let after = self.after.take();
             let read = reader.ask(async |core, budget| {
-                core.served(&filter, &reader.party, after.as_ref(), bytes, budget)
-                    .await
+                core.served(&filter, after.as_ref(), bytes, budget).await
             });
             let (page, open) = read.await.map_err(|e| reason(&e))?;
             place = open;

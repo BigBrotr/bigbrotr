@@ -46,7 +46,7 @@ async fn relay_counts() {
         scope: Some(scope),
         ..RelayFilter::default()
     };
-    // relay: 1 2 3 4 active, 5 dormant, 6 7 active on one CDN address, 8 active on Tor, 9 blocked with no address
+    // relay: 1 2 3 4 active, 5 dormant, 6 7 active on one CDN address, 8 active on Tor, 9 excluded with no address
     for (scope, by, items, top) in [
         (
             Scope::Collected,
@@ -59,8 +59,8 @@ async fn relay_counts() {
             RelaysBy::State,
             json!([
                 ["active", 7, 5, 1],
-                ["blocked", 1, 0, 0],
-                ["dormant", 1, 1, 0]
+                ["dormant", 1, 1, 0],
+                ["excluded", 1, 0, 0]
             ]),
             json!([9, 6, 1]),
         ),

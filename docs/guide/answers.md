@@ -59,7 +59,7 @@ The read-only user of ClickHouse answers any question in SQL:
 
 <!-- test: run:install -->
 ```sh
-./bigbrotr sql "SELECT kind, count() AS events FROM bb.event GROUP BY kind ORDER BY events DESC LIMIT 10"
+./bigbrotr sql "SELECT kind, count() AS events FROM bb.events GROUP BY kind ORDER BY events DESC LIMIT 10"
 ```
 
 [Questions and views](sql-questions.md) names the view for each question, [SQL recipes](sql-recipes.md) has queries that

@@ -6,13 +6,13 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, UNIX_EPOCH};
 
-use bigbrotr_core::Method;
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{
     Asks, CheckStatus, CheckType, Health, Missing, MissingWord, Network, ReadingOutcome,
     ReadingsDoc, RelayDoc, RelayScope, RelayState, RelaysBy, RelaysDoc,
 };
 use bigbrotr_core::pace::OwnHosts;
+use bigbrotr_core::reading::LooksAt;
 use bigbrotr_core::relay_state::{self, CheckReason, Failing, NotAsked};
 use bigbrotr_core::time::Time;
 use bigbrotr_store::Store;
@@ -68,7 +68,7 @@ async fn relay_asked() {
         world::pg(
             &db,
             &format!(
-                "INSERT INTO relay_status (relay, at, socket, attempts, day, conns_day, requests_day, served_today, \
+                "INSERT INTO relay_status (relay_url_id, at, socket, attempts, day, conns_day, requests_day, served_today, \
                    refusals_day) \
                  VALUES ({relay}, '{at}', 'connected', 0, {day}, 31, 412, 17400000, {refusals})"
             ),
@@ -128,7 +128,7 @@ async fn relay_twin_and_counts() {
             R::active(4, "ws://a.example", 2, "up").alias_of(3),
             R::active(5, "wss://a.example/inbox", 2, "up").alias_of(3),
             R::active(6, "wss://b.example", 3, "up").state("dormant"),
-            R::active(7, "wss://c.example", 4, "up").state("blocked"),
+            R::active(7, "wss://c.example", 4, "up").state("excluded"),
             R::active(8, "wss://d.example", 5, "up"),
         ],
     )
@@ -158,7 +158,7 @@ async fn relay_twin_and_counts() {
     pg(
         &db,
         &format!(
-            "UPDATE relay SET alias_at = to_timestamp({}) WHERE id = 4",
+            "UPDATE relay_url SET alias_at = to_timestamp({}) WHERE id = 4",
             (NOW - DAY) / 1000
         ),
     )
@@ -304,7 +304,7 @@ async fn relay_list_shows_thirty_days() {
         &[
             R::active(1, "wss://a.example", 1, "up"),
             R::active(2, "wss://b.example", 2, "up"),
-            R::active(3, "wss://c.example", 3, "up").state("blocked"),
+            R::active(3, "wss://c.example", 3, "up").state("excluded"),
             R::active(4, "wss://d.example", 4, "up").state("dormant"),
         ],
     )
@@ -1106,7 +1106,7 @@ fn fifty() -> Vec<R> {
             match n {
                 _ if n % 11 == 0 => r.alias_of(1),
                 _ if n % 7 == 0 => r.state("dormant"),
-                _ if n % 13 == 0 => r.state("blocked"),
+                _ if n % 13 == 0 => r.state("excluded"),
                 _ => r,
             }
         })
@@ -1220,7 +1220,7 @@ async fn walk(
 async fn urls_of(db: &TempDb, sql_where: &str) -> Vec<String> {
     db.postgres()
         .query(
-            &format!("SELECT r.url FROM relay r LEFT JOIN relay_status s ON s.relay = r.id WHERE {sql_where} ORDER BY r.url COLLATE \"C\""),
+            &format!("SELECT r.url FROM relay_url r LEFT JOIN relay_status s ON s.relay_url_id = r.id WHERE {sql_where} ORDER BY r.url COLLATE \"C\""),
             &[],
         )
         .await
@@ -1268,20 +1268,24 @@ async fn relay_list_filters() {
     }
     world::pg(
         &db,
-        "UPDATE relay_status SET socket = 'backoff' WHERE relay % 5 = 0; \
-         UPDATE relay_status SET auth_required = (relay % 4 = 0)",
+        "UPDATE relay_status SET socket = 'backoff' WHERE relay_url_id % 5 = 0; \
+         UPDATE relay_status SET auth_required = (relay_url_id % 4 = 0)",
     )
     .await;
     let rows = fifty_rows(&relays);
     world::checks(&db, &rows).await;
-    // a relay that compares ids is one that answered such a reading in 30 days: not one that refused it, nor one of before
+    // a relay that compares ids is one that listed them in 30 days: not one that refused, nor one of before
+    let listed = |rd: Rd| Rd {
+        listed: Some(0),
+        ..rd
+    };
     let compared = |r: &R| match r.id % 6 {
-        0 => Rd::ok(r.id, "neg", 0, 1, NOW - DAY),
-        3 => Rd::ok(r.id, "neg", 0, 1, NOW - DAY)
-            .cut(1, "interrupted", "stopped")
+        0 => listed(Rd::ok(r.id, 0, 1, NOW - DAY)),
+        3 => listed(Rd::ok(r.id, 0, 1, NOW - DAY))
+            .cut(1, "interrupted", "program-stopped")
             .received(1),
-        1 => Rd::ok(r.id, "neg", 0, 1, NOW - DAY).cut(1, "refused", "error"),
-        _ => Rd::ok(r.id, "neg", 0, 1, NOW - 31 * DAY),
+        1 => Rd::ok(r.id, 0, 1, NOW - DAY).cut(1, "refused", "error"),
+        _ => listed(Rd::ok(r.id, 0, 1, NOW - 31 * DAY)),
     };
     let all: Vec<Rd> = relays.iter().map(compared).collect();
     fixture::readings(&db, &all).await;
@@ -1294,7 +1298,7 @@ async fn relay_list_filters() {
     let auth = id_list(
         &db,
         &format!(
-            "SELECT DISTINCT relay FROM checks WHERE type = 'read' AND auth_challenge = 1 \
+            "SELECT DISTINCT relay_url_id FROM checks WHERE type = 'read' AND auth_challenge = 1 \
              AND at >= fromUnixTimestamp64Milli({})",
             NOW - 30 * DAY
         ),
@@ -1308,10 +1312,10 @@ async fn relay_list_filters() {
         (known(RelayFilter::default()), urls_of(&db, "true").await),
         (
             known(RelayFilter {
-                state: vec![RelayState::Dormant, RelayState::Blocked],
+                state: vec![RelayState::Dormant, RelayState::Excluded],
                 ..RelayFilter::default()
             }),
-            urls_of(&db, "r.state IN ('dormant', 'blocked')").await,
+            urls_of(&db, "r.state IN ('dormant', 'excluded')").await,
         ),
         // the shown health: the time of the word of every fifth relay is over
         (
@@ -1461,14 +1465,14 @@ async fn relay_list_filters() {
         }
     };
     let p50 = by_value(format!(
-        "SELECT relay, toInt64(assumeNotNull(quantileExactLow(0.5)(ms))) FROM checks WHERE type = 'open' AND status = 'ok' \
-         AND method < 128 AND at >= fromUnixTimestamp64Milli({}) GROUP BY relay",
+        "SELECT relay_url_id, toInt64(assumeNotNull(quantileExactLow(0.5)(ms))) FROM checks WHERE type = 'open' AND status = 'ok' \
+         AND written_by < 128 AND at >= fromUnixTimestamp64Milli({}) GROUP BY relay_url_id",
         NOW - DAY
     ))
     .await;
     let last = by_value(
-        "SELECT relay, toInt64(toUnixTimestamp64Milli(max(at))) FROM checks WHERE type IN ('open', 'read') \
-         AND status != 'skip' AND method < 128 GROUP BY relay"
+        "SELECT relay_url_id, toInt64(toUnixTimestamp64Milli(max(at))) FROM checks WHERE type IN ('open', 'read') \
+         AND status != 'skip' AND written_by < 128 GROUP BY relay_url_id"
             .to_owned(),
     )
     .await;
@@ -1866,21 +1870,22 @@ async fn readings_page() {
         },
     )
     .await;
-    let mut req = Rd::ok(1, "req", 100, 200, NOW - 2 * DAY + HOUR).received(20);
+    let mut req = Rd::ok(1, 100, 200, NOW - 2 * DAY + HOUR).received(20);
     req.rejected = 2;
-    let mut neg = Rd::ok(1, "neg", 100, 200, NOW - 23 * HOUR)
-        .received(30)
-        .cut(150, "refused", "auth-required");
+    let mut neg =
+        Rd::ok(1, 100, 200, NOW - 23 * HOUR)
+            .received(30)
+            .cut(150, "refused", "auth-required");
     (neg.unserved, neg.compared, neg.kinds) = (4, 300, vec![(1, 1), (6, 7)]);
+    neg.listed = Some(0);
     let all = [
         Rd::live(1, NOW - 3 * DAY, NOW - 2 * DAY).received(10),
         req,
         neg,
         Rd::live(1, NOW - 20 * HOUR, NOW - 10 * HOUR).received(5),
         Rd::live(1, NOW - 2 * HOUR, NOW - MIN),
-        // two methods in one millisecond
-        Rd::ok(1, "req", 0, 100, NOW - HOUR),
-        Rd::ok(1, "neg", 0, 100, NOW - HOUR),
+        // live and the past in one millisecond
+        Rd::ok(1, 0, 100, NOW - HOUR),
         Rd::live(2, NOW - HOUR, NOW - MIN).received(99),
     ];
     fixture::readings(&db, &all).await;
@@ -1894,18 +1899,17 @@ async fn readings_page() {
                 .unwrap()
         }
     };
-    let whole = |method, ago: i64| (method, NOW - ago);
+    let whole = |looks_at, ago: i64| (looks_at, NOW - ago);
     let every = [
-        whole(Method::Live, 2 * HOUR),
-        whole(Method::Req, 2 * HOUR),
-        whole(Method::Neg, 2 * HOUR),
-        whole(Method::Live, 20 * HOUR),
-        whole(Method::Neg, DAY),
-        whole(Method::Req, 2 * DAY),
-        whole(Method::Live, 3 * DAY),
+        whole(LooksAt::Live, 2 * HOUR),
+        whole(LooksAt::Past, 2 * HOUR),
+        whole(LooksAt::Live, 20 * HOUR),
+        whole(LooksAt::Past, DAY),
+        whole(LooksAt::Past, 2 * DAY),
+        whole(LooksAt::Live, 3 * DAY),
     ];
-    let of = |p: &ReadingsDoc| -> Vec<(Method, i64)> {
-        p.items.iter().map(|i| (i.method, i.started_ms)).collect()
+    let of = |p: &ReadingsDoc| -> Vec<(LooksAt, i64)> {
+        p.items.iter().map(|i| (i.looks_at, i.started_ms)).collect()
     };
     let full = page(ReadingFilter::default(), 100, None).await;
     let mut got = of(&full);
@@ -1915,14 +1919,14 @@ async fn readings_page() {
     let refused = full.items.iter().find(|i| i.unserved > 0).unwrap();
     assert_eq!(
         serde_json::to_value(refused).unwrap(),
-        json!({ "method": "neg", "access": "anon", "kinds": [[1, 1], [6, 7]], "t_from": 100, "t_to": 200, "reached": 150,
+        json!({ "looks_at": "past", "listed": 0, "access": "anon", "kinds": [[1, 1], [6, 7]], "t_from": 100, "t_to": 200, "reached": 150,
                 "unread": [], "started_ms": NOW - DAY, "ended_ms": NOW - 23 * HOUR, "outcome": "refused",
                 "reason": "auth-required", "received": 30, "compared": 300, "unserved": 4 })
     );
     let live = full
         .items
         .iter()
-        .find(|i| i.method == Method::Live)
+        .find(|i| i.looks_at == LooksAt::Live)
         .unwrap();
     assert_eq!((live.t_from, live.t_to, live.reached), (None, None, None));
     assert_eq!(
@@ -1932,21 +1936,21 @@ async fn readings_page() {
 
     let picked = async |filter: ReadingFilter| of(&page(filter, 100, None).await);
     let of_live = ReadingFilter {
-        method: Some(Method::Live),
+        looks_at: Some(LooksAt::Live),
         ..ReadingFilter::default()
     };
-    assert_eq!(picked(of_live).await, [every[0], every[3], every[6]]);
+    assert_eq!(picked(of_live).await, [every[0], every[2], every[5]]);
     let of_refused = ReadingFilter {
         outcome: Some(ReadingOutcome::Refused),
         ..ReadingFilter::default()
     };
-    assert_eq!(picked(of_refused).await, [every[4]]);
+    assert_eq!(picked(of_refused).await, [every[3]]);
     let window = ReadingFilter {
         since: instant(NOW - DAY),
         until: instant(NOW - 3 * HOUR),
         ..ReadingFilter::default()
     };
-    assert_eq!(picked(window).await, [every[3], every[4]]);
+    assert_eq!(picked(window).await, [every[2], every[3]]);
     // hostile bounds: a time past the range of i64 milliseconds is the end of time, never a time before 1970
     for (since, until, n) in [
         (Some(u64::MAX), None, 0),
@@ -2231,7 +2235,7 @@ async fn relays_that_nothing_asks() {
     registry(&db, &relays).await;
     for (relay, reason) in [(3, "import:1"), (4, "import:1"), (5, "down-7d")] {
         let sql = format!(
-            "INSERT INTO relay_state_log (relay, at, to_state, reason) VALUES ({relay}, to_timestamp({}), 'dormant', '{reason}')",
+            "INSERT INTO relay_state_log (relay_url_id, at, to_state, reason) VALUES ({relay}, to_timestamp({}), 'dormant', '{reason}')",
             (NOW - 9 * DAY) / 1000
         );
         pg(&db, &sql).await;
@@ -2388,8 +2392,8 @@ async fn failed_checks_and_silence() {
         doc.unwrap().down_since_ms
     };
     let sql = format!(
-        "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, reason) \
-         VALUES (5, to_timestamp({}), 'blocked', 'dormant', 'unknown', 'relay-unblock')",
+        "INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, reason) \
+         VALUES (5, to_timestamp({}), 'excluded', 'dormant', 'unknown', 'relay-unblock')",
         (NOW - 3 * HOUR) / 1_000
     );
     db.postgres().batch_execute(&sql).await.unwrap();

@@ -1,6 +1,6 @@
 //! The relay map (docs/spec/data.md#canonical): which relay each address counts as. The map comes from the registry
-//! (`alias_of`, followed while the target is an alias), every version stays in `relay_canon`, and the dictionary
-//! `canon` loads the newest version only at a reload. Until an alias exists the map is the identity: `relay_canon` has
+//! (`alias_of`, followed while the target is an alias), every version stays in `relay_of_url`, and the dictionary
+//! `relay_of_url_now` loads the newest version only at a reload. Until an alias exists the map is the identity: `relay_of_url` has
 //! no row, and every read gives each address itself (`dictGetOrDefault`). The user's alias decision (`alias`,
 //! `unalias`) writes the registry alone; the next daily step turns it into a map version. The version the dictionary
 //! loaded, and since when, is the checkpoint of the job row `canon`.
@@ -147,9 +147,9 @@ pub fn diff(loaded: &BTreeMap<u32, u32>, computed: &Map) -> Vec<Change> {
 }
 
 #[derive(clickhouse::Row, Serialize)]
-struct CanonRow {
-    relay: u32,
-    canonical: u32,
+struct MapRow {
+    relay_url_id: u32,
+    relay_id: u32,
     version: u32,
     at: i64,
     reason: String,
@@ -157,13 +157,13 @@ struct CanonRow {
 
 #[derive(clickhouse::Row, Deserialize)]
 struct Loaded {
-    relay: u32,
-    canonical: u32,
+    relay_url_id: u32,
+    relay_id: u32,
 }
 
 /// The checkpoint of the job row `canon` (docs/spec/data.md#canonical, trigger 1): the version that the dictionary
 /// loaded, and the time of the step that wrote it, the answered reload of that version or the first daily step that
-/// found it loaded. Never the time of the newest `relay_canon` row: a version whose reload failed is written and not
+/// found it loaded. Never the time of the newest `relay_of_url` row: a version whose reload failed is written and not
 /// loaded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Checkpoint {
@@ -179,7 +179,7 @@ pub async fn registry(store: &Store) -> Result<Vec<RegistryRow>, Error> {
 async fn registry_rows(store: &Store, filter: &str) -> Result<Vec<RegistryRow>, Error> {
     let sql = format!(
         "SELECT id, CASE WHEN state = 'alias' THEN alias_of END, (extract(epoch FROM state_at) * 1000)::bigint \
-         FROM relay {filter} ORDER BY id"
+         FROM relay_url {filter} ORDER BY id"
     );
     let rows = store
         .postgres()
@@ -226,7 +226,7 @@ async fn mark_of_aliases(store: &Store) -> Result<(i64, Option<i64>), Error> {
     let row = store
         .postgres()
         .query_one(
-            "SELECT count(*), bit_xor(hashint8extended((id::bigint << 32) | alias_of, 0)) FROM relay \
+            "SELECT count(*), bit_xor(hashint8extended((id::bigint << 32) | alias_of, 0)) FROM relay_url \
              WHERE state = 'alias'",
             &[],
         )
@@ -248,7 +248,7 @@ async fn broken_chains(store: &Store) -> Result<Vec<(u32, String)>, Error> {
     let rows = store
         .postgres()
         .query(
-            "SELECT id, url FROM relay WHERE id = ANY($1) ORDER BY id",
+            "SELECT id, url FROM relay_url WHERE id = ANY($1) ORDER BY id",
             &[&ids],
         )
         .await
@@ -266,34 +266,37 @@ async fn map_of(store: &Store, sql: &str, at: &'static str) -> Result<BTreeMap<u
         .fetch_all()
         .await
         .map_err(ch_error(at))?;
-    Ok(rows.into_iter().map(|r| (r.relay, r.canonical)).collect())
+    Ok(rows
+        .into_iter()
+        .map(|r| (r.relay_url_id, r.relay_id))
+        .collect())
 }
 
-/// The loaded map: the rows of the dictionary `canon`, the map that every read applies. Not the newest version in
-/// `relay_canon`: an insert that passed and a reload that failed leave a version there that no read applies, and its
+/// The loaded map: the rows of the dictionary `relay_of_url_now`, the map that every read applies. Not the newest version in
+/// `relay_of_url`: an insert that passed and a reload that failed leave a version there that no read applies, and its
 /// changes still wait.
 pub async fn loaded(store: &Store) -> Result<BTreeMap<u32, u32>, Error> {
-    let sql = "SELECT toUInt32(relay) AS relay, canonical FROM canon";
+    let sql = "SELECT toUInt32(relay_url_id) AS relay_url_id, relay_id FROM relay_of_url_now";
     map_of(store, sql, "read the loaded relay map").await
 }
 
-/// The written map at `version`: the newest row of each address in `relay_canon` up to that version, by the source
+/// The written map at `version`: the newest row of each address in `relay_of_url` up to that version, by the source
 /// query of the dictionary. At the newest version it is what the next load of the dictionary gives, and it differs
 /// from the loaded map after a reload that failed.
 async fn written(store: &Store, version: u32) -> Result<BTreeMap<u32, u32>, Error> {
     let sql = format!(
-        "SELECT relay, argMax(canonical, version) AS canonical FROM relay_canon WHERE version <= {version} \
-         GROUP BY relay"
+        "SELECT relay_url_id, argMax(relay_id, version) AS relay_id FROM relay_of_url WHERE version <= {version} \
+         GROUP BY relay_url_id"
     );
     map_of(store, &sql, "read the written relay map").await
 }
 
-/// The newest version in `relay_canon` and the time it was written; `(0, None)` while the table is empty. Not always
+/// The newest version in `relay_of_url` and the time it was written; `(0, None)` while the table is empty. Not always
 /// the version that the reads apply: after a reload that failed, the dictionary still holds an older one.
 pub async fn version(store: &Store) -> Result<(u32, Option<i64>), Error> {
     let (v, at): (u32, i64) = store
         .clickhouse()
-        .query("SELECT max(version), toUnixTimestamp64Milli(max(at)) FROM relay_canon")
+        .query("SELECT max(version), toUnixTimestamp64Milli(max(at)) FROM relay_of_url")
         .fetch_one()
         .await
         .map_err(ch_error("read the version of the relay map"))?;
@@ -304,7 +307,7 @@ pub async fn version(store: &Store) -> Result<(u32, Option<i64>), Error> {
 async fn written_at(store: &Store, version: u32) -> Result<i64, Error> {
     store
         .clickhouse()
-        .query("SELECT toUnixTimestamp64Milli(max(at)) FROM relay_canon WHERE version = ?")
+        .query("SELECT toUnixTimestamp64Milli(max(at)) FROM relay_of_url WHERE version = ?")
         .bind(version)
         .fetch_one()
         .await
@@ -331,7 +334,7 @@ async fn newest_decision(store: &Store) -> Result<Option<i64>, Error> {
     store
         .postgres()
         .query_one(
-            "SELECT floor(extract(epoch FROM max(alias_at)) * 1000)::bigint FROM relay \
+            "SELECT floor(extract(epoch FROM max(alias_at)) * 1000)::bigint FROM relay_url \
              WHERE alias_method = 'operator'",
             &[],
         )
@@ -351,7 +354,7 @@ pub async fn pending(store: &Store) -> Result<Option<(u64, i64)>, Error> {
         .map(|since| (count(changes.len()), since)))
 }
 
-/// Writes `changes` as version V + 1 at `at_ms` with `reason`, then reloads the dictionary `canon`, and once the
+/// Writes `changes` as version V + 1 at `at_ms` with `reason`, then reloads the dictionary `relay_of_url_now`, and once the
 /// reload is answered writes the checkpoint: the dictionary holds V + 1 since `at_ms`. No change writes nothing.
 /// Returns the version written.
 pub async fn reload(
@@ -365,17 +368,17 @@ pub async fn reload(
         return Ok(v);
     }
     let at = "write a version of the relay map";
-    let row = |c: &Change| CanonRow {
-        relay: c.relay,
-        canonical: c.canonical,
+    let row = |c: &Change| MapRow {
+        relay_url_id: c.relay,
+        relay_id: c.canonical,
         version: v + 1,
         at: at_ms,
         reason: reason.to_owned(),
     };
-    let rows: Vec<CanonRow> = changes.iter().map(row).collect();
+    let rows: Vec<MapRow> = changes.iter().map(row).collect();
     store
         .clickhouse()
-        .insert::<CanonRow>("relay_canon", &rows.iter().collect::<Vec<_>>(), &[])
+        .insert::<MapRow>("relay_of_url", &rows.iter().collect::<Vec<_>>(), &[])
         .await
         .map_err(ch_error(at))?;
     load(store).await?;
@@ -390,7 +393,7 @@ pub async fn reload(
     Ok(v + 1)
 }
 
-/// Loads the rows of `relay_canon` into the dictionary `canon`.
+/// Loads the rows of `relay_of_url` into the dictionary `relay_of_url_now`.
 pub(crate) async fn load(store: &Store) -> Result<(), Error> {
     let ch = store.clickhouse();
     // The database of the store: a dictionary name without one is looked up in the database of the session.
@@ -399,13 +402,15 @@ pub(crate) async fn load(store: &Store) -> Result<(), Error> {
         .fetch_one()
         .await
         .map_err(ch_error("read the database"))?;
-    ch.query(&format!("SYSTEM RELOAD DICTIONARY `{database}`.canon"))
-        .execute()
-        .await
-        .map_err(ch_error("reload the relay map"))
+    ch.query(&format!(
+        "SYSTEM RELOAD DICTIONARY `{database}`.relay_of_url_now"
+    ))
+    .execute()
+    .await
+    .map_err(ch_error("reload the relay map"))
 }
 
-/// Loads the dictionary `canon` when it is not loaded: ClickHouse loads it at its start, and tries one that failed again after
+/// Loads the dictionary `relay_of_url_now` when it is not loaded: ClickHouse loads it at its start, and tries one that failed again after
 /// waits that grow (docs/spec/data.md#map-load). Returns whether this call loaded it.
 pub async fn load_again(store: &Store) -> Result<bool, Error> {
     let lacks =
@@ -416,17 +421,17 @@ pub async fn load_again(store: &Store) -> Result<bool, Error> {
     Ok(lacks)
 }
 
-/// The error code of ClickHouse with which the dictionary `canon` failed to load; `None` when it did not fail.
+/// The error code of ClickHouse with which the dictionary `relay_of_url_now` failed to load; `None` when it did not fail.
 pub(crate) async fn failure(store: &Store) -> Result<Option<String>, Error> {
     Ok(load_state(store)
         .await?
         .and_then(|(s, code)| (s == "FAILED").then_some(code)))
 }
 
-/// The state of the dictionary `canon`, as ClickHouse names it, and the code of its last error.
+/// The state of the dictionary `relay_of_url_now`, as ClickHouse names it, and the code of its last error.
 async fn load_state(store: &Store) -> Result<Option<(String, String)>, Error> {
     let sql = "SELECT toString(status), extract(last_exception, 'Code: ([0-9]+)') FROM system.dictionaries \
-               WHERE database = currentDatabase() AND name = 'canon'";
+               WHERE database = currentDatabase() AND name = 'relay_of_url_now'";
     store
         .clickhouse()
         .query(sql)
@@ -473,7 +478,7 @@ pub async fn daily(store: &Store, now: SystemTime) -> Result<Daily, Error> {
             since_ms,
         });
     }
-    // The reload loads the newest row of each address in `relay_canon`, also a row of a version whose reload failed.
+    // The reload loads the newest row of each address in `relay_of_url`, also a row of a version whose reload failed.
     // So the new version holds the changes from the written map: they undo such a row when the registry no longer has
     // it. It holds the changes from the loaded map as well: a change that only a failed version holds is written
     // again, so every reload that changes a read has its own version.

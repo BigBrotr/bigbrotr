@@ -26,7 +26,7 @@ async fn log(
     round: Option<i32>,
 ) {
     pg.execute(
-        "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason, round) \
+        "INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, round_outcome, reason, round) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         &[&relay, &at, &from, &to, &health, &outcome, &reason, &round],
     )
@@ -58,7 +58,7 @@ type Row = (u32, i64, String, String, String, String, u32, String, u32);
 async fn in_postgres(pg: &Client) -> Vec<Row> {
     let mut rows: Vec<Row> = pg
         .query(
-            "SELECT relay, floor(extract(epoch FROM at) * 1000)::bigint, coalesce(from_state, ''), to_state, \
+            "SELECT relay_url_id, floor(extract(epoch FROM at) * 1000)::bigint, coalesce(from_state, ''), to_state, \
                coalesce(health, ''), coalesce(round_outcome, ''), coalesce(alias_of, 0), reason, coalesce(round, 0) \
              FROM relay_state_log",
             &[],
@@ -89,7 +89,7 @@ async fn in_clickhouse(db: &TempDb) -> Vec<Row> {
     let mut rows = db
         .clickhouse()
         .query(
-            "SELECT relay, toUnixTimestamp64Milli(at), toString(from_state), toString(to_state), toString(health), \
+            "SELECT relay_url_id, toUnixTimestamp64Milli(at), toString(from_state), toString(to_state), toString(health), \
                toString(round_outcome), alias_of, toString(reason), round FROM relay_state_log",
         )
         .fetch_all::<Row>()
@@ -151,7 +151,7 @@ async fn each_row_once() {
     let fresh = relay(&pg, "wss://fresh.example.com", "active", "unknown").await;
     db.clickhouse()
         .query(
-            "INSERT INTO relays (id, url, network, host, norm_version, secret_path, discovered_at, discovered_source) \
+            "INSERT INTO relay_urls (id, url, network, host, norm_version, secret_path, discovered_at, discovered_source) \
              SELECT id, url, 'clearnet', host, 1, 0, toDateTime64('2026-12-08 22:13:20', 3), 'seed' FROM \
              (SELECT toUInt32(?) AS id, 'wss://copied.example.com' AS url, toUInt32(?) AS host)",
         )
@@ -202,7 +202,7 @@ async fn each_row_once() {
         fresh,
         ms(4, 0),
         Some("active"),
-        "blocked",
+        "excluded",
         Some("unknown"),
         None,
         "relay-block",
@@ -228,7 +228,7 @@ async fn each_row_once() {
     assert_eq!(unmarked(&pg).await, 0);
     let relays = db
         .clickhouse()
-        .query("SELECT id FROM relays FINAL ORDER BY id")
+        .query("SELECT id FROM relay_urls FINAL ORDER BY id")
         .fetch_all::<u32>()
         .await
         .unwrap();
@@ -307,7 +307,7 @@ async fn backlog_keeps_the_round_first() {
     let pg = session(&db).await;
     let pseudo: i32 = pg
         .query_one(
-            "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+            "INSERT INTO relay_url (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
              VALUES ('import:1', 1, 'import', 'active', $1, $1, 'import:1') RETURNING id",
             &[&t(0)],
         )
@@ -318,7 +318,7 @@ async fn backlog_keeps_the_round_first() {
     let high = relay(&pg, "wss://high.example.com", "active", "up").await;
     assert!(pseudo < low && low < high);
     pg.execute(
-        "INSERT INTO relay_state_log (relay, at, to_state, reason) \
+        "INSERT INTO relay_state_log (relay_url_id, at, to_state, reason) \
          SELECT $1, $2::timestamptz + g * interval '1 second', 'active', 'import:1' FROM generate_series(1, 10000) AS g",
         &[&pseudo, &t(0)],
     )
@@ -327,7 +327,7 @@ async fn backlog_keeps_the_round_first() {
     let day = 86_400;
     for (round, reason, from) in [(None::<i32>, "import:1", t(0)), (Some(6), "round", t(day))] {
         pg.execute(
-            "INSERT INTO relay_state_log (relay, at, to_state, health, reason, round) \
+            "INSERT INTO relay_state_log (relay_url_id, at, to_state, health, reason, round) \
              SELECT $1, $2::timestamptz + g * interval '1 second', 'active', 'up', $3, $4 \
              FROM generate_series(1, 10000) AS g",
             &[&low, &from, &reason, &round],
@@ -370,7 +370,7 @@ async fn backlog_keeps_the_round_first() {
     for (at, round) in [(day, 5), (day + 10_000, 6)] {
         db.clickhouse()
             .query(
-                "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, alias_of, \
+                "INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, round_outcome, alias_of, \
                    reason, round) VALUES (?, fromUnixTimestamp64Milli(?), '', 'active', 'up', '', 0, 'round', ?)",
             )
             .bind(u32::try_from(low).unwrap())
@@ -443,7 +443,7 @@ async fn failed_call_leaves_the_epoch() {
     let pg = session(&db).await;
     let r = relay(&pg, "wss://failed.example.com", "active", "up").await;
     pg.execute(
-        "INSERT INTO relay_state_log (relay, at, to_state, health, reason, round) \
+        "INSERT INTO relay_state_log (relay_url_id, at, to_state, health, reason, round) \
          SELECT $1, $2::timestamptz + g * interval '1 second', 'active', 'up', 'round', 6 \
          FROM generate_series(1, 10000) AS g",
         &[&r, &t(0)],
@@ -549,7 +549,7 @@ async fn answered(pg: &Client, relay: i32, s: i64) {
 
 /// The host of a relay.
 async fn host_of(pg: &Client, relay: i32) -> i32 {
-    pg.query_one("SELECT host FROM relay WHERE id = $1", &[&relay])
+    pg.query_one("SELECT host FROM relay_url WHERE id = $1", &[&relay])
         .await
         .unwrap()
         .get(0)
@@ -613,7 +613,7 @@ async fn stop_and_wait() {
     writer.commit_census(&mut next).await.unwrap();
     let late: bool = pg
         .query_one(
-            "SELECT copied FROM relay_state_log WHERE relay = $1 AND at = $2",
+            "SELECT copied FROM relay_state_log WHERE relay_url_id = $1 AND at = $2",
             &[&r, &t(6)],
         )
         .await
@@ -730,7 +730,10 @@ async fn restricted() {
     let mut writer = db.census_writer().await;
     assert_eq!(copy(&lock, &census, &mut writer).await, 1);
     assert_eq!(in_clickhouse(&db).await, in_postgres(&pg).await);
-    assert_eq!(ch_count(&db, "SELECT count() FROM relays FINAL").await, 1);
+    assert_eq!(
+        ch_count(&db, "SELECT count() FROM relay_urls FINAL").await,
+        1
+    );
     assert_eq!(ch_count(&db, "SELECT count() FROM hosts FINAL").await, 1);
 
     // The reader of this test: a refused query takes one of the 16 slots of its user too.
@@ -743,7 +746,7 @@ async fn restricted() {
         ),
         (
             &reader,
-            "relays",
+            "relay_urls",
             "(99, 'wss://x.example.com', 'clearnet', 99, 1, 0, 0, 'seed')",
         ),
         (
@@ -767,5 +770,8 @@ async fn restricted() {
         assert!(e.contains("ACCESS_DENIED"), "{user} into {table}: {e}");
     }
     assert_eq!(in_clickhouse(&db).await, in_postgres(&pg).await);
-    assert_eq!(ch_count(&db, "SELECT count() FROM relays FINAL").await, 1);
+    assert_eq!(
+        ch_count(&db, "SELECT count() FROM relay_urls FINAL").await,
+        1
+    );
 }

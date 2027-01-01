@@ -68,7 +68,7 @@ pub(crate) async fn store(db: &TempDb, events: &[&Event]) {
         });
         let tags: Vec<String> = tags.collect();
         let sql = format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES \
              ({}, unhex('{}'), {}, unhex('{}'), unhex('{}'), [{}], {}, {}, 'full', {INS})",
             e.kind.0,
             hex::encode(e.pubkey.0),

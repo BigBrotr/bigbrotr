@@ -77,7 +77,7 @@ async fn seed_tool_reads_an_installation() {
     let answers = urls(&net).remove(0);
     env.push(("BB_TEST_HOSTS", hosts(std::slice::from_ref(&answers))));
     let mut relays = pages::relays(4);
-    for (relay, state) in relays.iter_mut().zip(["active", "dormant", "blocked"]) {
+    for (relay, state) in relays.iter_mut().zip(["active", "dormant", "excluded"]) {
         relay.state = state;
     }
     let alias = relays.pop().unwrap();
@@ -85,11 +85,11 @@ async fn seed_tool_reads_an_installation() {
     record::pg(
         &db,
         &format!(
-            "INSERT INTO relay (id, url, norm_version, host, network, state, state_at, discovered_at, discovered_source, \
+            "INSERT INTO relay_url (id, url, norm_version, host, network, state, state_at, discovered_at, discovered_source, \
                alias_of) OVERRIDING SYSTEM VALUE \
              VALUES ({}, '{}/inbox', 1, 1, 'clearnet', 'alias', now(), now(), 'seed', 1); \
              INSERT INTO role_status VALUES ('census', now(), 'running', now(), '{{}}'); \
-             ALTER TABLE host ALTER COLUMN id RESTART WITH 100; ALTER TABLE relay ALTER COLUMN id RESTART WITH 100",
+             ALTER TABLE host ALTER COLUMN id RESTART WITH 100; ALTER TABLE relay_url ALTER COLUMN id RESTART WITH 100",
             alias.id, relays[0].url
         ),
     )

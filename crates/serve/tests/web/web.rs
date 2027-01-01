@@ -86,7 +86,7 @@ fn blocks(written: &Written, reader: Reader, mounted: Mounted) -> Html {
     let source = Source {
         json: Some(format!("/v1/events?{name}")),
         sql: Some(format!("SELECT '{name}'")),
-        ..Source::new(&["bb.event", &name], 1_795_874_591_000)
+        ..Source::new(&["bb.events", &name], 1_795_874_591_000)
     };
     let chart = chart::columns(
         &Frame {

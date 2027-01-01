@@ -72,7 +72,7 @@ fn runs_in_what_init_proposes(net: &Handle, relays: &[String], urls: &[String], 
     let live = now();
     let count = |of: &str| -> usize {
         let rows = release.admin(&format!(
-            "SELECT count() FROM bb.event WHERE created_at {of} {live}"
+            "SELECT count() FROM bb.events WHERE created_at {of} {live}"
         ));
         rows.trim().parse().unwrap()
     };
@@ -146,7 +146,7 @@ fn imports_in_what_init_proposes(url: &str, relays: &[String]) {
         assert_eq!(release.inspect(service)["RestartCount"], 0, "{service}");
     }
     let stored = release.admin(&format!(
-        "SELECT uniqExact(id) FROM bb.event WHERE created_at BETWEEN {FROM} AND {FROM} + {IMPORTED}"
+        "SELECT uniqExact(id) FROM bb.events WHERE created_at BETWEEN {FROM} AND {FROM} + {IMPORTED}"
     ));
     assert_eq!(stored.trim(), IMPORTED.to_string());
 }

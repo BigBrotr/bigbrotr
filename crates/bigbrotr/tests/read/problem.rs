@@ -45,7 +45,7 @@ async fn wait_is_in_the_body() {
 
     record::pg(
         &db,
-        "INSERT INTO derived (tbl, done_ins, state, since, updated) \
+        "INSERT INTO derived (tbl, done_insert_day, state, since, updated) \
          VALUES ('id_index', 0, 'rebuilding', now(), now())",
     )
     .await;

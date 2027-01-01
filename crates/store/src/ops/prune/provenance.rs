@@ -1,5 +1,5 @@
 //! `prune --provenance --before M` (docs/spec/data.md#prune, "Provenance of a period"): step 2 drops the whole
-//! `created_at` months before M of `presence_changes`; the events stay, so collect is not paused and no
+//! `created_at` months before M of `copy_changes`; the events stay, so collect is not paused and no
 //! locator changes. The months of the row are the `removed` marker of the two, and doctor counts no event of them as
 //! one without a copy (docs/spec/data.md#write-chain).
 

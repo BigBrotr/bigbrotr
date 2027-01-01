@@ -281,7 +281,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
             ("sql", "opens the ClickHouse client"),
             ("sql 'SHOW TABLES FROM bb'", ""),
             (
-                "sql 'SELECT kind, count() FROM bb.event GROUP BY kind' --dry-run",
+                "sql 'SELECT kind, count() FROM bb.events GROUP BY kind' --dry-run",
                 "",
             ),
         ],

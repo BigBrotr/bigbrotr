@@ -2,7 +2,6 @@
 //! with the values of the file. The numbers and the paths are those of the code that enforces them.
 
 use bigbrotr_core::doc::RouteAccess;
-use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_query::{ANONYMOUS_MEMORY, Budget};
 use bigbrotr_serve::http::Limits;
@@ -75,16 +74,6 @@ pub(crate) const MARKED: [&str; 4] = [
     "To take their content out:",
     "bigbrotr prune --marked --to lean",
 ];
-
-/// The events that the archive relay gives to a party of them alone (docs/spec/api.md#restricted-events), and the pages
-/// and the API only with a token (docs/spec/api.md#without-a-token), in words.
-pub(crate) fn restricted_events() -> String {
-    let kinds: Vec<String> = RESTRICTED.iter().map(|kind| kind.0.to_string()).collect();
-    format!(
-        "direct messages and private app data (kinds {})",
-        kinds.join(", ")
-    )
-}
 
 impl ExposedDoc {
     /// `profile`: the profile `proxy` is on; `domain`: the public name is set.

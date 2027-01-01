@@ -13,7 +13,7 @@ use crate::Error;
 use crate::client::Client;
 
 /// The tables of the record behind the scan views (docs/spec/data.md#views): too large to read whole.
-const SCANNED: [&str; 2] = ["events", "presence_changes"];
+const SCANNED: [&str; 2] = ["events", "copy_changes"];
 
 /// The columns that let the engine skip parts of them: by the key, the partition or the least and the largest value.
 const SKIPPING: [&str; 2] = ["kind", "created_at"];

@@ -171,11 +171,11 @@ async fn asked(db: &bigbrotr_store::testkit::TempDb) -> Asked {
     let config = "INSERT INTO config_log (at, provenance, levels, since) VALUES \
                   (fromUnixTimestamp64Milli(1), 'all', '{\"default\":\"full\"}', 0)";
     record::ch(db, config).await;
-    let health = "INSERT INTO relay_state_log (relay, at, from_state, to_state, health) VALUES \
+    let health = "INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health) VALUES \
                   (1, now64(3), 'active', 'active', 'up'), (2, now64(3), 'active', 'active', 'down'), \
                   (3, now64(3), 'active', 'active', 'up')";
     record::ch(db, health).await;
-    let batch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'live', now(), 0, 6, 0)";
+    let batch = "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES (1, 'live', now(), 0, 6, 0)";
     db.postgres().execute(batch, &[]).await.unwrap();
     // on a loaded host the test outlives the sign of life of the census, and then no health is known
     let census = "UPDATE role_status SET at = now() + interval '10 minutes' WHERE role = 'census'";
@@ -183,7 +183,7 @@ async fn asked(db: &bigbrotr_store::testkit::TempDb) -> Asked {
     let seen: Vec<i64> = db
         .clickhouse()
         .query(&format!(
-            "SELECT toUnixTimestamp64Milli(min(noticed_at)) FROM presence_changes WHERE id = unhex('{event}')"
+            "SELECT toUnixTimestamp64Milli(min(noticed_at)) FROM copy_changes WHERE id = unhex('{event}')"
         ))
         .fetch_all()
         .await
@@ -224,7 +224,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             &format!("query --authors {author} --count"),
             format!("/v1/events/count?authors={author}"),
             At::Value("/count"),
-            format!("SELECT count() FROM bb.event WHERE pubkey = '{author}'"),
+            format!("SELECT count() FROM bb.events WHERE pubkey = '{author}'"),
             page(
                 format!("/events?authors={author}"),
                 "5 events match, stored here so far".to_owned(),
@@ -236,7 +236,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             &format!("query --authors {author} --count --by kind"),
             format!("/v1/events/count?authors={author}&by=kind"),
             At::Value("/items/0/count"),
-            format!("SELECT count() FROM bb.event WHERE pubkey = '{author}' AND kind = 1"),
+            format!("SELECT count() FROM bb.events WHERE pubkey = '{author}' AND kind = 1"),
             page(
                 format!("/events?authors={author}&kinds=1"),
                 "3 events match, stored here so far".to_owned(),
@@ -249,7 +249,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             format!("/v1/events?authors={author}&kinds=1&limit=1"),
             At::Value("/items/0/event/id"),
             format!(
-                "SELECT id FROM bb.event WHERE pubkey = '{author}' AND kind = 1 ORDER BY created_at DESC LIMIT 1"
+                "SELECT id FROM bb.events WHERE pubkey = '{author}' AND kind = 1 ORDER BY created_at DESC LIMIT 1"
             ),
             page(
                 format!("/events?authors={author}&kinds=1&limit=1"),
@@ -263,7 +263,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             format!("/v1/events/{event}/relays?presence=served,announced"),
             At::Items("relay"),
             format!(
-                "SELECT arrayStringConcat(arraySort(groupUniqArray(relay)), ' ') FROM bb.presence_changes_of(id = '{event}')"
+                "SELECT arrayStringConcat(arraySort(groupUniqArray(relay)), ' ') FROM bb.copy_changes_of(id = '{event}')"
             ),
             page(format!("/events/{event}"), "quiet.example.com".to_owned()),
         ),
@@ -274,7 +274,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             format!("/v1/events/{event}"),
             At::Value("/presence/served"),
             format!(
-                "SELECT countIf(presence = 'served') FROM bb.presence_of(id = '{event}', at = now64(3))"
+                "SELECT countIf(state = 'found') FROM bb.copies_at(id = '{event}', at = now64(3))"
             ),
             page(format!("/events/{event}"), "2 relays".to_owned()),
         ),
@@ -285,7 +285,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             format!("/v1/events/{event}/relays?presence=served&limit=1"),
             At::Value("/items/0/sightings/0/first_seen_ms"),
             format!(
-                "SELECT toUnixTimestamp64Milli(min(noticed_at)) FROM bb.presence_changes_of(id = '{event}')"
+                "SELECT toUnixTimestamp64Milli(min(noticed_at)) FROM bb.copy_changes_of(id = '{event}')"
             ),
             None,
         ),
@@ -296,7 +296,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             format!("/v1/events/{event}"),
             At::Value("/deletion_request/id"),
             format!(
-                "SELECT id FROM bb.event WHERE kind = 5 AND pubkey = '{author}' \
+                "SELECT id FROM bb.events WHERE kind = 5 AND pubkey = '{author}' \
                  AND arrayExists(t -> t[1] = 'e' AND t[2] = '{event}', tags)"
             ),
             page(
@@ -310,7 +310,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             "relay show relay.example.com",
             "/v1/relays/wss/relay.example.com".to_owned(),
             At::Value("/health"),
-            "SELECT health FROM bb.relay WHERE url = 'wss://relay.example.com'".to_owned(),
+            "SELECT health FROM bb.relay_urls WHERE url = 'wss://relay.example.com'".to_owned(),
             None,
         ),
         of(
@@ -319,7 +319,9 @@ fn questions(a: &Asked) -> Vec<Question> {
             "relay show quiet.example.com",
             "/v1/relays/wss/quiet.example.com".to_owned(),
             At::Value("/refused/by/login"),
-            format!("SELECT count() FROM bb.reading WHERE url = '{quiet}' AND outcome = 'refused'"),
+            format!(
+                "SELECT count() FROM bb.readings WHERE url = '{quiet}' AND outcome = 'refused'"
+            ),
             None,
         ),
         of(
@@ -328,7 +330,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             "relay list --count-by health --scope known",
             "/v1/relays/count?by=health&scope=known".to_owned(),
             At::Item("value", "up", "relays"),
-            "SELECT count() FROM bb.relay WHERE health = 'up'".to_owned(),
+            "SELECT count() FROM bb.relay_urls WHERE health = 'up'".to_owned(),
             None,
         ),
         of(
@@ -362,7 +364,7 @@ async fn same_answer_by_each_door() {
                 "checks",
                 "rounds",
                 "relay_state_log",
-                "presence_changes",
+                "copy_changes",
                 "readings",
             ] {
                 record::ch(&db, &format!("INSERT INTO {table} SELECT * FROM {table}")).await;

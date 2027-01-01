@@ -36,14 +36,14 @@ use bigbrotr_store::migrations::access::ACCESS;
 use bigbrotr_store::migrations::{Migration, STATISTICS, Target, VIEWS, list, statements};
 use bigbrotr_store::testkit::TempDb;
 
-/// The user `canon_loader` of docs/spec/security.md#secrets, which the dictionary `canon` logs in as: no password,
+/// The user `canon_loader` of docs/spec/security.md#secrets, which the dictionary `relay_of_url_now` logs in as: no password,
 /// only from inside the ClickHouse container, `SELECT` on the map table only. An installation defines it in the
 /// generated `deploy/clickhouse/users.d`; the shared test engine has no such file, so a test makes it by SQL, with the
 /// same host limit and the one grant, on the map table of its own database.
 async fn canon_loader(db: &TempDb) {
     for sql in [
         "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
-        format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
+        format!("GRANT SELECT ON {}.relay_of_url TO canon_loader", db.name()),
     ] {
         db.clickhouse().query_raw(&sql).execute().await.unwrap();
     }

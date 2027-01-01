@@ -1,5 +1,5 @@
 //! Compaction of the record (docs/spec/data.md#compaction): `OPTIMIZE TABLE … PARTITION … FINAL` on each past partition
-//! of `events` and `presence_changes` that meets a harm rule, the most harm first, only with room
+//! of `events` and `copy_changes` that meets a harm rule, the most harm first, only with room
 //! above the history guard and only while the governor gives bulk work the go-ahead, and each after the parts that the
 //! one before it replaced are gone (docs/spec/data.md#replaced-parts); then the daily part snapshot. A run rewrites one
 //! partition, so the other heavy jobs go between two, and the runs that try each partition once are a round. Exact
@@ -32,7 +32,7 @@ const SHARE_DIVISOR: u64 = 20;
 const ROOM_NUM: u128 = 7;
 const ROOM_DEN: u128 = 5;
 /// The record tables that compaction rewrites: those that a prune deletes rows from.
-const TABLES: [Table; 2] = [Table::Events, Table::PresenceChanges];
+const TABLES: [Table; 2] = [Table::Events, Table::CopyChanges];
 /// The start of the `query_id` of each `OPTIMIZE`: `compact_<database>_<table>`. A run starts no `OPTIMIZE` while
 /// one of these ids of its database runs (one that a killed maintain left: the engine goes on with it), and
 /// `bulk::cancel` cancels the ids of its database.

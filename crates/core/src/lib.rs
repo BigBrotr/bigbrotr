@@ -151,6 +151,13 @@ impl Access {
             Access::Auth => "auth",
         }
     }
+
+    pub fn of_login(with_login: bool) -> Access {
+        match with_login {
+            true => Access::Auth,
+            false => Access::Anon,
+        }
+    }
 }
 
 // docs/spec/collect.md#class.

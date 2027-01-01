@@ -157,21 +157,28 @@ fn at(ms: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap())
 }
 
-/// A stored event with the id 32 × `byte`, of 2020, that arrived in the insert day `ins`, with an epoch of its own, which
+/// A stored event with the id 32 × `byte`, of 2020, that arrived in the insert day `insert_day`, with an epoch of its own, which
 /// it returns; `tags` is a SQL expression.
-async fn event(db: &TempDb, byte: u8, kind: u16, ins: i64, tags: &str, content: &str) -> i64 {
+async fn event(
+    db: &TempDb,
+    byte: u8,
+    kind: u16,
+    insert_day: i64,
+    tags: &str,
+    content: &str,
+) -> i64 {
     let number = db
         .postgres()
         .query_one(
-            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+            "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) \
              SELECT greatest($1, 1 + max(epoch), 1 + (SELECT max(epoch) FROM open_epoch)), 'import:9', now(), \
                $2::bigint::integer, 1, 0 FROM batch RETURNING epoch",
-            &[&(ins * DAY), &ins],
+            &[&(insert_day * DAY), &insert_day],
         )
         .await
         .unwrap()
         .get(0);
-    body(db, byte, kind, (ins, number), tags, content, "full").await;
+    body(db, byte, kind, (insert_day, number), tags, content, "full").await;
     number
 }
 
@@ -180,7 +187,7 @@ async fn body(
     db: &TempDb,
     byte: u8,
     kind: u16,
-    (ins, epoch): (i64, i64),
+    (insert_day, epoch): (i64, i64),
     tags: &str,
     content: &str,
     level: &str,
@@ -201,21 +208,21 @@ async fn body(
     .await;
     run(
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT {kind}, unhex(repeat('ee', 32)), 1600000000, unhex(repeat('{byte:02x}', 32)), \
-               unhex(repeat('00', 64)), {tags}, ?, length(?), '{level}', {ins}"
+               unhex(repeat('00', 64)), {tags}, ?, length(?), '{level}', {insert_day}"
         ),
         &[content, content],
     )
     .await;
 }
 
-/// Each lane of collect has acknowledged an epoch of the insert day `ins`: the days before it are closed.
-async fn collected(db: &TempDb, ins: i64) {
+/// Each lane of collect has acknowledged an epoch of the insert day `insert_day`: the days before it are closed.
+async fn collected(db: &TempDb, insert_day: i64) {
     db.postgres()
         .batch_execute(&format!(
-            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({ins}, 'live', now(), {ins}, 0, 0), \
-             (1000000 + {ins}, 'bulk', now(), {ins}, 0, 0)"
+            "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES ({insert_day}, 'live', now(), {insert_day}, 0, 0), \
+             (1000000 + {insert_day}, 'bulk', now(), {insert_day}, 0, 0)"
         ))
         .await
         .unwrap();
@@ -238,7 +245,7 @@ async fn written_rows(db: &TempDb) -> String {
     db.postgres()
         .query_one(
             "SELECT concat((SELECT string_agg(concat(c.xmin, c::text), ';' ORDER BY url) FROM candidate AS c), '|', \
-               (SELECT string_agg(concat(r.xmin, r::text), ';' ORDER BY id) FROM relay AS r), '|', \
+               (SELECT string_agg(concat(r.xmin, r::text), ';' ORDER BY id) FROM relay_url AS r), '|', \
                (SELECT string_agg(concat(j.xmin, j::text), ';' ORDER BY id) FROM job AS j))",
             &[],
         )
@@ -298,12 +305,12 @@ async fn caps() {
     let db = TempDb::new().await;
     let many = "arrayMap(i -> ['r', concat('wss://h', toString(i), '.example.com')], range(10000))";
     event(&db, 0xa1, 10_002, TODAY, many, "").await;
-    let lists = async |first_id: u8, ins: i64| {
+    let lists = async |first_id: u8, insert_day: i64| {
         for k in 0..12 {
             let paths = format!(
                 "arrayMap(i -> ['r', concat('wss://one.example.net/', lower(hex(sipHash64({k}, i))))], range(95))"
             );
-            event(&db, first_id + k, 10_002, ins, &paths, "").await;
+            event(&db, first_id + k, 10_002, insert_day, &paths, "").await;
         }
     };
     lists(0x10, TODAY).await;
@@ -436,7 +443,7 @@ async fn the_cap_of_a_host_over_random_days() {
         for (rows, sql) in rows.iter().zip([
             "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status) \
              SELECT u, 'clearnet', d, s, d, 'waiting' FROM unnest($1::text[], $2::timestamptz[], $3::text[]) AS t (u, d, s)",
-            "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+            "INSERT INTO relay_url (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
              SELECT u, 1, 'clearnet', 'active', d, d, s FROM unnest($1::text[], $2::timestamptz[], $3::text[]) AS t (u, d, s)",
         ]) {
             let of: (Vec<&str>, Vec<SystemTime>, Vec<&str>) =
@@ -546,7 +553,7 @@ async fn cut_import_stops_no_pass() {
     db.postgres()
         .batch_execute(&format!(
             "INSERT INTO job (name, state) VALUES ('import:1', 'running'); \
-             INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'import:1', now(), {}, 1, 1); \
+             INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES (1, 'import:1', now(), {}, 1, 1); \
              INSERT INTO open_epoch (epoch, writer) VALUES (2, 'import:1')",
             TODAY - 2
         ))
@@ -582,7 +589,7 @@ async fn insert_day_position() {
     let store = db.store_as("census").await;
     let pg = db.postgres();
     pg.batch_execute(
-        "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+        "INSERT INTO relay_url (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
          VALUES ('import:old', 1, 'import', 'dormant', now(), now(), 'import:1')",
     )
     .await
@@ -634,7 +641,7 @@ async fn insert_day_position() {
     assert_eq!(row(&db, old).await, Some((first, next)));
     for (job, read) in [
         ("discover:event", epoch(last)),
-        ("discover:links", format!("{{\"ins\": {TODAY}}}")),
+        ("discover:links", format!("{{\"insert_day\": {TODAY}}}")),
     ] {
         assert_eq!(position(&db, job).await, Some((read, next)), "{job}");
     }
@@ -669,7 +676,7 @@ async fn insert_day_position() {
 
     let placeholder = pg
         .query_one(
-            "SELECT state, last_mentioned_at IS NULL FROM relay WHERE url = 'import:old'",
+            "SELECT state, last_mentioned_at IS NULL FROM relay_url WHERE url = 'import:old'",
             &[],
         )
         .await
@@ -690,7 +697,7 @@ async fn each_arrival_is_read_once() {
     let pg = db.postgres();
     let known = "wss://known.example.com";
     pg.batch_execute(&format!(
-        "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+        "INSERT INTO relay_url (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
          VALUES ('{known}', 1, 'clearnet', 'active', now(), now(), 'operator')"
     ))
     .await
@@ -728,14 +735,14 @@ async fn each_arrival_is_read_once() {
     let acknowledge = async |number: i64, lane: &str| {
         pg.batch_execute(&format!(
             "DELETE FROM open_epoch WHERE epoch = {number}; \
-             INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({number}, '{lane}', now(), {TODAY}, 1, 0)"
+             INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES ({number}, '{lane}', now(), {TODAY}, 1, 0)"
         ))
         .await
         .unwrap();
     };
     acknowledge(open, "bulk").await;
     let mentioned = async || -> String {
-        let sql = "SELECT concat(xmin, relay::text) FROM relay";
+        let sql = "SELECT concat(xmin, relay_url::text) FROM relay_url";
         pg.query_one(sql, &[]).await.unwrap().get(0)
     };
     let relay = mentioned().await;
@@ -804,7 +811,7 @@ async fn a_pass_goes_on_from_its_position() {
         pg.batch_execute(sql).await.unwrap();
     };
     empty(
-        "INSERT INTO derived (tbl, done_ins, state, updated) VALUES ('by_arrival', 0, 'rebuilding', now())",
+        "INSERT INTO derived (tbl, done_insert_day, state, updated) VALUES ('by_arrival', 0, 'rebuilding', now())",
     )
     .await;
     let report = written(&store, T0).await;
@@ -833,7 +840,7 @@ async fn a_pass_goes_on_from_its_position() {
 
 // Property: a pass reads each event that arrived, whatever its insert day: a richer body, which keeps the first insert day
 // of its id, and the body of a cut epoch that collect completed days later, with no `batch` row. Each counts once. Source
-// of truth: docs/spec/data.md#events (`ins`), docs/spec/flow.md#epoch-number, the events written here.
+// of truth: docs/spec/data.md#events (`insert_day`), docs/spec/flow.md#epoch-number, the events written here.
 #[tokio::test]
 async fn a_body_of_an_older_day_is_read() {
     let db = TempDb::new().await;
@@ -868,8 +875,8 @@ async fn a_body_with_no_url_is_not_missing() {
         (1, TODAY, map, "full", (1, 1)),
         (2, TODAY - 9, map, "full", (1, 1)),
     ];
-    for ((byte, ins, content, level, want), epoch) in bodies.into_iter().zip(1..) {
-        let number = (ins, i64::try_from(epoch).unwrap());
+    for ((byte, insert_day, content, level, want), epoch) in bodies.into_iter().zip(1..) {
+        let number = (insert_day, i64::try_from(epoch).unwrap());
         body(&db, byte, 3, number, "[]", content, level).await;
         let arrived = Arrived {
             days: (day, day),
@@ -939,7 +946,7 @@ struct Made {
     author: [u8; 32],
     created_at: u64,
     id: [u8; 32],
-    ins: i64,
+    insert_day: i64,
 }
 
 /// Writes `events` into `events`, every third one a second time as a poorer copy, and into `by_arrival`, each under a
@@ -959,12 +966,12 @@ async fn made(db: &TempDb, events: &[Made]) {
             let (author, id) = (hex(&e.author), hex(&e.id));
             let row = format!(
                 "({}, '{author}', {}, '{id}', {}, {n})",
-                e.kind, e.created_at, e.ins
+                e.kind, e.created_at, e.insert_day
             );
             (n % each == 0).then_some(row)
         });
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT k, unhex(a), t, unhex(i), unhex(repeat('00', 64)), [['r', url], ['d', url]], \
                concat('{{\"', url, '\":1}}'), 0, '{level}', d FROM \
              (SELECT *, concat('wss://n', toString(n), '.example.com') AS url FROM \
@@ -1039,7 +1046,7 @@ async fn each_event_is_in_one_read() {
                         .choose(&mut of)
                         .unwrap(),
                     id,
-                    ins: TODAY - *[0, 0, 0, 0, 1].choose(&mut of).unwrap(),
+                    insert_day: TODAY - *[0, 0, 0, 0, 1].choose(&mut of).unwrap(),
                 }
             })
             .collect();
@@ -1068,7 +1075,7 @@ async fn each_event_is_in_one_read() {
                 };
                 let mut want = BTreeSet::new();
                 for (n, e) in (0_u64..).zip(&events) {
-                    let is_new = epochs.map_or(e.ins == TODAY, |(after, _)| n >= after);
+                    let is_new = epochs.map_or(e.insert_day == TODAY, |(after, _)| n >= after);
                     if is_of(e.kind) && is_new {
                         want.insert(format!("wss://n{n}.example.com"));
                     }
@@ -1117,7 +1124,7 @@ async fn a_closed_day_is_read_once() {
     db.clickhouse().query(stop).execute().await.unwrap();
     for part in 0..2_u64 {
         let rows = format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT if(number < 50000, 7, intDiv(number - 50000, 500) * 600) AS kind, SHA256(toString(number % 5000)), \
                1600000000, SHA256(toString(number + {part} * {ROWS})), unhex(repeat('00', 64)), \
                if(number % 500 = 0, [['r', concat('wss://k', toString(kind), '.example.com')]], []), '', 0, 'full', {TODAY} \
@@ -1169,14 +1176,14 @@ async fn in_reads(store: &Store, ms: i64, size: u64) -> Result<Report, Error> {
     report
 }
 
-/// `n` events of kind 1 of one author in one second that arrived in the insert day `ins`, the ids from `first` on in
+/// `n` events of kind 1 of one author in one second that arrived in the insert day `insert_day`, the ids from `first` on in
 /// their order; each names `wss://n<n>.example.com`, and as text `more`, a SQL expression.
-async fn one_author(db: &TempDb, ins: i64, first: u32, n: u32, more: &str) {
+async fn one_author(db: &TempDb, insert_day: i64, first: u32, n: u32, more: &str) {
     let sql = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
          SELECT 1, unhex(repeat('9b', 32)), 1600000000, reverse(toFixedString(reinterpretAsString(toUInt32(number)), 32)), \
            unhex(repeat('00', 64)), [['r', concat('wss://n', toString(number), '.example.com')], ['e', '', {more}]], '', 0, \
-           'full', {ins} FROM numbers({first}, {n})"
+           'full', {insert_day} FROM numbers({first}, {n})"
     );
     db.clickhouse().query(&sql).execute().await.unwrap();
 }
@@ -1204,7 +1211,7 @@ async fn a_closed_day_goes_on_where_it_stopped() {
     let of = |range: std::ops::Range<u32>| urls(range.map(|n| format!("wss://n{n}.example.com")));
     assert_eq!(candidates(&db, "%").await, of(0..16));
     let place = async || -> (i64, i64, String) {
-        let sql = "SELECT (checkpoint->>'ins')::bigint, (checkpoint->'place'->>'kind')::bigint, \
+        let sql = "SELECT (checkpoint->>'insert_day')::bigint, (checkpoint->'place'->>'kind')::bigint, \
                      left(checkpoint->'place'->>'id', -2) FROM job WHERE name = 'discover:links'";
         let r = db.postgres().query_one(sql, &[]).await.unwrap();
         (r.get(0), r.get(1), r.get(2))
@@ -1235,12 +1242,12 @@ async fn a_closed_day_goes_on_where_it_stopped() {
     let mut want = of(0..41);
     want.remove("wss://n30.example.com");
     assert_eq!(candidates(&db, "%").await, want);
-    let done = (format!("{{\"ins\": {}}}", TODAY - 1), T0 + 2 * MIN);
+    let done = (format!("{{\"insert_day\": {}}}", TODAY - 1), T0 + 2 * MIN);
     assert_eq!(position(&db, "discover:links").await, Some(done.clone()));
 
     // The form with no place.
     let old = format!(
-        "UPDATE job SET checkpoint = '{{\"ins\": {}, \"at_ms\": 5}}' WHERE name = 'discover:links'",
+        "UPDATE job SET checkpoint = '{{\"insert_day\": {}, \"at_ms\": 5}}' WHERE name = 'discover:links'",
         TODAY - 2
     );
     pg.batch_execute(&old).await.unwrap();
@@ -1264,7 +1271,7 @@ async fn one_author_with_more_than_a_read_holds() {
         .await;
     collected(&db, TODAY).await;
     let sql = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
          SELECT 1066, unhex(repeat('9b', 32)), 1600000000, SHA256(toString(number)), unhex(repeat('00', 64)), \
            [['r', concat('wss://n', toString(number % 90), '.example.com')]], '', 0, 'lean', {} FROM numbers({EVENTS})",
         TODAY - 1
@@ -1379,7 +1386,7 @@ async fn what_does_not_fit_holds_nothing() {
     pg.batch_execute(
         "CREATE TABLE saved AS SELECT checkpoint FROM job WHERE name = 'discover:event'; \
          CREATE FUNCTION rebuild() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS 'BEGIN \
-           INSERT INTO derived (tbl, done_ins, state, updated) VALUES (''by_arrival'', 0, ''rebuilding'', now()); \
+           INSERT INTO derived (tbl, done_insert_day, state, updated) VALUES (''by_arrival'', 0, ''rebuilding'', now()); \
            RETURN NEW; END'; \
          CREATE TRIGGER rebuild BEFORE INSERT ON candidate FOR EACH ROW WHEN (NEW.url = 'wss://list.example.com') \
            EXECUTE FUNCTION rebuild()",
@@ -1430,7 +1437,7 @@ async fn a_slow_write_holds_no_read() {
              unhex('eeeeeeee') FROM numbers({events})"
         ),
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT 10002, unhex(repeat('ee', 32)), 1600000000, SHA256(toString(number)), unhex(repeat('00', 64)), \
                {many}, '', 0, 'full', {TODAY} FROM numbers({events})"
         ),
@@ -1489,7 +1496,7 @@ async fn a_rebuild_beside_a_pass_moves_no_position() {
     let second = event(&db, 2, 10_002, TODAY, &list("b"), "").await;
     pg.batch_execute(
         "CREATE FUNCTION rebuild() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS 'BEGIN \
-           INSERT INTO derived (tbl, done_ins, state, updated) VALUES (''by_arrival'', 0, ''rebuilding'', now()); \
+           INSERT INTO derived (tbl, done_insert_day, state, updated) VALUES (''by_arrival'', 0, ''rebuilding'', now()); \
            RETURN NEW; END'; \
          CREATE TRIGGER rebuild BEFORE INSERT ON candidate FOR EACH ROW EXECUTE FUNCTION rebuild()",
     )
@@ -1594,13 +1601,13 @@ async fn a_mention_after_an_alias_test_is_written() {
     let pg = db.postgres();
     let url = "wss://known.example.com";
     pg.batch_execute(&format!(
-        "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+        "INSERT INTO relay_url (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
          VALUES ('{url}', 1, 'clearnet', 'active', now(), now(), 'operator')"
     ))
     .await
     .unwrap();
     let mentioned = async || -> i64 {
-        let sql = "SELECT (extract(epoch FROM last_mentioned_at) * 1000)::bigint FROM relay";
+        let sql = "SELECT (extract(epoch FROM last_mentioned_at) * 1000)::bigint FROM relay_url";
         pg.query_one(sql, &[]).await.unwrap().get(0)
     };
     let list = format!("[['r', '{url}']]");
@@ -1609,7 +1616,7 @@ async fn a_mention_after_an_alias_test_is_written() {
     {
         if let Some(minute) = tested {
             let tested = at(T0 + minute * MIN);
-            pg.execute("UPDATE relay SET alias_at = $1", &[&tested])
+            pg.execute("UPDATE relay_url SET alias_at = $1", &[&tested])
                 .await
                 .unwrap();
         }
@@ -1626,12 +1633,12 @@ async fn a_mention_after_an_alias_test_is_written() {
 async fn since_reads_a_day_at_a_time() {
     let db = TempDb::new().await;
     let store = db.store_as("census").await;
-    for ins in [TODAY - 1, TODAY] {
+    for insert_day in [TODAY - 1, TODAY] {
         let lists = format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-             SELECT 10002, unhex(repeat('ee', 32)), 1600000000, SHA256(toString(number + {ins} * 1000)), \
-               unhex(repeat('00', 64)), arrayMap(i -> ['r', concat('{ins}-', toString(100 * number + i))], range(100)), \
-               '', 0, 'full', {ins} FROM numbers(300)"
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+             SELECT 10002, unhex(repeat('ee', 32)), 1600000000, SHA256(toString(number + {insert_day} * 1000)), \
+               unhex(repeat('00', 64)), arrayMap(i -> ['r', concat('{insert_day}-', toString(100 * number + i))], range(100)), \
+               '', 0, 'full', {insert_day} FROM numbers(300)"
         );
         db.clickhouse().query(&lists).execute().await.unwrap();
     }
@@ -1706,7 +1713,7 @@ async fn register(db: &TempDb, net: &Handle, i: usize, hosts: &mut Fixed) -> Rel
     db.postgres()
         .query_one(
             "WITH h AS (INSERT INTO host (name, network) VALUES ($1, 'clearnet') RETURNING id) \
-             INSERT INTO relay (url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
+             INSERT INTO relay_url (url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
              SELECT $2, 1, id, 'clearnet', 'active', now(), now(), 'operator' FROM h RETURNING id",
             &[&name, &url.as_str()],
         )
@@ -1720,7 +1727,7 @@ async fn day(db: &TempDb, url: &RelayUrl) -> Option<(usize, Option<String>)> {
     let row = db
         .postgres()
         .query_opt(
-            "SELECT s.requests_day::bigint, s.refusals_day::text FROM relay_status s JOIN relay r ON r.id = s.relay \
+            "SELECT s.requests_day::bigint, s.refusals_day::text FROM relay_status s JOIN relay_url r ON r.id = s.relay_url_id \
              WHERE r.url = $1",
             &[&url.as_str()],
         )
@@ -1781,7 +1788,7 @@ async fn own_subscription() {
     // Relays 0 to 3 have no answered check; relay 24, with the most, is not in the list.
     db.clickhouse()
         .query(
-            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) \
+            "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status) \
              SELECT 'read', 1, number + 1, fromUnixTimestamp64Milli(?), arrayJoin(range(1, 2 + number)), 1, 1, 'ok' \
              FROM numbers(4, 21)",
         )
@@ -1799,7 +1806,7 @@ async fn own_subscription() {
                  VALUES ({doc}, 'body {i}', now64(3), '{facts}', 1)"
             ),
             format!(
-                "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, doc, doc_norm) \
+                "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status, doc, doc_norm) \
                  SELECT 'nip11', {0}, {0}, fromUnixTimestamp64Milli({1}), 1, 1, 1, 'ok', {doc}, {doc}",
                 i + 1,
                 T0 - DAY
@@ -1912,7 +1919,7 @@ async fn a_refused_write_loses_nothing_that_was_heard() {
     let listed = vec![register(&db, &net, 0, &mut hosts).await];
     db.clickhouse()
         .query(
-            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) \
+            "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status) \
              VALUES ('read', 1, 1, fromUnixTimestamp64Milli(?), 1, 1, 1, 'ok')",
         )
         .bind(T0 - DAY)
@@ -2110,7 +2117,7 @@ async fn a_redirect_with_no_room_waits_for_the_next_pass() {
         .postgres()
         .query_one(
             "WITH h AS (INSERT INTO host (name, network) VALUES ('busy.test', 'clearnet') RETURNING id) \
-             INSERT INTO relay (url, norm_version, host, network, state, state_at, discovered_at, discovered_source, \
+             INSERT INTO relay_url (url, norm_version, host, network, state, state_at, discovered_at, discovered_source, \
                recheck_at) \
              SELECT $1, 1, id, 'clearnet', 'dormant', now(), now(), 'operator', $2 FROM h RETURNING id",
             &[&format!("ws://busy.test:{}", addr.port()), &at(T0 + DAY)],

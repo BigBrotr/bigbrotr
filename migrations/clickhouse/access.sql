@@ -1,10 +1,10 @@
 -- Who reads and writes what in ClickHouse, and how much of the machine (docs/spec/data.md#access-file): the CPU workloads,
--- the settings profiles, the SQL users with their grants, and the row policies.
+-- the settings profiles, and the SQL users with their grants.
 -- They are in no table and in no data folder: config env writes this file into the configuration of ClickHouse, which
 -- runs it at each start, before it answers anybody. So a start always ends with exactly these rights, whatever a power
 -- loss did to the disk, and a right that this file takes away is gone at the next start.
 -- config env fills in what is in {}: {ch_collect} and the like are the SHA-256 of the passwords in secrets/, the numbers
--- those of the machine (docs/spec/flow.md#reader-limits), {restricted_kinds} the hidden kinds of this build.
+-- those of the machine (docs/spec/flow.md#reader-limits).
 -- A test database runs the same statements with its own name for bigbrotr and with users and profiles of its own
 -- (docs/spec/code.md#users-of-a-pair).
 
@@ -62,13 +62,13 @@ GRANT SELECT(name, value, remote) ON system.errors TO collect;
 -- Whether the relay map is loaded, and the error of its load (docs/spec/data.md#map-load). system.dictionaries shows a
 -- dictionary only to a user with a right on it, and the smallest one gives no value of the map and no reload.
 GRANT SELECT(database, name, status, last_exception) ON system.dictionaries TO collect;
-GRANT SHOW DICTIONARIES ON bigbrotr.canon TO collect;
+GRANT SHOW DICTIONARIES ON bigbrotr.relay_of_url_now TO collect;
 
 -- census reads the database and inserts only into its own tables and the copies; never into events,
--- presence_changes or readings.
+-- copy_changes or readings.
 CREATE USER census IDENTIFIED WITH sha256_hash BY '{ch_census}' SETTINGS use_statistics = 0;
 GRANT SELECT ON bigbrotr.*,
-    INSERT ON bigbrotr.rounds, INSERT ON bigbrotr.checks, INSERT ON bigbrotr.relay_latest, INSERT ON bigbrotr.relays,
+    INSERT ON bigbrotr.rounds, INSERT ON bigbrotr.checks, INSERT ON bigbrotr.relay_latest, INSERT ON bigbrotr.relay_urls,
     INSERT ON bigbrotr.hosts, INSERT ON bigbrotr.relay_state_log, INSERT ON bigbrotr.docs, INSERT ON bigbrotr.certs,
     INSERT ON bigbrotr.ip_info, INSERT ON bigbrotr.alias_tests
   TO census;
@@ -114,7 +114,7 @@ CREATE USER reader IDENTIFIED WITH sha256_hash BY '{ch_reader}' SETTINGS PROFILE
 
 -- The raw tables, the views, the relay map that every view applies (docs/spec/data.md#canonical), and the build of these
 -- rights. Never *.*.
-GRANT SELECT ON bigbrotr.*, SELECT ON bb.*, dictGet ON bigbrotr.canon, SELECT ON system.macros,
+GRANT SELECT ON bigbrotr.*, SELECT ON bb.*, dictGet ON bigbrotr.relay_of_url_now, SELECT ON system.macros,
     SELECT(name, type) ON system.user_directories
   TO reader;
 
@@ -155,37 +155,21 @@ CREATE SETTINGS PROFILE bb_public SETTINGS
     workload = 'reads_public' CONST;
 CREATE USER reader_public IDENTIFIED WITH sha256_hash BY '{ch_reader_public}' SETTINGS PROFILE 'bb_public';
 
--- The events of the restricted kinds are not for a reader without a token (docs/spec/security.md#public-mode). The engine
--- adds the condition to each read of this user, also through a view, so no route can forget it. A user with no policy
--- reads every row. {restricted_kinds} is the list of the binary, the one of docs/spec/collect.md#restricted. A granted
--- table with a kind beside an id or an author belongs here: the test schema::public::policy_on_each_table reads the columns.
-CREATE ROW POLICY restricted ON
-    bigbrotr.events, bigbrotr.presence_changes, bigbrotr.by_time, bigbrotr.by_arrival, bigbrotr.current, bigbrotr.list_span
-  USING kind NOT IN ({restricted_kinds}) TO reader_public;
-
--- The tables whose key starts with an id or a person: the hidden rows are a partition, so that the rows of a read do not
--- tell that the id is there, or how many this person has (docs/spec/api.md#restricted-cost).
-CREATE ROW POLICY restricted ON
-    bigbrotr.id_index, bigbrotr.tags, bigbrotr.by_author, bigbrotr.author_kind
-  USING restricted = 0 TO reader_public;
-
 -- What an answer to an anonymous request reads, by name: the tables and views of the statements of the core, and what
 -- stands behind such a view (docs/spec/security.md#public-mode). A view with parameters goes into a statement as its
--- text, so only what stands behind it is here. Every other table is closed: those that a job makes beside a table
--- (`<table>_next`, `<table>_slice`, `<table>_part`) too, where no policy holds, because a policy goes by the name of its
--- table. The test schema::public::the_grants_are_what_an_answer_reads compares the list with the statements.
-GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.presence_changes, SELECT ON bigbrotr.readings,
-    SELECT ON bigbrotr.read_pieces, SELECT ON bb.reading, SELECT ON bigbrotr.relays, SELECT ON bigbrotr.config_log,
+-- text, so only what stands behind it is here. Every other table is closed. The test schema::public::the_grants_are_what_an_answer_reads compares the list with the statements.
+GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.copy_changes, SELECT ON bigbrotr.readings,
+    SELECT ON bigbrotr.read_pieces, SELECT ON bb.readings, SELECT ON bigbrotr.relay_urls, SELECT ON bigbrotr.config_log,
     SELECT ON bigbrotr.id_index, SELECT ON bigbrotr.tags, SELECT ON bigbrotr.by_time, SELECT ON bigbrotr.by_author,
-    SELECT ON bigbrotr.by_arrival, SELECT ON bigbrotr.relay_canon, SELECT ON bigbrotr.prune_log,
+    SELECT ON bigbrotr.by_arrival, SELECT ON bigbrotr.relay_of_url, SELECT ON bigbrotr.prune_log,
     SELECT ON bigbrotr.imports, SELECT ON bigbrotr.derived_state, SELECT ON bigbrotr.relay_state_log,
     SELECT ON bigbrotr.rounds, SELECT ON bigbrotr.checks, SELECT ON bigbrotr.docs, SELECT ON bigbrotr.certs,
-    SELECT ON bigbrotr.ip_info, SELECT ON bigbrotr.relay_latest, SELECT ON bigbrotr.relay_health_day,
+    SELECT ON bigbrotr.ip_info, SELECT ON bigbrotr.relay_health_day,
     SELECT ON bigbrotr.author_kind, SELECT ON bigbrotr.current, SELECT ON bigbrotr.deletion,
     SELECT ON bigbrotr.list_span, SELECT ON bigbrotr.write_relay_span, SELECT ON bigbrotr.kinds,
     SELECT ON bigbrotr.author_counts, SELECT ON bigbrotr.rank_runs, SELECT ON bigbrotr.rank,
-    SELECT ON bigbrotr.relay_list, SELECT ON bigbrotr.one_time_kinds, SELECT ON bb.event,
-    SELECT ON bigbrotr.nip11_facts, SELECT ON bigbrotr.stored_facts, SELECT ON bigbrotr.off_days,
+    SELECT ON bigbrotr.relay_list, SELECT ON bigbrotr.one_time_kinds, SELECT ON bb.events,
+    SELECT ON bigbrotr.stored_facts, SELECT ON bigbrotr.off_days,
     SELECT ON bigbrotr.relay_names, SELECT ON bigbrotr.check_day, SELECT ON bigbrotr.hosts
   TO reader_public;
-GRANT dictGet ON bigbrotr.canon TO reader_public;
+GRANT dictGet ON bigbrotr.relay_of_url_now TO reader_public;

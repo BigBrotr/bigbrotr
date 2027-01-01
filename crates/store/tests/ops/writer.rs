@@ -31,14 +31,14 @@ type Row = (String, String, String, bool, u16, u8);
 
 async fn rows(db: &TempDb, e: &Event, from: &str) -> Vec<Row> {
     let sql = format!(
-        "SELECT toString(level), content, arrayStringConcat(arrayMap(t -> t[1], tags), ' '), sig != toFixedString('', 64), ins, lowered \
+        "SELECT toString(level), content, arrayStringConcat(arrayMap(t -> t[1], tags), ' '), sig != toFixedString('', 64), insert_day, lowered \
          FROM {from} WHERE id = unhex(?) ORDER BY ALL"
     );
     let query = db.clickhouse().query(&sql).bind(hex::encode(e.id.0));
     query.fetch_all().await.unwrap()
 }
 
-fn lowered(level: &str, ins: u16) -> Row {
+fn lowered(level: &str, insert_day: u16) -> Row {
     let (tags, sig) = match level {
         "meta" => ("d expiration", false),
         _ => ("d expiration t", true),
@@ -48,7 +48,7 @@ fn lowered(level: &str, ins: u16) -> Row {
         String::new(),
         tags.to_owned(),
         sig,
-        ins,
+        insert_day,
         1,
     )
 }
@@ -111,7 +111,7 @@ async fn lowered_row_wins() {
     assert_eq!(tags, [(hex::encode(&new.id.0[..4]), 2)]);
     let copies: u64 = db
         .clickhouse()
-        .query("SELECT uniqExact(id) FROM presence_changes")
+        .query("SELECT uniqExact(id) FROM copy_changes")
         .fetch_one()
         .await
         .unwrap();

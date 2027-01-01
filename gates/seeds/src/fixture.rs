@@ -110,7 +110,7 @@ async fn record(ch: &Client) -> Result<Record, String> {
     let at = |s: u64| format!("toDateTime64({s}, 3, 'UTC')");
 
     exec(format!(
-        "INSERT INTO relays (id, url, network, host, norm_version, secret_path, discovered_at, discovered_source) VALUES {}",
+        "INSERT INTO relay_urls (id, url, network, host, norm_version, secret_path, discovered_at, discovered_source) VALUES {}",
         RELAYS
             .iter()
             .map(|(id, url, host, secret)| format!("({id}, '{url}', 'clearnet', {host}, 1, {secret}, {}, 'operator')", at(f - day)))
@@ -133,7 +133,7 @@ async fn record(ch: &Client) -> Result<Record, String> {
         at(f - 3600)
     ));
     exec(format!(
-        "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, alias_of, reason, round) VALUES {}",
+        "INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, round_outcome, alias_of, reason, round) VALUES {}",
         log.join(", ")
     ))
     .await?;
@@ -278,7 +278,7 @@ async fn record(ch: &Client) -> Result<Record, String> {
         check(&mut checks, "open", 2, 0, 128, "fail", "timeout", "NULL");
     }
     exec(format!(
-        "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, reason, http_status, auth_challenge) VALUES {}",
+        "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, method, status, reason, http_status, auth_challenge) VALUES {}",
         checks.join(", ")
     ))
     .await?;
@@ -500,9 +500,9 @@ async fn record(ch: &Client) -> Result<Record, String> {
     // One event of the groups app and other, with no sighting.
     events.push(ev(30078, pk(1), f - 30 * day, hx(0x14, 1), &[&["d", "x"]]));
     events.push(ev(30023, pk(1), f - 30 * day, hx(0x14, 2), &[&["d", "y"]]));
-    let ins = t / day;
+    let insert_day = t / day;
     exec(format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES {}",
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
         events
             .iter()
             .map(|e| {
@@ -512,7 +512,7 @@ async fn record(ch: &Client) -> Result<Record, String> {
                     .map(|t| format!("[{}]", t.iter().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(",")))
                     .collect();
                 format!(
-                    "({}, unhex('{}'), {}, unhex('{}'), unhex(repeat('00', 64)), [{}], 'text of the event', 17, 'full', {ins})",
+                    "({}, unhex('{}'), {}, unhex('{}'), unhex(repeat('00', 64)), [{}], 'text of the event', 17, 'full', {insert_day})",
                     e.kind, e.pubkey, e.created_at, e.id, tags.join(",")
                 )
             })
@@ -552,7 +552,7 @@ async fn record(ch: &Client) -> Result<Record, String> {
     let mut rows = Vec::new();
     let mut sighting = |relay: u32, e: &Event, first_seen: u64, method: &str| {
         rows.push(format!(
-            "({}, unhex('{}'), {relay}, '{method}', 0, {}, {ins}, {})",
+            "({}, unhex('{}'), {relay}, '{method}', 0, {}, {insert_day}, {})",
             e.created_at,
             e.id,
             at(first_seen),
@@ -584,7 +584,7 @@ async fn record(ch: &Client) -> Result<Record, String> {
     // The 10002 of P11 that does not compete arrived three days before the window.
     sighting(4, by_id[hx(0x22, 11).as_str()], f - 3 * day, "live");
     exec(format!(
-        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES {}",
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, insert_day, kind) VALUES {}",
         rows.join(", ")
     ))
     .await?;
@@ -891,7 +891,7 @@ async fn grows(
     let more = async {
         for n in 0u64.. {
             let insert = ch.query(&format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                  SELECT 1, unhex(repeat('bb', 32)), 1000000000 + {n}, unhex(leftPad(hex({n} * 100 + number), 64, '0')), \
                         unhex(repeat('00', 64)), [], 'more', 4, 'full', 11000 FROM numbers(100)"
             ));

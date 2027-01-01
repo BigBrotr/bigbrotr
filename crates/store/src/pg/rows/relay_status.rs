@@ -278,13 +278,13 @@ fn upsert_sql() -> &'static str {
         // ones are left out before the insert, whose conflict would lock each of them, a write of its own. In the order
         // of the relays, so two statements over many rows never wait for each other (`pause_host`).
         format!(
-            "INSERT INTO relay_status AS s (relay, at, {columns}, day, requests_day, refusals_day) \
-             SELECT t.relay, t.at, {new}, DATE '1970-01-01' + t.day, coalesce(t.requests, 0), t.refusals::jsonb \
-             FROM unnest({bound}) AS t (at, relay, {columns}, day, requests, refusals) \
-             LEFT JOIN relay_status o ON o.relay = t.relay \
-             WHERE o.relay IS NULL OR t.day IS NOT NULL OR ({old}) IS DISTINCT FROM ({new}) \
-             ORDER BY t.relay \
-             ON CONFLICT (relay) DO UPDATE SET at = EXCLUDED.at, {set}, {ADD_DAY}",
+            "INSERT INTO relay_status AS s (relay_url_id, at, {columns}, day, requests_day, refusals_day) \
+             SELECT t.relay_url_id, t.at, {new}, DATE '1970-01-01' + t.day, coalesce(t.requests, 0), t.refusals::jsonb \
+             FROM unnest({bound}) AS t (at, relay_url_id, {columns}, day, requests, refusals) \
+             LEFT JOIN relay_status o ON o.relay_url_id = t.relay_url_id \
+             WHERE o.relay_url_id IS NULL OR t.day IS NOT NULL OR ({old}) IS DISTINCT FROM ({new}) \
+             ORDER BY t.relay_url_id \
+             ON CONFLICT (relay_url_id) DO UPDATE SET at = EXCLUDED.at, {set}, {ADD_DAY}",
             columns = each(&|c, _| c.to_owned()),
             new = each(&|c, ty| match ty {
                 "jsonb" => format!("t.{c}::jsonb"),
@@ -383,11 +383,11 @@ pub async fn add_asked(
     let refused: Vec<Option<String>> = counts.iter().copied().map(refusals).collect();
     c.execute(
         &format!(
-            "INSERT INTO relay_status AS s (relay, at, socket, attempts, day, requests_day, refusals_day) \
-             SELECT relay, $1, $2, 0, DATE '1970-01-01' + day, requests, refusals::jsonb \
+            "INSERT INTO relay_status AS s (relay_url_id, at, socket, attempts, day, requests_day, refusals_day) \
+             SELECT relay_url_id, $1, $2, 0, DATE '1970-01-01' + day, requests, refusals::jsonb \
              FROM unnest($3::bigint[], $4::integer[], $5::integer[], $6::text[]) \
-               AS t (relay, day, requests, refusals) ORDER BY relay \
-             ON CONFLICT (relay) DO UPDATE SET {ADD_DAY}"
+               AS t (relay_url_id, day, requests, refusals) ORDER BY relay_url_id \
+             ON CONFLICT (relay_url_id) DO UPDATE SET {ADD_DAY}"
         ),
         &[&at, &NEW_SOCKET.as_str(), &relays, &days, &sent, &refused],
     )
@@ -437,11 +437,11 @@ pub struct Listed {
 fn select_sql(filter: &str) -> String {
     let tick: Vec<String> = TICK.iter().map(|(c, _)| format!("s.{c}")).collect();
     format!(
-        "SELECT s.relay, r.url, s.at, s.refused_until, s.refused_wait, s.conns_full, h.conns_full, \
+        "SELECT s.relay_url_id, r.url, s.at, s.refused_until, s.refused_wait, s.conns_full, h.conns_full, \
            s.day - DATE '1970-01-01', s.conns_day, s.requests_day, s.refusals_day, \
            s.refused_since, s.refused_daily, {} \
-         FROM relay r LEFT JOIN relay_status s ON s.relay = r.id LEFT JOIN host h ON h.id = r.host {filter} \
-         ORDER BY s.relay",
+         FROM relay_url r LEFT JOIN relay_status s ON s.relay_url_id = r.id LEFT JOIN host h ON h.id = r.host {filter} \
+         ORDER BY s.relay_url_id",
         tick.join(", ")
     )
 }
@@ -565,7 +565,7 @@ pub async fn histories(c: &impl GenericClient, now_ms: i64) -> Result<Histories,
         now: asking(c, now_ms).await?,
         ..Histories::default()
     };
-    let sql = "SELECT relay, history FROM relay_status WHERE history IS NOT NULL";
+    let sql = "SELECT relay_url_id, history FROM relay_status WHERE history IS NOT NULL";
     for r in &c.query(sql, &[]).await.map_err(pg_error(at))? {
         let relay: i32 = get(r, 0, at)?;
         if let (Ok(relay), Some(state)) = (u32::try_from(relay), history(get(r, 1, at)?)) {
@@ -579,7 +579,7 @@ pub async fn histories(c: &impl GenericClient, now_ms: i64) -> Result<Histories,
 pub async fn read(c: &impl GenericClient, relay: i32) -> Result<Option<RelayStatus>, Error> {
     let at = "read a relay status row";
     let row = c
-        .query_opt(select_sql("WHERE s.relay = $1").as_str(), &[&relay])
+        .query_opt(select_sql("WHERE s.relay_url_id = $1").as_str(), &[&relay])
         .await
         .map_err(pg_error(at))?;
     row.map(|r| decode(&r, at).map(|l| l.row)).transpose()
@@ -626,7 +626,7 @@ async fn of_relay(
 pub async fn list(c: &impl GenericClient) -> Result<Vec<Listed>, Error> {
     let at = "read the relay status rows";
     let rows = c
-        .query(select_sql("WHERE s.relay IS NOT NULL").as_str(), &[])
+        .query(select_sql("WHERE s.relay_url_id IS NOT NULL").as_str(), &[])
         .await
         .map_err(pg_error(at))?;
     rows.iter().map(|r| decode(r, at)).collect()
@@ -635,7 +635,7 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<Listed>, Error> {
 /// The relays whose row has the socket state `connected`.
 pub async fn connected(c: &impl GenericClient) -> Result<HashSet<RelayId>, Error> {
     let step = "read the relays with a live socket";
-    let sql = "SELECT relay FROM relay_status WHERE socket = 'connected'";
+    let sql = "SELECT relay_url_id FROM relay_status WHERE socket = 'connected'";
     let rows = c.query(sql, &[]).await.map_err(pg_error(step))?;
     let ids = rows.iter().map(|r| get::<i32>(r, 0, step));
     ids.filter_map(|id| id.map(|id| u32::try_from(id).ok().map(RelayId)).transpose())
@@ -647,7 +647,7 @@ pub async fn connected(c: &impl GenericClient) -> Result<HashSet<RelayId>, Error
 /// one asks.
 pub async fn of_rules(c: &impl GenericClient, at: SystemTime) -> Result<Vec<Listed>, Error> {
     let step = "read the relay status rows of the alert rules";
-    let filter = "WHERE s.relay IS NOT NULL \
+    let filter = "WHERE s.relay_url_id IS NOT NULL \
                     AND (r.state = 'active' OR s.day = ($1::timestamptz AT TIME ZONE 'UTC')::date)";
     c.query(select_sql(filter).as_str(), &[&at])
         .await
@@ -687,9 +687,9 @@ pub async fn read_host(
                coalesce(sum(s.requests_day) FILTER (WHERE s.day = ($2::timestamptz AT TIME ZONE 'UTC')::date), 0)::bigint, \
                coalesce(sum(f.n) FILTER (WHERE s.day = ($2::timestamptz AT TIME ZONE 'UTC')::date), 0)::bigint, \
                count(*) FILTER (WHERE s.socket = 'connected') \
-             FROM relay_status s JOIN relay ON relay.id = s.relay \
+             FROM relay_status s JOIN relay_url ON relay_url.id = s.relay_url_id \
              LEFT JOIN LATERAL (SELECT sum(value::bigint) AS n FROM jsonb_each_text(s.refusals_day)) f ON true \
-             WHERE relay.host = $1",
+             WHERE relay_url.host = $1",
             &[&host, &at],
         )
         .await
@@ -738,9 +738,9 @@ async fn pause(
 ) -> Result<u64, Error> {
     c.execute(
         &format!(
-            "INSERT INTO relay_status AS s (relay, at, socket, attempts, refused_until, refused_wait, refused_daily) \
-             SELECT id, $2, $5, 0, $3, $4, $6 FROM relay WHERE host = $1 ORDER BY id \
-             ON CONFLICT (relay) DO UPDATE SET \
+            "INSERT INTO relay_status AS s (relay_url_id, at, socket, attempts, refused_until, refused_wait, refused_daily) \
+             SELECT id, $2, $5, 0, $3, $4, $6 FROM relay_url WHERE host = $1 ORDER BY id \
+             ON CONFLICT (relay_url_id) DO UPDATE SET \
                refused_until = greatest(s.refused_until, EXCLUDED.refused_until), refused_wait = {wait_sql}, \
                refused_daily = {daily_sql}"
         ),
@@ -774,10 +774,10 @@ pub async fn pause_403(c: &impl GenericClient, host: i32, at: SystemTime) -> Res
 pub async fn end_403(c: &impl GenericClient, host: i32, at: SystemTime) -> Result<u64, Error> {
     c.execute(
         "WITH held AS ( \
-           SELECT s.relay FROM relay_status s JOIN relay r ON r.id = s.relay \
-           WHERE r.host = $1 AND s.refused_daily AND s.refused_until <= $2 ORDER BY s.relay FOR UPDATE OF s) \
+           SELECT s.relay_url_id FROM relay_status s JOIN relay_url r ON r.id = s.relay_url_id \
+           WHERE r.host = $1 AND s.refused_daily AND s.refused_until <= $2 ORDER BY s.relay_url_id FOR UPDATE OF s) \
          UPDATE relay_status s SET refused_until = NULL, refused_wait = NULL, refused_daily = false FROM held \
-         WHERE s.relay = held.relay",
+         WHERE s.relay_url_id = held.relay_url_id",
         &[&host, &until_403(at)],
     )
     .await
@@ -797,15 +797,15 @@ pub async fn refused_since(
     match since {
         Some(since) => {
             c.execute(
-                "INSERT INTO relay_status AS s (relay, at, socket, attempts, refused_since) VALUES ($1, $2, $3, 0, $2) \
-                 ON CONFLICT (relay) DO UPDATE SET refused_since = EXCLUDED.refused_since",
+                "INSERT INTO relay_status AS s (relay_url_id, at, socket, attempts, refused_since) VALUES ($1, $2, $3, 0, $2) \
+                 ON CONFLICT (relay_url_id) DO UPDATE SET refused_since = EXCLUDED.refused_since",
                 &[&relay, &since, &NEW_SOCKET.as_str()],
             )
             .await
         }
         None => {
             c.execute(
-                "UPDATE relay_status SET refused_since = NULL WHERE relay = $1",
+                "UPDATE relay_status SET refused_since = NULL WHERE relay_url_id = $1",
                 &[&relay],
             )
             .await
@@ -835,10 +835,10 @@ pub async fn count_connection(
     c.execute(
         &format!(
             "WITH of_host AS (UPDATE host SET conns_full = {of_host} \
-               WHERE id = (SELECT host FROM relay WHERE id = $1)) \
-             INSERT INTO relay_status AS s (relay, at, socket, attempts, conns_full, day, conns_day) \
+               WHERE id = (SELECT host FROM relay_url WHERE id = $1)) \
+             INSERT INTO relay_status AS s (relay_url_id, at, socket, attempts, conns_full, day, conns_day) \
              VALUES ($1, $2, $3, 0, {first}, ($2::timestamptz AT TIME ZONE 'UTC')::date, 1) \
-             ON CONFLICT (relay) DO UPDATE SET conns_full = {of_relay}, {ADD_DAY}"
+             ON CONFLICT (relay_url_id) DO UPDATE SET conns_full = {of_relay}, {ADD_DAY}"
         ),
         &[&relay, &at, &NEW_SOCKET.as_str()],
     )
@@ -854,8 +854,8 @@ pub async fn give_back(c: &impl GenericClient, relay: i32) -> Result<(), Error> 
     c.execute(
         &format!(
             "WITH of_host AS (UPDATE host SET conns_full = conns_full - interval '{of_host} ms' \
-               WHERE id = (SELECT host FROM relay WHERE id = $1)) \
-             UPDATE relay_status SET conns_full = conns_full - interval '{of_relay} ms' WHERE relay = $1"
+               WHERE id = (SELECT host FROM relay_url WHERE id = $1)) \
+             UPDATE relay_status SET conns_full = conns_full - interval '{of_relay} ms' WHERE relay_url_id = $1"
         ),
         &[&relay],
     )

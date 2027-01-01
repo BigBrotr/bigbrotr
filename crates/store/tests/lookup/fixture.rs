@@ -37,7 +37,7 @@ pub(crate) struct Ev {
     pub(crate) kind: u16,
     pub(crate) created_at: u64,
     pub(crate) level: &'static str,
-    pub(crate) ins: u16,
+    pub(crate) insert_day: u16,
     pub(crate) tags: Vec<Vec<String>>,
     pub(crate) content: String,
 }
@@ -50,7 +50,7 @@ impl Ev {
             kind,
             created_at,
             level: "full",
-            ins: INS,
+            insert_day: INS,
             tags: Vec::new(),
             content: "text".to_owned(),
         }
@@ -97,8 +97,10 @@ impl Sg {
 #[derive(Clone, Debug)]
 pub(crate) struct Rd {
     pub(crate) relay: u32,
-    pub(crate) method: &'static str,
-    pub(crate) access: &'static str,
+    pub(crate) looks_at: &'static str,
+    pub(crate) with_login: bool,
+    /// The ids that the relay listed; `None`: it gave no list.
+    pub(crate) listed: Option<u32>,
     /// The runs of the kinds that were asked.
     pub(crate) kinds: Vec<(u16, u16)>,
     pub(crate) t_from: u64,
@@ -116,11 +118,12 @@ pub(crate) struct Rd {
 
 impl Rd {
     /// One of an hour that asked every kind of `[t_from, t_to)` and got through.
-    pub(crate) fn ok(relay: u32, method: &'static str, t_from: u64, t_to: u64, ended: i64) -> Rd {
+    pub(crate) fn ok(relay: u32, t_from: u64, t_to: u64, ended: i64) -> Rd {
         Rd {
             relay,
-            method,
-            access: "anon",
+            looks_at: "past",
+            with_login: false,
+            listed: None,
             kinds: vec![(0, u16::MAX)],
             t_from,
             t_to,
@@ -139,8 +142,9 @@ impl Rd {
     /// One of live.
     pub(crate) fn live(relay: u32, started: i64, ended: i64) -> Rd {
         Rd {
+            looks_at: "live",
             started,
-            ..Rd::ok(relay, "live", 0, 0, ended)
+            ..Rd::ok(relay, 0, 0, ended)
         }
     }
 
@@ -173,11 +177,11 @@ fn insert_readings(all: &[Rd]) -> String {
             n => format!("map('kind', {n})"),
         };
         format!(
-            "({}, {}, '{}', '{}', [{}], {}, {}, {}, {}, '{}', '{}', {}, {}, {rejected}, {}, {})",
+            "({}, {}, '{}', {}, [{}], {}, {}, {}, {}, '{}', '{}', {}, {}, {rejected}, {}, {}, {})",
             r.relay,
             ms(r.started),
-            r.method,
-            r.access,
+            r.looks_at,
+            r.with_login,
             kinds.join(", "),
             r.t_from,
             r.t_to,
@@ -188,13 +192,14 @@ fn insert_readings(all: &[Rd]) -> String {
             r.received,
             r.compared,
             r.unserved,
+            r.listed.map_or("NULL".to_owned(), |n| n.to_string()),
             day(r.ended)
         )
     };
     let rows: Vec<String> = all.iter().map(row).collect();
     format!(
-        "INSERT INTO readings (relay, started_at, method, access, kinds, t_from, t_to, reached, ended_at, outcome, \
-         reason, received, compared, rejected, unserved, insert_day) VALUES {}",
+        "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome, \
+         reason, events_received, copies_compared, events_rejected, ids_not_given, listed, insert_day) VALUES {}",
         rows.join(", ")
     )
 }
@@ -251,7 +256,7 @@ impl Rec {
                 })
                 .collect();
             out.push(format!(
-                "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES {}",
+                "INSERT INTO relay_urls (id, url, network, host, discovered_at, discovered_source) VALUES {}",
                 rows.join(", ")
             ));
         }
@@ -282,12 +287,12 @@ impl Rec {
                         quote(&content),
                         e.content.len(),
                         e.level,
-                        e.ins
+                        e.insert_day
                     )
                 })
                 .collect();
             out.push(format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES {}",
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
                 rows.join(", ")
             ));
             let skip: Vec<String> = self
@@ -317,12 +322,12 @@ impl Rec {
                 .sightings
                 .iter()
                 .map(|s| {
-                    let (method, access) = match s.method.strip_suffix("_auth") {
-                        Some(method) => (method, "auth"),
-                        None => (s.method, "anon"),
+                    let (method, with_login) = match s.method.strip_suffix("_auth") {
+                        Some(method) => (method, true),
+                        None => (s.method, false),
                     };
                     format!(
-                        "({}, unhex('{}'), {}, {}, '{method}', '{access}', {}, {}, {}, {})",
+                        "({}, unhex('{}'), {}, {}, '{method}', {with_login}, {}, {}, {}, {})",
                         s.created_at,
                         s.id,
                         s.relay,
@@ -335,7 +340,7 @@ impl Rec {
                 })
                 .collect();
             out.push(format!(
-                "INSERT INTO presence_changes (created_at, id, relay, seq, method, access, import_id, noticed_at, \
+                "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, with_login, import_id, noticed_at, \
                  insert_day, kind) VALUES {}",
                 rows.join(", ")
             ));
@@ -346,7 +351,7 @@ impl Rec {
         for (id, at, months) in &self.prunes {
             let months: Vec<String> = months.iter().map(u32::to_string).collect();
             out.push(format!(
-                "INSERT INTO prune_log VALUES ({id}, {}, 'months', '[{}]', ['presence_changes', 'events'], 'running', 2, 2, \
+                "INSERT INTO prune_log VALUES ({id}, {}, 'months', '[{}]', ['copy_changes', 'events'], 'running', 2, 2, \
                  now64(3))",
                 ms(*at),
                 months.join(",")
@@ -374,15 +379,15 @@ impl Rec {
     }
 }
 
-/// The user `canon_loader` of docs/spec/security.md#secrets, which the dictionary `canon` logs in as: an installation
+/// The user `canon_loader` of docs/spec/security.md#secrets, which the dictionary `relay_of_url_now` logs in as: an installation
 /// defines it in `deploy/clickhouse/users.d`; the shared test engine has none, so a test makes it by SQL, with the
 /// same host limit and the one grant, on the map table of its own database. No alias: each relay is its own.
 pub(crate) async fn database() -> TempDb {
     let db = TempDb::new().await;
     for sql in [
         "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
-        format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
-        format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
+        format!("GRANT SELECT ON {}.relay_of_url TO canon_loader", db.name()),
+        format!("SYSTEM RELOAD DICTIONARY {}.relay_of_url_now", db.name()),
     ] {
         db.clickhouse().query_raw(&sql).execute().await.unwrap();
     }

@@ -1,6 +1,5 @@
 //! The steps of the day job, one table each. A new table is an entry of `STEPS` and its SQL files.
 
-use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_store::pg::rows::derived::{self, State};
 use serde::Serialize;
 
@@ -160,7 +159,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         pass: &[NEW, FACETS],
         tags: Tags::Of(&[1, 7, 1984]),
         place: Place::Attach,
-        fill: Fill::Summed("AS author_counts ENGINE = MergeTree ORDER BY (pubkey, ins)"),
+        fill: Fill::Summed("AS author_counts ENGINE = MergeTree ORDER BY (pubkey, insert_day)"),
     },
 ];
 
@@ -229,7 +228,7 @@ async fn in_place(
     session
         .change(job, step.table, |row| {
             row.state = State::Ok;
-            row.done_ins = days.1.into();
+            row.done_insert_day = days.1.into();
         })
         .await
 }
@@ -274,11 +273,10 @@ pub(in crate::stats) async fn fill(
 ) -> Result<(), Error> {
     match step.fill {
         Fill::Slices | Fill::Summed(_) => {
-            let kinds = RESTRICTED.map(|kind| kind.0).to_vec();
             let fill = Sliced {
                 target: step.target(),
                 sql: sql::load(step.table)?,
-                params: &[("restricted", kinds.into())],
+                params: &[],
                 tables: TABLES_COUNTED,
                 days: rows.days,
             };

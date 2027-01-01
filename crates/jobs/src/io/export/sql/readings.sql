@@ -5,37 +5,39 @@ WITH
   (SELECT (groupArray(id), groupArray(url)) FROM (
 {{urls}}
   )) AS urls,
-  if(r.method = 'live',
+  if(r.looks_at = 'live',
      (toUInt64(toUnixTimestamp(r.started_at)), toUInt64(intDiv(toUnixTimestamp64Milli(r.ended_at) + 999, 1000))),
-     (r.t_from, r.t_to)) AS seconds
+     (r.created_from, r.created_to)) AS seconds
 SELECT
-  r.relay AS k1, toUnixTimestamp64Milli(r.started_at) AS k2, toInt8(r.method) AS k3,
-  256 + 4 * length(r.kinds) + 8 * length(r.unread) + 32 * length(mapKeys(r.rejected)) AS weight,
+  r.relay_url_id AS k1, toUnixTimestamp64Milli(r.started_at) AS k2, toInt8(r.looks_at) AS k3,
+  256 + 4 * length(r.kinds) + 8 * length(r.incomplete_created_at) + 32 * length(mapKeys(r.events_rejected)) AS weight,
   toUInt16(0) AS src,
   toUInt64(0) AS created_at,
-  transform(r.relay, urls.1, urls.2, '') AS url,
-  r.relay AS relay_id,
+  transform(r.relay_url_id, urls.1, urls.2, '') AS url,
+  r.relay_url_id AS relay_url_id,
   r.started_at AS started_at,
   r.ended_at AS ended_at,
-  toString(r.method) AS method,
-  toString(r.access) AS access,
+  toString(r.looks_at) AS looks_at,
+  r.with_login AS with_login,
   CAST(r.kinds, 'Array(Tuple(first UInt16, last UInt16))') AS kinds,
-  if(r.method = 'live', NULL, r.t_from) AS t_from,
-  if(r.method = 'live', NULL, r.t_to) AS t_to,
-  if(r.method = 'live', NULL, r.reached) AS reached,
-  r.unread AS unread,
+  if(r.looks_at = 'live', NULL, r.created_from) AS created_from,
+  if(r.looks_at = 'live', NULL, r.created_to) AS created_to,
+  if(r.looks_at = 'live', NULL, r.read_back_to) AS read_back_to,
+  r.incomplete_created_at AS incomplete_created_at,
+  r.listed AS listed,
   toString(r.outcome) AS outcome,
   nullIf(toString(r.reason), '') AS reason,
-  r.received AS received,
-  r.compared AS compared,
-  CAST(r.rejected, 'Map(String, UInt32)') AS rejected,
-  r.unserved AS unserved,
-  r.served_by_id AS served_by_id,
-  r.bytes AS bytes
+  r.events_received AS events_received,
+  r.copies_compared AS copies_compared,
+  CAST(r.events_rejected, 'Map(String, UInt32)') AS events_rejected,
+  r.ids_not_given AS ids_not_given,
+  r.events_given_by_id AS events_given_by_id,
+  r.copies_unanswered AS copies_unanswered,
+  r.bytes_received AS bytes_received
 FROM readings AS r FINAL
-WHERE r.insert_day BETWEEN {first_ins:UInt16} AND {as_of:UInt16}
+WHERE r.insert_day BETWEEN {first_insert_day:UInt16} AND {as_of:UInt16}
   -- the window starts in the filter, or the filter in the window: so an empty window counts where it lies
   AND seconds.1 <= {to:UInt64} AND (seconds.1 >= {from:UInt64} OR seconds.2 > {from:UInt64})
   AND ({relay:UInt32} = 0
-       OR r.relay IN (SELECT id FROM relays
-                      WHERE dictGetOrDefault('canon', 'canonical', toUInt64(id), id) = {relay:UInt32}))
+       OR r.relay_url_id IN (SELECT id FROM relay_urls
+                      WHERE dictGetOrDefault('relay_of_url_now', 'relay_id', toUInt64(id), id) = {relay:UInt32}))

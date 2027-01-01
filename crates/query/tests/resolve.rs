@@ -25,7 +25,7 @@ async fn event(db: &TempDb, id: [u8; 32], key: [u8; 32], kind: u16) {
     run(
         db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES \
              ({kind}, unhex('{}'), {T0}, unhex('{}'), unhex(repeat('00', 64)), [], 'x', 1, 'full', {INS})",
             hex::encode(key),
             hex::encode(id)
@@ -46,7 +46,7 @@ async fn table() {
     event(&db, [0x55; 32], BOTH, 1059).await;
     run(
         &db,
-        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+        "INSERT INTO relay_urls (id, url, network, host, discovered_at, discovered_source) VALUES \
          (1, 'wss://one.example', 'clearnet', 0, now64(3), 'seed'), \
          (2, 'wss://two.example/path', 'clearnet', 0, now64(3), 'seed')",
     )

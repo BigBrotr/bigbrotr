@@ -16,9 +16,7 @@
 {%- if let Some(presence) = doc.presence %}
 {{ meter }}
 <p>At {{ self.at() }}: {% for part in line %}{% if !loop.first %}&nbsp;· {% endif %}<span class="nowrap">{% if let Some(link) = part.link %}<a href="{{ link }}">{{ part.state() }}&nbsp;{{ fmt::number(part.count) }}</a>{% else %}{{ part.state() }}&nbsp;{{ fmt::number(part.count) }}{% endif %}</span>{% endfor %}</p>
-{%- if kind.is_restricted() %}
-<p class="cap">Relays serve this kind only to the keys it names, so its absence cannot be shown.</p>
-{%- else if self.not_asked() > 0 %}
+{%- if self.not_asked() > 0 %}
 <p class="cap">{{ fmt::number(self.not_asked()) }} {% if self.not_asked() == 1 %}relay was{% else %}relays were{% endif %} not asked for the time of this event, so nobody knows here whether they have it.</p>
 {%- endif %}
 {%- endif %}

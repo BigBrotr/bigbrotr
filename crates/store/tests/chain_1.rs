@@ -224,7 +224,7 @@ async fn ack_line_follows_the_transaction() {
 }
 
 // Property: the inserts of one commit run in the order of the chain: hosts and relays, then by_arrival, then one insert
-// of events, which makes one part for each month partition, then presence_changes and the four locators, then readings:
+// of events, which makes one part for each month partition, then copy_changes and the four locators, then readings:
 // each starts after the one before finished, so what a row speaks of is there before it. Source of truth: the query log
 // of ClickHouse (start and end of every INSERT of the user collect in this database) and its part log (the partition and
 // rows of the parts of each INSERT, as the DDL partitions them).
@@ -250,7 +250,7 @@ async fn chain_order_events_first() {
         ))
         .await
         .unwrap();
-    // hosts, relays, by_arrival, events, presence_changes, the four locators, readings (`TempDb::query_log`).
+    // hosts, relays, by_arrival, events, copy_changes, the four locators, readings (`TempDb::query_log`).
     let log: Vec<(String, i64, i64, String)> = db
         .query_log(
             &format!(
@@ -301,15 +301,9 @@ async fn chain_order_events_first() {
         "{log:?}"
     );
     let hosts_step = span(&["hosts"]);
-    let relays_step = span(&["relays"]);
+    let relays_step = span(&["relay_urls"]);
     let bodies = span(&["by_arrival", "events"]);
-    let parallel = span(&[
-        "presence_changes",
-        "id_index",
-        "tags",
-        "by_time",
-        "by_author",
-    ]);
+    let parallel = span(&["copy_changes", "id_index", "tags", "by_time", "by_author"]);
     let readings_step = span(&["readings"]);
     assert!(hosts_step.1 <= relays_step.0, "{log:?}");
     assert!(relays_step.1 <= bodies.0, "{log:?}");
@@ -333,12 +327,12 @@ async fn epoch_retry_is_idempotent() {
     assert_eq!(dump(&db).await, once);
     assert_eq!(ch_count(&db, "SELECT count() FROM events FINAL").await, 150);
     assert_eq!(
-        ch_count(&db, "SELECT count() FROM presence_changes FINAL").await,
+        ch_count(&db, "SELECT count() FROM copy_changes FINAL").await,
         150 * 4
     );
     // The two commits wrote every row twice; the merge keeps one of each.
     assert_eq!(
-        ch_count(&db, "SELECT count() FROM presence_changes").await,
+        ch_count(&db, "SELECT count() FROM copy_changes").await,
         2 * 150 * 4
     );
     assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
@@ -357,13 +351,13 @@ async fn an_epoch_waits_for_the_disk() {
         1..=3 => Err("a test disk that fails".to_owned()),
         _ => Ok(()),
     });
-    for table in ["events", "presence_changes"] {
+    for table in ["events", "copy_changes"] {
         let stop = format!("SYSTEM STOP MERGES {table}");
         db.clickhouse().query(&stop).execute().await.unwrap();
     }
     let relays = relays(&db, 2).await;
     let epoch = walk(1, &synthetic(60), &relays, 1_000);
-    let raw = "SELECT count() FROM presence_changes";
+    let raw = "SELECT count() FROM copy_changes";
     let of_locators =
         "SELECT count() FROM (SELECT id8 FROM id_index UNION ALL SELECT id8 FROM by_arrival)";
     let mut w = db.writer().await;
@@ -438,14 +432,14 @@ async fn run_commits_every_item() {
     );
     assert_eq!(ch_count(&db, "SELECT count() FROM events FINAL").await, 90);
     assert_eq!(
-        ch_count(&db, "SELECT count() FROM presence_changes FINAL").await,
+        ch_count(&db, "SELECT count() FROM copy_changes FINAL").await,
         91
     );
     assert_eq!(
         ch_count(
             &db,
             &format!(
-                "SELECT count() FROM presence_changes FINAL WHERE method = 'neg' AND relay = {}",
+                "SELECT count() FROM copy_changes FINAL WHERE method = 'neg' AND relay_url_id = {}",
                 relays[1].0
             )
         )
@@ -522,14 +516,13 @@ async fn unknown_relay_is_refused() {
 }
 
 /// The columns of a body row that a test compares, in the order of `Body`.
-const BODY: &str =
-    "hex(id) AS id, toString(level) AS level, ins, content, content_len, tags, hex(sig) AS sig";
+const BODY: &str = "hex(id) AS id, toString(level) AS level, insert_day, content, content_len, tags, hex(sig) AS sig";
 
 #[derive(Clone, Debug, PartialEq, Eq, clickhouse::Row, serde::Deserialize)]
 struct Body {
     id: String,
     level: String,
-    ins: u16,
+    insert_day: u16,
     content: String,
     content_len: u32,
     tags: Vec<Vec<String>>,
@@ -538,11 +531,11 @@ struct Body {
 
 impl Body {
     /// The row of `e` with every field kept.
-    fn of(e: &Event, level: &str, ins: u16) -> Body {
+    fn of(e: &Event, level: &str, insert_day: u16) -> Body {
         Body {
             id: hex::encode_upper(e.id.0),
             level: level.to_owned(),
-            ins,
+            insert_day,
             content: e.content.clone(),
             content_len: u32::try_from(e.content.len()).unwrap(),
             tags: e.tags.clone(),
@@ -552,9 +545,9 @@ impl Body {
 }
 
 // Property: a `lean` row and then a `full` row of the same id, the second in an epoch of a later day with the stored
-// `ins` that the fallback read gives, leave one `full` row with the first `ins` in `events FINAL`, with every field of
+// `insert_day` that the fallback read gives, leave one `full` row with the first `insert_day` in `events FINAL`, with every field of
 // the event: with and without a merge between the two epochs, and with the `full` epoch sent twice. Source of truth:
-// the version rule of data.md#events (`ver = 65536 × level + (65535 − ins)`) computed by the test, and the event.
+// the version rule of data.md#events (`ver = 65536 × level + (65535 − insert_day)`) computed by the test, and the event.
 #[tokio::test]
 async fn lean_row_replaced_by_full() {
     const LATER_MS: i64 = SEAL_MS + 3 * 86_400_000;
@@ -577,9 +570,9 @@ async fn lean_row_replaced_by_full() {
         }
         let found = resolve(db.store(), &[Key::of(&e)]).await.unwrap();
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].ins, SEAL_DAY);
+        assert_eq!(found[0].insert_day, SEAL_DAY);
         let mut full = testkit::epoch(2);
-        full.push_stored(copy_at(&e, relays[1], Level::Full), found[0].ins);
+        full.push_stored(copy_at(&e, relays[1], Level::Full), found[0].insert_day);
         testkit::seal(&mut full, LATER_MS, LATER_MS);
         w.commit(&full).await.unwrap();
         w.commit(&full).await.unwrap();
@@ -587,11 +580,11 @@ async fn lean_row_replaced_by_full() {
         // The rows before any merge of the second epoch: every row carries the first insert day.
         let raw: Vec<(String, u16, u32)> = db
             .clickhouse()
-            .query("SELECT toString(level), ins, ver FROM events ORDER BY ALL")
+            .query("SELECT toString(level), insert_day, ver FROM events ORDER BY ALL")
             .fetch_all()
             .await
             .unwrap();
-        let ver = |level: u32, ins: u16| 65_536 * level + (65_535 - u32::from(ins));
+        let ver = |level: u32, insert_day: u16| 65_536 * level + (65_535 - u32::from(insert_day));
         assert_eq!(
             raw,
             [
@@ -611,7 +604,7 @@ async fn lean_row_replaced_by_full() {
         // Each copy has its row, on the day of its epoch.
         let copies: Vec<(u32, u16)> = db
             .clickhouse()
-            .query("SELECT relay, insert_day FROM presence_changes FINAL ORDER BY relay")
+            .query("SELECT relay_url_id, insert_day FROM copy_changes FINAL ORDER BY relay_url_id")
             .fetch_all()
             .await
             .unwrap();
@@ -626,7 +619,7 @@ mod writer {
     use super::*;
 
     // Property: an epoch sealed at 23:59:59.900 UTC and committed on a later day carries the day of the seal in
-    // `ins` on every row and in its `batch` row, also when its rows were pushed before the seal. Source of truth:
+    // `insert_day` on every row and in its `batch` row, also when its rows were pushed before the seal. Source of truth:
     // ClickHouse toDate of the seal time in UTC.
     #[tokio::test]
     async fn ins_is_the_seal_day() {
@@ -658,8 +651,8 @@ mod writer {
         w.commit(&epoch).await.unwrap();
         w.commit(&walked).await.unwrap();
         for (table, column) in [
-            ("events", "ins"),
-            ("presence_changes", "insert_day"),
+            ("events", "insert_day"),
+            ("copy_changes", "insert_day"),
             ("readings", "insert_day"),
         ] {
             let days: Vec<u16> = db
@@ -673,7 +666,7 @@ mod writer {
         assert!(ch_count(&db, "SELECT count() FROM tags").await > 0);
         let batch: Vec<i32> = db
             .postgres()
-            .query("SELECT DISTINCT ins FROM batch", &[])
+            .query("SELECT DISTINCT insert_day FROM batch", &[])
             .await
             .unwrap()
             .iter()
@@ -684,7 +677,7 @@ mod writer {
 
     // Property: inside one epoch an id has one body row, whatever the number of copies; a known id writes only its
     // copy; a lean row keeps no content and a meta row no signature or content, and none of the tags `t`.
-    // Source of truth: the rows of events and presence_changes read by the test, and NIP-01 for the stored fields.
+    // Source of truth: the rows of events and copy_changes read by the test, and NIP-01 for the stored fields.
     #[tokio::test]
     async fn one_body_per_id_and_levels() {
         let db = TempDb::without_fsync().await;
@@ -742,10 +735,7 @@ mod writer {
         ];
         want.sort();
         assert_eq!(bodies, want);
-        assert_eq!(
-            ch_count(&db, "SELECT count() FROM presence_changes").await,
-            6
-        );
+        assert_eq!(ch_count(&db, "SELECT count() FROM copy_changes").await, 6);
         // synthetic gives the tag ["t", "replay"] to events 0, 3 and 6: the meta row has none.
         assert_eq!(full.tags, [["t", "replay"]]);
         assert_eq!(meta.tags, full.tags);
@@ -842,7 +832,7 @@ mod writer {
     }
 
     // Property: an id at three levels in one epoch keeps one body row, the richest, whatever the order of the copies,
-    // with a row per copy; a body of a stored id keeps the earliest stored `ins` given for it, also after a new
+    // with a row per copy; a body of a stored id keeps the earliest stored `insert_day` given for it, also after a new
     // body of the same id in the epoch. Source of truth: the rows read by SQL, and data.md#events (one row per id,
     // the richest level, the first insert day).
     #[tokio::test]
@@ -880,10 +870,7 @@ mod writer {
         ];
         want.sort_by(|a, b| a.id.cmp(&b.id));
         assert_eq!(rows, want);
-        assert_eq!(
-            ch_count(&db, "SELECT count() FROM presence_changes").await,
-            8
-        );
+        assert_eq!(ch_count(&db, "SELECT count() FROM copy_changes").await, 8);
         assert_eq!(ch_count(&db, "SELECT count() FROM id_index").await, 3);
         db.known_by_the_rule().await;
     }
@@ -990,11 +977,11 @@ mod writer {
         for table in [
             "by_arrival",
             "events",
-            "presence_changes",
+            "copy_changes",
             "id_index",
             "tags",
             "readings",
-            "relays",
+            "relay_urls",
         ] {
             let rows = ch_count(&db, &format!("SELECT count() FROM {table}")).await;
             assert!(rows > 0, "{table}");
@@ -1009,10 +996,10 @@ mod writer {
             2
         );
         for step in [
-            "relays",
+            "relay_urls",
             "by_arrival",
             "events",
-            "presence_changes",
+            "copy_changes",
             "id_index",
             "tags",
             "readings",
@@ -1249,7 +1236,7 @@ mod pg {
             db.store().relay_id(&other, "operator").await.unwrap(),
             first
         );
-        assert_eq!(pg_count(&db, "SELECT count(*) FROM relay").await, 2);
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM relay_url").await, 2);
         assert_eq!(pg_count(&db, "SELECT count(*) FROM host").await, 1);
     }
 
@@ -1275,7 +1262,7 @@ mod pg {
         w.commit(&restart).await.unwrap();
         db.postgres()
             .execute(
-                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+                "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) \
                  VALUES (4, 'import:1', timestamptz 'epoch' + $1::bigint * interval '1 millisecond', 0, 0, 0)",
                 &[&(W_MS + 60_000)],
             )
@@ -1334,10 +1321,7 @@ async fn provenance_off_writes_no_copies() {
         ch_count(&db, "SELECT uniqExact(id) FROM events").await,
         1_000
     );
-    assert_eq!(
-        ch_count(&db, "SELECT count() FROM presence_changes").await,
-        0
-    );
+    assert_eq!(ch_count(&db, "SELECT count() FROM copy_changes").await, 0);
     assert_eq!(ch_count(&db, "SELECT count() FROM readings").await, 3);
     assert_eq!(pg_count(&db, "SELECT count(*) FROM epoch_journal").await, 0);
 
@@ -1351,10 +1335,7 @@ async fn provenance_off_writes_no_copies() {
         .await
         .unwrap();
     assert_eq!(ack.copies, 0);
-    assert_eq!(
-        ch_count(&db, "SELECT count() FROM presence_changes").await,
-        30
-    );
+    assert_eq!(ch_count(&db, "SELECT count() FROM copy_changes").await, 30);
 }
 
 // Property: with provenance `off` no row of a single relay is written: an epoch that holds one is refused before any
@@ -1370,9 +1351,9 @@ async fn a_copy_with_provenance_off_is_refused() {
         for table in [
             "by_arrival",
             "events",
-            "presence_changes",
+            "copy_changes",
             "readings",
-            "relays",
+            "relay_urls",
         ] {
             let rows = ch_count(&db, &format!("SELECT count() FROM {table}")).await;
             assert_eq!(rows, 0, "{table}");
@@ -1438,8 +1419,5 @@ async fn a_copy_with_provenance_off_is_refused() {
         .unwrap();
     assert_eq!((ack.epoch, ack.copies), (1, 0));
     assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 2);
-    assert_eq!(
-        ch_count(&db, "SELECT count() FROM presence_changes").await,
-        0
-    );
+    assert_eq!(ch_count(&db, "SELECT count() FROM copy_changes").await, 0);
 }

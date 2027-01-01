@@ -13,7 +13,7 @@ use bigbrotr_core::EventId;
 use bigbrotr_core::clock;
 use bigbrotr_net::neg::{Room, ServerSet};
 use bigbrotr_query::live::{Arrived, Lane, Watch};
-use bigbrotr_query::{Filter, Lacks, Party, ServedCount};
+use bigbrotr_query::{Filter, Lacks, ServedCount};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::broadcast::error::RecvError;
@@ -194,8 +194,6 @@ struct Job {
     /// Its number, by which its answers are known.
     of: u64,
     sub: String,
-    /// The keys that were proven when it was asked: a request is read for them from its start to its end.
-    party: Party,
     ask: Ask,
 }
 
@@ -282,8 +280,8 @@ async fn counted(
     let of_all = filters.iter().find(|filter| filter.is_of_all());
     if let ([one], _) | (_, Some(one)) = (filters, of_all) {
         let read = reader.ask(async |core, budget| {
-            let lacks = core.lacks_of_relay(one, &reader.party, budget).await?;
-            let count = core.served_count(one, &reader.party, budget).await?;
+            let lacks = core.lacks_of_relay(one, budget).await?;
+            let count = core.served_count(one, budget).await?;
             Ok((count, lacks))
         });
         let ((count, lacks), open) = read.await.map_err(|e| reason(&e))?;
@@ -298,10 +296,9 @@ async fn counted(
     let mut open = None;
     for filter in filters {
         drop(open.take());
-        let party = &reader.party;
         let read = reader.ask(async |core, budget| {
-            let lacks = core.lacks_of_relay(filter, party, budget).await?;
-            let ids = core.served_ids(filter, party, most, budget).await?;
+            let lacks = core.lacks_of_relay(filter, budget).await?;
+            let ids = core.served_ids(filter, most, budget).await?;
             Ok((ids, lacks))
         });
         let ((more, of_filter), place) = read.await.map_err(|e| reason(&e))?;
@@ -661,11 +658,7 @@ impl Session {
         self.page_by = None;
         if let Some(job) = self.jobs.pop_front() {
             self.of_running = Some(job.of);
-            let reader = Reader {
-                party: job.party.clone(),
-                ..self.reader.clone()
-            };
-            self.running = Some(Box::pin(job.step(reader)));
+            self.running = Some(Box::pin(job.step(self.reader.clone())));
         }
     }
 
@@ -792,9 +785,8 @@ impl Session {
             Ok(Frame::Close { sub }) => self.close(&sub),
             Ok(Frame::Req { sub, filters }) => {
                 self.close(&sub);
-                if let Some(of) = self.admit(&sub, &filters) {
-                    let party = &self.reader.party;
-                    let watch = |filter: &Filter| Watch::new(filter.clone(), party.clone());
+                if let Some(of) = self.admit(&sub) {
+                    let watch = |filter: &Filter| Watch::new(filter.clone());
                     let watches: Result<Vec<Watch>, _> = filters.iter().map(watch).collect();
                     let watches = match watches {
                         Ok(watches) => watches,
@@ -824,7 +816,7 @@ impl Session {
                 }
             }
             Ok(Frame::Count { sub, filters }) => {
-                if let Some(of) = self.admit(&sub, &filters) {
+                if let Some(of) = self.admit(&sub) {
                     self.ask(of, sub, Ask::Count(filters));
                 }
             }
@@ -855,8 +847,7 @@ impl Session {
 
     /// Takes the places of a new session before anything is read for it.
     fn open_sync(&mut self, sub: &str, filter: Box<Filter>, text: Vec<u8>) -> Result<(), String> {
-        let may_ask = self.reader.may_ask(std::slice::from_ref(&filter));
-        may_ask.map_err(|why| why.text)?;
+        self.reader.is_known().map_err(|why| why.text)?;
         let app = Arc::clone(&self.reader.app);
         let relay = app.relay();
         let most = relay.limits.sessions_per_site;
@@ -905,12 +896,7 @@ impl Session {
     }
 
     fn ask(&mut self, of: u64, sub: String, ask: Ask) {
-        self.jobs.push_back(Job {
-            of,
-            sub,
-            party: self.reader.party.clone(),
-            ask,
-        });
+        self.jobs.push_back(Job { of, sub, ask });
     }
 
     fn number(&mut self) -> u64 {
@@ -918,15 +904,15 @@ impl Session {
         self.asked
     }
 
-    /// The number of a new read of `filters` for `sub`; `None` when the connection has too many, or has to prove a key first.
-    fn admit(&mut self, sub: &str, filters: &[Filter]) -> Option<u64> {
+    /// The number of a new read for `sub`; `None` when the connection has too many, or has to prove a key first.
+    fn admit(&mut self, sub: &str) -> Option<u64> {
         let counts = |job: &&Job| matches!(job.ask, Ask::Count(_));
         let open = self.subs.len() + self.jobs.iter().filter(counts).count() + 1;
         let most = self.most_subs;
         let refused = if open > most {
             Reason::new(&format!("blocked: {open} subscriptions, limit {most}"))
         } else {
-            match self.reader.may_ask(filters) {
+            match self.reader.is_known() {
                 Ok(()) => return Some(self.number()),
                 Err(why) => why,
             }

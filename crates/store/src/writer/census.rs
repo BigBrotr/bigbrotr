@@ -720,8 +720,8 @@ impl Writer {
         let new_relays = timed(
             &m,
             CENSUS,
-            "relays",
-            self.insert_census("relays", relays.iter()),
+            "relay_urls",
+            self.insert_census("relay_urls", relays.iter()),
         )
         .await?;
         self.copied.extend(relays.iter().map(|r| r.id));
@@ -815,7 +815,7 @@ impl Writer {
         // Counted once, at the acknowledgement: the copies this writer wrote, and every row of the other tables.
         for (table, n) in [
             ("hosts", new_hosts),
-            ("relays", new_relays),
+            ("relay_urls", new_relays),
             ("docs", count(epoch.docs.len())),
             ("certs", count(epoch.certs.len())),
             ("ip_info", count(epoch.ip_info.len())),
@@ -1000,7 +1000,7 @@ impl RoundRecord {
 /// (`at` in ms, each enum as its value) and compares whole rows.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, clickhouse::Row, Serialize, Deserialize)]
 pub(crate) struct StateLogRecord {
-    relay: u32,
+    relay_url_id: u32,
     at: i64,
     from_state: i8,
     to_state: i8,
@@ -1014,7 +1014,7 @@ pub(crate) struct StateLogRecord {
 impl From<StateLogRow> for StateLogRecord {
     fn from(s: StateLogRow) -> StateLogRecord {
         StateLogRecord {
-            relay: s.relay.0,
+            relay_url_id: s.relay.0,
             at: s.at_ms,
             from_state: state_value(s.from_state),
             to_state: state_value(s.to_state),
@@ -1037,7 +1037,7 @@ impl From<StateLogRow> for StateLogRecord {
 #[derive(Clone, Debug, clickhouse::Row, Serialize)]
 struct LatestRecord {
     host: u32,
-    relay: u32,
+    relay_url_id: u32,
     #[serde(rename = "type")]
     kind: i8,
     port: u16,
@@ -1055,7 +1055,7 @@ impl LatestRecord {
     fn of(c: &CheckRow) -> LatestRecord {
         LatestRecord {
             host: c.host,
-            relay: c.relay,
+            relay_url_id: c.relay,
             kind: kind_value(c.kind),
             port: c.port,
             at: c.at_ms,
@@ -1074,12 +1074,12 @@ pub(super) struct CheckRecord {
     #[serde(rename = "type")]
     kind: i8,
     pub(super) host: u32,
-    pub(super) relay: u32,
+    pub(super) relay_url_id: u32,
     at: i64,
     port: u16,
     round: u32,
     monitor: u16,
-    method: u8,
+    written_by: u8,
     status: i8,
     reason: i8,
     reason_text: String,
@@ -1125,12 +1125,12 @@ impl From<CheckRow> for CheckRecord {
         CheckRecord {
             kind: kind_value(c.kind),
             host: c.host,
-            relay: c.relay,
+            relay_url_id: c.relay,
             at: c.at_ms,
             port: c.port,
             round: c.round,
             monitor: c.monitor,
-            method: c.method,
+            written_by: c.method,
             status: status_value(c.status),
             reason: c.reason.map_or(0, |r| reason(r).0),
             reason_text: cut(c.reason_text, REASON_TEXT_CHARS),
@@ -1232,7 +1232,7 @@ fn state_value(s: Option<RelayState>) -> i8 {
         Some(RelayState::Active) => 1,
         Some(RelayState::Dormant) => 2,
         Some(RelayState::Alias) => 3,
-        Some(RelayState::Blocked) => 4,
+        Some(RelayState::Excluded) => 4,
     }
 }
 

@@ -21,10 +21,10 @@ SELECT kind, pubkey, created_at, id, level,
          kind = 1984, arrayDistinct(arrayMap(t -> ('reported', unhex(t[2])),
                                              arrayFilter(t -> unhex(t[2]) != pubkey, keys))),
          []),
-       ver, ins
+       ver, insert_day
 FROM events
 WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-  AND pubkey BETWEEN unhex({p:String}) AND unhex({q:String}) AND ins BETWEEN {d1:UInt16} AND {d2:UInt16}
+  AND pubkey BETWEEN unhex({p:String}) AND unhex({q:String}) AND insert_day BETWEEN {d1:UInt16} AND {d2:UInt16}
   AND (empty({kinds:Array(UInt16)}) OR kind IN {kinds:Array(UInt16)})
 -- Every expression holds a copy of its block, and one granule of 256 events with long tags is 25 MB and more. With the
 -- query condition cache the engine reads no block smaller than a granule. {block}: the events of a block, {gathered}: the

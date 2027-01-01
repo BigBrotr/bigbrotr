@@ -1,5 +1,5 @@
 //! One event (docs/spec/api.md#presence, #res-event, #res-event-relays): its document and the page of its relays. The
-//! lookups of the store give the body, the sightings and the presence words of `bb.presence_of`; the core adds what the
+//! lookups of the store give the body, the sightings and the presence words of `bb.copies_at`; the core adds what the
 //! document has beside them from v0.4: the marks of the event with the requests that set them, and the counts of the
 //! stored events that cite it.
 
@@ -99,12 +99,11 @@ impl Query {
         at_ms: Option<i64>,
         budget: Budget,
     ) -> Result<FoundEvent, ReadError> {
-        self.is_open(input)?;
-        costed(self, budget, async {
+        costed(budget, async {
             let rest = Rest::of(budget);
             let head = lookup::event_head(self.door(rest), input, at_ms, Wall.now_ms()).await;
             let refused = |e| refused(e, sought(input), Some(budget), vec![USE_SQL.to_owned()]);
-            let head = head.map_err(|e| self.of_id(refused(e)))?;
+            let head = head.map_err(refused)?;
             let cost = Cost::default();
             Ok(FoundEvent { head, rest, cost })
         })
@@ -136,9 +135,9 @@ impl Query {
         let first = first.map(|(words, limit)| rows(limit).map(|limit| (words, limit)));
         let seen = lookup::event_seen(self.door(found.rest), &found.head, first.transpose()?);
         let seen = seen.await;
-        let (mut parts, relays) = seen.map_err(|e| self.of_id(found.refused(e)))?;
+        let (mut parts, relays) = seen.map_err(|e| found.refused(e))?;
         let word = self.lacks_requests(parts.presence(), found.rest).await;
-        if let Some(word) = word.map_err(|e| self.of_id(found.refused(e)))? {
+        if let Some(word) = word.map_err(|e| found.refused(e))? {
             parts = parts.without_requests(word);
         }
         Ok(SeenEvent {
@@ -152,9 +151,9 @@ impl Query {
     pub async fn event_marked(&self, found: &FoundEvent) -> Result<EventDoc, ReadError> {
         let mut doc = found.doc().clone();
         let versions = lookup::event_versions(self.door(found.rest), &found.head).await;
-        (doc.versions, doc.marks.replaced) = versions.map_err(|e| self.of_id(found.refused(e)))?;
+        (doc.versions, doc.marks.replaced) = versions.map_err(|e| found.refused(e))?;
         let whole = Box::pin(self.complete(&mut doc, found.rest)).await;
-        whole.map_err(|e| self.of_id(found.refused(e)))?;
+        whole.map_err(|e| found.refused(e))?;
         Ok(doc)
     }
 
@@ -175,9 +174,6 @@ impl Query {
         coordinate: &Coordinate,
         rest: Rest,
     ) -> Result<EventId, ReadError> {
-        if self.hides(coordinate.kind) {
-            return Err(ReadError::RestrictedKind);
-        }
         let found = lookup::current(self.door(rest), coordinate).await;
         let fix = || vec![USE_SQL.to_owned()];
         found.map_err(|e| refused(e, Sought::Coordinate, Some(rest.budget), fix()))
@@ -233,7 +229,7 @@ impl Query {
         after: Option<&str>,
     ) -> Result<EventRelaysDoc, ReadError> {
         let FoundEvent { head, rest, cost } = found;
-        let page = costed(self, rest.budget, async {
+        let page = costed(rest.budget, async {
             let limit = rows(limit)?;
             let (door, now_ms) = (self.door(*rest), Wall.now_ms());
             let read = lookup::event_relays(door, head, at, now_ms, filter, limit, after).await;
@@ -242,9 +238,9 @@ impl Query {
             {
                 return Err(ReadError::RelayWaits { url: url.clone() });
             }
-            let mut doc = read.map_err(|e| self.of_id(found.refused(e)))?;
+            let mut doc = read.map_err(|e| found.refused(e))?;
             let word = self.lacks_requests(doc.presence.as_ref(), *rest).await;
-            if let Some(word) = word.map_err(|e| self.of_id(found.refused(e)))? {
+            if let Some(word) = word.map_err(|e| found.refused(e))? {
                 doc.presence = doc.presence.map(Presence::without_requests);
                 let field = "presence.gone_by_cause.deleted".to_owned();
                 doc.missing.0.push((field, word));
@@ -252,11 +248,7 @@ impl Query {
             Ok(self.give(doc))
         });
         let mut page = page.await?;
-        page.cost.rows = page
-            .cost
-            .rows
-            .zip(cost.rows)
-            .map(|(rows, found)| rows + found);
+        page.cost.rows += cost.rows;
         page.cost.ms += cost.ms;
         Ok(page)
     }

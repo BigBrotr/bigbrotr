@@ -131,8 +131,9 @@ async fn same_events_by_every_path() {
     let mut several = 0;
     for _ in 0..60 {
         let (json, sql, relay) = any_filter(&mut numbers);
-        let seen = relay
-            .map(|r| format!(" AND id IN (SELECT id FROM presence_changes WHERE relay IN ({r}))"));
+        let seen = relay.map(|r| {
+            format!(" AND id IN (SELECT id FROM copy_changes WHERE relay_url_id IN ({r}))")
+        });
         let expected = direct(&db, &format!("{sql}{}", seen.unwrap_or_default())).await;
         let limit = [3, 500][numbers.below(2)];
         let comma = if json.is_empty() { "" } else { ", " };
@@ -268,7 +269,7 @@ async fn page_ends_at_its_bytes() {
     run(
         &db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT if(number % 4 = 0, 30023, 1), unhex('{A1}'), {T0} + intDiv(number * 7 % 60, 2), \
              SHA256(toString(number)), unhex(repeat('00', 64)), \
              [['d', toString(number)], ['t', 'x'], arrayResize(['long'], if(number % 7 = 3, 40000, 1), '\"')], \
@@ -279,7 +280,7 @@ async fn page_ends_at_its_bytes() {
     .await;
     run(
         &db,
-        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+        "INSERT INTO relay_urls (id, url, network, host, discovered_at, discovered_source) VALUES \
          (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test'), \
          (2, 'wss://r2.example.com', 'clearnet', 2, now64(3), 'test')",
     )
@@ -287,9 +288,9 @@ async fn page_ends_at_its_bytes() {
     // each event on one of the two, when it was made: no version is from the future (data.md#current-state)
     run(
         &db,
-        "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
+        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
          SELECT created_at, id, 1 + cityHash64(id) % 2, 'live', 0, \
-         fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ins, kind FROM events",
+         fromUnixTimestamp64Milli(toInt64(created_at) * 1000), insert_day, kind FROM events",
     )
     .await;
     rebuild(&db, &ALL).await;
@@ -304,7 +305,7 @@ async fn page_ends_at_its_bytes() {
         .map(|n| format!("\"30023:{A1}:{n}\""))
         .collect();
     let ids = format!(r#""ids": ["{unknown}", "{}"]"#, all.join("\", \""));
-    let seen = "id IN (SELECT id FROM presence_changes WHERE relay = 1)";
+    let seen = "id IN (SELECT id FROM copy_changes WHERE relay_url_id = 1)";
     let by_arrival: Vec<String> = db
         .clickhouse()
         .query(&format!(
@@ -400,7 +401,7 @@ async fn same_without_a_token() {
     run(
         &db,
         &format!(
-            "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) \
+            "INSERT INTO relay_urls (id, url, network, host, discovered_at, discovered_source) \
              VALUES (5, '{secret}', 'clearnet', 5, now64(3), 'test')"
         ),
     )
@@ -437,8 +438,9 @@ async fn same_without_a_token() {
             Some("1, 3"),
         ),
     ] {
-        let seen = relay
-            .map(|r| format!(" AND id IN (SELECT id FROM presence_changes WHERE relay IN ({r}))"));
+        let seen = relay.map(|r| {
+            format!(" AND id IN (SELECT id FROM copy_changes WHERE relay_url_id IN ({r}))")
+        });
         let expected = direct(&db, &format!("{sql}{}", seen.unwrap_or_default())).await;
         assert!(!expected.is_empty(), "{json}");
         let f = filter(&with_limit(&json, 20));
@@ -587,7 +589,7 @@ async fn a_refused_read_is_busy() {
         query_on(&db, store).await
     };
     let (operator, visitor) = (db.reader().await, db.reader_public().await);
-    let of_visitor = core(&visitor).await.anonymous(&query(&db).await);
+    let of_visitor = core(&visitor).await.anonymous();
     for (q, user) in [(core(&operator).await, operator), (of_visitor, visitor)] {
         let sql = format!(
             "ALTER USER {user} MODIFY SETTINGS max_concurrent_queries_for_user = 1, max_block_size = 1"

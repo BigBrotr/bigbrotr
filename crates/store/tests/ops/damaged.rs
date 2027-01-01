@@ -1,6 +1,6 @@
 //! A restore of a damaged backup (docs/spec/deploy.md#restore, "A damaged backup"), from the service s3 of compose.yaml.
 //! A is the pair of the backup, B an empty pair. The truths: the rows of A, the bytes that the test changes at the
-//! target, `bb.presence_of` of B and the invariants of its `doctor`.
+//! target, `bb.copies_at` of B and the invariants of its `doctor`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
@@ -104,7 +104,7 @@ async fn data_file(target: &Target, piece: &str) -> String {
     of_parts.max_by_key(|(_, size)| *size).unwrap().0
 }
 
-/// The first event of each `events`, as every relay of B answers it: the words of `bb.presence_of` and their reasons.
+/// The first event of each `events`, as every relay of B answers it: the words of `bb.copies_at` and their reasons.
 async fn answers(db: &TempDb, e: &Event) -> BTreeSet<(String, String)> {
     let now: i64 = db
         .clickhouse()
@@ -138,14 +138,14 @@ fn said(doc: &RestoreDoc) -> Vec<(&str, &str, &str, Option<&str>)> {
 }
 
 // Property (docs/spec/deploy.md#restore, "A damaged backup"): a month that is damaged costs that month and no other. A
-// changed byte in `presence_changes`, a changed byte in `events`, a base that is gone and a file that is cut each name the
+// changed byte in `copy_changes`, a changed byte in `events`, a base that is gone and a file that is cut each name the
 // month in the document, which exits 3, and in `backup_proof`, so the next backup copies it whole; the newest older
 // piece that passes stands in its place, else the month is empty; every other month of every table is equal to the
-// source. The answer for the month is "unknown, not asked" for each relay, never "absent" and never an event without
+// source. The answer for the month is "not checked, not asked" for each relay, never "not found" and never an event without
 // its body, while the month beside it answers as before; no invariant of `doctor` is broken, and every body that came
 // back stays, also one that lost its copies. No relay is read at a time at which A did not read it. The plan names a
 // lack and not a changed byte. Source of truth: the rows of A, the bytes changed here, the events written here,
-// `bb.presence_of`. Red: remove `files::damage` and the `CHECK TABLE`.
+// `bb.copies_at`. Red: remove `files::damage` and the `CHECK TABLE`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_bad_partition() {
     let a = two_months().await;
@@ -154,7 +154,7 @@ async fn one_bad_partition() {
     let m = manifest(&target, &second).await;
     let (events, copies) = (
         entry(&m, "events", "202411").clone(),
-        entry(&m, "presence_changes", "202411").clone(),
+        entry(&m, "copy_changes", "202411").clone(),
     );
     assert_eq!((events.chain.len(), copies.chain.len()), (1, 1));
     let source = content(&a, &m).await;
@@ -164,7 +164,7 @@ async fn one_bad_partition() {
     // What is damaged, whether a listing shows it, the backup in its place, and the events and the events with a
     // copy that the month has after it.
     for (what, table, seen, instead, bodies, with_copy) in [
-        ("byte of the base", "presence_changes", false, None, 30, 0),
+        ("byte of the base", "copy_changes", false, None, 30, 0),
         (
             "byte of the increment",
             "events",
@@ -231,7 +231,7 @@ async fn one_bad_partition() {
 
         let mut got = content(&b, &m).await;
         let mut want = source.clone();
-        for changed in ["events", "presence_changes", "prune_kept"] {
+        for changed in ["events", "copy_changes", "prune_kept"] {
             let key = (changed.to_owned(), "202411".to_owned());
             assert_eq!(got.remove(&key).is_some(), want.remove(&key).is_some());
         }
@@ -243,7 +243,7 @@ async fn one_bad_partition() {
         assert_eq!(
             (
                 rows(&b, "events", "202411").await,
-                rows(&b, "presence_changes", "202411").await
+                rows(&b, "copy_changes", "202411").await
             ),
             (bodies, with_copy),
             "{what}"
@@ -252,7 +252,7 @@ async fn one_bad_partition() {
         let stored = seen::stored(b.postgres()).await.unwrap();
         assert_eq!(stored, Some(20 + bodies), "{what}");
         // That a copy vanished is there with the copies of its month, and only then.
-        let vanished = "SELECT count() FROM presence_changes FINAL WHERE state = 'vanished'";
+        let vanished = "SELECT count() FROM copy_changes FINAL WHERE state = 'vanished'";
         let vanished: u64 = b.clickhouse().query(vanished).fetch_one().await.unwrap();
         assert_eq!(vanished, u64::from(with_copy > 0), "{what}");
         let bare: u64 = b
@@ -303,21 +303,21 @@ async fn one_bad_partition() {
 
         rebuilt(&b, Locator::IdIndex).await;
         canon_loader(&b).await;
-        assert_eq!(answers(&b, &quiet[0]).await, one("served", ""), "{what}");
+        assert_eq!(answers(&b, &quiet[0]).await, one("found", ""), "{what}");
         // An event of the month that A has from one relay alone: the other one was asked and did not have it.
         if bodies == 30 {
             assert_eq!(
                 answers(&b, &more[0]).await,
-                one("unknown", "not_asked"),
+                one("not_checked", "not_asked"),
                 "{what}"
             );
             assert_eq!(
                 answers(&b, &old[0]).await,
-                one("unknown", "not_asked"),
+                one("not_checked", "not_asked"),
                 "{what}"
             );
         } else if bodies == 20 {
-            assert_eq!(answers(&b, &old[0]).await, one("served", ""), "{what}");
+            assert_eq!(answers(&b, &old[0]).await, one("found", ""), "{what}");
         }
         for (path, bytes) in kept {
             target.put(&path, bytes).await.unwrap();
@@ -570,7 +570,7 @@ async fn bad_registry_stops() {
             .await
             .unwrap();
         assert_eq!(left, Vec::<String>::new(), "{path}");
-        for table in ["relay", "job", "batch", "backup_proof"] {
+        for table in ["relay_url", "job", "batch", "backup_proof"] {
             let sql = format!("SELECT count(*) FROM {table}");
             let n: i64 = b.postgres().query_one(&sql, &[]).await.unwrap().get(0);
             assert_eq!(n, 0, "{path}: {table}");
@@ -640,7 +640,7 @@ async fn a_pruned_event_stays_out() {
     let source = doctor::run_with(a.store(), every_day()).await.unwrap();
     assert!(source.ok, "{source:?}");
 
-    for table in ["events", "presence_changes"] {
+    for table in ["events", "copy_changes"] {
         let path = data_file(&target, &entry(&m, table, "202411").piece).await;
         let bytes = target.get(&path).await.unwrap().unwrap();
         let mut bad = bytes.clone();
@@ -650,7 +650,7 @@ async fn a_pruned_event_stays_out() {
         let doc = onto(&b, &target, &second).await.unwrap();
         assert_eq!(doc.damaged.len(), 1, "{doc:?}");
         assert!(doc.damaged[0].instead.is_some(), "{doc:?}");
-        for of in ["events", "presence_changes"] {
+        for of in ["events", "copy_changes"] {
             let sql = format!("SELECT count() FROM {of} WHERE id = unhex(?)");
             let id = hex::encode(gone.id.0);
             let n: u64 = b

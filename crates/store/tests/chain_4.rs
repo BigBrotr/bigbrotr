@@ -43,12 +43,12 @@ mod chain {
     /// relay, method, access, noticed_at (ms), the level at which the body arrives (0: it does not).
     type Journaled = (u16, [u8; 32], u64, [u8; 32], u32, i8, i8, i64, i8);
 
-    /// The rows of `epoch_journal`, read with SQL: epoch, ins, n, and the entries cut from the bytes here.
+    /// The rows of `epoch_journal`, read with SQL: epoch, insert_day, n, and the entries cut from the bytes here.
     async fn journal(db: &TempDb) -> Vec<(i64, i32, i32, Vec<Journaled>)> {
         let rows = db
             .postgres()
             .query(
-                "SELECT epoch, ins, n, rows FROM epoch_journal ORDER BY epoch",
+                "SELECT epoch, insert_day, n, rows FROM epoch_journal ORDER BY epoch",
                 &[],
             )
             .await
@@ -96,18 +96,18 @@ mod chain {
     }
 
     /// A journal row of `epoch` with `entries`, written with SQL as a crash leaves it.
-    async fn put_journal(db: &TempDb, epoch: i64, ins: i32, entries: &[Journaled]) {
+    async fn put_journal(db: &TempDb, epoch: i64, insert_day: i32, entries: &[Journaled]) {
         let n = i32::try_from(entries.len()).unwrap();
         db.postgres()
             .execute(
-                "INSERT INTO epoch_journal (epoch, ins, n, rows) VALUES ($1, $2, $3, $4)",
-                &[&epoch, &ins, &n, &journal_bytes(entries)],
+                "INSERT INTO epoch_journal (epoch, insert_day, n, rows) VALUES ($1, $2, $3, $4)",
+                &[&epoch, &insert_day, &n, &journal_bytes(entries)],
             )
             .await
             .unwrap();
     }
 
-    /// The copies that `walk` gives `events` from `relays`: method `req` (2), access `anon` (1), at its receive time, of
+    /// The copies that `walk` gives `events` from `relays`: method `req` (2), without a login (0), at its receive time, of
     /// new bodies at the level `full` (30).
     fn walked(events: &[Event], relays: &[RelayId]) -> BTreeSet<Journaled> {
         let mut out = BTreeSet::new();
@@ -121,7 +121,7 @@ mod chain {
                     e.id.0,
                     r.0,
                     2,
-                    1,
+                    0,
                     recv,
                     30,
                 ));
@@ -130,15 +130,15 @@ mod chain {
         out
     }
 
-    /// A row of `presence_changes`, the id in hex and `noticed_at` in Unix ms.
+    /// A row of `copy_changes`, the id in hex and `noticed_at` in Unix ms.
     #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, clickhouse::Row, serde::Deserialize)]
     struct CopyOf {
         created_at: u64,
         id: String,
-        relay: u32,
-        seq: u16,
+        relay_url_id: u32,
+        change_number: u16,
         method: i8,
-        access: i8,
+        with_login: i8,
         import_id: u16,
         noticed_ms: i64,
         insert_day: u16,
@@ -149,18 +149,18 @@ mod chain {
     async fn copies_final(db: &TempDb) -> Vec<CopyOf> {
         db.clickhouse()
             .query(
-                "SELECT created_at, hex(id) AS id, relay, seq, toInt8(method) AS method, toInt8(access) AS access, \
+                "SELECT created_at, hex(id) AS id, relay_url_id, change_number, toInt8(method) AS method, toInt8(with_login) AS with_login, \
                  import_id, toUnixTimestamp64Milli(noticed_at) AS noticed_ms, insert_day, kind \
-                 FROM presence_changes FINAL ORDER BY ALL",
+                 FROM copy_changes FINAL ORDER BY ALL",
             )
             .fetch_all()
             .await
             .unwrap()
     }
 
-    /// The copy rows that `entries` give with the insert day `ins`: the values of the journal, of this installation, one
+    /// The copy rows that `entries` give with the insert day `insert_day`: the values of the journal, of this installation, one
     /// row per key at its earliest `noticed_at`.
-    fn copy_rows(entries: &[Journaled], ins: u16) -> Vec<CopyOf> {
+    fn copy_rows(entries: &[Journaled], insert_day: u16) -> Vec<CopyOf> {
         let mut first: BTreeMap<([u8; 32], u32, i8, i8), Journaled> = BTreeMap::new();
         for e in entries {
             let old = first.entry((e.3, e.4, e.5, e.6)).or_insert(*e);
@@ -169,17 +169,19 @@ mod chain {
         let mut out: Vec<_> = first
             .values()
             .map(
-                |&(kind, _, created_at, id, relay, method, access, noticed_ms, _)| CopyOf {
-                    created_at,
-                    id: hex::encode_upper(id),
-                    relay,
-                    seq: 0,
-                    method,
-                    access,
-                    import_id: 0,
-                    noticed_ms,
-                    insert_day: ins,
-                    kind,
+                |&(kind, _, created_at, id, relay_url_id, method, with_login, noticed_ms, _)| {
+                    CopyOf {
+                        created_at,
+                        id: hex::encode_upper(id),
+                        relay_url_id,
+                        change_number: 0,
+                        method,
+                        with_login,
+                        import_id: 0,
+                        noticed_ms,
+                        insert_day,
+                        kind,
+                    }
                 },
             )
             .collect();
@@ -187,9 +189,9 @@ mod chain {
         out
     }
 
-    // Property: with the writer held after its `events` step (INSERT on `presence_changes` refused), `epoch_journal` holds one
+    // Property: with the writer held after its `events` step (INSERT on `copy_changes` refused), `epoch_journal` holds one
     // row of the epoch with one entry per copy whose id has a body row in the epoch: the `events` key of the body,
-    // relay, method, access, noticed_at, the level of the body, and the epoch's `ins`; a copy of an id stored by an earlier
+    // relay, method, with_login, noticed_at, the level of the body, and the epoch's `insert_day`; a copy of an id stored by an earlier
     // epoch is not in it. A second try of the same epoch leaves the same one row. After the transaction no row is left,
     // and none after the epoch is sent again after its ack. An epoch with no body row, held after the same step, writes
     // none; that of an epoch with provenance `off` (bodies, no copy) names each body once with relay 0, for its
@@ -214,20 +216,20 @@ mod chain {
             );
         }
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
-        refuse(&db, "presence_changes").await;
+        refuse(&db, "copy_changes").await;
         for _ in 0..2 {
             assert!(w.commit(&epoch).await.is_err());
             let rows = journal(&db).await;
             assert_eq!(rows.len(), 1);
-            let (number, ins, n, entries) = &rows[0];
-            assert_eq!((*number, *ins), (2, i32::from(SEAL_DAY)));
+            let (number, insert_day, n, entries) = &rows[0];
+            assert_eq!((*number, *insert_day), (2, i32::from(SEAL_DAY)));
             assert_eq!(usize::try_from(*n).unwrap(), entries.len());
             assert_eq!(entries.len(), now.len() * relays.len());
             let entries: BTreeSet<Journaled> = entries.iter().copied().collect();
             assert_eq!(entries, walked(now, &relays));
         }
         assert_eq!(ch_count(&db, "SELECT uniqExact(id) FROM events").await, 60);
-        allow(&db, "presence_changes").await;
+        allow(&db, "copy_changes").await;
         w.commit(&epoch).await.unwrap();
         assert!(journal(&db).await.is_empty());
         // Sent again after its ack: the steps run again, and the row they write goes with the confirmation.
@@ -235,7 +237,7 @@ mod chain {
         assert!(journal(&db).await.is_empty());
 
         // Epoch 3 has no body row; epoch 4 has bodies with provenance off. Both are held after `events` and
-        // `presence_changes`, at `readings`.
+        // `copy_changes`, at `readings`.
         let more = synthetic(80);
         let mut known = walk(3, &[], &relays, 3_000);
         for e in now {
@@ -264,7 +266,7 @@ mod chain {
         assert!(journal(&db).await.is_empty());
     }
 
-    // Property: `complete_journal` writes the copies of the bodies that `events` holds, with the journaled `ins`,
+    // Property: `complete_journal` writes the copies of the bodies that `events` holds, with the journaled `insert_day`,
     // relay, method, access and noticed_at, one row per key at its earliest noticed_at (the row holds one key twice), and none
     // of a body not stored, and gives each locator the rows of the stored bodies, which the cut epoch did not write; it
     // returns per epoch the copies written and the bodies not found, and the row is gone.
@@ -278,7 +280,7 @@ mod chain {
         let events = synthetic(40);
         // The first 20 bodies are written by an epoch whose `copies` step was refused: its own journal row goes, the
         // row of this test replaces it.
-        refuse(&db, "presence_changes").await;
+        refuse(&db, "copy_changes").await;
         assert!(
             db.writer()
                 .await
@@ -286,7 +288,7 @@ mod chain {
                 .await
                 .is_err()
         );
-        allow(&db, "presence_changes").await;
+        allow(&db, "copy_changes").await;
         assert_eq!(copies_final(&db).await, []);
         let whole = locators(&db).await;
         for table in LOCATORS {
@@ -298,12 +300,12 @@ mod chain {
             .await
             .unwrap();
 
-        let ins = SEAL_DAY + 5;
+        let insert_day = SEAL_DAY + 5;
         let mut entries: Vec<Journaled> = walked(&events, &relays)
             .into_iter()
             .map(|mut e| {
-                // `auth`.
-                e.6 = 2;
+                // after a login
+                e.6 = 1;
                 e
             })
             .collect();
@@ -311,13 +313,13 @@ mod chain {
         let mut late = entries[0];
         late.7 += 1_000;
         entries.insert(0, late);
-        put_journal(&db, 7, i32::from(ins), &entries).await;
+        put_journal(&db, 7, i32::from(insert_day), &entries).await;
         let stored: Vec<Journaled> = entries
             .iter()
             .filter(|e| events[..20].iter().any(|b| b.id.0 == e.3))
             .copied()
             .collect();
-        let want = copy_rows(&stored, ins);
+        let want = copy_rows(&stored, insert_day);
         assert_eq!(want.len(), 40);
 
         for run in 0..2 {
@@ -333,7 +335,7 @@ mod chain {
             assert_eq!(copies_final(&db).await, want, "run {run}");
             assert_eq!(locators(&db).await, whole, "run {run}");
             assert_eq!(copies_without_event(&db).await, 0);
-            put_journal(&db, 7, i32::from(ins), &entries).await;
+            put_journal(&db, 7, i32::from(insert_day), &entries).await;
         }
         db.postgres()
             .execute("DELETE FROM epoch_journal", &[])
@@ -721,7 +723,7 @@ mod chain {
     }
 
     // Property: a journal row that cannot be read is an error before any write, and every row stays: a count that
-    // disagrees with its bytes, bytes that are not whole entries, a negative epoch, an `ins` above UInt16; each error
+    // disagrees with its bytes, bytes that are not whole entries, a negative epoch, an `insert_day` above UInt16; each error
     // names the epoch of the row. A row with an entry of a relay that the registry does not hold is an error at that
     // row: the rows before it complete, it stays.
     // Source of truth: the rows written here with SQL, and `copies` and `epoch_journal` read with SQL.
@@ -742,7 +744,7 @@ mod chain {
             .await
             .unwrap();
         db.clickhouse()
-            .query("TRUNCATE TABLE presence_changes")
+            .query("TRUNCATE TABLE copy_changes")
             .execute()
             .await
             .unwrap();
@@ -758,11 +760,11 @@ mod chain {
             (-5, i32::from(SEAL_DAY), 2, bytes.clone(), "epoch -5"),
             (13, 70_000, 2, bytes.clone(), "epoch 13"),
         ];
-        for (epoch, ins, n, rows, named) in torn {
+        for (epoch, insert_day, n, rows, named) in torn {
             db.postgres()
                 .execute(
-                    "INSERT INTO epoch_journal (epoch, ins, n, rows) VALUES ($1, $2, $3, $4)",
-                    &[&epoch, &ins, &n, &rows],
+                    "INSERT INTO epoch_journal (epoch, insert_day, n, rows) VALUES ($1, $2, $3, $4)",
+                    &[&epoch, &insert_day, &n, &rows],
                 )
                 .await
                 .unwrap();
@@ -771,10 +773,7 @@ mod chain {
             assert!(e.to_string().contains(named), "{e}");
             assert_eq!(e.exit_code(), 1);
             assert_eq!(journal_count(&db).await, 2);
-            assert_eq!(
-                ch_count(&db, "SELECT count() FROM presence_changes").await,
-                0
-            );
+            assert_eq!(ch_count(&db, "SELECT count() FROM copy_changes").await, 0);
             db.postgres()
                 .execute("DELETE FROM epoch_journal WHERE epoch = $1", &[&epoch])
                 .await
@@ -791,10 +790,7 @@ mod chain {
         assert_eq!(left, [vec![stray]]);
         let open = "SELECT count(*) FROM epoch_journal JOIN open_epoch USING (epoch)";
         assert_eq!(pg_count(&db, open).await, 1);
-        assert_eq!(
-            ch_count(&db, "SELECT count() FROM presence_changes").await,
-            2
-        );
+        assert_eq!(ch_count(&db, "SELECT count() FROM copy_changes").await, 2);
         assert_eq!(copies_without_event(&db).await, 0);
     }
 
@@ -902,7 +898,7 @@ mod chain {
             async move {
                 // One part per block of 100 rows, one block each 0.1 s: rows land while it runs.
                 ch.query(&format!(
-                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                      SELECT 1, SHA256('author'), 1700000000 + number, SHA256(toString(number)), \
                      toFixedString('', 64), [], '', 0, 'meta', 20796 FROM numbers({ROWS}) \
                      WHERE sleepEachRow(0.001) = 0 \
@@ -931,7 +927,7 @@ mod chain {
         assert_eq!(
             ch_count(
                 &db,
-                "SELECT count() FROM events LEFT ANTI JOIN presence_changes USING id"
+                "SELECT count() FROM events LEFT ANTI JOIN copy_changes USING id"
             )
             .await,
             0
@@ -966,13 +962,13 @@ mod chain {
             .await
             .unwrap()
             .live;
-        refuse(&db, "presence_changes").await;
+        refuse(&db, "copy_changes").await;
         assert!(
             a.commit(&walk(1, &events[..5], &relays, 1_000))
                 .await
                 .is_err()
         );
-        allow(&db, "presence_changes").await;
+        allow(&db, "copy_changes").await;
         db.postgres()
             .query(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
@@ -992,10 +988,7 @@ mod chain {
         let e = a.complete_journal().await.unwrap_err();
         assert!(matches!(e, bigbrotr_store::Error::CollectFenced), "{e}");
         assert_eq!(ch_count(&db, "SELECT uniqExact(id) FROM events").await, 5);
-        assert_eq!(
-            ch_count(&db, "SELECT count() FROM presence_changes").await,
-            0
-        );
+        assert_eq!(ch_count(&db, "SELECT count() FROM copy_changes").await, 0);
         assert_eq!(
             journal(&db).await.iter().map(|r| r.0).collect::<Vec<_>>(),
             [1]
@@ -1102,8 +1095,8 @@ mod chain {
         );
         assert!(journal(db).await.is_empty());
         let written = copies_final(db).await;
-        let ins = u16::try_from(foreign[0].1).unwrap();
-        for s in copy_rows(&foreign[0].3, ins) {
+        let insert_day = u16::try_from(foreign[0].1).unwrap();
+        for s in copy_rows(&foreign[0].3, insert_day) {
             assert!(written.contains(&s), "{s:?}");
         }
     }
@@ -1140,13 +1133,13 @@ mod chain {
 
             // B opens after A's epoch 1, so it numbers its first epoch 2, as A does.
             let mut b = collect_process(&db).await;
-            refuse(&db, "presence_changes").await;
+            refuse(&db, "copy_changes").await;
             assert!(
                 b.1.commit(&walk(2, &events[3..7], &relays, 2_000))
                     .await
                     .is_err()
             );
-            allow(&db, "presence_changes").await;
+            allow(&db, "copy_changes").await;
             let foreign = journal(&db).await;
             assert_eq!(
                 foreign.iter().map(|r| (r.0, r.2)).collect::<Vec<_>>(),
@@ -1180,14 +1173,14 @@ mod chain {
             assert_eq!(
                 ch_count(
                     &db,
-                    "SELECT count() FROM events LEFT ANTI JOIN presence_changes USING id"
+                    "SELECT count() FROM events LEFT ANTI JOIN copy_changes USING id"
                 )
                 .await,
                 0,
                 "{stale:?}"
             );
             assert_eq!(
-                ch_count(&db, "SELECT count() FROM presence_changes FINAL").await,
+                ch_count(&db, "SELECT count() FROM copy_changes FINAL").await,
                 7,
                 "{stale:?}"
             );
@@ -1237,13 +1230,13 @@ mod chain {
             );
             end_process(&db, b).await;
             let mut c = collect_process(&db).await;
-            refuse(&db, "presence_changes").await;
+            refuse(&db, "copy_changes").await;
             assert!(
                 c.1.commit(&walk(2, &events[3..7], &relays, 2_000))
                     .await
                     .is_err()
             );
-            allow(&db, "presence_changes").await;
+            allow(&db, "copy_changes").await;
             let foreign = journal(&db).await;
             assert_eq!(
                 foreign.iter().map(|r| (r.0, r.2)).collect::<Vec<_>>(),
@@ -1295,7 +1288,9 @@ mod chain {
                 tokio::task::yield_now().await;
             }
             other
-                .batch_execute("UPDATE epoch_journal SET ins = ins + 1 WHERE epoch = 5; COMMIT")
+                .batch_execute(
+                    "UPDATE epoch_journal SET insert_day = insert_day + 1 WHERE epoch = 5; COMMIT",
+                )
                 .await
                 .unwrap();
         };
@@ -1332,7 +1327,7 @@ mod chain {
             let db = TempDb::without_fsync().await;
             let relays = relays(&db, 2).await;
             let events = synthetic(20);
-            refuse(&db, "presence_changes").await;
+            refuse(&db, "copy_changes").await;
             assert!(
                 db.writer()
                     .await
@@ -1340,7 +1335,7 @@ mod chain {
                     .await
                     .is_err()
             );
-            allow(&db, "presence_changes").await;
+            allow(&db, "copy_changes").await;
             // Collect is stopped while the prune starts: with the lock held its end would wait for an epoch.
             if between {
                 prune::before_with(db.store(), month, History::LiveOnly, Hooks::killed(2))
@@ -1385,10 +1380,7 @@ mod chain {
                 "between {between}"
             );
             assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
-            assert_eq!(
-                ch_count(&db, "SELECT count() FROM presence_changes").await,
-                0
-            );
+            assert_eq!(ch_count(&db, "SELECT count() FROM copy_changes").await, 0);
             assert!(journal(&db).await.is_empty());
             db.known_by_the_rule().await;
         }
@@ -1404,7 +1396,7 @@ mod chain {
     const FAULTS: [&str; 7] = [
         "by_arrival",
         "events",
-        "presence_changes",
+        "copy_changes",
         "id_index",
         "tags",
         "readings",
@@ -1518,7 +1510,7 @@ mod chain {
 
     /// What the random epochs left on the engines, read at once, with no writer at work.
     struct Facts {
-        /// The keys `(id, relay)` of `presence_changes`, the id as upper hex, each with whether `events` holds its body.
+        /// The keys `(id, relay)` of `copy_changes`, the id as upper hex, each with whether `events` holds its body.
         present: BTreeMap<(String, u32), bool>,
         readings: Readings,
         /// The `w` of the newest `batch` row, 0 before the first.
@@ -1530,14 +1522,14 @@ mod chain {
             let present = db
                 .clickhouse()
                 .query(
-                    "SELECT DISTINCT hex(id), relay, (created_at, id) IN (SELECT created_at, id FROM events) \
-                     FROM presence_changes",
+                    "SELECT DISTINCT hex(id), relay_url_id, (created_at, id) IN (SELECT created_at, id FROM events) \
+                     FROM copy_changes",
                 )
                 .fetch_all::<(String, u32, bool)>();
             let readings = db
                 .clickhouse()
                 .query(
-                    "SELECT relay, toUnixTimestamp64Milli(started_at), toUnixTimestamp64Milli(ended_at), received \
+                    "SELECT relay_url_id, toUnixTimestamp64Milli(started_at), toUnixTimestamp64Milli(ended_at), events_received \
                      FROM readings FINAL",
                 )
                 .fetch_all::<(u32, i64, i64, u64)>();

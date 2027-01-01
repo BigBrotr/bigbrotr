@@ -265,11 +265,11 @@ fn values(rows: impl IntoIterator<Item = StateLogRecord>) -> HashMap<StateLogRec
 async fn in_clickhouse(store: &Store, ms: &[(i32, i64)]) -> Result<Vec<StateLogRecord>, Error> {
     let mut held = Vec::new();
     let sql = format!(
-        "SELECT l.relay AS relay, toUnixTimestamp64Milli(l.at) AS at, \
+        "SELECT l.relay_url_id AS relay_url_id, toUnixTimestamp64Milli(l.at) AS at, \
            CAST(l.from_state, 'Int8') AS from_state, CAST(l.to_state, 'Int8') AS to_state, \
            CAST(l.health, 'Int8') AS health, CAST(l.round_outcome, 'Int8') AS round_outcome, \
            l.alias_of AS alias_of, l.reason AS reason, l.round AS round \
-         FROM relay_state_log AS l WHERE (l.relay, toUnixTimestamp64Milli(l.at)) IN ? AND NOT {DOUBT}"
+         FROM relay_state_log AS l WHERE (l.relay_url_id, toUnixTimestamp64Milli(l.at)) IN ? AND NOT {DOUBT}"
     );
     for part in ms.chunks(PART) {
         let keys: Vec<(u32, i64)> = part

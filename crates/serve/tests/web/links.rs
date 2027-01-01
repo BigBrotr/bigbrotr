@@ -145,7 +145,7 @@ static NAMES: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
     names
 });
 
-/// The internal names (`created_at`, `bb.author_kind`) that a reader sees with every part of the page closed. A form of the
+/// The internal names (`created_at`, `bb.author_kinds`) that a reader sees with every part of the page closed. A form of the
 /// API, a command and a file have them in `code` and `pre`; a value of a closed list, `refused_size`, is no name.
 fn names_in_sight(found: &[Tag]) -> Vec<&str> {
     let mut within = 0;

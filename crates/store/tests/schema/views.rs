@@ -9,11 +9,11 @@ use crate::fixture::{self, E1, E2, E3, E4, E5, E6, E7, E8, INS, INS_OLD, P1, P2}
 async fn scan_views(db: &TempDb) -> Vec<(&'static str, Vec<String>)> {
     let mut out = Vec::new();
     for view in [
-        "event",
-        "presence_change",
-        "relay",
-        "reading",
-        "relay_check_latest",
+        "events",
+        "copy_changes",
+        "relay_urls",
+        "readings",
+        "relay_checks_latest",
         "derived_state",
     ] {
         let sql = format!("SELECT formatRowNoNewline('TSV', *) AS r FROM bb.{view} ORDER BY r");
@@ -25,7 +25,7 @@ async fn scan_views(db: &TempDb) -> Vec<(&'static str, Vec<String>)> {
 // Property: every view over the record is exact at any part count: three writes of the made record that no merge joined, and
 // the merged parts, give the rows of one write. An event has the row of its best level, at its first insert day; a relay has
 // the last state of its log, NULL with none; a check of a relay is the newest one of its addresses, and each names its
-// canonical relay. Source of truth: the made record; what `bb.presence_change` and `bb.reading` say has its own test.
+// canonical relay. Source of truth: the made record; what `bb.copy_changes` and `bb.readings` say has its own test.
 #[tokio::test]
 async fn views_exact_after_replay() {
     let db = TempDb::without_fsync().await;
@@ -45,7 +45,7 @@ async fn views_exact_after_replay() {
     assert_eq!(scan_views(&db).await, once, "merged");
 
     let levels = "SELECT concat(id, ' ', toString(level), ' ', toString(content IS NULL), ' ', toString(sig IS NULL), ' ', \
-                    toString(toUInt16(insert_day))) FROM bb.event WHERE pubkey IN ('{P1}', '{P2}') ORDER BY id"
+                    toString(toUInt16(insert_day))) FROM bb.events WHERE pubkey IN ('{P1}', '{P2}') ORDER BY id"
         .replace("{P1}", P1)
         .replace("{P2}", P2);
     let mut want = [
@@ -61,9 +61,9 @@ async fn views_exact_after_replay() {
     want.sort();
     assert_eq!(fixture::rows(&db, &levels).await, want);
 
-    let relays = "SELECT concat(toString(relay_id), ' ', url, ' ', relay, ' ', ifNull(toString(state), '-'), ' ', \
+    let relays = "SELECT concat(toString(relay_url_id), ' ', url, ' ', relay, ' ', ifNull(toString(state), '-'), ' ', \
                     ifNull(state_reason, '-'), ' ', ifNull(toString(health), '-'), ' ', ifNull(toString(round_outcome), '-'), ' ', \
-                    ifNull(alias_of, '-')) FROM bb.relay WHERE relay_id <= 3 ORDER BY relay_id";
+                    ifNull(alias_of, '-')) FROM bb.relay_urls WHERE relay_url_id <= 3 ORDER BY relay_url_id";
     assert_eq!(
         fixture::rows(&db, relays).await,
         [
@@ -73,7 +73,7 @@ async fn views_exact_after_replay() {
         ]
     );
     let checks = "SELECT concat(relay, ' ', toString(type), ' ', toString(status), ' ', ifNull(reason, '-'), ' ', \
-                    ifNull(toString(ms), '-'), ' ', ifNull(toString(health), '-')) AS r FROM bb.relay_check_latest ORDER BY r";
+                    ifNull(toString(ms), '-'), ' ', ifNull(toString(health), '-')) AS r FROM bb.relay_checks_latest ORDER BY r";
     assert_eq!(
         fixture::rows(&db, checks).await,
         [
@@ -95,12 +95,12 @@ async fn an_ssl_check_is_of_its_port() {
     let db = TempDb::new().await;
     crate::canon_loader(&db).await;
     for sql in [
-        "INSERT INTO relays (id, url, network, host) VALUES (1, 'wss://p.example', 'clearnet', 1), \
+        "INSERT INTO relay_urls (id, url, network, host) VALUES (1, 'wss://p.example', 'clearnet', 1), \
          (2, 'wss://p.example:8443', 'clearnet', 1), (3, 'ws://p.example', 'clearnet', 1), \
          (4, 'wss://[2001:db8::1]:444', 'clearnet', 2), (5, 'wss://x.onion', 'tor', 3), \
          (6, 'wss://[2a01:4f8::1]', 'clearnet', 4), (7, 'wss://[2606:4700::1111]/x', 'clearnet', 5), \
          (8, 'wss://x.onion:444', 'tor', 3), (9, 'wss://p.example/a:8443', 'clearnet', 1)",
-        "INSERT INTO relay_latest (host, relay, type, port, at, status) VALUES \
+        "INSERT INTO relay_latest (host, relay_url_id, type, port, at, status) VALUES \
          (1, 0, 'ssl', 443, now64(3), 'ok'), (1, 0, 'ssl', 8443, now64(3), 'fail'), (1, 0, 'ssl', 0, now64(3), 'skip'), \
          (2, 0, 'ssl', 444, now64(3), 'ok'), (3, 0, 'ssl', 0, now64(3), 'skip'), \
          (4, 0, 'ssl', 443, now64(3), 'ok'), (5, 0, 'ssl', 443, now64(3), 'fail'), \
@@ -111,7 +111,7 @@ async fn an_ssl_check_is_of_its_port() {
     }
     let rows: Vec<String> = fixture::rows(
         &db,
-        "SELECT concat(relay, ' ', toString(type), ' ', toString(status)) AS r FROM bb.relay_check_latest ORDER BY r",
+        "SELECT concat(relay, ' ', toString(type), ' ', toString(status)) AS r FROM bb.relay_checks_latest ORDER BY r",
     )
     .await;
     assert_eq!(
@@ -158,7 +158,7 @@ async fn lookups_hit_their_key() {
     .await;
     let scan = fixture::rows(
         &db,
-        &format!("SELECT formatRowNoNewline('TSV', *) FROM bb.event WHERE id = '{E1}'"),
+        &format!("SELECT formatRowNoNewline('TSV', *) FROM bb.events WHERE id = '{E1}'"),
     )
     .await;
     assert_eq!(by_id, scan);
@@ -212,7 +212,7 @@ async fn lookups_hit_their_key() {
     // hostile parameters: not hex, a quote, an author of another length
     for sql in [
         "SELECT id FROM bb.event_by_id(id = 'zz'' OR 1 = 1 --')".to_owned(),
-        "SELECT id FROM bb.presence_changes_of(id = '')".to_owned(),
+        "SELECT id FROM bb.copy_changes_of(id = '')".to_owned(),
         format!(
             "SELECT id FROM bb.events_of(author = '{}', kinds = [])",
             &P1[..16]
@@ -231,44 +231,46 @@ fn bytes32(n: &str, salt: &str) -> String {
     )
 }
 
-/// The id of event `n` of the batch `ins` of the feed fixture.
-fn feed_id(n: &str, ins: u16) -> String {
-    bytes32(&format!("{n} + {ins} * 10000000"), "id")
+/// The id of event `n` of the batch `insert_day` of the feed fixture.
+fn feed_id(n: &str, insert_day: u16) -> String {
+    bytes32(&format!("{n} + {insert_day} * 10000000"), "id")
 }
 
 /// Write `rows` events of `kind` by SQL, row `number` by the author and at the created_at of the SQL expressions
-/// given, with `ins` as the mark of the batch; then its locator rows `locators` times.
+/// given, with `insert_day` as the mark of the batch; then its locator rows `locators` times.
 async fn feed_events(
     db: &TempDb,
     rows: u64,
     kind: u16,
     author: &str,
     created_at: &str,
-    ins: u16,
+    insert_day: u16,
     locators: u8,
 ) {
     db.clickhouse()
         .query_raw(&format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-             SELECT {kind}, {author}, {created_at}, {}, '', [], 'x', 1, 'full', {ins} FROM numbers({rows})",
-            feed_id("number", ins),
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+             SELECT {kind}, {author}, {created_at}, {}, '', [], 'x', 1, 'full', {insert_day} FROM numbers({rows})",
+            feed_id("number", insert_day),
         ))
         .execute()
         .await
         .unwrap();
-    feed_locators(db, ins, locators).await;
+    feed_locators(db, insert_day, locators).await;
 }
 
-/// Write the id_index and by_time rows of the batch `ins` `times` times, each time as an insert of its own: a
+/// Write the id_index and by_time rows of the batch `insert_day` `times` times, each time as an insert of its own: a
 /// replayed epoch, a level raise and a rebuilt day each write a locator row again.
-async fn feed_locators(db: &TempDb, ins: u16, times: u8) {
+async fn feed_locators(db: &TempDb, insert_day: u16, times: u8) {
     for _ in 0..times {
         for sql in [
             "INSERT INTO by_time SELECT kind, created_at, substring(id, 1, 8), substring(pubkey, 1, 4)",
             "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4)",
         ] {
             db.clickhouse()
-                .query_raw(&format!("{sql} FROM events WHERE ins = {ins}"))
+                .query_raw(&format!(
+                    "{sql} FROM events WHERE insert_day = {insert_day}"
+                ))
                 .execute()
                 .await
                 .unwrap();
@@ -342,28 +344,28 @@ async fn read_cost(db: &TempDb, sql: &str, phase: &str) -> (Vec<String>, u64, u6
 /// this filter, and the rows of the answer.
 const FAST: [(&str, &str, u64); 4] = [
     (
-        "relay_health_day (relay, day, rounds) SELECT 10 + number % 200, toDate('2020-01-01') + intDiv(number, 200), 1",
+        "relay_health_day (relay_url_id, day, rounds) SELECT 10 + number % 200, toDate('2020-01-01') + intDiv(number, 200), 1",
         "bb.relay_health_day(relay = 'wss://r17.example')",
         2_000,
     ),
     (
         "current (kind, pubkey, d, w, versions) \
          SELECT number % 40, toFixedString(reinterpretAsString(number + 1), 32), '', (1, toFixedString('', 32)), 1",
-        "bb.current WHERE kind = 3",
+        "bb.current_versions WHERE kind = 3",
         10_000,
     ),
     (
-        "presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
+        "copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
          SELECT 1577836800 + number % 100 * 86400 + intDiv(number, 100) % 1000, SHA256(toString(number)), 10 + number % 200, \
                 'req', now64(3), 18262, 1",
-        "bb.presence_change WHERE created_at BETWEEN 1578009600 AND 1578095999 AND relay = 'wss://r2.example'",
+        "bb.copy_changes WHERE created_at BETWEEN 1578009600 AND 1578095999 AND relay = 'wss://r2.example'",
         2_000,
     ),
     (
-        "readings (relay, started_at, method, t_to, ended_at, outcome, insert_day) \
-         SELECT 10 + number % 200, toDateTime64('2020-01-15 00:00:00', 3, 'UTC') + INTERVAL number % 10 MONTH + number, 'req', 1, \
+        "readings (relay_url_id, started_at, looks_at, created_to, ended_at, outcome, insert_day) \
+         SELECT 10 + number % 200, toDateTime64('2020-01-15 00:00:00', 3, 'UTC') + INTERVAL number % 10 MONTH + number, 'past', 1, \
                 now64(3), 'complete', 18262",
-        "bb.reading WHERE started_at >= '2020-10-15 00:00:00.000'",
+        "bb.readings WHERE started_at >= '2020-10-15 00:00:00.000'",
         40_000,
     ),
 ];
@@ -377,14 +379,14 @@ async fn a_filter_of_the_help_reads_its_key() {
     let db = TempDb::new().await;
     crate::canon_loader(&db).await;
     let run = async |sql: &str| db.clickhouse().query_raw(sql).execute().await.unwrap();
-    run("INSERT INTO relays (id, url, network, host) \
+    run("INSERT INTO relay_urls (id, url, network, host) \
          SELECT 10 + number, concat('wss://r', toString(number), '.example'), 'clearnet', 10 + number FROM numbers(200)")
         .await;
     for (n, (insert, view, want)) in FAST.iter().enumerate() {
         let table = insert.split(' ').next().unwrap();
         run(&format!("INSERT INTO {insert} FROM numbers({ROWS})")).await;
         run(&format!(
-            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
+            "INSERT INTO derived_state (tbl, done_insert_day, epoch, map_version, oldest_map_version, kept_months, state, updated) \
              VALUES ('{table}', 30000, 1, 0, NULL, [], 'ok', now64(3))"
         ))
         .await;
@@ -595,16 +597,25 @@ async fn tagged_reads_its_authors_only() {
     feed_events(&db, 250_000, 1, &filler, &at, 1, 0).await;
     feed_events(&db, 50_000, 1, &bytes32("7", "busy"), &at, 2, 0).await;
     // The tagged events: author i has event i of its batch.
-    for (value, rows, author, ins) in [
+    for (value, rows, author, insert_day) in [
         ("a", 100, bytes32("number", "a"), 3),
         ("b", 101, bytes32("number", "b"), 4),
         ("c", 3, bytes32("7", "busy"), 5),
     ] {
-        feed_events(&db, rows, 1, &author, &format!("{T0} - number"), ins, 0).await;
+        feed_events(
+            &db,
+            rows,
+            1,
+            &author,
+            &format!("{T0} - number"),
+            insert_day,
+            0,
+        )
+        .await;
         ch.query_raw(&format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-             SELECT kind, pubkey, created_at, id, sig, [['t', '{value}']], content, content_len, level, ins - 1 \
-             FROM events WHERE ins = {ins}"
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+             SELECT kind, pubkey, created_at, id, sig, [['t', '{value}']], content, content_len, level, insert_day - 1 \
+             FROM events WHERE insert_day = {insert_day}"
         ))
         .execute()
         .await
@@ -632,11 +643,11 @@ async fn tagged_reads_its_authors_only() {
         format!("SELECT id FROM bb.tagged(name = 't', value = '{value}') ORDER BY id")
     };
     let mut read = Vec::new();
-    for (value, rows, ins) in [("a", 100, 3), ("b", 101, 4), ("c", 3, 5), ("none", 0, 6)] {
+    for (value, rows, insert_day) in [("a", 100, 3), ("b", 101, 4), ("c", 3, 5), ("none", 0, 6)] {
         let expected: Vec<String> = ch
             .query(&format!(
                 "SELECT lower(hex({})) AS id FROM numbers({rows}) ORDER BY id",
-                feed_id("number", ins)
+                feed_id("number", insert_day)
             ))
             .fetch_all()
             .await
@@ -707,68 +718,66 @@ async fn coverage_joins_what_was_read() {
     crate::canon_loader(&db).await;
     let run = async |sql: &str| db.clickhouse().query_raw(sql).execute().await.unwrap();
     run(
-        "INSERT INTO relays (id, url, network, host) VALUES (1, 'wss://a.example', 'clearnet', 1), \
+        "INSERT INTO relay_urls (id, url, network, host) VALUES (1, 'wss://a.example', 'clearnet', 1), \
          (2, 'ws://a.example', 'clearnet', 1), (3, 'wss://b.example', 'clearnet', 2)",
     )
     .await;
-    run("INSERT INTO relay_canon VALUES (2, 1, 1, now64(3), 'alias-test')").await;
-    run(&format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name())).await;
+    run("INSERT INTO relay_of_url VALUES (2, 1, 1, now64(3), 'alias-test')").await;
+    run(&format!(
+        "SYSTEM RELOAD DICTIONARY {}.relay_of_url_now",
+        db.name()
+    ))
+    .await;
     // each began one minute after the one before it, on 2100-01-01
     let one = "[(1, 1)]";
     let every = "[(0, 65535)]";
-    for (n, (relay, method, access, kinds, from, to)) in [
-        (1, "req", "anon", every, T, T + 100),
-        (2, "req", "anon", every, T + 50, T + 200),
-        (1, "req", "anon", every, T + 200, T + 300),
-        (1, "req", "anon", every, T + 301, T + 400),
-        (1, "req", "anon", every, T + 310, T + 320),
-        (1, "req", "anon", one, T, T + 1),
-        (1, "req", "auth", every, T + 1_000, T + 1_001),
-        (1, "neg", "anon", every, T + 2_000, T + 2_001),
-        (3, "req", "anon", every, 0, u64::MAX),
+    for (n, (relay, with_login, kinds, from, to)) in [
+        (1, false, every, T, T + 100),
+        (2, false, every, T + 50, T + 200),
+        (1, false, every, T + 200, T + 300),
+        (1, false, every, T + 301, T + 400),
+        (1, false, every, T + 310, T + 320),
+        (1, false, one, T, T + 1),
+        (1, true, every, T + 1_000, T + 1_001),
+        (1, false, every, T + 2_000, T + 2_001),
+        (3, false, every, 0, u64::MAX),
     ]
     .into_iter()
     .enumerate()
     {
         run(&format!(
-            "INSERT INTO readings (relay, started_at, method, access, kinds, t_from, t_to, reached, ended_at, outcome, insert_day) \
-             SELECT {relay}, toDateTime64('2100-01-01 00:00:00', 3, 'UTC') + {n} * 60 AS s, '{method}', '{access}', {kinds}, {from}, \
+            "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome, insert_day) \
+             SELECT {relay}, toDateTime64('2100-01-01 00:00:00', 3, 'UTC') + {n} * 60 AS s, 'past', {with_login}, {kinds}, {from}, \
                     {to}, {from}, s + 1, 'complete', 47482"
         ))
         .await;
     }
-    let of = async |relay: &str, method: &str, access: &str| {
+    let of = async |relay: &str, with_login: bool| {
         let sql = format!(
-            "SELECT concat(toString(t_from), ' ', toString(t_to), ' ', toString(kinds), ' ', toString(readings)) \
-             FROM bb.coverage(relay = '{relay}', method = '{method}', access = '{access}') ORDER BY t_from, kinds DESC"
+            "SELECT concat(toString(created_from), ' ', toString(created_to), ' ', toString(kinds), ' ', toString(readings)) \
+             FROM bb.coverage(relay = '{relay}', with_login = {with_login}) ORDER BY created_from, kinds DESC"
         );
         fixture::rows(&db, &sql).await
     };
     let line = |from: u64, to: u64, readings: u64| format!("{from} {to} [(0,65535)] {readings}");
     for url in ["wss://a.example", "ws://a.example"] {
         assert_eq!(
-            of(url, "req", "anon").await,
+            of(url, false).await,
             [
                 format!("{T} {} [(1,1)] 1", T + 1),
                 line(T, T + 300, 3),
-                line(T + 301, T + 400, 2)
+                line(T + 301, T + 400, 2),
+                line(T + 2_000, T + 2_001, 1)
             ]
         );
     }
     assert_eq!(
-        of("wss://a.example", "req", "auth").await,
+        of("wss://a.example", true).await,
         [line(T + 1_000, T + 1_001, 1)]
-    );
-    assert_eq!(
-        of("wss://a.example", "neg", "anon").await,
-        [line(T + 2_000, T + 2_001, 1)]
     );
     // the second in which the reading of `b` began: nothing later was asked
     let began = 4_102_444_800 + 8 * 60 + 1;
-    assert_eq!(
-        of("wss://b.example", "req", "anon").await,
-        [line(0, began, 1)]
-    );
+    assert_eq!(of("wss://b.example", false).await, [line(0, began, 1)]);
 
     for (id, what, arg) in [
         (1, "kind", r#"{"kinds":[1],"before":210001}"#),
@@ -784,31 +793,31 @@ async fn coverage_joins_what_was_read() {
             ("done", "2101")
         };
         run(&format!(
-            "INSERT INTO prune_log VALUES ({id}, '2020-01-01 00:00:00.000', '{what}', '{arg}', ['presence_changes'], '{state}', 3, 1, \
+            "INSERT INTO prune_log VALUES ({id}, '2020-01-01 00:00:00.000', '{what}', '{arg}', ['copy_changes'], '{state}', 3, 1, \
              '{end}-01-01 00:00:00.000')"
         ))
         .await;
     }
     assert_eq!(
-        of("wss://b.example", "req", "anon").await,
+        of("wss://b.example", false).await,
         [line(y2020, october.0, 1), line(october.1, y2040, 1)]
     );
-    assert_eq!(of("wss://a.example", "neg", "anon").await.len(), 1);
+    assert_eq!(of("wss://a.example", false).await.len(), 1);
 }
 
 /// The arguments that let a reader name the columns of each parametric view.
 pub(crate) const ARGS: [(&str, &str); 9] = [
     ("event_by_id", "(id = '00')"),
-    ("presence_changes_of", "(id = '00')"),
+    ("copy_changes_of", "(id = '00')"),
     ("events_of", "(author = '00', kinds = [])"),
     ("feed", "(kind = 1)"),
     ("tagged", "(name = 't', value = 'x')"),
-    ("coverage", "(relay = 'x', method = 'req', access = 'anon')"),
+    ("coverage", "(relay = 'x', with_login = false)"),
     (
-        "presence",
+        "copy_at",
         "(relay = '', id = '00', at = '2026-12-01 00:00:00.000')",
     ),
-    ("presence_of", "(id = '00', at = '2026-12-01 00:00:00.000')"),
+    ("copies_at", "(id = '00', at = '2026-12-01 00:00:00.000')"),
     ("relay_health_day", "(relay = '')"),
 ];
 
@@ -826,16 +835,20 @@ async fn relay_health_day_canonical() {
     crate::canon_loader(&db).await;
     let run = async |sql: &str| ch.query_raw(sql).execute().await.unwrap();
     let map = async |rows: &str| {
-        run(&format!("INSERT INTO relay_canon VALUES {rows}")).await;
-        run(&format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name())).await;
+        run(&format!("INSERT INTO relay_of_url VALUES {rows}")).await;
+        run(&format!(
+            "SYSTEM RELOAD DICTIONARY {}.relay_of_url_now",
+            db.name()
+        ))
+        .await;
     };
     run(
-        "INSERT INTO relays (id, url, network, host) VALUES (1, 'wss://a.example', 'clearnet', 1), \
+        "INSERT INTO relay_urls (id, url, network, host) VALUES (1, 'wss://a.example', 'clearnet', 1), \
          (2, 'ws://a.example', 'clearnet', 1), (3, 'wss://a.example/x', 'clearnet', 1), \
          (4, 'wss://b.example', 'clearnet', 2)",
     )
     .await;
-    let days = "INSERT INTO relay_health_day (relay, day, rounds, answered, open_p50_ms, state, health, doc) VALUES \
+    let days = "INSERT INTO relay_health_day (relay_url_id, day, rounds, answered, open_p50_ms, state, health, doc) VALUES \
         (2, '2026-12-01', 24, 20, 100, 'active', 'up', unhex(repeat('0a', 32))), \
         (1, '2026-12-02', 3, 3, 70, 'active', 'up', NULL), \
         (2, '2026-12-02', 24, 21, 90, 'alias', 'up', NULL), \
@@ -918,7 +931,7 @@ async fn relay_health_day_canonical() {
 
     let reader = db.clickhouse_as(&db.reader().await);
     for sql in [
-        "INSERT INTO bigbrotr.relay_health_day (relay, day) VALUES (1, '2026-12-05')",
+        "INSERT INTO bigbrotr.relay_health_day (relay_url_id, day) VALUES (1, '2026-12-05')",
         "INSERT INTO bb.relay_health_day SELECT 1",
     ] {
         let e = reader
@@ -979,7 +992,7 @@ fn declared(create: &str) -> Vec<(String, String, String)> {
 #[tokio::test]
 async fn views_declare_their_columns() {
     let db = TempDb::new().await;
-    crate::canon_loader(&db).await; // bb.presence reads the dictionary canon
+    crate::canon_loader(&db).await; // bb.copy_at reads the dictionary canon
     let views: Vec<(String, String, String)> = db
         .clickhouse()
         .query(

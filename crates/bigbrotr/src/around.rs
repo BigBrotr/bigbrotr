@@ -401,7 +401,7 @@ fn read_by(
                 .filter(|url| {
                     let what = match states.get(url.as_str()) {
                         None | Some(State::Active) => return true,
-                        Some(State::Blocked) => "blocked",
+                        Some(State::Excluded) => "excluded",
                         Some(State::Dormant) => "dormant",
                         Some(State::Alias) => "an alias of another relay",
                     };

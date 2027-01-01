@@ -145,7 +145,7 @@ impl<'r> Registry<'r> {
                     .relay
                     .id
             }
-            State::Alias | State::Dormant | State::Blocked => return None,
+            State::Alias | State::Dormant | State::Excluded => return None,
         };
         Some(Stands {
             path: !is_root(r),
@@ -210,7 +210,7 @@ fn is_root(r: &RelayEndpoint) -> bool {
 /// version of the program, so a column that comes later needs a default here.
 #[derive(Clone, Debug, PartialEq, clickhouse::Row, Serialize, Deserialize)]
 pub(crate) struct TestRow {
-    relay: u32,
+    relay_url_id: u32,
     url: String,
     reference: u32,
     at: i64,
@@ -235,7 +235,7 @@ impl From<&AliasTest> for TestRow {
     fn from(t: &AliasTest) -> TestRow {
         let [access_relay, access_ref] = t.access.clone();
         TestRow {
-            relay: t.relay.map_or(0, |r| r.0),
+            relay_url_id: t.relay.map_or(0, |r| r.0),
             url: t.url.as_str().to_owned(),
             reference: t.reference.0,
             at: t.at_ms,
@@ -423,7 +423,7 @@ async fn lock(tx: &Transaction<'_>, ids: &[RelayId]) -> Result<Vec<Locked>, Erro
         .query(
             "SELECT id, state, CASE WHEN state = 'alias' THEN alias_of END, \
                coalesce(alias_method = 'operator', false) \
-             FROM relay WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE",
+             FROM relay_url WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE",
             &[&keys],
         )
         .await

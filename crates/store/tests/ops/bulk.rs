@@ -475,7 +475,7 @@ async fn every_bulk_statement_has_an_id() {
     assert_eq!(doc.checked, 5);
     // A part under a lightweight `DELETE`: the backup reads its mask.
     db.clickhouse()
-        .query("DELETE FROM presence_changes WHERE created_at = (SELECT min(created_at) FROM presence_changes)")
+        .query("DELETE FROM copy_changes WHERE created_at = (SELECT min(created_at) FROM copy_changes)")
         .execute()
         .await
         .unwrap();

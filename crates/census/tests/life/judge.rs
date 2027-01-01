@@ -145,7 +145,7 @@ async fn a_word_holds_three_intervals() {
     let word = async |r: &Relay| -> (String, Option<i64>, Option<i64>) {
         let ms = |c: &str| format!("(extract(epoch FROM {c}) * 1000)::bigint");
         let sql = format!(
-            "SELECT health, {}, {} FROM relay WHERE id = $1",
+            "SELECT health, {}, {} FROM relay_url WHERE id = $1",
             ms("evidence_at"),
             ms("health_until")
         );
@@ -200,8 +200,7 @@ async fn a_word_holds_three_intervals() {
         .await
         .unwrap();
     let decision = judged.decide(&span(from, false), &found);
-    let block =
-        "UPDATE relay SET state = 'blocked', health = 'unknown', state_at = now() WHERE id = $1";
+    let block = "UPDATE relay_url SET state = 'excluded', health = 'unknown', state_at = now() WHERE id = $1";
     let id = i32::try_from(up.id.0).unwrap();
     pg.execute(block, &[&id]).await.unwrap();
     judged.write(held.lock(), decision).await.unwrap();
@@ -232,9 +231,9 @@ async fn a_crowded_host_holds_longer() {
             judged = Judge::new(part, OwnHosts::new(["many.test".to_owned()]));
         }
         let add = format!(
-            "INSERT INTO relay (url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
+            "INSERT INTO relay_url (url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
              SELECT 'wss://many.test/{n}-' || i, 1, r.host, r.network, '{state}', r.state_at, r.discovered_at, 'seed' \
-             FROM relay r, generate_series(1, {more}) i WHERE r.id = {id}"
+             FROM relay_url r, generate_series(1, {more}) i WHERE r.id = {id}"
         );
         w.db.postgres().batch_execute(&add).await.unwrap();
         let from_ms = T0 + n * SLICE_MS;
@@ -246,7 +245,7 @@ async fn a_crowded_host_holds_longer() {
         };
         let rows = check(&r, from_ms + MIN, ReadEnd::Eose);
         judge(&mut judged, &store, &held, span, &rows).await;
-        let sql = "SELECT (extract(epoch FROM health_until - evidence_at) * 1000)::bigint FROM relay WHERE id = $1";
+        let sql = "SELECT (extract(epoch FROM health_until - evidence_at) * 1000)::bigint FROM relay_url WHERE id = $1";
         let row = w.db.postgres().query_one(sql, &[&id]).await.unwrap();
         assert_eq!(row.get::<_, i64>(0), holds, "{more} {state}");
     }

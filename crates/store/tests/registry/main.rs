@@ -70,7 +70,7 @@ pub(crate) async fn registry(pg: &Client) -> Vec<Vec<String>> {
     let mut out = Vec::new();
     for table in [
         "host",
-        "relay",
+        "relay_url",
         "candidate",
         "relay_state_log",
         "relay_status",
@@ -153,7 +153,7 @@ pub(crate) async fn relay(pg: &Client, url: &str, state: &str, health: &str) -> 
     .await
     .unwrap();
     pg.query_one(
-        "INSERT INTO relay (url, norm_version, host, network, state, health, state_at, secret_path, discovered_at, \
+        "INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, secret_path, discovered_at, \
            discovered_source) \
          SELECT $1, 1, id, 'clearnet', $2, $3, $4, $5, $4::timestamptz - interval '1 day', 'seed' FROM host WHERE name = $6 \
          RETURNING id",
@@ -182,7 +182,7 @@ pub(crate) async fn candidate(pg: &Client, url: &str, status: &str) {
 pub(crate) async fn rows_of(pg: &Client, url: &str) -> (i64, i64) {
     let r = pg
         .query_one(
-            "SELECT (SELECT count(*) FROM relay WHERE url = $1), (SELECT count(*) FROM candidate WHERE url = $1)",
+            "SELECT (SELECT count(*) FROM relay_url WHERE url = $1), (SELECT count(*) FROM candidate WHERE url = $1)",
             &[&self::url(url).as_str()],
         )
         .await
@@ -197,7 +197,7 @@ pub(crate) type Discovery = (SystemTime, String, Option<Vec<u8>>, Option<SystemT
 pub(crate) async fn discovery(pg: &Client, url: &str) -> Discovery {
     let r = pg
         .query_one(
-            "SELECT discovered_at, discovered_source, discovered_from, last_mentioned_at FROM relay WHERE url = $1",
+            "SELECT discovered_at, discovered_source, discovered_from, last_mentioned_at FROM relay_url WHERE url = $1",
             &[&self::url(url).as_str()],
         )
         .await
@@ -229,7 +229,7 @@ pub(crate) type Logged = (
 pub(crate) async fn log_of(pg: &Client, relay: i32) -> Vec<Logged> {
     pg.query(
         "SELECT at, from_state, to_state, health, round_outcome, reason, round FROM relay_state_log \
-         WHERE relay = $1 ORDER BY at",
+         WHERE relay_url_id = $1 ORDER BY at",
         &[&relay],
     )
     .await
@@ -246,7 +246,7 @@ pub(crate) async fn state_of(
 ) -> (String, String, SystemTime, Option<SystemTime>) {
     let r = pg
         .query_one(
-            "SELECT state, health, state_at, recheck_at FROM relay WHERE id = $1",
+            "SELECT state, health, state_at, recheck_at FROM relay_url WHERE id = $1",
             &[&relay],
         )
         .await
@@ -271,8 +271,11 @@ pub(crate) fn seeded(u: &str) -> Candidate {
 
 /// The id of the relay of `u`.
 pub(crate) async fn id_of(pg: &Client, u: &str) -> i32 {
-    pg.query_one("SELECT id FROM relay WHERE url = $1", &[&url(u).as_str()])
-        .await
-        .unwrap()
-        .get(0)
+    pg.query_one(
+        "SELECT id FROM relay_url WHERE url = $1",
+        &[&url(u).as_str()],
+    )
+    .await
+    .unwrap()
+    .get(0)
 }

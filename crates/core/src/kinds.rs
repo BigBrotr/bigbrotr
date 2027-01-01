@@ -13,12 +13,9 @@ pub static LINES: [Line; lines(TEXT)] = match read(TEXT) {
     Err(line) => panic!("{}", line),
 };
 
-/// The kinds whose content is ciphertext by their NIP (docs/spec/config.md#encrypted): a storage group only. It decides
+/// The kinds whose content is ciphertext by their NIP (docs/spec/config.md#encrypted): a storage group only: it decides
 /// how much of an event is stored.
 pub const ENCRYPTED: [Kind; count(Mark::Encrypted)] = set(Mark::Encrypted);
-
-/// The kinds that relays serve only to a party of the event.
-pub const RESTRICTED: [Kind; count(Mark::Restricted)] = set(Mark::Restricted);
 
 /// The kinds whose content a person writes to be read (docs/spec/config.md#search-kinds): what the text index of the
 /// search holds by default.
@@ -28,10 +25,18 @@ pub const READABLE: [Kind; count(Mark::Text)] = set(Mark::Text);
 /// (docs/spec/statistics.md#author-kind).
 pub const ONE_TIME_KEY: [Kind; count(Mark::OneTimeKey)] = set(Mark::OneTimeKey);
 
-/// Kinds without the mark `encrypted` or `restricted` that a relay can refuse to an anonymous reader as it refuses the
-/// marked ones: the direct and file messages of NIP-17, the MLS welcome, and two numbers beside the gift wrap (measured:
-/// `Kind::is_private`).
-const UNMARKED_PRIVATE: [Kind; 5] = [Kind(14), Kind(15), Kind(444), Kind(1058), Kind(1060)];
+/// Kinds without the mark `encrypted` that relays refuse to an anonymous reader as they refuse the marked ones: the
+/// direct and file messages of NIP-17, the data of applications, the MLS welcome, and two numbers beside the gift wrap
+/// (measured: `Kind::is_often_refused`).
+const OFTEN_REFUSED: [Kind; 7] = [
+    Kind(14),
+    Kind(15),
+    Kind(78),
+    Kind(444),
+    Kind(1058),
+    Kind(1060),
+    Kind(30078),
+];
 
 /// One line of the registry: one kind, or a closed range of kinds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,8 +50,8 @@ pub struct Line {
     pub marks: &'static [Mark],
 }
 
-/// What sets a kind apart: `encrypted`, its content is ciphertext; `restricted`, relays serve it only to a party of the
-/// event; `text`, a person writes its content to be read. An open list.
+/// What sets a kind apart: `encrypted`, its content is ciphertext; `text`, a person writes its content to be
+/// read; `one_time_key`, each event is signed by a fresh key. An open list.
 #[derive(
     Clone,
     Copy,
@@ -61,7 +66,6 @@ pub struct Line {
 #[serde(rename_all = "snake_case")]
 pub enum Mark {
     Encrypted,
-    Restricted,
     Text,
     OneTimeKey,
 }
@@ -99,7 +103,6 @@ impl Mark {
     pub fn as_str(self) -> &'static str {
         match self {
             Mark::Encrypted => "encrypted",
-            Mark::Restricted => "restricted",
             Mark::Text => "text",
             Mark::OneTimeKey => "one_time_key",
         }
@@ -195,18 +198,14 @@ impl Kind {
         ENCRYPTED.contains(&self)
     }
 
-    pub fn is_restricted(self) -> bool {
-        RESTRICTED.contains(&self)
-    }
-
     pub fn has_one_time_key(self) -> bool {
         ONE_TIME_KEY.contains(&self)
     }
 
     /// A relay can close a `REQ` that lists the kind with `auth-required:` and serve the same `REQ` without it: a kind
-    /// with the mark `encrypted` or `restricted`, or one of `UNMARKED_PRIVATE` (docs/spec/collect.md#live-filter).
-    pub fn is_private(self) -> bool {
-        self.is_encrypted() || self.is_restricted() || UNMARKED_PRIVATE.contains(&self)
+    /// with the mark `encrypted`, or one of `OFTEN_REFUSED`.
+    pub fn is_often_refused(self) -> bool {
+        self.is_encrypted() || OFTEN_REFUSED.contains(&self)
     }
 }
 
@@ -309,13 +308,8 @@ impl Line {
         let marks: &[Mark] = match marks.as_bytes() {
             b"" => &[],
             b"encrypted" => &[Mark::Encrypted],
-            b"restricted" => &[Mark::Restricted],
-            b"encrypted restricted" => &[Mark::Encrypted, Mark::Restricted],
             b"text" => &[Mark::Text],
             b"encrypted one_time_key" => &[Mark::Encrypted, Mark::OneTimeKey],
-            b"encrypted restricted one_time_key" => {
-                &[Mark::Encrypted, Mark::Restricted, Mark::OneTimeKey]
-            }
             _ => return None,
         };
         match (first, last, Family::read(family)) {
@@ -342,7 +336,6 @@ impl Line {
             if matches!(
                 (self.marks[i], mark),
                 (Mark::Encrypted, Mark::Encrypted)
-                    | (Mark::Restricted, Mark::Restricted)
                     | (Mark::Text, Mark::Text)
                     | (Mark::OneTimeKey, Mark::OneTimeKey)
             ) {
@@ -417,7 +410,7 @@ mod tests {
             ("a mark twice", "3\tx\t02\tlist\tencrypted encrypted"),
             (
                 "the marks in the other order",
-                "3\tx\t02\tlist\trestricted encrypted",
+                "3\tx\t02\tlist\ttext encrypted",
             ),
             ("a mark on a range", "3-4\tx\t02\tlist\tencrypted"),
             ("ciphertext to be read", "3\tx\t02\tlist\tencrypted text"),
@@ -454,7 +447,7 @@ mod tests {
     #[test]
     fn a_single_kind_wins_over_a_range() {
         let lines: [Line; 5] = read(
-            "0-10\tfirst range\t\tother\t\n5-5\tfive\t\tnote\t\n10\tten\t\tlist\tencrypted restricted\n\
+            "0-10\tfirst range\t\tother\t\n5-5\tfive\t\tnote\t\n10\tten\t\tlist\tencrypted one_time_key\n\
              65534\tlast but one\t\tmedia\t\n65530-65535\tlast range\tB0\tgroup\t\n",
         )
         .unwrap();
@@ -469,7 +462,7 @@ mod tests {
         assert_eq!(name(65530), Some("last range"));
         assert_eq!(name(65534), Some("last but one"));
         assert_eq!(name(65535), Some("last range"));
-        assert_eq!(lines[2].marks, [Mark::Encrypted, Mark::Restricted]);
+        assert_eq!(lines[2].marks, [Mark::Encrypted, Mark::OneTimeKey]);
         let named: Vec<(u16, &str)> = rows(&lines).iter().map(|(k, l)| (k.0, l.name)).collect();
         let want: Vec<(u16, &str)> = (0..=u16::MAX).filter_map(|k| Some((k, name(k)?))).collect();
         assert_eq!(named, want);

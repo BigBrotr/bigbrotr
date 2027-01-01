@@ -23,7 +23,6 @@
       "level": "lean",
       "marks": [
         "encrypted",
-        "restricted",
         "one_time_key"
       ]
     },

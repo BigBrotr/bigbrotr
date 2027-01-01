@@ -202,10 +202,17 @@ impl Cold {
         self.body(open, a, (seen, None), permit, now_ms);
     }
 
-    /// A body that makes the stored row of its id richer, routed as a copy; `ins` is the insert day of that row
+    /// A body that makes the stored row of its id richer, routed as a copy; `insert_day` is the insert day of that row
     /// (`Epoch::push_stored`).
-    pub fn raised(&mut self, open: &mut Epoch, a: Admitted, ins: u16, permit: Permit, now_ms: i64) {
-        self.body(open, a, (Seen::New, Some(ins)), permit, now_ms);
+    pub fn raised(
+        &mut self,
+        open: &mut Epoch,
+        a: Admitted,
+        insert_day: u16,
+        permit: Permit,
+        now_ms: i64,
+    ) {
+        self.body(open, a, (Seen::New, Some(insert_day)), permit, now_ms);
     }
 
     fn body(
@@ -260,7 +267,7 @@ impl Cold {
 
     /// `row` waits for its body.
     fn wait(&mut self, row: ChangeRow, permit: Option<Permit>) {
-        let relay = RelayId(row.relay);
+        let relay = RelayId(row.relay_url_id);
         self.loose += usize::from(permit.is_none());
         let permit = permit.map(|mut p| {
             p.shrink_to(CHANGE_BYTES);
@@ -286,7 +293,7 @@ impl Cold {
             .extract_if(.., |w| !bodies.elsewhere(lane, &w.row.id))
             .take(room.max(cold));
         for w in ready {
-            less(&mut self.relays, RelayId(w.row.relay), CHANGE_BYTES);
+            less(&mut self.relays, RelayId(w.row.relay_url_id), CHANGE_BYTES);
             open.change(w.row);
             match w.permit {
                 Some(permit) => open.keep(permit, CHANGE_BYTES),
@@ -520,7 +527,10 @@ impl Cold {
             .buffers
             .values()
             .filter_map(|b| b.relays.get(&relay).map(|s| s.oldest_ms));
-        let waiting = self.waiting.iter().filter(|w| w.row.relay == relay.0);
+        let waiting = self
+            .waiting
+            .iter()
+            .filter(|w| w.row.relay_url_id == relay.0);
         cold.chain(waiting.map(|w| w.row.noticed_at)).min()
     }
 
@@ -529,7 +539,7 @@ impl Cold {
         let shares = self.buffers.values().flat_map(|b| &b.relays);
         let cold = shares.map(|(&relay, s)| (relay, s.oldest_ms));
         let waiting = self.waiting.iter();
-        let waiting = waiting.map(|w| (RelayId(w.row.relay), w.row.noticed_at));
+        let waiting = waiting.map(|w| (RelayId(w.row.relay_url_id), w.row.noticed_at));
         let mut out: HashMap<RelayId, i64> = HashMap::new();
         for (relay, at) in cold.chain(waiting) {
             out.entry(relay)

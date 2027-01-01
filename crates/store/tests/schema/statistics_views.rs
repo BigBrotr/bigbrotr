@@ -29,7 +29,7 @@ async fn database() -> TempDb {
     }
     run(
         &db,
-        "INSERT INTO relays (id, url, network, host) VALUES (1, 'wss://a.example', 'clearnet', 1), \
+        "INSERT INTO relay_urls (id, url, network, host) VALUES (1, 'wss://a.example', 'clearnet', 1), \
          (2, 'ws://a.example', 'clearnet', 1), (3, 'wss://b.example', 'clearnet', 2)",
     )
     .await;
@@ -52,7 +52,7 @@ async fn done(db: &TempDb, table: &str, day: u16) {
     run(
         db,
         &format!(
-            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
+            "INSERT INTO derived_state (tbl, done_insert_day, epoch, map_version, oldest_map_version, kept_months, state, updated) \
              VALUES ('{table}', {day}, 1, 0, NULL, [], 'ok', now64(3))"
         ),
     )
@@ -121,14 +121,14 @@ async fn nip11(db: &TempDb, relay: u32, at: &str, doc: Option<u8>) {
     run(
         db,
         &format!(
-            "INSERT INTO relay_latest (host, relay, type, port, at, status, reason, ms, doc, health) \
+            "INSERT INTO relay_latest (host, relay_url_id, type, port, at, status, reason, ms, doc, health) \
              VALUES (1, {relay}, 'nip11', 0, '{at}', 'ok', '', 9, {doc}, '')"
         ),
     )
     .await;
 }
 
-// Property: bb.relay gives per address the software and the version that its latest NIP-11 document states, by the
+// Property: bb.relay_urls gives per address the software and the version that its latest NIP-11 document states, by the
 // newest rules that read it; NULL for an address that no check asked, whose latest check got no document, and for a
 // field that the document does not state. Source of truth: the documents written here; the views.
 #[tokio::test]
@@ -175,7 +175,7 @@ async fn relay_reads_its_latest_document() {
 }
 
 // Property: bb.author_counts sums the insert days up to as_of, a key written twice once, with the smallest created_at of
-// all days, 0 included, and NULL for a key with no stored event; its notes hold its replies. bb.follow_span gives NULL
+// all days, 0 included, and NULL for a key with no stored event; its notes hold its replies. bb.follow_spans gives NULL
 // for the end of the newest list and for the followed key of the row of a list; bb.mutes gives the edges. bb.rank_runs
 // gives every run, the last write of each. bb.rank gives the newest run that converged and no other: not the run after
 // it that did not converge, not the converged one before; with no converged run it has no row. Source of truth: the

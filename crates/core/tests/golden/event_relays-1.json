@@ -19,7 +19,6 @@
       "not_asked": 230,
       "refused": 14,
       "not_provable": 8,
-      "restricted_kind": 0,
       "removed": 0
     }
   },
@@ -50,7 +49,7 @@
       "proof": {
         "change": {
           "method": "req",
-          "access": "anon",
+          "with_login": false,
           "import_id": null,
           "noticed_ms": 1796224200000
         }
@@ -66,13 +65,13 @@
       "transitions": [],
       "proof": {
         "reading": {
-          "method": "neg",
-          "access": "anon",
+          "with_login": false,
           "started_ms": 1796302790118,
           "ended_ms": 1796302818004,
-          "t_from": 1795824000,
-          "t_to": 1795910400,
-          "reached": 1795824000,
+          "created_from": 1795824000,
+          "created_to": 1795910400,
+          "read_back_to": 1795824000,
+          "listed": 1204,
           "outcome": "complete",
           "reason": ""
         }

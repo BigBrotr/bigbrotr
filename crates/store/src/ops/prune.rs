@@ -1,7 +1,7 @@
 //! `bigbrotr prune` (docs/spec/cli.md#prune, docs/spec/config.md#prune, docs/spec/data.md#prune): each form runs the
 //! steps of docs/spec/data.md#prune-restart under the advisory lock `prune`. `--before YYYY-MM` drops the whole
-//! `created_at` months before a month from `presence_changes` and `events` (this module), but for the newest versions that say how a person stands now (`present`);
-//! `--provenance --before` drops the months of `presence_changes` only
+//! `created_at` months before a month from `copy_changes` and `events` (this module), but for the newest versions that say how a person stands now (`present`);
+//! `--provenance --before` drops the months of `copy_changes` only
 //! (`provenance`); `--kinds`, `--author` and `--id` delete the events that they find by their keys, with their
 //! copies (`keys`); `--import` deletes the copies of one import run and the events that only it brought (`import`); `--kinds --to lean|meta` writes the rows of each kind again at a poorer level
 //! (`level`), and `--marked --to` a lowered row for each event that is deleted, expired or vanished (`marked`). A list
@@ -540,11 +540,11 @@ pub enum PruneFormat {
 /// unmerged copies. Its partitions are those of `events`, and every form that removes an event removes its rows before it
 /// (step 2).
 const COPIES: (Table, &str) = (
-    Table::PresenceChanges,
-    "created_at, id, relay, seq, method, access, import_id",
+    Table::CopyChanges,
+    "created_at, id, relay_url_id, change_number, method, with_login, import_id",
 );
 /// The tables that a form which removes events takes rows from, in the order of the steps.
-const TABLES: [&str; 2] = ["presence_changes", "events"];
+const TABLES: [&str; 2] = ["copy_changes", "events"];
 /// Every statement that removes a partition passes the engine's drop limits (docs/spec/data.md#drop-limits).
 const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
 /// The longest wait for the writer of collect to stop inside the pause: doctor's bound (docs/spec/collect.md#prune-pause,
@@ -697,7 +697,7 @@ pub async fn keep_with(store: &Store, month: Month, hooks: Hooks<'_, u8>) -> Res
 
 async fn keep_hooked(store: &Store, month: Month, mut hooks: Hooks<'_, u8>) -> Result<Kept, Error> {
     let today = Month::of_day(u64::try_from(clock::now_ms()).unwrap_or(0) / 86_400_000);
-    let stored = parts(store, &["events", "presence_changes"]).await?;
+    let stored = parts(store, &["events", "copy_changes"]).await?;
     let first = first_kept(today, stored.iter().map(|p| p.value));
     if month < FIRST || month >= first {
         return Err(Error::PruneRefused {

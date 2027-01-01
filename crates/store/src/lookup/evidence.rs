@@ -41,10 +41,10 @@ const LIVE_BUCKET_MS: i64 = 300_000;
 /// (docs/spec/census.md#check-result), the enums as their words.
 #[derive(Clone, Debug, clickhouse::Row, Deserialize)]
 pub(super) struct Line {
-    relay: u32,
+    relay_url_id: u32,
     kind: String,
     at_ms: i64,
-    method: u8,
+    written_by: u8,
     status: String,
     reason: String,
     http_status: Option<u16>,
@@ -62,7 +62,7 @@ pub(super) const AT: &str = "read the checks of a relay";
 
 impl Line {
     fn census(&self) -> bool {
-        self.method < COLLECT_METHOD
+        self.written_by < COLLECT_METHOD
     }
 
     fn writer(&self) -> Writer {
@@ -110,15 +110,15 @@ pub(super) fn lines(
 ) -> reading::Read {
     reads
         .query(
-            "SELECT DISTINCT relay, toString(type) AS kind, toUnixTimestamp64Milli(at) AS at_ms, method, toString(status) AS status, \
+            "SELECT DISTINCT relay_url_id, toString(type) AS kind, toUnixTimestamp64Milli(at) AS at_ms, written_by, toString(status) AS status, \
                toString(reason) AS reason, http_status, host_sockets, \
                CAST(retry_after AS Nullable(String)) AS retry_after, CAST(server AS Nullable(String)) AS server, \
                CAST(cf_mitigated AS Nullable(String)) AS cf_mitigated, CAST(via AS Nullable(String)) AS via, \
                auth_challenge, toUnixTimestamp64Milli(coalesce(last_at, at)) AS last_at_ms \
              FROM checks \
-             WHERE type IN ('open', 'read', 'live') AND (relay, host) IN ? \
+             WHERE type IN ('open', 'read', 'live') AND (relay_url_id, host) IN ? \
                AND at >= fromUnixTimestamp64Milli(?) AND at <= fromUnixTimestamp64Milli(?) \
-             ORDER BY relay, at, type, method",
+             ORDER BY relay_url_id, at, type, written_by",
         )
         .bind(of)
         .bind(from_ms.saturating_sub(LIVE_BUCKET_MS))
@@ -149,7 +149,7 @@ const READ_BACKS: usize = 40;
 /// What the checks of both writers say of one relay (`facts`).
 #[derive(Clone, Debug, Default, clickhouse::Row, Deserialize)]
 pub(super) struct Facts {
-    pub(super) relay: u32,
+    pub(super) relay_url_id: u32,
     /// The latest census `open` and `read` that ran: its time, and the status, the reason and the HTTP status of its row
     /// (of the `read` when both rows of a check ran).
     pub(super) last_ms: Option<i64>,
@@ -281,17 +281,19 @@ pub(super) fn tested_nips(facts: Option<&Facts>, compares: bool) -> Vec<u16> {
     out
 }
 
-/// The relays that answered a reading of ids by NIP-77 in `MONTH_MS` before `now_ms`: `of`, or every one.
+/// The relays that listed their ids by NIP-77 in `MONTH_MS` before `now_ms`: `of`, or every one.
 pub(super) async fn comparing(
     reads: &Reads<'_>,
     of: Option<u32>,
     now_ms: i64,
 ) -> Result<HashSet<u32>, Error> {
-    let of = of.map_or(String::new(), |relay| format!(" AND relay = {relay}"));
+    let of = of.map_or(String::new(), |relay| {
+        format!(" AND relay_url_id = {relay}")
+    });
     let from_ms = now_ms - MONTH_MS;
     let relays: Vec<u32> = reads
         .query(&format!(
-            "SELECT DISTINCT relay FROM readings WHERE method = 'neg' AND (outcome = 'complete' OR received > 0) \
+            "SELECT DISTINCT relay_url_id FROM readings WHERE listed IS NOT NULL \
              AND started_at >= fromUnixTimestamp64Milli({from_ms}){of}"
         ))
         .fetch_all()
@@ -308,7 +310,9 @@ pub(super) async fn facts(
     of: Option<u32>,
     now_ms: i64,
 ) -> Result<Vec<Facts>, Error> {
-    let of = of.map_or(String::new(), |relay| format!(" AND relay = {relay}"));
+    let of = of.map_or(String::new(), |relay| {
+        format!(" AND relay_url_id = {relay}")
+    });
     let days = |from_ms: i64| {
         format!(
             "FROM check_day WHERE day >= toDate(fromUnixTimestamp64Milli({from_ms}), 'UTC'){of}"
@@ -332,7 +336,7 @@ pub(super) async fn facts(
     let newest = format!("maxIf(nip11, nip11.at >= {month})");
     reads
         .query(&format!(
-            "SELECT f.relay AS relay, \
+            "SELECT f.relay_url_id AS relay_url_id, \
                if(f.l.status = '', NULL, toUnixTimestamp64Milli(f.l.at)) AS last_ms, \
                (f.l.status, f.l.reason, nullIf(f.l.http_status, 0)) AS last, \
                t.opens AS opens, t.open_p50 AS open_p50, t.reads AS reads, t.read_p50 AS read_p50, \
@@ -344,23 +348,23 @@ pub(super) async fn facts(
                {stored}, {retained}, \
                (f.n.status, nullIf(f.n.doc, toFixedString('', 32))) AS nip11, \
                d.facts AS document \
-             FROM (SELECT relay, maxIf(last, last.at >= {month}) AS l, maxIf(address, address.at >= {month}) AS a, \
+             FROM (SELECT relay_url_id, maxIf(last, last.at >= {month}) AS l, maxIf(address, address.at >= {month}) AS a, \
                      max(challenged) AS asked, maxIf(write, write.at >= {month}) AS w, {newest} AS n, \
-                     groupUniqArrayArray(read_backs) AS backs {month_days} GROUP BY relay) AS f \
-             LEFT JOIN (SELECT relay, countIf({ok_open}) AS opens, countIf({ok_read}) AS reads, \
+                     groupUniqArrayArray(read_backs) AS backs {month_days} GROUP BY relay_url_id) AS f \
+             LEFT JOIN (SELECT relay_url_id, countIf({ok_open}) AS opens, countIf({ok_read}) AS reads, \
                           quantileExactLowIf(0.5)(assumeNotNull(ms), {ok_open}) AS open_p50, \
                           quantileExactLowIf(0.5)(assumeNotNull(ms), {ok_read}) AS read_p50, \
                           if(countIf({failed}) = 0, [], \
                              arraySort(groupArrayIf(tuple(toUnixTimestamp64Milli(at), {failed}), {tried}))) AS tried \
-                        FROM (SELECT relay, r.at AS at, r.type AS type, r.status AS status, r.reason AS reason, r.ms AS ms, \
+                        FROM (SELECT relay_url_id, r.at AS at, r.type AS type, r.status AS status, r.reason AS reason, r.ms AS ms, \
                                 r.http_status AS http_status, r.waits AS waits, {refused} AS refused, \
                                 type = 'read' AND (r.challenged OR reason IN ({answers})) AS answers \
-                              FROM (SELECT relay, arrayJoin(groupUniqArrayArray(runs)) AS r {last_days} GROUP BY relay) \
+                              FROM (SELECT relay_url_id, arrayJoin(groupUniqArrayArray(runs)) AS r {last_days} GROUP BY relay_url_id) \
                               WHERE r.at >= {day}) \
-                        GROUP BY relay) AS t ON t.relay = f.relay \
+                        GROUP BY relay_url_id) AS t ON t.relay_url_id = f.relay_url_id \
              LEFT JOIN (SELECT sha256, facts FROM docs FINAL WHERE facts != '' \
-                          AND sha256 IN (SELECT {newest}.doc {month_days} GROUP BY relay)) AS d ON d.sha256 = f.n.doc \
-             ORDER BY f.relay",
+                          AND sha256 IN (SELECT {newest}.doc {month_days} GROUP BY relay_url_id)) AS d ON d.sha256 = f.n.doc \
+             ORDER BY f.relay_url_id",
             month_days = days(month_ms),
             last_days = days(now_ms - DAY_MS),
             refused = refused_sql(),
@@ -428,7 +432,7 @@ pub(super) async fn countries(reads: &Reads<'_>) -> Result<HashMap<[u8; 16], Str
         .query(&format!(
             "SELECT g.address AS address, p.country AS country \
              FROM (SELECT assumeNotNull(ip) AS address, CAST(argMax(ifNull(ip_edition, ''), at) AS String) AS edition \
-                   FROM checks WHERE type = 'geo' AND relay = 0 AND method < {COLLECT_METHOD} AND status != 'skip' \
+                   FROM checks WHERE type = 'geo' AND relay_url_id = 0 AND written_by < {COLLECT_METHOD} AND status != 'skip' \
                      AND ip IS NOT NULL GROUP BY address) AS g \
              INNER JOIN (SELECT ip, CAST(edition AS String) AS edition, toStringCutToZero(country) AS country \
                          FROM ip_info FINAL WHERE cdn = '') AS p \
@@ -478,12 +482,12 @@ pub async fn limited_rounds(
     let day = now_ms - DAY_MS;
     let relays: Vec<(u32, u32)> = reads
         .query(
-            "SELECT relay, host FROM checks \
+            "SELECT relay_url_id, host FROM checks \
              WHERE type IN ('open', 'read', 'live') AND at >= fromUnixTimestamp64Milli(?) \
-             GROUP BY relay, host \
+             GROUP BY relay_url_id, host \
              HAVING countIf(type != 'live' AND status = 'fail') > 0 \
                 AND countIf(type = 'live' OR (type = 'open' AND http_status = 503 AND host_sockets > 0)) > 0 \
-             ORDER BY relay",
+             ORDER BY relay_url_id",
         )
         .bind(day - LIVE_BUCKET_MS)
         .fetch_all()
@@ -508,7 +512,10 @@ pub async fn limited_rounds(
         // Those of one relay, which come one after the other.
         let mut own: Vec<Line> = Vec::new();
         while let Some(row) = rows.next().await.map_err(ch_error(AT))? {
-            if own.last().is_some_and(|last| last.relay != row.relay) {
+            if own
+                .last()
+                .is_some_and(|last| last.relay_url_id != row.relay_url_id)
+            {
                 add(&own)?;
                 own.clear();
             }

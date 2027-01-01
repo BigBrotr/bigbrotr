@@ -53,7 +53,7 @@ pub(crate) async fn host(db: &TempDb, name: &str, n: usize) -> (i32, Vec<i32>) {
         let url = format!("wss://{name}/{i}");
         let id: i32 = pg
             .query_one(
-                "INSERT INTO relay (url, norm_version, host, network, state, state_at, discovered_at, \
+                "INSERT INTO relay_url (url, norm_version, host, network, state, state_at, discovered_at, \
                    discovered_source) \
                  VALUES ($1, 1, $2, 'clearnet', 'active', now(), now(), 'seed') RETURNING id",
                 &[&url, &host],
@@ -536,7 +536,7 @@ async fn one_statement_a_tick() {
     let (host, _) = host(&db, "many.example", 0).await;
     let relays: Vec<i32> = pg
         .query(
-            "INSERT INTO relay (url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
+            "INSERT INTO relay_url (url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
              SELECT 'wss://many.example/' || i, 1, $1, 'clearnet', 'active', now(), now(), 'seed' \
              FROM generate_series(1, 5000) i RETURNING id",
             &[&host],
@@ -602,7 +602,7 @@ async fn one_statement_a_tick() {
     assert_eq!((changed, number(writers).await), (30, 2));
 
     let system = async || -> String {
-        let columns = "string_agg(concat_ws(' ', ctid, xmin, xmax), ',' ORDER BY relay)";
+        let columns = "string_agg(concat_ws(' ', ctid, xmin, xmax), ',' ORDER BY relay_url_id)";
         let sql = format!("SELECT md5({columns}) FROM relay_status");
         pg.query_one(&sql, &[]).await.unwrap().get(0)
     };
@@ -1172,14 +1172,14 @@ async fn collect_user_writes() {
         (1_000, 2, "complete", ""),
     ] {
         let sql = format!(
-            "INSERT INTO readings (relay, started_at, method, access, kinds, t_from, t_to, reached, ended_at, outcome, reason) \
-             SELECT 1, toDateTime64({DAY_START}, 3), 'neg', 'anon', [(0, 65535)], 1000, 9000, {reached}, \
+            "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome, reason) \
+             SELECT 1, toDateTime64({DAY_START}, 3), 'past', false, [(0, 65535)], 1000, 9000, {reached}, \
                     toDateTime64({DAY_START}, 3) + INTERVAL {minutes} MINUTE, '{outcome}', '{reason}'"
         );
         collect.query(&sql).execute().await.unwrap();
     }
     let rows: Vec<(u64, String)> = collect
-        .query("SELECT reached, toString(outcome) FROM readings FINAL WHERE relay = 1")
+        .query("SELECT read_back_to, toString(outcome) FROM readings FINAL WHERE relay_url_id = 1")
         .fetch_all()
         .await
         .unwrap();
@@ -1192,9 +1192,9 @@ pub(crate) fn entry(b: u8, relay: u32) -> Entry {
         pubkey: [b ^ 0xff; 32],
         created_at: 1_700_000_000 + u64::from(b),
         id: id(b),
-        relay,
+        relay_url_id: relay,
         method: 7,
-        access: 9,
+        with_login: true,
         noticed_at: -1 - i64::from(b),
         level: 30,
     }
@@ -1222,7 +1222,7 @@ async fn held(c: &mut tokio_postgres::Client, journal: &Journal) -> Held {
 }
 
 // Property: the row functions of `epoch_journal` write what they read: `write` takes rows of the epoch with the same
-// content as written and leaves a row of other content (entries or `ins`) as it is, `each` gives the rows by epoch with
+// content as written and leaves a row of other content (entries or `insert_day`) as it is, `each` gives the rows by epoch with
 // every byte of every entry (a negative time too), also a row with none, `delete` the rows of the epoch with the content
 // it names and no other, `absent` whether the epoch has no row; an entry is 89 bytes, little endian. A row whose bytes are
 // not whole entries, or whose count is negative, is an error that names its epoch. Source of truth: the bytes, written out
@@ -1235,15 +1235,15 @@ async fn epoch_journal_round_trip() {
     assert_eq!(journals(pg).await.unwrap(), []);
     let first = [entry(1, 3), entry(2, u32::MAX)];
     let second = [entry(3, 0)];
-    let journal = |epoch, ins, entries: &[Entry]| Journal {
+    let journal = |epoch, insert_day, entries: &[Entry]| Journal {
         epoch,
-        ins,
+        insert_day,
         entries: entries.to_vec(),
     };
     let own = journal(9, u16::MAX, &second);
     let written = epoch_journal::write(&mut c, &own).await.unwrap().unwrap();
     assert_eq!((written.epoch, written.parts()), (9, 1));
-    // A try again of the same epoch finds its own row; a row of other content, entries or `ins`, is foreign and stays.
+    // A try again of the same epoch finds its own row; a row of other content, entries or `insert_day`, is foreign and stays.
     let again = epoch_journal::write(&mut c, &own).await.unwrap();
     assert_eq!(again.as_ref(), Some(&written));
     let foreign = [
@@ -1279,7 +1279,7 @@ async fn epoch_journal_round_trip() {
     want.extend_from_slice(&1_700_000_003u64.to_le_bytes());
     want.extend_from_slice(&[3; 32]);
     want.extend_from_slice(&0u32.to_le_bytes());
-    want.extend_from_slice(&[7, 9]);
+    want.extend_from_slice(&[7, 1]);
     want.extend_from_slice(&(-4i64).to_le_bytes());
     want.push(30);
     assert_eq!(want.len(), 89);
@@ -1309,7 +1309,7 @@ async fn epoch_journal_round_trip() {
     .unwrap();
     let e = journals(pg).await.unwrap_err().to_string();
     assert!(e.contains("epoch 4"), "{e}");
-    // `delete` takes only the row with the content it names: a row of other entries or another `ins`, and the torn
+    // `delete` takes only the row with the content it names: a row of other entries or another `insert_day`, and the torn
     // row, stay, and the answer says that a row of the epoch is left. With no row of the epoch there is
     // none left.
     for other in &foreign {
@@ -1346,7 +1346,7 @@ async fn epoch_journal_of_many_rows() {
     let mut c = second(&db).await;
     let journal = |epoch, entries: usize| Journal {
         epoch,
-        ins: 20_796,
+        insert_day: 20_796,
         entries: (0..entries)
             .map(|i| Entry {
                 created_at: u64::try_from(i).unwrap(),
@@ -1418,7 +1418,7 @@ async fn epoch_journal_of_many_rows() {
         "DELETE FROM epoch_journal WHERE epoch = 9 AND part = 1",
         "DELETE FROM epoch_journal WHERE epoch = 9 AND part = 2",
         "UPDATE epoch_journal SET parts = 1 WHERE epoch = 9",
-        "INSERT INTO epoch_journal SELECT 3, 1, 1, ins, n, rows FROM epoch_journal WHERE epoch = 9 AND part = 2",
+        "INSERT INTO epoch_journal SELECT 3, 1, 1, insert_day, n, rows FROM epoch_journal WHERE epoch = 9 AND part = 2",
     ] {
         pg.batch_execute(&format!("BEGIN; {tear}")).await.unwrap();
         let e = journals(pg).await.unwrap_err().to_string();
@@ -1430,9 +1430,11 @@ async fn epoch_journal_of_many_rows() {
         assert!(e.contains(epoch), "{tear}: {e}");
         pg.batch_execute("ROLLBACK").await.unwrap();
     }
-    pg.batch_execute("BEGIN; UPDATE epoch_journal SET ins = ins + 1 WHERE epoch = 9 AND part = 1")
-        .await
-        .unwrap();
+    pg.batch_execute(
+        "BEGIN; UPDATE epoch_journal SET insert_day = insert_day + 1 WHERE epoch = 9 AND part = 1",
+    )
+    .await
+    .unwrap();
     for (parts, there) in [(0..1, true), (1..2, false), (0..3, false), (2..3, true)] {
         let read = epoch_journal::rows(pg, &written, parts).await.unwrap();
         assert_eq!(read.is_some(), there);

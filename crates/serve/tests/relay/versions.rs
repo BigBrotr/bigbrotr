@@ -25,7 +25,7 @@ struct Version {
     d: &'static str,
     at: u64,
     level: &'static str,
-    ins: i32,
+    insert_day: i32,
     /// The value of its tag `t`.
     t: &'static str,
 }
@@ -38,7 +38,7 @@ impl Version {
 
     /// Unix seconds.
     fn seen(&self) -> u64 {
-        u64::try_from(self.ins).unwrap() * 86_400 + 3_600
+        u64::try_from(self.insert_day).unwrap() * 86_400 + 3_600
     }
 
     fn tags(&self) -> Vec<[&str; 2]> {
@@ -56,7 +56,7 @@ fn author(n: usize) -> String {
 fn versions() -> Vec<Version> {
     let mut all: Vec<Version> = Vec::new();
     for kind in KINDS {
-        let mut add = |n: usize, at: u64, ins: i32, level: &'static str| {
+        let mut add = |n: usize, at: u64, insert_day: i32, level: &'static str| {
             all.push(Version {
                 id: id_of(all.len()),
                 author: author(n),
@@ -64,8 +64,8 @@ fn versions() -> Vec<Version> {
                 d: "a",
                 at,
                 level,
-                ins,
-                t: if ins == CLOSED { "old" } else { "new" },
+                insert_day,
+                t: if insert_day == CLOSED { "old" } else { "new" },
             });
         };
         for (n, at) in (1..=9).zip(TODAY - 1_000..) {
@@ -93,7 +93,7 @@ fn versions() -> Vec<Version> {
             d,
             at,
             level: "full",
-            ins: CLOSED,
+            insert_day: CLOSED,
             t: "old",
         };
         all.push(of(1, "", TODAY - before));
@@ -119,11 +119,12 @@ async fn insert(db: &TempDb, versions: &[Version]) {
             v.id,
             tags.join(", "),
             v.level,
-            v.ins
+            v.insert_day
         )
     });
     let rows: Vec<String> = rows.collect();
-    let columns = "kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins";
+    let columns =
+        "kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day";
     run(
         db,
         &format!("INSERT INTO events ({columns}) VALUES {}", rows.join(", ")),
@@ -135,16 +136,16 @@ async fn insert(db: &TempDb, versions: &[Version]) {
             v.at,
             v.id,
             v.seen(),
-            v.ins,
+            v.insert_day,
             v.kind
         )
     });
     let seen: Vec<String> = seen.collect();
-    let columns = "created_at, id, relay, method, import_id, noticed_at, insert_day, kind";
+    let columns = "created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind";
     run(
         db,
         &format!(
-            "INSERT INTO presence_changes ({columns}) VALUES {}",
+            "INSERT INTO copy_changes ({columns}) VALUES {}",
             seen.join(", ")
         ),
     )
@@ -162,7 +163,7 @@ async fn world(versions: &[Version]) -> TempDb {
         &db,
         &format!(
             "INSERT INTO current SELECT kind, pubkey, if(kind = 0, '', arrayFirst(t -> t[1] = 'd', tags)[2]) AS d, \
-             max((created_at, bitNot(id))), count() FROM events WHERE ins = {CLOSED} AND kind != 1 GROUP BY kind, pubkey, d"
+             max((created_at, bitNot(id))), count() FROM events WHERE insert_day = {CLOSED} AND kind != 1 GROUP BY kind, pubkey, d"
         ),
     )
     .await;
@@ -338,7 +339,7 @@ async fn a_version_that_is_being_stored_replaces_the_old_one() {
             d: "a",
             at: TODAY + 700,
             level: "full",
-            ins: CLOSED + 1,
+            insert_day: CLOSED + 1,
             t: "old",
         })
         .collect();
@@ -403,11 +404,11 @@ async fn a_list_of_people_takes_the_statements_of_one() {
     const PEOPLE: usize = 100;
     const MONTHS: usize = 24;
     let db = database().await;
-    let of = |rows: usize, at: &str, ins: i32| {
+    let of = |rows: usize, at: &str, insert_day: i32| {
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT 0, unhex(repeat(hex(toUInt8(number % {PEOPLE} + 1)), 32)), {at}, \
-                    SHA256(concat('{ins} ', toString(number))), unhex(repeat('00', 64)), [], '{{}}', 2, 'full', {ins} \
+                    SHA256(concat('{insert_day} ', toString(number))), unhex(repeat('00', 64)), [], '{{}}', 2, 'full', {insert_day} \
              FROM numbers({rows})"
         )
     };

@@ -59,12 +59,12 @@ impl Key {
     }
 }
 
-/// A key that `events` holds, with the insert day of its first body row: `min(ins)` is that day also while a
+/// A key that `events` holds, with the insert day of its first body row: `min(insert_day)` is that day also while a
 /// repeated row of the key waits for a merge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Found {
     pub key: Key,
-    pub ins: u16,
+    pub insert_day: u16,
 }
 
 #[derive(clickhouse::Row, Deserialize)]
@@ -73,7 +73,7 @@ struct Row {
     pubkey: [u8; 32],
     created_at: u64,
     id: [u8; 32],
-    ins: u16,
+    insert_day: u16,
 }
 
 impl Row {
@@ -93,7 +93,7 @@ impl Row {
 pub struct Stored {
     pub id: [u8; 32],
     level: i8,
-    pub(crate) ins: u16,
+    pub(crate) insert_day: u16,
     lowered: u8,
 }
 
@@ -116,7 +116,7 @@ impl Stored {
 
     /// `raised_by` a body whose level is `level` as `events.level`.
     pub(crate) fn raised_by_value(&self, level: i8) -> Option<u16> {
-        (level > self.level && !self.is_lowered()).then_some(self.ins)
+        (level > self.level && !self.is_lowered()).then_some(self.insert_day)
     }
 }
 
@@ -127,12 +127,17 @@ pub async fn resolve(store: &Store, keys: &[Key]) -> Result<Vec<Found>, Error> {
 
 /// `resolve` with the client `ch`: the writer reads with its own user (`Writer::complete_journal`).
 pub(crate) async fn read(ch: &Client, keys: &[Key]) -> Result<Vec<Found>, Error> {
-    let rows: Vec<Row> = rows(ch, keys, "kind, pubkey, created_at, id, min(ins) AS ins").await?;
+    let rows: Vec<Row> = rows(
+        ch,
+        keys,
+        "kind, pubkey, created_at, id, min(insert_day) AS insert_day",
+    )
+    .await?;
     Ok(rows
         .into_iter()
         .map(|r| Found {
             key: r.key(),
-            ins: r.ins,
+            insert_day: r.insert_day,
         })
         .collect())
 }
@@ -158,7 +163,8 @@ pub(crate) async fn stored_by_month(ch: &Client, keys: &[Key]) -> Result<Vec<Sto
     Ok(found)
 }
 
-const STORED: &str = "id, max(level) AS level, min(ins) AS ins, max(lowered) AS lowered";
+const STORED: &str =
+    "id, max(level) AS level, min(insert_day) AS insert_day, max(lowered) AS lowered";
 
 /// `columns` of each key of `keys` that `events` holds, one row a key.
 async fn rows<R>(ch: &Client, keys: &[Key], columns: &str) -> Result<Vec<R>, Error>

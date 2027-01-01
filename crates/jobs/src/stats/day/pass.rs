@@ -34,7 +34,7 @@ pub(super) const FAULTS: &str = "day_faults";
 pub(super) const FACETS: &str = "facets";
 
 /// The tables whose rows the slices of a pass count.
-pub(super) const TABLES_COUNTED: &[Counted<'static>] = &[("presence_changes", 1), (BODIES, 1)];
+pub(super) const TABLES_COUNTED: &[Counted<'static>] = &[("copy_changes", 1), (BODIES, 1)];
 
 /// What a fill of the working tables makes.
 #[derive(Clone, Copy, Debug)]

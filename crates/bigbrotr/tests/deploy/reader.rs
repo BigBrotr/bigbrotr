@@ -129,7 +129,7 @@ fn reads_at_once(release: &Release, made: &mut Made) {
         (vec!["stats"], &[0]),
         // No seeds in this file.
         (vec!["rank"], &[4]),
-        (vec!["sql", "SELECT count() FROM bb.event"], &[0]),
+        (vec!["sql", "SELECT count() FROM bb.events"], &[0]),
         (vec!["schema", "json"], &[0]),
         (vec!["completions", "bash"], &[0]),
         (vec!["prune", "--help"], &[0]),
@@ -294,12 +294,12 @@ fn the_reader_cannot_write(release: &Release) {
         let args = [&EXEC[..], &["-e", &variable, "postgres"], &client, &sql].concat();
         String::from_utf8(release.compose(&args).stderr).unwrap()
     };
-    assert_eq!(psql(&["SELECT count(*) FROM relay"]), "");
-    let said = psql(&["INSERT INTO relay DEFAULT VALUES"]);
+    assert_eq!(psql(&["SELECT count(*) FROM relay_url"]), "");
+    let said = psql(&["INSERT INTO relay_url DEFAULT VALUES"]);
     assert!(said.contains("read-only transaction"), "{said}");
     let said = psql(&[
         "SET default_transaction_read_only = off",
-        "DELETE FROM relay",
+        "DELETE FROM relay_url",
     ]);
     assert!(said.contains("permission denied for table relay"), "{said}");
     let user = ["--user", "reader", "--password", &password("ch_reader")];
@@ -661,7 +661,7 @@ fn a_question_on_a_terminal(release: &Release) {
         answered(release, block, "confirm: ", b"relay.example.com\r"),
         Some(0)
     );
-    assert_eq!(state(), "blocked");
+    assert_eq!(state(), "excluded");
     for args in ["status", "config check"] {
         let closed = format!("./bigbrotr {args} <&-");
         text(

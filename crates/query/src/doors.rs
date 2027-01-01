@@ -129,7 +129,7 @@ impl Query {
         after: Option<&str>,
         budget: Budget,
     ) -> Result<RelaysDoc, ReadError> {
-        costed(self, budget, async {
+        costed(budget, async {
             let limit = rows(limit)?;
             let rest = Rest::of(budget);
             let filter = &self.started(filter);
@@ -203,7 +203,7 @@ impl Query {
         after: Option<&str>,
         budget: Budget,
     ) -> Result<Nip11VersionsDoc, ReadError> {
-        costed(self, budget, async {
+        costed(budget, async {
             let limit = rows(limit)?;
             let door = self.door(Rest::of(budget));
             let doc = lookup::nip11(door, url, limit, after, Wall.now_ms())
@@ -241,7 +241,7 @@ impl Query {
         after: Option<&str>,
         budget: Budget,
     ) -> Result<ChecksDoc, ReadError> {
-        costed(self, budget, async {
+        costed(budget, async {
             let limit = rows(limit)?;
             in_order(filter.since, filter.until, after)?;
             let door = self.door(Rest::of(budget));
@@ -267,7 +267,7 @@ impl Query {
         after: Option<&str>,
         budget: Budget,
     ) -> Result<ReadingsDoc, ReadError> {
-        costed(self, budget, async {
+        costed(budget, async {
             let limit = rows(limit)?;
             in_order(filter.since, filter.until, after)?;
             let door = self.door(Rest::of(budget));
@@ -339,7 +339,7 @@ impl Query {
         rest: Rest,
     ) -> Result<Vec<(String, u16)>, LookupError> {
         let sql = format!(
-            "SELECT toString(tbl), done_ins FROM bigbrotr.derived_state FINAL WHERE tbl IN ('{}')",
+            "SELECT toString(tbl), done_insert_day FROM bigbrotr.derived_state FINAL WHERE tbl IN ('{}')",
             tables.join("', '")
         );
         let mut done: Vec<(String, u16)> = self.read(&sql, "last day of the tables", rest).await?;
@@ -355,8 +355,8 @@ impl Query {
         rest: Rest,
     ) -> Result<(u32, String), LookupError> {
         self.door(rest).finds(url)?;
-        let sql = "SELECT id, argMax(url, discovered_at) FROM bigbrotr.relays WHERE id IN (\
-                   SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays \
+        let sql = "SELECT id, argMax(url, discovered_at) FROM bigbrotr.relay_urls WHERE id IN (\
+                   SELECT dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(id), id) FROM bigbrotr.relay_urls \
                    WHERE url = {relay:String}) GROUP BY id";
         let params = [("relay", url.as_str())];
         let found = self

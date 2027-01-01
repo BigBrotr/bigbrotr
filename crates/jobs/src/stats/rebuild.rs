@@ -458,7 +458,7 @@ impl Rebuild<'_> {
         let rows = self.rows.get(step.table).map_or(&[][..], Vec::as_slice);
         self.session
             .change_with(self.job, step.table, rows, |row| {
-                row.done_ins = self.last.into();
+                row.done_insert_day = self.last.into();
                 row.state = State::Ok;
             })
             .await

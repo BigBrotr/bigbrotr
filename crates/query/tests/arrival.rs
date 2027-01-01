@@ -520,7 +520,7 @@ async fn a_page_of_large_events_reads_them_once() {
         run(
             &db,
             &format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                  SELECT 1, SHA256(toString(number % 97)), {T0} - number * 40000, {id}, unhex(repeat('00', 64)), [], \
                  repeat(repeat('x', 100), {hundreds}) AS text, length(text), 'full', {INS} FROM numbers({n})"
             ),
@@ -553,7 +553,7 @@ async fn a_batch_that_fills_a_page_with_no_item() {
     let db = database().await;
     run(
         &db,
-        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+        "INSERT INTO relay_urls (id, url, network, host, discovered_at, discovered_source) VALUES \
          (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')",
     )
     .await;
@@ -561,7 +561,7 @@ async fn a_batch_that_fills_a_page_with_no_item() {
     run(
         &db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT 1, unhex('{A1}'), {T0} + number, {id}, unhex(repeat('00', 64)), [], repeat('x', 1584), 1584, \
              'full', {INS} FROM numbers(2100)"
         ),
@@ -570,7 +570,7 @@ async fn a_batch_that_fills_a_page_with_no_item() {
     run(
         &db,
         &format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
              SELECT created_at, id, if(created_at < {T0} + 2000, 2, 1), 'live', 0, \
              fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events"
         ),
@@ -580,7 +580,7 @@ async fn a_batch_that_fills_a_page_with_no_item() {
     let q = query(&db).await;
     let want = stored(
         &db,
-        "e.id IN (SELECT id FROM presence_changes WHERE relay = 1)",
+        "e.id IN (SELECT id FROM copy_changes WHERE relay_url_id = 1)",
     )
     .await;
     assert_eq!(want.len(), 100);
@@ -614,7 +614,7 @@ async fn on_a_relay() -> (TempDb, Filter, Vec<Arrived>, Vec<Arrived>) {
     acknowledge(&db, &[E0, E0 + 1, E0 + 2, E0 + 3]).await;
     let mut first = stored(
         &db,
-        "e.id IN (SELECT id FROM presence_changes WHERE relay = 1)",
+        "e.id IN (SELECT id FROM copy_changes WHERE relay_url_id = 1)",
     )
     .await;
     assert!((800..1_200).contains(&first.len()), "{}", first.len());
@@ -713,7 +713,7 @@ async fn an_item_for_each_body() {
         run(
             &db,
             &format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                  VALUES (1, {author}, {at}, unhex('{}'), unhex(repeat('00', 64)), [], 'x', 1, 'full', {INS})",
                 twin(n)
             ),
@@ -741,7 +741,7 @@ async fn an_item_for_each_body() {
     run(
         &db,
         &format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
              SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind \
              FROM events"
         ),
@@ -1075,7 +1075,7 @@ async fn an_id_stored_while_a_page_is_read() {
     epoch_of(&db, "live", E0, 3).await;
     db.postgres()
         .batch_execute(
-            "INSERT INTO derived (tbl, done_ins, epoch, state, updated) VALUES ('id_index', 0, 1, 'ok', now()); \
+            "INSERT INTO derived (tbl, done_insert_day, epoch, state, updated) VALUES ('id_index', 0, 1, 'ok', now()); \
              ALTER TABLE derived RENAME TO derived_row; \
              CREATE VIEW derived AS SELECT * FROM derived_row \
              WHERE CASE WHEN tbl = 'id_index' THEN pg_advisory_xact_lock_shared(1) IS NOT NULL ELSE true END",
@@ -1517,7 +1517,7 @@ async fn a_page_of_the_tail_has_few_statements() {
             run(
                 &db,
                 &format!(
-                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                      SELECT {kind}, SHA256(toString(number % 97)), {T0} + number % 60, SHA256(concat('{number}-', toString(number))), \
                      unhex(repeat('00', 64)), [['d', toString(number)]], repeat('x', {bytes}), {bytes}, 'full', {INS} \
                      FROM numbers({n})"
@@ -1564,7 +1564,7 @@ async fn a_limit_of_the_engine_does_not_stop_the_tail() {
         run(
             &db,
             &format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                  SELECT 1, {author}, {} + number, SHA256(concat('{ids}', toString(number))), unhex(repeat('00', 64)), [], \
                  {content} AS c, length(c), 'full', {INS} FROM numbers({n})",
                 E0 / 1_000
@@ -1631,7 +1631,7 @@ async fn a_page_of_large_events_asks_for_few() {
         run(
             &db,
             &format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                  SELECT 1, unhex('{A1}'), {T0} + number, SHA256(concat('{number}-', toString(number))), \
                  unhex(repeat('00', 64)), [], repeat('x', 500000), 500000, 'full', {INS} FROM numbers({n})"
             ),
@@ -1692,7 +1692,7 @@ async fn the_tail_takes_the_row_that_wins() {
             run(
                 &db,
                 &format!(
-                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins, lowered) \
+                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day, lowered) \
                      VALUES (1, unhex('{A1}'), {T0}, unhex('{id}'), unhex(repeat('00', 64)), [], '{content}', 1, '{level}', {INS}, {lowered})"
                 ),
             )
@@ -1726,11 +1726,11 @@ async fn the_tail_gives_what_a_merge_keeps() {
     for part in 0..6 {
         let level = h(&format!("level {part}"));
         let sql = format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins, lowered) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day, lowered) \
              SELECT [1, 7, 0, 30023][{kind} % 4 + 1], SHA256(toString({author} % 40)), \
                     if({time} % 3 = 0, {now} - {time} % 630720000, {now} + 60 - {time} % 7200), SHA256(toString(number)), \
                     unhex(repeat('00', 64)), [['d', toString({author} % 3)]], \
-                    if(l = 'full', repeat('x', {size} % 3000), ''), {size} % 3000, l, {INS} - {ins} % 3, \
+                    if(l = 'full', repeat('x', {size} % 3000), ''), {size} % 3000, l, {INS} - {insert_day} % 3, \
                     {level} % 11 = 0 AS is_lowered \
              FROM (SELECT number, ['meta', 'lean', 'full', 'full', 'full'][{level} % 5 + 1] AS l FROM numbers({IDS})) \
              WHERE {there} % 3 = 0",
@@ -1739,7 +1739,7 @@ async fn the_tail_gives_what_a_merge_keeps() {
             author = h("author"),
             time = h("time"),
             size = h("size"),
-            ins = h(&format!("ins {part}")),
+            insert_day = h(&format!("insert_day {part}")),
             there = h(&format!("there {part}")),
         );
         run(&db, &sql).await;
@@ -1795,7 +1795,7 @@ async fn the_tail_gives_what_a_merge_keeps() {
 /// `n` events of 40 authors, whose ids are the hashes of `ids` and a number, created at the SQL `time`.
 async fn write_of_40(db: &TempDb, ids: &str, time: &str, n: u64) {
     let sql = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
          SELECT 1, SHA256(toString(number % 40)), {time}, SHA256(concat('{ids} ', toString(number))), \
          unhex(repeat('00', 64)), [], 'x', 1, 'full', {INS} FROM numbers({n})"
     );

@@ -177,7 +177,7 @@ pub(crate) fn relay_state(s: State) -> RelayState {
         State::Active => RelayState::Active,
         State::Dormant => RelayState::Dormant,
         State::Alias => RelayState::Alias,
-        State::Blocked => RelayState::Blocked,
+        State::Excluded => RelayState::Excluded,
     }
 }
 
@@ -525,7 +525,7 @@ pub(crate) fn block(args: &RelayBlockArgs, out: &Out) -> u8 {
             Ok(plan) => plan,
             Err(code) => return code,
         };
-        if args.dry_run || plan.was == BLOCKED {
+        if args.dry_run || plan.was == EXCLUDED {
             return out.document(&plan, |style| block_text(&plan, style));
         }
         let asked = action.ask(out, |_| question(&plan));
@@ -550,7 +550,7 @@ pub(crate) fn block(args: &RelayBlockArgs, out: &Out) -> u8 {
         ok: true,
         url: url.as_str().to_owned(),
         relay_id: Some(b.relay.0),
-        changed: b.was != Was::Relay(RelayState::Blocked),
+        changed: b.was != Was::Relay(RelayState::Excluded),
         was,
         dry_run: false,
         plan: None,
@@ -558,8 +558,8 @@ pub(crate) fn block(args: &RelayBlockArgs, out: &Out) -> u8 {
     out.document(&doc, |style| block_text(&doc, style))
 }
 
-/// `was` of a relay that is blocked already, the word of `RelayState::Blocked`.
-const BLOCKED: &str = "blocked";
+/// `was` of a relay that is blocked already, the word of `RelayState::Excluded`.
+const EXCLUDED: &str = "excluded";
 /// `was` of a URL with no row.
 const UNKNOWN: &str = "unknown";
 
@@ -620,7 +620,7 @@ fn question(doc: &BlockDoc) -> String {
 
 fn block_text(doc: &BlockDoc, style: &Style) -> String {
     let relay = relay_line(&doc.url, doc.relay_id);
-    if doc.was == BLOCKED {
+    if doc.was == EXCLUDED {
         return format!(
             "{} {relay} · blocked already: nothing changed\n",
             style.ok()

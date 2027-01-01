@@ -265,7 +265,7 @@ fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
             format!(
                 "SELECT toString(tk), lower(hex(BLAKE3(target))), max(del_ca), 0, 0 \
                  FROM bigbrotr.deletion WHERE {c} AND scope = '' GROUP BY tk, target \
-                 UNION ALL SELECT 'day', '', toUInt64(max(done_ins)), 0, 0 \
+                 UNION ALL SELECT 'day', '', toUInt64(max(done_insert_day)), 0, 0 \
                  FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion' \
                  UNION ALL {}",
                 Periods::SQL
@@ -403,7 +403,7 @@ impl Reads<'_> {
             let marks = of(b).marks(now, requests, &winners);
             // of an event that arrived after the last closed day the table knows nothing yet
             let requested = |mark: Option<bool>, kind| {
-                let mark = mark.filter(|is_requested| *is_requested || b.ins <= to);
+                let mark = mark.filter(|is_requested| *is_requested || b.insert_day <= to);
                 self.q.requested(mark, kind, &periods)
             };
             Beside {

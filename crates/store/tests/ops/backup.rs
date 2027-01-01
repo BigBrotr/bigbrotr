@@ -42,7 +42,7 @@ const BUCKET: &str = "bigbrotr-test";
 const KEY: &str = "bigbrotr-test";
 pub(crate) const SECRET: &str = "bigbrotr-test-secret";
 
-/// 2024-11-01 and 2024-12-01, UTC: two months of `events` and `presence_changes`.
+/// 2024-11-01 and 2024-12-01, UTC: two months of `events` and `copy_changes`.
 pub(crate) const NOV: u64 = 1_730_419_200;
 pub(crate) const DEC: u64 = 1_733_011_200;
 
@@ -405,11 +405,11 @@ async fn a_target_that_loses_a_request_ends_no_run() {
     let own = OwnCollection::new(&db);
     let of_the_run = [
         ("PUT", "/postgres/job.copy.zst"),
-        ("GET", "pieces%2Fpresence_changes"),
+        ("GET", "pieces%2Fcopy_changes"),
         ("PUT", "/BACKUP.json"),
     ];
     let (through, asked) = own.over_a_bad_way(&db, &of_the_run).await;
-    let straight = Hooks::awaiting(Point::Listed("presence_changes"), own.straight());
+    let straight = Hooks::awaiting(Point::Listed("copy_changes"), own.straight());
     let doc = run_with(db.store(), &through, plan(start()), straight)
         .await
         .unwrap();
@@ -481,7 +481,7 @@ pub(crate) fn plan(at: i64) -> Run {
 }
 
 pub(crate) async fn insert(db: &TempDb, month: u64, n: u64, from: u64) {
-    insert_into(db, &["events", "presence_changes"], month, n, from).await;
+    insert_into(db, &["events", "copy_changes"], month, n, from).await;
 }
 
 /// `n` rows into each of `tables`, at the seconds `month + from` onward.
@@ -867,7 +867,7 @@ async fn backup_after_killed_piece() {
     // A piece the killed run ended, which no manifest names: killed between a piece and the manifest.
     db.clickhouse()
         .query(&format!(
-            "BACKUP TABLE presence_changes PARTITION ID '202412' TO S3(bb_backup, '{}/pieces/presence_changes/202412/{killed}')",
+            "BACKUP TABLE copy_changes PARTITION ID '202412' TO S3(bb_backup, '{}/pieces/copy_changes/202412/{killed}')",
             db.name()
         ))
         .execute()
@@ -902,7 +902,7 @@ async fn backup_after_killed_piece() {
 // Property (test `backup::failed_run_keeps_the_newest`; docs/spec/deploy.md#backup, retention step 1): the newest
 // complete backup stays at the target until a newer one is complete. One backup 36 days old with no tag; the next run,
 // which keeps no day before its own, expires first, then a piece of it is refused (its collection gets a wrong secret
-// after the copy of `presence_changes`, so the `BACKUP` of `events` gets 403): the run fails, exit 1, and the old backup is at the target as it
+// after the copy of `copy_changes`, so the `BACKUP` of `events` gets 403): the run fails, exit 1, and the old backup is at the target as it
 // was, each file byte for byte, and each of its pieces restores to its rows. The run after it passes: its increment of
 // the changed month chains on the old piece, and its expiry then removes the old backup, the folder of the failed run
 // and its piece, and keeps each piece that the new manifest names, which restores to its rows. Source of truth: the
@@ -1710,7 +1710,7 @@ async fn missing_piece_of_a_quiet_month() {
     let copied = |doc: &RunDoc| -> Vec<(String, Vec<String>, Vec<String>)> {
         doc.tables
             .iter()
-            .filter(|t| ["events", "presence_changes"].contains(&t.table.as_str()))
+            .filter(|t| ["events", "copy_changes"].contains(&t.table.as_str()))
             .filter(|t| !t.bases.is_empty() || !t.increments.is_empty())
             .map(|t| (t.table.clone(), t.bases.clone(), t.increments.clone()))
             .collect()
@@ -2078,20 +2078,20 @@ async fn collection_write_under_backup() {
 fn pruned_entries(m: &Manifest) -> Vec<(&str, &str)> {
     m.tables
         .iter()
-        .filter(|t| ["events", "presence_changes"].contains(&t.table.as_str()))
+        .filter(|t| ["events", "copy_changes"].contains(&t.table.as_str()))
         .filter(|t| ["202411", "202412"].contains(&t.partition.as_str()))
         .map(|t| (t.table.as_str(), t.partition.as_str()))
         .collect()
 }
 
-/// Every file at the target under the pieces of the dropped partitions of `events` and `presence_changes`.
+/// Every file at the target under the pieces of the dropped partitions of `events` and `copy_changes`.
 async fn pruned_pieces(target: &Target) -> Vec<String> {
     files(target)
         .await
         .into_iter()
         .map(|(p, _)| p)
         .filter(|p| {
-            ["events", "presence_changes"].iter().any(|t| {
+            ["events", "copy_changes"].iter().any(|t| {
                 ["202411", "202412"]
                     .iter()
                     .any(|m| p.starts_with(&format!("pieces/{t}/{m}/")))
@@ -2136,7 +2136,7 @@ async fn pruned_partition_leaves_the_manifest() {
     let both = |table| [(table, "202411"), (table, "202412")];
     assert_eq!(
         pruned_entries(&m1),
-        [both("presence_changes"), both("events")].concat()
+        [both("copy_changes"), both("events")].concat()
     );
     let nov = entry(&m1, "events", "202411").piece.clone();
 
@@ -2193,7 +2193,7 @@ async fn pruned_partition_leaves_the_manifest() {
 // `running` row of `prune_log`. A backup started together with a prune and with an insert into a kept month passes
 // too, and each piece of `events` that its manifest names holds its `rows`, the month of the insert too.
 // After each prune ends, the next backup names no dropped partition and every piece of `events` it names restores
-// to its `rows`. Source of truth: the steps of docs/spec/data.md#prune-restart (step 2 drops `presence_changes`,
+// to its `rows`. Source of truth: the steps of docs/spec/data.md#prune-restart (step 2 drops `copy_changes`,
 // step 3 `events`), the record of `prune::setup`, and ClickHouse's RESTORE of each piece with its chain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn backup_while_a_prune_runs() {
@@ -2372,11 +2372,11 @@ async fn partition_dropped_under_the_run() {
     // The increment of 202411 and the base of 202501: written by this run, named by no manifest.
     assert_eq!(second.expiry_after.pieces, 2, "{second:?}");
     assert!(!chain_bad(&db, "202501").await);
-    // `presence_changes` lost no partition: its four months stay named.
+    // `copy_changes` lost no partition: its four months stay named.
     assert_eq!(
         m2.tables
             .iter()
-            .filter(|t| t.table == "presence_changes")
+            .filter(|t| t.table == "copy_changes")
             .count(),
         4
     );
@@ -2455,7 +2455,7 @@ async fn copies_do(db: &TempDb, query: &str) {
 async fn copies(db: &TempDb, partition: &str) -> u64 {
     db.clickhouse()
         .query(&format!(
-            "SELECT count() FROM presence_changes WHERE _partition_id = '{partition}'"
+            "SELECT count() FROM copy_changes WHERE _partition_id = '{partition}'"
         ))
         .fetch_one()
         .await
@@ -2464,7 +2464,7 @@ async fn copies(db: &TempDb, partition: &str) -> u64 {
 
 // Property (docs/spec/deploy.md#backup: `rows` is the count of the piece; race): rows that leave a partition after
 // the `count()` of its table and before its `BACKUP` are not in `rows`. A merge of repeat rows (`OPTIMIZE ... FINAL`,
-// as maintain runs it) and a lightweight `DELETE` (as `prune` runs it on `presence_changes`) run at that point of a base
+// as maintain runs it) and a lightweight `DELETE` (as `prune` runs it on `copy_changes`) run at that point of a base
 // and of an increment; every entry of each manifest then restores to exactly its `rows`: 5 of the 10 rows of
 // 202411, 0 of the 6 of 202412, and 3 of the 4 added to 202412. The rows of a lightweight `DELETE` from `events` before
 // the run stay in the parts until a merge, and the manifest names the rows that a query sees: 4 of 6. Source of truth:
@@ -2499,7 +2499,7 @@ async fn rows_are_the_rows_of_the_piece() {
     assert_eq!(parts, 6, "the deleted rows are still in the parts");
     let other = super::another_store(&db).await;
     let t0 = start();
-    let at = Point::Listed("presence_changes");
+    let at = Point::Listed("copy_changes");
     let first = run_with(
         &other,
         &target,
@@ -2508,12 +2508,12 @@ async fn rows_are_the_rows_of_the_piece() {
             assert_eq!(copies(&db, "202411").await, 10);
             copies_do(
                 &db,
-                "OPTIMIZE TABLE presence_changes PARTITION ID '202411' FINAL",
+                "OPTIMIZE TABLE copy_changes PARTITION ID '202411' FINAL",
             )
             .await;
             copies_do(
                 &db,
-                &format!("DELETE FROM presence_changes WHERE created_at >= {DEC}"),
+                &format!("DELETE FROM copy_changes WHERE created_at >= {DEC}"),
             )
             .await;
         }),
@@ -2521,8 +2521,8 @@ async fn rows_are_the_rows_of_the_piece() {
     .await
     .unwrap();
     let m1 = manifest(&target, &first.id).await;
-    assert_eq!(entry(&m1, "presence_changes", "202411").rows, 5, "{m1:?}");
-    assert_eq!(entry(&m1, "presence_changes", "202412").rows, 0, "{m1:?}");
+    assert_eq!(entry(&m1, "copy_changes", "202411").rows, 5, "{m1:?}");
+    assert_eq!(entry(&m1, "copy_changes", "202412").rows, 0, "{m1:?}");
     assert_eq!(entry(&m1, "events", "202412").rows, 4, "{m1:?}");
     assert_eq!(rows(&db, "202412").await, 4);
     restores_to_its_rows(&db, &m1, "a").await;
@@ -2536,7 +2536,7 @@ async fn rows_are_the_rows_of_the_piece() {
             assert_eq!(copies(&db, "202412").await, 4);
             copies_do(
                 &db,
-                &format!("DELETE FROM presence_changes WHERE created_at = {DEC} + 100"),
+                &format!("DELETE FROM copy_changes WHERE created_at = {DEC} + 100"),
             )
             .await;
         }),
@@ -2544,12 +2544,12 @@ async fn rows_are_the_rows_of_the_piece() {
     .await
     .unwrap();
     let m2 = manifest(&target, &second.id).await;
-    let dec = entry(&m2, "presence_changes", "202412");
+    let dec = entry(&m2, "copy_changes", "202412");
     assert_eq!((dec.rows, dec.chain.len()), (3, 1), "{dec:?}");
     // 202411 was not copied again: the entry of the first manifest, with the rows of its piece.
     assert_eq!(
-        entry(&m2, "presence_changes", "202411"),
-        entry(&m1, "presence_changes", "202411")
+        entry(&m2, "copy_changes", "202411"),
+        entry(&m1, "copy_changes", "202411")
     );
     restores_to_its_rows(&db, &m2, "b").await;
     clean(&target).await;
@@ -2569,7 +2569,7 @@ async fn delete_after_the_piece_is_written() {
     insert(&db, DEC, 6, 0).await;
     let other = super::another_store(&db).await;
     let t0 = start();
-    let at = Point::Copied("presence_changes");
+    let at = Point::Copied("copy_changes");
     let first = run_with(
         &other,
         &target,
@@ -2577,7 +2577,7 @@ async fn delete_after_the_piece_is_written() {
         Hooks::awaiting(at, async {
             copies_do(
                 &db,
-                &format!("DELETE FROM presence_changes WHERE created_at >= {DEC} + 2"),
+                &format!("DELETE FROM copy_changes WHERE created_at >= {DEC} + 2"),
             )
             .await;
         }),
@@ -2586,19 +2586,19 @@ async fn delete_after_the_piece_is_written() {
     .unwrap();
     assert_eq!(copies(&db, "202412").await, 2);
     let m1 = manifest(&target, &first.id).await;
-    let dec = entry(&m1, "presence_changes", "202412");
+    let dec = entry(&m1, "copy_changes", "202412");
     assert_eq!(dec.rows, 6, "{dec:?}");
     assert_eq!(
-        restored_of(&db, "presence_changes", &dec.piece, "r_first").await,
+        restored_of(&db, "copy_changes", &dec.piece, "r_first").await,
         6
     );
 
     let second = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
     let m2 = manifest(&target, &second.id).await;
-    let dec = entry(&m2, "presence_changes", "202412");
+    let dec = entry(&m2, "copy_changes", "202412");
     assert_eq!((dec.rows, dec.chain.len()), (2, 1), "{dec:?}");
     assert_eq!(
-        restored_of(&db, "presence_changes", &dec.piece, "r_second").await,
+        restored_of(&db, "copy_changes", &dec.piece, "r_second").await,
         2
     );
     clean(&target).await;
@@ -3272,7 +3272,7 @@ async fn backup_expiry_keeps_bases() {
             prune_m(db.store()).await.unwrap();
         }
         // Into `events` alone: one new piece a day, and each piece costs the run a `BACKUP` and a restore read of
-        // its rows (#1957). Each record table takes the same path in the run; `presence_changes` keeps its rows of the setup.
+        // its rows (#1957). Each record table takes the same path in the run; `copy_changes` keeps its rows of the setup.
         insert_into(&db, &["events"], m_start, 2, 100_000 + day * 10).await;
         let at = t0 + i64::try_from(day * 86_400).unwrap();
         let done = run(db.store(), &target, plan(at)).await.unwrap();
@@ -3449,7 +3449,7 @@ async fn json_matches_schema() {
 
 /// The keys of the settled backup documents that tests/acceptance/restore.sh reads, with the JSON type of each:
 /// (file, key, type). A key of an item of an array has `[]` after the array (`tables[].rows`). Listed by hand from the
-/// jq lines of the script; `epoch.insert_day` is `epoch.ins` in the script until #2388.
+/// jq lines of the script; `epoch.insert_day` is `epoch.insert_day` in the script until #2388.
 const READ_KEYS: [(&str, &str, &str); 17] = [
     ("backup.run-1.json", "format", "string"),
     ("backup.run-1.json", "ok", "boolean"),

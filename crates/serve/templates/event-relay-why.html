@@ -1,8 +1,8 @@
 {%- if let Some((word, means)) = reason -%}{{ crate::web::state::unknown(word) }}: {{ means }}
 {%- else if let Some(proof) = self.absence() -%}
 {%- match proof -%}
-{%- when Proof::Change(c) -%}noticed {{ self.milli(c.noticed_ms) }} by {{ fmt::way(*c.method, *c.access) }}{% if let Some(first) = item.first_seen_ms %}; served first {{ self.milli(first) }}{% endif %}; cause {{ self.cause() }}
-{%- when Proof::Reading(r) -%}{{ fmt::way(*r.method, *r.access) }} from {{ self.milli(r.started_ms) }} read {{ self.second(r.reached) }} to {{ self.second(r.t_to) }} without it
+{%- when Proof::Change(c) -%}noticed {{ self.milli(c.noticed_ms) }} by {{ fmt::way(*c.method, Access::of_login(*c.with_login)) }}{% if let Some(first) = item.first_seen_ms %}; served first {{ self.milli(first) }}{% endif %}; cause {{ self.cause() }}
+{%- when Proof::Reading(r) -%}{{ fmt::way(Method::Req, Access::of_login(*r.with_login)) }} from {{ self.milli(r.started_ms) }} read {{ self.second(r.read_back_to) }} to {{ self.second(r.created_to) }} without it
 {%- when Proof::Prune(p) -%}removed here {{ self.milli(p.at_ms) }}
 {%- endmatch -%}
 {%- else -%}

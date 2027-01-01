@@ -207,7 +207,7 @@ impl Run {
     async fn begin(db: &TempDb, clock: &Manual, metrics: CensusMetrics, hosts: Fixed) -> Run {
         let every: Vec<RelayUrl> = db
             .postgres()
-            .query("SELECT url FROM relay", &[])
+            .query("SELECT url FROM relay_url", &[])
             .await
             .unwrap()
             .iter()
@@ -375,7 +375,7 @@ async fn sources(db: &TempDb) -> (u32, u32, u32, i32) {
         .get(0);
     (
         ch("SELECT max(round) FROM rounds").await,
-        ch("SELECT max(round) FROM checks WHERE method < 128").await,
+        ch("SELECT max(round) FROM checks WHERE written_by < 128").await,
         ch("SELECT max(round) FROM relay_state_log").await,
         pg.unwrap_or(0),
     )
@@ -405,7 +405,7 @@ async fn registry_counts(db: &TempDb) -> Vec<(String, String, u64)> {
         .query(
             "SELECT r.state, CASE WHEN r.state = 'active' AND s.refused_since <= to_timestamp($1::bigint / 1000) - interval '7 days' \
                THEN 'unknown' ELSE r.health END, count(*) \
-             FROM relay r LEFT JOIN relay_status s ON s.relay = r.id WHERE r.network <> 'import' GROUP BY 1, 2",
+             FROM relay_url r LEFT JOIN relay_status s ON s.relay_url_id = r.id WHERE r.network <> 'import' GROUP BY 1, 2",
             &[&T0],
         )
         .await
@@ -664,19 +664,19 @@ async fn lost_lock_ends_a_read_of_the_counts() {
     let clock = Manual::new(T0);
     let pg = db.postgres();
     // A list that came today names a relay that nobody knows.
-    let ins = T0 / 86_400_000;
+    let insert_day = T0 / 86_400_000;
     pg.batch_execute(&format!(
-        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'live', now(), {ins}, 0, 0), \
-           (2, 'bulk', now(), {ins}, 0, 0), (3, 'import:9', now(), {ins}, 1, 0)"
+        "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES (1, 'live', now(), {insert_day}, 0, 0), \
+           (2, 'bulk', now(), {insert_day}, 0, 0), (3, 'import:9', now(), {insert_day}, 1, 0)"
     ))
     .await
     .unwrap();
     for sql in [
         "INSERT INTO by_arrival SELECT 3, unhex(repeat('a1', 8)), 10002, 1600000000, unhex(repeat('ee', 4))".to_owned(),
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT 10002, unhex(repeat('ee', 32)), 1600000000, unhex(repeat('a1', 32)), unhex(repeat('00', 64)), \
-               [['r', 'wss://new.example.com']], '', 0, 'full', {ins}"
+               [['r', 'wss://new.example.com']], '', 0, 'full', {insert_day}"
         ),
     ] {
         db.clickhouse().query(&sql).execute().await.unwrap();
@@ -767,7 +767,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
         ("week", "active", "up"),
         ("days", "active", "up"),
         ("dormant", "dormant", "down"),
-        ("blocked", "blocked", "up"),
+        ("excluded", "excluded", "up"),
         ("alias", "alias", "up"),
     ] {
         ids.push(
@@ -777,7 +777,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
         );
     }
     pg.batch_execute(
-        "INSERT INTO relay (url, norm_version, network, state, health, state_at, discovered_at, discovered_source) \
+        "INSERT INTO relay_url (url, norm_version, network, state, health, state_at, discovered_at, discovered_source) \
          VALUES ('import:lab', 1, 'import', 'active', 'unknown', now(), now(), 'import')",
     )
     .await
@@ -788,7 +788,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
         (ids[6], T0 - 7 * 1_440 * MIN + 1),
     ] {
         pg.execute(
-            "INSERT INTO relay_status (relay, at, socket, attempts, refused_since) \
+            "INSERT INTO relay_status (relay_url_id, at, socket, attempts, refused_since) \
              VALUES ($1, now(), 'refused', 1, to_timestamp($2::bigint / 1000.0))",
             &[&i32::try_from(relay).unwrap(), &since],
         )
@@ -815,7 +815,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
         (7, T0 - 5 * MIN, "'203.0.113.4'", "", "ok"),
     ] {
         ch.query(&format!(
-            "INSERT INTO checks (type, host, relay, at, port, round, monitor, method, status, reason, ip, cdn) \
+            "INSERT INTO checks (type, host, relay_url_id, at, port, round, monitor, written_by, status, reason, ip, cdn) \
              SELECT 'open', 1, ?, fromUnixTimestamp64Milli(?), 0, 1, 1, 1, '{status}', '', \
                toIPv6OrNull({ip}), '{cdn}'"
         ))
@@ -827,7 +827,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
     }
     let checked = |at: i64| {
         ch.query(
-            "INSERT INTO relay_latest (host, relay, type, port, at, status, reason, health) \
+            "INSERT INTO relay_latest (host, relay_url_id, type, port, at, status, reason, health) \
              SELECT 1, ?, 'open', 0, fromUnixTimestamp64Milli(?), 'ok', '', 'up'",
         )
         .bind(ids[0])
@@ -838,7 +838,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
 
     let mut registry = Registry::default();
     let metrics = bigbrotr_census::metrics::register(&mut registry);
-    let every = pg.query("SELECT url FROM relay WHERE network != 'import'", &[]);
+    let every = pg.query("SELECT url FROM relay_url WHERE network != 'import'", &[]);
     let every = every.await.unwrap();
     let every = every.iter().map(|r| canonical(r.get(0)).unwrap()).collect();
     let mut run = Run::listed(&db, &clock, metrics, Fixed::default(), every).await;
@@ -864,7 +864,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
             ("active", "unknown", 2),
             ("active", "up", 4),
             ("alias", "up", 1),
-            ("blocked", "up", 1),
+            ("excluded", "up", 1),
             ("dormant", "down", 1),
         ])
     );
@@ -884,8 +884,8 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
     // A user blocks a relay and the one alias, one relay goes down and one comes back between two rounds.
     open_until(&clock, T0 + SLICE_MS).await;
     pg.batch_execute(
-        "UPDATE relay SET state = 'blocked' WHERE url IN ('wss://up2.test', 'wss://alias.test'); \
-         UPDATE relay SET health = 'down' WHERE url = 'wss://up1.test'; \
+        "UPDATE relay_url SET state = 'excluded' WHERE url IN ('wss://up2.test', 'wss://alias.test'); \
+         UPDATE relay_url SET health = 'down' WHERE url = 'wss://up1.test'; \
          UPDATE relay_status SET refused_since = NULL",
     )
     .await
@@ -907,7 +907,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
             ("active", "down", 2),
             ("active", "unknown", 1),
             ("active", "up", 3),
-            ("blocked", "up", 3),
+            ("excluded", "up", 3),
             ("dormant", "down", 1),
         ])
     );
@@ -1005,7 +1005,7 @@ async fn relay(db: &TempDb, url: &str, state: &str, health: &str) -> RelayId {
     .unwrap();
     let id: i32 = pg
         .query_one(
-            "INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+            "INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, discovered_at, \
                discovered_source) \
              VALUES ($1, 1, (SELECT id FROM host WHERE name = $2), 'clearnet', $3, $4, now(), now(), 'seed') \
              RETURNING id",
@@ -1043,12 +1043,12 @@ async fn a_tick_beside_a_waiting_statement() {
     let r = relay(&db, &url, "dormant", "down").await;
     let recheck = std::time::UNIX_EPOCH + Duration::from_millis(u64::try_from(T0 - MIN).unwrap());
     let pg = db.postgres();
-    pg.execute("UPDATE relay SET recheck_at = $1", &[&recheck])
+    pg.execute("UPDATE relay_url SET recheck_at = $1", &[&recheck])
         .await
         .unwrap();
     pg.batch_execute(&format!(
-        "INSERT INTO relay_status (relay, at, socket, attempts) VALUES ({0}, to_timestamp({T0} / 1000 - 60), 'idle', 0); \
-         BEGIN; SELECT 1 FROM relay_status WHERE relay = {0} FOR UPDATE",
+        "INSERT INTO relay_status (relay_url_id, at, socket, attempts) VALUES ({0}, to_timestamp({T0} / 1000 - 60), 'idle', 0); \
+         BEGIN; SELECT 1 FROM relay_status WHERE relay_url_id = {0} FOR UPDATE",
         r.0
     ))
     .await
@@ -1068,7 +1068,7 @@ async fn a_tick_beside_a_waiting_statement() {
     run.stop().await.unwrap();
     let asked = relays.counters(0).reqs.len();
     assert!(asked > 0);
-    let row = "SELECT requests_day::bigint FROM relay_status WHERE relay = $1";
+    let row = "SELECT requests_day::bigint FROM relay_status WHERE relay_url_id = $1";
     let counted: i64 = pg
         .query_one(row, &[&r.0.cast_signed()])
         .await
@@ -1082,8 +1082,8 @@ async fn a_tick_beside_a_waiting_statement() {
 async fn census_rows(db: &TempDb) -> Vec<(u32, u32, String, String, i64)> {
     db.clickhouse()
         .query(
-            "SELECT relay, round, toString(type), toString(status), toUnixTimestamp64Milli(at) FROM checks \
-             WHERE method < 128 AND type IN ('open', 'read', 'nip11') ORDER BY relay, round, type",
+            "SELECT relay_url_id, round, toString(type), toString(status), toUnixTimestamp64Milli(at) FROM checks \
+             WHERE written_by < 128 AND type IN ('open', 'read', 'nip11') ORDER BY relay_url_id, round, type",
         )
         .fetch_all()
         .await
@@ -1208,7 +1208,7 @@ async fn a_check_after_its_round_is_late() {
     let b = relay(&db, &format!("ws://slow.test:{port}/b"), "dormant", "down").await;
     let recheck = std::time::UNIX_EPOCH + Duration::from_millis(u64::try_from(T0 - MIN).unwrap());
     db.postgres()
-        .execute("UPDATE relay SET recheck_at = $1", &[&recheck])
+        .execute("UPDATE relay_url SET recheck_at = $1", &[&recheck])
         .await
         .unwrap();
     let clock = Manual::new(T0);
@@ -1334,7 +1334,7 @@ async fn a_dropped_round_keeps_its_dormant_relays_due() {
     let d = relay(&db, &url, "dormant", "unknown").await;
     let recheck = std::time::UNIX_EPOCH + Duration::from_millis(u64::try_from(T0 - MIN).unwrap());
     db.postgres()
-        .execute("UPDATE relay SET recheck_at = $1", &[&recheck])
+        .execute("UPDATE relay_url SET recheck_at = $1", &[&recheck])
         .await
         .unwrap();
     let clock = Manual::new(T0);
@@ -1649,7 +1649,7 @@ fn names(names: &[&str]) -> Fixed {
 async fn relays_of(db: &TempDb) -> Vec<(String, String, String, String)> {
     db.postgres()
         .query(
-            "SELECT url, state, health, discovered_source FROM relay ORDER BY id",
+            "SELECT url, state, health, discovered_source FROM relay_url ORDER BY id",
             &[],
         )
         .await
@@ -1719,7 +1719,7 @@ async fn an_empty_list_asks_no_relay() {
 async fn a_run_enters_its_list() {
     let db = TempDb::new().await;
     let relays = Server::spawn(replay(4, Vec::new())).await.unwrap();
-    let all = ["new", "candidate", "dormant", "blocked"];
+    let all = ["new", "candidate", "dormant", "excluded"];
     let urls: Vec<RelayUrl> = all
         .iter()
         .enumerate()
@@ -1734,11 +1734,11 @@ async fn a_run_enters_its_list() {
     .await
     .unwrap();
     relay(&db, urls[2].as_str(), "dormant", "down").await;
-    relay(&db, urls[3].as_str(), "blocked", "unknown").await;
+    relay(&db, urls[3].as_str(), "excluded", "unknown").await;
     let recheck =
         std::time::UNIX_EPOCH + Duration::from_millis(u64::try_from(T0 + 60 * MIN).unwrap());
     pg.execute(
-        "UPDATE relay SET recheck_at = $1 WHERE state = 'dormant'",
+        "UPDATE relay_url SET recheck_at = $1 WHERE state = 'dormant'",
         &[&recheck],
     )
     .await
@@ -1764,7 +1764,7 @@ async fn a_run_enters_its_list() {
         relays_of(&db).await,
         [
             row(2, "dormant", "down", "seed"),
-            row(3, "blocked", "unknown", "seed"),
+            row(3, "excluded", "unknown", "seed"),
             row(0, "active", "unknown", "operator"),
             row(1, "active", "unknown", "seed"),
         ]
@@ -1780,7 +1780,7 @@ async fn a_run_enters_its_list() {
 
     let ids: Vec<i32> = pg
         .query(
-            "SELECT id FROM relay WHERE state = 'active' ORDER BY id",
+            "SELECT id FROM relay_url WHERE state = 'active' ORDER BY id",
             &[],
         )
         .await
@@ -1828,7 +1828,7 @@ async fn a_list_that_is_refused_ends_the_run() {
         .collect();
     let pg = db.postgres();
     pg.batch_execute(
-        "ALTER TABLE relay ADD CONSTRAINT of_the_test CHECK (url NOT LIKE 'ws://refused.%')",
+        "ALTER TABLE relay_url ADD CONSTRAINT of_the_test CHECK (url NOT LIKE 'ws://refused.%')",
     )
     .await
     .unwrap();
@@ -1856,7 +1856,7 @@ async fn a_list_that_is_refused_ends_the_run() {
     assert!(rounds(&db).await.is_empty());
 
     key_free(&db).await;
-    pg.batch_execute("ALTER TABLE relay DROP CONSTRAINT of_the_test")
+    pg.batch_execute("ALTER TABLE relay_url DROP CONSTRAINT of_the_test")
         .await
         .unwrap();
     let run = begin().await;
@@ -1967,13 +1967,13 @@ async fn a_list_holds_for_its_run() {
     let first = upgrades();
     assert_eq!(first[1..], [0, 0]);
 
-    let c = relay(&db, &urls[2], "blocked", "unknown").await;
+    let c = relay(&db, &urls[2], "excluded", "unknown").await;
     // Round 8 opens with its checks ended: they did not reach `c`.
     let run = begin(vec![url(1), url(2)]).await;
     assert_eq!(upgrades()[2], 0);
     db.postgres()
         .execute(
-            "UPDATE relay SET state = 'active' WHERE id = $1",
+            "UPDATE relay_url SET state = 'active' WHERE id = $1",
             &[&i32::try_from(c.0).unwrap()],
         )
         .await
@@ -2014,8 +2014,8 @@ async fn subjects(db: &TempDb, round: u32) -> (u32, u64, u64, u64) {
         .unwrap();
     let (open, ran, hosts): (u64, u64, u64) = ch
         .query(
-            "SELECT uniqExact(relay), uniqExactIf(relay, status != 'skip'), uniqExact(host) FROM checks \
-             WHERE method < 128 AND type = 'open' AND round = ?",
+            "SELECT uniqExact(relay_url_id), uniqExactIf(relay_url_id, status != 'skip'), uniqExact(host) FROM checks \
+             WHERE written_by < 128 AND type = 'open' AND round = ?",
         )
         .bind(round)
         .fetch_one()
@@ -2190,13 +2190,13 @@ async fn round_subjects_empty() {
     let recheck = std::time::UNIX_EPOCH
         + Duration::from_millis(u64::try_from(T0 + 7 * 24 * 60 * MIN).unwrap());
     db.postgres()
-        .execute("UPDATE relay SET recheck_at = $1", &[&recheck])
+        .execute("UPDATE relay_url SET recheck_at = $1", &[&recheck])
         .await
         .unwrap();
     let host: u32 = db
         .postgres()
         .query_one(
-            "SELECT host FROM relay WHERE id = $1",
+            "SELECT host FROM relay_url WHERE id = $1",
             &[&i32::try_from(id.0).unwrap()],
         )
         .await
@@ -2206,7 +2206,7 @@ async fn round_subjects_empty() {
     for kind in ["live", "open"] {
         db.clickhouse()
             .query(
-                "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) \
+                "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status) \
                  SELECT ?, ?, ?, fromUnixTimestamp64Milli(?), 0, 1, 128, 'ok'",
             )
             .bind(kind)
@@ -2225,7 +2225,7 @@ async fn round_subjects_empty() {
     let collect: u64 = db
         .clickhouse()
         .query(
-            "SELECT count() FROM checks WHERE method >= 128 \
+            "SELECT count() FROM checks WHERE written_by >= 128 \
              AND at >= fromUnixTimestamp64Milli(?) AND at < fromUnixTimestamp64Milli(?)",
         )
         .bind(T0 + 2 * SLICE_MS)

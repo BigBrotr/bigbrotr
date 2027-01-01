@@ -232,7 +232,7 @@ impl ExportCmd {
         }
         let (filter, mut select) = self.select(run).await?;
         select.as_of = cut::last_day(job, base.as_ref().map(|b| b.day)).await?;
-        select.first_ins = base.as_ref().map_or(0, |b| b.day.saturating_add(1));
+        select.first_insert_day = base.as_ref().map_or(0, |b| b.day.saturating_add(1));
         let canon = cut::map(job).await?;
         // Before the first read of a table of the folder: an action that is `done` here has changed all that it changes.
         let (last_prune, not_ended) = cut::prunes(job, u64::MAX).await?;
@@ -527,7 +527,7 @@ impl ExportCmd {
             from,
             to,
             relay: relay.map_or(0, |(id, _)| id),
-            first_ins: 0,
+            first_insert_day: 0,
             as_of: 0,
             public: self.public,
             own: Vec::new(),
@@ -1010,14 +1010,14 @@ async fn vantage(job: Job<'_>, as_of: u16) -> Result<Option<String>, Stop> {
 /// The rows of the filter that entered after the cut.
 async fn entered_after(job: Job<'_>, select: &Select, form: Form) -> Result<u64, Error> {
     let select = Select {
-        first_ins: select.as_of.saturating_add(1),
+        first_insert_day: select.as_of.saturating_add(1),
         as_of: u16::MAX,
         ..select.clone()
     };
     let mut rows = 0;
     // A relay has no insert day: it is known or not. A request outside the filter is no row of it.
     for source in &SOURCES {
-        if ["relays", REQUESTS].contains(&source.table.name) {
+        if ["relay_urls", REQUESTS].contains(&source.table.name) {
             continue;
         }
         rows += source.count(job, &select, form).await?;

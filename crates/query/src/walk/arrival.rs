@@ -151,13 +151,7 @@ impl Arrival {
 }
 
 impl Conditions<'_> {
-    /// `closed`: the ids of `f` that are not for this reader. They are no condition: a hidden row that starts a granule
-    /// would take one more than an id that nothing has.
-    fn new<'f>(
-        f: &'f Filter,
-        closed: &HashSet<EventId>,
-        current: Option<Vec<String>>,
-    ) -> Conditions<'f> {
+    fn new(f: &Filter, current: Option<Vec<String>>) -> Conditions<'_> {
         let kinds = f.kinds.iter().map(u16::to_string).collect();
         let authors = f.authors.iter().map(|a| unhex(&a.0[..4])).collect();
         let mut sql = window(f, "created_at");
@@ -165,8 +159,8 @@ impl Conditions<'_> {
         for (column, values) in lists.iter().filter(|(_, values)| !values.is_empty()) {
             sql.push_str(&format!(" AND {}", one_of(column, values)));
         }
-        let open = f.ids.iter().filter(|id| !closed.contains(id));
-        let ids = (!f.ids.is_empty()).then(|| open.map(|id| unhex(&id.0[..8])).collect());
+        let ids = f.ids.iter().map(|id| unhex(&id.0[..8]));
+        let ids = (!f.ids.is_empty()).then(|| ids.collect());
         let of_current = |id: &String| format!("unhex('{}')", prefix(id));
         let versions = current.as_ref().map(|c| c.iter().map(of_current).collect());
         for ids in [ids, versions].into_iter().flatten() {
@@ -244,10 +238,7 @@ impl Reads<'_> {
         let mut absent = None;
         let read = async {
             absent = self.looked_up(f).await?;
-            let closed = absent.iter().filter(|_| self.q.whole.is_some());
-            let closed = closed.flat_map(|absent| &absent.ids).copied().collect();
-            self.arrive(f, &closed, (page, end), first_kept, &mut out)
-                .await
+            self.arrive(f, (page, end), first_kept, &mut out).await
         };
         match read.await {
             Err(ReadError::QueryTooBroad { .. }) if out.at != page => {}
@@ -298,7 +289,6 @@ impl Reads<'_> {
     async fn arrive(
         &mut self,
         f: &Filter,
-        closed: &HashSet<EventId>,
         (page, end): (Option<Key>, Option<u64>),
         first_kept: u64,
         out: &mut Arrivals,
@@ -348,7 +338,7 @@ impl Reads<'_> {
             let current = self.current_versions(f).await?;
             Some(current.into_iter().flatten().map(|loc| loc.idp).collect())
         };
-        let c = Conditions::new(f, closed, current);
+        let c = Conditions::new(f, current);
         // the slices share what the lists left, so that a quarter of it stays for the bodies and the marks
         let mut epochs = Epochs::new(
             last,
@@ -418,17 +408,13 @@ impl Reads<'_> {
         fits.map_or(usize::MAX, |fits| fits.max(FIRST))
     }
 
-    /// The first epoch of the record; 0 for an empty one. The engine answers it from the smallest key of each part,
-    /// with no row read, but not for a user with a row policy, who would read every row: the core of `reader` asks it.
+    /// The first epoch of the record; 0 for an empty one. The engine answers it from the smallest key of each part, with no
+    /// row read.
     async fn first_epoch(&mut self, f: &Filter) -> Result<u64, ReadError> {
         let sql = "SELECT min(epoch) FROM bigbrotr.by_arrival";
-        self.q = self.asked.whole();
-        let first = match self.estimate(sql, f).await {
-            Ok(_) => self.fetch::<u64>(sql, f).await,
-            Err(e) => Err(e),
-        };
-        self.q = self.asked;
-        Ok(first?.first().copied().unwrap_or(0))
+        self.estimate(sql, f).await?;
+        let first = self.fetch::<u64>(sql, f).await?;
+        Ok(first.first().copied().unwrap_or(0))
     }
 
     /// The slice that the walk reads now from `from`, with its estimate, which is counted

@@ -186,7 +186,6 @@ mod tests {
         MissingWord::OverBudget,
         MissingWord::NotRead,
         MissingWord::NoLogin,
-        MissingWord::RestrictedKind,
         MissingWord::NotScanned,
     ];
 

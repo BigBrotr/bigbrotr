@@ -75,7 +75,7 @@ async fn the_present_state_stays() {
     };
     let holds = async |db: &TempDb, name: &str| {
         // Two relays gave each one, and it vanished from the first.
-        for (table, each) in [("events", 1), ("presence_changes", 3)] {
+        for (table, each) in [("events", 1), ("copy_changes", 3)] {
             let left = before_of(db, table).await;
             assert_eq!(left, (want.clone(), 4 * each), "{name}: {table}");
         }
@@ -89,7 +89,7 @@ async fn the_present_state_stays() {
     let rows = |of: &[(BTreeSet<String>, u64)]| of.iter().map(|t| t.1).sum::<u64>();
     let count = async |db: &TempDb| {
         let mut of = Vec::new();
-        for table in ["events", "presence_changes"] {
+        for table in ["events", "copy_changes"] {
             of.push(before_of(db, table).await);
         }
         rows(&of)

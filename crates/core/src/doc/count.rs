@@ -53,10 +53,6 @@ pub struct CountDoc {
     /// the least that it can be. Those of the filter, each a number; of every kind, as numbers and ranges, for a filter
     /// with no `kinds`. `[]` when none.
     pub untagged_kinds: Vec<KindRange>,
-    // docs/spec/security.md#public-mode.
-    /// The restricted kinds that the filter can match and that the count leaves out, stored or not, because the request
-    /// has no token; `[]` with one.
-    pub restricted_kinds: Vec<u16>,
     pub missing: Missing,
     /// The read path the plan chose.
     pub plan: String,

@@ -24,7 +24,6 @@ use super::inert::{LINE_CHARS, inert, inert_cut, inert_field, inert_line};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH, words};
 use crate::cli::Style;
-use crate::site::here;
 
 /// The column of the text of the event block, and of what `absent` and `unknown` mean.
 const LABEL: usize = 9;
@@ -261,7 +260,6 @@ fn reasons(p: &Presence, style: &Style) -> Vec<String> {
         ("not asked", r.not_asked),
         ("refused", r.refused),
         ("not provable", r.not_provable),
-        ("restricted kind", r.restricted_kind),
         ("removed", r.removed),
     ];
     let held = reasons.iter().filter(|(_, v)| *v > 0);
@@ -329,10 +327,6 @@ fn legend(style: &Style, p: &Presence, created_at: u64) -> String {
         );
     }
     let r = &p.unknown_by_reason;
-    let restricted = format!(
-        "restricted kind: relays serve this kind only to a party, so absence is never claimed: {}",
-        here("presence")
-    );
     let reasons: Vec<Vec<String>> = [
         (r.not_asked, "not asked: no reading got to that time yet"),
         (r.refused, "refused: the relay refused that window"),
@@ -340,7 +334,6 @@ fn legend(style: &Style, p: &Presence, created_at: u64) -> String {
             r.not_provable,
             "not provable: a reading asked, and cannot prove absence",
         ),
-        (r.restricted_kind, restricted.as_str()),
         (r.removed, "removed: the window was removed (prune, keep)"),
     ]
     .iter()
@@ -407,12 +400,11 @@ fn proof(item: &EventRelay, style: &Style) -> String {
             removed(c.noticed_ms, format!("vanished{cause}"))
         }
         (Some(Proof::Reading(p)), _) => format!(
-            "{} {} from {} read {} → {}, {}",
-            word(&p.method),
-            word(&p.access),
+            "a reading{} from {} read {} → {}, {}",
+            if p.with_login { " after a login" } else { "" },
             milli(p.started_ms),
-            day(secs_ms(p.reached)),
-            day(secs_ms(p.t_to)),
+            day(secs_ms(p.read_back_to)),
+            day(secs_ms(p.created_to)),
             word(&p.outcome)
         ),
         _ => {

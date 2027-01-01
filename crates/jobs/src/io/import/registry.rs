@@ -122,7 +122,7 @@ pub(super) async fn find(
     let names: Vec<&str> = urls.keys().map(String::as_str).collect();
     let known = pg
         .query(
-            "SELECT url, state, discovered_source FROM relay WHERE url = ANY($1)",
+            "SELECT url, state, discovered_source FROM relay_url WHERE url = ANY($1)",
             &[&names],
         )
         .await
@@ -252,7 +252,7 @@ async fn ids_of<'u>(
     let urls: Vec<&str> = urls.collect();
     let relays = pg
         .query(
-            "SELECT url, id FROM relay WHERE url = ANY($1) AND id >= 0",
+            "SELECT url, id FROM relay_url WHERE url = ANY($1) AND id >= 0",
             &[&urls],
         )
         .await
@@ -286,14 +286,14 @@ pub(super) async fn enter_placeholder(
 ) -> Result<RelayId, Error> {
     let at = "enter the placeholder relay of an import";
     pg.execute(
-        "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+        "INSERT INTO relay_url (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
          VALUES ($1, 1, 'import', 'dormant', $2, $2, $3) ON CONFLICT (url) DO NOTHING",
         &[&url, &time(now_ms), &source_of(run)],
     )
     .await
     .map_err(pg_failed(at))?;
     let row = pg
-        .query_one("SELECT id FROM relay WHERE url = $1", &[&url])
+        .query_one("SELECT id FROM relay_url WHERE url = $1", &[&url])
         .await
         .map_err(pg_failed(at))?;
     Ok(relay_id(row.get(0)))
@@ -329,7 +329,7 @@ pub(super) async fn reload(
 ) -> Result<bool, Error> {
     let brought: bool = pg
         .query_one(
-            "SELECT EXISTS (SELECT 1 FROM relay WHERE discovered_source = $1 AND state = 'alias')",
+            "SELECT EXISTS (SELECT 1 FROM relay_url WHERE discovered_source = $1 AND state = 'alias')",
             &[&source_of(run)],
         )
         .await

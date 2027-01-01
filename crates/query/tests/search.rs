@@ -10,7 +10,7 @@ use bigbrotr_core::doc::{CountBasis, EventBody, EventsDoc, GroupBy, ProblemDoc};
 use bigbrotr_core::{Kind, KindRuns};
 use bigbrotr_query::live::{Arrived, Lane, Watch};
 use bigbrotr_query::search::analyzer::v1;
-use bigbrotr_query::{Budget, Filter, Newest, Party, Query, ReadError};
+use bigbrotr_query::{Budget, Filter, Newest, Query, ReadError};
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::ops::text_index::{TextIndex, start_of};
 use bigbrotr_store::testkit::TempDb;
@@ -109,7 +109,7 @@ async fn events(db: &TempDb, texts: &str) {
     run(
         db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SETTINGS exclude_materialize_skip_indexes_on_insert = '' \
              SELECT 1, SHA256('a'), {} + n, SHA256(toString(n)), toFixedString('', 64), [], t, length(t), 'full', {} \
              FROM (SELECT {texts} AS t) ARRAY JOIN t, arrayEnumerate(t) AS n",
@@ -279,7 +279,7 @@ async fn arrived(db: &TempDb, q: &Query) -> Vec<Arrived> {
 
 /// The numbers of the events of `tail` that a live search of `text` takes, newest first.
 fn taken(tail: &[Arrived], text: &str) -> Vec<u64> {
-    let watch = Watch::new(filter(&searches(text)), Party::default()).unwrap();
+    let watch = Watch::new(filter(&searches(text))).unwrap();
     let numbers = tail.iter().filter(|e| watch.takes(e)).map(|e| {
         let event: EventBody = serde_json::from_str(&e.json).unwrap();
         event.created_at - T0
@@ -389,7 +389,7 @@ async fn archive(last: u64) -> (TempDb, Query) {
         run(
             &db,
             &format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                  SETTINGS exclude_materialize_skip_indexes_on_insert = '' \
                  SELECT if(n % 8 = 0, 7, 1), SHA256(toString(n % 500)), \
                  {last} - 60 * intDiv(n * 7919 % {}, 60), SHA256(toString(n)), toFixedString('', 64), [], \
@@ -520,7 +520,7 @@ async fn common_word_answers() {
 async fn walk_passes_the_start_of_a_month() {
     let (db, q) = archive(T0).await;
     let month = 1_796_083_200;
-    let texts = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+    let texts = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                  SETTINGS exclude_materialize_skip_indexes_on_insert = ''";
     run(
         &db,
@@ -573,12 +573,12 @@ async fn count_over_the_budget() {
 async fn page_ends_at_its_bytes() {
     let texts = "arrayMap(i -> concat('gm ', repeat('x', 60000)), range(40))";
     let (db, q) = searching(texts).await;
-    let relay = "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) \
+    let relay = "INSERT INTO relay_urls (id, url, network, host, discovered_at, discovered_source) \
                  VALUES (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')";
     run(&db, relay).await;
     let sightings = format!(
-        "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
-         SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ins, kind \
+        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
+         SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), insert_day, kind \
          FROM events WHERE created_at <= {T0} + 10"
     );
     run(&db, &sightings).await;
@@ -613,7 +613,7 @@ async fn common_word_in_little_memory() {
         run(
             &db,
             &format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                  SETTINGS exclude_materialize_skip_indexes_on_insert = '', max_insert_threads = 1 \
                  SELECT 1, SHA256(toString(number % 100)), {T0} - 1000000 + number, SHA256(toString(number)), \
                  toFixedString('', 64), [], 'gm', 2, 'full', {} FROM numbers({from}, {rows})",
@@ -654,9 +654,9 @@ async fn lowered_event() {
         run(
             &db,
             &format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins, lowered) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day, lowered) \
                  SETTINGS exclude_materialize_skip_indexes_on_insert = '' \
-                 SELECT kind, pubkey, created_at, id, sig, tags, {content}, content_len, '{level}', ins, {lowered} \
+                 SELECT kind, pubkey, created_at, id, sig, tags, {content}, content_len, '{level}', insert_day, {lowered} \
                  FROM events WHERE created_at = {T0} + {n}"
             ),
         )
@@ -713,8 +713,8 @@ async fn a_search_opens_the_months_that_its_page_reaches() {
     let (db, q) = searching("arrayMap(n -> 'gm all', range(60))").await;
     run(
         &db,
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-         SELECT kind, pubkey, created_at - 50000000, SHA256(id), sig, tags, content, content_len, level, ins FROM events",
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+         SELECT kind, pubkey, created_at - 50000000, SHA256(id), sig, tags, content, content_len, level, insert_day FROM events",
     )
     .await;
     let reads = common::Reads::from_now(&db).await;
@@ -776,7 +776,7 @@ async fn holds(kinds: KindRuns, found: &[u16]) {
     index_of(&db, &kinds).await;
     let of = ["0", "1", "7", "1111", "6300", "30001", "30023", "30078"];
     let sql = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
          SETTINGS exclude_materialize_skip_indexes_on_insert = '' \
          SELECT k, SHA256('a'), {T0} + n, SHA256(toString(k)), toFixedString('', 64), [['d', '']], concat('gm ', toString(k)), \
          5, 'full', {} FROM (SELECT [{}] AS ks) ARRAY JOIN ks AS k, arrayEnumerate(ks) AS n",
@@ -894,14 +894,14 @@ async fn search_with_fields() {
     let (db, q) = searching("['nothing']").await;
     run(
         &db,
-        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) \
+        "INSERT INTO relay_urls (id, url, network, host, discovered_at, discovered_source) \
          VALUES (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')",
     )
     .await;
     run(
         &db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SETTINGS exclude_materialize_skip_indexes_on_insert = '' \
              SELECT if(n = 3, 30023, 1), unhex(repeat(if(n = 2, '22', '11'), 32)), {T0} + n, unhex(repeat(leftPad(toString(n), 2, '0'), 32)), \
              toFixedString('', 64), if(n = 3, [['d', 'post']], [['t', if(n = 1, 'one', 'more')]]), 'gm nostr', 8, 'full', {} \
@@ -913,8 +913,8 @@ async fn search_with_fields() {
     run(
         &db,
         &format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
-             SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64({T0}000)), ins, kind FROM events \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
+             SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64({T0}000)), insert_day, kind FROM events \
              WHERE id IN (unhex(repeat('02', 32)), unhex(repeat('03', 32)))"
         ),
     )
@@ -1053,8 +1053,7 @@ async fn a_search_reads_the_months_that_are_built() {
     let since = format!("since={}", T0 + 2);
     assert!(refused.fix[0].contains(&since), "{:?}", refused.fix);
     assert_eq!(refusal(q.count(&of(""), None, ANSWER).await), refused);
-    let party = Party::default();
-    let served = q.served(&of(""), &party, None, 1 << 20, ANSWER).await;
+    let served = q.served(&of(""), None, 1 << 20, ANSWER).await;
     assert_eq!(refusal(served.map(|_| ())), refused);
     let inside = of(&format!(r#", "since": {}"#, T0 + 2));
     let counted = q.count(&inside, None, ANSWER).await.unwrap();
@@ -1068,7 +1067,7 @@ async fn unbuilt(at: &[u64]) -> (TempDb, Query) {
     run(
         &db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT 1, SHA256('a'), at, SHA256(toString(at)), toFixedString('', 64), [], 'nostr', 5, 'full', {} \
              FROM (SELECT arrayJoin({at:?}) AS at)",
             common::INS,

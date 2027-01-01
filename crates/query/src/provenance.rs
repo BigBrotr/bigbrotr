@@ -21,11 +21,11 @@ impl Query {
     }
 }
 
-/// The condition that the insert day `ins`, an expression, is one of `off`, which is not empty.
-pub(crate) fn is_in(ins: &str, off: &[Days]) -> String {
+/// The condition that the insert day `insert_day`, an expression, is one of `off`, which is not empty.
+pub(crate) fn is_in(insert_day: &str, off: &[Days]) -> String {
     let days = off
         .iter()
-        .map(|(first, last)| format!("{ins} BETWEEN {first} AND {last}"));
+        .map(|(first, last)| format!("{insert_day} BETWEEN {first} AND {last}"));
     format!("({})", days.collect::<Vec<_>>().join(" OR "))
 }
 

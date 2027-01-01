@@ -1169,7 +1169,7 @@ struct MostParts {
 }
 
 // docs/spec/flow.md#disk, "Freeing space under the guards".
-/// The whole `created_at` months of `events` and `presence_changes` before the current one, which `prune --before` drops at
+/// The whole `created_at` months of `events` and `copy_changes` before the current one, which `prune --before` drops at
 /// once under every guard.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 struct Months {
@@ -1206,7 +1206,7 @@ impl Months {
             }
             let size = match p.table.as_str() {
                 "events" => &mut sizes.entry(month).or_default().0,
-                "presence_changes" => &mut sizes.entry(month).or_default().1,
+                "copy_changes" => &mut sizes.entry(month).or_default().1,
                 _ => continue,
             };
             *size = size.saturating_add(p.bytes);
@@ -1337,7 +1337,7 @@ mod tests {
 
     // Property: the `store` part of a reading holds the bytes of every table, the volume, `disk_free_min` with the
     // partition that `"auto"` follows (the largest one of a record table, also when the 10 GB floor is above it), the
-    // partition with the most parts, and the whole months before the current one of `events` and `presence_changes`: their
+    // partition with the most parts, and the whole months before the current one of `events` and `copy_changes`: their
     // count and sizes, and the oldest three by name. A size, a percent and a record with no partition name no largest
     // partition; the partition from 2040, the current month and the months of other tables are no month to drop. Each
     // table has its rows and its bytes, the largest first, and a table of a step of a run has none.
@@ -1367,8 +1367,8 @@ mod tests {
             part("events", "202702", 1, 20, true),
             part("events", "202704", 1, 90, true),
             part("events", "202705", 4, 150, true),
-            part("presence_changes", "202702", 1, 7, true),
-            part("presence_changes", "202705", 9, 40, true),
+            part("copy_changes", "202702", 1, 7, true),
+            part("copy_changes", "202705", 9, 40, true),
             part("wanted_log", "202701", 1, 3, true),
             part("author_kind", "tuple()", 2, 200, false),
             part("tags", "202705", 5, 500, false),
@@ -1387,11 +1387,11 @@ mod tests {
                 DiskFreeMin::Auto,
                 &full[..],
                 serde_json::json!({ "tables_bytes": 1_023 * GB, "volume_bytes": 1_000 * GB,
-                    "disk_free_min_bytes": 180 * GB, "largest_partition": largest(150), "most_parts": most("presence_changes"),
+                    "disk_free_min_bytes": 180 * GB, "largest_partition": largest(150), "most_parts": most("copy_changes"),
                     "months": { "count": 4, "events_bytes": 121 * GB, "copies_bytes": 7 * GB,
                                 "oldest": [month("before 2020", 1, 0), month("2027-01", 10, 0), month("2027-02", 20, 7)] },
                     "tables": [table("tags", 500), table("events", 273), table("author_kind", 200),
-                               table("presence_changes", 47), table("wanted_log", 3)] }),
+                               table("copy_changes", 47), table("wanted_log", 3)] }),
             ),
             (
                 DiskFreeMin::Auto,

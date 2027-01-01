@@ -21,30 +21,30 @@ pub struct Added {
     /// again: the writer leaves it out (`relays`).
     pub relays: Vec<i32>,
     /// The insert day, a day number, and the seal time.
-    pub ins: u16,
+    pub insert_day: u16,
     pub at: SystemTime,
 }
 
-/// Adds an epoch of `lane`; the first one makes the row. The two day counts are of `ins` and of the day before it: an
+/// Adds an epoch of `lane`; the first one makes the row. The two day counts are of `insert_day` and of the day before it: an
 /// epoch of the next day moves them, and one of an earlier day, after the clock of the host was set back, starts them
 /// again.
 pub async fn add(c: &impl GenericClient, lane: Lane, e: &Added) -> Result<(), Error> {
     let bigint = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
     c.execute(
-        "INSERT INTO seen AS s (lane, events, relays, since, ins, events_ins, events_before) \
+        "INSERT INTO seen AS s (lane, events, relays, since, insert_day, events_of_day, events_before) \
          VALUES ($5, $1, ARRAY(SELECT DISTINCT r FROM unnest($2::integer[]) r ORDER BY r), $3, $4, $1, 0) \
          ON CONFLICT (lane) DO UPDATE SET \
            events = s.events + EXCLUDED.events, \
            relays = CASE WHEN cardinality(EXCLUDED.relays) = 0 THEN s.relays ELSE \
              ARRAY(SELECT r FROM unnest(s.relays) r UNION SELECT r FROM unnest(EXCLUDED.relays) r ORDER BY 1) END, \
-           ins = EXCLUDED.ins, \
-           events_ins = EXCLUDED.events_ins + CASE WHEN EXCLUDED.ins = s.ins THEN s.events_ins ELSE 0 END, \
-           events_before = CASE EXCLUDED.ins WHEN s.ins THEN s.events_before WHEN s.ins + 1 THEN s.events_ins ELSE 0 END",
+           insert_day = EXCLUDED.insert_day, \
+           events_of_day = EXCLUDED.events_of_day + CASE WHEN EXCLUDED.insert_day = s.insert_day THEN s.events_of_day ELSE 0 END, \
+           events_before = CASE EXCLUDED.insert_day WHEN s.insert_day THEN s.events_before WHEN s.insert_day + 1 THEN s.events_of_day ELSE 0 END",
         &[
             &bigint(e.events),
             &e.relays,
             &e.at,
-            &i32::from(e.ins),
+            &i32::from(e.insert_day),
             &lane.as_str(),
         ],
     )
@@ -73,17 +73,17 @@ pub struct Seen {
     /// The seal of the first epoch.
     pub since: SystemTime,
     /// The insert day of the newest epoch.
-    pub ins: i32,
-    /// The new events of `ins`, and of the day before it.
-    pub events_ins: i64,
+    pub insert_day: i32,
+    /// The new events of `insert_day`, and of the day before it.
+    pub events_of_day: i64,
     pub events_before: i64,
 }
 
 impl Seen {
     /// The new events of the insert day `day`: with no epoch since a midnight, the day of the row is not today.
     pub fn events_of(&self, day: i64) -> i64 {
-        match day - i64::from(self.ins) {
-            0 => self.events_ins,
+        match day - i64::from(self.insert_day) {
+            0 => self.events_of_day,
             -1 => self.events_before,
             _ => 0,
         }
@@ -95,12 +95,12 @@ impl Seen {
 pub async fn read(c: &impl GenericClient) -> Result<Option<Seen>, Error> {
     let at = "read what collect has seen";
     c.query_opt(
-        "WITH newest AS (SELECT max(ins) AS ins FROM seen) \
+        "WITH newest AS (SELECT max(insert_day) AS insert_day FROM seen) \
          SELECT sum(events)::bigint, (SELECT count(DISTINCT r)::integer FROM seen, unnest(relays) AS r), min(since), \
-           newest.ins, \
-           sum(CASE WHEN s.ins = newest.ins THEN events_ins ELSE 0 END)::bigint, \
-           sum(CASE s.ins WHEN newest.ins THEN events_before WHEN newest.ins - 1 THEN events_ins ELSE 0 END)::bigint \
-         FROM seen AS s, newest GROUP BY newest.ins",
+           newest.insert_day, \
+           sum(CASE WHEN s.insert_day = newest.insert_day THEN events_of_day ELSE 0 END)::bigint, \
+           sum(CASE s.insert_day WHEN newest.insert_day THEN events_before WHEN newest.insert_day - 1 THEN events_of_day ELSE 0 END)::bigint \
+         FROM seen AS s, newest GROUP BY newest.insert_day",
         &[],
     )
     .await
@@ -110,8 +110,8 @@ pub async fn read(c: &impl GenericClient) -> Result<Option<Seen>, Error> {
             events: get(&r, 0, at)?,
             relays: get(&r, 1, at)?,
             since: get(&r, 2, at)?,
-            ins: get(&r, 3, at)?,
-            events_ins: get(&r, 4, at)?,
+            insert_day: get(&r, 3, at)?,
+            events_of_day: get(&r, 4, at)?,
             events_before: get(&r, 5, at)?,
         })
     })
@@ -156,11 +156,11 @@ impl Acknowledged {
             return None;
         }
         let after = |of: i32| of > i32::from(day);
-        let of_lane = |(ins, of_ins, of_before): &(i32, i64, i64)| {
-            let known = !after(ins - 2);
+        let of_lane = |(insert_day, of_day, of_before): &(i32, i64, i64)| {
+            let known = !after(insert_day - 2);
             known.then(|| {
-                let of_ins = if after(*ins) { *of_ins } else { 0 };
-                of_ins + if after(ins - 1) { *of_before } else { 0 }
+                let of_day = if after(*insert_day) { *of_day } else { 0 };
+                of_day + if after(insert_day - 1) { *of_before } else { 0 }
             })
         };
         let new: Option<i64> = self.lanes.iter().map(of_lane).sum();
@@ -178,7 +178,7 @@ pub async fn acknowledged(c: &impl GenericClient, day: u16) -> Result<Acknowledg
         .query_one(
             "SELECT coalesce((SELECT max(epoch) FROM batch), 0), \
                ARRAY(SELECT epoch FROM open_epoch WHERE writer IN ('live', 'bulk') ORDER BY epoch), \
-               ARRAY(SELECT ins FROM seen ORDER BY lane), ARRAY(SELECT events_ins FROM seen ORDER BY lane), \
+               ARRAY(SELECT insert_day FROM seen ORDER BY lane), ARRAY(SELECT events_of_day FROM seen ORDER BY lane), \
                ARRAY(SELECT events_before FROM seen ORDER BY lane), \
                EXISTS (SELECT 1 FROM batch WHERE epoch BETWEEN $1 AND $2 AND starts_with(writer, 'import:')), \
                EXISTS (SELECT 1 FROM batch WHERE writer IN ('live', 'bulk')), \
@@ -190,15 +190,17 @@ pub async fn acknowledged(c: &impl GenericClient, day: u16) -> Result<Acknowledg
     let number = |n: i64| u64::try_from(n).unwrap_or(0);
     let open: Vec<i64> = get(&row, 1, at)?;
     let days: Vec<i32> = get(&row, 2, at)?;
-    let (of_ins, of_before): (Vec<i64>, Vec<i64>) = (get(&row, 3, at)?, get(&row, 4, at)?);
-    let lanes = days.into_iter().zip(of_ins).zip(of_before);
+    let (of_day, of_before): (Vec<i64>, Vec<i64>) = (get(&row, 3, at)?, get(&row, 4, at)?);
+    let lanes = days.into_iter().zip(of_day).zip(of_before);
     Ok(Acknowledged {
         last: number(get(&row, 0, at)?),
         open: open.into_iter().map(number).collect(),
         is_import_near: get(&row, 5, at)?,
         has_collected: get(&row, 6, at)?,
         is_import_open: get(&row, 7, at)?,
-        lanes: lanes.map(|((ins, of), before)| (ins, of, before)).collect(),
+        lanes: lanes
+            .map(|((insert_day, of), before)| (insert_day, of, before))
+            .collect(),
     })
 }
 

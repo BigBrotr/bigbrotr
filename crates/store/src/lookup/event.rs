@@ -252,7 +252,7 @@ impl Reads<'_> {
         // FINAL: a change that is written twice has its least insert day
         let recorded: u64 = self
             .query(&format!(
-                "SELECT count() FROM bigbrotr.presence_changes FINAL \
+                "SELECT count() FROM bigbrotr.copy_changes FINAL \
                  WHERE created_at = {} AND id = unhex('{}') AND import_id = 0 AND insert_day = {}",
                 body.created_at, body.id, body.insert_day
             ))
@@ -384,7 +384,7 @@ impl Reads<'_> {
     }
 
     /// The canonical relay (relay map) of each URL of `urls` that the registry holds, from the registry and the map alone:
-    /// `bb.relay` finds the state and the NIP-11 document of every relay first.
+    /// `bb.relay_urls` finds the state and the NIP-11 document of every relay first.
     pub(super) async fn canonical_relays(
         &self,
         urls: &[&str],
@@ -393,9 +393,9 @@ impl Reads<'_> {
         for list in lists(urls.iter().copied()) {
             let rows: Vec<(String, String)> = self
                 .query(
-                    "SELECT a.url, r.url FROM (SELECT DISTINCT id, url FROM bigbrotr.relays WHERE has(?, url)) AS a \
-                     INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r \
-                             ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(a.id), a.id)",
+                    "SELECT a.url, r.url FROM (SELECT DISTINCT id, url FROM bigbrotr.relay_urls WHERE has(?, url)) AS a \
+                     INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relay_urls GROUP BY id) AS r \
+                             ON r.id = dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(a.id), a.id)",
                 )
                 .bind(list)
                 .fetch_all()
@@ -429,7 +429,7 @@ fn write_relays(list: &WriteList, answers: &[Answer]) -> Result<WriteRelays, Loo
         }
     }
     WriteRelays::try_from(c).map_err(|e| LookupError::Row {
-        view: "bb.presence_of",
+        view: "bb.copies_at",
         detail: e.to_string(),
     })
 }

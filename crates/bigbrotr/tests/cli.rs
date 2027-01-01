@@ -271,7 +271,8 @@ async fn migrate_names_what_is_made_from_a_table() {
     let db = TempDb::new().await;
     let rows = ["author_volume_month", "kind_day", "relay_day"]
         .map(|name| format!("('{name}', 20796, 1, 1, 'ok', now())"));
-    let sql = "INSERT INTO derived (tbl, done_ins, epoch, canon, state, updated) VALUES";
+    let sql =
+        "INSERT INTO derived (tbl, done_insert_day, epoch, map_version, state, updated) VALUES";
     let sql = format!("{sql} {}", rows.join(", "));
     db.postgres().batch_execute(&sql).await.unwrap();
     let sql = "ALTER TABLE kind_day MODIFY COMMENT 'statistics.sql of another build'";
@@ -1693,7 +1694,7 @@ async fn doctor_and_scrub_exit_0_then_3() {
 
     db.clickhouse()
         .query(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              VALUES (1, unhex(repeat('01', 32)), 1700000000, unhex(repeat('cd', 32)), unhex(repeat('00', 64)), \
              [], '', 0, 'full', toUInt16(toDate(now('UTC'))) + 1)",
         )
@@ -1758,7 +1759,7 @@ async fn reconcile_and_the_engines_that_answer() {
     // ends in the test.
     db.clickhouse()
         .query(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              VALUES (1, unhex(repeat('01', 32)), 1700000000, unhex(repeat('cd', 32)), unhex(repeat('00', 64)), \
              [], '', 0, 'full', toUInt16(toDate(now('UTC'))) + 1)",
         )
@@ -1767,7 +1768,7 @@ async fn reconcile_and_the_engines_that_answer() {
         .unwrap();
     db.postgres()
         .batch_execute(
-            "INSERT INTO epoch_journal (epoch, ins, n, rows, m, samples) VALUES (1, 20797, 2, '', 0, '')",
+            "INSERT INTO epoch_journal (epoch, insert_day, n, rows, m, samples) VALUES (1, 20797, 2, '', 0, '')",
         )
         .await
         .unwrap();
@@ -3186,7 +3187,7 @@ async fn maintain_finishes_a_stopped_prune() {
 
 /// Property: `sql` through the binary, as `reader` with the password of `BIGBROTR_SECRETS_DIR/ch_reader`: `--json`
 /// prints the one `bigbrotr.sql/1` document of the rows, a pipe gets one JSON object per row, the same objects; an id
-/// written as admin comes back from `bb_event`, and from the raw table as hex; a value that is not UTF-8 is printed,
+/// written as admin comes back from `bb_events`, and from the raw table as hex; a value that is not UTF-8 is printed,
 /// never refused, also from a literal with such an escape; a statement that chooses the form of its answer with a
 /// setting exits 2 with `sql-refused`; the ClickHouse error on stderr is inert, and so are the problem and the rows of
 /// `--json` (docs/spec/security.md#output); a statement over a limit of `bb_reader` exits 1 with the problem
@@ -3230,18 +3231,18 @@ async fn sql_through_the_binary() {
         "{\"n\":0}\n{\"n\":1}\n{\"n\":2}\n"
     );
 
-    // As `tests/acceptance/install.sh` asks: `reader` returns a stored id from the view `bb.event` (`bb_event` in a
+    // As `tests/acceptance/install.sh` asks: `reader` returns a stored id from the view `bb.events` (`bb_events` in a
     // test database, docs/spec/code.md#isolation).
     db.clickhouse()
         .query(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              VALUES (1, unhex(repeat('0a', 32)), 1797000000, unhex(repeat('0b', 32)), unhex(repeat('ab', 64)), [], \
              '', 0, 'full', 20000)",
         )
         .execute()
         .await
         .unwrap();
-    let out = bigbrotr(&["sql", "SELECT id FROM bb_event"], &env);
+    let out = bigbrotr(&["sql", "SELECT id FROM bb_events"], &env);
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
@@ -3496,7 +3497,7 @@ mod host {
         let conns = async || -> i32 {
             db.postgres()
                 .query_one(
-                    "SELECT conns_day FROM relay_status WHERE relay = $1",
+                    "SELECT conns_day FROM relay_status WHERE relay_url_id = $1",
                     &[&key],
                 )
                 .await

@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 use bigbrotr_core::clock;
 use sha2::{Digest, Sha256};
 
-use super::{Target, code, filled, statements};
+use super::{Target, code, statements};
 use crate::client::Client;
 use crate::{Error, Store, ch_error};
 
@@ -38,7 +38,7 @@ struct Ran {
 
 /// The hash of the bytes of `file` with the hidden kinds of this build in it, so another list of them runs it again.
 pub(super) fn sha256(file: &str) -> String {
-    hex::encode(Sha256::digest(filled(file)))
+    hex::encode(Sha256::digest(file))
 }
 
 /// The newest run.

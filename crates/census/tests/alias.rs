@@ -134,7 +134,7 @@ impl Census {
         // The user that loads the relay map.
         for sql in [
             "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
-            format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
+            format!("GRANT SELECT ON {}.relay_of_url TO canon_loader", db.name()),
         ] {
             db.clickhouse().query(&sql).execute().await.unwrap();
         }
@@ -164,7 +164,7 @@ impl Census {
         };
         let id: i32 = pg
             .query_one(
-                "INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+                "INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, discovered_at, \
                    discovered_source, alias_of, alias_method, alias_at, recheck_at) \
                  VALUES ($1, 1, (SELECT id FROM host WHERE name = $2), 'clearnet', $3, 'up', $4, $4, 'seed', \
                    $5, $6, $7, $8) RETURNING id",
@@ -235,7 +235,7 @@ impl Census {
             .postgres()
             .query_opt(
                 "SELECT id, state, alias_of, alias_method, (extract(epoch FROM alias_at) * 1000)::bigint, \
-                   (extract(epoch FROM recheck_at) * 1000)::bigint FROM relay WHERE url = $1",
+                   (extract(epoch FROM recheck_at) * 1000)::bigint FROM relay_url WHERE url = $1",
                 &[&url],
             )
             .await
@@ -297,7 +297,7 @@ impl Census {
             .db
             .clickhouse()
             .query(
-                "SELECT toJSONString(tuple(relay, reference, toUnixTimestamp64Milli(at), method, toString(step), \
+                "SELECT toJSONString(tuple(relay_url_id, reference, toUnixTimestamp64Milli(at), method, toString(step), \
                    catch_all, lower(hex(doc_norm_relay)), lower(hex(doc_norm_ref)), tuple(n_relay, n_ref), overlap, \
                    tuple(toString(access_relay), toString(access_ref)), toString(verdict))) \
                  FROM alias_tests WHERE url = ? OR (endsWith(?, '/bb-') AND startsWith(url, ?)) ORDER BY at, step, \
@@ -320,7 +320,7 @@ impl Census {
             .postgres()
             .query(
                 "SELECT l.from_state, l.to_state, l.alias_of, l.reason FROM relay_state_log l \
-                 JOIN relay r ON r.id = l.relay WHERE r.url = $1 ORDER BY l.at",
+                 JOIN relay_url r ON r.id = l.relay_url_id WHERE r.url = $1 ORDER BY l.at",
                 &[&url],
             )
             .await
@@ -335,7 +335,7 @@ impl Census {
         self.db
             .postgres()
             .query_one(
-                "SELECT count(*) FROM relay_state_log l JOIN relay t ON t.id = l.alias_of \
+                "SELECT count(*) FROM relay_state_log l JOIN relay_url t ON t.id = l.alias_of \
                  WHERE l.at = $1 AND l.reason IN ('alias-test', 'alias-retest') AND t.state <> 'active'",
                 &[&at(at_ms)],
             )
@@ -1249,7 +1249,7 @@ async fn doubtful_verdicts_of_before_heal() {
         row("/doubt", T0 - DAY, "content", "inconclusive"),
     ];
     let sql = format!(
-        "INSERT INTO alias_tests (relay, url, reference, at, method, step, verdict) VALUES {}",
+        "INSERT INTO alias_tests (relay_url_id, url, reference, at, method, step, verdict) VALUES {}",
         of_before.join(", ")
     );
     c.db.clickhouse().query(&sql).execute().await.unwrap();
@@ -1745,7 +1745,7 @@ async fn pair_retests() {
     let from = c.put(active("ws://moves.test")).await;
     let x = c.put(alias_of("ws://moves.test/x", from)).await;
     let mut twins = HashMap::new();
-    for (host, state) in [("sleep.test", "dormant"), ("stop.test", "blocked")] {
+    for (host, state) in [("sleep.test", "dormant"), ("stop.test", "excluded")] {
         let twin = c
             .put(Row {
                 state,
@@ -1785,7 +1785,7 @@ async fn pair_retests() {
     }
     for url in ["wss://woken.test", "ws://back.test"] {
         let at = T0 / 1_000;
-        let sql = format!("UPDATE relay SET state_at = to_timestamp({at}) WHERE url = '{url}'");
+        let sql = format!("UPDATE relay_url SET state_at = to_timestamp({at}) WHERE url = '{url}'");
         c.sql(&sql).await;
     }
     for host in [
@@ -1847,7 +1847,7 @@ async fn pair_retests() {
 
     // A month later the made-up path and the alias are asked again, and the pair not before its own time.
     c.sql(&format!(
-        "UPDATE relay SET recheck_at = to_timestamp({}) WHERE url = 'ws://moves.test'",
+        "UPDATE relay_url SET recheck_at = to_timestamp({}) WHERE url = 'ws://moves.test'",
         (T0 + 60 * DAY) / 1_000
     ))
     .await;
@@ -1903,7 +1903,7 @@ async fn a_reference_that_changes_drops_the_verdict() {
     *asks.meanwhile.lock().unwrap() = Some((
         y.into(),
         format!(
-            "UPDATE relay SET state = 'alias', alias_of = {}, alias_method = 'live-v1' WHERE id = {}",
+            "UPDATE relay_url SET state = 'alias', alias_of = {}, alias_method = 'live-v1' WHERE id = {}",
             new.0, was.0
         ),
     ));
@@ -1963,7 +1963,8 @@ async fn a_comparison_with_no_room_costs_nothing() {
     let of = c.put(active(&root)).await;
     let full = at(T0 + 59 * MIN);
     let (db, relay) = (c.db.postgres(), of.0.cast_signed());
-    let set = "UPDATE host SET conns_full = $2 WHERE id = (SELECT host FROM relay WHERE id = $1)";
+    let set =
+        "UPDATE host SET conns_full = $2 WHERE id = (SELECT host FROM relay_url WHERE id = $1)";
     assert_eq!(db.execute(set, &[&relay, &full]).await.unwrap(), 1);
     let [url, reference] = [format!("{root}/x"), root].map(|u| canonical(&u).unwrap());
     let sides = [(&url, None), (&reference, Some(of))].map(|(url, relay)| Side { url, relay });
@@ -1971,7 +1972,7 @@ async fn a_comparison_with_no_room_costs_nothing() {
     assert_eq!(held, Err(Held::Later(at(T0 + MIN))));
     dialer.write_asks().await;
     assert_eq!(net.counters(0).upgrades.len(), 0);
-    let get = "SELECT h.conns_full FROM relay r JOIN host h ON h.id = r.host WHERE r.id = $1";
+    let get = "SELECT h.conns_full FROM relay_url r JOIN host h ON h.id = r.host WHERE r.id = $1";
     let left: SystemTime = db.query_one(get, &[&relay]).await.unwrap().get(0);
     assert_eq!(left, full);
 }
@@ -2572,7 +2573,7 @@ async fn the_tests_of_a_round_are_one_insert() {
         let logged: SystemTime =
             c.db.postgres()
                 .query_one(
-                    "SELECT max(l.at) FROM relay_state_log l JOIN relay r ON r.id = l.relay WHERE r.url = $1",
+                    "SELECT max(l.at) FROM relay_state_log l JOIN relay_url r ON r.id = l.relay_url_id WHERE r.url = $1",
                     &[url],
                 )
                 .await
@@ -2635,7 +2636,7 @@ async fn document_rule_replay() {
     let requests: i32 =
         c.db.postgres()
             .query_one(
-                "SELECT requests_day FROM relay_status WHERE relay = $1",
+                "SELECT requests_day FROM relay_status WHERE relay_url_id = $1",
                 &[&of.0.cast_signed()],
             )
             .await
@@ -2691,7 +2692,7 @@ async fn document_rule_replay() {
         let id = c.relay(path).await.unwrap().0;
         let versions: Vec<u32> =
             c.db.clickhouse()
-                .query("SELECT canonical FROM relay_canon WHERE relay = ? ORDER BY version")
+                .query("SELECT relay_id FROM relay_of_url WHERE relay_url_id = ? ORDER BY version")
                 .bind(id.0)
                 .fetch_all()
                 .await
@@ -2841,7 +2842,7 @@ async fn the_document_of_a_made_up_path_is_that_of_today() {
 /// an hour, and 4 of history while more than the 6 of live are left.
 async fn others_take(c: &Census, others: &Coordination, of: RelayId, pass: i64) {
     let now = at(T0 + pass * 5 * MIN);
-    let sql = "SELECT conns_full FROM relay_status WHERE relay = $1";
+    let sql = "SELECT conns_full FROM relay_status WHERE relay_url_id = $1";
     let row =
         c.db.postgres()
             .query_opt(sql, &[&of.0.cast_signed()])

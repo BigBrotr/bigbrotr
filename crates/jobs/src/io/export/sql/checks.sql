@@ -7,20 +7,20 @@ WITH
   (SELECT (groupArray(id), groupArray(name)) FROM (SELECT id, any(name) AS name FROM hosts GROUP BY id)) AS names,
 {{texts}}
 SELECT
-  toInt8(c.type) AS k1, c.host AS k2, c.relay AS k3, toUnixTimestamp64Milli(c.at) AS k4, sipHash64(tuple(c.*)) AS k5,
+  toInt8(c.type) AS k1, c.host AS k2, c.relay_url_id AS k3, toUnixTimestamp64Milli(c.at) AS k4, sipHash64(tuple(c.*)) AS k5,
   400 + length(c.reason_text) AS weight,
   toUInt16(0) AS src,
   toUInt64(0) AS created_at,
   toString(c.type) AS type,
   transform(c.host, names.1, names.2, '') AS host,
-  if(c.relay = 0, NULL, transform(c.relay, urls.1, urls.2, '')) AS url,
-  if(c.relay = 0, NULL,
-     transform(dictGetOrDefault('canon', 'canonical', toUInt64(c.relay), c.relay), urls.1, urls.2, '')) AS relay,
+  if(c.relay_url_id = 0, NULL, transform(c.relay_url_id, urls.1, urls.2, '')) AS url,
+  if(c.relay_url_id = 0, NULL,
+     transform(dictGetOrDefault('relay_of_url_now', 'relay_id', toUInt64(c.relay_url_id), c.relay_url_id), urls.1, urls.2, '')) AS relay,
   c.at AS checked_at,
   nullIf(c.port, 0) AS port,
   nullIf(c.round, 0) AS round,
   c.monitor AS monitor,
-  c.method AS method,
+  c.written_by AS written_by,
   toString(c.status) AS status,
   nullIf(toString(c.reason), '') AS reason,
   shown(nullIf(toString(c.reason_text), ''), c.host) AS reason_text,
@@ -59,9 +59,9 @@ SELECT
   arrayMap(x -> toString(x), c.conformance) AS conformance,
   nullIf(c.rule_version, 0) AS rule_version
 FROM checks AS c
-WHERE toUInt16(toDate(c.at, 'UTC')) BETWEEN {first_ins:UInt16} AND {as_of:UInt16}
+WHERE toUInt16(toDate(c.at, 'UTC')) BETWEEN {first_insert_day:UInt16} AND {as_of:UInt16}
   AND ({relay:UInt32} = 0
-       OR c.relay IN (SELECT id FROM relays
-                      WHERE dictGetOrDefault('canon', 'canonical', toUInt64(id), id) = {relay:UInt32})
-       OR c.relay = 0 AND c.host IN (SELECT host FROM relays
-                                     WHERE dictGetOrDefault('canon', 'canonical', toUInt64(id), id) = {relay:UInt32}))
+       OR c.relay_url_id IN (SELECT id FROM relay_urls
+                      WHERE dictGetOrDefault('relay_of_url_now', 'relay_id', toUInt64(id), id) = {relay:UInt32})
+       OR c.relay_url_id = 0 AND c.host IN (SELECT host FROM relay_urls
+                                     WHERE dictGetOrDefault('relay_of_url_now', 'relay_id', toUInt64(id), id) = {relay:UInt32}))

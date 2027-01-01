@@ -41,8 +41,7 @@ where fewer relays were read, fewer events were seen.
 | `held_at_last_audit` | did so, less those where a later check found it gone |
 | `content_groups` | did so, where relays with nearly the same events count as one |
 
-Left out are the kinds that a relay gives only to their author or receiver, as private messages. "On one relay" is on one of the
-relays that this installation reads: another relay can have it too.
+"On one relay" is on one of the relays that this installation reads: another relay can have it too.
 
 ## Authors { #authors }
 

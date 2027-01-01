@@ -84,7 +84,7 @@ async fn stats_tables_sync() {
         "checks",
         "rounds",
         "relay_state_log",
-        "presence_changes",
+        "copy_changes",
         "readings",
     ] {
         assert_eq!(of(table), ["record", "1", "1", "", ""], "{table}");
@@ -146,10 +146,13 @@ async fn a_repeated_insert_is_stored() {
             .await
             .unwrap();
     }
-    let (n, first_ca, last_ca, first_ins): (u64, u64, u64, u16) = ch
-        .query("SELECT n, first_ca, last_ca, first_ins FROM author_kind FINAL")
+    let (n, first_ca, last_ca, first_insert_day): (u64, u64, u64, u16) = ch
+        .query("SELECT n, first_ca, last_ca, first_insert_day FROM author_kind FINAL")
         .fetch_one()
         .await
         .unwrap();
-    assert_eq!((n, first_ca, last_ca, first_ins), (10, 100, 200, 20808));
+    assert_eq!(
+        (n, first_ca, last_ca, first_insert_day),
+        (10, 100, 200, 20808)
+    );
 }

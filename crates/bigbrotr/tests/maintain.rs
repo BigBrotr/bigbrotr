@@ -250,7 +250,7 @@ async fn prune_waits_for_its_release() {
         .unwrap();
     for sql in [
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT 1, unhex(repeat('11', 32)), 1704100000 + number, unhex(repeat(hex(toUInt8(number + 1)), 32)), \
              unhex(repeat('22', 64)), [], 'x', 1, 'full', {day} FROM numbers(4)"
         ),

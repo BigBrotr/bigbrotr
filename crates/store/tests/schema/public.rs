@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_store::migrations::access::ACCESS;
 use bigbrotr_store::migrations::{self, CLICKHOUSE, STATISTICS, VIEWS, statements, view};
 use bigbrotr_store::testkit::TempDb;
@@ -51,8 +50,8 @@ async fn estimate(db: &TempDb, user: &str, sql: &str) -> Result<u64, String> {
 }
 
 // Property: an anonymous read of a scan view, and of a view with parameters as the core sends it, gives the rows that
-// `reader` gets, though both set a setting in their definition and `readonly = 1` refuses one in the query: `bb.event`
-// with one kind and a one-day range, and `bb.presence_changes_of`, whose URLs come through the relay map. Source of truth:
+// `reader` gets, though both set a setting in their definition and `readonly = 1` refuses one in the query: `bb.events`
+// with one kind and a one-day range, and `bb.copy_changes_of`, whose URLs come through the relay map. Source of truth:
 // the answer of `reader`, and the id and the 15 changes of the event that the fixture writes.
 #[tokio::test]
 async fn public_reads_scan_views() {
@@ -62,14 +61,14 @@ async fn public_reads_scan_views() {
     let day = C1 - C1 % 86_400;
     let of_one = |name: &str| view(name, &[("id", &format!("'{E1}'"))]);
     let event = format!(
-        "SELECT formatRowNoNewline('TSV', *) FROM bb.event \
+        "SELECT formatRowNoNewline('TSV', *) FROM bb.events \
          WHERE kind = (SELECT any(kind) FROM {}) AND created_at >= {day} \
          AND created_at < {day} + 86400 ORDER BY id",
         of_one("event_found")
     );
     let changes = format!(
         "SELECT formatRowNoNewline('TSV', *) AS r FROM {} ORDER BY r",
-        of_one("bb.presence_changes_of")
+        of_one("bb.copy_changes_of")
     );
     let events = read(&db, &public, &event).await.unwrap();
     assert!(events.iter().any(|r| r.starts_with(E1)), "{events:?}");
@@ -413,7 +412,7 @@ fn the_grants_are_what_an_answer_reads() {
             .0;
     }
     let texts = named(&core, &sent);
-    assert!(texts.contains("bb.presence_changes_of"), "{texts:?}");
+    assert!(texts.contains("bb.copy_changes_of"), "{texts:?}");
     let core = sent.replace_all(&core, "");
     let mut needed = named(&core, &read);
     needed.append(&mut named(&core, &constant));
@@ -446,53 +445,9 @@ fn the_grants_are_what_an_answer_reads() {
     );
 }
 
-/// The columns whose bytes are no id and no key: hashes of documents, certificates and settings, signatures, a country.
-/// Any other `FixedString` counts as a name.
-const NO_NAME: [&str; 13] = [
-    "cert",
-    "config_hash",
-    "country",
-    "doc",
-    "doc_norm",
-    "doc_norm_ref",
-    "doc_norm_relay",
-    "fingerprint",
-    "name",
-    "seeds_hash",
-    "sha256",
-    "sig",
-    "spki",
-];
-
-/// The tables with an id or a key and no kind that the anonymous reader reads whole, each with the reason that no row of
-/// it tells that a person has an event of a restricted kind.
-const OPEN: [(&str, &str); 8] = [
-    (
-        "author_counts",
-        "counts of kinds 1, 7 and 1984, and a first time without the restricted kinds",
-    ),
-    (
-        "check_day",
-        "the ids of the probe events of this installation, as in checks",
-    ),
-    ("checks", "the id of a probe event of this installation"),
-    ("deletion", "the targets that a public kind 5 or 62 names"),
-    (
-        "prune_log",
-        "the ids and the keys that the operator removed, of any kind, and how many rows: an answer gives none of the three",
-    ),
-    ("rank", "the ranking over kind 3"),
-    (
-        "rank_runs",
-        "the seeds of the ranking and the key of its service",
-    ),
-    ("write_relay_span", "kind 10002"),
-];
-
 // Property: the index of `tags` and `by_author` has the time: a slice of 2% of the time of a person with 100,000 of the
 // 1,100,000 rows takes a few granules, for the anonymous reader and for `reader`, though most granules start with another
-// person. The anonymous reader takes the same of a person with 100,000 rows of a restricted kind beside them as of one
-// with none. Source of truth: the rows written here, `index_granularity` of the two tables, and `EXPLAIN ESTIMATE`.
+// person. Source of truth: the rows written here, `index_granularity` of the two tables, and `EXPLAIN ESTIMATE`.
 #[tokio::test]
 async fn a_slice_of_a_person_is_a_slice() {
     let db = TempDb::new().await;
@@ -503,225 +458,27 @@ async fn a_slice_of_a_person_is_a_slice() {
         "INSERT INTO by_author (pk8, created_at, kind, id8) \
          SELECT left(MD5(toString(number % 200000)), 8), number, 1, reinterpretAsFixedString(number) FROM numbers(1000000)",
         "INSERT INTO tags (name, value, created_at, kind, pk4, id4) \
-         SELECT 'p', ['one', 'two', 'two'][1 + number % 3], number, [1, 1, 1059][1 + number % 3], 'abcd', \
-                reinterpretAsFixedString(toUInt32(number)) FROM numbers(300000)",
+         SELECT 'p', 'one', number * 3, 1, 'abcd', reinterpretAsFixedString(toUInt32(number)) FROM numbers(100000)",
         "INSERT INTO by_author (pk8, created_at, kind, id8) \
-         SELECT ['one', 'two', 'two'][1 + number % 3], number, [1, 1, 1059][1 + number % 3], reinterpretAsFixedString(number) \
-         FROM numbers(300000)",
+         SELECT 'one', number * 3, 1, reinterpretAsFixedString(number) FROM numbers(100000)",
         "OPTIMIZE TABLE tags FINAL",
         "OPTIMIZE TABLE by_author FINAL",
     ] {
         db.clickhouse().query(sql).execute().await.unwrap();
     }
-    let (reader, public) = (db.reader().await, db.reader_public().await);
-    let key = |who: &str| format!("toFixedString('{who}', 8)");
-    for (table, granule) in [("tags", 8_192), ("by_author", 1_024)] {
-        let whole = |who: &str| match table {
-            "tags" => format!(
-                "SELECT uniqExact(created_at) FROM bigbrotr.tags WHERE name = 'p' AND value = '{who}'"
-            ),
-            _ => format!(
-                "SELECT uniqExact(created_at) FROM bigbrotr.by_author WHERE pk8 = {}",
-                key(who)
-            ),
-        };
-        let slice = |who: &str| format!("{} AND created_at BETWEEN 100000 AND 106000", whole(who));
-        let rows = async |user: &str, sql: String| estimate(&db, user, &sql).await.unwrap();
-        for who in ["one", "two"] {
-            // 2,000 rows of a kind: the granules that hold them, and one at each end
-            let most = (2_000 / granule + 3) * granule;
-            assert!(rows(&public, slice(who)).await <= most, "{table} {who}");
-            assert!(rows(&reader, slice(who)).await <= 2 * most, "{table} {who}");
-        }
-        let (one, two) = (
-            rows(&public, whole("one")).await,
-            rows(&public, whole("two")).await,
-        );
-        assert!(one.abs_diff(two) <= granule, "{table}: {one} and {two}");
-        let all = rows(&reader, whole("two")).await;
-        assert!(all > two + 90_000, "{table}: {all} and {two}");
-    }
-}
-
-// Property: of the tables that the anonymous reader may read, one whose key starts with an id or a person and that holds a
-// kind is cut by `restricted`, so that a read by one of them does not count hidden rows: a table that gets the grant is red
-// until it is. Source of truth: docs/spec/data.md#restricted-partition, and the grants and the keys that the engine lists.
-#[tokio::test]
-async fn a_key_of_an_id_or_a_person_is_cut() {
-    let db = TempDb::new().await;
-    let public = db.reader_public().await;
-    let by_first = |is_cut: &str| {
-        format!(
-            "SELECT t.name FROM system.tables AS t INNER JOIN system.columns AS c ON c.database = t.database AND c.table = t.name \
-             WHERE t.database = currentDatabase() AND c.name = splitByString(', ', t.sorting_key)[1] \
-               AND c.type LIKE 'FixedString(%' AND (t.partition_key = 'restricted') = {is_cut} \
-               AND t.name IN (SELECT table FROM system.columns WHERE database = currentDatabase() AND name IN ('kind', 'restricted')) \
-               AND t.name IN (SELECT table FROM system.grants WHERE user_name = '{public}' AND database = currentDatabase()) \
-             ORDER BY t.name"
-        )
-    };
-    let read = async |sql: String| -> Vec<String> {
-        db.clickhouse().query(&sql).fetch_all().await.unwrap()
-    };
-    assert_eq!(read(by_first("false")).await, [""; 0]);
-    let cut = ["author_kind", "by_author", "id_index", "tags"];
-    assert_eq!(read(by_first("true")).await, cut);
-}
-
-// Property: the rows of the restricted kinds move no granule of `id_index` and of `author_kind` for the anonymous reader. Its
-// estimate for an id, and for a key, is the same with 40,000 of them as with none: for each one that starts a granule of
-// the open rows, the last one, one beside each, one below and one above them all, and some of the hidden ones. So neither
-// the ids of a list nor its last granule tell that hidden rows lie there. `reader` counts them. Source of truth: the same
-// open rows before and after, `EXPLAIN ESTIMATE`, and docs/spec/api.md#restricted-cost.
-#[tokio::test]
-async fn hidden_rows_move_no_granule() {
-    let db = TempDb::new().await;
-    let (reader, public) = (db.reader().await, db.reader_public().await);
-    for (table, column, granule, open) in [
-        ("id_index", "id8", 256_u32, 5_000_u32),
-        ("author_kind", "pubkey", 8_192, 20_000),
+    for (table, granule, who) in [
+        ("tags", 8_192, "name = 'p' AND value = 'one'"),
+        ("by_author", 1_024, "pk8 = toFixedString('one', 8)"),
     ] {
-        // a key is the hash of a number, cut or doubled to the width of the column
-        let fill = |from: u32, n: u32, kind: &str| {
-            let hash = "reinterpretAsFixedString(sipHash64(number))";
-            let row = match table {
-                "id_index" => {
-                    format!("(id8, created_at, kind, pk4) SELECT {hash}, number, {kind}, 'abcd'")
-                }
-                _ => format!(
-                    "(pubkey, kind, n) SELECT concat({hash}, {hash}, {hash}, {hash}), {kind}, 1"
-                ),
-            };
-            format!("INSERT INTO {table} {row} FROM numbers({from}, {n})")
-        };
-        let run = async |sql: String| db.clickhouse().query(&sql).execute().await.unwrap();
-        let merge = format!("OPTIMIZE TABLE {table} FINAL");
-        run(fill(0, open, "1")).await;
-        run(merge.clone()).await;
-        let sql = format!("SELECT lower(hex({column})) FROM {table} ORDER BY {column}");
-        let rows: Vec<String> = db.clickhouse().query(&sql).fetch_all().await.unwrap();
-        let starts = rows.iter().step_by(granule.try_into().unwrap());
-        let mut keys: Vec<String> = starts.chain(rows.last()).cloned().collect();
-        let beside = |key: &String| {
-            let head = u64::from_str_radix(&key[..16], 16).unwrap();
-            [head - 1, head + 1].map(|head| format!("{head:016x}{}", &key[16..]))
-        };
-        keys.extend(keys.iter().flat_map(beside).collect::<Vec<_>>());
-        keys.extend(["00", "ff"].map(|byte| byte.repeat(rows[0].len() / 2)));
-        let hidden = format!(
-            "SELECT lower(hex(reinterpretAsFixedString(sipHash64(number)))) FROM numbers({open}, 20)"
+        let slice = format!(
+            "SELECT uniqExact(created_at) FROM bigbrotr.{table} \
+             WHERE {who} AND created_at BETWEEN 100000 AND 106000"
         );
-        let hidden: Vec<String> = db.clickhouse().query(&hidden).fetch_all().await.unwrap();
-        keys.extend(hidden.iter().map(|head| head.repeat(rows[0].len() / 16)));
-        let of_keys = async |user: &str| {
-            let mut all = Vec::new();
-            for key in &keys {
-                let sql =
-                    format!("SELECT kind FROM bigbrotr.{table} WHERE {column} IN (unhex('{key}'))");
-                all.push(estimate(&db, user, &sql).await.unwrap());
-            }
-            all
-        };
-        let before = of_keys(&public).await;
-        assert!(before.contains(&u64::from(granule)), "{table}: {before:?}");
-        let last = before[rows.len().div_ceil(granule.try_into().unwrap())];
-        assert!(
-            last > 0 && last < 2 * u64::from(granule),
-            "{table}: {before:?}"
-        );
-        run(fill(open, 40_000, "[4, 78, 1059, 30078][1 + number % 4]")).await;
-        run(merge).await;
-        assert_eq!(of_keys(&public).await, before, "{table}");
-        assert_ne!(of_keys(&reader).await, before, "{table}");
-    }
-}
-
-// Property: of the tables that the anonymous reader may read, it gets no row of a restricted kind from one that holds a
-// kind beside an id, a key or a tag, and every row of the other kinds; `reader` gets them all. One with an id or a key and
-// no kind gives it only the rows that are marked as open, or stands in `OPEN` with its reason: a table that gets the grant
-// is red until it does. The engine refuses it every other table: the working tables of the jobs, and what a removal keeps.
-// Source of truth: the columns that the engine lists, one row of each kind written here, and
-// docs/spec/security.md#public-mode.
-#[tokio::test]
-async fn policy_on_each_table() {
-    let db = TempDb::new().await;
-    let ch = db.clickhouse();
-    let columns: Vec<(String, String, String)> = ch
-        .query(
-            "SELECT c.table, c.name, c.type FROM system.columns AS c INNER JOIN system.tables AS t \
-             ON t.database = c.database AND t.name = c.table \
-             WHERE c.database = currentDatabase() AND t.engine LIKE '%MergeTree' ORDER BY c.table, c.position",
-        )
-        .fetch_all()
-        .await
-        .unwrap();
-    let mut tables: BTreeMap<String, (bool, bool, bool)> = BTreeMap::new();
-    for (table, name, kind) in columns {
-        let has = tables.entry(table).or_default();
-        has.0 |= name == "kind" && kind.contains("UInt16");
-        // The column `row` of `prune_stats` is the text of a row of another table, with the keys in it, and `arg` of
-        // `prune_log` that of a removal by an id or a key.
-        has.1 |= kind.contains("FixedString(") && !NO_NAME.contains(&name.as_str())
-            || ["arg", "row"].contains(&name.as_str()) && kind.contains("String");
-        has.2 |= name == "restricted";
-    }
-    let (reader, public) = (db.reader().await, db.reader_public().await);
-    let restricted = RESTRICTED.map(|k| k.0.to_string()).join(", ");
-    let (mut hidden, mut open, mut refused) = (0, Vec::new(), Vec::new());
-    for (table, (has_kind, has_name, has_mark)) in tables {
-        if !has_name {
-            continue;
+        // 2,000 rows: the granules that hold them, and one at each end
+        let most = (2_000 / granule + 3) * granule;
+        for user in [db.reader().await, db.reader_public().await] {
+            let read = estimate(&db, &user, &slice).await.unwrap();
+            assert!(read <= most, "{table} {user}: {read}");
         }
-        let first = format!("SELECT toString(count()) FROM `{table}`");
-        match read(&db, &public, &first).await {
-            Ok(_) => {}
-            Err(e) if e.contains("ACCESS_DENIED") => {
-                refused.push(table);
-                continue;
-            }
-            Err(e) => panic!("{table}: {e}"),
-        }
-        let of = |user: String, sql: String| {
-            let (db, table) = (&db, &table);
-            async move {
-                let rows = read(db, &user, &sql).await;
-                rows.unwrap_or_else(|e| panic!("{table}: {e}"))
-            }
-        };
-        let (column, values, want) = if has_kind {
-            (
-                "kind",
-                format!("SELECT arrayJoin([1, 30023, {restricted}])"),
-                vec!["1", "30023"],
-            )
-        } else if has_mark {
-            (
-                "restricted",
-                "SELECT arrayJoin([0, 1])".to_owned(),
-                vec!["0"],
-            )
-        } else {
-            open.push(table);
-            continue;
-        };
-        // the key of a table can be the same for all these rows, and an insert keeps one row of a key
-        let insert =
-            format!("INSERT INTO `{table}` (`{column}`) SETTINGS optimize_on_insert = 0 {values}");
-        ch.query(&insert)
-            .execute()
-            .await
-            .unwrap_or_else(|e| panic!("{insert}: {e}"));
-        let sql = format!(
-            "SELECT DISTINCT toString(`{column}`) FROM `{table}` ORDER BY toUInt16(`{column}`)"
-        );
-        assert_eq!(of(public.clone(), sql.clone()).await, want, "{table}");
-        let all = of(reader.clone(), sql).await;
-        assert!(all.len() > want.len(), "{table}: {all:?}");
-        hidden += 1;
-    }
-    assert_eq!(hidden, 10);
-    assert_eq!(open, OPEN.map(|(table, _)| table));
-    for table in ["day_bodies", "day_new", "prune_keys", "prune_stats"] {
-        assert!(refused.iter().any(|t| t == table), "{table}: {refused:?}");
     }
 }

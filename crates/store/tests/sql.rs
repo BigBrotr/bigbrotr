@@ -1,6 +1,6 @@
 //! `bigbrotr sql` (docs/spec/cli.md#sql): one statement as `reader`, on the engines of compose.yaml, parsed as the
 //! binary parses it (`StoreCmd` flattened into its tree) and run through `StoreCmd::run`. In a test database the views
-//! of `bb` are `<db>.bb_<name>` (docs/spec/code.md#isolation), so the statements name `bb_event`.
+//! of `bb` are `<db>.bb_<name>` (docs/spec/code.md#isolation), so the statements name `bb_events`.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::collections::BTreeSet;
@@ -41,13 +41,13 @@ async fn reader_secrets(db: &TempDb) -> PathBuf {
     secret_folder(&format!("{}\n", db.clickhouse_password()), 0o600)
 }
 
-/// The user `canon_loader` of docs/spec/security.md#secrets, which the dictionary `canon` logs in as: an installation has it
+/// The user `canon_loader` of docs/spec/security.md#secrets, which the dictionary `relay_of_url_now` logs in as: an installation has it
 /// from the generated `deploy/clickhouse/users.d`, and the shared test engine has no such file. The plan of a statement on
-/// `bb_sighting` loads the dictionary, also where the relay map is empty, as in these tests.
+/// `bb_copy_changes` loads the dictionary, also where the relay map is empty, as in these tests.
 async fn canon_loader(db: &TempDb) {
     for sql in [
         "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
-        format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
+        format!("GRANT SELECT ON {}.relay_of_url TO canon_loader", db.name()),
     ] {
         db.clickhouse().query_raw(&sql).execute().await.unwrap();
     }
@@ -100,15 +100,15 @@ async fn dry_run(db: &TempDb, secrets: &Path, statement: &str) -> Estimate {
     }
 }
 
-/// `n` events of 5 kinds and 7 authors, one every 200 s from 2027-01-01, and a sighting of each, written as admin: more
+/// `n` events of 5 kinds and 7 authors, one every 200 s from 2027-01-01, and a copy of each, written as admin: more
 /// granules than one, in more months than one when `n` is over 13,000.
 async fn scanned(db: &TempDb, n: u64) {
     for insert in [
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
          SELECT number % 5, unhex(repeat(hex(toUInt8(number % 7)), 32)), 1798761600 + number * 200, \
                 SHA256(toString(number)), unhex(repeat('ab', 64)), [], '', 13, 'full', 20819 FROM numbers(?)",
-        "INSERT INTO sightings (created_at, id, relay, method, src, kind, first_seen, ins) \
-         SELECT 1798761600 + number * 200, SHA256(toString(number)), 1, 'live', 0, number % 5, \
+        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, kind, noticed_at, insert_day) \
+         SELECT 1798761600 + number * 200, SHA256(toString(number)), 1, 'live', number % 5, \
                 fromUnixTimestamp64Milli(toInt64(1798761600000 + number * 200000)), 20819 FROM numbers(?)",
     ] {
         db.clickhouse()
@@ -139,13 +139,13 @@ async fn items(db: &TempDb, secrets: &Path, args: &[&str]) -> Value {
     serde_json::from_str::<Value>(&text).unwrap()["items"].take()
 }
 
-/// The `bb_event` rows of the fixture events of `rows`: each `(id byte, kind, created_at, level, content)`, written
+/// The `bb_events` rows of the fixture events of `rows`: each `(id byte, kind, created_at, level, content)`, written
 /// as admin into `events`. The id and the key are 32 times their byte, so the hex of each is known here.
 async fn events(db: &TempDb, rows: &[(u8, u16, u64, &str, &str)]) {
     for (b, kind, created_at, level, content) in rows {
         db.clickhouse()
             .query(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                  VALUES (?, unhex(repeat(?, 32)), ?, unhex(repeat(?, 32)), unhex(repeat('ab', 64)), [['t', 'x']], ?, \
                  length(?), ?, 20000)",
             )
@@ -212,7 +212,7 @@ async fn reader_limits_hold() {
     let insert = sql(
         &db,
         &secrets,
-        &["INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+        &["INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
            VALUES (1, '', 1, '', '', [], '', 0, 'full', 1)"],
     )
     .await
@@ -303,7 +303,7 @@ async fn reader_limits_hold() {
 
 // Property: `--json` of a 3-row statement is the document {"format":"bigbrotr.sql/1","ok":true,"items":[3 objects],
 // "next":null} and nothing more, each object with the columns as keys in the order of the statement; the objects of
-// JSONL are the same 3. `reader` reads the oracle ids from `bb.event`, as hex. The line above the table names the user,
+// JSONL are the same 3. `reader` reads the oracle ids from `bb.events`, as hex. The line above the table names the user,
 // the address of the URL, the profile and W of collect. Hostile: a content with a quote, a backslash, a line end, a
 // control byte and non-ASCII comes back as written, in ASCII JSON; a NULL is JSON null; a `?` in a literal is no
 // parameter; a FORMAT clause is refused, never read as rows. Source of truth: the fixture values written here (the id
@@ -324,12 +324,12 @@ async fn document_form() {
     .await;
     db.postgres()
         .batch_execute(
-            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+            "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) \
              VALUES (1, 'live', to_timestamp(1797000000.123), 20000, 3, 5)",
         )
         .await
         .unwrap();
-    let statement = "SELECT kind, id, content, '?' AS q FROM bb_event ORDER BY id";
+    let statement = "SELECT kind, id, content, '?' AS q FROM bb_events ORDER BY id";
     let answer = sql(&db, &secrets, &[statement]).await.unwrap();
     let c = &answer.connection;
     let address = std::env::var("BB_TEST_CLICKHOUSE")
@@ -517,7 +517,7 @@ async fn document_keys_are_the_schema() {
     assert_eq!(file.rows, 3);
     documents.push(serde_json::to_string(&sql::SqlDoc::written(file)).unwrap());
     scanned(&db, 100).await;
-    let estimate = dry_run(&db, &secrets, "SELECT count() FROM bb_event").await;
+    let estimate = dry_run(&db, &secrets, "SELECT count() FROM bb_events").await;
     assert_eq!(estimate.tables.len(), 1);
     documents.push(serde_json::to_string(&sql::SqlDoc::estimated(estimate)).unwrap());
 
@@ -780,7 +780,7 @@ async fn describe(db: &TempDb, statement: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-// Property: `--out x.parquet` of 10,000 `bb.event` rows is ClickHouse's own Parquet: read back by ClickHouse as admin
+// Property: `--out x.parquet` of 10,000 `bb.events` rows is ClickHouse's own Parquet: read back by ClickHouse as admin
 // from the file bytes (`input` with `FORMAT Parquet`, the structure of the view), it gives the same rows with the
 // types of the view; the schema of the file, as ClickHouse reads it, has the type of each column, but `level`, an
 // Enum8 whose names Parquet keeps as an ENUM byte array, which reads as String, and `insert_day`, a Date, which
@@ -795,7 +795,7 @@ async fn parquet_out_equals_rows() {
     let secrets = reader_secrets(&db).await;
     db.clickhouse()
         .query(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT number % 50, unhex(hex(SHA256(toString(number % 97)))), 1797000000 + number, \
              unhex(hex(SHA256(toString(number)))), unhex(repeat('cd', 64)), [['e', toString(number)], ['p']], \
              if(number % 3 = 0, '', concat('c', toString(number))), number % 1000, \
@@ -805,7 +805,7 @@ async fn parquet_out_equals_rows() {
         .execute()
         .await
         .unwrap();
-    let statement = "SELECT * FROM bb_event ORDER BY id";
+    let statement = "SELECT * FROM bb_events ORDER BY id";
     let dir = folder();
     let path = dir.join("x.parquet");
     std::fs::write(&path, b"the file of an earlier run").unwrap();
@@ -1774,8 +1774,8 @@ async fn dry_run_reads_no_row() {
     let db = TempDb::new().await;
     let secrets = reader_secrets(&db).await;
     scanned(&db, 20_000).await;
-    let whole = "SELECT count() FROM bb_event";
-    let narrow = "SELECT count() FROM bb_event WHERE kind = 1 AND created_at BETWEEN 1798761600 AND 1799000000";
+    let whole = "SELECT count() FROM bb_events";
+    let narrow = "SELECT count() FROM bb_events WHERE kind = 1 AND created_at BETWEEN 1798761600 AND 1799000000";
     let mut estimates = Vec::new();
     for statement in [whole, narrow] {
         let got = dry_run(&db, &secrets, statement).await;
@@ -1803,8 +1803,7 @@ async fn dry_run_reads_no_row() {
     assert_eq!(log.len(), 8, "{log:?}");
     assert!(log.iter().all(|(_, _, rows)| *rows == 0), "{log:?}");
 
-    let nested =
-        "SELECT count() FROM bb_event WHERE kind = (SELECT toUInt16(max(content_len)) FROM events)";
+    let nested = "SELECT count() FROM bb_events WHERE kind = (SELECT toUInt16(max(content_len)) FROM events)";
     let got = dry_run(&db, &secrets, nested).await;
     let log = logged(&db, 12).await.split_off(8);
     let read: Vec<&Logged> = log.iter().filter(|(_, _, rows)| *rows > 0).collect();
@@ -1834,7 +1833,7 @@ async fn dry_run_marks_a_scan() {
     canon_loader(&db).await;
     let secrets = reader_secrets(&db).await;
     assert_eq!(
-        dry_run(&db, &secrets, "SELECT count() FROM bb_event")
+        dry_run(&db, &secrets, "SELECT count() FROM bb_events")
             .await
             .tables,
         []
@@ -1848,22 +1847,22 @@ async fn dry_run_marks_a_scan() {
     let range = "created_at BETWEEN 1798761600 AND 1799000000";
     let id = "5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9"; // SHA-256 of "0"
     for (slow, statement) in [
-        (true, "SELECT count() FROM bb_event".to_owned()),
+        (true, "SELECT count() FROM bb_events".to_owned()),
         (
             false,
-            format!("SELECT count() FROM bb_event WHERE kind = 1 AND {range}"),
+            format!("SELECT count() FROM bb_events WHERE kind = 1 AND {range}"),
         ),
         (
             false,
-            "SELECT count() FROM bb_event WHERE kind = 1".to_owned(),
+            "SELECT count() FROM bb_events WHERE kind = 1".to_owned(),
         ),
         (
             true,
-            "SELECT kind, count() FROM bb_sighting GROUP BY kind".to_owned(),
+            "SELECT kind, count() FROM bb_copy_changes GROUP BY kind".to_owned(),
         ),
         (
             false,
-            format!("SELECT count() FROM bb_sighting WHERE kind = 1 AND {range}"),
+            format!("SELECT count() FROM bb_copy_changes WHERE kind = 1 AND {range}"),
         ),
         (
             true,
@@ -1871,19 +1870,19 @@ async fn dry_run_marks_a_scan() {
         ),
         (
             true,
-            "SELECT count() FROM bb_event WHERE content = '\\xff'".to_owned(),
+            "SELECT count() FROM bb_events WHERE content = '\\xff'".to_owned(),
         ),
         (
             true,
             format!(
-                "WITH a AS (SELECT id FROM bb_event WHERE kind = 1 AND {range}) \
-                 SELECT count() FROM bb_event AS b INNER JOIN a ON a.id = b.id;"
+                "WITH a AS (SELECT id FROM bb_events WHERE kind = 1 AND {range}) \
+                 SELECT count() FROM bb_events AS b INNER JOIN a ON a.id = b.id;"
             ),
         ),
         (
             true,
             format!(
-                "(SELECT id FROM bb_event WHERE kind = 1 AND {range}) UNION ALL (SELECT id FROM bb_event)"
+                "(SELECT id FROM bb_events WHERE kind = 1 AND {range}) UNION ALL (SELECT id FROM bb_events)"
             ),
         ),
         (false, format!("SELECT id FROM bb_event_by_id(id = '{id}')")),
@@ -1891,7 +1890,7 @@ async fn dry_run_marks_a_scan() {
             false,
             format!("SELECT id FROM bb_event_by_id(id = '{}')", "ab".repeat(32)),
         ),
-        (false, "SELECT count() FROM bb_relay".to_owned()),
+        (false, "SELECT count() FROM bb_relay_urls".to_owned()),
         (false, "SELECT number FROM numbers(3)".to_owned()),
     ] {
         let got = dry_run(&db, &secrets, &statement).await;

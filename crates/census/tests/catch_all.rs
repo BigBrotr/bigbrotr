@@ -125,7 +125,7 @@ async fn relay(db: &TempDb, url: &str, state: &str) -> RelayId {
     .unwrap();
     let id: i32 = pg
         .query_one(
-            "INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+            "INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, discovered_at, \
                discovered_source) \
              VALUES ($1, 1, (SELECT id FROM host WHERE name = $2), 'clearnet', $3, 'up', now(), now(), 'seed') \
              RETURNING id",
@@ -149,7 +149,7 @@ async fn pair(db: &TempDb, name: &str, port: u16) -> [RelayId; 2] {
 async fn addresses_are_tested(db: &TempDb) {
     db.postgres()
         .execute(
-            "UPDATE relay SET alias_at = $1, recheck_at = $2 WHERE state = 'active'",
+            "UPDATE relay_url SET alias_at = $1, recheck_at = $2 WHERE state = 'active'",
             &[&at(T0), &at(T0 + 30 * DAY)],
         )
         .await
@@ -210,7 +210,7 @@ async fn host_conns(db: &TempDb, name: &str) -> (i64, Option<i32>) {
         .postgres()
         .query_one(
             "SELECT coalesce(sum(s.conns_day), 0)::bigint, max(s.day) - DATE '1970-01-01' FROM relay_status s \
-               JOIN relay r ON r.id = s.relay JOIN host h ON h.id = r.host WHERE h.name = $1",
+               JOIN relay_url r ON r.id = s.relay_url_id JOIN host h ON h.id = r.host WHERE h.name = $1",
             &[&name],
         )
         .await
@@ -222,7 +222,7 @@ async fn host_conns(db: &TempDb, name: &str) -> (i64, Option<i32>) {
 async fn refused_until(db: &TempDb, relay: RelayId) -> Option<i64> {
     db.postgres()
         .query_opt(
-            "SELECT (extract(epoch FROM refused_until) * 1000)::bigint FROM relay_status WHERE relay = $1",
+            "SELECT (extract(epoch FROM refused_until) * 1000)::bigint FROM relay_status WHERE relay_url_id = $1",
             &[&i32::try_from(relay.0).unwrap()],
         )
         .await
@@ -517,7 +517,7 @@ async fn round_scope() {
     // Two days later both 29-day rows are 31 days old; `shrink.test` has no `active` relay left.
     db.postgres()
         .execute(
-            "UPDATE relay SET state = 'dormant' WHERE url LIKE 'ws://shrink.test:%'",
+            "UPDATE relay_url SET state = 'dormant' WHERE url LIKE 'ws://shrink.test:%'",
             &[],
         )
         .await
@@ -759,7 +759,7 @@ async fn two_connections_per_host_at_most() {
     // `/a` and `/b` make step 1 due; `/d` is new, so due in the first round; `/c` and `/e` are due candidates.
     pair(&db, "held.test", port).await;
     let new = relay(&db, &format!("ws://held.test:{port}/d"), "active").await;
-    let sql = "UPDATE relay SET health = 'unknown' WHERE id = $1";
+    let sql = "UPDATE relay_url SET health = 'unknown' WHERE id = $1";
     let id = new.0.cast_signed();
     db.postgres().execute(sql, &[&id]).await.unwrap();
     let clock = Manual::new(T0);

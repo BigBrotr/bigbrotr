@@ -25,7 +25,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_net::neg::{Caps, RECORD, ServerSet};
-use bigbrotr_query::{Budget, Filter, Party, Query, ReadError};
+use bigbrotr_query::{Budget, Filter, Query, ReadError};
 use hyper_util::rt::TokioIo;
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
@@ -206,8 +206,6 @@ struct Reader {
     app: Arc<App>,
     /// `None`: nobody, who reads in `public` mode alone.
     ticket: Option<Ticket>,
-    /// The keys that the connection has proven: the events of a restricted kind go to a party of them.
-    party: Party,
     site: IpAddr,
 }
 
@@ -216,30 +214,6 @@ impl Reader {
     fn is_known(&self) -> Result<(), Reason> {
         let caller = self.app.caller(self.ticket.as_ref(), self.site);
         caller.map(drop).map_err(|e| reason(&e))
-    }
-
-    /// Refuses, by the words of `filters` alone and before any read, what no answer may be about yet: everything until the
-    /// client is known, and a message that names a restricted kind until it has proven a key. A refusal that looked at the
-    /// record would say what is there. A filter whose kinds are all stored without their content needs no key: `admit`
-    /// refuses it for everybody.
-    fn may_ask(&self, filters: &[Filter]) -> Result<(), Reason> {
-        self.is_known()?;
-        let mut kinds: Vec<u16> = filters
-            .iter()
-            .filter(|filter| !self.app.stores_none_whole(filter))
-            .flat_map(|filter| self.party.withheld(filter))
-            .collect();
-        kinds.sort_unstable();
-        kinds.dedup();
-        if kinds.is_empty() {
-            return Ok(());
-        }
-        let kinds: Vec<String> = kinds.iter().map(u16::to_string).collect();
-        Err(Reason::new(&format!(
-            "auth-required: an event of kind {} goes only to its author and to the keys of its p tags; answer the AUTH \
-             challenge of this connection and ask again",
-            kinds.join(", ")
-        )))
     }
 
     /// Refuses a filter whose every kind the installation keeps without its content.
@@ -327,7 +301,6 @@ async fn connect(State(app): State<Arc<App>>, mut request: Request) -> Response 
     };
     let reader = Reader {
         ticket: app.access.ticket(request.headers()),
-        party: Party::default(),
         site: client.site,
         app: Arc::clone(&app),
     };

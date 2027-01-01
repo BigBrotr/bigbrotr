@@ -22,7 +22,7 @@ mod served;
 pub(crate) use count::Counted;
 pub(crate) use estimate::SIGHTING_ROWS;
 pub(crate) use own::service_keys;
-pub(crate) use served::json;
+pub(crate) use served::{Parts, json};
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -30,7 +30,6 @@ use std::ops::Range;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{EventBody, EventItem, Marks, ProblemField, SeenOn, Sought, Stored};
-use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Partition;
@@ -46,7 +45,6 @@ use self::marks::Versioned;
 use crate::cursor::Key;
 use crate::doors::{Rest, USE_SQL};
 use crate::filter::{Filter, coordinate_text, invalid};
-use crate::party::Share;
 use crate::plan::{self, BODY as OF_BODY, Path, SEEN as OF_SEEN, Table};
 use crate::search::Question;
 use crate::slice::{Slice, Slicer};
@@ -74,7 +72,7 @@ const FEW: usize = 20;
 /// The key of `events`: the rows with one key are the versions of one body, and the one with the highest `ver` stands.
 const KEY: &str = "kind, pubkey, created_at, id";
 /// Its columns beside the key that a page reads; the last one only for the words of a search.
-const BODY: &str = "sig, tags, content, level, ins, search_text";
+const BODY: &str = "sig, tags, content, level, insert_day, search_text";
 /// The settings of a locator read newest first, as `bb.feed` has them (migrations/clickhouse/views.sql): with no
 /// buffering and blocks of one granule, a read in key order stops near its last row, never reading the whole kind. The
 /// profile `bb_public` has them for the user who may set none (`Query::settings`).
@@ -90,8 +88,6 @@ const READ: &str = "read";
 /// The most bytes of one form field of the engine (`http_max_field_value_size`, its default): the text of a statement
 /// with parameters, and each parameter (docs/spec/api.md#query-core).
 const FIELD_BYTES: usize = 131_072;
-/// The query parameter of the `#p` that a filter has beside the keys of its party.
-const AND_P: &str = "and_p";
 /// `FINAL` merges only inside a partition, as every view of a body does.
 const FINAL: &str = "SETTINGS do_not_merge_across_partitions_select_final = 1";
 
@@ -134,7 +130,7 @@ pub(crate) struct Body {
     sig: Option<String>,
     level: String,
     /// The insert day.
-    ins: u16,
+    insert_day: u16,
     bytes: u64,
     found: u64,
 }
@@ -150,7 +146,7 @@ impl Item for Body {
     const COLUMNS: &'static str = "lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, \
         e.created_at AS created_at, e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content, \
         if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, toString(e.level) AS level, \
-        e.ins AS ins, \
+        e.insert_day AS insert_day, \
         length(toJSONString(e.content)) + length(toJSONString(e.tags)) AS bytes, count() OVER () AS found";
     const IS_CUT: bool = true;
     fn created_at(&self) -> u64 {
@@ -795,8 +791,6 @@ fn end_of((at, id): &Group) -> Key {
 /// The reads of one request on one path, with the rows that they have taken from the budget.
 pub(crate) struct Reads<'q> {
     q: &'q Query,
-    /// The core that was asked: `q` is its core of `reader` while a part is read that only a party gets.
-    asked: &'q Query,
     /// The path that is read or estimated now.
     plan: Plan,
     /// The path of the first slice.
@@ -828,9 +822,7 @@ pub(crate) struct Reads<'q> {
     question: Option<Question>,
     /// Only what a relay serves (`served`).
     is_served: bool,
-    /// The part of the filter that is read now, by the party of its events.
-    share: Share,
-    /// The ids of a filter of a relay that no part has found yet.
+    /// The ids of a filter of a relay that no read has found yet.
     unfound: Option<Unfound>,
     /// The keys of this installation whose own events the filter of a relay can ask for.
     signers: Vec<Signer>,
@@ -925,7 +917,6 @@ impl<'q> Reads<'q> {
     ) -> Reads<'q> {
         Reads {
             q,
-            asked: q,
             plan,
             first: None,
             budget,
@@ -942,7 +933,6 @@ impl<'q> Reads<'q> {
             marked: None,
             question,
             is_served: false,
-            share: Share::Open,
             unfound: None,
             signers: Vec::new(),
             page_bytes: PAGE_BYTES,
@@ -1124,11 +1114,11 @@ impl<'q> Reads<'q> {
                 self.by_name(f, page, &of, want, take).await?;
             }
             None => {
-                let paths = path.map_or_else(|| self.paths(f), |path| vec![path]);
+                let paths = path.map_or_else(|| plan::paths(f), |path| vec![path]);
                 match self.newest_first(f, page, paths, want, &mut take).await {
                     // More rows of one month hold the words than a request may read: such a word is soon met by time.
                     Err(ReadError::QueryTooBroad { .. })
-                        if f.search.is_some() && self.spent == 0 && self.share == Share::Open =>
+                        if f.search.is_some() && self.spent == 0 =>
                     {
                         self.first = None;
                         let paths = plan::paths_of_fields(f);
@@ -1147,7 +1137,6 @@ impl<'q> Reads<'q> {
     fn named(&self, f: &Filter) -> Option<Vec<Coordinate>> {
         let is_replaceable = |kind: &u16| Kind(*kind).class() == Some(KindClass::Replaceable);
         let is_named = self.is_served
-            && self.share == Share::Open
             && f.search.is_none()
             && f.relay.is_none()
             && !f.kinds.is_empty()
@@ -1210,21 +1199,10 @@ impl<'q> Reads<'q> {
         if let Some(day) = self.day {
             return Ok(day);
         }
-        let sql = "SELECT max(if(state = 'ok', done_ins, 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'current'";
+        let sql = "SELECT max(if(state = 'ok', done_insert_day, 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'current'";
         let day = self.read::<u16>(sql, f).await?.first().copied();
         self.day = day;
         Ok(day.unwrap_or(0))
-    }
-
-    /// The paths of a walk of `f`. A party reads by its keys alone, and the words of a search on the bodies that they lead
-    /// to: the text index would read the events of others too.
-    fn paths(&self, f: &Filter) -> Vec<Path> {
-        if self.share == Share::Open {
-            return plan::paths(f);
-        }
-        let mut paths = plan::paths_of_fields(f);
-        paths.retain(|path| self.share.leads(path));
-        paths
     }
 
     /// Those of `paths` that read `f` now, and a look at each locator. A read of an incomplete locator lacks events and
@@ -1753,44 +1731,30 @@ impl<'q> Reads<'q> {
         Ok(before.proves_absence(&later, found)?)
     }
 
-    /// Those that the part `f` of a relay's filter can give. The others are not found, as an id that no event has: no body
-    /// is read for them, and `none_missed` judges them together with it. A party finds its events under its own key: in
-    /// `id_index` an id of others would take a granule more where the event is there.
+    /// The places of the ids of `f`, for a relay. The others are not found, as an id that no event has: no body is read for
+    /// them, and `none_missed` judges them.
     async fn served_locs(&mut self, f: &Filter) -> Result<Vec<Loc>, ReadError> {
-        let (locator, partition, (rows, bytes)) = match self.share {
-            Share::Open => {
-                let ids: Vec<String> = f.ids.iter().map(|id| hex::encode(&id.0[..8])).collect();
-                let authors: Vec<String> = f.authors.iter().map(|a| unhex(&a.0[..4])).collect();
-                let authors = (!authors.is_empty()).then(|| one_of("pk4", &authors));
-                let conditions = [of_kinds("kind", f), authors].into_iter().flatten();
-                let conditions: String = conditions.map(|c| format!(" AND {c}")).collect();
-                (Locator::IdIndex, 0, (id_index(&ids) + &conditions, 8))
-            }
-            Share::Signed => (Locator::ByAuthor, 1, own_locs(Table::ByAuthor, f)),
-            Share::Addressed { .. } => (Locator::Tags, 1, own_locs(Table::Tags('p'), f)),
-        };
-        let look = self.q.look(locator).await?;
-        // `reader` has no policy that closes the other partition
-        let sql = [format!("{rows} AND restricted = {partition}")];
-        let locs: Vec<Loc> = if locator == Locator::IdIndex {
-            self.expect(&sql, f, of_keys(f.ids.len(), OF_BODY)).await?;
-            self.read(&sql[0], f).await?
-        } else {
-            self.estimate(&sql[0], f).await?;
-            self.fetch(&sql[0], f).await?
-        };
+        let ids: Vec<String> = f.ids.iter().map(|id| hex::encode(&id.0[..8])).collect();
+        let authors: Vec<String> = f.authors.iter().map(|a| unhex(&a.0[..4])).collect();
+        let authors = (!authors.is_empty()).then(|| one_of("pk4", &authors));
+        let conditions = [of_kinds("kind", f), authors].into_iter().flatten();
+        let conditions: String = conditions.map(|c| format!(" AND {c}")).collect();
+        let look = self.q.look(Locator::IdIndex).await?;
+        let sql = [id_index(&ids) + &conditions];
+        self.expect(&sql, f, of_keys(f.ids.len(), OF_BODY)).await?;
+        let locs: Vec<Loc> = self.read(&sql[0], f).await?;
         let unfound = self.unfound.get_or_insert_with(|| Unfound {
             ids: f.ids.iter().copied().collect(),
             looks: Vec::new(),
         });
         let found: HashSet<&str> = locs.iter().map(|loc| loc.idp.as_str()).collect();
-        let is_found = |id: &EventId| found.contains(hex::encode(&id.0[..bytes]).as_str());
+        let is_found = |id: &EventId| found.contains(hex::encode(&id.0[..8]).as_str());
         unfound.ids.retain(|id| !is_found(id));
         unfound.looks.push(look);
         Ok(locs)
     }
 
-    /// `503 index-incomplete` when an id was found in no part of the filter, unless the locators show that no event has it.
+    /// `503 index-incomplete` when an id was not found, unless the locators show that no event has it.
     async fn none_missed(&self) -> Result<(), ReadError> {
         if let Some(unfound) = self.unfound.as_ref().filter(|u| !u.ids.is_empty()) {
             for look in &unfound.looks {
@@ -1913,7 +1877,7 @@ impl<'q> Reads<'q> {
         Ok(rows)
     }
 
-    /// The conditions on a body that are not of the fields of `f`: its search, its level and its party; `found`: the index has found its id by the words. An id
+    /// The conditions on a body that are not of the fields of `f`: its search and its level; `found`: the index has found its id by the words. An id
     /// fixes the content, so a body that the index has found is a match, but for a phrase, and as long as it is stored with
     /// its content: a row that a merge has not replaced yet is in the index too.
     fn words(&self, f: &Filter, found: bool) -> String {
@@ -1924,13 +1888,6 @@ impl<'q> Reads<'q> {
         let of = of.map(|q| q.conditions(found)).unwrap_or_default();
         let mut all = vec!["e.level = 'full'".to_owned()];
         all.extend(of);
-        if let Share::Addressed { not_by, and_p } = &self.share {
-            let keys = not_by.keys().iter().map(|key| unhex(&key.0));
-            all.push(format!("e.pubkey NOT IN ({})", join(keys)));
-            if and_p.is_some() {
-                all.push(has_tag('p', AND_P, "e.tags"));
-            }
-        }
         all.iter().map(|c| format!(" AND {c}")).collect()
     }
 
@@ -2017,12 +1974,13 @@ impl<'q> Reads<'q> {
         if self.q.hides_paths && url.secret_path() {
             return unknown();
         }
-        let canonical = "dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id)";
+        let relay_id =
+            "dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(id), id)";
         let ids: Vec<u32> = self
             .fetch(
                 &format!(
-                    "SELECT DISTINCT id FROM bigbrotr.relays WHERE {canonical} IN \
-                     (SELECT {canonical} FROM bigbrotr.relays WHERE url = {{relay:String}}) ORDER BY id"
+                    "SELECT DISTINCT id FROM bigbrotr.relay_urls WHERE {relay_id} IN \
+                     (SELECT {relay_id} FROM bigbrotr.relay_urls WHERE url = {{relay:String}}) ORDER BY id"
                 ),
                 f,
             )
@@ -2137,14 +2095,6 @@ impl<'q> Reads<'q> {
                 query = query.param(&name, values);
             }
         }
-        if let Share::Addressed {
-            and_p: Some(values),
-            ..
-        } = &self.share
-            && uses(AND_P)
-        {
-            query = query.param(AND_P, values);
-        }
         if let (Some(relay), true) = (&f.relay, uses("relay")) {
             query = query.param("relay", relay.as_str());
         }
@@ -2218,22 +2168,6 @@ fn by_time(seen: &[Seen]) -> String {
          FROM bigbrotr.by_time WHERE (kind, created_at, id8) IN ({})",
         join(seen.iter().map(key))
     )
-}
-
-/// The read of the rows of `table` with an id of the filter `f` of a party, and how many bytes of an id they hold.
-fn own_locs(table: Table, f: &Filter) -> (String, usize) {
-    let rows = Rows::of(table, f, &[]);
-    let heads = f.ids.iter().map(|id| unhex(&id.0[..rows.bytes]));
-    let sql = format!(
-        "SELECT DISTINCT kind, created_at, lower(hex({})) AS pk, lower(hex({})) AS idp {}{} AND {} IN ({})",
-        rows.pk.unwrap_or(rows.id),
-        rows.id,
-        rows.from,
-        between(f.since.unwrap_or(0), f.until),
-        rows.id,
-        join(heads)
-    );
-    (sql, rows.bytes)
 }
 
 /// The rows of `events AS e` that stand, of the `runs`: each the `PREWHERE` and the `WHERE` of a read of its own. Their
@@ -2426,10 +2360,6 @@ fn one_of<T: std::fmt::Display>(column: &str, values: &[T]) -> String {
 
 /// The condition of the kinds of `f` on `column`.
 fn of_kinds(column: &str, f: &Filter) -> Option<String> {
-    if f.without_restricted {
-        let kinds = join(RESTRICTED.iter().map(|kind| kind.0));
-        return Some(format!("{column} NOT IN ({kinds})"));
-    }
     (!f.kinds.is_empty()).then(|| one_of(column, &f.kinds))
 }
 

@@ -29,7 +29,7 @@ impl World {
         db.real_user("reader").await;
         db.clickhouse()
             .query(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                  SELECT 1, unhex(repeat('0a', 32)), 1797000000 + number, SHA256(toString(number)), \
                         unhex(repeat('ab', 64)), [], ?, 20, 'full', 20000 FROM numbers(1000)",
             )
@@ -84,7 +84,7 @@ async fn dry_run_document() {
             .fetch_one()
             .await
             .unwrap();
-    let statement = "SELECT id, content FROM bb_event";
+    let statement = "SELECT id, content FROM bb_events";
     let (code, doc) = w.document(&["--dry-run", statement]);
     assert_eq!(code, Some(0), "{doc}");
     let e = &doc["estimate"];
@@ -152,7 +152,7 @@ async fn dry_run_refusals() {
         ),
         ("", &["Empty query", "(SYNTAX_ERROR)"]),
         (
-            "INSERT INTO relays (id) VALUES (1)",
+            "INSERT INTO relay_urls (id) VALUES (1)",
             &["Only SELECT is supported", "(INCORRECT_QUERY)"],
         ),
         ("DROP TABLE events", &["ClickHouse estimates only a SELECT"]),
@@ -167,7 +167,7 @@ async fn dry_run_refusals() {
             &["(SETTING_CONSTRAINT_VIOLATION)"],
         ),
         (
-            "SELECT id FROM bb_event SETTINGS max_rows_to_read = 10",
+            "SELECT id FROM bb_events SETTINGS max_rows_to_read = 10",
             &["(TOO_MANY_ROWS)"],
         ),
     ] {
@@ -188,7 +188,7 @@ async fn dry_run_refusals() {
     assert_eq!(doc["type"], "/docs/problems#sql-refused");
 
     for args in [
-        &["--dry-run", "SELECT id FROM bb_event", "--out", "x.csv"][..],
+        &["--dry-run", "SELECT id FROM bb_events", "--out", "x.csv"][..],
         &["--dry-run"],
     ] {
         let out = w.sql(args);

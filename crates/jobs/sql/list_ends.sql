@@ -3,7 +3,7 @@
 SELECT min(pubkey) AS least, max(pubkey) AS most
 FROM (
   SELECT pubkey FROM events
-  WHERE kind IN {kinds:Array(UInt16)} AND ins BETWEEN {since:UInt16} AND {d2:UInt16}
+  WHERE kind IN {kinds:Array(UInt16)} AND insert_day BETWEEN {since:UInt16} AND {d2:UInt16}
     AND pubkey BETWEEN unhex({p:String}) AND unhex({q:String})
     AND ({every:Bool} OR (kind, pubkey) IN (SELECT kind, pubkey FROM day_new WHERE kind IN {kinds:Array(UInt16)}))
   UNION ALL

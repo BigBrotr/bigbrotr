@@ -25,7 +25,7 @@ pub const PART: usize = 5_000;
 pub const AT_ONCE: usize = 5;
 
 /// A body row of the epoch with one relay where it appeared: the `events` key of the body, the values of the
-/// `presence_changes` row, and the `level` at which the body arrives. A body with no relay in the epoch (provenance
+/// `copy_changes` row, and the `level` at which the body arrives. A body with no relay in the epoch (provenance
 /// `off`) has one entry with `NO_RELAY`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Entry {
@@ -33,10 +33,10 @@ pub struct Entry {
     pub pubkey: [u8; 32],
     pub created_at: u64,
     pub id: [u8; 32],
-    pub relay: u32,
-    /// The stored numbers of `presence_changes`.
+    pub relay_url_id: u32,
+    /// The stored number of `copy_changes`.
     pub method: i8,
-    pub access: i8,
+    pub with_login: bool,
     /// Milliseconds.
     pub noticed_at: i64,
     /// The `events.level` of the body when it is the first one of its id or a richer one: once `events` holds that
@@ -48,12 +48,12 @@ pub struct Entry {
 /// The `level` of an entry whose body is no arrival: the stored levels start at 10.
 pub const NO_ARRIVAL: i8 = 0;
 
-/// The `relay` of a body alone: the ids of the registry start at 1.
+/// The `relay_url_id` of a body alone: the ids of the registry start at 1.
 pub const NO_RELAY: u32 = 0;
 
 impl Entry {
     pub fn has_relay(&self) -> bool {
-        self.relay != NO_RELAY
+        self.relay_url_id != NO_RELAY
     }
 }
 
@@ -61,7 +61,7 @@ impl Entry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Journal {
     pub epoch: u64,
-    pub ins: u16,
+    pub insert_day: u16,
     pub entries: Vec<Entry>,
 }
 
@@ -74,7 +74,7 @@ impl Journal {
             Columns {
                 part: number(part),
                 parts: number(parts),
-                ins: i32::from(self.ins),
+                insert_day: i32::from(self.insert_day),
                 n: number(entries.len()),
                 rows: encode(entries),
             }
@@ -92,7 +92,7 @@ fn cut<T>(values: &[T], part: usize) -> &[T] {
 pub(super) struct Columns {
     pub part: i32,
     pub parts: i32,
-    pub ins: i32,
+    pub insert_day: i32,
     pub n: i32,
     pub rows: Vec<u8>,
 }
@@ -102,11 +102,17 @@ impl Columns {
         [Type::INT4, Type::INT4, Type::INT4, Type::INT4, Type::BYTEA];
 
     pub(super) fn values(&self) -> [&(dyn ToSql + Sync); 5] {
-        [&self.part, &self.parts, &self.ins, &self.n, &self.rows]
+        [
+            &self.part,
+            &self.parts,
+            &self.insert_day,
+            &self.n,
+            &self.rows,
+        ]
     }
 
     pub(super) fn digest(&self) -> Digest {
-        digest([self.ins, self.parts, self.n], &self.rows)
+        digest([self.insert_day, self.parts, self.n], &self.rows)
     }
 }
 
@@ -115,9 +121,9 @@ type Digest = [u8; 32];
 
 /// `Digest` of the row `j`, as PostgreSQL computes it: with no copy of the bytes.
 pub(super) const DIGEST: &str =
-    "sha256(int4send(j.ins) || int4send(j.parts) || int4send(j.n) || sha256(j.rows))";
+    "sha256(int4send(j.insert_day) || int4send(j.parts) || int4send(j.n) || sha256(j.rows))";
 
-/// `numbers`: `ins`, `parts` and `n`.
+/// `numbers`: `insert_day`, `parts` and `n`.
 fn digest(numbers: [i32; 3], rows: &[u8]) -> Digest {
     let mut sha = sha2::Sha256::new();
     for number in numbers {
@@ -165,9 +171,9 @@ impl Packed for Entry {
         out.extend_from_slice(&self.pubkey);
         out.extend_from_slice(&self.created_at.to_le_bytes());
         out.extend_from_slice(&self.id);
-        out.extend_from_slice(&self.relay.to_le_bytes());
+        out.extend_from_slice(&self.relay_url_id.to_le_bytes());
         out.extend_from_slice(&self.method.to_le_bytes());
-        out.extend_from_slice(&self.access.to_le_bytes());
+        out.push(u8::from(self.with_login));
         out.extend_from_slice(&self.noticed_at.to_le_bytes());
         out.extend_from_slice(&self.level.to_le_bytes());
     }
@@ -178,9 +184,9 @@ impl Packed for Entry {
             pubkey: c.next(),
             created_at: u64::from_le_bytes(c.next()),
             id: c.next(),
-            relay: u32::from_le_bytes(c.next()),
+            relay_url_id: u32::from_le_bytes(c.next()),
             method: i8::from_le_bytes(c.next()),
-            access: i8::from_le_bytes(c.next()),
+            with_login: u8::from_le_bytes(c.next()) != 0,
             noticed_at: i64::from_le_bytes(c.next()),
             level: i8::from_le_bytes(c.next()),
         }
@@ -236,10 +242,10 @@ pub async fn write(c: &mut impl GenericClient, journal: &Journal) -> Result<Opti
         values.extend(row.values());
         let written = tx
             .execute(
-                "INSERT INTO epoch_journal (epoch, part, parts, ins, n, rows) \
+                "INSERT INTO epoch_journal (epoch, part, parts, insert_day, n, rows) \
                  VALUES ($1, $2, $3, $4, $5, $6) \
                  ON CONFLICT (epoch, part) DO UPDATE SET n = EXCLUDED.n \
-                 WHERE epoch_journal.parts = EXCLUDED.parts AND epoch_journal.ins = EXCLUDED.ins \
+                 WHERE epoch_journal.parts = EXCLUDED.parts AND epoch_journal.insert_day = EXCLUDED.insert_day \
                  AND epoch_journal.n = EXCLUDED.n AND epoch_journal.rows = EXCLUDED.rows",
                 &values,
             )
@@ -259,7 +265,7 @@ pub async fn write(c: &mut impl GenericClient, journal: &Journal) -> Result<Opti
 }
 
 /// Reads every row of every epoch, by epoch and part, one at a time: `see` gets each as a `Journal`, and the memory of
-/// the read is that of one row. Returns the rows of each epoch. A row whose `rows` does not hold `n` entries, whose epoch or `ins` is out of range, or that is not the next of the `parts`
+/// the read is that of one row. Returns the rows of each epoch. A row whose `rows` does not hold `n` entries, whose epoch or `insert_day` is out of range, or that is not the next of the `parts`
 /// rows of its epoch, is an error that names its epoch: nothing of a torn row is taken for a copy, and no
 /// part of an epoch for the whole.
 pub async fn each(
@@ -324,7 +330,7 @@ pub async fn rows(
 
 /// The columns that `decode` reads of the row `j`. The counts travel with the lengths of their bytes, so one value of
 /// the row decides whether they agree.
-const COLUMNS: &str = "j.epoch, int4send(j.ins) || int4send(j.parts) || int4send(j.n) \
+const COLUMNS: &str = "j.epoch, int4send(j.insert_day) || int4send(j.parts) || int4send(j.n) \
      || int4send(octet_length(j.rows)), j.rows";
 
 /// The context of an error of a row: a negative number too.
@@ -336,11 +342,14 @@ fn decode(row: &Row) -> Result<(Journal, Digest), Error> {
     let epoch: i64 = get(row, 0, "read the epoch journal")?;
     let at = at(epoch);
     let Number(epoch) = get(row, 0, &at)?;
-    let Head { ins, numbers } = get(row, 1, &at)?;
+    let Head {
+        insert_day,
+        numbers,
+    } = get(row, 1, &at)?;
     let rows: &[u8] = get(row, 2, &at)?;
     let journal = Journal {
         epoch,
-        ins,
+        insert_day,
         entries: values(rows),
     };
     Ok((journal, digest(numbers, rows)))
@@ -412,25 +421,25 @@ impl<'a> FromSql<'a> for Number {
     }
 }
 
-/// The numbers of a row: `ins`, `parts` and `n`, and the length of `rows`.
+/// The numbers of a row: `insert_day`, `parts` and `n`, and the length of `rows`.
 struct Head {
-    /// 0 to 65,535, the `UInt16` of `ins` in ClickHouse, else the read fails.
-    ins: u16,
+    /// 0 to 65,535, the `UInt16` of `insert_day` in ClickHouse, else the read fails.
+    insert_day: u16,
     /// As `digest` takes them. The read fails when the bytes are not `n` entries.
     numbers: [i32; 3],
 }
 
 impl<'a> FromSql<'a> for Head {
     fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Head, BoxError> {
-        let [ins, parts, n, rows] = integers(ty, raw)?;
+        let [insert_day, parts, n, rows] = integers(ty, raw)?;
         let entries = usize::try_from(n).map_err(|_| "a negative count")?;
         if entries.checked_mul(Entry::BYTES) != usize::try_from(rows).ok() {
             let bytes = Entry::BYTES;
             return Err(format!("{n} entries in {rows} bytes, not {bytes} bytes each").into());
         }
         Ok(Head {
-            ins: u16::try_from(ins)?,
-            numbers: [ins, parts, n],
+            insert_day: u16::try_from(insert_day)?,
+            numbers: [insert_day, parts, n],
         })
     }
 

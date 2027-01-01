@@ -27,7 +27,7 @@ pub(crate) async fn events(db: &TempDb, n: u32) {
     run(
         db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT if(number = 40, 30023, 1), unhex('{AUTHOR}'), 1795824000 + number, \
                     unhex(concat(leftPad(lower(hex(number)), 16, '0'), leftPad(lower(hex(number)), 48, '0'))), \
                     unhex(repeat('00', 64)), \
@@ -72,7 +72,7 @@ pub(crate) async fn located(db: &TempDb) {
 pub(crate) async fn canon_loader(db: &TempDb) {
     let user = "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'";
     run(db, user).await;
-    let grant = format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name());
+    let grant = format!("GRANT SELECT ON {}.relay_of_url TO canon_loader", db.name());
     run(db, &grant).await;
 }
 
@@ -86,19 +86,19 @@ async fn relays(db: &TempDb) {
             "INSERT INTO config_log (at, provenance, levels, since) VALUES ({day}, 'all', '{{\"default\":\"full\"}}', 0)"
         ),
         format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) \
              SELECT created_at, id, number, 'req', fromUnixTimestamp64Milli({}), {D}, kind \
              FROM events, numbers(1, 2) AS n WHERE id = unhex('{}')",
             (day + 3_600) * 1_000,
             id(1)
         ),
         format!(
-            "INSERT INTO readings (relay, started_at, method, access, kinds, t_from, t_to, reached, ended_at, outcome) \
-             SELECT number, {day} + 100, 'req', 'anon', [(0, 65535)], 1793491200, 1796860000, 1793491200, {day} + 200, 'complete' \
+            "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome) \
+             SELECT number, {day} + 100, 'past', false, [(0, 65535)], 1793491200, 1796860000, 1793491200, {day} + 200, 'complete' \
              FROM numbers(1, 2)"
         ),
         format!(
-            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, ms, events) \
+            "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status, ms, events) \
              SELECT t, number, number, fromUnixTimestamp64Milli({}), 1, 1, 1, 'ok', 120, if(t = 'read', 5, NULL) \
              FROM numbers(1, 2) ARRAY JOIN ['open', 'read'] AS t",
             (day + 7_200) * 1_000
@@ -123,7 +123,7 @@ async fn relays(db: &TempDb) {
 async fn counted(db: &TempDb) {
     run(
         db,
-        "INSERT INTO author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), min(ins) \
+        "INSERT INTO author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), min(insert_day) \
          FROM events GROUP BY pubkey, kind",
     )
     .await;
@@ -138,8 +138,8 @@ async fn counted(db: &TempDb) {
         run(
             db,
             &format!(
-                "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
-                 SELECT '{table}', {D}, 1, max(version), [], 'ok', now64(3) FROM relay_canon"
+                "INSERT INTO derived_state (tbl, done_insert_day, epoch, map_version, kept_months, state, updated) \
+                 SELECT '{table}', {D}, 1, max(version), [], 'ok', now64(3) FROM relay_of_url"
             ),
         )
         .await;

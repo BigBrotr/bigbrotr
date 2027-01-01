@@ -17,7 +17,6 @@ use bigbrotr_core::doc::{
     KindEvents, Link, Marker, Missing, MissingWord, OutboxReason, Profile, Sought, Stored, share,
 };
 use bigbrotr_core::nip19::Coordinate;
-use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::time::Partition;
 use bigbrotr_core::{Kind, Level, PubKey, url};
 use bigbrotr_store::locator::{Locator, Look};
@@ -26,7 +25,6 @@ use clickhouse::Row;
 use serde::Deserialize;
 use tokio::sync::OnceCell;
 
-use crate::author::holders::restricted;
 use crate::author::written::Written;
 use crate::doors::{Rest, USE_SQL, refused};
 use crate::error::date;
@@ -365,7 +363,6 @@ impl<'a> Author<'a> {
             events,
             marked: None,
             follows,
-            restricted_kinds: self.q.left_out(&[]),
             one_time_key,
             last: "90d".to_owned(),
             checked_from,
@@ -580,8 +577,7 @@ impl<'a> Author<'a> {
     /// are no more: of `events`, with those that arrived up to `day`, for `by_author` has the later ones too, and until
     /// its rebuild those of a prune. `kinds`: the events of the author by kind (`author_kind`), which end most authors
     /// here. `by_author` has the order of the bound over all kinds, so its limit ends the read; where it can lack rows the
-    /// check takes every event. The restricted kinds are no part of it, so what a reader without a token gets says nothing
-    /// of them.
+    /// check takes every event.
     async fn oldest_checked(
         &self,
         day: u16,
@@ -590,9 +586,7 @@ impl<'a> Author<'a> {
         let bound = u64::from(CHECKED_EVENTS);
         let to = (u64::from(day) + 1) * 86_400;
         let from = to.saturating_sub(90 * 86_400);
-        let counts = |k: &&KindRow| {
-            k.last >= from && k.kind != VANISH && !RESTRICTED.iter().any(|r| r.0 == k.kind)
-        };
+        let counts = |k: &&KindRow| k.last >= from && k.kind != VANISH;
         let events: u64 = kinds.iter().filter(counts).map(|k| k.events).sum();
         if events <= bound || self.look().await?.complete().is_err() {
             return Ok(None);
@@ -604,16 +598,14 @@ impl<'a> Author<'a> {
                 "WITH (SELECT groupArray((kind, created_at)) FROM ( \
                          SELECT kind, created_at FROM bigbrotr.by_author \
                          WHERE pk8 = {} AND created_at >= {from} AND created_at < {to} AND kind != {VANISH} \
-                           AND kind NOT IN {} \
                          ORDER BY created_at DESC, kind DESC, id8 DESC LIMIT {most})) AS newest \
                  SELECT groupArray((created_at, kind, id8)) AS oldest, length(newest) = {most} AS has_more FROM ( \
                    SELECT created_at, kind, lower(hex(substring(id, 1, 8))) AS id8 FROM bigbrotr.events \
                    WHERE (kind, pubkey, created_at) IN ( \
                            SELECT k.1, toFixedString({}, 32), k.2 FROM (SELECT arrayJoin(newest) AS k)) \
-                     AND ins <= {day} \
+                     AND insert_day <= {day} \
                    ORDER BY created_at DESC, kind DESC, id DESC LIMIT 1 BY created_at, kind, id LIMIT 2 OFFSET {})",
                 self.pk8,
-                restricted(),
                 self.key,
                 bound - 1
             );
@@ -641,7 +633,6 @@ impl<'a> Author<'a> {
             .replace("{OFF_TO}", &off_to.to_string())
             .replace("{FROM}", &from.to_string())
             .replace("{OLDEST}", &format!("({from}, {kind}, unhex('{id}'))"))
-            .replace("{RESTRICTED}", &restricted())
             .replace("{NOW}", &now_s().to_string());
         let rows: Vec<Checked> = self
             .q
@@ -655,15 +646,15 @@ impl<'a> Author<'a> {
     async fn found_on(&self, day: u16) -> Result<Vec<FoundOn>, LookupError> {
         let sql = format!(
             "WITH listed AS ( \
-               SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays FINAL \
+               SELECT dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(id), id) FROM bigbrotr.relay_urls FINAL \
                WHERE url IN (SELECT url FROM bigbrotr.relay_list WHERE pubkey = {})) \
              SELECT a.relay AS id, r.url AS url, a.events AS events, \
                     if((SELECT max(tags_known) FROM bigbrotr.write_relay_span FINAL \
-                        WHERE pubkey = {} AND t_to = 18446744073709551615) = 1, id IN (SELECT * FROM listed), NULL) AS declared, \
+                        WHERE pubkey = {} AND valid_to = 18446744073709551615) = 1, id IN (SELECT * FROM listed), NULL) AS declared, \
                     if(d.events > 0, d.declared / d.events, NULL) AS declared_share, a.first AS first \
-             FROM (SELECT relay, sum(n) AS events, min(ins) AS first FROM bigbrotr.author_relay FINAL \
-                   WHERE pk8 = {} AND ins <= {day} GROUP BY relay HAVING events > 0) AS a \
-             INNER JOIN (SELECT id, url FROM bigbrotr.relays FINAL) AS r ON r.id = a.relay \
+             FROM (SELECT relay, sum(n) AS events, min(insert_day) AS first FROM bigbrotr.author_relay FINAL \
+                   WHERE pk8 = {} AND insert_day <= {day} GROUP BY relay HAVING events > 0) AS a \
+             INNER JOIN (SELECT id, url FROM bigbrotr.relay_urls FINAL) AS r ON r.id = a.relay \
              LEFT JOIN bigbrotr.relay_declared AS d ON d.relay = a.relay",
             self.key, self.key, self.pk8
         );
@@ -689,11 +680,11 @@ impl<'a> Author<'a> {
             "SELECT kind FROM bigbrotr.events WHERE (kind, pubkey, created_at, id) IN ( \
                SELECT kind, pubkey, created_at, id FROM bigbrotr.events \
                WHERE kind IN (SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {key} AND kind NOT IN bigbrotr.one_time_kinds) \
-                 AND pubkey = {key} AND ins <= {day} AND {}{}) \
+                 AND pubkey = {key} AND insert_day <= {day} AND {}{}) \
              GROUP BY kind, created_at, id HAVING {} LIMIT 1",
-            is_in("ins", off),
+            is_in("insert_day", off),
             self.written().await?.in_months(),
-            is_in("min(ins)", off),
+            is_in("min(insert_day)", off),
             key = self.key
         );
         let found: Vec<u16> = self

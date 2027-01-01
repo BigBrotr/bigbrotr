@@ -13,31 +13,29 @@ Why each item is costly to change later; its checks and proofs are in [spec/data
 |---|---|
 | The set of engines: ClickHouse 26.8 holds the record and answers reads; PostgreSQL 18 coordinates | 4.8 to 14.4 TB in ClickHouse (estimate); megabytes in PostgreSQL |
 | `events`: columns, types, key `(kind, pubkey, created_at, id)`, the values and the version rule of `level`, and the rule of a lowered row ([spec/data.md#levels](spec/data.md#levels)) | 2.8 to 11.5 TB; a rewrite takes about 8.5 h plus 14.3 h of merge (estimate from 328,600 rows/s measured) |
-| `sightings`: columns, types, key `(created_at, id, relay, method, src)`; `relay` is the address that produced the row; one time per sighting (`first_seen`, ms); `method` values; `src` (`0` local, `N` an import run) | 97 to 231 G rows, 0.7 to 1.6 TB; a rewrite takes about 8.1 h plus the merge (estimate from 3.32 M rows/s measured) |
-| `ins`: the first insert day (UTC) of a row, in `events` and `sightings`; time units: `created_at` UInt64 seconds, `first_seen` DateTime64(3) | every statistic, export delta and rebuild selects by it |
-| The meaning and statuses of `sessions` (with `inconsistent`, `remote_ids`); the presence rule (unknown is not zero) with the `restricted` set (kinds 4, 1059, 78, 30078) | every coverage and absence answer |
-| Relay identity: canonical URL with path, the URL rules, ids never reused, one id per address in every sighting; the canonical relay applied at read time through the relay map ([spec/data.md#canonical](spec/data.md#canonical)) | the relay id is in the key of every sighting; alias decisions live in the map, never in the record |
-| Partition granularity: `events` and `sightings` by month of `created_at` (no kind list) | a month: about 85 GB of `events` in the base case, 345 GB in the heavy case, kept in a few parts below the engine merge limit (150 GiB) |
+| `copy_changes`: columns, types, key `(created_at, id, relay_url_id, change_number, method, with_login, import_id)`; `relay_url_id` is the URL that was read; a row for each time that it changed whether the relay gives the event (0 found, 1 not found, 2 found again) | the largest table: one row for each copy that was found once and stays; a rewrite is the longest one |
+| `insert_day`: the first insert day (UTC) of a row, in `events` and `copy_changes`; time units: `created_at` UInt64 seconds, `noticed_at` DateTime64(3) | every statistic, export delta and rebuild selects by it |
+| The meaning of `readings`: what was looked at, how far down it was read, why it ended, and `listed` (NULL: the relay gave no list) | every answer that says that an event was not found: unknown is not zero |
+| Relay identity: canonical URL with path, the URL rules, ids never reused, one `relay_url_id` per URL in every row; the whole relay (`relay_id`) applied at read time through the relay map ([spec/data.md#canonical](spec/data.md#canonical)) | the URL is in the key of every copy; alias decisions live in the map, never in the record |
+| Partition granularity: `events` and `copy_changes` by month of `created_at` (no kind list) | a month: about 85 GB of `events` in the base case, 345 GB in the heavy case, kept in a few parts below the engine merge limit (150 GiB) |
 | Fsync policy: ClickHouse syncs every merged part; a `syncfs` covers the inserts, of the record and of every locator, and where it cannot reach the disk of ClickHouse each insert of the record, the statistics and `by_arrival` has its own sync ([spec/flow.md#one-sync](spec/flow.md#one-sync)) | the chain time and what a power loss can lose |
-| Codecs and index granularity of `events`, `sightings`, `sessions` | a codec change rewrites the parts |
+| Codecs and index granularity of `events`, `copy_changes`, `readings` | a codec change rewrites the parts |
 
-`samples`, `transitions`, `retention`, the census tables and the `bb.*` views freeze then too. Never frozen: every derived table (rebuilt from the record) and the codecs of small tables. The API, the `--json` documents, the export format and the configuration freeze at the same release.
+The census tables and the `bb.*` views freeze then too. Never frozen: every derived table (rebuilt from the record) and the codecs of small tables. The API, the `--json` documents, the export format and the configuration freeze at the same release.
 
 ## Data model
 
 ```mermaid
 flowchart LR
   subgraph PG[PostgreSQL: coordination]
-    relay[relay / host / endpoint / candidate]
+    relay[relay_url / host / endpoint / candidate]
     batch[batch: one row per acknowledged epoch] --- derived[derived: checkpoint per table]
     refetch[refetch] --- job[job] --- gov[governor / relay_status] --- inv[invariant_day / repeats]
   end
   subgraph REC[ClickHouse record]
-    events[(events)] --> sightings[(sightings)]
-    sightings --- sessions[(sessions)] --- samples[(samples)]
-    sessions --- removal[(transitions / retention)]
+    events[(events)] --> copies[(copy_changes)] --- readings[(readings)]
     checks[(rounds / checks / docs / certs / ip_info / alias_tests)]
-    relays[(relays / hosts / relay_state_log / relay_canon)]
+    relays[(relay_urls / hosts / relay_state_log / relay_of_url)]
   end
   subgraph DER[ClickHouse derived, rebuilt by SQL]
     loc[id_index / tags / by_time / by_author / by_arrival]
@@ -46,7 +44,7 @@ flowchart LR
   end
   events --> loc
   events --> stats
-  sightings --> stats
+  copies --> stats
   relays -. relay map .-> stats
   checks --> census
   batch -. closes insert days .-> stats
@@ -55,20 +53,18 @@ flowchart LR
 | Table | One row is | Key | Rows per event |
 |---|---|---|---|
 | `events` | a signed event at the level of its kind | `(kind, pubkey, created_at, id)` | 1 |
-| `sightings` | the address of relay R served or announced event E, first time, by method and source | `(created_at, id, relay, method, src)` | 9.69 per canonical relay, 23.08 per address (measured, test corpus) |
-| `sessions` | one request to one relay: method, access, window, result | `(relay, method, id)` | ≪ 1 |
-| `samples` | one id that a spot check asked again, with its claim and outcome | `(relay, session, id)` | ≪ 1 (about 4 B per event, estimate) |
-| `transitions`, `retention` | an event a relay no longer serves inside its retained range, or serves again; the retained range of a relay in one audit | `(created_at, id, relay, at)`; `(relay, at)` | ≪ 1 (not measured) |
-| `relay_canon` | one version of the canonical relay of an address | `(relay, version)` | — |
-| `checks` | one census check of one subject in one round | `(type, method, host, relay, at)` | — |
+| `copy_changes` | one change of one copy: the event was found at a URL, was not found any more, or was found again | `(created_at, id, relay_url_id, change_number, method, with_login, import_id)` | 9.69 per relay, 23.08 per URL (measured, test corpus) |
+| `readings` | one reading of a URL: live or a past time, how far it got, why it ended | `(relay_url_id, started_at, looks_at)` | ≪ 1 |
+| `relay_of_url` | one version of the relay that a URL belongs to | `(relay_url_id, version)` | — |
+| `checks` | one census check of one subject in one round | `(type, written_by, host, relay_url_id, at)` | — |
 | `id_index`, `tags`, `by_time`, `by_author`, `by_arrival` | locators into the `events` key; `by_arrival` keeps the last 35 days (default) | by id, tag, kind and time, author and time, arrival | 1, 2.86, 1, 1, 1 |
 | statistics tables | counts per insert day, exact by `FINAL` or `GROUP BY` | see [spec/statistics.md](spec/statistics.md) | — |
 
 Rules that hold the model together:
 
-- **Order instead of foreign keys.** Every 2 to 10 s the writer closes an epoch and writes the bodies (`by_arrival`, `events`), then `sightings` and the other locators, then `sessions`, then `samples`, then one PostgreSQL transaction. A sighting never exists without its body; progress is never newer than the data ([spec/data.md#write-chain](spec/data.md#write-chain)).
+- **Order instead of foreign keys.** Every 2 to 10 s the writer closes an epoch and writes the bodies (`by_arrival`, `events`), then `copy_changes` and the other locators, then `readings`, then one PostgreSQL transaction. A copy never exists without its body; progress is never newer than the data ([spec/data.md#write-chain](spec/data.md#write-chain)).
 - **Exact counts only through the merge rules.** Rows repeat until a merge. Public counts read `FINAL` (per partition) or `GROUP BY` the key through `bb.*` views. Exact reads never depend on compaction; `maintain` compacts a partition only on harm: too many parts or known repeated rows ([spec/data.md#compaction](spec/data.md#compaction)).
-- **The record names addresses; reads name relays.** A sighting keeps the address that produced it, imports included; the canonical relay comes from the versioned relay map, applied by the day pass, the rebuilds and the views ([spec/data.md#canonical](spec/data.md#canonical)).
+- **The record names URLs; reads name relays.** A copy keeps the URL that it was found at, imports included; the whole relay comes from the versioned relay map, applied by the day pass, the rebuilds and the views ([spec/data.md#canonical](spec/data.md#canonical)).
 - **Statistics per insert day, and they keep what they observed.** One job per closed insert day fills every statistics table; a re-run writes the same rows. `prune` and `keep` never remove counts ([spec/statistics.md#day-job](spec/statistics.md#day-job)).
 
 The tables, for the reader: [spec/data.md](spec/data.md) and [spec/statistics.md](spec/statistics.md).

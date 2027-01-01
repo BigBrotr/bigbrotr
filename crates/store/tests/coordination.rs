@@ -107,7 +107,7 @@ async fn no_open_transaction(c: &Coordination, watch: &tokio_postgres::Client) {
 async fn batches(db: &TempDb) -> Vec<Batch> {
     db.postgres()
         .query(
-            "SELECT epoch, w, ins, rows, chain_ms FROM batch WHERE writer = 'live' ORDER BY epoch DESC",
+            "SELECT epoch, w, insert_day, rows, chain_ms FROM batch WHERE writer = 'live' ORDER BY epoch DESC",
             &[],
         )
         .await
@@ -116,7 +116,7 @@ async fn batches(db: &TempDb) -> Vec<Batch> {
         .map(|r| Batch {
             epoch: r.get(0),
             w: r.get(1),
-            ins: r.get(2),
+            insert_day: r.get(2),
             rows: r.get(3),
             chain_ms: r.get(4),
         })
@@ -332,7 +332,7 @@ async fn relay_lookup_three_answers() {
         .unwrap();
     let id = i32::try_from(id.0).unwrap();
     let stored: String = pg
-        .query_one("SELECT url FROM relay WHERE id = $1", &[&id])
+        .query_one("SELECT url FROM relay_url WHERE id = $1", &[&id])
         .await
         .unwrap()
         .get(0);
@@ -382,7 +382,7 @@ async fn relay_lookup_three_answers() {
 
     let import: i32 = pg
         .query_one(
-            "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+            "INSERT INTO relay_url (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
              VALUES ('import:7', 1, 'import', 'active', now(), now(), 'import:7') RETURNING id",
             &[],
         )
@@ -429,7 +429,7 @@ async fn write_state(pg: &tokio_postgres::Client, v: u64, hold: Option<&str>) {
         .unwrap();
     let epoch = i64::try_from(v).unwrap();
     pg.execute(
-        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+        "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) \
          VALUES ($1, 'live', to_timestamp($1::bigint), 20000, 1, 1)",
         &[&epoch],
     )
@@ -646,7 +646,7 @@ async fn epochs_newest_first() {
 
     db.postgres()
         .batch_execute(
-            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES \
+            "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES \
                (100, 'import:1', '2030-01-01 00:00:00+00', 1, 1, 1), \
                (4, 'live', '9999-12-31 23:59:59.999+00', -2147483648, 9223372036854775807, 2147483647), \
                (5, 'live', '1900-01-01 00:00:00+00', 2147483647, 0, 0)",
@@ -658,7 +658,7 @@ async fn epochs_newest_first() {
     assert_eq!(got, rows[..3]);
     assert_eq!(got.iter().map(|b| b.epoch).collect::<Vec<_>>(), [5, 4, 3]);
     assert_eq!(
-        (got[1].ins, got[1].rows, got[1].chain_ms),
+        (got[1].insert_day, got[1].rows, got[1].chain_ms),
         (i32::MIN, i64::MAX, i32::MAX)
     );
     assert_eq!(got[0].w, UNIX_EPOCH - Duration::from_secs(2_208_988_800));
@@ -678,7 +678,7 @@ async fn columns(db: &TempDb, relays: &[RelayId]) -> Vec<Option<Columns>> {
             db.postgres()
                 .query_opt(
                     "SELECT refused_until, refused_wait, socket, attempts, conns_day FROM relay_status \
-                     WHERE relay = $1",
+                     WHERE relay_url_id = $1",
                     &[&key],
                 )
                 .await
@@ -1046,7 +1046,7 @@ async fn day_counts(db: &TempDb, relay: RelayId) -> (i32, i32, serde_json::Value
         .postgres()
         .query_one(
             "SELECT day - DATE '1970-01-01', requests_day, coalesce(refusals_day, '{}'::jsonb)::text \
-             FROM relay_status WHERE relay = $1",
+             FROM relay_status WHERE relay_url_id = $1",
             &[&i32::try_from(relay.0).unwrap()],
         )
         .await
@@ -1389,7 +1389,7 @@ async fn rows_read(pg: &tokio_postgres::Client) -> [i64; 4] {
         .query_one(
             "SELECT r.seq_tup_read, r.idx_tup_fetch, s.seq_tup_read, s.idx_tup_fetch \
              FROM pg_stat_user_tables r, pg_stat_user_tables s \
-             WHERE r.relname = 'relay' AND s.relname = 'relay_status'",
+             WHERE r.relname = 'relay_url' AND s.relname = 'relay_status'",
             &[],
         )
         .await
@@ -1421,13 +1421,13 @@ async fn one_host_reads_its_own_rows() {
     // The statistics come when the test asks for them.
     pg.batch_execute(
         "ALTER TABLE host SET (autovacuum_enabled = false); \
-         ALTER TABLE relay SET (autovacuum_enabled = false); \
+         ALTER TABLE relay_url SET (autovacuum_enabled = false); \
          ALTER TABLE relay_status SET (autovacuum_enabled = false); \
          INSERT INTO host (name, network) SELECT 'h' || n || '.example.net', 'clearnet' FROM generate_series(1, 10000) n; \
-         INSERT INTO relay (url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
+         INSERT INTO relay_url (url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
            SELECT 'wss://' || h.name || '/' || n, 1, h.id, 'clearnet', 'active', now(), now(), 'seed' \
            FROM host h, generate_series(1, 2) n WHERE h.name LIKE 'h%.example.net'; \
-         INSERT INTO relay_status (relay, at, socket, attempts) SELECT id, now(), 'connected', 0 FROM relay",
+         INSERT INTO relay_status (relay_url_id, at, socket, attempts) SELECT id, now(), 'connected', 0 FROM relay_url",
     )
     .await
     .unwrap();
@@ -1435,7 +1435,7 @@ async fn one_host_reads_its_own_rows() {
     let until = at + Duration::from_secs(60);
     for statistics in [false, true] {
         if statistics {
-            pg.batch_execute("ANALYZE host, relay, relay_status")
+            pg.batch_execute("ANALYZE host, relay_url, relay_status")
                 .await
                 .unwrap();
         }

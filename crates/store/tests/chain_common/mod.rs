@@ -33,10 +33,10 @@ pub(crate) const W_MS: i64 = SEAL_MS - 300_000;
 
 /// The steps of the chain, in order, by the table each one inserts into; `batch` is the PostgreSQL transaction.
 pub(crate) const STEPS: [&str; 8] = [
-    "relays",
+    "relay_urls",
     "by_arrival",
     "events",
-    "presence_changes",
+    "copy_changes",
     "id_index",
     "tags",
     "readings",
@@ -258,7 +258,7 @@ pub(crate) async fn pg_count(db: &TempDb, sql: &str) -> i64 {
 pub(crate) async fn copies_without_event(db: &TempDb) -> u64 {
     ch_count(
         db,
-        "SELECT count() FROM presence_changes LEFT ANTI JOIN events USING id",
+        "SELECT count() FROM copy_changes LEFT ANTI JOIN events USING id",
     )
     .await
 }
@@ -269,10 +269,10 @@ pub(crate) async fn copies_without_event(db: &TempDb) -> u64 {
 pub(crate) async fn dump(db: &TempDb) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     for (table, columns) in [
-        ("relays", "* EXCEPT (discovered_at)"),
+        ("relay_urls", "* EXCEPT (discovered_at)"),
         ("by_arrival", "*"),
         ("events", "*"),
-        ("presence_changes", "*"),
+        ("copy_changes", "*"),
         ("id_index", "*"),
         ("tags", "*"),
         ("readings", "*"),
@@ -287,7 +287,7 @@ pub(crate) async fn dump(db: &TempDb) -> Vec<(String, Vec<u8>)> {
             .unwrap();
         out.push((table.to_owned(), text.to_vec()));
     }
-    let sql = "SELECT concat_ws(' ', epoch, writer, w, ins, rows) FROM batch ORDER BY epoch";
+    let sql = "SELECT concat_ws(' ', epoch, writer, w, insert_day, rows) FROM batch ORDER BY epoch";
     let rows = db.postgres().query(sql, &[]).await.unwrap();
     let batch: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
     out.push(("batch".to_owned(), batch.join("\n").into_bytes()));
@@ -592,11 +592,11 @@ pub(crate) async fn token(db: &TempDb) -> String {
         .get(0)
 }
 
-/// The user of the dictionary `canon` (docs/spec/security.md#secrets), which an installation has from its files, for the
+/// The user of the dictionary `relay_of_url_now` (docs/spec/security.md#secrets), which an installation has from its files, for the
 /// answers that read copies.
 pub(crate) async fn canon_loader(db: &TempDb) {
     let user = "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'";
-    let grant = format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name());
+    let grant = format!("GRANT SELECT ON {}.relay_of_url TO canon_loader", db.name());
     for sql in [user, &grant] {
         db.clickhouse().query_raw(sql).execute().await.unwrap();
     }
@@ -615,7 +615,7 @@ pub(crate) async fn locators(db: &TempDb) -> [Vec<u8>; 4] {
 
 /// 240,000 events of 5,000 authors in 12 months, the last of them the month of second 1,790,000,000, in one part a month.
 pub(crate) async fn a_year_of_others(db: &TempDb) {
-    let sql = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+    let sql = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                SELECT 1, SHA256(toString(number % 5000)), 1760000000 + number % 12 * 2678400, SHA256(toString(number)), \
                  toFixedString('', 64), [['t', 'other']], '', 0, 'full', 1 FROM numbers(240000)";
     db.clickhouse().query(sql).execute().await.unwrap();
@@ -667,7 +667,7 @@ pub(crate) fn small_events() -> Vec<Event> {
 /// 20 events of others beside `e` in the order of the key of `events`, each with more than 1 MB of tags.
 pub(crate) async fn large_neighbours(db: &TempDb, e: &Event) {
     let sql = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, insert_day) \
          SELECT {}, unhex('{}'), {} - 10 + number, toFixedString(unhex(hex(sipHash128(number))), 32), \
                 arrayMap(i -> ['p', lower(hex(sipHash128(number, i, 1))) || lower(hex(sipHash128(number, i, 2)))], \
                          range(16000)), 0, 'full', {SEAL_DAY} FROM numbers(20)",

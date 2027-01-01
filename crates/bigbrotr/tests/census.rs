@@ -148,16 +148,16 @@ where
 }
 
 /// Relays in every state and health, two candidates waiting and one expired: (state, relays), as
-/// `SELECT state, count(*) FROM relay GROUP BY 1` gives them, sorted. None is in the list of `env`.
+/// `SELECT state, count(*) FROM relay_url GROUP BY 1` gives them, sorted. None is in the list of `env`.
 async fn seed(db: &TempDb) -> Vec<(String, u64)> {
     db.postgres()
         .batch_execute(
             "INSERT INTO host (name, network) VALUES ('h.example.com', 'clearnet'); \
-             INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+             INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, discovered_at, \
                discovered_source) \
              SELECT 'wss://h.example.com/' || s || '/' || h || '/' || n, 1, (SELECT id FROM host), 'clearnet', s, h, \
                now(), now(), 'seed' \
-             FROM unnest(ARRAY['active', 'dormant', 'alias', 'blocked']) WITH ORDINALITY AS st(s, i), \
+             FROM unnest(ARRAY['active', 'dormant', 'alias', 'excluded']) WITH ORDINALITY AS st(s, i), \
                   unnest(ARRAY['up', 'down', 'unknown']) WITH ORDINALITY AS he(h, j), \
                   generate_series(1, (i + 2 * j)::integer % 4) AS n; \
              INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status) \
@@ -168,7 +168,7 @@ async fn seed(db: &TempDb) -> Vec<(String, u64)> {
         .unwrap();
     let mut counts: Vec<(String, u64)> = db
         .postgres()
-        .query("SELECT state, count(*) FROM relay GROUP BY 1", &[])
+        .query("SELECT state, count(*) FROM relay_url GROUP BY 1", &[])
         .await
         .unwrap()
         .iter()
@@ -402,7 +402,7 @@ mod cycle {
         assert_eq!(holder(&db).await, None);
         let relays: i64 = db
             .postgres()
-            .query_one("SELECT count(*) FROM relay", &[])
+            .query_one("SELECT count(*) FROM relay_url", &[])
             .await
             .unwrap()
             .get(0);
@@ -470,7 +470,7 @@ mod role_status {
         let (check, round) = (newest(check).await, newest(round).await);
         // no address answers here: 0 of them once a check has said so, and not known before
         let addresses = "SELECT if(count() > 0, toInt64(0), NULL) FROM checks \
-                         WHERE type = 'open' AND method < 128 AND status IN ('ok', 'fail')";
+                         WHERE type = 'open' AND written_by < 128 AND status IN ('ok', 'fail')";
         let addresses = newest(addresses).await;
         let relays = json!({"up": null, "down": null, "unknown": null, "refusing": null, "addresses": addresses,
                             "addresses_cdn": addresses});
@@ -588,7 +588,7 @@ mod status {
     // row, with the verdict `starting` in the first moments of an installation and with none after them; `ok` is false
     // with no census and true with the start of the holding session while one holds the lock; the same counts read as
     // the user `census`; the text has the lines of status census, one per label, in their order. Source of truth:
-    // `SELECT state, count(*) FROM relay GROUP BY 1` and `backend_start` of `pg_stat_activity`, run here; the labels of
+    // `SELECT state, count(*) FROM relay_url GROUP BY 1` and `backend_start` of `pg_stat_activity`, run here; the labels of
     // the example of docs/spec/census.md#reading; docs/spec/flow.md#who-watches.
     #[tokio::test]
     async fn census_part_document() {
@@ -675,7 +675,7 @@ mod status {
         let detail = shown(&["status", "census", "-v"]);
         drop(held);
         let short = [
-            "answer", "census", "registry", "active", "dormant", "blocked",
+            "answer", "census", "registry", "active", "dormant", "excluded",
         ];
         assert_eq!(labels(&text), [&short[..], &["more"]].concat(), "{text}");
         let more = [
@@ -771,7 +771,7 @@ mod status {
 
     /// Writes the change to `dormant` of `relay` at `at` for `reason`, after a change to `active` 20 days before it.
     async fn dormant(db: &TempDb, relay: u32, at: i64, reason: &str) {
-        let log = "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, reason) VALUES \
+        let log = "INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, reason) VALUES \
              ($1, $2, NULL, 'active', 'unknown', 'validated'), ($1, $3, 'active', 'dormant', 'down', $4)";
         let time = |ms: i64| UNIX_EPOCH + Duration::from_millis(ms.unsigned_abs());
         db.postgres()
@@ -870,7 +870,7 @@ mod status {
         let as_of = doc["as_of_ms"].as_i64().unwrap();
         let of = |words: &str| {
             format!(
-                "SELECT count(*) FROM relay r JOIN relay_status s ON s.relay = r.id WHERE r.state = 'active' \
+                "SELECT count(*) FROM relay_url r JOIN relay_status s ON s.relay_url_id = r.id WHERE r.state = 'active' \
                    AND s.refused_since {words} to_timestamp({}::float8 / 1000)",
                 as_of - 7 * DAY
             )
@@ -878,10 +878,10 @@ mod status {
         let (rounds, of_relays): (u64, u64) = db
             .clickhouse()
             .query(
-                "SELECT count(), uniqExact(relay) FROM checks \
-                 WHERE type = 'open' AND status = 'fail' AND toUnixTimestamp64Milli(at) >= ? AND relay <= 7 \
-                   AND ((relay, toStartOfFiveMinutes(at)) IN \
-                          (SELECT relay, toStartOfFiveMinutes(at) FROM checks WHERE type = 'live') \
+                "SELECT count(), uniqExact(relay_url_id) FROM checks \
+                 WHERE type = 'open' AND status = 'fail' AND toUnixTimestamp64Milli(at) >= ? AND relay_url_id <= 7 \
+                   AND ((relay_url_id, toStartOfFiveMinutes(at)) IN \
+                          (SELECT relay_url_id, toStartOfFiveMinutes(at) FROM checks WHERE type = 'live') \
                         OR (http_status = 503 AND host_sockets > 0))",
             )
             .bind(as_of - DAY)
@@ -1011,7 +1011,7 @@ mod health {
     // line. The role closes its own rounds on the wall clock, so ClickHouse refuses its `rounds` inserts
     // (REVOKE INSERT from `census`): it stores no round, at whatever time the test runs. Source of truth: the census
     // rows of docs/spec/flow.md#metrics; docs/spec/deploy.md#ready; docs/spec/census.md#scope (a listed URL enters
-    // `active` `unknown`); `SELECT state, count(*) FROM relay GROUP BY 1` before the role starts.
+    // `active` `unknown`); `SELECT state, count(*) FROM relay_url GROUP BY 1` before the role starts.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn metrics_and_ready_before_a_round() {
         let db = TempDb::new().await;
@@ -1404,7 +1404,7 @@ mod pace {
         db.postgres()
             .query_one(
                 "WITH h AS (INSERT INTO host (name, network) VALUES ($2, 'clearnet') RETURNING id) \
-                 INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+                 INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, discovered_at, \
                    discovered_source) \
                  SELECT $1, 1, h.id, 'clearnet', 'active', 'unknown', now(), now(), 'seed' FROM h RETURNING id",
                 &[&url, &host],
@@ -1479,8 +1479,8 @@ async fn round_paced() {
 async fn counted(db: &TempDb, ids: &[i32]) -> Vec<(i32, Option<i64>, i64)> {
     db.postgres()
         .query(
-            "SELECT relay, (extract(epoch FROM conns_full) * 1000)::bigint, conns_day::bigint \
-             FROM relay_status WHERE relay = ANY($1) ORDER BY relay",
+            "SELECT relay_url_id, (extract(epoch FROM conns_full) * 1000)::bigint, conns_day::bigint \
+             FROM relay_status WHERE relay_url_id = ANY($1) ORDER BY relay_url_id",
             &[&ids],
         )
         .await
@@ -1690,8 +1690,8 @@ async fn role_paced_and_seeded() {
         db.postgres()
             .query(
                 "SELECT r.url, r.state || ' ' || r.health || ' ' || r.discovered_source, \
-                   (SELECT count(*) FROM relay_state_log l WHERE l.relay = r.id AND l.reason = 'validated') \
-                 FROM relay r ORDER BY r.url",
+                   (SELECT count(*) FROM relay_state_log l WHERE l.relay_url_id = r.id AND l.reason = 'validated') \
+                 FROM relay_url r ORDER BY r.url",
                 &[],
             )
             .await
@@ -1724,7 +1724,7 @@ async fn role_paced_and_seeded() {
         let checks: i64 = db
             .postgres()
             .query_one(
-                "SELECT coalesce(sum(s.conns_day), 0)::bigint FROM relay_status s JOIN relay r ON r.id = s.relay \
+                "SELECT coalesce(sum(s.conns_day), 0)::bigint FROM relay_status s JOIN relay_url r ON r.id = s.relay_url_id \
                  WHERE r.url = $1",
                 &[&canonical(i)],
             )
@@ -1831,7 +1831,7 @@ async fn secrets_not_logged() {
         db.postgres()
             .execute(
                 "WITH h AS (INSERT INTO host (name, network) VALUES ($1, 'clearnet') RETURNING id) \
-                 INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+                 INSERT INTO relay_url (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
                    discovered_source) OVERRIDING SYSTEM VALUE \
                  SELECT $2, $3, 1, h.id, 'clearnet', 'active', 'up', now(), now(), 'seed' FROM h",
                 &[&url.host(), &id.cast_signed(), &url.as_str()],

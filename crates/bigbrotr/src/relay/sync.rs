@@ -192,7 +192,7 @@ impl Known {
         if self.state != RelayState::Active {
             let state = word(&self.state);
             let fix = match self.state {
-                RelayState::Blocked => command("unblock"),
+                RelayState::Excluded => command("unblock"),
                 _ => command("show"),
             };
             return Err(Failure::usage(

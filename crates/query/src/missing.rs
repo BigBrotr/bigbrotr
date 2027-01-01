@@ -55,12 +55,16 @@ pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
         (MissingWord::NotCollected, _) => (
             match (here.scope, here.relays) {
                 (CollectionOf::List, Some(1)) => {
-                    "they are outside the 1 relay and the kinds that this installation collects".to_owned()
+                    "they are outside the 1 relay and the kinds that this installation collects"
+                        .to_owned()
                 }
                 (CollectionOf::List, Some(n)) => {
-                    format!("they are outside the {n} relays and the kinds that this installation collects")
+                    format!(
+                        "they are outside the {n} relays and the kinds that this installation collects"
+                    )
                 }
-                _ => "the configuration skips the kind, or collect does not read the relay".to_owned(),
+                _ => "the configuration skips the kind, or collect does not read the relay"
+                    .to_owned(),
             },
             None,
         ),
@@ -96,20 +100,16 @@ pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
             "only the last count is kept: ask without as_of".to_owned(),
             None,
         ),
-        (MissingWord::OverBudget, _) => {
-            ("a shorter period or a smaller filter is read".to_owned(), None)
-        }
+        (MissingWord::OverBudget, _) => (
+            "a shorter period or a smaller filter is read".to_owned(),
+            None,
+        ),
         (MissingWord::NotRead, _) => (
             "the database did not answer in time: load the page again".to_owned(),
             None,
         ),
         (MissingWord::NoLogin, _) => (
             "no password file of a ClickHouse user is here".to_owned(),
-            None,
-        ),
-        (MissingWord::RestrictedKind, _) => (
-            "events of these kinds (private messages and the data of applications) are shown only with a token"
-                .to_owned(),
             None,
         ),
         (MissingWord::NotScanned, _) => (

@@ -169,14 +169,14 @@ async fn statement_in_jobs_workload() {
         ..job(&db)
     };
     let session = Session::open(job).await.unwrap();
-    let sql = "INSERT INTO relays SELECT * FROM relays WHERE id = {relay:UInt32}";
+    let sql = "INSERT INTO relay_urls SELECT * FROM relay_urls WHERE id = {relay:UInt32}";
     let relay = [("relay", 1.into())];
     let block = run::statement(job, &session, sql, &relay, "relay_day");
     with_go_ahead(&pg, block).await.unwrap();
     let logged: Vec<(String, String, String)> = db
         .query_log(
             "SELECT query_id, Settings['workload'], Settings['max_memory_usage'] FROM system.query_log \
-             WHERE type = 'QueryFinish' AND current_database = ? AND startsWith(query, 'INSERT INTO relays SELECT')",
+             WHERE type = 'QueryFinish' AND current_database = ? AND startsWith(query, 'INSERT INTO relay_urls SELECT')",
             1,
         )
         .await;
@@ -587,16 +587,16 @@ async fn counts_split_wide_hours() {
     // event at the last second that a relay can send. Outside the count: an insert day before and one after.
     let changes = |day: u16, first: u64, step: u64, n: u64| {
         format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, insert_day, kind) \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, insert_day, kind) \
              SELECT {first} + number * {step}, reinterpretAsFixedString(toUInt256(number + {first} * 1000)), 1, 'live', \
              {day}, 1 FROM numbers({n})"
         )
     };
-    let events = |ins: u16, first: u64, n: u64| {
+    let events = |insert_day: u16, first: u64, n: u64| {
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, ins, content_len, level) \
+            "INSERT INTO events (kind, pubkey, created_at, id, insert_day, content_len, level) \
              SELECT 1, toFixedString('a', 32), {first} + number, \
-             reinterpretAsFixedString(toUInt256(number + {ins})), {ins}, 0, 'meta' FROM numbers({n})"
+             reinterpretAsFixedString(toUInt256(number + {insert_day})), {insert_day}, 0, 'meta' FROM numbers({n})"
         )
     };
     for sql in [
@@ -612,7 +612,7 @@ async fn counts_split_wide_hours() {
         exec(&db, &sql).await;
     }
     let job = job(&db);
-    let both = [("presence_changes", 1), ("events", 1)];
+    let both = [("copy_changes", 1), ("events", 1)];
     let counts = run::count(job, &both, (20_001, 20_001), 0..=u64::MAX, 10);
     let counts = with_go_ahead(&pg, counts).await.unwrap();
     let last_hour = u64::MAX - u64::MAX % 3600;
@@ -626,8 +626,8 @@ async fn counts_split_wide_hours() {
         let n: u64 = db
             .clickhouse()
             .query(
-                "SELECT count() FROM (SELECT created_at FROM presence_changes WHERE insert_day = 20001 \
-                 UNION ALL SELECT created_at FROM events WHERE ins = 20001) WHERE created_at BETWEEN ? AND ?",
+                "SELECT count() FROM (SELECT created_at FROM copy_changes WHERE insert_day = 20001 \
+                 UNION ALL SELECT created_at FROM events WHERE insert_day = 20001) WHERE created_at BETWEEN ? AND ?",
             )
             .bind(s.a)
             .bind(s.b)
@@ -643,7 +643,7 @@ async fn counts_split_wide_hours() {
     assert_eq!(inside.iter().sum::<u64>(), 34, "{inside:?}");
 
     // A row of a table can be more than one of K.
-    let weighed = [("presence_changes", 1), ("events", 3)];
+    let weighed = [("copy_changes", 1), ("events", 3)];
     let counts = run::count(job, &weighed, (20_001, 20_001), 0..=u64::MAX, 100);
     let counts = with_go_ahead(&pg, counts).await.unwrap();
     assert_eq!(counts.hours, BTreeMap::from([(HOUR, 39), (last_hour, 3)]));
@@ -716,8 +716,8 @@ async fn place_is_one_statement() {
     let store = db.store();
     // An insert day. A `<table>_next` of an earlier definition is in the way.
     for sql in [
-        "CREATE TABLE day (month UInt32, k String, n UInt64, ins UInt16) \
-         ENGINE = ReplacingMergeTree ORDER BY (month, k, ins) SETTINGS storage_policy = 'derived'",
+        "CREATE TABLE day (month UInt32, k String, n UInt64, insert_day UInt16) \
+         ENGINE = ReplacingMergeTree ORDER BY (month, k, insert_day) SETTINGS storage_policy = 'derived'",
         "INSERT INTO day VALUES (202601, 'a', 1, 1)",
         "CREATE TABLE day_next (old String) ENGINE = MergeTree ORDER BY old",
         "INSERT INTO day_next VALUES ('left')",

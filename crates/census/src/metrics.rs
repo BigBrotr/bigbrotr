@@ -34,7 +34,7 @@ impl RelaysLabel {
             RelayState::Active => "active",
             RelayState::Dormant => "dormant",
             RelayState::Alias => "alias",
-            RelayState::Blocked => "blocked",
+            RelayState::Excluded => "excluded",
         };
         let health = match health {
             Health::Up => "up",
@@ -72,7 +72,7 @@ const STATES: [RelayState; 4] = [
     RelayState::Active,
     RelayState::Dormant,
     RelayState::Alias,
-    RelayState::Blocked,
+    RelayState::Excluded,
 ];
 const HEALTHS: [Health; 3] = [Health::Up, Health::Down, Health::Unknown];
 

@@ -100,7 +100,7 @@ async fn relay(db: &TempDb, url: &str, state: &str, health: &str) -> RelayId {
     .unwrap();
     let id: i32 = pg
         .query_one(
-            "INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+            "INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, discovered_at, \
                discovered_source) \
              VALUES ($1, 1, (SELECT id FROM host WHERE name = $2), 'clearnet', $3, $4, now(), now(), 'seed') \
              RETURNING id",
@@ -130,7 +130,7 @@ fn kinds(rows: &[&CheckRow]) -> Vec<(CheckKind, CheckStatus, Option<CheckReason>
 async fn refused_until(db: &TempDb, relay: RelayId) -> Option<SystemTime> {
     db.postgres()
         .query_one(
-            "SELECT refused_until FROM relay_status WHERE relay = $1",
+            "SELECT refused_until FROM relay_status WHERE relay_url_id = $1",
             &[&i32::try_from(relay.0).unwrap()],
         )
         .await
@@ -474,7 +474,7 @@ mod counters {
         let row = db
             .postgres()
             .query_one(
-                "SELECT requests_day, refusals_day::text FROM relay_status WHERE relay = $1",
+                "SELECT requests_day, refusals_day::text FROM relay_status WHERE relay_url_id = $1",
                 &[&i32::try_from(relay.0).unwrap()],
             )
             .await
@@ -606,7 +606,7 @@ mod counters {
                 .postgres()
                 .query_one(
                     "SELECT s.conns_day, s.conns_full > $2, h.conns_full > $2 FROM relay_status s \
-                     JOIN relay r ON r.id = s.relay JOIN host h ON h.id = r.host WHERE r.id = $1",
+                     JOIN relay_url r ON r.id = s.relay_url_id JOIN host h ON h.id = r.host WHERE r.id = $1",
                     &[&i32::try_from(id.0).unwrap(), &at(clock.now())],
                 )
                 .await
@@ -672,7 +672,7 @@ mod cadence {
     async fn health(db: &TempDb, relay: RelayId, health: &str) {
         db.postgres()
             .execute(
-                "UPDATE relay SET health = $2 WHERE id = $1",
+                "UPDATE relay_url SET health = $2 WHERE id = $1",
                 &[&i32::try_from(relay.0).unwrap(), &health],
             )
             .await
@@ -825,7 +825,7 @@ mod cadence {
         // The pause of the host, as a refusal of collect writes it: until T0 + 10 min.
         db.postgres()
             .execute(
-                "INSERT INTO relay_status (relay, at, socket, attempts, refused_until, refused_wait) \
+                "INSERT INTO relay_status (relay_url_id, at, socket, attempts, refused_until, refused_wait) \
                  VALUES ($1, $2, 'probe', 0, $3, 600)",
                 &[&i32::try_from(id.0).unwrap(), &at(T0), &at(T0 + 2 * SLICE)],
             )
@@ -892,7 +892,7 @@ mod cadence {
         let pg = db.postgres();
         for id in &ids {
             pg.execute(
-                "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason, round)                  VALUES ($1, $2, 'active', 'active', 'down', 'failed', 'round', 3)",
+                "INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, round_outcome, reason, round)                  VALUES ($1, $2, 'active', 'active', 'down', 'failed', 'round', 3)",
                 &[&i32::try_from(id.0).unwrap(), &at(T0)],
             )
             .await
@@ -900,7 +900,7 @@ mod cadence {
         }
         for (read, socket) in [(ids[1], "backoff"), (ids[2], "spent")] {
             pg.execute(
-                "INSERT INTO relay_status (relay, at, socket, attempts) VALUES ($1, now(), $2, 1)",
+                "INSERT INTO relay_status (relay_url_id, at, socket, attempts) VALUES ($1, now(), $2, 1)",
                 &[&i32::try_from(read.0).unwrap(), &socket],
             )
             .await
@@ -1094,8 +1094,8 @@ mod host {
         let rows: Vec<(u32, i64, bool)> = db
             .clickhouse()
             .query(
-                "SELECT relay, toUnixTimestamp64Milli(at), type = 'open' FROM checks \
-                 WHERE type IN ('open', 'nip11') AND status != 'skip' AND method < 128 AND relay != 0 ORDER BY at, relay",
+                "SELECT relay_url_id, toUnixTimestamp64Milli(at), type = 'open' FROM checks \
+                 WHERE type IN ('open', 'nip11') AND status != 'skip' AND written_by < 128 AND relay_url_id != 0 ORDER BY at, relay_url_id",
             )
             .fetch_all()
             .await
@@ -1208,7 +1208,7 @@ async fn spread_inside_round() {
         .execute(
             "WITH h AS (INSERT INTO host (name, network) SELECT 'p' || id || '.test', 'clearnet' \
                         FROM unnest($1::int[]) AS id RETURNING id, name) \
-             INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+             INSERT INTO relay_url (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
                discovered_source) OVERRIDING SYSTEM VALUE \
              SELECT r, 'ws://p' || r || '.test:' || $2, 1, h.id, 'clearnet', 'active', 'up', now(), now(), 'seed' \
              FROM unnest($1::int[]) AS r JOIN h ON h.name = 'p' || r || '.test'",
@@ -1492,7 +1492,7 @@ mod scope {
         }
         db.postgres()
             .execute(
-                "UPDATE relay SET recheck_at = $1 WHERE id = $2",
+                "UPDATE relay_url SET recheck_at = $1 WHERE id = $2",
                 &[&at(T0 + 10 * MIN), &i32::try_from(ids[2].0).unwrap()],
             )
             .await
@@ -1522,8 +1522,8 @@ mod scope {
         let rows: Vec<(u32, u64, u64)> = db
             .clickhouse()
             .query(
-                "SELECT relay, countIf(type = 'open'), countIf(type = 'read') FROM checks WHERE method < 128 \
-                 GROUP BY relay",
+                "SELECT relay_url_id, countIf(type = 'open'), countIf(type = 'read') FROM checks WHERE written_by < 128 \
+                 GROUP BY relay_url_id",
             )
             .fetch_all()
             .await
@@ -2198,10 +2198,10 @@ mod line {
     #[tokio::test]
     async fn by_hand_in_any_state_and_in_the_budget() {
         let w = Many::new(1, false).await;
-        let id = w.relay(0, "blocked", "unknown").await;
+        let id = w.relay(0, "excluded", "unknown").await;
         let coordination = Coordination::connect(&w.db.postgres_url()).await.unwrap();
         coordination.count_connection(id, at(T0)).await.unwrap();
-        let host = "SELECT host FROM relay";
+        let host = "SELECT host FROM relay_url";
         let host = w.db.postgres().query_one(host, &[]).await.unwrap();
         let host: i32 = host.get(0);
         let named = |url: &str, counts| Named {
@@ -2432,7 +2432,7 @@ mod line {
         }
         let pg = w.db.postgres();
         pg.execute(
-            "UPDATE relay SET recheck_at = $1 WHERE state = 'dormant'",
+            "UPDATE relay_url SET recheck_at = $1 WHERE state = 'dormant'",
             &[&at(T0)],
         )
         .await
@@ -2444,7 +2444,7 @@ mod line {
                 *opens.entry(relay).or_default() += 1;
                 // As the end of a round writes it (`cycle::close`).
                 pg.execute(
-                    "UPDATE relay SET recheck_at = $2 WHERE id = $1 AND state = 'dormant'",
+                    "UPDATE relay_url SET recheck_at = $2 WHERE id = $1 AND state = 'dormant'",
                     &[&relay.cast_signed(), &at(at_ms + 24 * HOUR)],
                 )
                 .await
@@ -2514,11 +2514,11 @@ mod line {
         let down = RelayId(order[0]);
         let pg = w.db.postgres();
         let id = i32::try_from(down.0).unwrap();
-        pg.execute("UPDATE relay SET health = 'down' WHERE id = $1", &[&id])
+        pg.execute("UPDATE relay_url SET health = 'down' WHERE id = $1", &[&id])
             .await
             .unwrap();
         pg.execute(
-            "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason, round) \
+            "INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, round_outcome, reason, round) \
              VALUES ($1, $2, 'active', 'active', 'down', 'failed', 'round', 3)",
             &[&id, &at(T0 - 48 * HOUR)],
         )

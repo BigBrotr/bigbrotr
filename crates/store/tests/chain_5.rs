@@ -152,7 +152,7 @@ mod chain {
     async fn has_copy(db: &TempDb, e: &Event, relay: RelayId) -> bool {
         let id = hex::encode(e.id.0);
         let sql = format!(
-            "SELECT count() FROM presence_changes WHERE id = unhex('{id}') AND relay = {}",
+            "SELECT count() FROM copy_changes WHERE id = unhex('{id}') AND relay_url_id = {}",
             relay.0
         );
         ch_count(db, &sql).await > 0
@@ -160,14 +160,14 @@ mod chain {
 
     /// The readings of `relay`.
     async fn readings(db: &TempDb, relay: RelayId) -> u64 {
-        let sql = "SELECT count() FROM readings FINAL WHERE relay = ";
+        let sql = "SELECT count() FROM readings FINAL WHERE relay_url_id = ";
         ch_count(db, &format!("{sql}{}", relay.0)).await
     }
 
     async fn events_without_copy(db: &TempDb) -> u64 {
         ch_count(
             db,
-            "SELECT count() FROM events LEFT ANTI JOIN presence_changes USING id",
+            "SELECT count() FROM events LEFT ANTI JOIN copy_changes USING id",
         )
         .await
     }
@@ -437,7 +437,7 @@ mod chain {
         let mut cases = Vec::new();
         for lane in Lane::ALL {
             cases.extend(
-                ["relays", "presence_changes", "readings", "batch"].map(|s| (lane, false, s)),
+                ["relay_urls", "copy_changes", "readings", "batch"].map(|s| (lane, false, s)),
             );
             cases.extend(STEPS.map(|step| (lane, true, step)));
         }
@@ -715,7 +715,7 @@ mod chain {
                 .map(|r| (r.get(0), r.get(1), r.get(2)))
                 .collect()
         };
-        let copies = "SELECT uniqExact(id, relay) FROM presence_changes";
+        let copies = "SELECT uniqExact(id, relay_url_id) FROM copy_changes";
         let of = |n: usize| u64::try_from(n).unwrap();
 
         db.postgres()
@@ -750,12 +750,12 @@ mod chain {
         assert_eq!(rows().await, []);
         assert_eq!(ch_count(&db, copies).await, of(2 * EVENTS * RELAYS));
 
-        refuse(&db, "presence_changes").await;
+        refuse(&db, "copy_changes").await;
         let events = &events[2 * EVENTS..];
         serve(&both, Lane::Live, events);
-        both.fails(Lane::Live, "presence_changes").await;
+        both.fails(Lane::Live, "copy_changes").await;
         both.kill().await;
-        allow(&db, "presence_changes").await;
+        allow(&db, "copy_changes").await;
         let (part, all) = (
             i64::try_from(PART).unwrap(),
             i64::try_from(EVENTS * RELAYS).unwrap(),
@@ -842,7 +842,7 @@ mod chain {
             }
             let n = i32::try_from(ROWS).unwrap();
             let journal =
-                "INSERT INTO epoch_journal (epoch, ins, n, rows) VALUES (4, 20796, $1, $2)";
+                "INSERT INTO epoch_journal (epoch, insert_day, n, rows) VALUES (4, 20796, $1, $2)";
             db.postgres()
                 .execute(journal, &[&n, &entries])
                 .await
@@ -857,7 +857,7 @@ mod chain {
             let insert = tokio::spawn(async move {
                 // One part per block of 100 rows, one block each 0.3 s: rows land while it runs.
                 ch.query(&format!(
-                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
                      SELECT 1, SHA256('author'), 1700000000 + number, SHA256(toString(number)), \
                      toFixedString('', 64), [], '', 0, 'meta', 20796 FROM numbers({ROWS}) \
                      WHERE sleepEachRow(0.003) = 0 \
@@ -904,7 +904,7 @@ mod chain {
             }
             both.epoch(Lane::Live).await;
 
-            let refused = if landed { "presence_changes" } else { "events" };
+            let refused = if landed { "copy_changes" } else { "events" };
             refuse(&db, refused).await;
             for e in &events {
                 let permit = permit_of(Lane::Live);
@@ -1039,9 +1039,9 @@ mod one_sync {
     const EPOCHS: &str = "SELECT count(DISTINCT epoch) FROM live_journal";
     const BATCHES: &str = "SELECT count(*) FROM batch";
     const TABLES: [&str; 10] = [
-        "relays",
+        "relay_urls",
         "events",
-        "presence_changes",
+        "copy_changes",
         "readings",
         "id_index",
         "tags",
@@ -1113,7 +1113,7 @@ mod one_sync {
         let mut out = Vec::new();
         for table in TABLES {
             let columns = match table {
-                "relays" => "* EXCEPT (discovered_at)",
+                "relay_urls" => "* EXCEPT (discovered_at)",
                 "by_arrival" => "DISTINCT * EXCEPT (epoch)",
                 _ => "*",
             };
@@ -1277,7 +1277,7 @@ mod one_sync {
             db.writer().await.complete_journal().await.unwrap();
             assert_eq!(ch_count(&db, "SELECT count() FROM events FINAL").await, 20);
             // The copies, and the one that a reading found gone.
-            let changes = "SELECT count() FROM presence_changes FINAL";
+            let changes = "SELECT count() FROM copy_changes FINAL";
             assert_eq!(ch_count(&db, changes).await, 41);
             assert_eq!(
                 ch_count(&db, "SELECT count() FROM id_index FINAL").await,
@@ -1293,11 +1293,11 @@ mod one_sync {
 
     /// The tables that a start of collect trusts, or writes again from the journal of history.
     const TRUSTED: [&str; 6] = [
-        "relays",
+        "relay_urls",
         "hosts",
         "events",
         "by_arrival",
-        "presence_changes",
+        "copy_changes",
         "readings",
     ];
 
@@ -1387,7 +1387,7 @@ mod one_sync {
                 };
                 // The first call stands before every copy, and the second one before every reading.
                 let is_later = match *table {
-                    "presence_changes" => call < 2,
+                    "copy_changes" => call < 2,
                     "readings" => call < 3,
                     _ => false,
                 };
@@ -1405,7 +1405,7 @@ mod one_sync {
         }
     }
 
-    // Property: each start writes the rows of `readings` and `presence_changes` that no merge has taken once more, however many
+    // Property: each start writes the rows of `readings` and `copy_changes` that no merge has taken once more, however many
     // copies are there, so the rows never double; a merge ends that, and the starts after it write nothing and make no
     // call. Source of truth: the parts and the rows of the two tables after each start.
     #[tokio::test]
@@ -1418,7 +1418,7 @@ mod one_sync {
         testkit::commit(&mut bulk, &mut epoch).await.unwrap();
         let counts = async || {
             let mut counts = Vec::new();
-            for table in ["readings", "presence_changes"] {
+            for table in ["readings", "copy_changes"] {
                 let of = parts(&db).await.iter().filter(|(t, _)| t == table).count();
                 let rows = format!("SELECT count() FROM {table}");
                 counts.push((of, ch_count(&db, &rows).await));
@@ -1437,7 +1437,7 @@ mod one_sync {
             assert_eq!(counts().await, [(parts, 3 * start), (parts, 21 * start)]);
         }
 
-        for table in ["readings", "presence_changes"] {
+        for table in ["readings", "copy_changes"] {
             let sql = format!("SYSTEM START MERGES {}.{table}", db.name());
             db.clickhouse().query(&sql).execute().await.unwrap();
             let sql = format!("OPTIMIZE TABLE {table} FINAL");
@@ -1709,7 +1709,7 @@ mod one_sync {
         };
         assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
         let later = format!(
-            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+            "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) \
              VALUES ({SEAL_MS} + 60000, 'import:1', now(), 20796, 1, 1)"
         );
         db.postgres().batch_execute(&later).await.unwrap();
@@ -1855,12 +1855,12 @@ mod one_sync {
         assert_eq!(pg_count(&db, EPOCHS).await, 1);
         whole_journal(db.store()).await.unwrap();
         let freed = "ALTER TABLE live_journal RENAME TO kept; CREATE SEQUENCE asked; CREATE VIEW live_journal AS \
-                     SELECT epoch, part, parts, ins, acked, whole FROM kept UNION ALL \
+                     SELECT epoch, part, parts, insert_day, acked, whole FROM kept UNION ALL \
                      SELECT 6, 0, 1, 20796, true, 'x'::bytea WHERE nextval('asked') = 1";
         db.postgres().batch_execute(freed).await.unwrap();
         whole_journal(db.store()).await.unwrap();
         assert!(pg_count(&db, "SELECT last_value FROM asked").await > 1);
-        let other = "INSERT INTO kept (epoch, part, parts, ins, acked, whole) VALUES (7, 0, 1, 20796, true, 'x')";
+        let other = "INSERT INTO kept (epoch, part, parts, insert_day, acked, whole) VALUES (7, 0, 1, 20796, true, 'x')";
         db.postgres().batch_execute(other).await.unwrap();
         match whole_journal(db.store()).await.unwrap_err() {
             Error::MigrateRefused { reason, fix } => {
@@ -1992,7 +1992,7 @@ mod one_sync {
         disk.answers(Err("a test disk that fails"));
         testkit::commit(&mut bulk, &mut epoch).await.unwrap_err();
         drop(bulk);
-        let copies = "SELECT count() FROM presence_changes FINAL";
+        let copies = "SELECT count() FROM copy_changes FINAL";
         assert_eq!(ch_count(&db, copies).await, 0);
         let mut next = db.writers().await.live;
         let calls = disk.calls();
@@ -2029,7 +2029,7 @@ mod one_sync {
                 for table in [
                     "events",
                     "by_arrival",
-                    "presence_changes",
+                    "copy_changes",
                     "id_index",
                     "readings",
                 ] {
@@ -2063,7 +2063,7 @@ mod one_sync {
             }
             let mut next = db.writers().await.live;
             next.complete_journal().await.unwrap();
-            let gone = "SELECT count() FROM presence_changes FINAL WHERE seq = 1";
+            let gone = "SELECT count() FROM copy_changes FINAL WHERE change_number = 1";
             assert_eq!(ch_count(&db, gone).await, u64::from(cut == 3), "{cut}");
             let taken = taken_for_stored(&db, &events, relays[0]).await;
             assert_eq!(taken, (20, 0), "{cut}");
@@ -2081,7 +2081,7 @@ mod one_sync {
         let ch = db.clickhouse().clone();
         let run = async |sql: &str| ch.query(sql).execute().await.unwrap();
         run(
-            "ALTER TABLE presence_changes MODIFY SETTING old_parts_lifetime = 1, cleanup_delay_period = 1, \
+            "ALTER TABLE copy_changes MODIFY SETTING old_parts_lifetime = 1, cleanup_delay_period = 1, \
              cleanup_delay_period_random_add = 0, cleanup_thread_preferred_points_per_iteration = 0",
         )
         .await;
@@ -2103,15 +2103,11 @@ mod one_sync {
         prune::before(db.store(), month, History::LiveOnly, Some("2023-12"), false)
             .await
             .unwrap();
-        let left = "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'presence_changes'";
+        let left = "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'copy_changes'";
         while ch_count(&db, left).await > 0 {}
-        run("DETACH TABLE presence_changes").await;
-        run("ATTACH TABLE presence_changes").await;
-        run(&format!(
-            "SYSTEM STOP MERGES {}.presence_changes",
-            db.name()
-        ))
-        .await;
+        run("DETACH TABLE copy_changes").await;
+        run("ATTACH TABLE copy_changes").await;
+        run(&format!("SYSTEM STOP MERGES {}.copy_changes", db.name())).await;
 
         // The call after the copies fails, the one before them does not.
         let calls = AtomicU32::new(0);
@@ -2124,7 +2120,7 @@ mod one_sync {
         testkit::commit(&mut bulk, &mut epoch).await.unwrap_err();
         drop(bulk);
         // No journal has it: only the parts in doubt give it again.
-        let gone = "SELECT count() FROM presence_changes WHERE seq = 1";
+        let gone = "SELECT count() FROM copy_changes WHERE change_number = 1";
         assert_eq!(ch_count(&db, gone).await, 1);
         db.sync_with(|| Ok(()));
         db.writers().await.live.complete_journal().await.unwrap();

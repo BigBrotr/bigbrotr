@@ -305,8 +305,8 @@ async fn sample_judges_the_kept_copy() {
         .await
         .unwrap();
     through_chain(&db, &events).await;
-    let copy = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-                SELECT kind, pubkey, created_at, id, toFixedString(repeat('\\0', 64), 64), [], '', content_len, 'lean', ins \
+    let copy = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+                SELECT kind, pubkey, created_at, id, toFixedString(repeat('\\0', 64), 64), [], '', content_len, 'lean', insert_day \
                 FROM events FINAL";
     db.clickhouse().query(copy).execute().await.unwrap();
     assert_eq!(nostr_rejects(&db).await, BTreeSet::new());
@@ -400,7 +400,7 @@ async fn insert(db: &TempDb, from: u64, count: u64, content: u64, level: &str) {
 /// The statement of `insert`, with its values in the text.
 fn insert_sql(from: u64, count: u64, content: u64, level: &str) -> String {
     format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
          SELECT 30023, SHA256(toString(number % 8)), 1796000000 + number, SHA256(toString(number)), \
          toFixedString(repeat('\\0', 64), 64), [], repeat('x', {content}), {content}, {level}, 0 \
          FROM numbers({from}, {count}) SETTINGS max_block_size = 16"
@@ -784,7 +784,7 @@ async fn plant(db: &TempDb, id: &[u8; 32], set: &[(&str, &str)]) {
         "content",
         "content_len",
         "level",
-        "ins",
+        "insert_day",
     ];
     let values: Vec<String> = columns
         .iter()

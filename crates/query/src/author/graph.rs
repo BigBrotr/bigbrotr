@@ -189,13 +189,13 @@ impl Author<'_> {
     /// view `named_at`, which reads the lists of every author, for the authors who ever named the key.
     fn naming(&self, kind: u16, cut: u16) -> String {
         format!(
-            "WITH f AS (SELECT author, t_from, t_to, list FROM bigbrotr.list_span FINAL \
+            "WITH f AS (SELECT author, valid_from, valid_to, list FROM bigbrotr.list_span FINAL \
                         WHERE kind = {kind} AND target = {key}) \
              SELECT count() FROM f \
-             INNER JOIN (SELECT author, list, t_from, t_to, known FROM {lists} \
+             INNER JOIN (SELECT author, list, valid_from, valid_to, known FROM {lists} \
                          WHERE author IN (SELECT author FROM f)) AS w ON w.author = f.author \
              WHERE w.known = 1 \
-               AND if(w.t_to > w.t_from, f.t_from <= w.t_from AND w.t_from < f.t_to, f.list = w.list)",
+               AND if(w.valid_to > w.valid_from, f.valid_from <= w.valid_from AND w.valid_from < f.valid_to, f.list = w.list)",
             key = self.key,
             lists = view(
                 "lists_at",
@@ -226,14 +226,14 @@ impl Author<'_> {
                     // The current lists: the open rows of the key, and no list of another author.
                     format!(
                         "assumeNotNull((SELECT count() FROM bigbrotr.list_span FINAL \
-                                        WHERE kind = {FOLLOWS} AND target = {key} AND t_to = {NONE}))"
+                                        WHERE kind = {FOLLOWS} AND target = {key} AND valid_to = {NONE}))"
                     )
                 };
                 let sql = format!(
                     "SELECT toUInt64({followers}) AS followers, if(count() = 0, {NONE}, min(t.first_ca)) AS first_ca, \
                             sum(t.posts) AS posts, sum(t.replies) AS replies, sum(t.reactions_recd) AS reactions_recd, \
                             sum(t.reports_recd) AS reports_recd, sum(t.reports_sent) AS reports_sent \
-                     FROM bigbrotr.author_counts AS t FINAL WHERE t.pubkey = {key} AND t.ins <= {cut}"
+                     FROM bigbrotr.author_counts AS t FINAL WHERE t.pubkey = {key} AND t.insert_day <= {cut}"
                 );
                 let rows: Vec<Counted> =
                     self.q.read(&sql, "counts of the author", self.rest).await?;
@@ -309,16 +309,16 @@ impl Author<'_> {
         let (t0, t1) = (end(since), end(day));
         // The authors with a change in the window alone: their lists are found by the key of the table.
         let sql = format!(
-            "WITH s AS (SELECT author, t_from, t_to FROM bigbrotr.list_span FINAL \
-                        WHERE kind = {FOLLOWS} AND target = {key} AND t_from < t_to \
-                          AND (t_from >= {t0} AND t_from < {t1} OR t_to >= {t0} AND t_to < {t1})), \
-                  v AS (SELECT author, t_from, t_to FROM bigbrotr.list_span FINAL \
-                        WHERE kind = {FOLLOWS} AND target = toFixedString('', 32) AND t_from < t_to AND tags_known = 1 \
+            "WITH s AS (SELECT author, valid_from, valid_to FROM bigbrotr.list_span FINAL \
+                        WHERE kind = {FOLLOWS} AND target = {key} AND valid_from < valid_to \
+                          AND (valid_from >= {t0} AND valid_from < {t1} OR valid_to >= {t0} AND valid_to < {t1})), \
+                  v AS (SELECT author, valid_from, valid_to FROM bigbrotr.list_span FINAL \
+                        WHERE kind = {FOLLOWS} AND target = toFixedString('', 32) AND valid_from < valid_to AND tags_known = 1 \
                           AND author IN (SELECT author FROM s)) \
-             SELECT assumeNotNull((SELECT count() FROM s WHERE t_from >= {t0} AND t_from < {t1} \
-                                     AND (author, t_from) IN (SELECT author, t_to FROM v))), \
-                    assumeNotNull((SELECT count() FROM s WHERE t_to >= {t0} AND t_to < {t1} \
-                                     AND (author, t_to) IN (SELECT author, t_from FROM v)))",
+             SELECT assumeNotNull((SELECT count() FROM s WHERE valid_from >= {t0} AND valid_from < {t1} \
+                                     AND (author, valid_from) IN (SELECT author, valid_to FROM v))), \
+                    assumeNotNull((SELECT count() FROM s WHERE valid_to >= {t0} AND valid_to < {t1} \
+                                     AND (author, valid_to) IN (SELECT author, valid_from FROM v)))",
             key = self.key
         );
         let rows: Vec<(u64, u64)> = self

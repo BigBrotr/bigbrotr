@@ -52,7 +52,7 @@ pub async fn relay_of(
     let at = "read the relay of a URL";
     let row = c
         .query_opt(
-            "SELECT id, host FROM relay WHERE url = $1",
+            "SELECT id, host FROM relay_url WHERE url = $1",
             &[&url.as_str()],
         )
         .await
@@ -79,7 +79,7 @@ pub async fn relay_for_update(
     let at = "read and lock the relay row of a URL";
     let row = c
         .query_opt(
-            "SELECT id, state, host FROM relay WHERE url = $1 FOR NO KEY UPDATE",
+            "SELECT id, state, host FROM relay_url WHERE url = $1 FOR NO KEY UPDATE",
             &[&url.as_str()],
         )
         .await
@@ -177,7 +177,7 @@ pub async fn take_candidate(
 pub async fn active(c: &impl GenericClient, urls: Option<&[&str]>) -> Result<Vec<i32>, Error> {
     let at = "read the ids of the active relays";
     c.query(
-        "SELECT id FROM relay WHERE state = 'active' AND host IS NOT NULL \
+        "SELECT id FROM relay_url WHERE state = 'active' AND host IS NOT NULL \
            AND ($1::text[] IS NULL OR url = ANY($1)) ORDER BY id",
         &[&urls],
     )
@@ -203,7 +203,7 @@ pub async fn insert_relay(
     let at_step = "insert the relay row";
     let row = c
         .query_opt(
-            "INSERT INTO relay (url, norm_version, host, network, state, health, state_at, secret_path, discovered_at, \
+            "INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, secret_path, discovered_at, \
                discovered_source, discovered_from, last_mentioned_at) \
              VALUES ($1, 1, $2, $3, $4, 'unknown', $5, $6, $7, $8, $9, $10) ON CONFLICT (url) DO NOTHING RETURNING id",
             &[
@@ -261,16 +261,16 @@ pub async fn insert_brought(
         "WITH brought AS ( \
            SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::boolean[], $6::integer[]) \
              AS b (url, host, network, state, secret_path, alias_of) \
-           WHERE NOT EXISTS (SELECT 1 FROM relay AS r WHERE r.url = b.url)), \
+           WHERE NOT EXISTS (SELECT 1 FROM relay_url AS r WHERE r.url = b.url)), \
          gone AS (DELETE FROM candidate AS c USING brought AS b WHERE c.url = b.url RETURNING c.url, c.last_mentioned_at), \
-         new AS (INSERT INTO relay (url, norm_version, host, network, state, health, state_at, alias_of, alias_method, \
+         new AS (INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, alias_of, alias_method, \
              alias_at, secret_path, discovered_at, discovered_source, last_mentioned_at) \
            SELECT b.url, 1, h.id, b.network, b.state, 'unknown', $7::timestamptz, b.alias_of, \
              CASE WHEN b.alias_of IS NOT NULL THEN 'import' END, CASE WHEN b.alias_of IS NOT NULL THEN $7::timestamptz END, \
              b.secret_path, $7::timestamptz, $8::text, g.last_mentioned_at \
            FROM brought AS b JOIN host AS h ON h.name = b.host LEFT JOIN gone AS g ON g.url = b.url \
            ORDER BY b.url ON CONFLICT (url) DO NOTHING RETURNING id, state, health, alias_of) \
-         INSERT INTO relay_state_log (relay, at, to_state, health, alias_of, reason) \
+         INSERT INTO relay_state_log (relay_url_id, at, to_state, health, alias_of, reason) \
          SELECT id, $7::timestamptz, state, health, alias_of, $8::text FROM new",
         &[&urls, &hosts, &networks, &states, &secret, &alias_of, &at, &source],
     )
@@ -289,7 +289,7 @@ pub async fn set_state(
     recheck_at: Option<SystemTime>,
 ) -> Result<(), Error> {
     c.execute(
-        "UPDATE relay SET state = $2, health = 'unknown', alias_of = NULL, state_at = $3, \
+        "UPDATE relay_url SET state = $2, health = 'unknown', alias_of = NULL, state_at = $3, \
            recheck_at = coalesce($4, recheck_at) WHERE id = $1",
         &[&relay, &state_word(state), &at, &recheck_at],
     )
@@ -355,7 +355,7 @@ pub async fn insert_new(c: &impl GenericClient, cands: &[Candidate]) -> Result<u
            $6::timestamptz[], $7::smallint[], $8::timestamptz[], $9::text[], $10::text[]) \
            AS u(url, network, discovered_at, discovered_source, discovered_from, last_mentioned_at, attempts, \
                 next_attempt_at, last_reason, status) \
-         WHERE NOT EXISTS (SELECT 1 FROM relay r WHERE r.url = u.url) ON CONFLICT (url) DO NOTHING",
+         WHERE NOT EXISTS (SELECT 1 FROM relay_url r WHERE r.url = u.url) ON CONFLICT (url) DO NOTHING",
         &[
             &urls,
             &networks,
@@ -403,7 +403,7 @@ pub async fn relay_rows(c: &impl GenericClient, ids: &[i32]) -> Result<Vec<Relay
         .query(
             "SELECT id, url, network, host, norm_version, secret_path, \
                floor(extract(epoch FROM discovered_at) * 1000)::bigint, discovered_source \
-             FROM relay WHERE id = ANY($1) ORDER BY id",
+             FROM relay_url WHERE id = ANY($1) ORDER BY id",
             &[&ids],
         )
         .await

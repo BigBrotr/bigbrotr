@@ -18,9 +18,9 @@ fn at(relays: &[(u64, &[Stretch<'_>])]) -> CoverageAt {
         asked: Some(Asked { since: 0, policy }),
         ..CoverageAt::default()
     };
-    for (canonical, (read_ms, stretches)) in (1..).zip(relays) {
+    for (relay_id, (read_ms, stretches)) in (1..).zip(relays) {
         let part = |kinds, windows: &[Range], read_ms| Part {
-            canonical,
+            relay_id,
             kinds,
             starts: windows.iter().map(|w| w.0).collect(),
             ends: windows.iter().map(|w| w.1).collect(),
@@ -66,8 +66,6 @@ fn readings_of_all_the_kinds_cover_a_time_together() {
     // of a kind that history does not ask nothing is known, and beside another one it is left out
     assert_eq!(of(&says, time, &[7]), None);
     assert_eq!(of(&says, time, &[7, 1]), Some((6, 4)));
-    // relays give a gift wrap to its party alone
-    assert_eq!(of(&says, time, &[1059]), Some((6, 0)));
     assert_eq!(says.covered(time, &[1], Some(2)).unwrap().relays_covered, 1);
 }
 

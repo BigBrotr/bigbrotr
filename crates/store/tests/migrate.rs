@@ -39,9 +39,6 @@ fn fingerprint(sql: &str) -> String {
     hex::encode(Sha256::digest(kept.join(&b' ')))
 }
 
-/// The restricted kinds of docs/spec/collect.md#restricted, as the engine gets them.
-const HIDDEN: &str = "4, 78, 1059, 30078";
-
 /// One numbered file of `migrations/<engine>/` as the ledger must record it: (version, name, fingerprint).
 /// Read from the folder here, not from the static list of the crate.
 fn files_in(engine: &str) -> Vec<(u32, String, String)> {
@@ -56,9 +53,7 @@ fn files_in(engine: &str) -> Vec<(u32, String, String)> {
             Some((
                 n.parse().unwrap(),
                 name.to_owned(),
-                fingerprint(
-                    &(std::fs::read_to_string(&p).unwrap()).replace("{restricted_kinds}", HIDDEN),
-                ),
+                fingerprint(&std::fs::read_to_string(&p).unwrap()),
             ))
         })
         .collect();
@@ -135,7 +130,7 @@ async fn twice_is_noop() {
     assert_eq!(without_time(&ch), files_in("clickhouse"));
     assert_eq!(without_time(&pg), files_in("postgres"));
     let before = tables(&db).await;
-    assert!(before.0.contains(&"events".to_owned()) && before.1.contains(&"relay".to_owned()));
+    assert!(before.0.contains(&"events".to_owned()) && before.1.contains(&"relay_url".to_owned()));
 
     assert_eq!(migrate(db.store(), Mode::Apply).await.unwrap(), []);
     assert_eq!(migrate(db.store(), Mode::Check).await.unwrap(), []);
@@ -663,7 +658,7 @@ async fn one_row_tables_once() {
 
 /// What a writer of collect leaves after a first epoch and no clean end: its `batch` row and the mark cleared.
 const COLLECT_RAN: &str = "UPDATE collect_stop SET clean = false; \
-    INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'live', now(), 20796, 1, 1)";
+    INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES (1, 'live', now(), 20796, 1, 1)";
 
 /// The clean-stop mark and the token of the collect fence, by SQL.
 async fn mark_and_token(db: &TempDb) -> (bool, String) {
@@ -701,7 +696,7 @@ async fn collect_never_ran_sets_the_mark() {
     pg.batch_execute(
         "INSERT INTO role_status (role, at, state, since, fields) VALUES ('census', now(), 'running', now(), '{}'); \
          INSERT INTO job (name, state) VALUES ('import:1', 'done'); \
-         INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'import:1', now(), 20796, 1, 1); \
+         INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES (1, 'import:1', now(), 20796, 1, 1); \
          UPDATE collect_stop SET clean = false",
     )
     .await
@@ -736,13 +731,15 @@ async fn collect_never_ran_sets_the_mark() {
     collect_lock_free(&db).await;
 
     // A crash inside its first epoch, after the journal row; then after the `batch` row of that epoch.
-    pg.batch_execute("INSERT INTO epoch_journal (epoch, ins, n, rows) VALUES (2, 20796, 0, '')")
-        .await
-        .unwrap();
+    pg.batch_execute(
+        "INSERT INTO epoch_journal (epoch, insert_day, n, rows) VALUES (2, 20796, 0, '')",
+    )
+    .await
+    .unwrap();
     migrate_again(&db).await;
     assert_eq!(mark_and_token(&db).await, taken, "a journal row");
     pg.batch_execute(
-        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (2, 'live', now(), 20796, 1, 1); \
+        "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES (2, 'live', now(), 20796, 1, 1); \
          DELETE FROM epoch_journal",
     )
     .await
@@ -1724,7 +1721,7 @@ async fn restored_installation_needs_no_pre_backup() {
     let epoch = async |n: i64, w: &str| {
         db.postgres()
             .batch_execute(&format!(
-                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({n}, 'live', {w}, 20796, 1, 1)"
+                "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES ({n}, 'live', {w}, 20796, 1, 1)"
             ))
             .await
             .unwrap();
@@ -2285,7 +2282,7 @@ async fn batch_row(
     writer: &str,
 ) -> Result<(), (String, Option<String>)> {
     c.execute(
-        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, $2, now(), 0, 0, 0)",
+        "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES ($1, $2, now(), 0, 0, 0)",
         &[&epoch, &writer],
     )
     .await
@@ -2345,7 +2342,7 @@ async fn batch_row_fenced_by_the_schema_lock() {
     let two = db
         .postgres()
         .execute(
-            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+            "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) \
              VALUES (3, 'live', now(), 0, 0, 0), (4, 'live', now(), 0, 0, 0)",
             &[],
         )

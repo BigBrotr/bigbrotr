@@ -1277,7 +1277,7 @@ async fn one_tick_per_read() {
             row::upsert(pg, &write(v)).await.unwrap();
             let chain = i32::try_from(v).unwrap();
             pg.execute(
-                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'live', now(), 0, 1, $2)",
+                "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES ($1, 'live', now(), 0, 1, $2)",
                 &[&v, &chain],
             )
             .await
@@ -1328,7 +1328,7 @@ fn limits_and_chain() {
         .map(|i| Batch {
             epoch: i,
             w: at(NOW),
-            ins: 0,
+            insert_day: 0,
             rows: 1,
             chain_ms: i32::try_from(i * 100).unwrap(),
         })
@@ -1434,7 +1434,7 @@ async fn chain_row_shows_the_seal_time() {
     let insert = async |epoch: &str, writer: &str| {
         pg.execute(
             &format!(
-                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+                "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) \
                  VALUES ((extract(epoch FROM timestamptz '{epoch}') * 1000)::bigint, '{writer}', now(), 0, 1, 310)"
             ),
             &[],
@@ -1507,7 +1507,7 @@ fn not_read_lines() {
     r.epochs = vec![Batch {
         epoch: 1,
         w: at(NOW),
-        ins: 0,
+        insert_day: 0,
         rows: 1,
         chain_ms: 310,
     }];
@@ -1634,7 +1634,7 @@ fn alert(
         resolved_at: resolved.map(at),
         notified_at: sent.map(|(t, _)| at(t)),
         notify_error: sent.and_then(|(_, e)| e.map(str::to_owned)),
-        reading: None,
+        last_count: None,
     }
 }
 
@@ -2548,7 +2548,7 @@ fn a_lane_that_stands_still_says_so() {
         rows.epochs = vec![Batch {
             epoch: NOW - 60_000,
             w: at(NOW - 60_000),
-            ins: 0,
+            insert_day: 0,
             rows: 1,
             chain_ms: 310,
         }];
@@ -3846,7 +3846,7 @@ mod health {
             resolved_at: None,
             notified_at: None,
             notify_error: None,
-            reading: None,
+            last_count: None,
         };
         let late = fires("BackupLate", alert_state::Severity::Warn);
         c.put_alerts(&[late]).await.unwrap();

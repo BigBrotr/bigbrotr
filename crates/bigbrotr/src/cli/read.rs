@@ -56,9 +56,6 @@ pub(crate) struct CoverageArgs {
     /// State words, comma-separated
     #[arg(long, value_enum, value_delimiter = ',')]
     pub(crate) state: Vec<State>,
-    /// How the windows were read
-    #[arg(long, value_enum)]
-    pub(crate) method: Option<Method>,
     #[command(flatten)]
     pub(crate) range: Range,
     #[command(flatten)]
@@ -69,21 +66,6 @@ pub(crate) struct CoverageArgs {
 pub(crate) enum By {
     Relay,
     Month,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Method {
-    Req,
-    Neg,
-}
-
-impl From<Method> for bigbrotr_core::Method {
-    fn from(method: Method) -> bigbrotr_core::Method {
-        match method {
-            Method::Req => bigbrotr_core::Method::Req,
-            Method::Neg => bigbrotr_core::Method::Neg,
-        }
-    }
 }
 
 #[derive(clap::Args, Debug)]

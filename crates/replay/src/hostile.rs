@@ -95,9 +95,8 @@ pub enum Hostile {
     /// A filter without `ids` matches nothing, in `REQ`, `COUNT` and the NIP-77 set: `REQ` gets an immediate
     /// `EOSE`. A filter with `ids` is served.
     EmptyAnswer,
-    /// Sends an `AUTH` challenge on each connection. The restricted kinds (docs/spec/collect.md#restricted) go only
-    /// to a connection authenticated as a party of the event: kind 4 its author or a `p`-tagged key, kind 1059 a
-    /// `p`-tagged key, kinds 78 and 30078 its author.
+    /// Sends an `AUTH` challenge on each connection. The kinds of `OF_A_PARTY` go only to a connection authenticated as a
+    /// party of the event: kind 4 its author or a `p`-tagged key, kind 1059 a `p`-tagged key, kinds 78 and 30078 its author.
     AuthorOnly,
     /// Ignores the `until` of a `REQ` filter, for the stored answer and the live events.
     IgnoreUntil,
@@ -274,6 +273,8 @@ pub enum Refusal {
 
 pub(crate) const RATE_LIMITED: &str = "rate-limited: more than the requests allowed in a minute";
 pub(crate) const RATE_LIMITED_IDS: &str = "rate-limited: too many requests by id";
+/// The kinds that a relay with `AuthorOnly` gives to a party of the event alone.
+const OF_A_PARTY: [u16; 4] = [4, 78, 1059, 30078];
 pub(crate) const RESTRICTED_OLD: &str = "restricted: old events are for members";
 pub(crate) const BLOCKED_OPEN: &str = "blocked: a filter needs kinds, authors, ids or tags";
 pub(crate) const AUTH_IDS: &str = "auth-required: reads by id are for authenticated users";
@@ -522,7 +523,7 @@ impl View<'_> {
                 }
                 Some(Hostile::EmptyAnswer) => by_ids,
                 Some(Hostile::AuthorOnly | Hostile::AuthReadOwn) => {
-                    !e.kind.is_restricted() || self.party(e)
+                    !OF_A_PARTY.contains(&e.kind.0) || self.party(e)
                 }
                 Some(Hostile::DepthLimit { .. }) => by_ids || e.created_at >= self.depth_from,
                 Some(Hostile::TwoPorts(Pair::Split)) => usize::from(e.id.0[0] % 2) == self.port,
@@ -532,7 +533,7 @@ impl View<'_> {
             }
     }
 
-    /// Whether an authenticated key is a party of a restricted event (docs/spec/collect.md#restricted).
+    /// Whether an authenticated key is a party of an event of `OF_A_PARTY`.
     fn party(&self, e: &Event) -> bool {
         let author = self.authed.contains(&e.pubkey);
         let tagged = || {

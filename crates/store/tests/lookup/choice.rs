@@ -43,10 +43,10 @@ async fn fetch(db: &TempDb, relay: u32, at: i64, status: &str, n: Option<u8>) {
         _ => ("[]", "http"),
     };
     let sql = format!(
-        "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, reason, doc, conformance, \
+        "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status, reason, doc, conformance, \
            rule_version) \
          SELECT 'nip11', host, id, fromUnixTimestamp64Milli({at}), 1, 1, 1, '{status}', '{reason}', {doc}, {code}, 1 \
-         FROM relays WHERE id = {relay}"
+         FROM relay_urls WHERE id = {relay}"
     );
     ch(db, &sql).await;
 }
@@ -314,9 +314,9 @@ async fn probe(
     (status, reason): (&str, &str),
 ) {
     let sql = format!(
-        "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, reason, probe_event) \
+        "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status, reason, probe_event) \
          SELECT '{kind}', host, id, fromUnixTimestamp64Milli({at}), 1, 1, 1, '{status}', '{reason}', unhex('{}') \
-         FROM relays WHERE id = {relay}",
+         FROM relay_urls WHERE id = {relay}",
         hex::encode([event; 32])
     );
     ch(db, &sql).await;
@@ -554,7 +554,7 @@ async fn access_states_and_asks() {
     status(&db, 6, &refused).await;
     pg(
         &db,
-        "UPDATE relay_status SET auth_required = true WHERE relay = 6",
+        "UPDATE relay_status SET auth_required = true WHERE relay_url_id = 6",
     )
     .await;
     let store = db.store_as(&db.reader().await).await;
@@ -625,7 +625,7 @@ async fn the_count_of_each_filter_is_its_list() {
     checks(&db, &[open]).await;
     for sql in [
         format!(
-            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, ip, ip_edition) VALUES \
+            "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status, ip, ip_edition) VALUES \
              ('geo', 1, 0, fromUnixTimestamp64Milli({}), 1, 1, 1, 'ok', toIPv6('::ffff:192.0.2.1'), 'e')",
             NOW - HOUR
         ),

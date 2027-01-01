@@ -170,7 +170,7 @@ impl NotAsked {
     /// it failed or was refused since.
     pub fn of(state: RelayState, is_on: bool, is_brought: bool) -> Option<NotAsked> {
         match state {
-            RelayState::Alias | RelayState::Blocked => None,
+            RelayState::Alias | RelayState::Excluded => None,
             _ if !is_on => Some(NotAsked::NetworkOff),
             RelayState::Dormant if is_brought => Some(NotAsked::Imported),
             RelayState::Dormant | RelayState::Active => None,
@@ -225,7 +225,7 @@ pub fn waits_for_its_check(
         RelayState::Active => health == Some(Health::Unknown),
         // With no health nothing measures the relay: no check comes.
         RelayState::Dormant => health.is_some() && silent_since_ms.is_none(),
-        RelayState::Alias | RelayState::Blocked => false,
+        RelayState::Alias | RelayState::Excluded => false,
     };
     reason == UNBLOCKED && unchecked
 }
@@ -240,7 +240,7 @@ pub fn sentence(s: &Standing<'_>) -> String {
         (RelayState::Alias, _) => {
             return format!("it is a copy of {}", s.copy_of.unwrap_or("another relay"));
         }
-        (RelayState::Blocked, _) => return "you blocked it".to_owned(),
+        (RelayState::Excluded, _) => return "you blocked it".to_owned(),
         (_, Some((since, said))) => {
             return format!("it refuses this installation since {} ({said})", utc(since));
         }
@@ -559,7 +559,7 @@ pub fn judge(relay: &Relay, slice: &Slice) -> (Relay, Vec<Round>, Vec<Change>) {
     let mut r = relay.clone();
     let mut rounds = Vec::new();
     let mut changes = Vec::new();
-    if matches!(r.state, RelayState::Alias | RelayState::Blocked) {
+    if matches!(r.state, RelayState::Alias | RelayState::Excluded) {
         return (r, rounds, changes);
     }
     let mut attempts: Vec<&Attempt> = slice.attempts.iter().collect();

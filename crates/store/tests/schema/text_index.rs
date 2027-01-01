@@ -30,7 +30,7 @@ async fn bytes(db: &TempDb, name: &str) -> u64 {
 /// The insert of collect: 2,000 events of the salt `salt` in each of three months, one part a month.
 async fn collect_inserts(db: &TempDb, salt: &str) {
     let sql = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
          SELECT 1, SHA256('a'), 1796000000 + (number % 3) * 2678400, SHA256(concat('{salt}', toString(number))), \
          toFixedString('', 64), [], concat('gm ', toString(number)) AS t, length(t), 'full', 20785 FROM numbers(6000)"
     );
@@ -131,7 +131,7 @@ async fn search_index_states() {
 #[tokio::test]
 async fn a_build_goes_back_in_time() {
     let db = TempDb::new().await;
-    let sql = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+    let sql = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
          SELECT 1, SHA256('a'), at, SHA256(toString(at)), toFixedString('', 64), [], 'gm', 2, 'full', 20785 \
          FROM (SELECT arrayJoin([1500000000, 1577836800, 1812000000, 2208988799, 2208988800]) AS at)";
     run(&db, sql).await;
@@ -182,7 +182,7 @@ async fn a_user_of_the_operator_is_not_collect() {
 }
 
 // Property: with the key off, inserts of collect and a merge leave no byte of the index, also what an insert built
-// before the first tick of maintain, and `ins_mm` is built all the same; the on key builds the index of every part, one
+// before the first tick of maintain, and `insert_day_mm` is built all the same; the on key builds the index of every part, one
 // partition at a time, from each point at which a maintain can stop; then the inserts of collect have it too; the off
 // key takes the data away. Source of truth: docs/spec/config.md#search, the sizes and the plan of the engine, and
 // `system.mutations`.
@@ -210,7 +210,7 @@ async fn search_switch() {
         collect_inserts(&db, &format!("off {steps}")).await;
         run(&db, "OPTIMIZE TABLE events FINAL").await;
         assert_eq!(bytes(&db, "search_text").await, 0);
-        assert!(bytes(&db, "ins_mm").await > 0);
+        assert!(bytes(&db, "insert_day_mm").await > 0);
         assert!(unindexed(&db).await > 0);
 
         if steps > 0 {
@@ -256,7 +256,7 @@ async fn search_kinds_change_rebuilds() {
     let index = TextIndex::of(db.store()).await.unwrap();
     let insert = async |salt: &str| {
         let sql = format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT [1, 7, 6300][1 + number % 3], SHA256('a'), 1796000000 + (number % 2) * 2678400, \
              SHA256(concat('{salt}', toString(number))), toFixedString('', 64), [], \
              if(number % 5 = 0, 'gm all', 'hello') AS t, length(t), 'full', 20785 FROM numbers(3000)"
@@ -355,7 +355,7 @@ async fn search_failed_inserts() {
     for (insert, bytes) in [
         ("INSERT INTO `events`(`kind`,`content`) SELECT 1, 'gm'", "1"),
         (
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
              SELECT 1, SHA256('a'), 1796000000, SHA256(toString(number)), toFixedString('', 64), [], \
              repeat(toString(cityHash64(number)), 50), 900, 'full', 20785 FROM numbers(200000)",
             "30000000",

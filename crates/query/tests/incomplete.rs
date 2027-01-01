@@ -48,7 +48,7 @@ async fn record() -> TempDb {
     run(
         &db,
         &format!(
-            "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+            "INSERT INTO relay_urls (id, url, network, host, discovered_at, discovered_source) VALUES \
              (1, '{RELAY}', 'clearnet', 1, now64(3), 'test')"
         ),
     )
@@ -56,7 +56,7 @@ async fn record() -> TempDb {
     run(
         &db,
         &format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, import_id, noticed_at, insert_day, kind) \
              SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind \
              FROM events"
         ),
@@ -381,7 +381,7 @@ async fn a_body_that_is_being_stored_is_not_absent() {
 
     index(&db, &ALL).await;
     pg(&format!(
-        "DELETE FROM open_epoch; INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+        "DELETE FROM open_epoch; INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) \
          VALUES ({NUMBER} + 120000, 'live', now(), 20000, 1, 1)"
     ))
     .await;
@@ -409,7 +409,7 @@ async fn a_missed_id_reads_the_epochs_that_are_not_done() {
     )
     .await;
     let sql = format!(
-        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({NUMBER}, 'live', now(), 20000, 1, 1); \
+        "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES ({NUMBER}, 'live', now(), 20000, 1, 1); \
          INSERT INTO open_epoch (epoch, writer) VALUES ({first} + 100000, 'bulk')"
     );
     db.postgres().batch_execute(&sql).await.unwrap();
@@ -513,7 +513,7 @@ async fn rebuild_during_a_request() {
     let new = &direct(&db, "kind = 1").await[0];
     db.postgres()
         .batch_execute(
-            "INSERT INTO derived (tbl, done_ins, epoch, state, updated) \
+            "INSERT INTO derived (tbl, done_insert_day, epoch, state, updated) \
                SELECT unnest(ARRAY['id_index', 'tags', 'by_time', 'by_author', 'by_arrival']), 0, 1, 'ok', now(); \
              ALTER TABLE derived RENAME TO derived_row; CREATE SEQUENCE looks",
         )
@@ -534,7 +534,7 @@ async fn rebuild_during_a_request() {
     ] {
         db.postgres()
             .batch_execute(&format!(
-                "CREATE OR REPLACE VIEW derived AS SELECT tbl, done_ins, epoch, canon, canon_removed, kept_months, \
+                "CREATE OR REPLACE VIEW derived AS SELECT tbl, done_insert_day, epoch, map_version, oldest_map_version, kept_months, \
                  moved_months, rolled, {state} AS state, {updated} AS updated FROM derived_row"
             ))
             .await

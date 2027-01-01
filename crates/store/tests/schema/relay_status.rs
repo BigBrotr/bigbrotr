@@ -14,7 +14,7 @@ use crate::rows::{DAY_START, full_tick, host, id_of, t};
 /// The registry URL of each relay id, by SQL.
 async fn urls(db: &TempDb) -> std::collections::BTreeMap<i32, String> {
     db.postgres()
-        .query("SELECT id, url FROM relay", &[])
+        .query("SELECT id, url FROM relay_url", &[])
         .await
         .unwrap()
         .iter()
@@ -142,7 +142,7 @@ async fn list_equals_read() {
     // A row at the ends of its types, of a relay whose stored URL the URL rules would not write.
     let odd: i32 = pg
         .query_one(
-            "INSERT INTO relay (url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
+            "INSERT INTO relay_url (url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
              VALUES ('WSS://Odd.example:443/ü?q=''x''&r=\"y\"', 1, $1, 'clearnet', 'active', now(), now(), 'seed') \
              RETURNING id",
             &[&h1],
@@ -151,7 +151,7 @@ async fn list_equals_read() {
         .unwrap()
         .get(0);
     pg.execute(
-        "INSERT INTO relay_status (relay, at, socket, probed_at, auth_required, \
+        "INSERT INTO relay_status (relay_url_id, at, socket, probed_at, auth_required, \
            refused_until, refused_wait, refused_daily, refused_since, outcome, outcome_reason, outcome_at, failed_run, \
            conns_full, day, conns_day, requests_day, refusals_day, \
            broad_filters_refused, attempts, next_attempt, last_error, live_rate, live_event_at, \
@@ -193,7 +193,7 @@ async fn list_equals_read() {
 
     // A word outside the socket states.
     pg.execute(
-        "UPDATE relay_status SET socket = 'sleeping' WHERE relay = $1",
+        "UPDATE relay_status SET socket = 'sleeping' WHERE relay_url_id = $1",
         &[&odd],
     )
     .await
@@ -201,7 +201,7 @@ async fn list_equals_read() {
     assert!(relay_status::list(pg).await.is_err());
     assert!(relay_status::read(pg, odd).await.is_err());
     assert!(relay_status::read(pg, relays[0]).await.unwrap().is_some());
-    pg.execute("DELETE FROM relay_status WHERE relay = $1", &[&odd])
+    pg.execute("DELETE FROM relay_status WHERE relay_url_id = $1", &[&odd])
         .await
         .unwrap();
 
@@ -276,9 +276,12 @@ async fn relays_out_of_live() {
     relay_status::upsert_changed(pg, t(DAY_START), &ticks)
         .await
         .unwrap();
-    pg.execute("UPDATE relay SET state = 'dormant' WHERE id = $1", &[&a[3]])
-        .await
-        .unwrap();
+    pg.execute(
+        "UPDATE relay_url SET state = 'dormant' WHERE id = $1",
+        &[&a[3]],
+    )
+    .await
+    .unwrap();
     relay_status::pause_host(pg, paused, t(DAY_START), t(DAY_START + 60), 60)
         .await
         .unwrap();

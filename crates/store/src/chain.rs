@@ -63,7 +63,7 @@ pub enum Item {
     Watermark(i64),
 }
 
-/// The time of the chain: the seal time, which gives `ins`, the age of a cold buffer, and the deadline of an epoch.
+/// The time of the chain: the seal time, which gives `insert_day`, the age of a cold buffer, and the deadline of an epoch.
 pub trait Clock: Send + Sync {
     fn now_ms(&self) -> i64;
     /// Resolves once `now_ms` reaches `at_ms`.
@@ -255,8 +255,8 @@ pub async fn lane(
                 let now = clock.now_ms();
                 match item {
                     Some(Item::Copy(a, seen, permit)) => cold.copy(&mut open, a, seen, permit, now),
-                    Some(Item::Raised(a, ins, permit)) => {
-                        cold.raised(&mut open, a, ins, permit, now);
+                    Some(Item::Raised(a, insert_day, permit)) => {
+                        cold.raised(&mut open, a, insert_day, permit, now);
                     }
                     // A producer that sends a row of a relay with provenance `off` has a bug: the chain ends before the row
                     // reaches an epoch, as a kill would.

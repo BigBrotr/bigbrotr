@@ -1,9 +1,9 @@
 //! The known read (docs/spec/collect.md#dedupe-map, "The known read"): which ids of copies and of NIP-77 need lists have a
-//! stored body, from `presence_changes`. Its key starts with `created_at`, and the pages of a reading are stretches of time, so
+//! stored body, from `copy_changes`. Its key starts with `created_at`, and the pages of a reading are stretches of time, so
 //! the read takes a few marks in a row where a read by the key of `events` takes one other place of the disk for each id.
 //! It rests on one rule: no body is stored without its copy, but in a loose month (`Loose`), where an id with no
 //! copy is asked of `events` too; so it is everywhere while an import has not ended. The chain of live asks the same
-//! way (`possible`): its new events are of the last seconds, side by side in `presence_changes`.
+//! way (`possible`): its new events are of the last seconds, side by side in `copy_changes`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -19,7 +19,7 @@ use crate::client::Client;
 use crate::pg::Again;
 use crate::{Error, Store, ch_error, count, pg_error};
 
-/// The months in which `events` can hold a body that `presence_changes` has no row of.
+/// The months in which `events` can hold a body that `copy_changes` has no row of.
 struct Loose {
     /// A collect ran, or runs, with provenance `off`: any month.
     off: bool,
@@ -108,17 +108,17 @@ pub async fn stored(
     Ok(known.chain(found.into_iter().map(|f| f.key.id)).collect())
 }
 
-/// The rows of `presence_changes` that cost as much as one row of `id_index` (start value): 0.017 us of CPU against 0.068 us, as
+/// The rows of `copy_changes` that cost as much as one row of `id_index` (start value): 0.017 us of CPU against 0.068 us, as
 /// each id is at another place of each part of the locator, and its blocks are small.
 const ROWS_A_ROW: u64 = 4;
-/// The rows of a granule of `id_index` and of `presence_changes`: what an id costs in a part.
+/// The rows of a granule of `id_index` and of `copy_changes`: what an id costs in a part.
 const GRANULE: u64 = 256;
 const COPIES_GRANULE: u64 = 2_048;
 
 /// Those of `ids`, which a relay listed for the piece `window`, whose body the record says is stored. A list has no
-/// `created_at`, but the ids of a piece are of its seconds: `presence_changes` there tells almost all of them in one read of
+/// `created_at`, but the ids of a piece are of its seconds: `copy_changes` there tells almost all of them in one read of
 /// rows in a row. For the others, and for all when the piece has too many rows (`is_short`), the locator `id_index`
-/// gives the seconds, and `presence_changes` says what is stored there: the locator keeps the row of a pruned body until its
+/// gives the seconds, and `copy_changes` says what is stored there: the locator keeps the row of a pruned body until its
 /// rebuild, and holds 8 bytes of an id. So an event that a relay lists in a piece of other seconds is known too, and is
 /// not asked again in each reading. One that is stored and not found, in a loose month or with no row in the locator, is
 /// asked of the relay, and the known read of its copy finds it. With `provenance = "off"` the locator alone says it.
@@ -148,16 +148,16 @@ pub async fn known_ids(
     Ok(known)
 }
 
-/// Whether the read of `presence_changes` in `window` costs less than that of `ids` ids by the locator. Both are known before the
+/// Whether the read of `copy_changes` in `window` costs less than that of `ids` ids by the locator. Both are known before the
 /// read: the rows of the granules of the window; and for each id a granule in each part of `id_index`, then one in each
-/// part of `presence_changes` of its month, which has the mean of the parts of the months of the window.
+/// part of `copy_changes` of its month, which has the mean of the parts of the months of the window.
 async fn is_short(store: &Store, window: Window, ids: usize) -> Result<bool, Error> {
     if window.is_empty() {
         return Ok(false);
     }
     // The columns of the answer: database, table, parts, rows, marks; no row for no part.
     let sql =
-        "EXPLAIN ESTIMATE SELECT id FROM presence_changes WHERE created_at >= ? AND created_at < ?";
+        "EXPLAIN ESTIMATE SELECT id FROM copy_changes WHERE created_at >= ? AND created_at < ?";
     let estimate = store.clickhouse().query(sql);
     let tables: Vec<(String, String, u64, u64, u64)> = estimate
         .bind(window.t_from)
@@ -194,7 +194,7 @@ async fn within(store: &Store, window: Window, ids: &[EventId]) -> Result<Vec<He
     let data: Vec<u8> = ids.iter().flat_map(|id| id.0).collect();
     let (bytes, fields) = bytes_of(&data, 0);
     let sql = format!(
-        "SELECT created_at, id, any(kind) AS kind FROM presence_changes \
+        "SELECT created_at, id, any(kind) AS kind FROM copy_changes \
          PREWHERE created_at >= ? AND created_at < ? AND id IN ({bytes} \
          SELECT toFixedString(substring(bytes, n * 32 + 1, 32), 32) \
          FROM (SELECT arrayJoin(range(intDiv(length(bytes), 32))) AS n)) \
@@ -242,7 +242,7 @@ async fn sighted(ch: &Client, keys: &[(u64, EventId)]) -> Result<Vec<Held>, Erro
     let id = "toFixedString(substring(bytes, n * 40 + 9, 32), 32)";
     // The read method is for the memory, as in the key read (`fallback`).
     let sql = format!(
-        "SELECT created_at, id, any(kind) AS kind FROM presence_changes \
+        "SELECT created_at, id, any(kind) AS kind FROM copy_changes \
          PREWHERE id IN ({bytes} SELECT {id} {keys}) \
          WHERE (created_at, id) IN ({bytes} \
          SELECT reinterpretAsUInt64(substring(bytes, n * 40 + 1, 8)), {id} {keys}) \

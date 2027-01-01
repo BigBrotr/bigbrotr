@@ -11,7 +11,6 @@ pub use bigbrotr_store::writer::{Lane, Lanes};
 
 use crate::cursor::Key;
 use crate::filter::Filter;
-use crate::party::Party;
 use crate::plan::Plan;
 use crate::search::{Question, Words};
 use crate::{Budget, Query, ReadError, walk};
@@ -77,23 +76,18 @@ pub struct Arrivals {
     pub whole_ms: u64,
 }
 
-/// A filter whose events are taken as they arrive, for the keys that were proven when it was made.
+/// A filter whose events are taken as they arrive.
 #[derive(Debug)]
 pub struct Watch {
     filter: Filter,
-    party: Party,
     question: Option<Question>,
 }
 
 impl Watch {
     /// `Err`: the `search` of `filter` has no word.
-    pub fn new(filter: Filter, party: Party) -> Result<Watch, ReadError> {
+    pub fn new(filter: Filter) -> Result<Watch, ReadError> {
         let question = filter.search.as_deref().map(Question::parse).transpose()?;
-        Ok(Watch {
-            filter,
-            party,
-            question,
-        })
+        Ok(Watch { filter, question })
     }
 
     /// From when on its filter wants events; `None`: it does not say.
@@ -104,7 +98,6 @@ impl Watch {
     /// Whether a read of the filter would give `arrived`, whatever its `limit`.
     pub fn takes(&self, arrived: &Arrived) -> bool {
         self.filter.matches(&arrived.event)
-            && self.party.may_read(&arrived.event)
             && self.question.as_ref().is_none_or(|question| {
                 let words = arrived
                     .words

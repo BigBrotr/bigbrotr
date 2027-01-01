@@ -162,7 +162,7 @@ const MENTIONS: &str = "read the URLs of the stored events";
 pub struct Position {
     #[serde(flatten)]
     pub read: UpTo,
-    /// Of the insert day after `UpTo::Ins`, a closed one: every event up to this place, whatever cuts the next pass
+    /// Of the insert day after `UpTo::InsertDay`, a closed one: every event up to this place, whatever cuts the next pass
     /// makes. `None`: nothing of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<Place>,
@@ -175,12 +175,12 @@ pub struct Position {
 
 /// What the passes of a source have read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum UpTo {
     /// Every event that arrived with an epoch number up to this one.
     Epoch(u64),
     /// Every insert day up to this one, read after it closed; for a directory the day of the last `GET`.
-    Ins(Day),
+    InsertDay(Day),
 }
 
 /// The events that a step of a pass takes.
@@ -283,7 +283,7 @@ impl Store {
     pub async fn first_day(&self, sources: &[Events]) -> Result<Option<Day>, Error> {
         let rows: Vec<String> = sources.iter().map(|s| format!("({})", s.rows())).collect();
         let sql = format!(
-            "SELECT minOrNull(ins) FROM events WHERE {}",
+            "SELECT minOrNull(insert_day) FROM events WHERE {}",
             rows.join(" OR ")
         );
         let first: Option<u16> = self
@@ -405,7 +405,7 @@ impl Store {
         let mut wanted = vec![format!("{}{}", source.kinds(), cut.in_events())];
         if of_days {
             let (from, to) = cut.arrived.days;
-            wanted.push(format!("ins BETWEEN {from} AND {to}"));
+            wanted.push(format!("insert_day BETWEEN {from} AND {to}"));
         }
         let mut arrived = format!("toUInt64({})", cut.events.unwrap_or(0));
         match cut.arrived.epochs {
@@ -519,7 +519,7 @@ impl Store {
         let found = self
             .discovery_read(queue, |pg| async move {
                 pg.query(
-                    "SELECT url FROM relay WHERE url = ANY($1) UNION SELECT url FROM candidate WHERE url = ANY($1)",
+                    "SELECT url FROM relay_url WHERE url = ANY($1) UNION SELECT url FROM candidate WHERE url = ANY($1)",
                     &[&urls],
                 )
                 .await
@@ -547,7 +547,7 @@ impl Store {
                        OR discovered_source LIKE 'directory:%')";
         let sql = format!(
             "SELECT host, count(*) FROM (SELECT {host} AS host FROM candidate WHERE {sources} \
-               UNION ALL SELECT {host} FROM relay WHERE {sources}) AS entered \
+               UNION ALL SELECT {host} FROM relay_url WHERE {sources}) AS entered \
              WHERE host IS NOT NULL GROUP BY host ORDER BY count(*) DESC LIMIT {most}"
         );
         let sql = sql.as_str();
@@ -584,8 +584,8 @@ impl Store {
         let found: Vec<u32> = self
             .clickhouse()
             .query(&format!(
-                "SELECT relay FROM checks WHERE type = 'read' AND status = 'ok' AND method < {COLLECT_METHOD} \
-                   AND at >= fromUnixTimestamp64Milli({since_ms}) GROUP BY relay ORDER BY uniq(round) DESC, relay"
+                "SELECT relay_url_id FROM checks WHERE type = 'read' AND status = 'ok' AND written_by < {COLLECT_METHOD} \
+                   AND at >= fromUnixTimestamp64Milli({since_ms}) GROUP BY relay_url_id ORDER BY uniq(round) DESC, relay_url_id"
             ))
             .fetch_all()
             .await
@@ -632,8 +632,8 @@ impl Queue {
         let tx = self.lock.pg.transaction().await.map_err(pg_error(step))?;
         // The judgements of a round write the relay rows in id order: this one takes them in the same order.
         tx.execute(
-            "UPDATE relay SET last_mentioned_at = $2 WHERE id IN \
-               (SELECT id FROM relay WHERE url = ANY($1) \
+            "UPDATE relay_url SET last_mentioned_at = $2 WHERE id IN \
+               (SELECT id FROM relay_url WHERE url = ANY($1) \
                   AND (coalesce(last_mentioned_at < $3, true) OR last_mentioned_at <= alias_at) ORDER BY id FOR UPDATE)",
             &[&known, &at, &day],
         )
@@ -741,8 +741,11 @@ mod tests {
             left,
             at_ms: 5,
         };
-        let (ins, epoch) = (UpTo::Ins(20_815), UpTo::Epoch(9));
-        assert_eq!(read(r#"{"ins":20815,"at_ms":5}"#), day(ins, None, vec![]));
+        let (insert_day, epoch) = (UpTo::InsertDay(20_815), UpTo::Epoch(9));
+        assert_eq!(
+            read(r#"{"insert_day":20815,"at_ms":5}"#),
+            day(insert_day, None, vec![])
+        );
         assert_eq!(read(r#"{"epoch":9,"at_ms":5}"#), day(epoch, None, vec![]));
         let place = Place {
             kind: 1_066,
@@ -758,7 +761,7 @@ mod tests {
             to: Some(place),
             ..Cut::all(Events::RelayLists, arrived)
         };
-        let whole = day(ins, Some(place), vec![left, left.of_every_day()]);
+        let whole = day(insert_day, Some(place), vec![left, left.of_every_day()]);
         let text = serde_json::to_string(&whole).unwrap();
         assert_eq!(read(&text), whole);
         let (author, id) = ("9b".repeat(32), "ff".repeat(32));

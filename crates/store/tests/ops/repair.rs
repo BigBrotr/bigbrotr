@@ -30,9 +30,9 @@ fn at(ms: i64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap())
 }
 
-/// The rows of the bodies of insert day `ins` that `tbl` lacks.
-async fn missing(db: &TempDb, tbl: Locator, ins: i32) -> usize {
-    let want = expected(db, tbl, &format!("ins = {ins}")).await;
+/// The rows of the bodies of insert day `insert_day` that `tbl` lacks.
+async fn missing(db: &TempDb, tbl: Locator, insert_day: i32) -> usize {
+    let want = expected(db, tbl, &format!("insert_day = {insert_day}")).await;
     let have = actual(db, tbl).await;
     want.difference(&have).count()
 }
@@ -96,7 +96,7 @@ async fn check_day_is_whole_after_a_restart() {
     let run = async |sql: &str| ch.query(sql).execute().await.unwrap();
     for days in [0, 40, 41] {
         run(&format!(
-            "INSERT INTO checks (type, relay, at, method, status) VALUES \
+            "INSERT INTO checks (type, relay_url_id, at, written_by, status) VALUES \
              ('read', 5, toDateTime64({}, 3, 'UTC'), 1, 'ok')",
             noon(D - days) / 1000
         ))
@@ -104,7 +104,7 @@ async fn check_day_is_whole_after_a_restart() {
     }
     let days = async || -> Vec<(i32, u64)> {
         let sql = "SELECT toInt32(day), length(groupUniqArrayArray(runs)) FROM check_day \
-                   GROUP BY relay, day ORDER BY day";
+                   GROUP BY relay_url_id, day ORDER BY day";
         ch.query(sql).fetch_all().await.unwrap()
     };
     let kept = [(D - 40, 1), (D, 1)];
@@ -140,7 +140,7 @@ async fn check_day_drops_its_old_months() {
     let db = TempDb::new().await;
     let ch = db.clickhouse();
     ch.query(
-        "INSERT INTO checks (type, relay, at, method, status) SELECT 'open', 5, toDateTime64(d, 3, 'UTC'), 1, 'ok' \
+        "INSERT INTO checks (type, relay_url_id, at, written_by, status) SELECT 'open', 5, toDateTime64(d, 3, 'UTC'), 1, 'ok' \
          FROM values('d String', '2026-08-31 23:59:59', '2026-09-30 12:00:00', '2026-10-01 00:00:00', \
                      '2026-10-31 12:00:00', '2026-12-10 00:00:00')",
     )
@@ -428,17 +428,17 @@ async fn broken_statistics_part() {
     let now = at(noon(D));
     db.postgres()
         .batch_execute(
-            "INSERT INTO derived (tbl, done_ins, epoch, canon_removed, kept_months, state, updated) VALUES \
+            "INSERT INTO derived (tbl, done_insert_day, epoch, oldest_map_version, kept_months, state, updated) VALUES \
              ('write_relay_span', 20000, 3, 2, '{202401}', 'ok', now()), ('deletion', 20000, 3, NULL, '{}', 'ok', now())",
         )
         .await
         .unwrap();
     for sql in [
-        "INSERT INTO write_relay_span (url, ins) VALUES ('wss://a.example', 20000)",
-        "INSERT INTO author_counts (ins, posts) VALUES (20000, 1)",
+        "INSERT INTO write_relay_span (url, insert_day) VALUES ('wss://a.example', 20000)",
+        "INSERT INTO author_counts (insert_day, posts) VALUES (20000, 1)",
         "CREATE TABLE deletion_next AS deletion",
         "INSERT INTO deletion_next (tk, target) VALUES ('e', 'x')",
-        "INSERT INTO derived_state (tbl, done_ins, state) VALUES ('deletion', 20000, 'ok')",
+        "INSERT INTO derived_state (tbl, done_insert_day, state) VALUES ('deletion', 20000, 'ok')",
     ] {
         db.clickhouse().query(sql).execute().await.unwrap();
     }
@@ -458,7 +458,7 @@ async fn broken_statistics_part() {
         check.queued,
         ["rebuild:author_counts", "rebuild:write_relay_span"]
     );
-    let sql = "SELECT concat_ws(' ', tbl, done_ins, epoch, canon_removed, kept_months, state) FROM derived ORDER BY tbl";
+    let sql = "SELECT concat_ws(' ', tbl, done_insert_day, epoch, oldest_map_version, kept_months, state) FROM derived ORDER BY tbl";
     let held = db.postgres().query(sql, &[]).await.unwrap();
     let held: Vec<String> = held.iter().map(|r| r.get(0)).collect();
     let row = "20000 3 2 {202401} rebuilding";
@@ -469,7 +469,7 @@ async fn broken_statistics_part() {
             format!("write_relay_span {row}")
         ]
     );
-    let sql = "SELECT concat(toString(tbl), ' ', toString(done_ins), ' ', toString(state)) FROM derived_state FINAL";
+    let sql = "SELECT concat(toString(tbl), ' ', toString(done_insert_day), ' ', toString(state)) FROM derived_state FINAL";
     let copied: Vec<String> = db.clickhouse().query(sql).fetch_all().await.unwrap();
     assert_eq!(copied, ["write_relay_span 20000 rebuilding"]);
 }

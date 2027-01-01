@@ -95,7 +95,7 @@ async fn register(db: &TempDb, relay: u32) {
     let sql = format!(
         "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE VALUES ({host_id}, '{}', '{network}') \
            ON CONFLICT DO NOTHING; \
-         INSERT INTO relay (id, url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
+         INSERT INTO relay_url (id, url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
            OVERRIDING SYSTEM VALUE VALUES ({id}, '{}', 1, {host_id}, '{network}', 'active', now(), now(), 'seed') \
            ON CONFLICT DO NOTHING",
         host.name, relay.url
@@ -144,8 +144,8 @@ async fn by_sql(db: &TempDb, set: &[RelayId]) -> Option<AddressCount> {
         .clickhouse()
         .query(&format!(
             "SELECT uniqExactIf(ip, cdn = ''), uniqExactIf(ip, cdn != '') FROM \
-               (SELECT ip, cdn, row_number() OVER (PARTITION BY relay ORDER BY at DESC) AS n FROM checks \
-                WHERE type = 'open' AND method < 128 AND status IN ('ok', 'fail') AND relay IN ({list})) \
+               (SELECT ip, cdn, row_number() OVER (PARTITION BY relay_url_id ORDER BY at DESC) AS n FROM checks \
+                WHERE type = 'open' AND written_by < 128 AND status IN ('ok', 'fail') AND relay_url_id IN ({list})) \
              WHERE n = 1 AND ip IS NOT NULL"
         ))
         .fetch_one::<(u64, u64)>()

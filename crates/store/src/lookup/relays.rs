@@ -337,7 +337,7 @@ async fn matching(
     let facts: HashMap<u32, Facts> = evidence::facts(&reads, None, now_ms)
         .await?
         .into_iter()
-        .map(|f| (f.relay, f))
+        .map(|f| (f.relay_url_id, f))
         .collect();
     let comparing = evidence::comparing(&reads, None, now_ms).await?;
     let countries = match has_countries {
@@ -495,7 +495,7 @@ fn opens(registry: &[Registered], facts: &HashMap<u32, Facts>) -> Vec<Newest> {
             let f = facts.get(&r.id)?;
             let (ip, cdn) = f.address.clone();
             Some(Newest {
-                relay: r.id,
+                relay_url_id: r.id,
                 at_ms: f.open_ms?,
                 ip,
                 cdn,

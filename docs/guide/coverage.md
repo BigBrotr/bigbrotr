@@ -17,8 +17,8 @@ by month, ask the view `bb.coverage_month` in SQL.
 ## "On no other relay"
 
 On a terminal of 120 columns or more, `./bigbrotr relay list` has the column `ON NO OTHER` with a month: the share of the
-events of the relay in that month that were seen on none of the other relays that the installation collects. Restricted
-kinds are left out ([why](presence.md)). `of N covering` is the number of those other relays that covered the month and
+events of the relay in that month that were seen on none of the other relays that the installation collects.
+`of N covering` is the number of those other relays that covered the month and
 could have had the events:
 
 - With a large N, the relay is really alone with these events.

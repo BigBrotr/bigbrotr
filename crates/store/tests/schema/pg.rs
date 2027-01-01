@@ -121,7 +121,7 @@ async fn relay_row(
 ) -> (String, String, Option<i32>, SystemTime) {
     let r = pg
         .query_one(
-            "SELECT state, health, alias_of, state_at FROM relay WHERE id = $1",
+            "SELECT state, health, alias_of, state_at FROM relay_url WHERE id = $1",
             &[&relay],
         )
         .await
@@ -144,7 +144,7 @@ type LogRow = (
 async fn log_rows(pg: &tokio_postgres::Client, relay: i32) -> Vec<LogRow> {
     pg.query(
         "SELECT at, from_state, to_state, health, round_outcome, alias_of, reason, round FROM relay_state_log \
-         WHERE relay = $1 ORDER BY at",
+         WHERE relay_url_id = $1 ORDER BY at",
         &[&relay],
     )
     .await
@@ -192,7 +192,10 @@ async fn relay_state_apply_is_atomic() {
         ..change(r, t(DAY_START), RelayState::Dormant, Health::Unknown)
     };
     // Judged from a health the row does not have: nothing is written.
-    let before = (dump(pg, "relay").await, dump(pg, "relay_state_log").await);
+    let before = (
+        dump(pg, "relay_url").await,
+        dump(pg, "relay_state_log").await,
+    );
     assert_eq!(
         relay_state::apply(
             pg,
@@ -203,7 +206,10 @@ async fn relay_state_apply_is_atomic() {
         Judgement::Stale
     );
     assert_eq!(
-        (dump(pg, "relay").await, dump(pg, "relay_state_log").await),
+        (
+            dump(pg, "relay_url").await,
+            dump(pg, "relay_state_log").await
+        ),
         before
     );
     assert_eq!(
@@ -273,7 +279,10 @@ async fn relay_state_apply_is_atomic() {
 
     // Hostile: the same relay and time again, a NUL byte in the reason: each fails typed. An unknown relay is Stale.
     // None writes anything.
-    let (relay_before, log_before) = (dump(pg, "relay").await, dump(pg, "relay_state_log").await);
+    let (relay_before, log_before) = (
+        dump(pg, "relay_url").await,
+        dump(pg, "relay_state_log").await,
+    );
     let again = change(r, t(DAY_START + 120), RelayState::Dormant, Health::Unknown);
     assert_eq!(
         sqlstate(&relay_state::apply(pg, &judged(again, RelayState::Active, Health::Down)).await),
@@ -294,7 +303,7 @@ async fn relay_state_apply_is_atomic() {
             .unwrap(),
         Judgement::Stale
     );
-    assert_eq!(dump(pg, "relay").await, relay_before);
+    assert_eq!(dump(pg, "relay_url").await, relay_before);
     assert_eq!(dump(pg, "relay_state_log").await, log_before);
 
     // A kill inside the call: an open transaction of the test holds a log row of the same key, so the call has
@@ -302,7 +311,7 @@ async fn relay_state_apply_is_atomic() {
     let held = t(DAY_START + 240);
     pg.batch_execute("BEGIN").await.unwrap();
     pg.execute(
-        "INSERT INTO relay_state_log (relay, at, to_state, reason) VALUES ($1, $2, 'active', 'held')",
+        "INSERT INTO relay_state_log (relay_url_id, at, to_state, reason) VALUES ($1, $2, 'active', 'held')",
         &[&r, &held],
     )
     .await
@@ -325,7 +334,7 @@ async fn relay_state_apply_is_atomic() {
         assert!(call.await.is_err());
     }
     pg.batch_execute("ROLLBACK").await.unwrap();
-    assert_eq!(dump(pg, "relay").await, relay_before);
+    assert_eq!(dump(pg, "relay_url").await, relay_before);
     assert_eq!(dump(pg, "relay_state_log").await, log_before);
 
     // Two changes at once: the first holds the relay row in an open transaction; the second, judged from the row
@@ -405,14 +414,12 @@ async fn repeats_in_epoch_transaction() {
     repeats::add(&tx, Table::Events, 202_612, 5).await.unwrap();
     tx.commit().await.unwrap();
     repeats::add(&own, Table::Events, 202_612, 3).await.unwrap();
-    repeats::add(&own, Table::PresenceChanges, 0, 2)
-        .await
-        .unwrap();
+    repeats::add(&own, Table::CopyChanges, 0, 2).await.unwrap();
     assert_eq!(
         repeat_rows(pg).await,
         [
-            (s("events"), 202_612, 8, None),
-            (s("presence_changes"), 0, 2, None)
+            (s("copy_changes"), 0, 2, None),
+            (s("events"), 202_612, 8, None)
         ]
     );
 
@@ -423,7 +430,7 @@ async fn repeats_in_epoch_transaction() {
     until_blocked(pg, &mut call).await;
     pg.batch_execute("COMMIT").await.unwrap();
     call.await.unwrap();
-    assert_eq!(repeat_rows(pg).await[0].2, 15);
+    assert_eq!(repeat_rows(pg).await.pop().unwrap().2, 15);
 
     // Hostile: past bigint as a value, and as a sum.
     let before = repeat_rows(pg).await;
@@ -441,19 +448,19 @@ async fn repeats_in_epoch_transaction() {
     repeats::mark_pruned(pg, Table::Events, 202_612, t(DAY_START))
         .await
         .unwrap();
-    repeats::mark_pruned(pg, Table::PresenceChanges, 1, t(DAY_START))
+    repeats::mark_pruned(pg, Table::CopyChanges, 1, t(DAY_START))
         .await
         .unwrap();
     assert_eq!(
         repeat_rows(pg).await,
         [
-            (s("events"), 202_612, 15, Some(t(DAY_START))),
-            (s("presence_changes"), 0, 2, None),
-            (s("presence_changes"), 1, 0, Some(t(DAY_START)))
+            (s("copy_changes"), 0, 2, None),
+            (s("copy_changes"), 1, 0, Some(t(DAY_START))),
+            (s("events"), 202_612, 15, Some(t(DAY_START)))
         ]
     );
     // A compaction read the row, then the writer added 3 rows and a prune marked the partition again: both stay.
-    let read = repeats::list(pg).await.unwrap().remove(0);
+    let read = repeats::list(pg).await.unwrap().pop().unwrap();
     assert_eq!((read.rows, read.pruned_at), (15, Some(t(DAY_START))));
     repeats::add(pg, Table::Events, 202_612, 3).await.unwrap();
     repeats::mark_pruned(pg, Table::Events, 202_612, t(DAY_START + 60))
@@ -463,13 +470,16 @@ async fn repeats_in_epoch_transaction() {
     let reset = |r: &Repeats| repeats::reset(pg, r.table, r.part, r.rows, r.pruned_at, at);
     reset(&read).await.unwrap();
     let after = |rows, pruned_at| (s("events"), 202_612, rows, pruned_at);
-    assert_eq!(repeat_rows(pg).await[0], after(3, Some(t(DAY_START + 60))));
+    assert_eq!(
+        repeat_rows(pg).await.pop().unwrap(),
+        after(3, Some(t(DAY_START + 60)))
+    );
     // The next one takes the rest; a reset that repeats leaves 0, never less, and a partition with no row gets the
     // time.
-    let read = repeats::list(pg).await.unwrap().remove(0);
+    let read = repeats::list(pg).await.unwrap().pop().unwrap();
     for _ in 0..2 {
         reset(&read).await.unwrap();
-        assert_eq!(repeat_rows(pg).await[0], after(0, None));
+        assert_eq!(repeat_rows(pg).await.pop().unwrap(), after(0, None));
     }
     let unknown = Repeats {
         part: 202_601,
@@ -484,8 +494,8 @@ async fn repeats_in_epoch_transaction() {
         [
             (Table::Events, 202_601, 0, Some(at)),
             (Table::Events, 202_612, 0, Some(at)),
-            (Table::PresenceChanges, 0, 2, None),
-            (Table::PresenceChanges, 1, 0, None)
+            (Table::CopyChanges, 0, 2, None),
+            (Table::CopyChanges, 1, 0, None)
         ]
     );
 }
@@ -500,7 +510,7 @@ async fn epoch_journal_second_writer() {
     let (mut mine, mut other) = (second(&db).await, second(&db).await);
     let journal = |entries: &[Entry]| Journal {
         epoch: 9,
-        ins: 20_796,
+        insert_day: 20_796,
         entries: entries.to_vec(),
     };
     let found = [entry(1, 7), entry(2, 7)];
@@ -1068,10 +1078,10 @@ async fn checkpoint_rows() {
     assert_eq!(derived::get(pg, "author_kind").await.unwrap(), None);
     let d = Derived {
         tbl: s("author_kind"),
-        done_ins: 20_796,
+        done_insert_day: 20_796,
         epoch: 2,
-        canon: 3,
-        canon_removed: Some(0),
+        map_version: 3,
+        oldest_map_version: Some(0),
         kept_months: vec![202_611, 202_612],
         moved_months: vec![202_610],
         rolled: 20_700,
@@ -1094,7 +1104,7 @@ async fn checkpoint_rows() {
         ]
     );
     let done = Derived {
-        canon_removed: None,
+        oldest_map_version: None,
         kept_months: vec![],
         moved_months: vec![],
         state: derived::State::Ok,
@@ -1109,7 +1119,7 @@ async fn checkpoint_rows() {
 
     // invariant_day
     let check = Check {
-        ins: 20_796,
+        insert_day: 20_796,
         name: Invariant::CopiesWithoutEvent,
         value: 4,
         checked_at: t(DAY_START),
@@ -1152,7 +1162,7 @@ async fn checkpoint_rows() {
         resolved_at: None,
         notified_at: None,
         notify_error: Some(s("connection refused")),
-        reading: None,
+        last_count: None,
     };
     alert_state::put(pg, &firing).await.unwrap();
     alert_state::put(
@@ -1162,7 +1172,7 @@ async fn checkpoint_rows() {
             resolved_at: Some(t(DAY_START + 60)),
             notified_at: Some(t(DAY_START + 61)),
             notify_error: None,
-            reading: Some(12),
+            last_count: Some(12),
             ..firing.clone()
         },
     )
@@ -1267,7 +1277,7 @@ async fn checkpoint_rows() {
     backup_proof::put(pg, &bad).await.unwrap();
     assert_eq!(of_record().await, (true, false));
     assert_eq!(named("events", "202610").await, (true, false));
-    assert_eq!(named("presence_changes", "202610").await, (false, false));
+    assert_eq!(named("copy_changes", "202610").await, (false, false));
     backup_proof::put(pg, &bad).await.unwrap();
     let elsewhere = Proof {
         record_bad: false,
@@ -1385,7 +1395,7 @@ fn tick(mark: &str, at: u64) -> Vec<Alert> {
             resolved_at: None,
             notified_at: Some(t(at + 1)),
             notify_error: None,
-            reading: i64::try_from(at).ok(),
+            last_count: i64::try_from(at).ok(),
         })
         .to_vec()
 }
@@ -1467,7 +1477,7 @@ async fn alert_rows_of_one_tick() {
     );
 }
 
-// Property: an import run gets an id that fits `presence_changes.import_id`: two sessions at once get two ids, a transaction that
+// Property: an import run gets an id that fits `copy_changes.import_id`: two sessions at once get two ids, a transaction that
 // rolls back gives its id to nobody, the 65,535th id is the last, and the next `nextval` fails, now and at the next
 // try, and never starts again at 1. Source of truth: docs/spec/data.md#small-record ("an installation has at most
 // 65,535 import runs", "never reused") and u16::MAX.

@@ -15,7 +15,7 @@ use super::{Project, until};
 /// The answer to a statement that needs about 1 GiB and may use 100 MiB, which reads the relay map.
 fn over_its_limit(project: &Project) -> String {
     let sql = "SELECT length(groupArray(number)) FROM numbers(60000000)
-         WHERE dictGetOrDefault('bigbrotr.canon', 'canonical', number, toUInt32(1)) = 1
+         WHERE dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', number, toUInt32(1)) = 1
          SETTINGS max_memory_usage = 104857600";
     let out = project.exec(&[
         "clickhouse",
@@ -90,14 +90,17 @@ async fn a_first_use_of_the_relay_map_keeps_its_limit() {
         let answer = over_its_limit(&project);
         assert!(answer.contains("MEMORY_LIMIT_EXCEEDED"), "{answer}");
     };
-    let canonical = || project.query("SELECT dictGet('bigbrotr.canon', 'canonical', toUInt64(7))");
+    let canonical =
+        || project.query("SELECT dictGet('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(7))");
     let mut cases = Cases::default();
     cases.run("after migrate", refused);
     // An upgrade: an installation of before views.sql has every object, and no word of the file.
     project.query("DROP TABLE bigbrotr.schema_views");
     migrate(&store, Mode::Apply).await.unwrap();
     cases.run("after an upgrade", refused);
-    project.query("INSERT INTO bigbrotr.relay_canon (relay, canonical, version) VALUES (7, 8, 1)");
+    project.query(
+        "INSERT INTO bigbrotr.relay_of_url (relay_url_id, relay_id, version) VALUES (7, 8, 1)",
+    );
     cases.run("after a start of the server", || {
         restart();
         refused();
@@ -119,7 +122,8 @@ async fn a_first_use_of_the_relay_map_keeps_its_limit() {
     // `canon::a_map_that_failed_is_loaded_again` says that `load_again` does.
     canon::load_again(&store).await.unwrap();
     until("the relay map is loaded", || {
-        project.query("SELECT status FROM system.dictionaries WHERE name = 'canon'") == "LOADED\n"
+        project.query("SELECT status FROM system.dictionaries WHERE name = 'relay_of_url_now'")
+            == "LOADED\n"
     });
     assert_eq!(canonical(), "8\n");
 }

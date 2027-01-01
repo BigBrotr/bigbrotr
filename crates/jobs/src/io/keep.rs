@@ -553,8 +553,8 @@ fn large(goes: &BTreeMap<u32, Goes>, newest: u64) -> Vec<(u32, Goes)> {
 /// The newest months of the record, newest first, at most 3, by what arrived: a month counts when an event of it came in
 /// that month or later. Anyone can write an event with a date in the future; alone in its month it moves nothing.
 async fn reached(store: &Store, held: &[u32]) -> Result<Vec<u32>, bigbrotr_store::Error> {
-    const SQL: &str = "SELECT ins FROM events \
-                       WHERE created_at >= {from:UInt64} AND created_at < {to:UInt64} AND ins >= {day:UInt16} LIMIT 1";
+    const SQL: &str = "SELECT insert_day FROM events \
+                       WHERE created_at >= {from:UInt64} AND created_at < {to:UInt64} AND insert_day >= {day:UInt16} LIMIT 1";
     let mut reached = Vec::new();
     for &m in held.iter().rev() {
         let (from, to) = (start_s(m), start_s(m + 1));

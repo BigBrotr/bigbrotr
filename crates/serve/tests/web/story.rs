@@ -54,7 +54,7 @@ pub(crate) fn event(
     let content = content.replace('?', "??");
     let tags = tags.replace('?', "??");
     format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES \
          ({kind}, unhex('{key}'), {at}, unhex('{}'), unhex(repeat('00', 64)), {tags}, '{content}', 9, '{level}', {D})",
         id(n)
     )
@@ -97,7 +97,7 @@ pub(crate) async fn story(name: &str, content: &str) -> TempDb {
         event(AUTHOR, FIRST, 30_023, MADE, &article, "a first version", "full"),
         event(AUTHOR, VERSION, 30_023, MADE + 600, &article, "a second version", "full"),
         format!(
-            "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) VALUES {}",
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, noticed_at, insert_day, kind) VALUES {}",
             [
                 appeared(1, "live", 412),
                 appeared(2, "live", 4_100),
@@ -139,8 +139,8 @@ pub(crate) async fn story(name: &str, content: &str) -> TempDb {
     ] {
         let (from, to) = if method == "live" { (0, 0) } else { (FROM, TO) };
         rows.push(format!(
-            "INSERT INTO readings (relay, started_at, method, access, kinds, t_from, t_to, reached, ended_at, outcome, reason) \
-             VALUES ({relay}, {ended} - 60, '{method}', 'anon', [(0, 65535)], {from}, {to}, {reached}, {ended}, '{outcome}', \
+            "INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, ended_at, outcome, reason) \
+             VALUES ({relay}, {ended} - 60, '{method}', false, [(0, 65535)], {from}, {to}, {reached}, {ended}, '{outcome}', \
              '{reason}')"
         ));
     }

@@ -162,7 +162,7 @@ check "$(ch "$b" "SELECT count() FROM bigbrotr.config_log")" ">" 0 "rows of conf
 check "$(ch "$b" "SELECT count() FROM bigbrotr.config_log WHERE toString(provenance) != 'all'
                   AND at >= (SELECT max(at) FROM bigbrotr.config_log WHERE at <= toDateTime64($cut * 86400, 3, 'UTC'))")" == 0 \
   "settings from the cut on with another provenance than all"
-orphan="ins >= $cut AND (created_at, id) NOT IN (SELECT created_at, id FROM bigbrotr.sightings WHERE ins >= $cut)"
+orphan="insert_day >= $cut AND (created_at, id) NOT IN (SELECT created_at, id FROM bigbrotr.sightings WHERE insert_day >= $cut)"
 check "$(ch "$b" "SELECT count() FROM bigbrotr.events WHERE $orphan")" == 0 "visible events from the cut on with no sighting"
 check "$(ch "$b" "SELECT count() FROM bigbrotr.events WHERE NOT _row_exists AND NOT ($orphan) SETTINGS apply_deleted_mask = 0")" == 0 "hidden events that have a sighting or are older than the cut"
 # Two rows of one key that no merge has joined yet are one event.

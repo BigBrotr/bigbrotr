@@ -238,16 +238,16 @@ pub(crate) async fn take_with_journal(
 
 /// `take` of the lane live, with its epoch `whole` in `live_journal` under the number that it gives, in the same
 /// transaction: with this commit the epoch is safe (docs/spec/flow.md#one-sync). `whole` as `live_journal::pack` made
-/// it, `None` for an epoch with no row; `ins`: its insert day. `CollectLocked` as for
+/// it, `None` for an epoch with no row; `insert_day`: its insert day. `CollectLocked` as for
 /// `take_with_journal`.
 pub(crate) async fn take_whole(
     c: &Client,
     seal_ms: i64,
-    ins: u16,
+    insert_day: u16,
     whole: Option<&[u8]>,
 ) -> Result<u64, Error> {
     let writer = BodyWriter::Collect(Lane::Live);
-    let (name, ins) = (writer.to_string(), i32::from(ins));
+    let (name, insert_day) = (writer.to_string(), i32::from(insert_day));
     let sql = format!("{} RETURNING epoch", take_from());
     let values: [(&(dyn ToSql + Sync), Type); 2] = [(&seal_ms, Type::INT8), (&name, Type::TEXT)];
     let parts: Vec<&[u8]> = whole.map_or(Vec::new(), |w| live_journal::parts(w).collect());
@@ -260,12 +260,12 @@ pub(crate) async fn take_whole(
                 (&name, Type::TEXT),
                 (part, Type::INT4),
                 (&n, Type::INT4),
-                (&ins, Type::INT4),
+                (&insert_day, Type::INT4),
                 (bytes, Type::BYTEA),
             ]
         })
         .collect();
-    let row = "INSERT INTO live_journal (epoch, part, parts, ins, whole) \
+    let row = "INSERT INTO live_journal (epoch, part, parts, insert_day, whole) \
                SELECT epoch, $2, $3, $4, $5 FROM open_epoch WHERE writer = $1";
     let (taken, written) = locked(c, &lost(writer), &sql, &values, row, &rows).await?;
     if !written {
@@ -353,7 +353,7 @@ fn lost(writer: BodyWriter) -> String {
     }
 }
 
-const ROW: &str = "INSERT INTO epoch_journal (epoch, part, parts, ins, n, rows) \
+const ROW: &str = "INSERT INTO epoch_journal (epoch, part, parts, insert_day, n, rows) \
      SELECT epoch, $2, $3, $4, $5, $6 FROM open_epoch WHERE writer = $1";
 
 /// The one row of `sql` in a transaction that takes the lock `epoch_number`, then runs `first`. After `sql` it writes

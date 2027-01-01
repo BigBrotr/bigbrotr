@@ -547,7 +547,7 @@ const OFF_DAYS: &str = "SELECT off FROM off_days";
 /// that a prune left with none all the same are in `prune_kept` (`prune::kept`).
 fn must_have_copy() -> String {
     format!(
-        "ins NOT IN ({OFF_DAYS}) AND _partition_id NOT IN ( \
+        "insert_day NOT IN ({OFF_DAYS}) AND _partition_id NOT IN ( \
            SELECT toString(arrayJoin(JSONExtract(arg, 'Array(UInt32)'))) FROM prune_log FINAL \
            WHERE what = 'provenance')"
     )
