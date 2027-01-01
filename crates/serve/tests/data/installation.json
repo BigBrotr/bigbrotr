@@ -1,0 +1,134 @@
+{
+  "as_of": 1798750691,
+  "backup": {
+    "failed_at": null,
+    "failed_why": null,
+    "goes_to": null,
+    "last_at": null,
+    "outside_this_machine": false,
+    "size": null,
+    "target": null,
+    "was_checked": false
+  },
+  "contact": null,
+  "copies": null,
+  "counted_to": null,
+  "disk": {
+    "collecting_stops_at": 46170898432,
+    "free": 3298534883328,
+    "full_in_ms": null,
+    "growth_a_month": null,
+    "reading_stops_at": 92341796864,
+    "total": 3942779977728
+  },
+  "errors": null,
+  "events": 264118,
+  "found_by_day": null,
+  "looks_at": {
+    "auth_at_relays": false,
+    "excluded": {
+      "first": 1,
+      "next": null,
+      "rows": [],
+      "total": 0
+    },
+    "finds_relays": false,
+    "kept_shorter": [],
+    "live": 4,
+    "memory_limit": 34359738368,
+    "read_to_first": 0,
+    "reads_back_to": null,
+    "relays": 5,
+    "relays_from_file": 12,
+    "traffic_limit_a_month": 4398046511104,
+    "with_events": 4
+  },
+  "machine": null,
+  "name": null,
+  "names": {
+    "070d86d6b6d7cfa49c2bb9e11e9dbacbd87c665c47229c80f609e202f2b3823e": "Teodor Lisk",
+    "252e1e7c17659bf20faf4334ad8b2f206209991cdc164400e7da14acc523c8b3": "Jun Halloway",
+    "4d24c3ee348c3cd2e483bd77f718060af2131059a10896353b7c171da647555d": "Sunniva Dahl",
+    "595756737605b7b2299a520759aef3ec42b2deb7c36ca11ccfb24ce365047bec": "Lamplight Pay",
+    "77f9fab3cf27a9539d2d3800456bdbeda7634528f69ab0d315a4d920c1f605d8": "Matthis Orrin",
+    "89e1490e56cdba4850aa25415c4cfc3fb30f6c23080b3dbebb0527c28ace9297": "Marta Quill",
+    "a13ec40bd72ba6191df8db3cf898f82efbbb0e6380d8ea39400a7927afa7c3d8": "Amina Croft",
+    "cb50d826986c4781a5cfc7bb296c0cfa102a2092e83023e6b6ac2b532a06ec8b": "Petra Nyman",
+    "ddab0143dd75c9c0ff255649c86ee6c60a083de3f946c2e89bf4e619930af543": "Oren Vale"
+  },
+  "newest_ms": 1798750690000,
+  "no_data": {
+    "first": 1,
+    "next": null,
+    "rows": [],
+    "total": 0
+  },
+  "not_valid": null,
+  "operator": null,
+  "public": false,
+  "read_by_month": null,
+  "reading": {
+    "first": 1,
+    "next": null,
+    "rows": [
+      {
+        "done": 0.04,
+        "events": 148204,
+        "read_back_to": 1796331491,
+        "relay": "wss://longharbor.example",
+        "state": {
+          "since": null,
+          "state": "online"
+        }
+      },
+      {
+        "done": 0.04,
+        "events": 121411,
+        "read_back_to": 1796849891,
+        "relay": "wss://ninefold.example",
+        "state": {
+          "since": null,
+          "state": "online"
+        }
+      }
+    ],
+    "total": 2
+  },
+  "relay": null,
+  "room": null,
+  "signs": [
+    {
+      "nip": "66",
+      "about": "relays",
+      "is_on": false,
+      "also_sent_to": [],
+      "last_at": null,
+      "pubkey": null,
+      "signed": null
+    }
+  ],
+  "since": 1798721891,
+  "version": "0.5.0",
+  "work": {
+    "behind_ms": null,
+    "checks_in_24_hours": 35390,
+    "counted_at": null,
+    "counted_in_ms": null,
+    "parts": [
+      {
+        "is_well": true,
+        "last_at": 1798750687,
+        "name": "collect"
+      },
+      {
+        "is_well": false,
+        "last_at": 1798725691,
+        "name": "backup"
+      }
+    ],
+    "reading_back": {
+      "done": 0.668,
+      "left_ms": 777600000
+    }
+  }
+}

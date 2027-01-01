@@ -1,10 +1,15 @@
 //! The OpenAPI document (docs/spec/api.md#openapi): what the annotation of each handler says, what the place of its
 //! route adds, and the schema of each document from its Rust type, the one that `bigbrotr schema json` prints.
 
+use std::collections::BTreeMap;
+
 use bigbrotr_core::doc::{DOCUMENTS, ProblemType, RouteAccess};
 use bigbrotr_query::config;
 use serde_json::{Map, Value, json};
-use utoipa::openapi::path::{HttpMethod, Operation, Paths};
+use utoipa::openapi::Required;
+use utoipa::openapi::path::{
+    HttpMethod, Operation, OperationBuilder, ParameterBuilder, ParameterIn, Paths,
+};
 use utoipa::openapi::response::{Response, ResponseBuilder};
 use utoipa::openapi::schema::Type;
 use utoipa::openapi::security::SecurityRequirement;
@@ -12,6 +17,7 @@ use utoipa::openapi::{AllOfBuilder, ObjectBuilder, OneOfBuilder};
 use utoipa::openapi::{ContentBuilder, InfoBuilder, OpenApi, Ref, RefOr, Schema};
 
 use super::routes::name;
+use crate::place::{self, Served};
 
 /// The name of the token in the security of an operation.
 const BEARER: &str = "bearer";
@@ -29,22 +35,6 @@ pub(super) fn answer(format: &str) -> Response {
         }
         None => answer.build(),
     }
-}
-
-/// The media type of a list as a file.
-pub(super) const CSV: &str = "text/csv; charset=utf-8";
-
-/// The answer `200` with the document `format`, whose items are a file with `format=csv`.
-pub(super) fn list(format: &str) -> Response {
-    let mut answer = answer(format);
-    let rows = ObjectBuilder::new().schema_type(Type::String);
-    let rows = rows.description(Some(
-        "With `format=csv`: the items of this page, one row each under the names of their \
-        fields. The header `link` leads to the next page.",
-    ));
-    let file = ContentBuilder::new().schema(Some(Schema::from(rows)));
-    answer.content.insert(CSV.to_owned(), file.build().into());
-    answer
 }
 
 /// The answer `200` with one of two documents, which the parameters choose. The first gives the name.
@@ -87,6 +77,54 @@ pub(crate) fn example(name: &str) -> Option<&'static str> {
 /// `event` of `bigbrotr.event/1`.
 fn name_of(format: &str) -> Option<&str> {
     Some(format.strip_prefix("bigbrotr.")?.split_once('/')?.0)
+}
+
+/// What a place says of its data. Its name is its path: `readEventRelays`.
+pub(super) fn place<P: Served>() -> Operation {
+    let text = || ObjectBuilder::new().schema_type(Type::String);
+    let parameter = |name: &str, says: &str, place: ParameterIn| {
+        let is_path = matches!(place, ParameterIn::Path);
+        let parameter = ParameterBuilder::new().name(name).parameter_in(place);
+        parameter
+            .required(if is_path {
+                Required::True
+            } else {
+                Required::False
+            })
+            .description(Some(says))
+            .schema(Some(Schema::from(text().title(Some(name)))))
+            .build()
+    };
+    let of_path = P::NAMES.iter();
+    let of_path = of_path.map(|(name, says)| parameter(name, says, ParameterIn::Path));
+    let names = place::parameters::<P>();
+    let of_query = names.iter();
+    let of_query = of_query.map(|name| parameter(name, place::says(name), ParameterIn::Query));
+    let parameters = of_path.chain(of_query);
+    let example = serde_json::from_str::<Value>(P::EXAMPLE).ok();
+    let whole = ContentBuilder::new().schema(Some(Ref::from_schema_name(P::NAME)));
+    let whole = whole.example(example);
+    let answer = ResponseBuilder::new()
+        .description(P::NAME)
+        .content("application/json", whole.build());
+    let answer =
+        ["text/csv", "text/tab-separated-values"]
+            .into_iter()
+            .fold(answer, |answer, media| {
+                let rows = Some(Schema::from(text()));
+                answer.content(media, ContentBuilder::new().schema(rows).build())
+            });
+    let words = P::PATH.split('/').filter(|word| !word.starts_with('{'));
+    let id = words.fold("read".to_owned(), |id, word| {
+        let (first, rest) = word.split_at(word.len().min(1));
+        id + &first.to_uppercase() + rest
+    });
+    OperationBuilder::new()
+        .operation_id(Some(id))
+        .summary(Some(P::SAYS))
+        .parameters(Some(parameters))
+        .response("200", answer)
+        .build()
 }
 
 /// `operation` with what its place says: its name, who may ask, and the errors that it can answer.
@@ -178,7 +216,7 @@ fn problems(
     let group = path.split('/').nth(2).unwrap_or_default();
     // The rest is about this process, and asks ClickHouse nothing or answers without it.
     let reads_record = !matches!(group, "" | "meta" | "status" | "config");
-    let names_event = matches!(group, "events" | "resolve");
+    let names_event = matches!(group, "event" | "events" | "resolve");
     let searches = takes("search") || (group == "events" && *method == HttpMethod::Post);
     let when = [
         (true, ProblemType::InvalidFilter),
@@ -215,7 +253,7 @@ fn problems(
 }
 
 /// The document of `paths`: for people too, so one value a line.
-pub(super) fn text(paths: Paths) -> String {
+pub(super) fn text(paths: Paths, answers: BTreeMap<&'static str, Value>) -> String {
     let info = InfoBuilder::new()
         .title("BigBrotr")
         .description(Some(
@@ -226,7 +264,7 @@ pub(super) fn text(paths: Paths) -> String {
     let mut document = serde_json::to_value(OpenApi::new(info, paths)).unwrap_or_default();
     // The types of utoipa hold a part of JSON Schema; the schemas of the documents use all of it.
     document["components"] = json!({
-        "schemas": schemas(),
+        "schemas": schemas(answers),
         "securitySchemes": { BEARER: {
             "type": "http",
             "scheme": "bearer",
@@ -241,38 +279,44 @@ pub(super) fn text(paths: Paths) -> String {
 
 /// The schema of each document by its name, and beside them the types that they share: a client generator looks for a
 /// type there and nowhere else.
-fn schemas() -> Map<String, Value> {
+fn schemas(answers: BTreeMap<&'static str, Value>) -> Map<String, Value> {
     let mut all = Map::new();
-    for document in DOCUMENTS.iter().chain([&config::DOCUMENT]) {
-        let mut schema = Value::from((document.schema)());
-        to_components(&mut schema);
+    let documents = DOCUMENTS.iter().chain([&config::DOCUMENT]);
+    let documents = documents.map(|document| (document.name, Value::from((document.schema)())));
+    let documents = documents.map(|(name, schema)| (name, schema, String::new()));
+    // the types of a place have its name before them: two places can have a type of one name
+    let answers = answers.into_iter();
+    let answers = answers.map(|(name, schema)| (name, schema, format!("{name}.")));
+    for (name, mut schema, of) in documents.chain(answers) {
+        to_components(&mut schema, &of);
         if let Value::Object(schema) = &mut schema {
             // the names of a document that stands alone
             schema.remove("$schema");
             schema.remove("$id");
             if let Some(Value::Object(shared)) = schema.remove("$defs") {
-                all.extend(shared);
+                let shared = shared.into_iter();
+                all.extend(shared.map(|(name, schema)| (of.clone() + &name, schema)));
             }
         }
-        all.insert(document.name.to_owned(), schema);
+        all.insert(name.to_owned(), schema);
     }
     all
 }
 
-/// Each reference to a type beside the document as one to the components.
-fn to_components(schema: &mut Value) {
+/// Each reference to a type beside the document as one to the components, `of` before its name.
+fn to_components(schema: &mut Value, of: &str) {
     match schema {
         Value::Object(object) => {
             for (key, value) in object {
                 match value.as_str().and_then(|to| to.strip_prefix("#/$defs/")) {
                     Some(shared) if key == "$ref" => {
-                        *value = Value::from(format!("#/components/schemas/{shared}"));
+                        *value = Value::from(format!("#/components/schemas/{of}{shared}"));
                     }
-                    _ => to_components(value),
+                    _ => to_components(value, of),
                 }
             }
         }
-        Value::Array(list) => list.iter_mut().for_each(to_components),
+        Value::Array(list) => list.iter_mut().for_each(|value| to_components(value, of)),
         _ => {}
     }
 }

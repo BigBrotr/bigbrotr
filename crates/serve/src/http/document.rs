@@ -20,7 +20,7 @@ use super::openapi;
 use super::problem::Problem;
 
 /// The keys of a document that change while its facts stay: the `etag` leaves them out.
-const VOLATILE: [&str; 3] = ["as_of_ms", "behind_ms", "cost"];
+const VOLATILE: [&str; 4] = ["as_of", "as_of_ms", "behind_ms", "cost"];
 
 /// A document of `core::doc` as `200 application/json`. The front layer turns it into `304` when the reader has it.
 pub struct Document<T>(pub T);
@@ -90,7 +90,8 @@ fn facts(body: &[u8]) -> Result<Facts, serde_json::Error> {
         }
     }
     let etag = format!("W/\"{}\"", hash.finalize().to_hex());
-    let as_of = object.get("as_of_ms").and_then(|v| v.get().parse().ok());
+    let time = |key| object.get(key)?.get().parse::<i64>().ok();
+    let as_of = time("as_of_ms").or_else(|| Some(time("as_of")? * 1_000));
     Ok(Facts { etag, as_of })
 }
 

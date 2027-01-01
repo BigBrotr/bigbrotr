@@ -1,0 +1,296 @@
+//! Events in a list, and the page with all of them.
+
+use bigbrotr_core::{Kind, num};
+use schemars::JsonSchema;
+use serde::Serialize;
+
+use crate::event::Signed;
+use crate::filter::{Asked, Choice, KIND, choice, main};
+use crate::list::List;
+use crate::page::{
+    Cell, Column, Line, Message, Order, Page, Part, Role, Section, Table, no_data, quiet, text,
+    whole,
+};
+use crate::say;
+use crate::shape::At;
+use crate::things::{self, Names};
+use crate::to::Place;
+
+/// The answer of `/v1/events`.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct Events {
+    pub as_of: u64,
+    pub asked: Asked,
+    pub names: Names,
+    /// Of the whole record, whatever was asked.
+    pub known: Option<u64>,
+    /// When the newest one came.
+    pub newest_ms: Option<i64>,
+    pub events: List<Row>,
+    /// Events found with one choice less, when there is none: the name of the choice and how many.
+    pub without: Vec<Without>,
+    /// Counted in place of listed: by day, month or kind.
+    pub counted: Option<crate::shape::Counts>,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct Without {
+    pub choice: &'static str,
+    pub events: u64,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct Row {
+    pub event: Signed,
+    /// So many relays have it now.
+    pub found_on: Option<u64>,
+    /// The relays themselves, when they were asked for.
+    pub relays: Option<Vec<String>>,
+    /// When this installation had it first.
+    pub first_seen_ms: Option<i64>,
+    /// The pubkeys and the events that cite it, where the list is ordered by them.
+    pub cited_by_pubkeys: Option<u64>,
+    pub cited_by_events: Option<u64>,
+    /// Of a zap: the amount of the invoice.
+    pub sats: Option<u64>,
+}
+
+const CHOICES: [Choice; 9] = [
+    main(choice("Words", "search", &[])),
+    main(choice("Author", "author", &[])),
+    KIND,
+    choice("Written since", "since", &[]),
+    choice("Written until", "until", &[]),
+    choice("Tag, as t=ferry", "tag", &[]),
+    choice("Relay", "relay", &[]),
+    choice(
+        "Found on",
+        "found_on",
+        &[
+            ("", "Any number"),
+            ("0", "No relay now"),
+            ("1", "One relay"),
+            ("2-9", "2 to 9 relays"),
+            ("10-", "10 or more"),
+        ],
+    ),
+    choice(
+        "Order",
+        "order",
+        &[
+            ("", "Newest"),
+            ("oldest", "Oldest"),
+            ("cited", "Most cited"),
+            ("relays", "On most relays"),
+        ],
+    ),
+];
+
+pub fn page(e: &Events) -> Page {
+    let at = At {
+        names: &e.names,
+        now: e.as_of,
+    };
+    let list = if let Some(counted) = &e.counted {
+        Part::Table(counted.table("Events by", at.names, at.now))
+    } else if e.events.rows.is_empty() {
+        nothing(e)
+    } else {
+        let next = e.asked.next(Place::Events, &e.events.next);
+        Part::Table(table(at, &e.events.rows, true).pages(e.events.first, e.events.total, next))
+    };
+    let section = Section {
+        list: if e.counted.is_some() {
+            "counted"
+        } else {
+            "events"
+        }
+        .to_owned(),
+        ..Section::new("events", "Events", vec![e.asked.form(&CHOICES), list])
+    };
+    let mut about: Line = Vec::new();
+    about.extend(
+        e.known
+            .map(|n| text(format!("{}. ", say::many(n, "event", "events")))),
+    );
+    about.extend(e.newest_ms.map(|ms| {
+        text(format!(
+            "The newest came {}.",
+            say::ago(things::seconds(ms), e.as_of)
+        ))
+    }));
+    Page {
+        to: e.asked.to(Place::Events),
+        title: text("Events").into(),
+        about,
+        as_of: None,
+        rows: vec![vec![section.count(e.events.total).open()]],
+        groups: vec![],
+    }
+}
+
+/// What to leave out of the filter to find some.
+fn nothing(e: &Events) -> Part {
+    let way = |one: &Without| -> Line {
+        let choices = e.asked.0.iter().filter(|(name, _)| *name != one.choice);
+        let asked = Asked(choices.cloned().collect());
+        let label = CHOICES.iter().find(|choice| choice.name == one.choice);
+        let label = label
+            .map_or(one.choice, |choice| choice.label)
+            .to_lowercase();
+        let events = quiet(format!(" {}", say::many(one.events, "event", "events")));
+        vec![
+            text(format!("Any {label}")).to(asked.to(Place::Events)),
+            events,
+        ]
+    };
+    Message::nothing(
+        text("No event is like this."),
+        e.without.iter().map(way).collect(),
+    )
+}
+
+/// `is_all`: of many authors, the newest first; else of one.
+pub(crate) fn table(at: At, rows: &[Row], is_all: bool) -> Table {
+    let row = |one: &Row| -> Vec<Cell> {
+        let event = &one.event;
+        let cited = one
+            .cited_by_pubkeys
+            .map_or(String::new(), |n| say::many(n, "pubkey", "pubkeys"));
+        let relays = one.found_on.map_or_else(no_data, |n| match n {
+            0 => text("no relay now"),
+            n => text(say::many(n, "relay", "relays")),
+        });
+        vec![
+            vec![text(start(one, at.names)).to(Place::Event(event.id.clone()))].into(),
+            if is_all {
+                things::pubkey(at.names, &event.pubkey).into()
+            } else {
+                "".into()
+            },
+            things::kind(event.kind).into(),
+            cited.into(),
+            one.cited_by_events.map_or(String::new(), say::count).into(),
+            relays.into(),
+            say::near(event.created_at, at.now).into(),
+        ]
+    };
+    let is_cited = rows.iter().any(|one| one.cited_by_pubkeys.is_some());
+    let order = |is: bool| is.then_some(Order::Down);
+    let columns = vec![
+        Column::new("Event", Role::Words),
+        Column::new("Author", Role::Side),
+        Column::new("Kind", Role::Side),
+        Column {
+            order: order(is_cited),
+            ..Column::number("Cited by", Role::Main)
+        },
+        Column::number("Events", Role::Less),
+        Column::number("Found on", Role::Side),
+        Column {
+            order: order(!is_cited),
+            ..Column::number(
+                "Written, UTC",
+                if is_cited { Role::Less } else { Role::Main },
+            )
+        },
+    ];
+    Table::new(columns, rows.iter().map(row).collect())
+}
+
+/// One line for an event: what it says, or what it does when it says nothing.
+pub(crate) fn start(row: &Row, names: &Names) -> String {
+    let event = &row.event;
+    let tags = |name: &str| {
+        let found = event
+            .tags
+            .iter()
+            .filter(|tag| tag.first().is_some_and(|n| n == name));
+        found.filter_map(|tag| tag.get(1)).collect::<Vec<_>>()
+    };
+    let name = |key: &&String| crate::page::words(&things::pubkey(names, key).into());
+    // the last one is the author of the event named (NIP-25)
+    let of = || {
+        tags("p").last().map_or("an event".to_owned(), |key| {
+            format!("an event by {}", name(key))
+        })
+    };
+    let content = event.content.as_deref().unwrap_or("").trim();
+    let words = content
+        .split_whitespace()
+        .take(40)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cut = |most: usize| {
+        let start: String = words.chars().take(most).collect();
+        if start.len() < words.len() {
+            start + "…"
+        } else {
+            start
+        }
+    };
+    let many = |name: &str, one: &str, more: &str| say::many(whole(tags(name).len()), one, more);
+    match event.kind {
+        0 => format!(
+            "User metadata: {}",
+            names.get(&event.pubkey).map_or("no name", String::as_str)
+        ),
+        3 => many("p", "pubkey", "pubkeys"),
+        5 => format!(
+            "Deletion request for {}",
+            say::many(whole(tags("e").len() + tags("a").len()), "event", "events")
+        ),
+        6 | 16 => format!("Repost of {}", of()),
+        7 => format!(
+            "{} to {}",
+            if matches!(content, "" | "+") {
+                "+"
+            } else {
+                content
+            },
+            of()
+        ),
+        1984 => {
+            let report = event
+                .tags
+                .iter()
+                .find(|tag| matches!(tag.first(), Some(n) if n == "p" || n == "e"));
+            let why = report
+                .and_then(|tag| tag.get(2))
+                .map_or(String::new(), |why| format!(": {why}"));
+            format!(
+                "Report of {}{why}",
+                tags("p").first().map_or("an event".to_owned(), name)
+            )
+        }
+        9735 => {
+            let sats = row.sats.map_or("Zap".to_owned(), |n| {
+                format!("{} sats", say::amount(num::float(n), say::Unit::Count))
+            });
+            format!(
+                "{sats} to {}",
+                if tags("e").is_empty() {
+                    tags("p").first().map_or(String::new(), name)
+                } else {
+                    of()
+                }
+            )
+        }
+        10002 => format!("Relay list: {}", many("r", "relay", "relays")),
+        kind if Kind(kind).is_encrypted() => {
+            let to = tags("p")
+                .first()
+                .map_or(String::new(), |key| format!(", to {}", name(key)));
+            format!("Encrypted{to}: {}", cut(16))
+        }
+        _ if event.content.is_none() => "Text not kept".to_owned(),
+        _ => match tags("title")
+            .first()
+            .filter(|title| !title.trim().is_empty())
+        {
+            Some(title) => (*title).clone(),
+            None if words.is_empty() => say::many(whole(event.tags.len()), "tag", "tags"),
+            None => cut(120),
+        },
+    }
+}

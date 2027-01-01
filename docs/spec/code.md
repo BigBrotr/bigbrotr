@@ -218,11 +218,12 @@ The tests read `cargo metadata` and the source files, and compare them with hand
 const ALLOWED: &[(&str, &[&str])] = &[
     ("bigbrotr-core",   &[]),
     ("bigbrotr-net",    &["bigbrotr-core"]),
+    ("bigbrotr-pages",  &["bigbrotr-core"]),
     ("bigbrotr-store",  &["bigbrotr-core"]),
-    ("bigbrotr-query",  &["bigbrotr-core", "bigbrotr-store"]),
+    ("bigbrotr-query",  &["bigbrotr-core", "bigbrotr-pages", "bigbrotr-store"]),
     ("bigbrotr-census", &["bigbrotr-core", "bigbrotr-net", "bigbrotr-store"]),
     ("bigbrotr-jobs",   &["bigbrotr-core", "bigbrotr-store"]),
-    ("bigbrotr-serve",  &["bigbrotr-core", "bigbrotr-net", "bigbrotr-query"]),
+    ("bigbrotr-serve",  &["bigbrotr-core", "bigbrotr-net", "bigbrotr-pages", "bigbrotr-query"]),
     ("bigbrotr-replay", &["bigbrotr-core"]),
     ("bigbrotr",        &["bigbrotr-core", "bigbrotr-net", "bigbrotr-store", "bigbrotr-query",
                           "bigbrotr-census", "bigbrotr-serve", "bigbrotr-jobs"]),
@@ -1260,7 +1261,6 @@ Each dependency is other people's code in the hot path, and a shared lockfile is
 | X.509 parser of the census (`ssl` check, `certs`) | `x509-cert` | v0.5 | 7 | Apache-2.0 OR MIT |
 | MMDB reader of the census | `maxminddb` | v0.5 | 3 | ISC |
 | HTTP server stack of serve | `axum` (no default features: http1, tokio, matched-path), on the `hyper` of notify | v0.6 | 7 over `hyper` | MIT |
-| Template engine | `askama` (no default features: derive, std) | v0.6 | 5 | MIT OR Apache-2.0 |
 | OpenAPI generator | `utoipa` | v0.6 | 2 | MIT OR Apache-2.0 |
 | SOCKS5 client of collect and the census (overlay networks) | `tokio-socks` | v0.5 | 3 | MIT |
 | Regular expressions of the test `schema::no_trail` (a dev-dependency of `store`) | `regex` with the features `perf` and `unicode` | v0.2 | 3 (`memchr` and `regex-syntax` are in the tree) | MIT OR Apache-2.0 |
@@ -1296,7 +1296,7 @@ A lane is a set of paths. Lanes do not share files, and a lane takes at most its
 | data | `crates/jobs/` | job SQL, the day job, rebuilds, the graph job | v0.4 |
 | data-io | `crates/jobs/src/io/`, `crates/jobs/tests/io/` | export and import formats, `export`, `import`, `keep`, `refetch` (`IoCmd`) | v0.4 |
 | serve | `crates/query/`, `crates/serve/`, `deploy/serve.yaml` | the query core; the API, `openapi.json`, access, the archive relay | v0.4 |
-| web | `crates/serve/src/web/`, `crates/serve/templates/`, `crates/serve/static/`, `crates/serve/tests/web/` | the web pages, templates, charts | v0.6 |
+| web | `crates/pages/`, `crates/serve/src/place/`, `crates/serve/src/web/` | the pages, their HTML and their text | v0.6 |
 
 | Lock | Paths | Why |
 |---|---|---|

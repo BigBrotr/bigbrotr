@@ -1,6 +1,0 @@
-{{ key }}
-<table class="tbl rows wide dense relays"><thead><tr><th>Relay</th><th>History, by the date of the events<span class="yticks" aria-hidden="true">{{ years }}</span></th><th>How far back</th><th{% if !is_one %} class="num"{% endif %}>Stopped windows</th></tr></thead><tbody>
-{%- for r in rows -%}
-<tr><td class="lead">{{ r.relay }}</td><td class="bandc br">{{ r.band }}{% if loop.first %}<span class="yticks inrow" aria-hidden="true">{{ years }}</span>{% endif %}</td><td class="w" data-k="how far back">{{ r.history }}</td>{% if is_one %}<td class="w" data-k="stopped windows"><span class="say">{{ r.stopped }}</span></td>{% else %}<td class="num" data-k="stopped windows">{{ r.stopped }}</td>{% endif %}</tr>
-{%- endfor -%}
-</tbody></table>

@@ -1,0 +1,121 @@
+{
+  "as_of": 1796860000,
+  "characters": 22,
+  "cited_by": null,
+  "content_removed": null,
+  "copies": {
+    "found": 3,
+    "id_only": 1,
+    "no_longer_found": 0,
+    "not_checked": 3,
+    "not_found": 2,
+    "older_version": 0
+  },
+  "deletion_requests": [],
+  "event": {
+    "content": "Ran the numbers again.",
+    "created_at": 1795874591,
+    "id": "0000000000000065000000000000000000000000000000000000000000000065",
+    "kind": 1,
+    "pubkey": "1111111111111111111111111111111111111111111111111111111111111111",
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "tags": [
+      [
+        "t",
+        "nostr"
+      ]
+    ]
+  },
+  "first_seen": {
+    "at_ms": 1795874591412,
+    "relay": "wss://r1.example"
+  },
+  "follows": null,
+  "growth": null,
+  "last_seen": {
+    "at_ms": 1796774500000,
+    "relay": "wss://r2.example"
+  },
+  "names": {
+    "1111111111111111111111111111111111111111111111111111111111111111": "mara"
+  },
+  "relay_list": {
+    "found_on": 2,
+    "relays": 6
+  },
+  "relays": {
+    "first": 1,
+    "next": null,
+    "rows": [
+      {
+        "checks": [
+          {
+            "at_ms": 1795874591412,
+            "found": true,
+            "method": "live"
+          }
+        ],
+        "days": null,
+        "deletion_request_ms": null,
+        "first_seen_ms": 1795874591412,
+        "in_relay_list": true,
+        "last_seen_ms": 1796774500000,
+        "older_than_all": null,
+        "relay": "wss://r1.example",
+        "state": "found",
+        "versions": null,
+        "versions_behind": null
+      },
+      {
+        "checks": [
+          {
+            "at_ms": 1795874595100,
+            "found": true,
+            "method": "live"
+          }
+        ],
+        "days": null,
+        "deletion_request_ms": null,
+        "first_seen_ms": 1795874595100,
+        "in_relay_list": true,
+        "last_seen_ms": 1796774500000,
+        "older_than_all": null,
+        "relay": "wss://r2.example",
+        "state": "found",
+        "versions": null,
+        "versions_behind": null
+      }
+    ],
+    "total": 4
+  },
+  "relays_with_lower_limit": 0,
+  "replies": 1,
+  "size": 377,
+  "thread": {
+    "first": 1,
+    "next": null,
+    "rows": [
+      {
+        "depth": 0,
+        "event": {
+          "created_at": 1795874591,
+          "pubkey": "1111111111111111111111111111111111111111111111111111111111111111",
+          "text": "Ran the numbers again."
+        },
+        "id": "0000000000000065000000000000000000000000000000000000000000000065"
+      },
+      {
+        "depth": 1,
+        "event": {
+          "created_at": 1795874681,
+          "pubkey": "1111111111111111111111111111111111111111111111111111111111111111",
+          "text": "a reply"
+        },
+        "id": "0000000000000070000000000000000000000000000000000000000000000070"
+      }
+    ],
+    "total": 2
+  },
+  "versions": null,
+  "versions_since": null
+}

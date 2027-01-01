@@ -55,13 +55,6 @@ sets! {
         it.", ObjectBuilder::new().schema_type(Type::String).pattern(Some("^[0-9a-fA-F]{64}$")).into())];
     /// `limit` and `cursor`.
     Paged = [limit(1), cursor()];
-    /// The same and `format`, of a list that is a file too.
-    PagedOrFile = [
-        limit(1),
-        cursor(),
-        query("format", "Format", "`csv`: the page as a file, one row per item. Without it: the JSON document.",
-            one_of(vec!["csv".into()])),
-    ];
     At = [query("at", "At", "The instant of the answer, on the clock of this installation. Without it: now.", time())];
     /// `since`, `until` and `month` over the clock of this installation.
     Between = [
@@ -99,8 +92,6 @@ sets! {
         query("relay", "Relay", "The one relay of this URL.", text()),
         query("q", "Host", "A part of the host, in any case.", text()),
     ];
-    RelayOrder = [query("sort", "Sort", "The field that orders the list, with its one direction. Without it: \
-        `events_30d`, and `events` where collect does not run.", one_of(words::<Sort>()))];
     CountedPer = [query("by", "Per", "What one number counts. Without it: `state`.", one_of(words::<RelaysBy>()))];
     CheckKind = [query("type", "Type", "The type of the check.", one_of(words::<CheckType>()))];
     LooksAtOf = [query("looks_at", "Looks at", "What the reading looked at: what came while it ran, or a time of `created_at`.", one_of(words::<LooksAt>()))];

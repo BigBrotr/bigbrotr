@@ -23,7 +23,6 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::path::KEEP_MS;
 use bigbrotr_core::service::{self, Service, only_reads};
 use bigbrotr_core::sign::may_sign;
-use bigbrotr_query::status::ScreenLine;
 use bigbrotr_store::applied::left;
 
 use super::facts::sentence;
@@ -33,7 +32,7 @@ use super::form::{
 };
 use super::inert::{inert, inert_cut, inert_line};
 use super::mark::Mark;
-use super::screen::{Screen, WIDTH};
+use super::screen::Screen;
 use crate::alerts::{self, BACKUP_LATE_MS};
 use crate::cli::Style;
 use crate::config::size;
@@ -57,19 +56,6 @@ pub(super) const NOTHING_LOST: &str = "Nothing was deleted, and nothing stored w
 /// The text of `status`; `-q`: the verdict line alone.
 pub(crate) fn status(doc: &StatusDoc, style: &Style) -> String {
     screen(doc, style).end()
-}
-
-/// The same lines for the status page (docs/spec/web.md#status), as a terminal has them.
-pub(crate) fn lines(doc: &StatusDoc) -> Vec<ScreenLine> {
-    let page = Style {
-        tty: true,
-        color: false,
-        quiet: false,
-        detail: false,
-        cite: false,
-        width: WIDTH,
-    };
-    screen(doc, &page).lines()
 }
 
 fn screen<'a>(doc: &StatusDoc, style: &'a Style) -> Screen<'a> {
@@ -1454,7 +1440,5 @@ fn notify(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     s.row("notify", &groups);
 }
 
-#[cfg(test)]
-mod page;
 #[cfg(test)]
 pub(super) mod tests;

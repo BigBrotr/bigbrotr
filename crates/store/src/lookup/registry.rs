@@ -87,41 +87,43 @@ impl Collect {
 
 /// One relay of the registry, with its status row of collect.
 #[derive(Clone, Debug)]
-pub(super) struct Registered {
-    pub(super) id: u32,
-    pub(super) url: String,
-    pub(super) network: Network,
-    pub(super) state: RelayState,
+pub struct Registered {
+    pub id: u32,
+    pub url: String,
+    pub network: Network,
+    pub state: RelayState,
+    /// Since when it is in this state.
+    pub state_at_ms: i64,
     /// The word that every surface shows (`rows::health`); `None`: no census measures the relay.
-    pub(super) health: Option<Health>,
+    pub health: Option<Health>,
     /// Why no role asks the relay; of no use from `Log::LeftOut`.
-    pub(super) not_asked: Option<NotAsked>,
+    pub not_asked: Option<NotAsked>,
     /// The word of the last judged round, whatever its age: what the census plans its next check from.
-    pub(super) judged: Health,
+    pub judged: Health,
     /// The reason of the newest row of `relay_state_log` that changed the state; `""` with none.
-    pub(super) state_reason: String,
+    pub state_reason: String,
     /// The URL of the target, for a relay in state `alias`.
-    pub(super) alias_of: Option<String>,
+    pub alias_of: Option<String>,
     /// The time of the last test, import or `relay alias` that made it one.
-    pub(super) alias_at_ms: Option<i64>,
+    pub alias_at_ms: Option<i64>,
     /// The id and the name of the host.
-    pub(super) host: (u32, String),
-    pub(super) discovered_ms: i64,
-    pub(super) discovered_source: String,
+    pub host: (u32, String),
+    pub discovered_ms: i64,
+    pub discovered_source: String,
     /// The status row of collect: none before collect wrote one.
-    pub(super) socket: Option<Socket>,
-    pub(super) no_live: Option<NoLive>,
-    pub(super) refused_until_ms: Option<i64>,
-    pub(super) refused_since_ms: Option<i64>,
-    pub(super) attempts: i32,
-    pub(super) next_attempt_ms: Option<i64>,
-    pub(super) last_error: Option<String>,
+    pub socket: Option<Socket>,
+    pub no_live: Option<NoLive>,
+    pub refused_until_ms: Option<i64>,
+    pub refused_since_ms: Option<i64>,
+    pub attempts: i32,
+    pub next_attempt_ms: Option<i64>,
+    pub last_error: Option<String>,
     /// The first failed round of an `active` or `dormant` relay with no answered round and no unblock after it
     /// (`SILENT_SINCE`).
-    pub(super) silent_since_ms: Option<i64>,
-    pub(super) seen_on_no_other: Option<f32>,
+    pub silent_since_ms: Option<i64>,
+    pub seen_on_no_other: Option<f32>,
     /// Collect saw the relay refuse an anonymous read (`relay_status.auth_required`).
-    pub(super) auth_required: bool,
+    pub auth_required: bool,
 }
 
 impl Registered {
@@ -177,7 +179,7 @@ const SILENT_SINCE: &str = "SELECT min(g.at) AS at FROM relay_state_log g \
 
 /// The columns of a relay that are read from its log, a look for each relay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Log {
+pub enum Log {
     Read,
     /// `state_reason` is empty and `silent_since_ms` is `None`.
     LeftOut,
@@ -200,7 +202,7 @@ fn select(log: Log) -> String {
     format!(
         "SELECT r.id, r.url, r.network, r.state, {}, {reason}, a.url, h.id, h.name, \
            r.discovered_at, r.discovered_source, s.socket, s.refused_until, s.refused_since, \
-           s.seen_on_no_other, s.auth_required, r.health, coalesce(s.attempts, 0), s.next_attempt, s.last_error, {silent}, s.no_live, r.alias_at \
+           s.seen_on_no_other, s.auth_required, r.health, coalesce(s.attempts, 0), s.next_attempt, s.last_error, {silent}, s.no_live, r.alias_at, r.state_at \
          FROM relay_url r \
          JOIN host h ON h.id = r.host \
          LEFT JOIN relay_url a ON a.id = r.alias_of AND r.state = 'alias' {} {of_log}",
@@ -211,7 +213,7 @@ fn select(log: Log) -> String {
 
 /// Every relay of the registry at `now_ms`, with the words of a census that measures the relays of `collect`, the pseudo
 /// relays of the imports left out (they have no host), in id order.
-pub(super) async fn all(
+pub async fn all(
     store: &Store,
     collect: &Collect,
     now_ms: i64,
@@ -236,7 +238,7 @@ pub(super) async fn all(
 }
 
 /// The relay of `url` at `now_ms`, as `all` reads it; `None` when the registry has no such relay.
-pub(super) async fn one(
+pub async fn one(
     store: &Store,
     url: &str,
     collect: &Collect,
@@ -258,6 +260,71 @@ pub(super) async fn one(
         .await?;
     row.map(|r| Ok(registered(&r, at)?.shown(collect)))
         .transpose()
+}
+
+/// Another address of a relay.
+#[derive(Clone, Debug)]
+pub struct Address {
+    pub id: u32,
+    pub url: String,
+    /// When it became one; of an address whose time nobody wrote, when it was found.
+    pub since_ms: i64,
+}
+
+/// The other addresses of the relay `id`, in the order of their ids.
+pub async fn addresses(store: &Store, id: u32) -> Result<Vec<Address>, Error> {
+    let at = "read the other addresses of a relay";
+    let rows = store
+        .postgres_run(Again::Always, |c| async move {
+            let sql = "SELECT id, url, coalesce(alias_at, discovered_at) FROM relay_url \
+                       WHERE alias_of = $1 AND state = 'alias' ORDER BY id";
+            c.query(sql, &[&id.cast_signed()])
+                .await
+                .map_err(pg_error(at))
+        })
+        .await?;
+    let address = |r: &PgRow| {
+        Ok(Address {
+            id: get::<i32>(r, 0, at)?.cast_unsigned(),
+            url: get(r, 1, at)?,
+            since_ms: unix_ms(get::<SystemTime>(r, 2, at)?),
+        })
+    };
+    rows.iter().map(address).collect()
+}
+
+/// The relays that the operator excluded, by their URLs.
+pub async fn excluded(store: &Store) -> Result<Vec<String>, Error> {
+    let sql = "SELECT url FROM relay_url WHERE state = 'excluded' AND host IS NOT NULL ORDER BY url COLLATE \"C\"";
+    urls(store, "read the excluded relays", sql, &[]).await
+}
+
+/// The URLs of relays that start with `start` and have `shortest` to `longest` letters, 2,000 at most: what an address
+/// that nobody knows is compared with, and not the whole registry.
+pub async fn starting(
+    store: &Store,
+    start: &str,
+    shortest: i32,
+    longest: i32,
+) -> Result<Vec<String>, Error> {
+    let sql = "SELECT url FROM relay_url WHERE starts_with(url, $1) AND length(url) BETWEEN $2 AND $3 \
+               AND state <> 'alias' AND host IS NOT NULL ORDER BY url COLLATE \"C\" LIMIT 2000";
+    let of: [&(dyn ToSql + Sync); 3] = [&start, &shortest, &longest];
+    urls(store, "read the relays near an address", sql, &of).await
+}
+
+async fn urls(
+    store: &Store,
+    at: &'static str,
+    sql: &str,
+    of: &[&(dyn ToSql + Sync)],
+) -> Result<Vec<String>, Error> {
+    let rows = store
+        .postgres_run(Again::Always, |c| async move {
+            c.query(sql, of).await.map_err(pg_error(at))
+        })
+        .await?;
+    rows.iter().map(|r| get(r, 0, at)).collect()
 }
 
 /// The keys of the rows of a relay.
@@ -344,6 +411,7 @@ fn registered(r: &PgRow, at: &str) -> Result<Registered, Error> {
         state_reason: get(r, 5, at)?,
         alias_of: get(r, 6, at)?,
         alias_at_ms: ms(22)?,
+        state_at_ms: unix_ms(get(r, 23, at)?),
         host: (u32::try_from(host).unwrap_or_default(), get(r, 8, at)?),
         discovered_ms: unix_ms(get(r, 9, at)?),
         discovered_source: get(r, 10, at)?,

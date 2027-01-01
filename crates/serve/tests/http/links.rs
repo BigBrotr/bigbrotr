@@ -40,12 +40,14 @@ async fn self_repeats() {
     assert!(db.postgres().execute(beat, &[]).await.unwrap() > 0);
     crate::rank_from::wheel(41, 3).write(&db).await;
     let app = crate::common::seeded(&db).await;
-    let addr = start(app, http::api(), web::with_api(web::base())).await;
+    let addr = start(app, http::api(), web::base()).await;
     let document = document();
     let paths = document["paths"].as_object().unwrap();
     let paths = paths.iter().filter(|(_, m)| m["get"].is_object());
     // the link of a resolved identifier is that of its object: `resolve::over_http`
     let paths = paths.filter(|(path, _)| *path != "/v1/resolve");
+    // the answer of a place is its page, whose address is its link
+    let paths = paths.filter(|(path, _)| !path.starts_with("/v1/event/"));
     let (mut linked, mut nexts) = (0, 0);
     for (path, _) in paths {
         let target = filled(path).replace("{sha256}", &sha256);
@@ -120,16 +122,17 @@ async fn any_value_repeats() {
             format!("{checks}?since=2026-12-08T00:00:00Z&until=2026-12-09T23:59:59Z"),
         ),
         (
-            "/v1/relays?q=a%26b%23%25+%C3%A8&state=dormant,active&socket=spent,probe,spent&scope=collected",
-            "/v1/relays?q=a%26b%23%25%20%C3%A8&socket=probe,spent&state=active,dormant&scope=collected".to_owned(),
+            "/v1/relays/count?q=a%26b%23%25+%C3%A8&state=dormant,active&socket=spent,probe,spent&scope=collected",
+            "/v1/relays/count?q=a%26b%23%25%20%C3%A8&socket=probe,spent&state=active,dormant&scope=collected".to_owned(),
         ),
-        ("/v1/relays?state=active&scope=collected", "/v1/relays?state=active".to_owned()),
-        ("/v1/relays?state=dormant&scope=known", "/v1/relays?state=dormant".to_owned()),
         (
-            "/v1/relays?writes=stored,kept,stored&software=a%2Bb%26c&requires=payment&nip=40",
-            "/v1/relays?nip=40&requires=payment&software=a%2Bb%26c&writes=kept,stored".to_owned(),
+            "/v1/relays/count?writes=stored,kept,stored&software=a%2Bb%26c&requires=payment&nip=40",
+            "/v1/relays/count?nip=40&requires=payment&software=a%2Bb%26c&writes=kept,stored".to_owned(),
         ),
-        ("/v1/relays?relay=R1.example&scope=known", "/v1/relays?relay=wss:%2F%2Fr1.example".to_owned()),
+        (
+            "/v1/relays/count?relay=R1.example&scope=known",
+            "/v1/relays/count?relay=wss:%2F%2Fr1.example&scope=known".to_owned(),
+        ),
         ("/v1/relays/count?by=state", "/v1/relays/count".to_owned()),
         ("/v1/coverage?by=month&month=2026-11", "/v1/coverage?by=month&since=2026-11-01&until=2026-11-30".to_owned()),
     ] {

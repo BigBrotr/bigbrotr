@@ -12,15 +12,15 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::Level;
-use bigbrotr_core::doc::{AccessMode, Software, Source, StatusDoc};
+use bigbrotr_core::doc::{AccessMode, Software, Source};
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_query::config::{
     CollectPlan, DiskPlan, FilterPlan, KeyValue, Loaded, MemoryPart, MemorySplit, Threshold,
     TrafficPlan,
 };
 use bigbrotr_query::meta::About;
-use bigbrotr_query::status::{self, ScreenLine};
-use bigbrotr_query::{Budget, Collect, Frame, Installation, Query, Relays, Shown};
+use bigbrotr_query::status;
+use bigbrotr_query::{Budget, Collect, Installation, Query, Relays, Shown};
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{self, App, Limits, Pages, Routes, Trust};
 use bigbrotr_serve::tokens;
@@ -155,13 +155,7 @@ pub(crate) async fn installation(url: &str) -> Installation {
 /// `installation` with the `identity.name` `name`.
 pub(crate) async fn named(url: &str, name: Option<&str>) -> Installation {
     let coordination = Coordination::connect(url).await.unwrap();
-    let frame = Frame {
-        name: name.map(str::to_owned),
-        config_hash: CONFIG_HASH.to_owned(),
-        user_agent: AGENT.to_owned(),
-        screen,
-    };
-    Installation::new(coordination, shown(), about(), frame)
+    Installation::new(coordination, shown(), about(), name.map(str::to_owned))
 }
 
 /// What the file of the installation gives the documents.
@@ -208,20 +202,6 @@ fn about() -> About {
         nip85_served: false,
         nip85_relays: false,
     }
-}
-
-/// Two lines in the place of the first screen of `bigbrotr status`, whose words are of the binary and tested there.
-fn screen(doc: &StatusDoc) -> Vec<ScreenLine> {
-    let state = serde_json::to_value(doc.verdict.state).unwrap();
-    let line = |label: &str, fact: &str| ScreenLine {
-        label: label.to_owned(),
-        groups: vec![vec![fact.to_owned()]],
-        ..ScreenLine::default()
-    };
-    vec![
-        line("verdict", state.as_str().unwrap()),
-        line("more", "bigbrotr status collect"),
-    ]
 }
 
 /// A loaded file with one key.

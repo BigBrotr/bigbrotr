@@ -1,0 +1,292 @@
+//! All relays, each on one line.
+
+use schemars::JsonSchema;
+use serde::Serialize;
+
+use crate::filter::{Asked, Choice, KIND, choice, main};
+use crate::list::List;
+use crate::page::{Cell, Column, Message, Page, Part, Role, Section, Table, no_data, pairs, text};
+use crate::relay::days;
+use crate::say::{self, Unit};
+use crate::shape::{At, Counts};
+use crate::things::{self, Names, Standing, standing};
+use crate::to::Place;
+
+/// The answer of `/v1/relays`.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct Relays {
+    pub as_of: u64,
+    pub asked: Asked,
+    /// Of all relays, whatever was asked.
+    pub known: u64,
+    pub online: u64,
+    pub relays: List<Row>,
+    /// Those that were online for the first time in the last 7 days.
+    pub new: Option<Counts>,
+    /// The addresses that were not proved to be a relay, by what the last try gave.
+    pub not_checked: Option<Counts>,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct Row {
+    pub relay: String,
+    pub now: Standing,
+    /// For each of the last 90 days whether it answered; `null` for a day without a check.
+    pub days: Vec<Option<bool>>,
+    /// `null` when its events are not counted yet or were never read.
+    pub events: Option<u64>,
+    /// The share of its events that no other relay has.
+    pub on_no_other_relay: Option<f64>,
+    /// Half of its events came within so many seconds.
+    pub delay_s: Option<f64>,
+    /// `null` where its document (NIP-11) does not say it.
+    pub writes: Option<String>,
+    pub max_message_length: Option<u64>,
+    pub max_limit: Option<u64>,
+    pub software: Option<String>,
+    pub country: Option<String>,
+    /// The events that it gave and that are not valid.
+    pub not_valid: Option<u64>,
+}
+
+const CHOICES: [Choice; 15] = [
+    main(choice("Name or URL", "name", &[])),
+    main(choice(
+        "Now",
+        "now",
+        &[
+            ("", "Any"),
+            ("online", "Online"),
+            ("auth_required", "Online, auth required"),
+            ("refuses", "Refuses us"),
+            ("no_answer", "No answer"),
+            ("not_checked", "Not checked yet"),
+        ],
+    )),
+    choice(
+        "No answer for",
+        "no_answer_for",
+        &[
+            ("", "Any time"),
+            ("7d", "up to 7 days"),
+            ("30d", "7 to 30 days"),
+            ("1y", "30 days to one year"),
+            ("more", "more than one year"),
+            ("never", "it never answered"),
+        ],
+    ),
+    choice(
+        "Writes",
+        "writes",
+        &[
+            ("", "Any"),
+            ("open", "open"),
+            ("payment_required", "payment required"),
+            ("auth_required", "auth required"),
+            ("restricted", "restricted"),
+            ("not_stated", "not stated"),
+        ],
+    ),
+    Choice {
+        label: "Has kind",
+        less: true,
+        ..KIND
+    },
+    choice(
+        "Max message length",
+        "max_message_length",
+        &[
+            ("", "Any"),
+            ("65536", "64 KB or more"),
+            ("131072", "128 KB or more"),
+        ],
+    ),
+    choice(
+        "NIP",
+        "nip",
+        &[
+            ("", "Any"),
+            ("42", "42: client authentication"),
+            ("50", "50: search"),
+            ("77", "77: negentropy"),
+        ],
+    ),
+    choice("Country", "country", &[]),
+    choice("Hosting company", "company", &[]),
+    choice("Software", "software", &[]),
+    choice(
+        "Network",
+        "network",
+        &[("", "Any"), ("clearnet", "clearnet"), ("tor", "Tor")],
+    ),
+    choice(
+        "How far back we read",
+        "read_back",
+        &[
+            ("", "Any"),
+            ("all", "To the first event"),
+            ("part", "In part"),
+        ],
+    ),
+    choice("In relay lists of", "in_relay_lists", &[]),
+    choice(
+        "Events not valid",
+        "not_valid",
+        &[("", "Any"), ("none", "none"), ("some", "one or more")],
+    ),
+    choice(
+        "Order",
+        "order",
+        &[
+            ("", "Events"),
+            ("name", "Name"),
+            ("on_no_other_relay", "On no other relay"),
+            ("delay", "Delay"),
+            ("online", "Online, 90 days"),
+            ("not_valid", "Events not valid"),
+            ("new", "Newest first"),
+        ],
+    ),
+];
+
+/// The names of the choices, as the address has them.
+pub fn choices() -> impl Iterator<Item = &'static str> {
+    CHOICES.iter().map(|one| one.name)
+}
+
+pub fn page(r: &Relays) -> Page {
+    let names = Names::new();
+    let at = At {
+        names: &names,
+        now: r.as_of,
+    };
+    let list = if r.relays.rows.is_empty() {
+        let all = text("All relays").to(Place::Relays);
+        Message::nothing(text("No relay is like this."), vec![all.into()])
+    } else {
+        Part::Table(table(r))
+    };
+    let list = Section {
+        list: "relays".to_owned(),
+        ..Section::new("relays", "Relays", vec![r.asked.form(&CHOICES), list])
+            .count(r.relays.total)
+            .open()
+    };
+    let new = at
+        .first_of("new", "New relays", "Relay", &r.new, Place::Changes)
+        .note("7 days.");
+    let tried = at.counts(
+        "not-checked",
+        "Not checked yet",
+        "The last try",
+        &r.not_checked,
+    );
+    let tried = tried.note("Not proved to be a relay, and why.");
+    let more = [
+        (
+            Place::Compare,
+            "Compare",
+            "two to four relays, side by side",
+        ),
+        (
+            Place::Groups,
+            "Groups of relays",
+            "hosting companies, countries, software, operators",
+        ),
+        (
+            Place::Statistic("relays-online"),
+            "Relays online",
+            "by month",
+        ),
+        (
+            Place::Statistic("relays-for-most-events"),
+            "Relays for most events",
+            "how few relays have 90 %",
+        ),
+        (
+            Place::Statistic("relay-lists"),
+            "Relay lists",
+            "the relays that pubkeys name",
+        ),
+    ];
+    let more = more.map(|(place, name, what)| vec![text(name).to(place).into(), what.into()]);
+    let columns = vec![Column::new("Page", Role::Name), Column::new("", Role::Text)];
+    let more = vec![Part::Table(Table::new(columns, more.into()))];
+    let mut rows = vec![vec![list]];
+    rows.extend(pairs([
+        new,
+        tried,
+        Section::new("more", "More about relays", more),
+    ]));
+    Page {
+        to: r.asked.to(Place::Relays),
+        title: text("Relays").into(),
+        about: text(format!(
+            "{}, {} online.",
+            say::many(r.known, "relay", "relays"),
+            say::count(r.online)
+        ))
+        .into(),
+        as_of: None,
+        rows,
+        groups: vec![],
+    }
+}
+
+fn table(r: &Relays) -> Table {
+    let row = |one: &Row| -> Vec<Cell> {
+        let number = |n: Option<u64>| n.map_or(String::new(), say::count);
+        let stated =
+            |words: &Option<String>| words.clone().unwrap_or_else(|| "not stated".to_owned());
+        vec![
+            things::relay(&one.relay).into(),
+            standing(&one.now, r.as_of).into(),
+            days(&one.days),
+            one.events
+                .map_or_else(no_data, |n| text(say::count(n)))
+                .into(),
+            one.on_no_other_relay
+                .map_or(String::new(), say::share)
+                .into(),
+            one.delay_s
+                .map_or(String::new(), |s| say::amount(s, Unit::Seconds))
+                .into(),
+            stated(&one.writes).into(),
+            one.max_message_length
+                .map_or("not stated".to_owned(), say::size)
+                .into(),
+            number(one.max_limit).into(),
+            stated(&one.software).into(),
+            one.country.clone().unwrap_or_default().into(),
+            number(one.not_valid).into(),
+        ]
+    };
+    let by = |name: &'static str, column: Column| Column {
+        order: r.asked.order(name, "events"),
+        ..column
+    };
+    let columns = vec![
+        by("name", Column::new("Relay", Role::Name)),
+        Column::new("Now", Role::Side),
+        by("online", Column::new("90 days", Role::Days)),
+        by("events", Column::number("Events", Role::Main)),
+        by(
+            "on_no_other_relay",
+            Column::number("On no other relay", Role::Side),
+        ),
+        by("delay", Column::number("Delay", Role::Side)),
+        Column::new("Writes", Role::Less),
+        Column::number("Max message length", Role::Less),
+        Column::number("Max limit", Role::Less),
+        Column::new("Software", Role::Less),
+        Column::new("Country", Role::Less),
+        by("not_valid", Column::number("Events not valid", Role::Less)),
+    ];
+    let list = &r.relays;
+    let table = Table::new(columns, list.rows.iter().map(row).collect());
+    table.pages(
+        list.first,
+        list.total,
+        r.asked.next(Place::Relays, &list.next),
+    )
+}

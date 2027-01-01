@@ -1,5 +1,5 @@
-//! One question has one answer by each door: the command, the API, SQL and the page (docs/spec/api.md#documents). What a
-//! page or a document prints to go on with is run here.
+//! One question has one answer by each door: the command, the API, SQL and the page (docs/spec/api.md#documents); and each
+//! link that a page or a document prints leads on.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -126,23 +126,6 @@ fn arguments(line: &str) -> Vec<String> {
     words
 }
 
-/// What a test can run of a printed command: a question to the record whole, and of a command of the operator, which
-/// changes the installation or needs its engines and its disk, the help of the command that the line names.
-fn runnable(args: &[String]) -> Vec<&str> {
-    const QUESTIONS: [&str; 7] = [
-        "query", "event", "author", "coverage", "stats", "sql", "status",
-    ];
-    let args: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
-    match args.as_slice() {
-        [first, ..] if QUESTIONS.contains(first) => args,
-        ["relay", "list" | "show" | "normalize", ..] => args,
-        _ => {
-            let names = args.into_iter().take_while(|word| !word.starts_with('-'));
-            names.chain(["--help"]).collect()
-        }
-    }
-}
-
 /// The record of `world` with what the questions ask beside it: the author asked for the deletion of the first event an
 /// hour ago, after the last closed day; and the second relay closed a session with `auth-required`.
 struct Asked {
@@ -216,7 +199,7 @@ fn questions(a: &Asked) -> Vec<Question> {
         sql,
         page,
     };
-    let page = |path: String, says: String| Some((path, says));
+    let page = |says: &str| Some((format!("/event/{event}"), says.to_owned()));
     vec![
         of(
             "how many events did this key write",
@@ -225,10 +208,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             format!("/v1/events/count?authors={author}"),
             At::Value("/count"),
             format!("SELECT count() FROM bb.events WHERE pubkey = '{author}'"),
-            page(
-                format!("/events?authors={author}"),
-                "5 events match, stored here so far".to_owned(),
-            ),
+            None,
         ),
         of(
             "how many of them are notes",
@@ -237,10 +217,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             format!("/v1/events/count?authors={author}&by=kind"),
             At::Value("/items/0/count"),
             format!("SELECT count() FROM bb.events WHERE pubkey = '{author}' AND kind = 1"),
-            page(
-                format!("/events?authors={author}&kinds=1"),
-                "3 events match, stored here so far".to_owned(),
-            ),
+            None,
         ),
         of(
             "which is its newest note",
@@ -251,10 +228,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             format!(
                 "SELECT id FROM bb.events WHERE pubkey = '{author}' AND kind = 1 ORDER BY created_at DESC LIMIT 1"
             ),
-            page(
-                format!("/events?authors={author}&kinds=1&limit=1"),
-                event[..8].to_owned(),
-            ),
+            None,
         ),
         of(
             "which relays had this event",
@@ -265,7 +239,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             format!(
                 "SELECT arrayStringConcat(arraySort(groupUniqArray(relay)), ' ') FROM bb.copy_changes_of(id = '{event}')"
             ),
-            page(format!("/events/{event}"), "quiet.example.com".to_owned()),
+            page("quiet.example.com"),
         ),
         of(
             "how many relays still give it",
@@ -276,7 +250,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             format!(
                 "SELECT countIf(state = 'found') FROM bb.copies_at(id = '{event}', at = now64(3))"
             ),
-            page(format!("/events/{event}"), "2 relays".to_owned()),
+            page("Found on 2"),
         ),
         of(
             "when did it arrive here first",
@@ -299,10 +273,7 @@ fn questions(a: &Asked) -> Vec<Question> {
                 "SELECT id FROM bb.events WHERE kind = 5 AND pubkey = '{author}' \
                  AND arrayExists(t -> t[1] = 'e' AND t[2] = '{event}', tags)"
             ),
-            page(
-                format!("/events/{event}"),
-                "The author asked to delete this event".to_owned(),
-            ),
+            None,
         ),
         of(
             "does this relay answer",
@@ -340,7 +311,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             format!("/v1/events/count?authors={author}"),
             At::Value("/coverage/relays_covered"),
             String::new(),
-            page(format!("/events?authors={author}"), "0 of ".to_owned()),
+            None,
         ),
     ]
 }
@@ -396,7 +367,7 @@ async fn same_answer_by_each_door() {
                 }
             }
             if let Some((path, says)) = &q.page {
-                let (status, _, body) = page(addr, path, &[&bearer, "Accept: text/html"]);
+                let (status, _, body) = page(addr, path, &[&bearer]);
                 let words = words_of(&body);
                 if status != 200 || !words.contains(says) {
                     wrong.push(format!(
@@ -410,11 +381,10 @@ async fn same_answer_by_each_door() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Property: what a page or the first document of the API prints to go on with runs: each link has an answer, each SQL
-/// line gives rows or none, and each command ends with 0 (`runnable`). Source of truth: the parts themselves, over one
-/// record.
+/// Property: each link of the first document of the API and of the pages of an event has an answer. Source of truth: the
+/// links themselves, over one record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn every_printed_line_runs() {
+async fn every_printed_link_answers() {
     let db = record::database().await;
     let a = asked(&db).await;
     let (role, addr, _) = serving(&a.env).await;
@@ -422,12 +392,8 @@ async fn every_printed_line_runs() {
         super::status_row(&db).await.is_some()
     })
     .await;
-    let env: Vec<(&str, &str)> = a.env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let bearer = format!("Authorization: Bearer {}", ops());
     let mut links = BTreeMap::new();
-    let mut commands = BTreeSet::new();
-    let mut statements = BTreeSet::new();
-    let mut wrong = Vec::new();
 
     let (_, _, index) = page(addr, "/v1", &[&bearer]);
     let of_index = parsed(&index)["links"].as_object().unwrap().clone();
@@ -439,27 +405,8 @@ async fn every_printed_line_runs() {
             links.insert(link.to_owned(), format!("/v1 {name}"));
         }
     }
-    for path in [
-        "/".to_owned(),
-        "/about".to_owned(),
-        "/coverage".to_owned(),
-        "/events".to_owned(),
-        "/events?kinds=1".to_owned(),
-        "/events?%23t=nostr".to_owned(),
-        format!("/events/{}", a.event),
-        format!("/events/{}?presence=absent", a.event),
-        format!("/authors/{}", a.author),
-        "/status".to_owned(),
-        "/config".to_owned(),
-        "/docs".to_owned(),
-        "/docs/problems".to_owned(),
-        "/docs/methods".to_owned(),
-    ] {
-        let (mut status, head, mut body) = page(addr, &path, &[&bearer, "Accept: text/html"]);
-        if status == 308 {
-            let to = head.lines().find_map(|l| l.strip_prefix("location: "));
-            (status, _, body) = page(addr, to.unwrap(), &[&bearer, "Accept: text/html"]);
-        }
+    for path in ["", "/relays"].map(|of| format!("/event/{}{of}", a.event)) {
+        let (status, _, body) = page(addr, &path, &[&bearer]);
         assert_eq!(status, 200, "{path}: {}", words_of(&body));
         for link in between(&body, "href=\"", "\"") {
             let link = unescaped(link);
@@ -468,45 +415,14 @@ async fn every_printed_line_runs() {
                 links.entry(link.to_owned()).or_insert(path.clone());
             }
         }
-        // a statement is the one text that a page prints in a `pre` of no class ("Cite, download, query")
-        for sql in between(&body, "<pre>", "</pre>") {
-            statements.insert(unescaped(sql));
-        }
-        for (open, close) in [("<code", "</code>"), ("<pre", "</pre>")] {
-            for text in between(&body, open, close) {
-                let text = unescaped(text.split_once('>').unwrap().1);
-                // one with `--watch` ends with its reader alone
-                let ends = !text.contains('<') && !text.contains("--watch");
-                if text.starts_with("bigbrotr ") && ends {
-                    commands.insert(text.trim().to_owned());
-                }
-            }
-        }
     }
-    let found = (links.len(), statements.len(), commands.len());
-    assert!(found.0 > 20 && found.1 > 3 && found.2 > 5, "{found:?}");
-
+    assert!(links.len() > 20, "{links:?}");
+    let mut wrong = Vec::new();
     for (link, from) in &links {
-        let (status, _, body) = page(addr, link, &[&bearer, "Accept: text/html"]);
+        let (status, _, body) = page(addr, link, &[&bearer]);
         if status >= 400 {
             let start: String = words_of(&body).chars().take(200).collect();
             wrong.push(format!("{from} links {link}: {status} {start}"));
-        }
-    }
-    for sql in &statements {
-        let (exit, _, err) = a.sql(sql, &env);
-        if exit != Some(0) {
-            wrong.push(format!("{sql}: {err}"));
-        }
-    }
-    for line in &commands {
-        let args = arguments(line);
-        let (exit, _, err) = match runnable(&args).as_slice() {
-            ["sql", statement] => a.sql(statement, &env),
-            args => a.folder.run(args, &env),
-        };
-        if exit != Some(0) {
-            wrong.push(format!("{line}: {exit:?} {err}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

@@ -416,7 +416,7 @@ async fn doors_have_the_budget() {
     let u = &urls[0];
     let doors = async |b: Budget| -> [Option<ReadError>; 6] {
         [
-            q.event(&id, None, b).await.err(),
+            q.event_doc(&id, None, b).await.err(),
             q.relay(u, b).await.err(),
             q.relays(&RelayFilter::default(), 500, None, b).await.err(),
             q.checks(u, &CheckFilter::default(), 500, None, b)

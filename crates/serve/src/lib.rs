@@ -8,6 +8,7 @@
 pub mod access;
 pub mod http;
 pub mod metrics;
+mod place;
 mod rank_from;
 pub mod relay;
 pub mod settings;
@@ -55,13 +56,8 @@ fn pages(surfaces: &[Surface]) -> Pages {
     } else {
         web::base()
     };
-    let pages = if on(Surface::Relay) {
+    if on(Surface::Relay) {
         relay::mount(pages)
-    } else {
-        pages
-    };
-    if on(Surface::Api) {
-        web::with_api(pages)
     } else {
         pages
     }

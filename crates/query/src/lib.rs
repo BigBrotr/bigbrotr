@@ -11,6 +11,7 @@ mod coverage;
 pub mod cursor;
 mod doors;
 mod error;
+mod event;
 mod failed;
 pub mod filter;
 mod first_count;
@@ -26,14 +27,17 @@ mod presence;
 mod provenance;
 mod prunes;
 mod rank;
+mod reader;
+mod relay;
+mod relays;
 pub mod resolve;
 pub mod search;
 mod shared;
 mod short;
 mod sightings;
 mod slice;
-mod so_far;
 pub mod status;
+mod this_installation;
 mod untagged;
 mod wait;
 mod walk;
@@ -71,15 +75,16 @@ pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
 pub use doors::{Rest, checks_by_hand, country_code};
 pub use error::{Estimate, NoSearch, ReadError, TooBroad};
+pub use event::EventAsked;
 pub use filter::{EventSort, Filter, MAX_LIMIT_WITH_RELAYS, Newest};
-pub use installation::{Frame, Installation, Shown};
+pub use installation::{Installation, Shown};
 pub use kinds::{KindsAsk, kinds};
 pub use plan::{Path, Plan};
 pub use presence::{FoundEvent, SeenEvent};
 pub use prunes::open_prune;
 pub use rank::{MOST_ESTIMATED, RankAsk, Walked, Walks, walk};
+pub use relay::RelayAsked;
 pub use sightings::sightings;
-pub use so_far::KindsSoFar;
 pub use untagged::Lacks;
 pub use wait::Wait;
 
@@ -557,12 +562,6 @@ impl Query {
     pub(crate) fn skipped_of(&self, kinds: &[u16]) -> Vec<u16> {
         let is_skipped = |k: &u16| self.kinds.level(Kind(*k)) == Level::Skip;
         kinds.iter().copied().filter(is_skipped).collect()
-    }
-
-    /// The time of the data for a page whose document is of a cut and has no `as_of_ms`: up to when the record is whole,
-    /// 0 before the first epoch of collect.
-    pub async fn data_time(&self) -> Result<i64, ReadError> {
-        self.as_of().await
     }
 
     /// Up to when the record is whole, 0 before the first epoch of collect.

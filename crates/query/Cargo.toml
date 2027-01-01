@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 bigbrotr-core.workspace = true
+# The answers, which a question fills.
+bigbrotr-pages.workspace = true
 bigbrotr-store.workspace = true
 # The filter hash of a cursor (docs/spec/api.md#pagination).
 blake3.workspace = true

@@ -1,0 +1,468 @@
+//! One relay: the answer of `bigbrotr-pages` from the registry and the rows of `relay/rows.rs`. The registry is read first; each
+//! other part is an extra, and one that is not read is `None`. What is counted by night is `None` until that night has run.
+
+mod reach;
+pub(crate) mod rows;
+pub(crate) mod standing;
+pub(crate) mod stated;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+
+use bigbrotr_core::clock;
+use bigbrotr_core::doc::{RelayState as Life, Sought};
+use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_pages::relay::{Check, Found, OtherAddress, ReadBack, Relay, Stated, Steps};
+use bigbrotr_pages::shape::{Counts, EVENTS, Thing};
+use bigbrotr_pages::things::{Names, RelayState, Standing};
+use bigbrotr_store::lookup::{self, Candidate, Log, Registered, Socket};
+
+use self::rows::{Checked, Latest, Readings};
+use self::standing::{found_in, of_check, seconds, standing, words};
+use crate::doors::of_relay;
+use crate::reader::{Pages, Reader, whole};
+use crate::{Budget, Query, ReadError, RowCount};
+
+/// The days of which the answer says whether a relay answered.
+pub(crate) const DAYS: u16 = 90;
+/// The addresses that are nearly the same, and by how many letters they differ at most.
+const NEAR: usize = 5;
+const LETTERS: usize = 2;
+/// A shorter address is near to many.
+const LONG_ENOUGH: usize = 10;
+
+/// What a reader asks of a relay beside its address.
+#[derive(Clone, Debug)]
+pub struct RelayAsked {
+    /// The `next` of a list: its name and the number of the rows before, `checks-50`.
+    pub after: Option<String>,
+    /// The rows of each list.
+    pub limit: u16,
+}
+
+impl Default for RelayAsked {
+    fn default() -> RelayAsked {
+        RelayAsked {
+            after: None,
+            limit: 50,
+        }
+    }
+}
+
+impl Query {
+    /// The relay that `url` belongs to, any address of it, as `asked`. An address that waits for its first answer is
+    /// one that never answered; `404` for one that nobody named here.
+    pub async fn one_relay(
+        &self,
+        url: &RelayUrl,
+        asked: &RelayAsked,
+        budget: Budget,
+    ) -> Result<Relay, ReadError> {
+        let pages = Pages::of(asked.after.as_deref(), asked.limit, &["checks", "versions"])?;
+        let db = Reader::new(self, Sought::Relay, budget);
+        let read = Box::pin(self.relay_in(url, &pages, db));
+        RowCount::measured(budget.max_rows_to_read, read).await.0
+    }
+
+    async fn relay_in(
+        &self,
+        url: &RelayUrl,
+        pages: &Pages,
+        db: Reader<'_>,
+    ) -> Result<Relay, ReadError> {
+        let now_ms = clock::now_ms();
+        let may_see = |url: &RelayUrl| {
+            let found = self.door(db.rest).finds(url);
+            found.map_err(|e| of_relay(e, url, db.rest.budget, Vec::new()))
+        };
+        may_see(url)?;
+        let Some(relay) = self.main_of(url.as_str(), now_ms, db).await? else {
+            let candidate = lookup::candidate(&self.store, url.as_str());
+            let candidate = db.registry(candidate).await?;
+            let candidate = candidate.ok_or_else(|| ReadError::NoRelay { url: url.clone() })?;
+            let near = self.near(url.as_str(), db).await;
+            return Ok(never_answered(&candidate, near, now_ms));
+        };
+        let relay = &relay;
+        let main = canonical(&relay.url).unwrap_or_else(|_| url.clone());
+        may_see(&main)?;
+
+        let today = day_of(now_ms);
+        let id = relay.id;
+        let others = db.registry(lookup::addresses(&self.store, id)).await?;
+        let urls: Vec<u32> = others.iter().map(|other| other.id).chain([id]).collect();
+        // without the last checks nobody knows how it stands, and "not checked" would be false
+        let latest = db.latest(Some(id), today).await?.remove(&id);
+        let first = today.saturating_sub(DAYS - 1);
+        let days = db.part(|db| db.days(Some(id), first, today)).await;
+        let days = last_days(days.as_ref().and_then(|all| all.get(&id)), first);
+        let host = relay.host.0;
+        let checks = db.part(|db| db.checks((id, host), pages.part("checks")));
+        let checks = checks.await.map(|rows| {
+            let total = rows.first().map_or(0, |row| row.total);
+            pages.list("checks", rows.iter().map(check).collect(), total)
+        });
+        let documents = db.part(|db| db.documents(id)).await;
+        let readings = db.part(|db| db.readings(&urls)).await.flatten();
+        let read_back = self.read_back(relay, &urls, readings.as_ref(), now_ms, db);
+        let read_back = read_back.await;
+        let port = main.port();
+        let certificate = db.part(|db| db.certificate(host, port)).await.flatten();
+
+        let now = standing(relay, latest.as_ref());
+        let document = latest
+            .as_ref()
+            .and_then(|last| stated::object(&last.document));
+        let stated = document.as_ref().map(stated::stated);
+        let names = self.names_beside(stated.as_ref(), db).await;
+        let text = |text: &String| (!text.is_empty()).then(|| text.clone());
+        let has_answered = matches!(now.state, RelayState::Online | RelayState::AuthRequired);
+        Ok(Relay {
+            as_of: seconds(now_ms),
+            url: relay.url.clone(),
+            now,
+            checked_at: latest
+                .as_ref()
+                .filter(|last| last.at_ms > 0)
+                .map(|last| seconds(last.at_ms)),
+            words: latest
+                .as_ref()
+                .filter(|last| !has_answered && last.status == "fail")
+                .map(|last| words(&last.reason, last.http_status).to_owned()),
+            excluded_since: (relay.state == Life::Excluded).then(|| seconds(relay.state_at_ms)),
+            known_since: seconds(relay.discovered_ms),
+            found_in: Some(found_in(&relay.discovered_source)),
+            nearly_the_same: match has_answered {
+                true => Vec::new(),
+                false => self.near(&relay.url, db).await,
+            },
+            names,
+            found: found(relay, latest.as_ref(), readings.as_ref(), certificate),
+            stated,
+            other_addresses: others
+                .iter()
+                .map(|other| OtherAddress {
+                    url: self.shown(&other.url),
+                    since: seconds(other.since_ms),
+                })
+                .collect(),
+            hosting_company: latest.as_ref().and_then(|last| text(&last.company)),
+            country: latest.as_ref().and_then(|last| text(&last.country)),
+            network: relay.network.as_str(),
+            answered: answered(&days),
+            days,
+            opened_in_ms: latest.as_ref().and_then(|last| median(&last.opened_ms)),
+            checks,
+            read_back,
+            versions: documents.map(|rows| {
+                let rows = rows.iter().filter_map(|(day, body)| {
+                    Some((u64::from(*day) * 86_400, stated::object(body)?))
+                });
+                pages.cut("versions", stated::changes(&rows.collect::<Vec<_>>()))
+            }),
+            // counted by night
+            in_relay_lists: None,
+            events: None,
+            over_time: None,
+            kinds: None,
+            copies: None,
+            no_longer_found: None,
+            pubkeys: None,
+            in_common: None,
+            // what the settings say, and not the record
+            how_we_read: None,
+            signed: None,
+        })
+    }
+
+    /// Every relay and every other address of one.
+    pub(crate) async fn registry(
+        &self,
+        db: Reader<'_>,
+        now_ms: i64,
+    ) -> Result<Vec<Registered>, ReadError> {
+        let all = lookup::registered(&self.store, &self.collect, now_ms, Log::Read);
+        db.registry(all).await
+    }
+
+    /// `url` as this reader may see it.
+    pub(crate) fn shown(&self, url: &str) -> String {
+        match canonical(url) {
+            Ok(url) if self.hides_paths => url.shown(),
+            _ => url.to_owned(),
+        }
+    }
+
+    /// The relay that the address `url` belongs to.
+    async fn main_of(
+        &self,
+        url: &str,
+        now_ms: i64,
+        db: Reader<'_>,
+    ) -> Result<Option<Registered>, ReadError> {
+        let one = async |url: &str| {
+            let one = lookup::registered_one(&self.store, url, &self.collect, now_ms);
+            db.registry(one).await
+        };
+        let mut relay = one(url).await?;
+        // an address of an address is rare; a circle would be a fault of the registry
+        for _ in 0..4 {
+            let Some(main) = relay.as_ref().and_then(|relay| relay.alias_of.clone()) else {
+                break;
+            };
+            relay = one(&main).await?.or(relay);
+        }
+        Ok(relay)
+    }
+
+    /// The relays whose address is that of `url` but for a letter or two behind its first third. The whole registry has no
+    /// place here: any stranger can ask for an address that does not answer.
+    async fn near(&self, url: &str, db: Reader<'_>) -> Vec<String> {
+        let Some((start, [shortest, longest])) = near_to(url) else {
+            return Vec::new();
+        };
+        let read = lookup::starting(&self.store, &start, shortest, longest);
+        // a help beside the answer: with none nothing false is said
+        let all = db.part(|db| db.registry(read)).await.unwrap_or_default();
+        let near = all
+            .iter()
+            .filter(|other| *other != url && is_near(url, other));
+        near.take(NEAR).map(|other| self.shown(other)).collect()
+    }
+
+    /// The name of the pubkey that a relay states.
+    async fn names_beside(&self, stated: Option<&Stated>, db: Reader<'_>) -> Names {
+        let key = stated.and_then(|stated| stated.pubkey.clone());
+        let bytes = key.as_deref().and_then(|key| hex::decode(key).ok());
+        let bytes: Option<[u8; 32]> = bytes.and_then(|bytes| bytes.try_into().ok());
+        let (Some(key), Some(bytes)) = (key, bytes) else {
+            return Names::new();
+        };
+        let names = db.part(|db| async move {
+            let names = self.names([bytes].into_iter(), db.rest).await;
+            names.map_err(|e| db.refused(e))
+        });
+        let name = names.await.and_then(|names| names.of(&bytes));
+        name.map(|name| (key, name)).into_iter().collect()
+    }
+
+    /// `None` for a relay of which nothing was read.
+    async fn read_back(
+        &self,
+        relay: &Registered,
+        urls: &[u32],
+        readings: Option<&Readings>,
+        now_ms: i64,
+        db: Reader<'_>,
+    ) -> Option<ReadBack> {
+        let readings = readings?;
+        let id = relay.id;
+        let read = db.part(|db| async move {
+            let read = self.read_ranges(id, db.rest).await;
+            read.map_err(|e| db.refused(e))
+        });
+        let read = read.await?;
+        let cut_short = db.part(|db| db.cut_short(urls)).await?;
+        let first_event = db.part(|db| db.first_event(urls)).await?;
+        let is_live = relay.socket == Some(Socket::Connected) && relay.no_live.is_none();
+        let month_ago = now_ms - 30 * 86_400_000;
+        Some(reach::read_back(
+            &read,
+            &cut_short,
+            first_event,
+            (is_live && readings.live_ms > 0).then(|| seconds(readings.live_ms)),
+            (readings.refused_ms > month_ago).then(|| seconds(readings.refused_ms)),
+            seconds(now_ms),
+        ))
+    }
+}
+
+/// An address that was named, and that has not answered as a relay yet.
+fn never_answered(candidate: &Candidate, near: Vec<String>, now_ms: i64) -> Relay {
+    Relay {
+        as_of: seconds(now_ms),
+        url: candidate.url.clone(),
+        now: Standing {
+            state: match candidate.last_reason {
+                Some(_) => RelayState::NoAnswer,
+                None => RelayState::NotChecked,
+            },
+            since: None,
+        },
+        checked_at: None,
+        words: candidate
+            .last_reason
+            .as_deref()
+            .map(|reason| words(reason, 0).to_owned()),
+        excluded_since: None,
+        known_since: seconds(candidate.discovered_ms),
+        found_in: Some(found_in(&candidate.source)),
+        nearly_the_same: near,
+        names: Names::new(),
+        stated: None,
+        found: Found::default(),
+        other_addresses: Vec::new(),
+        hosting_company: None,
+        country: None,
+        network: candidate.network.as_str(),
+        days: Vec::new(),
+        answered: None,
+        opened_in_ms: None,
+        in_relay_lists: None,
+        events: None,
+        over_time: None,
+        kinds: None,
+        copies: None,
+        no_longer_found: None,
+        pubkeys: None,
+        in_common: None,
+        checks: None,
+        read_back: None,
+        versions: None,
+        how_we_read: None,
+        signed: None,
+    }
+}
+
+fn check(row: &Checked) -> Check {
+    let (status, reason, http_status, opened_in) = &row.open;
+    let (asked, why, answered_in) = &row.read;
+    // the question says more than the connection, where there was one
+    let (status, reason) = match asked.as_str() {
+        "" => (status, reason),
+        _ => (asked, why),
+    };
+    let ms = |ms: Option<u32>| ms.map(u64::from);
+    let (name, connection, tls, upgrade) = row.steps;
+    Check {
+        at: seconds(row.at_ms),
+        now: of_check(status, reason, *http_status),
+        words: (status == "fail").then(|| words(reason, *http_status).to_owned()),
+        opened_in_ms: ms(*opened_in).filter(|_| row.open.0 == "ok"),
+        first_event_in_ms: ms(*answered_in).filter(|_| asked == "ok"),
+        // a step that did not take place took no time; without a connection there were none
+        steps: connection.map(|connection| Steps {
+            name_ms: name.unwrap_or(0).into(),
+            connection_ms: connection.into(),
+            tls_ms: tls.unwrap_or(0).into(),
+            upgrade_ms: upgrade.unwrap_or(0).into(),
+        }),
+    }
+}
+
+fn found(
+    relay: &Registered,
+    latest: Option<&Latest>,
+    readings: Option<&Readings>,
+    certificate_until: Option<u64>,
+) -> Found {
+    let compared = readings.filter(|all| all.compared > 0);
+    Found {
+        auth_asked: latest
+            .filter(|last| last.at_ms > 0)
+            .map(|last| last.auth_asked || relay.auth_required),
+        not_valid: readings.map(|all| not_valid(&all.not_valid)),
+        ids_listed: compared.map(|all| all.ids_listed),
+        ids_not_given: compared.map(|all| all.ids_not_given),
+        negentropy: readings.map(|all| all.compared),
+        certificate_until,
+        ..Found::default()
+    }
+}
+
+/// The events that are not kept because something is wrong with them: one that is too large for this installation, or that
+/// it does not want, is not among them.
+pub(crate) fn not_valid(rejected: &[(String, u64)]) -> Counts {
+    let words = |reason: &str| {
+        Some(match reason {
+            "bad_sig" => "wrong signature",
+            "bad_id" => "wrong id",
+            "bad_json" => "not valid JSON",
+            "duplicate_key" => "a field twice",
+            "missing_field" => "a field is missing",
+            "bad_field" => "a field of another form",
+            _ => return None,
+        })
+    };
+    let rows = rejected.iter().filter(|(_, n)| *n > 0);
+    let rows = rows.filter_map(|(reason, n)| Some((Thing::Word(words(reason)?), *n)));
+    let mut rows: Vec<(Thing, u64)> = rows.collect();
+    rows.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    let all = rows.iter().map(|(_, n)| n).sum();
+    Counts::parts(EVENTS, rows, all)
+}
+
+/// The UTC day of a time, counted from 1970.
+pub(crate) fn day_of(ms: i64) -> u16 {
+    u16::try_from(ms / 86_400_000).unwrap_or(u16::MAX)
+}
+
+/// The days from `first` on, each with whether the relay answered; none at all for a relay with no check in them.
+pub(crate) fn last_days(days: Option<&Vec<(u16, bool)>>, first: u16) -> Vec<Option<bool>> {
+    let Some(days) = days else {
+        return Vec::new();
+    };
+    let days: HashMap<u16, bool> = days.iter().copied().collect();
+    (0..DAYS)
+        .map(|n| days.get(&first.saturating_add(n)).copied())
+        .collect()
+}
+
+/// The share of the days with a check on which the relay answered.
+pub(crate) fn answered(days: &[Option<bool>]) -> Option<f64> {
+    let checked = days.iter().flatten().count();
+    let answered = days.iter().flatten().filter(|day| **day).count();
+    let share =
+        || bigbrotr_core::num::float(whole(answered)) / bigbrotr_core::num::float(whole(checked));
+    (checked > 0).then(share)
+}
+
+fn median(all: &[u32]) -> Option<u64> {
+    let mut all = all.to_vec();
+    all.sort_unstable();
+    all.get(all.len().checked_sub(1)? / 2)
+        .copied()
+        .map(u64::from)
+}
+
+/// What the URLs near `url` start with, and how many letters they have. `None`: it is too short to compare.
+fn near_to(url: &str) -> Option<(String, [i32; 2])> {
+    let all = url.chars().count();
+    let name = url.split_once("://").map_or(url, |(_, name)| name);
+    let letters = name.chars().count();
+    let scheme = all - letters;
+    let lengths = [all.saturating_sub(LETTERS), all + LETTERS];
+    (letters >= LONG_ENOUGH).then_some(())?;
+    Some((
+        url.chars().take(scheme + letters / 3).collect(),
+        [
+            i32::try_from(lengths[0]).ok()?,
+            i32::try_from(lengths[1]).ok()?,
+        ],
+    ))
+}
+
+/// Whether at most `LETTERS` letters have to change, to go or to come between two addresses.
+fn is_near(a: &str, b: &str) -> bool {
+    let name = |url: &str| {
+        let name = url.split_once("://").map_or(url, |(_, name)| name);
+        name.chars().collect::<Vec<char>>()
+    };
+    let (a, b) = (name(a), name(b));
+    if a.len().min(b.len()) < LONG_ENOUGH || a.len().abs_diff(b.len()) > LETTERS {
+        return false;
+    }
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut next = vec![i + 1];
+        for ((y, above), before) in b.iter().zip(row.iter().skip(1)).zip(&row) {
+            let left = next.last().copied().unwrap_or(0);
+            let changed = before + usize::from(x != y);
+            next.push(changed.min(above + 1).min(left + 1));
+        }
+        row = next;
+    }
+    row.last().is_some_and(|letters| *letters <= LETTERS)
+}

@@ -197,7 +197,6 @@ async fn public_hides_operator_resources() {
     let addr = start(crate::common::bare(&db).await, api, pages).await;
     assert_eq!(get(addr, "/v1/probe").await.ok(), json!({"ops": false}));
     assert_eq!(get(addr, "/probe").await.text(), "a list");
-    assert_eq!(get(addr, "/status").await.status, 401);
     assert_eq!(get(addr, "/v1/none").await.status, 404);
     for target in OPERATOR {
         for method in ["GET", "HEAD", "POST", "DELETE"] {
@@ -223,7 +222,6 @@ async fn read_token_is_not_ops() {
         assert_eq!(asked(addr, "/v1/probe", READ).await.ok()["ops"], false);
         assert_eq!(asked(addr, "/v1/probe", OPS).await.ok()["ops"], true);
         assert_eq!(asked(addr, "/probe", READ).await.status, 200);
-        assert_eq!(asked(addr, "/status", READ).await.status, 403);
         for target in OPERATOR {
             let answer = asked(addr, target, READ).await;
             assert_eq!(answer.status, 403, "{target}");
@@ -550,10 +548,10 @@ async fn document(
                     .await?,
             )
         }
-        "note" => serde_json::to_value(q.event(&Input::Hex(note), None, b).await?),
+        "note" => serde_json::to_value(q.event_doc(&Input::Hex(note), None, b).await?),
         "list" => {
             let list = Input::Hex(EventId([LIST; 32]));
-            serde_json::to_value(q.event(&list, None, b).await?)
+            serde_json::to_value(q.event_doc(&list, None, b).await?)
         }
         "author" => serde_json::to_value(q.author(&PubKey(AUTHOR), b).await?),
         other => panic!("{other}"),
@@ -860,7 +858,7 @@ async fn list(caller: Caller) -> Result<Document<Value>, Problem> {
 #[utoipa::path(get, path = "/v1/probe/by-id/{id}")]
 async fn by_id(caller: Caller, Path(id): Path<String>) -> Result<Document<Value>, Problem> {
     let id = Input::Hex(EventId(hex::decode(id).unwrap().try_into().unwrap()));
-    let doc = caller.query().event(&id, None, budget(&caller)).await?;
+    let doc = caller.query().event_doc(&id, None, budget(&caller)).await?;
     Ok(Document(serde_json::to_value(doc).unwrap()))
 }
 
@@ -1306,9 +1304,8 @@ async fn an_unread_answer_is_open() {
     while get(addr, "/v1/probe").await.status != 200 {}
 }
 
-// Property: the two large answers that read no table are among the requests at once of a site too: with all of them
-// open, `/openapi.json` and `/docs` are refused, also to a client that reads its answer, and a token gets them. Without
-// it one site stops serve with some hundred requests whose answers it does not read. Source of truth:
+// Property: the large answer that reads no table is among the requests at once of a site too: with all of them open,
+// `/openapi.json` is refused, also to a client that reads its answer, and a token gets it. Without it one site stops serve with some hundred requests whose answers it does not read. Source of truth:
 // docs/spec/api.md#access (at most 4 requests at once), here with none, and the 64 KiB of an unread answer there.
 #[tokio::test]
 async fn the_reference_is_one_of_the_requests_at_once() {
@@ -1318,7 +1315,7 @@ async fn the_reference_is_one_of_the_requests_at_once() {
         ..HOUR
     };
     let app = limited(&db, limits, Trust::default()).await;
-    let pages = web::with_api(web::pages());
+    let pages = web::pages();
     let paths: Vec<String> = pages.marks().iter().map(|(path, _)| path.clone()).collect();
     let addr = start(app, http::api(), pages).await;
     // Every other page of an anonymous reader is refused too, or it is small.
@@ -1331,12 +1328,10 @@ async fn the_reference_is_one_of_the_requests_at_once() {
             page.body.len()
         );
     }
-    for target in ["/openapi.json", "/docs"] {
-        let refused = get(addr, target).await;
-        assert_eq!(refused.status, 429, "{target}: {}", refused.text());
-        assert!(refused.text().contains("at once"), "{}", refused.text());
-        assert_eq!(asked(addr, target, OPS).await.status, 200, "{target}");
-    }
+    let refused = get(addr, "/openapi.json").await;
+    assert_eq!(refused.status, 429, "{}", refused.text());
+    assert!(refused.text().contains("at once"), "{}", refused.text());
+    assert_eq!(asked(addr, "/openapi.json", OPS).await.status, 200);
 }
 
 /// A listed origin and one that is not.

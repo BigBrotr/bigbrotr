@@ -10,20 +10,8 @@ use tokio::sync::Mutex;
 
 use crate::config::{ConfigDoc, Loaded};
 use crate::meta::About;
-use crate::status::{Limits, ScreenLine};
+use crate::status::Limits;
 use crate::{Query, ReadError};
-
-/// What every page says of the installation around its own document.
-pub struct Frame {
-    /// `[identity] name`.
-    pub name: Option<String>,
-    /// The hash of what this serve loaded (docs/spec/config.md#reload).
-    pub config_hash: String,
-    /// What relays read in each connection and request (docs/spec/config.md#identity).
-    pub user_agent: String,
-    /// The first screen of `bigbrotr status` for a document.
-    pub screen: fn(&StatusDoc) -> Vec<ScreenLine>,
-}
 
 /// What the whole `bigbrotr.toml` gives the documents: a key that no request of a serve needs changes only this.
 pub struct Shown {
@@ -37,7 +25,8 @@ pub struct Installation {
     shown: RwLock<Arc<Shown>>,
     /// What `Query::meta` takes of the file and the build.
     pub about: About,
-    frame: Frame,
+    /// `[identity] name`.
+    name: Option<String>,
 }
 
 impl Installation {
@@ -45,13 +34,13 @@ impl Installation {
         coordination: Coordination,
         shown: Shown,
         about: About,
-        frame: Frame,
+        name: Option<String>,
     ) -> Installation {
         Installation {
             coordination: Mutex::new(coordination),
             shown: RwLock::new(Arc::new(shown)),
             about,
-            frame,
+            name,
         }
     }
 
@@ -65,20 +54,7 @@ impl Installation {
     }
 
     pub fn name(&self) -> Option<&str> {
-        self.frame.name.as_deref()
-    }
-
-    pub fn config_hash(&self) -> &str {
-        &self.frame.config_hash
-    }
-
-    pub fn user_agent(&self) -> &str {
-        &self.frame.user_agent
-    }
-
-    /// The lines of `bigbrotr status` for `doc`.
-    pub fn screen(&self, doc: &StatusDoc) -> Vec<ScreenLine> {
-        (self.frame.screen)(doc)
+        self.name.as_deref()
     }
 
     /// `bigbrotr.status/1` of now.

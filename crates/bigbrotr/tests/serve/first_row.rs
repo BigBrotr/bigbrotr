@@ -3,7 +3,7 @@
 use bigbrotr_store::migrations::SchemaLock;
 use serde_json::{Value, json};
 
-use super::one_count::{Surfaces, words};
+use super::one_count::Surfaces;
 use super::{ops, page, record};
 
 /// Property: while collect lives and has written no row, the command, `/v1/status` and the page say `starting` in the
@@ -51,12 +51,7 @@ async fn starting_on_every_surface() {
         text.starts_with(&format!("verdict\tstarting\t{says}\n")),
         "{text}"
     );
-    let (code, _, html) = served("/status");
-    let shown = words(&html);
-    assert!(code == 200 && shown.contains(says), "{code}: {shown}");
-    for text in [&text, &shown] {
-        assert!(text.contains("not known yet"), "{text}");
-    }
+    assert!(text.contains("not known yet"), "{text}");
     let (exit, _, why) = surfaces.run(&["health"]);
     let not_ready = format!("the installation is not ready: {says}\n");
     assert_eq!((exit, why), (Some(1), not_ready));

@@ -639,7 +639,7 @@ async fn every_door_has_one_current_version() {
         pubkey,
         d: String::new(),
     });
-    let event = q.event(&address, None, ANSWER).await.unwrap();
+    let event = q.event_doc(&address, None, ANSWER).await.unwrap();
     let author = q.author(&pubkey, ANSWER).await.unwrap();
     let profile = author.profile.unwrap();
     assert_eq!(
@@ -1313,7 +1313,7 @@ async fn incomplete_not_absent() {
     let id = |hex: &str| Input::Hex(EventId(hex::decode(hex).unwrap().try_into().unwrap()));
 
     for hex in [id_of(2), MISSING.to_owned()] {
-        let err = q.event(&id(&hex), None, ANSWER).await.unwrap_err();
+        let err = q.event_doc(&id(&hex), None, ANSWER).await.unwrap_err();
         assert!(
             matches!(&err, ReadError::IndexIncomplete(l) if l.locator == Locator::Ids),
             "{err:?}"
@@ -1352,14 +1352,14 @@ async fn incomplete_not_absent() {
         testkit::is_whole(db.postgres(), l, true).await;
     }
     assert_eq!(
-        q.event(&id(&id_of(2)), None, ANSWER)
+        q.event_doc(&id(&id_of(2)), None, ANSWER)
             .await
             .unwrap()
             .event
             .id,
         id_of(2)
     );
-    let err = q.event(&id(MISSING), None, ANSWER).await.unwrap_err();
+    let err = q.event_doc(&id(MISSING), None, ANSWER).await.unwrap_err();
     assert_eq!((err.problem().status, err.exit_code()), (404, 4));
     let page = q
         .events(&ids, Newest::OfAnyDate, None, ANSWER)

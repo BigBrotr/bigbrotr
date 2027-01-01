@@ -1,0 +1,214 @@
+//! One tag, and one value of a tag.
+
+use bigbrotr_core::time::Date;
+use schemars::JsonSchema;
+use serde::Serialize;
+
+use crate::events::{self, Row};
+use crate::filter::{AS_OF, Asked};
+use crate::list::List;
+use crate::page::{Fact, Page, Part, Section, pairs, quiet, text};
+use crate::say;
+use crate::shape::{self, At, Counts, Moved, OverTime, over_time};
+use crate::things::{self, Names, tag_meaning};
+use crate::to::{Place, To};
+
+/// The answer of `/v1/tag/NAME`.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct Tag {
+    pub as_of: u64,
+    #[serde(serialize_with = "shape::day")]
+    #[schemars(with = "String")]
+    pub counted_to: Date,
+    pub asked: Asked,
+    pub tag: String,
+    pub names: Names,
+    /// The events that have it.
+    pub events: u64,
+    pub share_of_all: Option<f64>,
+    pub in_30_days: Option<Moved>,
+    pub pubkeys: Option<u64>,
+    pub pubkeys_in_30_days: Option<u64>,
+    pub tags_per_event: Option<f64>,
+    pub most_in_one_event: Option<u64>,
+    /// How many different values it has.
+    pub values_known: Option<u64>,
+    pub values_in_30_days: Option<u64>,
+    pub kinds: Option<Counts>,
+    /// Of 30 days: events, by month, pubkeys.
+    pub values: Option<Counts>,
+    pub over_time: Option<OverTime>,
+}
+
+pub fn page(t: &Tag) -> Page {
+    let at = At {
+        names: &t.names,
+        now: t.as_of,
+    };
+    let of_this = |place: Place| To::from(place).with("tag", t.tag.clone());
+    let (what, nip) = tag_meaning(&t.tag);
+    let mut facts = vec![
+        shape::all_time(t.events, t.share_of_all),
+        shape::in_30_days(t.in_30_days),
+        shape::of_which("Pubkeys", t.pubkeys, t.pubkeys_in_30_days),
+        Fact::of("In one event", t.tags_per_event, |average| {
+            let most = t
+                .most_in_one_event
+                .map_or(String::new(), |n| format!("; the most {}", say::count(n)));
+            Fact::new("In one event", format!("{average:.1}"))
+                .more(quiet(format!("on average{most}")))
+        }),
+        shape::of_which("Values", t.values_known, t.values_in_30_days),
+    ];
+    facts.push(Fact::new("NIP", things::nip(nip)));
+    let kinds = at
+        .first_of("kinds", "Kinds", "Kind", &t.kinds, of_this(Place::Kinds))
+        .open();
+    let values = match &t.values {
+        Some(values) => {
+            let next = t.asked.next(Place::Tag(t.tag.clone()), &values.next);
+            let table =
+                values
+                    .table("Value", at.names, at.now)
+                    .pages(values.first, values.total, next);
+            Section::of("values", "Values", "values", Some(values), |_| {
+                vec![Part::Table(table)]
+            })
+            .count(values.total)
+        }
+        None => at.counts("values", "Values", "Value", &t.values),
+    };
+    let what = if what.is_empty() {
+        "No NIP defines it. ".to_owned()
+    } else {
+        format!("{}. ", say::capital(what))
+    };
+    Page {
+        to: t.asked.to(Place::Tag(t.tag.clone())),
+        title: text(format!("Tag {}", t.tag)).into(),
+        about: vec![text(what), text("Latest events").to(of_this(Place::Events))],
+        as_of: Some(say::day(t.counted_to)),
+        rows: vec![
+            vec![
+                Section::first(vec![Part::Facts(facts), t.asked.form(&[AS_OF])]),
+                kinds,
+            ],
+            vec![values.note("30 days.")],
+            vec![over_time(&t.over_time)],
+        ],
+        groups: vec![],
+    }
+}
+
+/// The answer of `/v1/tag/NAME/VALUE`.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct Value {
+    pub as_of: u64,
+    #[serde(serialize_with = "shape::day")]
+    #[schemars(with = "String")]
+    pub counted_to: Date,
+    pub asked: Asked,
+    pub tag: String,
+    pub value: String,
+    pub names: Names,
+    pub events: u64,
+    pub first_event: Option<u64>,
+    pub in_30_days: Option<Moved>,
+    pub pubkeys_in_30_days: Option<u64>,
+    /// The share of the events of 30 days that the 10 most active pubkeys wrote.
+    pub of_first_10_pubkeys: Option<f64>,
+    pub copies_per_event: Option<f64>,
+    pub on_one_relay_only: Option<f64>,
+    /// The same word with other large and small letters.
+    pub also_written: Vec<String>,
+    pub events_by_month: Option<OverTime>,
+    pub latest: Option<List<Row>>,
+    pub kinds: Option<Counts>,
+    /// Other values of the same tag in the same events.
+    pub together_with: Option<Counts>,
+    pub relays: Option<Counts>,
+}
+
+pub fn value_page(v: &Value) -> Page {
+    let at = At {
+        names: &v.names,
+        now: v.as_of,
+    };
+    let here = || Place::TagValue(v.tag.clone(), v.value.clone());
+    let filter = format!("{}={}", v.tag, v.value);
+    let of_this = |place: Place| To::from(place).with("tag", filter.clone());
+    let since = v.first_event.and_then(say::date);
+    let since = since.map(|day| quiet(format!("since {}", say::day(day))));
+    let mut facts = vec![
+        Fact::number("Events", v.events, "", "").more(since.into_iter().collect::<Vec<_>>()),
+        shape::in_30_days(v.in_30_days),
+        Fact::of("Pubkeys", v.pubkeys_in_30_days, |n| {
+            Fact::new("Pubkeys", say::count(n)).more(quiet("30 days"))
+        }),
+        Fact::of("First 10 pubkeys", v.of_first_10_pubkeys, |share| {
+            Fact::new("First 10 pubkeys", say::share(share)).more(quiet("of the events, 30 days"))
+        }),
+        shape::copies(v.copies_per_event, v.on_one_relay_only),
+    ];
+    if !v.also_written.is_empty() {
+        facts.push(Fact::new("Also written", v.also_written.join(", ")));
+    }
+    let by_month = v.events_by_month.as_ref();
+    let by_month = Section::of(
+        "events-by-month",
+        "Events by month",
+        "events_by_month",
+        by_month,
+        OverTime::chart,
+    );
+    let latest = Section::of(
+        "latest",
+        "Latest events",
+        "latest",
+        v.latest.as_ref(),
+        |list| vec![Part::Table(events::table(at, &list.rows, true))],
+    );
+    let latest = match &v.latest {
+        Some(list) => latest.all(list.rows.len(), list.total, of_this(Place::Events)),
+        None => latest,
+    };
+    let kinds = at.first_of("kinds", "Kinds", "Kind", &v.kinds, of_this(Place::Kinds));
+    let together = at.counts("together-with", "Together with", "Value", &v.together_with);
+    let relays = at.first_of(
+        "relays",
+        "Relays",
+        "Relay",
+        &v.relays,
+        of_this(Place::Relays),
+    );
+    let mut rows = vec![
+        vec![
+            Section::first(vec![Part::Facts(facts), v.asked.form(&[AS_OF])]),
+            by_month.open(),
+        ],
+        vec![latest],
+    ];
+    rows.extend(pairs([
+        kinds.note("30 days."),
+        together.note("30 days."),
+        relays.note("30 days."),
+    ]));
+    let what = match tag_meaning(&v.tag).0 {
+        "" => vec![],
+        what => vec![text(format!("{} · ", say::capital(what)))],
+    };
+    let tag = text(format!("tag {}", v.tag)).to(Place::Tag(v.tag.clone()));
+    Page {
+        to: v.asked.to(here()),
+        title: text(if v.tag == "t" {
+            format!("#{}", v.value)
+        } else {
+            v.value.clone()
+        })
+        .into(),
+        about: what.into_iter().chain([tag]).collect(),
+        as_of: Some(say::day(v.counted_to)),
+        rows,
+        groups: vec![],
+    }
+}

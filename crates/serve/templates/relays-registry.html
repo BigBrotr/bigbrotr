@@ -1,7 +1,0 @@
-<div class="chart-nums" id="nums-registry"><h3>The relays that this installation knows of</h3><dl class="facts">
-<dt>collected</dt><dd class="w">{{ fmt::said(collected) }}</dd>
-<dt>known</dt><dd class="w">{{ fmt::said(known) }}<span class="note">the collected ones are among them</span></dd>
-<dt>aliases</dt><dd class="w">{% if let Some(href) = aliases_at %}<a href="{{ href }}">{{ fmt::said(aliases) }}</a>{% else %}{{ fmt::said(aliases) }}{% endif %}<span class="note">another address of a known relay; the known ones count it too</span></dd>
-<dt>candidates</dt><dd class="w">{{ fmt::said(candidates) }}<span class="note">addresses that were found and that no check has read as a relay yet</span></dd>
-<dt>waiting (rate limit)</dt><dd class="w">{{ fmt::said(paused) }}<span class="note">it asked for fewer requests, so this installation waits</span></dd>
-<dt>refusing</dt><dd class="w">{{ fmt::said(refusing) }}<span class="note">it refuses this installation</span></dd></dl></div>

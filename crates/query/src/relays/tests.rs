@@ -1,0 +1,152 @@
+//! The decisions of the list: which relays a choice takes, and in which order.
+
+#![allow(clippy::unwrap_used)]
+
+use bigbrotr_pages::filter::Asked;
+use bigbrotr_pages::relays::Row;
+use bigbrotr_pages::things::{RelayState, Standing};
+
+use super::{DAY, One, filters, more, not_checked, order, usual};
+
+const NOW: u64 = 1_798_000_000;
+
+fn one(name: &str, state: RelayState, silent_days: Option<u64>) -> One {
+    One {
+        row: Row {
+            relay: format!("wss://{name}.example"),
+            now: Standing {
+                state,
+                since: silent_days.map(|days| NOW - days * DAY),
+            },
+            days: vec![Some(state != RelayState::NoAnswer), None],
+            events: None,
+            on_no_other_relay: None,
+            delay_s: None,
+            writes: None,
+            max_message_length: None,
+            max_limit: None,
+            software: None,
+            country: None,
+            not_valid: None,
+        },
+        nips: vec![],
+        company: String::new(),
+        network: "clearnet",
+        known_since: NOW,
+        found_in: "an event",
+    }
+}
+
+fn all() -> Vec<One> {
+    let mut rich = one("rich", RelayState::Online, None);
+    rich.row.writes = Some("payment required".into());
+    rich.row.max_message_length = Some(65_536);
+    rich.row.software = Some("Strfry 1.0".into());
+    rich.row.country = Some("FI".into());
+    rich.company = "Larkfield Hosting".into();
+    rich.nips = vec![1, 77];
+    rich.known_since = NOW - DAY;
+    let mut onion = one("onion", RelayState::AuthRequired, None);
+    onion.network = "tor";
+    vec![
+        one("week", RelayState::NoAnswer, Some(6)),
+        one("month", RelayState::NoAnswer, Some(7)),
+        one("years", RelayState::NoAnswer, Some(900)),
+        one("never", RelayState::NoAnswer, None),
+        one("closed", RelayState::Refuses, Some(8)),
+        rich,
+        onion,
+    ]
+}
+
+fn names(all: &[One]) -> String {
+    let name = |one: &One| {
+        let name = one.row.relay.trim_start_matches("wss://");
+        name.trim_end_matches(".example").to_owned()
+    };
+    all.iter().map(name).collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn each_choice_takes_its_relays() {
+    let cases: [(&'static str, &str, &str); 19] = [
+        ("name", "WSS://Mon", "month"),
+        ("name", "", "week month years never closed rich onion"),
+        ("now", "online", "rich"),
+        ("now", "refuses", "closed"),
+        ("no_answer_for", "7d", "week"),
+        ("no_answer_for", "30d", "month"),
+        ("no_answer_for", "1y", ""),
+        ("no_answer_for", "more", "years"),
+        ("no_answer_for", "never", "never"),
+        ("writes", "payment_required", "rich"),
+        (
+            "writes",
+            "not_stated",
+            "week month years never closed onion",
+        ),
+        ("max_message_length", "65536", "rich"),
+        ("max_message_length", "65537", ""),
+        ("nip", "77", "rich"),
+        ("country", "fi", "rich"),
+        ("company", "larkfield hosting", "rich"),
+        ("software", "strfry", "rich"),
+        ("software", "strfry 1.0", "rich"),
+        ("network", "tor", "onion"),
+    ];
+    for (name, value, wanted) in cases {
+        let asked = Asked(vec![(name, value.to_owned())]);
+        let filters = filters(&asked).unwrap();
+        let mut found = all();
+        found.retain(|one| filters.iter().all(|filter| filter(one, NOW)));
+        assert_eq!(names(&found), wanted, "{name}={value}");
+    }
+}
+
+#[test]
+fn a_choice_that_cannot_be_answered_is_refused() {
+    let cases: [(&'static str, &str); 7] = [
+        ("now", "offline"),
+        ("nip", "x"),
+        ("network", "mars"),
+        ("kind", "1"),
+        ("not_valid", "none"),
+        ("read_back", "all"),
+        ("colour", "red"),
+    ];
+    for (name, value) in cases {
+        let asked = Asked(vec![(name, value.to_owned())]);
+        assert!(filters(&asked).is_err(), "{name}={value}");
+    }
+    for name in ["delay", "size"] {
+        assert!(order(name).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn the_order_is_whole_where_a_number_is_missing() {
+    let cases = [
+        ("", "rich onion closed month never week years"),
+        ("name", "closed month never onion rich week years"),
+        ("online", "rich onion closed month never week years"),
+        ("new", "onion closed month never week years rich"),
+    ];
+    for (name, wanted) in cases {
+        let order = order(name).unwrap();
+        let mut found = all();
+        found.sort_by(|a, b| order(a, b).then_with(|| usual(a, b)));
+        assert_eq!(names(&found), wanted, "{name}");
+    }
+    assert!(more(None, Some(0.0)).is_gt() && more(None, None).is_eq());
+}
+
+#[test]
+fn the_last_tries_that_say_the_same_are_one_line() {
+    let tries = [
+        (Some("http 502".to_owned()), 2),
+        (Some("http 503".to_owned()), 3),
+        (None, 4),
+    ];
+    let counts = not_checked(&tries);
+    assert_eq!((counts.total, counts.whole), (2, Some(9)));
+}

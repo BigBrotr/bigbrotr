@@ -19,8 +19,12 @@ use std::process::Command;
 const ALLOWED: &[(&str, &[&str])] = &[
     ("bigbrotr-core", &[]),
     ("bigbrotr-net", &["bigbrotr-core"]),
+    ("bigbrotr-pages", &["bigbrotr-core"]),
     ("bigbrotr-store", &["bigbrotr-core"]),
-    ("bigbrotr-query", &["bigbrotr-core", "bigbrotr-store"]),
+    (
+        "bigbrotr-query",
+        &["bigbrotr-core", "bigbrotr-pages", "bigbrotr-store"],
+    ),
     (
         "bigbrotr-census",
         &["bigbrotr-core", "bigbrotr-net", "bigbrotr-store"],
@@ -28,7 +32,12 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("bigbrotr-jobs", &["bigbrotr-core", "bigbrotr-store"]),
     (
         "bigbrotr-serve",
-        &["bigbrotr-core", "bigbrotr-net", "bigbrotr-query"],
+        &[
+            "bigbrotr-core",
+            "bigbrotr-net",
+            "bigbrotr-pages",
+            "bigbrotr-query",
+        ],
     ),
     ("bigbrotr-replay", &["bigbrotr-core"]),
     (

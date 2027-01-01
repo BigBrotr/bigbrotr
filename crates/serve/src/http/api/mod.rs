@@ -13,13 +13,12 @@ pub(crate) mod relays;
 use bigbrotr_core::clock;
 use bigbrotr_core::time::{self, Axis, Date, End, Time};
 
-use super::{Document, List, Problem, Routes};
+use crate::place;
+
+use super::{Document, Problem, Routes};
 
 /// The answer of a handler; `?` turns an error of the query core into its problem.
 type Answer<T> = Result<Document<T>, Problem>;
-
-/// The answer of a handler whose page is a file too.
-type Listed<T> = Result<List<T>, Problem>;
 
 /// Every route of the API that this build serves.
 pub fn api() -> Routes {
@@ -29,7 +28,8 @@ pub fn api() -> Routes {
     let routes = authors::routes(routes);
     let routes = rank::routes(routes);
     let routes = coverage::routes(routes);
-    installation::routes(routes)
+    let routes = installation::routes(routes);
+    place::routes(routes)
 }
 
 /// A time value on this installation's clock, in milliseconds (docs/spec/api.md#time-values).

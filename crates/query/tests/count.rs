@@ -8,11 +8,11 @@ mod common;
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{CountBasis, CountGroup, GroupBy};
-use bigbrotr_query::{Budget, KindsSoFar, ReadError};
-use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_query::Budget;
+use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A4, Ev, fixture, insert_events};
 use common::{
-    A1, ALL, ANSWER, INS, Reads, T0, bodies, budget, by, counted, database, direct, filter, query,
+    A1, ALL, ANSWER, Reads, T0, bodies, budget, by, counted, database, direct, filter, query,
     rebuild, run, too_broad,
 };
 
@@ -432,65 +432,4 @@ async fn a_bounded_count_equals_the_count() {
     let of_hidden = filter(r#"{"kinds": [1059, 4]}"#);
     let seen = visitor.count_to(&of_hidden, 9, ANSWER).await.unwrap();
     assert_eq!(seen, None);
-}
-
-// Property (`largest_kinds`): the largest kinds of a small record are its counts; those of a large one come from the
-// index within a budget that no count fits, in the same order, and within a tenth of the counts. No state of a locator
-// changes them. Source of truth: a direct query over `events`.
-#[tokio::test]
-async fn the_largest_kinds() {
-    let db = database().await;
-    let q = query(&db).await;
-    assert_eq!(q.largest_kinds(3, ANSWER).await.unwrap().kinds, []);
-    let insert = |from: u32, n: u32, kind: &str| {
-        format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
-             SELECT {kind}, unhex('{A1}'), {T0} + number, unhex(leftPad(lower(hex(number)), 64, '0')), \
-                    unhex(repeat('00', 64)), [], '', 0, 'full', {INS} FROM numbers({from}, {n})"
-        )
-    };
-    run(
-        &db,
-        &insert(0, 60, "multiIf(number < 30, 7, number < 50, 1, 0)"),
-    )
-    .await;
-    rebuild(&db, &ALL).await;
-    let few = q.largest_kinds(2, ANSWER).await.unwrap();
-    let of =
-        |k: &KindsSoFar| -> Vec<(u16, u64)> { k.kinds.iter().map(|k| (k.kind, k.count)).collect() };
-    assert_eq!((of(&few), few.is_about), (vec![(7, 30), (1, 20)], false));
-    // a locator that waits for its repair, as each does on the first day, takes no number away
-    for locator in ALL {
-        testkit::is_whole(db.postgres(), locator, false).await;
-    }
-    let counted = q.count(&filter("{}"), Some(GroupBy::Kind), ANSWER).await;
-    let waits = matches!(counted, Err(ReadError::IndexIncomplete { .. }));
-    assert!(waits, "{counted:?}");
-    assert_eq!(q.largest_kinds(2, ANSWER).await.unwrap(), few);
-
-    run(&db, &insert(100, 100_000, "if(number % 10 < 7, 1, 7)")).await;
-    rebuild(&db, &ALL).await;
-    let many = q.largest_kinds(2, budget(10_000)).await.unwrap();
-    assert!(many.is_about, "{many:?}");
-    let direct = "SELECT kind, count() AS n FROM events GROUP BY kind ORDER BY n DESC LIMIT 2";
-    let direct: Vec<(u16, u64)> = db.clickhouse().query(direct).fetch_all().await.unwrap();
-    for ((kind, about), (wanted, n)) in of(&many).into_iter().zip(direct) {
-        assert_eq!(kind, wanted, "{many:?}");
-        assert!(about.abs_diff(n) * 10 <= n, "{kind}: {about} for {n}");
-    }
-    // a visitor of the home reads the same index with the user that has no settings of its own
-    let visitor = common::anonymous(&db).await;
-    let seen = visitor.largest_kinds(2, budget(10_000)).await.unwrap();
-    let kinds = |k: &KindsSoFar| k.kinds.iter().map(|k| k.kind).collect::<Vec<_>>();
-    assert!(seen.is_about, "{seen:?}");
-    assert_eq!(kinds(&seen), kinds(&many));
-    // it hears of no hidden kind, by the count and by the index, also when most events are of one
-    run(&db, &insert(200_000, 100_000, "1059")).await;
-    rebuild(&db, &ALL).await;
-    for budget in [ANSWER, budget(10_000)] {
-        let seen = visitor.largest_kinds(3, budget).await.unwrap();
-        assert_eq!(kinds(&seen), [1, 7, 0], "{seen:?}");
-        let all = q.largest_kinds(1, budget).await.unwrap();
-        assert_eq!(kinds(&all), [1059], "{all:?}");
-    }
 }

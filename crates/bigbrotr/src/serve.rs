@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
 use bigbrotr_query::status::serve_fields;
-use bigbrotr_query::{Frame, Installation, Query, Shown};
+use bigbrotr_query::{Installation, Query, Shown};
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{self, App, Trust};
 use bigbrotr_serve::metrics::ServeMetrics;
@@ -302,12 +302,7 @@ async fn installation(start: &Start, shown: Shown, pg: &str) -> Result<Installat
         coordination.map_err(|e| Failure::store(&e))?,
         shown,
         read::about(&start.config),
-        Frame {
-            name: start.config.identity.name.clone(),
-            config_hash: start.loaded.clone(),
-            user_agent: start.config.identity.user_agent(),
-            screen: crate::render::status::lines,
-        },
+        start.config.identity.name.clone(),
     ))
 }
 
@@ -317,7 +312,7 @@ fn shown(path: &Path) -> Result<Shown, Failure> {
     let shown = shown.map_err(|errors| config::refused(path, &errors))?;
     if shown.loaded.collect.is_none() {
         tracing::warn!(
-            "serve has no seed list that it can read ({}): /v1/config and its page have no plan of collect",
+            "serve has no seed list that it can read ({}): /v1/config has no plan of collect",
             seeds::ENV
         );
     }

@@ -68,6 +68,13 @@ impl Access {
         *self.tokens.write().unwrap_or_else(PoisonError::into_inner) = known(tokens);
     }
 
+    /// The name and the scope of each token, never its secret.
+    pub(crate) fn names(&self) -> Vec<(String, Scope)> {
+        let known = self.known();
+        let of = |one: &Known| (one.token.name.clone(), one.token.scope);
+        known.iter().map(of).collect()
+    }
+
     fn known(&self) -> Arc<[Known]> {
         Arc::clone(&self.tokens.read().unwrap_or_else(PoisonError::into_inner))
     }
