@@ -390,8 +390,8 @@ async fn a_filter_of_the_help_reads_its_key() {
         let table = insert.split(' ').next().unwrap();
         run(&format!("INSERT INTO {insert} FROM numbers({ROWS})")).await;
         run(&format!(
-            "INSERT INTO derived_state (tbl, done_insert_day, epoch, map_version, oldest_map_version, kept_months, state, updated) \
-             VALUES ('{table}', 30000, 1, 0, NULL, [], 'ok', now64(3))"
+            "INSERT INTO derived_state (tbl, done_insert_day, epoch, state, updated) \
+             VALUES ('{table}', 30000, 1, 'ok', now64(3))"
         ))
         .await;
         let count = |of: &str| format!("SELECT toString(count()) FROM (SELECT * FROM {of})");

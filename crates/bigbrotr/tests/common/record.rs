@@ -91,13 +91,13 @@ pub(crate) async fn closed(db: &TempDb, day: u64) {
     ch(
         db,
         &format!(
-            "INSERT INTO derived_state (tbl, done_insert_day, epoch, map_version, kept_months, state, updated) \
+            "INSERT INTO derived_state (tbl, done_insert_day, epoch, state, updated) \
              SELECT arrayJoin(['active_authors', 'arrival_spread', 'author_cohort', 'author_counts', 'author_dist', 'author_kind', \
                'author_relay', 'author_volume_month', 'cited_day', 'coverage_month', 'coverage_span', 'current', \
                'delay_first', 'deletion', 'deletion_compliance', 'deletion_log', 'holder_month', 'id_checks', 'kind_day', 'list_span', \
                'no_holder_left', 'overlap', 'relay_census_day', 'relay_day', 'relay_declared', 'relay_kind_month', 'relay_list', 'relay_reach', 'relay_span', \
                'replication', 'replication_month', 'seen_day', 'seen_only_here', 'selective_absence', \
-               'selective_absence_author', 'write_relay_span', 'zap_month', 'zap_signer_month']), {day}, 1, max(version), [], 'ok', now64(3) \
+               'selective_absence_author', 'write_relay_span', 'zap_month', 'zap_signer_month']), {day}, 1, 'ok', now64(3) \
              FROM relay_of_url"
         ),
     )

@@ -1478,10 +1478,6 @@ CREATE TABLE derived (                   -- one row per derived table: the check
   tbl      text PRIMARY KEY,
   done_ins integer NOT NULL,             -- last insert day done
   epoch    integer NOT NULL DEFAULT 1,   -- rebuild number; a run of a whole table reads it before and after (statistics.md#monthly-whole)
-  canon    integer NOT NULL DEFAULT 0,   -- relay map version the table was built with (data.md#canonical)
-  canon_removed integer,                 -- oldest map version of the rows that a rebuild kept for removed months; NULL: none (statistics.md#rebuild)
-  kept_months integer[] NOT NULL DEFAULT '{}',  -- months (YYYYMM) a monthly job keeps because their source was removed (statistics.md#month-kept)
-  moved_months integer[] NOT NULL DEFAULT '{}', -- months (YYYYMM) of a monthly table that still count by an older map than canon (statistics.md#moved)
   rolled   integer NOT NULL DEFAULT 0,   -- insert day up to which rows are rolled up (statistics.md#roll-up); of by_arrival, up to which they are gone (data.md#arrival-window)
   state    text NOT NULL CHECK (state IN ('ok', 'rebuilding', 'failed')),
   since    timestamptz,                  -- since when state is not 'ok', over every try; NULL while it is
@@ -2055,7 +2051,7 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 | `bb.zap_month` | scan | `month, target_type, target, receipts, msat, p50_msat, invalid, repeated, implausible, self_count, self_msat, receiver_signed_count, receiver_signed_msat, as_of` | `p50_msat` is the nearest-rank median of the amounts of every insert day together, NULL when no receipt counts (v0.10, [statistics.md#zap-month](statistics.md#zap-month)) |
 | `bb.zap_signer_month` | scan | `month, signer, receipts, invalid, repeated, implausible, self_count, receiver_signed_count, unknown, as_of` | the receipts by the key that signed them, each one in one row and in one count; `unknown` are those stored at `meta` (v0.10, [statistics.md#zap-month](statistics.md#zap-month)) |
 | `bb.help` | scan | `view, family, parameters, answers, cost, example` | one row per view of `bb`: its family (`lookup`, `statistics`, `scan`), its parameters, the question that it answers, what a read costs, and one query that runs; generated from the list that `bigbrotr schema docs` renders ([api.md#sql-views](api.md#sql-views)) (v0.3) |
-| `bb.derived_state` | scan | `table_name, as_of, epoch, canon, canon_removed, kept_months, moved_months, state, updated` | freshness of each derived table, the relay map version it was built with, and the oldest map version of the rows that a rebuild kept for removed months (NULL: it kept none; 0 is a version, the map before the first alias decision, [#canonical](#canonical)); `as_of` is the last insert day the table holds, NULL before the first; `kept_months` are dates, the first day of each month, with 1970-01-01 for every month before 2020 and 2040-01-01 for every month from 2040 (`mon` 0 and 1, [#conventions](#conventions)); `moved_months` has the same form: the months of a monthly table that still count by an older map than `canon` ([statistics.md#moved](statistics.md#moved)) |
+| `bb.derived_state` | scan | `table_name, as_of, epoch, state, updated` | freshness of each derived table; `as_of` is the last insert day the table holds, NULL before the first |
 
 Rules:
 

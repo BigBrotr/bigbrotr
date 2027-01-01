@@ -462,8 +462,8 @@ async fn broken_statistics_part() {
     let now = at(noon(D));
     db.postgres()
         .batch_execute(
-            "INSERT INTO derived (tbl, done_insert_day, epoch, oldest_map_version, kept_months, state, updated) VALUES \
-             ('write_relay_span', 20000, 3, 2, '{202401}', 'ok', now()), ('deletion', 20000, 3, NULL, '{}', 'ok', now())",
+            "INSERT INTO derived (tbl, done_insert_day, epoch, state, updated) VALUES \
+             ('write_relay_span', 20000, 3, 'ok', now()), ('deletion', 20000, 3, 'ok', now())",
         )
         .await
         .unwrap();
@@ -492,14 +492,14 @@ async fn broken_statistics_part() {
         check.queued,
         ["rebuild:author_counts", "rebuild:write_relay_span"]
     );
-    let sql = "SELECT concat_ws(' ', tbl, done_insert_day, epoch, oldest_map_version, kept_months, state) FROM derived ORDER BY tbl";
+    let sql = "SELECT concat_ws(' ', tbl, done_insert_day, epoch, state) FROM derived ORDER BY tbl";
     let held = db.postgres().query(sql, &[]).await.unwrap();
     let held: Vec<String> = held.iter().map(|r| r.get(0)).collect();
-    let row = "20000 3 2 {202401} rebuilding";
+    let row = "20000 3 rebuilding";
     assert_eq!(
         held,
         [
-            "deletion 20000 3 {} ok".to_owned(),
+            "deletion 20000 3 ok".to_owned(),
             format!("write_relay_span {row}")
         ]
     );

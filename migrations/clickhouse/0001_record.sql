@@ -364,10 +364,6 @@ CREATE TABLE IF NOT EXISTS derived_state (
   tbl      LowCardinality(String),
   done_insert_day UInt16,
   epoch    UInt32,
-  map_version UInt32,                      -- relay map version the table was built with
-  oldest_map_version Nullable(UInt32),       -- oldest map version of the rows that a rebuild kept for removed months; NULL: none
-  kept_months Array(UInt32),               -- months (YYYYMM) a monthly job keeps because their source was removed
-  moved_months Array(UInt32),              -- months (YYYYMM) of a monthly table that still count by an older map than map_version
   state    Enum8('ok' = 1, 'rebuilding' = 2, 'failed' = 3),
   updated  DateTime64(3)
 ) ENGINE = ReplacingMergeTree(updated) ORDER BY tbl

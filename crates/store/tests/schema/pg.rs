@@ -1056,10 +1056,6 @@ async fn checkpoint_rows() {
         tbl: s("author_kind"),
         done_insert_day: 20_796,
         epoch: 2,
-        map_version: 3,
-        oldest_map_version: Some(0),
-        kept_months: vec![202_611, 202_612],
-        moved_months: vec![202_610],
         rolled: 20_700,
         state: derived::State::Rebuilding,
         updated: t(DAY_START),
@@ -1075,14 +1071,10 @@ async fn checkpoint_rows() {
     assert_eq!(
         dump(pg, "derived").await,
         [
-            "(author_kind,20796,2,3,0,\"{202611,202612}\",{202610},20700,failed,\"2026-12-09 00:00:00+00\",\"2026-12-09 \
-             00:01:00+00\")"
+            "(author_kind,20796,2,20700,failed,\"2026-12-09 00:00:00+00\",\"2026-12-09 00:01:00+00\")"
         ]
     );
     let done = Derived {
-        oldest_map_version: None,
-        kept_months: vec![],
-        moved_months: vec![],
         state: derived::State::Ok,
         ..d.clone()
     };
@@ -1090,7 +1082,7 @@ async fn checkpoint_rows() {
     assert_eq!(derived::get(pg, "author_kind").await.unwrap(), Some(done));
     assert_eq!(
         dump(pg, "derived").await,
-        ["(author_kind,20796,2,3,,{},{},20700,ok,,\"2026-12-09 00:00:00+00\")"]
+        ["(author_kind,20796,2,20700,ok,,\"2026-12-09 00:00:00+00\")"]
     );
 
     // invariant_day

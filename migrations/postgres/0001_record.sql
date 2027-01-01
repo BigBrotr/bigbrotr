@@ -291,10 +291,6 @@ CREATE TABLE derived (                   -- one row per derived table: the check
   tbl      text PRIMARY KEY,
   done_insert_day integer NOT NULL,      -- last insert day done
   epoch    integer NOT NULL DEFAULT 1,   -- rebuild number
-  map_version integer NOT NULL DEFAULT 0, -- relay map version the table was built with (data.md#canonical)
-  oldest_map_version integer,            -- oldest map version of the rows that a rebuild kept for removed months; NULL: none (statistics.md#rebuild)
-  kept_months integer[] NOT NULL DEFAULT '{}',  -- months (YYYYMM) a monthly job keeps because their source was removed (statistics.md#month-kept)
-  moved_months integer[] NOT NULL DEFAULT '{}', -- months (YYYYMM) of a monthly table that still count by an older map than map_version (statistics.md#moved)
   rolled   integer NOT NULL DEFAULT 0,   -- of by_arrival: insert day up to which its rows are gone (data.md#arrival-window)
   state    text NOT NULL CHECK (state IN ('ok', 'rebuilding', 'failed')),
   since    timestamptz,                  -- since when state is not 'ok', over every try; NULL while it is

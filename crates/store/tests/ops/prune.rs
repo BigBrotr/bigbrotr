@@ -1004,8 +1004,8 @@ async fn waits_on_job(db: &TempDb) {
 
 /// `lists` waits for a rebuild, so an action leaves it to one.
 async fn lists_wait(db: &TempDb) {
-    let wait = "INSERT INTO derived (tbl, done_insert_day, epoch, map_version, rolled, state, updated) \
-                VALUES ('lists', 0, 1, 0, 0, 'rebuilding', now())";
+    let wait = "INSERT INTO derived (tbl, done_insert_day, epoch, rolled, state, updated) \
+                VALUES ('lists', 0, 1, 0, 'rebuilding', now())";
     db.postgres().batch_execute(wait).await.unwrap();
 }
 

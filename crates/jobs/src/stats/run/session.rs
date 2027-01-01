@@ -157,18 +157,12 @@ impl Session {
             ("tbl", row.tbl.as_str().into()),
             ("done_insert_day", row.done_insert_day.into()),
             ("epoch", row.epoch.into()),
-            ("map_version", row.map_version.into()),
-            ("oldest_map_version", row.oldest_map_version.into()),
-            ("kept_months", row.kept_months.clone().into()),
-            ("moved_months", row.moved_months.clone().into()),
             ("state", row.state.as_str().into()),
             ("updated", ms.into()),
         ];
         let sql = "INSERT INTO derived_state \
-                   (tbl, done_insert_day, epoch, map_version, oldest_map_version, kept_months, moved_months, state, updated) \
-                   SELECT {tbl:String}, {done_insert_day:UInt16}, {epoch:UInt32}, {map_version:UInt32}, \
-                          {oldest_map_version:Nullable(UInt32)}, {kept_months:Array(UInt32)}, \
-                          {moved_months:Array(UInt32)}, {state:String}, \
+                   (tbl, done_insert_day, epoch, state, updated) \
+                   SELECT {tbl:String}, {done_insert_day:UInt16}, {epoch:UInt32}, {state:String}, \
                           fromUnixTimestamp64Milli({updated:Int64})";
         open(job.store, sql, &params, KIND)?
             .execute()

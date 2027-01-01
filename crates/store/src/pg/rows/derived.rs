@@ -25,14 +25,6 @@ pub struct Derived {
     /// The rebuild number. The run of a whole table of the month end sees by it that a table that it reads was rebuilt
     /// between two of its chunks.
     pub epoch: i32,
-    /// The relay map version the table was built with.
-    pub map_version: i32,
-    /// The oldest map version of the rows that a rebuild kept for removed months; `None`: it kept none.
-    pub oldest_map_version: Option<i32>,
-    /// Months (YYYYMM) that a monthly job keeps because their source was removed.
-    pub kept_months: Vec<i32>,
-    /// Months (YYYYMM) of a monthly table that still count by an older map than `canon`.
-    pub moved_months: Vec<i32>,
     /// The insert day up to which rows are rolled up; of `by_arrival`, up to which they are gone.
     pub rolled: i32,
     pub state: State,
@@ -46,10 +38,6 @@ impl Derived {
             tbl: tbl.to_owned(),
             done_insert_day: 0,
             epoch: 0,
-            map_version: 0,
-            oldest_map_version: None,
-            kept_months: Vec::new(),
-            moved_months: Vec::new(),
             rolled: 0,
             state,
             updated,
@@ -62,9 +50,7 @@ pub async fn get(c: &impl GenericClient, tbl: &str) -> Result<Option<Derived>, E
     let at = "read a derived checkpoint";
     let row = c
         .query_opt(
-            "SELECT tbl, done_insert_day, epoch, map_version, oldest_map_version, kept_months, rolled, state, updated, \
-                    moved_months \
-             FROM derived WHERE tbl = $1",
+            "SELECT tbl, done_insert_day, epoch, rolled, state, updated FROM derived WHERE tbl = $1",
             &[&tbl],
         )
         .await
@@ -74,13 +60,9 @@ pub async fn get(c: &impl GenericClient, tbl: &str) -> Result<Option<Derived>, E
             tbl: column(&r, 0, at)?,
             done_insert_day: column(&r, 1, at)?,
             epoch: column(&r, 2, at)?,
-            map_version: column(&r, 3, at)?,
-            oldest_map_version: column(&r, 4, at)?,
-            kept_months: column(&r, 5, at)?,
-            rolled: column(&r, 6, at)?,
-            state: column(&r, 7, at)?,
-            updated: column(&r, 8, at)?,
-            moved_months: column(&r, 9, at)?,
+            rolled: column(&r, 3, at)?,
+            state: column(&r, 4, at)?,
+            updated: column(&r, 5, at)?,
         })
     })
     .transpose()
@@ -107,27 +89,20 @@ pub async fn put(c: &impl GenericClient, d: &Derived) -> Result<(), Error> {
 /// both or none, so no rebuild that ended is made again.
 pub async fn put_with(c: &impl GenericClient, d: &Derived, done: &[i64]) -> Result<(), Error> {
     c.execute(
-        "WITH ended AS (UPDATE job SET state = 'done', ended = $9 WHERE id = ANY($10) AND state = 'running') \
-         INSERT INTO derived AS d (tbl, done_insert_day, epoch, map_version, oldest_map_version, kept_months, rolled, state, since, \
-           updated, moved_months) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $8 <> 'ok' THEN $9::timestamptz END, $9, $11) \
+        "WITH ended AS (UPDATE job SET state = 'done', ended = $6 WHERE id = ANY($7) AND state = 'running') \
+         INSERT INTO derived AS d (tbl, done_insert_day, epoch, rolled, state, since, updated) \
+         VALUES ($1, $2, $3, $4, $5, CASE WHEN $5 <> 'ok' THEN $6::timestamptz END, $6) \
          ON CONFLICT (tbl) DO UPDATE SET \
-           since = CASE WHEN EXCLUDED.state <> 'ok' THEN coalesce(d.since, EXCLUDED.updated) END, done_insert_day = EXCLUDED.done_insert_day, epoch = EXCLUDED.epoch, \
-           map_version = EXCLUDED.map_version, oldest_map_version = EXCLUDED.oldest_map_version, kept_months = EXCLUDED.kept_months, \
-           rolled = EXCLUDED.rolled, state = EXCLUDED.state, updated = EXCLUDED.updated, \
-           moved_months = EXCLUDED.moved_months",
+           since = CASE WHEN EXCLUDED.state <> 'ok' THEN coalesce(d.since, EXCLUDED.updated) END, done_insert_day = EXCLUDED.done_insert_day, \
+           epoch = EXCLUDED.epoch, rolled = EXCLUDED.rolled, state = EXCLUDED.state, updated = EXCLUDED.updated",
         &[
             &d.tbl,
             &d.done_insert_day,
             &d.epoch,
-            &d.map_version,
-            &d.oldest_map_version,
-            &d.kept_months,
             &d.rolled,
             &d.state.as_str(),
             &d.updated,
             &done,
-            &d.moved_months,
         ],
     )
     .await

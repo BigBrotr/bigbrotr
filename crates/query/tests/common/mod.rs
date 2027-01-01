@@ -226,8 +226,8 @@ pub(crate) async fn done(db: &TempDb, table: &str, done: impl Display, state: &s
     run(
         db,
         &format!(
-            "INSERT INTO derived_state (tbl, done_insert_day, epoch, map_version, kept_months, state, updated) \
-             SELECT '{table}', {done}, 1, max(version), [], '{state}', now64(3) FROM relay_of_url"
+            "INSERT INTO derived_state (tbl, done_insert_day, epoch, state, updated) \
+             VALUES ('{table}', {done}, 1, '{state}', now64(3))"
         ),
     )
     .await;

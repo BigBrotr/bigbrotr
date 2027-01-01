@@ -127,8 +127,8 @@ async fn counted(db: &TempDb) {
         run(
             db,
             &format!(
-                "INSERT INTO derived_state (tbl, done_insert_day, epoch, map_version, kept_months, state, updated) \
-                 SELECT '{table}', {D}, 1, max(version), [], 'ok', now64(3) FROM relay_of_url"
+                "INSERT INTO derived_state (tbl, done_insert_day, epoch, state, updated) \
+                 VALUES ('{table}', {D}, 1, 'ok', now64(3))"
             ),
         )
         .await;

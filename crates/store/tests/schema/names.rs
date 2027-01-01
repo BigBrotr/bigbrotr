@@ -134,10 +134,8 @@ async fn no_sentinel() {
     fixture::write(&db).await;
     db.clickhouse()
         .query(
-            "INSERT INTO derived_state (tbl, done_insert_day, epoch, map_version, oldest_map_version, kept_months, moved_months, \
-               state, updated) \
-             VALUES ('author_kind', 0, 1, 1, NULL, [0, 1, 202610], [202609], 'rebuilding', now64(3)), \
-                    ('current', 20788, 2, 1, 0, [], [], 'ok', now64(3))",
+            "INSERT INTO derived_state (tbl, done_insert_day, epoch, state, updated) \
+             VALUES ('author_kind', 0, 1, 'rebuilding', now64(3)), ('current', 20788, 2, 'ok', now64(3))",
         )
         .execute()
         .await
@@ -181,17 +179,8 @@ async fn no_sentinel() {
         text(&["ok"])
     );
     assert_eq!(
-        null(
-            "SELECT concat(table_name, ' ', toString(kept_months), ' ', toString(moved_months)) FROM bb.derived_state \
-             WHERE as_of IS NULL AND oldest_map_version IS NULL"
-        )
-        .await,
-        text(&["author_kind ['1970-01-01','2040-01-01','2026-10-01'] ['2026-09-01']"])
-    );
-    assert_eq!(
-        null("SELECT table_name FROM bb.derived_state WHERE oldest_map_version = 0").await,
-        text(&["current"]),
-        "0 is the relay map before the first alias decision"
+        null("SELECT table_name FROM bb.derived_state WHERE as_of IS NULL").await,
+        text(&["author_kind"])
     );
 
     // 2026-12-01 is day 20,788: what vanished then is of that day, and one copy of E5 came on the 3rd

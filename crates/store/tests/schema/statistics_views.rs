@@ -52,8 +52,8 @@ async fn done(db: &TempDb, table: &str, day: u16) {
     run(
         db,
         &format!(
-            "INSERT INTO derived_state (tbl, done_insert_day, epoch, map_version, oldest_map_version, kept_months, state, updated) \
-             VALUES ('{table}', {day}, 1, 0, NULL, [], 'ok', now64(3))"
+            "INSERT INTO derived_state (tbl, done_insert_day, epoch, state, updated) \
+             VALUES ('{table}', {day}, 1, 'ok', now64(3))"
         ),
     )
     .await;

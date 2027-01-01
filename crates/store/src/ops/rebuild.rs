@@ -640,9 +640,7 @@ pub(crate) async fn statistics_lost(
         };
         (row.state, row.updated) = (State::Rebuilding, clock::now());
         if left == Left::Nothing {
-            (row.done_insert_day, row.oldest_map_version) = (0, None);
-            row.kept_months.clear();
-            row.moved_months.clear();
+            row.done_insert_day = 0;
         }
         derived::put(pg, &row).await?;
         rows.push(row);
@@ -663,10 +661,6 @@ async fn with_state(pg: &impl GenericClient, tbl: Locator, state: State) -> Resu
             tbl: tbl.as_str().to_owned(),
             done_insert_day: 0,
             epoch: 1,
-            map_version: 0,
-            oldest_map_version: None,
-            kept_months: Vec::new(),
-            moved_months: Vec::new(),
             rolled: 0,
             state,
             updated,
@@ -694,17 +688,12 @@ pub(crate) async fn copy_state(store: &Store, row: &Derived) -> Result<(), Error
     store
         .clickhouse()
         .query(
-            "INSERT INTO derived_state (tbl, done_insert_day, epoch, map_version, oldest_map_version, kept_months, moved_months, state, \
-               updated) \
-             SELECT ?, ?, ?, ?, ?, ?, ?, ?, fromUnixTimestamp64Milli(?)",
+            "INSERT INTO derived_state (tbl, done_insert_day, epoch, state, updated) \
+             SELECT ?, ?, ?, ?, fromUnixTimestamp64Milli(?)",
         )
         .bind(&row.tbl)
         .bind(row.done_insert_day)
         .bind(row.epoch)
-        .bind(row.map_version)
-        .bind(row.oldest_map_version)
-        .bind(&row.kept_months)
-        .bind(&row.moved_months)
         .bind(row.state.as_str())
         .bind(ms)
         .execute()

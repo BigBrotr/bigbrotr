@@ -430,8 +430,8 @@ async fn lacking_names_each_open_locator() {
         "INSERT INTO job (name, state) VALUES ('rebuild:lists', 'queued'), ('canon', 'queued'), \
            ('rebuild:deletion', 'queued'), ('rebuild:ids', 'running'); \
          UPDATE job SET state = 'done' WHERE name IN ('rebuild:lists', 'rebuild:ids'); \
-         INSERT INTO derived (tbl, done_insert_day, epoch, map_version, rolled, state, updated) \
-           VALUES ('ids', 0, 1, 0, 0, 'ok', now()), ('deletion', 0, 1, 0, 0, 'rebuilding', now())",
+         INSERT INTO derived (tbl, done_insert_day, epoch, rolled, state, updated) \
+           VALUES ('ids', 0, 1, 0, 'ok', now()), ('deletion', 0, 1, 0, 'rebuilding', now())",
     )
     .await;
     assert_eq!(lacking().await, []);
@@ -439,8 +439,8 @@ async fn lacking_names_each_open_locator() {
     assert_eq!(lacking().await, [Locator::ByArrival]);
     write(
         "INSERT INTO job (name, state) VALUES ('rebuild:lists', 'running'), ('rebuild:ids', 'queued'); \
-         INSERT INTO derived (tbl, done_insert_day, epoch, map_version, rolled, state, updated) \
-           VALUES ('by_arrival', 0, 1, 0, 0, 'failed', now()), ('lists', 0, 1, 0, 0, 'rebuilding', now())",
+         INSERT INTO derived (tbl, done_insert_day, epoch, rolled, state, updated) \
+           VALUES ('by_arrival', 0, 1, 0, 'failed', now()), ('lists', 0, 1, 0, 'rebuilding', now())",
     )
     .await;
     assert_eq!(lacking().await, REBUILT);
