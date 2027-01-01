@@ -437,25 +437,12 @@ fn lasting(json: &str) -> Value {
     value
 }
 
-/// A row of collect: without one the installation answers only in its first two minutes.
-pub(crate) async fn collect_runs(db: &TempDb) {
-    db.postgres()
-        .batch_execute(
-            "INSERT INTO governor (id, at, history, history_since, live, bulk, guard, rejected, disk_free, stages) \
-             VALUES (1, now(), 'goes', now(), 'reading', 'may_start', 'none', 0, 900000000000, \
-               '{\"store\": {\"volume_bytes\": 1000000000000, \"tables_bytes\": 1000000, \"disk_free_min_bytes\": 50000000000}}')",
-        )
-        .await
-        .unwrap();
-}
-
 // Property: each place gives the terminal what `/v1` gives the operator: the whole answer, each list of a section, and the
 // same list as a file, where one that is not known is a problem and no empty file; each section prints, and none is an option
 // that leads to nothing. Source of truth: the answers of `/v1` on the record that `story` writes.
 #[tokio::test]
 async fn the_terminal_has_the_answers_of_the_api() {
     let db: TempDb = story("mara", "text").await;
-    collect_runs(&db).await;
     let about = installation(&db.postgres_url()).await;
     let app = App::private(access(), query(&db, &db.reader().await).await, about);
     // a part that a full host reads late would be `null` in one of the two answers
@@ -883,7 +870,6 @@ async fn a_pubkey_as_another_one_sees_it() {
 #[tokio::test]
 async fn what_was_read_of_each_month() {
     let db = story("mara", "text").await;
-    collect_runs(&db).await;
     let ago = |months: u8| {
         format!("toUnixTimestamp(toStartOfMonth(now('UTC')) - INTERVAL {months} MONTH, 'UTC')")
     };

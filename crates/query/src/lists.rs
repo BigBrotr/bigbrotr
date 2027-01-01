@@ -10,7 +10,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::str::FromStr;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::clock;
@@ -37,8 +37,8 @@ const STEP: u64 = 3_600;
 const LONGER: u64 = 16;
 /// The first step of a search by words alone: the index is opened part by part, and a part holds days.
 const WORDS_STEP: u64 = 10 * 86_400;
-/// From then on a page ends with the events that it has.
-const LONG: Duration = Duration::from_secs(1);
+/// After this part of the time of its request a page ends with the events that it has: a second for a visitor.
+const LONG: u32 = 5;
 
 /// The place of an event, as a row of a list has it: the start of the key of `events`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Row, Deserialize)]
@@ -435,7 +435,7 @@ impl Reader<'_> {
                     true
                 }
             };
-            let is_late = began.elapsed() > LONG;
+            let is_late = began.elapsed() > self.rest.budget.max_time / LONG;
             if goes_on && events.len() <= limit && !is_late {
                 continue;
             }

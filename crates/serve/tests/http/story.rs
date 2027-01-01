@@ -73,7 +73,8 @@ fn appeared(relay: u32, method: &str, ms: u64) -> String {
 }
 
 /// The installation with this story. `content` is the text of the event `WRITTEN`, of its tag `x` and of the
-/// profile, whose name is `name`.
+/// profile, whose name is `name`. It has a row of collect: without one an installation answers for two minutes only, and a
+/// busy computer needs longer for a test.
 pub(crate) async fn story(name: &str, content: &str) -> TempDb {
     let cites = |n| format!("[['e', '{}']]", id(n));
     let list = format!(
@@ -147,5 +148,14 @@ pub(crate) async fn story(name: &str, content: &str) -> TempDb {
              '{reason}')"
         ));
     }
-    world_with(&rows).await
+    let db = world_with(&rows).await;
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO governor (id, at, history, history_since, live, bulk, guard, rejected, disk_free, stages) \
+             VALUES (1, now(), 'goes', now(), 'reading', 'may_start', 'none', 0, 900000000000, \
+               '{\"store\": {\"volume_bytes\": 1000000000000, \"tables_bytes\": 1000000, \"disk_free_min_bytes\": 50000000000}}')",
+        )
+        .await
+        .unwrap();
+    db
 }

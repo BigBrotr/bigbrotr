@@ -316,7 +316,7 @@ async fn each_type_of_a_refusal_comes() {
     for (want, sql) in [
         (
             "no-status",
-            "UPDATE schema_migrations SET applied = now() - interval '1 day'",
+            "DELETE FROM governor; UPDATE schema_migrations SET applied = now() - interval '1 day'",
         ),
         (
             "status-row",

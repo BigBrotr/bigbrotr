@@ -87,7 +87,7 @@ async fn every_read_without_a_token() {
 }
 
 /// The events of a list to its end, and the first answer without them and without what is of the request. `ask` gets what the
-/// address gains after the first page. A page that takes longer than a second ends with the events that it has, so how many
+/// address gains after the first page. A page that takes long ends with the events that it has, so how many
 /// stand on a page says nothing but that they are at most `limit`.
 async fn walk(limit: usize, ask: impl AsyncFn(&str) -> Answer) -> (Vec<Value>, Value) {
     let (mut events, mut first, mut after) = (Vec::new(), None, String::new());
