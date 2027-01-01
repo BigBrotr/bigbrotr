@@ -141,7 +141,9 @@ fn search(checked: &mut Checked, urls: Urls) -> Option<SearchPlan> {
         let (clickhouse, postgres) = urls?;
         read(async {
             let store = Store::connect_once(&clickhouse, &postgres).await;
-            let stored = async { text_index::content(&store?, &kinds, is_stored).await };
+            let stored = async {
+                text_index::content(&store?.ending_dropped_reads(), &kinds, is_stored).await
+            };
             stored.await.map_err(|e| e.problem().title)
         })
     });
