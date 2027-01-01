@@ -530,6 +530,7 @@ impl Inputs<'_> {
             self.reach.config.machine.own_hosts.clone(),
             Arc::clone(&places),
         );
+        board.stand(shared.clock.unix_ms(), standings.clone());
         let admission = admit::Admission {
             reads: admit::reads_of(of_stage),
             metrics: handles.admission.clone(),

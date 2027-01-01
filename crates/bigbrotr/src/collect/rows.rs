@@ -33,7 +33,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::HistoryState;
 use bigbrotr_core::refusal::Pause;
-use bigbrotr_core::relay_check::Standing;
+use bigbrotr_core::relay_check::{Standing, State};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::verify::Reject;
@@ -78,6 +78,8 @@ pub(super) struct Board {
     barred: Arc<Mutex<Barred>>,
     /// How the relays stand whose last check is not written yet.
     standings: Arc<Mutex<BTreeMap<RelayId, Standing>>>,
+    /// The relays that do not answer: nothing but their checks connects to them, and an answer ends it.
+    silent: Arc<Mutex<BTreeSet<RelayId>>>,
     /// The last snapshot of each actor that the runner stopped, for the next tick.
     ended: Arc<Mutex<Vec<(RelayId, Status)>>>,
     invalid: Arc<Mutex<Counts>>,
@@ -246,6 +248,24 @@ impl Board {
 
     fn barred(&self) -> std::sync::MutexGuard<'_, Barred> {
         self.barred.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How relays stand now, for the next write of the rows and for who is read.
+    pub(super) fn stand(&self, now_ms: i64, changed: Vec<(RelayId, Standing)>) {
+        let mut silent = self.silent.lock().unwrap_or_else(PoisonError::into_inner);
+        for (relay, standing) in &changed {
+            match standing.at(now_ms).state {
+                State::NoAnswer | State::Error => silent.insert(*relay),
+                _ => silent.remove(relay),
+            };
+        }
+        drop(silent);
+        self.standings().extend(changed);
+    }
+
+    pub(super) fn is_silent(&self, relay: RelayId) -> bool {
+        let silent = self.silent.lock().unwrap_or_else(PoisonError::into_inner);
+        silent.contains(&relay)
     }
 
     /// Whether the 403 rule holds the host of `url`.

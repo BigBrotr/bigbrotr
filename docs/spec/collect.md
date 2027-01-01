@@ -51,7 +51,8 @@ A relay is a canonical URL with its path (URL rules v1, [census.md#url-rules](ce
 1. It matches `[collect] relays`: either a listed URL (after the canonical form), or `"discovered"`, which means every relay of the registry that passes the next rules.
 2. Its network is in `[collect] networks` (`clearnet`, `tor`; `i2p` and `loki` are a later row).
 3. Its registry state is `active`.
-4. It is not one of these, which collect **never** connects to:
+4. It answers. One that stands at `no_answer` or `error` has no actor and holds no place: only its checks go on ([#relay-checks](#relay-checks)), and the first answer brings it back at the next read of the registry.
+5. It is not one of these, which collect **never** connects to:
 
 | Never connected | Why |
 |---|---|

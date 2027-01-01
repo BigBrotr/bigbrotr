@@ -197,6 +197,11 @@ impl Crew {
                 barred.insert(r.id);
                 continue;
             }
+            // Its checks go on, and find its first answer.
+            if self.parts.board.is_silent(r.id) && !self.is_connected(r.id) {
+                self.parts.board.add(r.id, url, r.host);
+                continue;
+            }
             collected.insert(r.id, (url, r.host));
         }
         self.parts.board.out(barred);

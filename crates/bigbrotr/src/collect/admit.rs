@@ -1029,7 +1029,7 @@ impl Stage {
     /// How the relays stand now, for the next tick of the rows.
     fn stood(&mut self) {
         let changed = self.heard.changed();
-        self.board.standings().extend(changed);
+        self.board.stand(self.clock.now_ms(), changed);
     }
 
     /// Each of `relays` answered now, and is asked for its facts when a day has passed since the last time.
