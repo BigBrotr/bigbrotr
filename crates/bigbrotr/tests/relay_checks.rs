@@ -27,7 +27,8 @@ async fn standings(db: &TempDb) -> BTreeMap<String, Stands> {
 }
 
 // Property: each relay stands as it answers, and its rows say what it said; after a start at which none of them can be
-// reached, all stand as before, since the same moment. Source of truth: how each made relay answers.
+// reached, all stand as before, since the same moment. The address of a host of the user is in no row. Source of truth: how
+// each made relay answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn each_connection_says_how_the_relay_stands() {
     let db = TempDb::new().await;
@@ -55,6 +56,10 @@ async fn each_connection_says_how_the_relay_stands() {
     let net = net.await.unwrap();
     let urls = urls(&net);
     let env = env(&db, &urls);
+    // The relay `urls[1]` is on a machine of the user. `[resources]` is the last part of the file.
+    let file = env.iter().find(|(k, _)| *k == "BIGBROTR_CONFIG").unwrap();
+    let text = std::fs::read_to_string(&file.1).unwrap();
+    std::fs::write(&file.1, text + "own_hosts = [\"r1.replay.test\"]\n").unwrap();
     let c = Collect::spawn(&env, &[], Stdio::null());
     wait_until("each relay has a row and stands", &c, || async {
         count(&db, "SELECT uniqExact(relay_url_id) FROM relay_checks").await == 6
@@ -88,6 +93,12 @@ async fn each_connection_says_how_the_relay_stands() {
         let got: BTreeSet<_> = rows.into_iter().collect();
         assert_eq!(got, BTreeSet::from([want]), "{url}; log:\n{log}");
         assert_eq!(before[url.as_str()].0, state, "{url}");
+        let sql = format!(
+            "SELECT count() FROM relay_checks WHERE ip IS NOT NULL AND relay_url_id = {}",
+            ids[url.as_str()]
+        );
+        let is_own = url.host() == "r1.replay.test";
+        assert_eq!(count(&db, &sql).await == 0, is_own, "{url}");
     }
 
     drop(net);

@@ -37,7 +37,7 @@ pub struct RelayCheck {
     pub upgrade_ms: Option<u32>,
     /// From the first question to the first answer.
     pub answer_ms: Option<u32>,
-    /// The address that it reached; `None` through a proxy, or when it reached none.
+    /// The address that it reached; `None` through a proxy, when it reached none, and for a host of `own_hosts`.
     pub ip: Option<IpAddr>,
 }
 

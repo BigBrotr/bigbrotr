@@ -542,7 +542,7 @@ CREATE TABLE IF NOT EXISTS relay_checks (
   tls_ms     Nullable(UInt32) CODEC(LZ4),
   upgrade_ms Nullable(UInt32) CODEC(LZ4),
   answer_ms  Nullable(UInt32) CODEC(LZ4),       -- from the first question to the first answer
-  ip         Nullable(IPv6) CODEC(LZ4)          -- the address reached (v4 mapped); NULL through a proxy
+  ip         Nullable(IPv6) CODEC(LZ4)          -- the address reached (v4 mapped); NULL through a proxy, and for a host of own_hosts
 ) ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(at, 'UTC') ORDER BY (relay_url_id, at, opened_for)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 

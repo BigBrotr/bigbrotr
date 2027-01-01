@@ -502,6 +502,7 @@ impl Inputs<'_> {
             tally: tally.clone(),
             evidence: Some(evidence),
             heard: heard::Heard::new(standings),
+            own_hosts: self.reach.config.own_hosts.clone(),
             clock: Arc::new(chain::Wall),
             cold: chain_out.cold.clone(),
         };

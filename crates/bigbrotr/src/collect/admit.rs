@@ -14,6 +14,7 @@ use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
+use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::reading::{LooksAt, Reason};
 use bigbrotr_core::verify::Admitted;
@@ -142,6 +143,8 @@ pub(super) struct Admission {
     /// `None`: the connections of collect give no `checks` rows.
     pub(super) evidence: Option<Evidence>,
     pub(super) heard: Heard,
+    /// The hosts of the user: their addresses are written nowhere.
+    pub(super) own_hosts: OwnHosts,
     /// The time of the seal of an epoch and of W.
     pub(super) clock: Arc<dyn Clock>,
     /// The cold rows of each lane, with the `pinned` time of each relay.
@@ -488,6 +491,7 @@ struct Stage {
     tally: stages::Tally,
     evidence: Option<Evidence>,
     heard: Heard,
+    own_hosts: OwnHosts,
     clock: Arc<dyn Clock>,
 }
 
@@ -523,6 +527,7 @@ impl Stage {
             tally: admission.tally,
             evidence: admission.evidence,
             heard: admission.heard,
+            own_hosts: admission.own_hosts,
             clock: admission.clock,
         }
     }
@@ -1066,7 +1071,13 @@ impl Stage {
 
     fn relay_checks(&self, rows: Vec<RelayCheck>) -> Result<(), Closed> {
         let mut rows = rows.into_iter();
-        rows.try_for_each(|row| self.send(Item::RelayCheck(Box::new(row))))
+        rows.try_for_each(|mut row| {
+            let url = self.board.url(row.relay);
+            if url.is_none_or(|url| self.own_hosts.hold(&url)) {
+                row.ip = None;
+            }
+            self.send(Item::RelayCheck(Box::new(row)))
+        })
     }
 
     fn send(&self, item: Item) -> Result<(), Closed> {
