@@ -188,8 +188,8 @@ pub async fn another_store(db: &TempDb) -> Store {
 }
 
 /// Writes 3 rows of `generateRandom` with a fixed seed into `table`. `is_void` of `list_span` is the mark of a deleted row,
-/// which the engine takes as 0 or 1 alone. A row of `readings` is one of live that is whole: with any other the constraints
-/// of the table bind the random numbers to each other.
+/// which the engine takes as 0 or 1 alone. A row of `readings` is one of live that is whole, and a copy is none of an import:
+/// with any other the constraints of the tables bind the random numbers to each other.
 pub async fn random_rows(db: &TempDb, table: &str) {
     let structure: String = db
         .clickhouse()
@@ -202,7 +202,10 @@ pub async fn random_rows(db: &TempDb, table: &str) {
         .await
         .unwrap();
     let row = match table {
-        "readings" => "* REPLACE ('live' AS looks_at, 'complete' AS outcome, '' AS reason)",
+        "readings" | "tray_readings" => {
+            "* REPLACE ('live' AS looks_at, 'complete' AS outcome, '' AS reason)"
+        }
+        "tray_copy_changes" => "* REPLACE ('req' AS method, 0 AS import_id)",
         _ => "*",
     };
     db.clickhouse()

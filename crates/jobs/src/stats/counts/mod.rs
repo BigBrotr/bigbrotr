@@ -36,9 +36,12 @@ pub enum From {
     Relays,
     /// The events themselves. What one said goes with it, so a month from which a removal took one is counted again.
     Events,
+    /// As `Events`, of the receipts of zaps alone: none stays when its month is removed whole.
+    Receipts,
     /// The days of each pubkey of which one changed (`pubkeys_changed`).
     Pubkeys,
-    /// The 30 days up to the counted one: the whole state each time, less what was said before.
+    /// The 30 days up to the counted one: the whole state each time, less what was said before. A result by day is made with a
+    /// month from nothing for each day of it, too: what came later than 30 days after is in it from then on.
     Last30Days,
 }
 
@@ -53,11 +56,14 @@ pub const RESULTS: &[(&str, &[&str], From)] = &[
     ),
     ("events_in_common", &["events"], From::Relays),
     ("relay_others_month", &["events"], From::Relays),
+    ("delay_day", &["events"], From::Relays),
+    ("first_relay_day", &["events"], From::Relays),
     ("kind_hour", &["events", "bytes"], From::Events),
     ("facet_month", &["events"], From::Events),
     ("tag_month", &["events", "tags"], From::Events),
     ("pubkey_day", &["events"], From::Events),
-    ("active_pubkeys", &["pubkeys"], From::Pubkeys),
+    ("zap_day", &["receipts", "msat"], From::Receipts),
+    ("zap_pubkey_month", &["receipts", "msat"], From::Receipts),
     ("pubkey_volume", &["pubkeys", "events"], From::Pubkeys),
     ("pubkey_cohort", &["pubkeys"], From::Pubkeys),
     ("pubkey_life", &["pubkeys"], From::Pubkeys),
@@ -70,6 +76,18 @@ pub const RESULTS: &[(&str, &[&str], From)] = &[
     (
         "tag_value_30_days",
         &["events", "pubkeys"],
+        From::Last30Days,
+    ),
+    (
+        "cited_day",
+        &[
+            "pubkeys",
+            "replies",
+            "reactions",
+            "reposts",
+            "quotes",
+            "zaps",
+        ],
         From::Last30Days,
     ),
 ];
@@ -388,9 +406,16 @@ async fn one(
     const AGAIN: &str = "counts_again";
     // Of a month that was removed whole only the kinds that stay can be counted again, so only these are taken away.
     let stay = STANDING.map(|kind| kind.0);
-    let events_of_month = format!(
+    let what_stays = format!(
         "t.month = {{month:UInt32}} AND (t.month NOT IN {{closed:Array(UInt32)}} OR t.kind IN {stay:?})"
     );
+    let taken_away = [
+        (From::Events, what_stays.as_str()),
+        (
+            From::Receipts,
+            "t.month = {month:UInt32} AND t.month NOT IN {closed:Array(UInt32)}",
+        ),
+    ];
     let again: Vec<u32> = match month {
         Some(month) => vec![month],
         None => read(job, sql::load(AGAIN)?, &params, AGAIN).await?,
@@ -406,14 +431,15 @@ async fn one(
             ("b", (*time.end()).into()),
             ("again", Value::Array(Vec::new())),
         ];
-        for (table, sums) in of(From::Events) {
-            let sql = minus(table, sums, &events_of_month);
-            run_sql(&sql, "counts_minus", &whole).await?;
-            run(table, &whole).await?;
+        for (from, which) in taken_away {
+            for (table, sums) in of(from) {
+                run_sql(&minus(table, sums, which), "counts_minus", &whole).await?;
+                run(table, &whole).await?;
+            }
         }
     }
     if month.is_none() {
-        for (table, _) in of(From::Events) {
+        for (table, _) in of(From::Events).chain(of(From::Receipts)) {
             run(table, &[("again", again.clone().into())]).await?;
         }
     }
@@ -438,8 +464,15 @@ async fn one(
             run(table, &[]).await?;
         }
     }
+    let (a, b) = match month {
+        Some(_) => (*time.start(), *time.end()),
+        None => {
+            let first = u64::from(day.saturating_sub(29));
+            (first * 24 * HOUR, (u64::from(day) + 1) * 24 * HOUR - 1)
+        }
+    };
     for (table, _) in of(From::Last30Days) {
-        run(table, &[]).await?;
+        run(table, &[("a", a.into()), ("b", b.into())]).await?;
     }
     let mut wrong = Wrong::new();
     if month.is_some() {

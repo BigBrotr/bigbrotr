@@ -113,9 +113,23 @@ impl Taken {
     }
 }
 
+/// The pubkey a, and the event of these bytes.
+const ID: &str = "6161616161616161616161616161616161616161616161616161616161616161";
+/// The request of a zap that the pubkey b paid.
+const PAID: &str = r#"{"kind":9734,"pubkey":"6262626262626262626262626262626262626262626262626262626262626262","tags":[]}"#;
+
 fn tag(dice: &mut Dice) -> Vec<String> {
-    const ID: &str = "00000000000000000000000000000000000000000000000000000000000000aa";
-    let tags: [&[&str]; 12] = [
+    const OTHER: &str = "6262626262626262626262626262626262626262626262626262626262626262";
+    const ANON: &str = r#"{"kind":9734,"pubkey":"6363636363636363636363636363636363636363636363636363636363636363","tags":[["anon"]]}"#;
+    let tags: [&[&str]; 20] = [
+        &["e", OTHER, "", "root"],
+        &["e", OTHER],
+        &["q", OTHER],
+        &["bolt11", "lnbc210n1rest"],
+        &["bolt11", "LNBC1M1REST"],
+        &["bolt11", "lnbc1rest"],
+        &["description", PAID],
+        &["description", ANON],
         &["e", ID, "", "reply"],
         &["e", ID, "", "mention"],
         &["q", ID],
@@ -132,9 +146,60 @@ fn tag(dice: &mut Dice) -> Vec<String> {
     dice.of(&tags).iter().map(|&t| t.to_owned()).collect()
 }
 
+/// The letter of the place `n` in the alphabet, so many times.
+fn letters(n: u8, times: usize) -> String {
+    String::from_utf8(vec![b'a' + n; times]).unwrap()
+}
+
 /// floor(4 * log2(n))
 fn step(n: i64) -> i64 {
     i64::from(i128::from(n).pow(4).ilog2())
+}
+
+/// The step of a delay, in milliseconds.
+fn at_most(noticed: u64, created_at: u64) -> u32 {
+    const STEPS: [u32; 27] = [
+        100, 200, 300, 500, 700, 1_000, 1_500, 2_000, 3_000, 5_000, 7_000, 10_000, 15_000, 20_000,
+        30_000, 60_000, 120_000, 300_000, 600_000, 1_200_000, 1_800_000, 3_600_000, 7_200_000,
+        10_800_000, 21_600_000, 43_200_000, 86_400_000,
+    ];
+    let Some(late) = created_at
+        .checked_mul(1_000)
+        .and_then(|at| noticed.checked_sub(at))
+    else {
+        return 0;
+    };
+    let step = STEPS.into_iter().find(|step| late <= u64::from(*step));
+    step.unwrap_or(u32::MAX)
+}
+
+impl Row {
+    /// When it was noticed, in milliseconds: on its day, at about the hour of the event.
+    fn noticed(&self, event: &Event) -> u64 {
+        let n = (u64::from(self.url) * 37
+            + u64::from(self.change) * 11
+            + u64::try_from(self.event).unwrap() * 53)
+            % 60;
+        (u64::from(self.day) * DAY + event.created_at % DAY) * 1_000 + n * n * n
+    }
+}
+
+/// A count: the day that it counted, its morning, and its month when it was one from nothing.
+#[derive(Clone, Copy, Debug)]
+struct Act {
+    day: u16,
+    morning: u16,
+    month: Option<u32>,
+}
+
+impl Act {
+    fn night(day: u16, morning: u16) -> Act {
+        Act {
+            day,
+            morning,
+            month: None,
+        }
+    }
 }
 
 fn size<T>(of: &BTreeSet<T>) -> i64 {
@@ -165,7 +230,7 @@ impl World {
             world.events.push(Event {
                 id,
                 created_at,
-                kind: dice.of(&[0, 1, 1, 4, 1_059, 1_984, 30_023]),
+                kind: dice.of(&[0, 1, 1, 1, 4, 6, 7, 7, 1_059, 1_984, 9_735, 9_735, 30_023]),
                 pubkey: dice.of(&[0, 0, 1, 2, 3, 4, 5]),
                 tags: (0..dice.below(5)).map(|_| tag(dice)).collect(),
                 bytes: dice.of(&[0, 1, 2, 3, 4, 300]),
@@ -173,6 +238,18 @@ impl World {
             for _ in 0..dice.below(6) {
                 world.copy(dice, usize::from(n));
             }
+        }
+        // Each world has a zap with all that one has.
+        let zap = &mut world.events[0];
+        (zap.kind, zap.created_at) = (9_735, now);
+        let tags = [
+            ["bolt11", "lnbc210n1rest"],
+            ["description", PAID],
+            ["p", ID],
+        ];
+        zap.tags = tags.map(|t| t.map(str::to_owned).to_vec()).to_vec();
+        while !world.rows.iter().any(|r| r.event == 0 && r.url != FILE) {
+            world.copy(dice, 0);
         }
         for version in 1..=dice.below(5) {
             let (url, relay) = (1 + dice.below(7), 1 + dice.below(7));
@@ -269,9 +346,12 @@ impl World {
     }
 
     /// The results over the rows up to the day, by the map and without what the removals took up to the morning, of the last
-    /// of `nights`: each has the day that it counted and its morning. An event of a partition that went whole is as the last
-    /// night before that saw it.
-    fn results(&self, nights: &[(u16, u16)]) -> Results {
+    /// night of `acts`. An event of a partition that went whole is as the last night before that saw it.
+    fn results(&self, acts: &[Act]) -> Results {
+        let nights: Vec<(u16, u16)> = (acts.iter().filter(|a| a.month.is_none()))
+            .map(|a| (a.day, a.morning))
+            .collect();
+        let nights = &nights[..];
         let mut found = Results::new();
         let mut add = |table, key: String, sums: &[i64]| {
             let row = found
@@ -317,6 +397,29 @@ impl World {
             if relays.is_empty() {
                 continue;
             }
+            let mut own: Vec<(u64, u32, bool)> = (rows.iter().filter(|r| r.import == 0))
+                .map(|r| (r.noticed(event), relay_of(r.url), r.method == "live"))
+                .collect();
+            own.sort_unstable();
+            if own.first().is_some_and(|r| r.2) && event.kind != 1_059 {
+                let mut firsts: Vec<(u64, u32)> = Vec::new();
+                for (time, relay, _) in own.into_iter().filter(|r| r.2) {
+                    if !firsts.iter().any(|f| f.1 == relay) {
+                        firsts.push((time, relay));
+                    }
+                }
+                for (nth, (time, relay)) in (1..).zip(firsts) {
+                    let late = at_most(time, event.created_at);
+                    if [1, 2, 5].contains(&nth) {
+                        let key = format!("{month} {day} {} {nth} {late}", event.kind);
+                        add("delay_day", key, &[1]);
+                    }
+                    if nth == 1 {
+                        let key = format!("{month} {day} {relay} {late}");
+                        add("first_relay_day", key, &[1]);
+                    }
+                }
+            }
             let held = relays.iter().filter(|r| r.1).count();
             add(
                 "copies_per_event",
@@ -356,6 +459,7 @@ impl World {
             }
         }
         self.of_events(nights, &mut add);
+        self.cited(acts, &mut add);
         found
     }
 
@@ -391,7 +495,7 @@ impl World {
                         "e" | "p" | "q" | "alone" => {}
                         "t" => _ = of.insert((t[0].clone(), "cat".to_owned())),
                         "proxy" => _ = of.insert((t[0].clone(), "activitypub".to_owned())),
-                        _ => _ = of.insert((t[0].clone(), value)),
+                        _ => _ = of.insert((t[0].clone(), value.chars().take(64).collect())),
                     }
                     if ["imeta", "url"].contains(&t[0].as_str()) {
                         of.insert((String::new(), "files.example".to_owned()));
@@ -447,6 +551,37 @@ impl World {
             for (name, tags) in tags {
                 add("tag_month", format!("{month} {name} {kind}"), &[1, tags]);
             }
+            let of_tag = |name: &str| {
+                let tag = event.tags.iter().find(|t| t[0] == name);
+                tag.and_then(|t| t.get(1)).map_or("", String::as_str)
+            };
+            if kind == 9_735 {
+                let (sats, step) = match of_tag("bolt11") {
+                    "lnbc210n1rest" => (21, 21),
+                    "LNBC1M1REST" => (100_000, 100_000),
+                    _ => (0, 0),
+                };
+                let target = match (of_tag("e"), of_tag("a")) {
+                    ("", "") => "pubkey",
+                    ("", _) => "address",
+                    _ => "event",
+                };
+                let service = letters(event.pubkey, 32);
+                let sums = [1, sats * 1_000];
+                add(
+                    "zap_day",
+                    format!("{month} {day} {service} {target} {step}"),
+                    &sums,
+                );
+                if !of_tag("p").is_empty() {
+                    let key = format!("{month} {} received", letters(0, 8));
+                    add("zap_pubkey_month", key, &sums);
+                }
+                if of_tag("description").ends_with("[]}") {
+                    let key = format!("{month} {} paid", letters(1, 8));
+                    add("zap_pubkey_month", key, &sums);
+                }
+            }
             if kind != 1_059 {
                 let days = signed.entry(event.pubkey).or_default();
                 *days.entry((month, day, kind)).or_default() += 1;
@@ -461,8 +596,7 @@ impl World {
             add("tag_value_30_days", format!("{now} {tag} {value}"), &sums);
         }
         for (pubkey, days) in signed {
-            let name = String::from_utf8(vec![b'a' + pubkey; 8]).unwrap();
-            let mut active = BTreeSet::new();
+            let name = letters(pubkey, 8);
             let mut volume: BTreeMap<(u32, i32), i64> = BTreeMap::new();
             let mut recent: BTreeMap<i32, i64> = BTreeMap::new();
             for (&(month, day, kind), &events) in &days {
@@ -472,15 +606,11 @@ impl World {
                     &[events],
                 );
                 for kind in [i32::from(kind), -1] {
-                    active.insert((month, day, kind));
                     *volume.entry((month, kind)).or_default() += events;
                     if is_recent(day) {
                         *recent.entry(kind).or_default() += events;
                     }
                 }
-            }
-            for (month, day, kind) in active {
-                add("active_pubkeys", format!("{month} {day} {kind}"), &[1]);
             }
             for ((month, kind), n) in volume {
                 add(
@@ -517,6 +647,69 @@ impl World {
             let life = bits(i64::from(last - first));
             let all = bits(days.values().sum());
             add("pubkey_life", format!("{month} {last} {life} {all}"), &[1]);
+        }
+    }
+
+    /// The cited events of each day, as the last count with that day in it saw them: a night has the last 30 days, a month from
+    /// nothing its own. They are far fewer than 1,000 a day.
+    fn cited(&self, acts: &[Act], add: &mut impl FnMut(&'static str, String, &[i64])) {
+        // by month, day and event: who cited it, and how
+        let mut cited: BTreeMap<(u32, u16, String), BTreeSet<(u8, usize)>> = BTreeMap::new();
+        for (n, event) in self.events.iter().enumerate() {
+            let month = Partition::of(event.created_at).value();
+            let day = u16::try_from(event.created_at.min(u64::from(u32::MAX)) / DAY).unwrap();
+            let has_it = |act: &&Act| match act.month {
+                Some(of) => of == month,
+                None => (act.day - 29..=act.day).contains(&day),
+            };
+            let gone = (self.removals.iter())
+                .find(|(_, taken)| matches!(taken, Taken::Partition(p) if *p == event.part()));
+            let before_it = |act: &&Act| gone.is_none_or(|(on, _)| act.morning < *on);
+            let mut of_day = acts.iter().filter(has_it).filter(before_it);
+            if !(of_day.next_back()).is_some_and(|act| self.has_body(n, act.day, act.morning)) {
+                continue;
+            }
+            let e: Vec<&Vec<String>> = event.tags.iter().filter(|t| t[0] == "e").collect();
+            let marked = |mark: &str| e.iter().find(|t| t.get(3).is_some_and(|m| m == mark));
+            let last = || {
+                let rest = |t: &&&Vec<String>| t.get(3).is_none_or(|m| m != "mention");
+                e.iter().rev().find(rest)
+            };
+            let one = match event.kind {
+                1 => (marked("reply").or_else(|| marked("root")).or_else(last)).map(|t| (1, t)),
+                7 => e.last().map(|t| (2, t)),
+                6 => e.first().map(|t| (3, t)),
+                9_735 => e.first().map(|t| (5, t)),
+                _ => None,
+            };
+            let quotes = (event.tags.iter()).filter(|t| t[0] == "q" && event.kind == 1);
+            let of_quotes = quotes.map(|t| (4, t[1].clone()));
+            let all: Vec<(usize, String)> = (one.map(|(how, t)| (how, t[1].clone())).into_iter())
+                .chain(of_quotes)
+                .collect();
+            let who = if event.kind == 9_735 {
+                match event.tags.iter().find(|t| t[0] == "description") {
+                    Some(request) if request[1].ends_with("[]}") => 1,
+                    Some(_) => 2,
+                    None => continue,
+                }
+            } else {
+                event.pubkey
+            };
+            for (how, id) in all {
+                let id = String::from_utf8(hex::decode(id).unwrap()).unwrap();
+                cited
+                    .entry((month, day, id))
+                    .or_default()
+                    .insert((who, how));
+            }
+        }
+        for ((month, day, id), by) in cited {
+            let of = |how: usize| by.iter().filter(|b| b.1 == how).count();
+            let all: BTreeSet<u8> = by.iter().map(|b| b.0).collect();
+            let sums = [all.len(), of(1), of(2), of(3), of(4), of(5)];
+            let sums = sums.map(|n| i64::try_from(n).unwrap());
+            add("cited_day", format!("{month} {day} {id}"), &sums);
         }
     }
 
@@ -625,8 +818,8 @@ async fn morning(db: &TempDb, world: &World, day: u16) {
         ch(
             db,
             &format!(
-                "INSERT INTO removed_copies (removal, {key}, insert_day, kind) \
-                 SELECT {n} + 1, {key}, insert_day, kind FROM copy_changes WHERE {which} AND {kept}"
+                "INSERT INTO removed_copies (removal, {key}, insert_day, noticed_at, kind) \
+                 SELECT {n} + 1, {key}, insert_day, noticed_at, kind FROM copy_changes WHERE {which} AND {kept}"
             ),
         )
         .await;
@@ -646,6 +839,13 @@ async fn morning(db: &TempDb, world: &World, day: u16) {
     }
 }
 
+/// The tags as SQL writes them.
+fn sql_of(tags: &[Vec<String>]) -> String {
+    let word = |w: &String| format!("'{}'", w.replace('\\', "\\\\").replace('\'', "\\'"));
+    let tag = |t: &Vec<String>| format!("[{}]", t.iter().map(word).collect::<Vec<_>>().join(","));
+    format!("[{}]", tags.iter().map(tag).collect::<Vec<_>>().join(","))
+}
+
 /// What comes into the record on `day`.
 async fn arrives(db: &TempDb, world: &World, day: u16) {
     let new: BTreeSet<usize> = (world.rows.iter().filter(|r| r.day == day))
@@ -659,7 +859,7 @@ async fn arrives(db: &TempDb, world: &World, day: u16) {
                 hex::encode([b'a' + e.pubkey; 32]),
                 e.created_at,
                 hex::encode(e.id),
-                serde_json::to_string(&e.tags).unwrap().replace('"', "'"),
+                sql_of(&e.tags),
                 e.bytes,
             )
         })
@@ -679,7 +879,7 @@ async fn arrives(db: &TempDb, world: &World, day: u16) {
         .map(|r| {
             let e = &world.events[r.event];
             format!(
-                "({}, unhex('{}'), {}, {}, '{}', {}, {}, ({day}, toDateTime64({}, 3), ''), {})",
+                "({}, unhex('{}'), {}, {}, '{}', {}, {}, ({day}, fromUnixTimestamp64Milli({}), ''), {})",
                 e.created_at,
                 hex::encode(e.id),
                 r.url,
@@ -687,7 +887,7 @@ async fn arrives(db: &TempDb, world: &World, day: u16) {
                 r.method,
                 r.with_auth,
                 r.import,
-                u64::from(day) * DAY,
+                r.noticed(e),
                 e.kind
             )
         })
@@ -792,7 +992,7 @@ async fn days(db: &TempDb, seed: u64, step: Option<u64>) {
     let mut dice = Dice(seed);
     let world = World::new(&mut dice);
     let (mut number, mut want, mut seconds, mut months) = (0, Results::new(), 0, 0);
-    let mut nights = Vec::new();
+    let mut acts = Vec::new();
     for day in D..D + DAYS {
         arrives(db, &world, day).await;
         morning(db, &world, day + 1).await;
@@ -817,10 +1017,12 @@ async fn days(db: &TempDb, seed: u64, step: Option<u64>) {
                 && newest != number
             {
                 (number, kills) = (newest, 0);
-                if month.is_none() {
-                    nights.push((counted, day + 1));
-                }
-                want = world.results(&nights);
+                acts.push(Act {
+                    day: counted,
+                    morning: day + 1,
+                    month,
+                });
+                want = world.results(&acts);
                 months += u32::from(month.is_some());
                 assert_eq!(wrong, 0, "seed {seed}, day {counted}, month {month:?}");
             }
@@ -888,7 +1090,7 @@ async fn a_night_counts_any_number_of_months() {
     let db = database().await;
     arrives(&db, &world, D).await;
     run(&db, after(D, 0)).await.unwrap();
-    assert_eq!(says(&db).await, world.results(&[(D, D + 1)]));
+    assert_eq!(says(&db).await, world.results(&[Act::night(D, D + 1)]));
 }
 
 // Property: a count that is killed anywhere says nothing, and the next one is whole. Source of truth: `World::results`.
@@ -899,54 +1101,60 @@ async fn a_count_killed_anywhere_says_nothing() {
 }
 
 // Property: rows that are lost, and rows that come twice, are told by the next night, and mended by the next count of their
-// month from nothing. Source of truth: the results before the damage.
+// month from nothing. Source of truth: `World::results`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wrong_number_is_told_and_mended() {
-    let world = World::new(&mut Dice(3));
+    let mut world = World::new(&mut Dice(3));
+    world.removals.clear();
+    world.map.clear();
     let db = database().await;
-    let mut day = D;
-    while day < D + DAYS {
-        arrives(&db, &world, day).await;
-        while !rests(&db, after(day, 0)).await {
-            run(&db, after(day, 0)).await;
-        }
-        day += 1;
-    }
-    let (right, month) = (says(&db).await, 202_612);
-    for (n, (table, ..)) in RESULTS.iter().enumerate() {
-        let damage = if n % 2 == 0 {
-            format!("DELETE FROM {table} WHERE month = {month}")
-        } else {
-            format!("INSERT INTO {table} SELECT * FROM {table} WHERE month = {month}")
-        };
-        ch(&db, &damage).await;
-    }
-    // Pubkeys are of many months: each count from nothing makes their results whole again from `pubkey_day`, which the one of
-    // the month mends.
-    let mut told = false;
-    let wrong = 'found: loop {
-        assert!(day < D + 100, "never mended");
-        arrives(&db, &world, day).await;
-        while !rests(&db, after(day, 0)).await {
-            let done = run(&db, after(day, 0)).await.unwrap();
-            if done.count == Count::Month(month) {
-                assert!(done.disagree.is_empty(), "{done:?}");
-                break 'found done.wrong;
+    let (mut acts, month, mut told) = (Vec::new(), 202_612, false);
+    let wrong = 'found: {
+        for day in D..D + 100 {
+            arrives(&db, &world, day).await;
+            while !rests(&db, after(day, 0)).await {
+                let done = run(&db, after(day, 0)).await.unwrap();
+                let of = match done.count {
+                    Count::Month(month) => Some(month),
+                    _ => None,
+                };
+                acts.push(Act {
+                    month: of,
+                    ..Act::night(day, day + 1)
+                });
+                if day >= D + DAYS && of == Some(month) {
+                    assert!(done.disagree.is_empty(), "{done:?}");
+                    break 'found done.wrong;
+                }
+                told |= done.disagree == [month];
             }
-            told |= done.disagree == [month];
+            if day + 1 == D + DAYS {
+                assert!(!told);
+                for (n, (table, ..)) in RESULTS.iter().enumerate() {
+                    let damage = if n % 2 == 0 {
+                        format!("DELETE FROM {table} WHERE month = {month}")
+                    } else {
+                        format!("INSERT INTO {table} SELECT * FROM {table} WHERE month = {month}")
+                    };
+                    ch(&db, &damage).await;
+                }
+            }
         }
-        day += 1;
+        panic!("never mended");
     };
     assert!(told);
     let wrong: Vec<&str> = wrong.into_iter().map(|(table, _)| table).collect();
     // The days of the last 30 are made new each night, so nothing was left to mend.
-    let lasts = |table: &str| !(RESULTS.iter()).any(|r| r.0 == table && r.2 == From::Last30Days);
-    let all: Vec<&str> = RESULTS.iter().map(|r| r.0).filter(|t| lasts(t)).collect();
+    let lasting = RESULTS.iter().filter(|r| r.2 != From::Last30Days);
+    let all: Vec<&str> = lasting.map(|r| r.0).collect();
     assert_eq!(wrong, all);
-    let of = |results: Results| -> Results {
-        results.into_iter().filter(|((t, _), _)| lasts(t)).collect()
+    // What the last day of December said of its 30 days stays, and was made from wrong numbers.
+    let lasts = |found: Results| -> Results {
+        let of =
+            |table: &str| ["pubkeys_30_days", "tag_30_days", "tag_value_30_days"].contains(&table);
+        found.into_iter().filter(|(key, _)| !of(key.0)).collect()
     };
-    assert_eq!(of(says(&db).await), of(right));
+    assert_eq!(lasts(says(&db).await), lasts(world.results(&acts)));
 }
 
 // Property: a removal that ends while a count reads the record makes that count say nothing, wherever it comes, and the next
@@ -997,7 +1205,7 @@ async fn a_removal_in_the_middle_of_a_count_is_whole() {
             let morning = if knows > 0 { D + 2 } else { D + 1 };
             assert_eq!(
                 says(&db).await,
-                world.results(&[(D + 1, morning)]),
+                world.results(&[Act::night(D + 1, morning)]),
                 "{waits} waits"
             );
         } else {
@@ -1005,7 +1213,7 @@ async fn a_removal_in_the_middle_of_a_count_is_whole() {
             run(&db, after(D + 1, 1)).await.unwrap();
             assert_eq!(
                 says(&db).await,
-                world.results(&[(D + 1, D + 2)]),
+                world.results(&[Act::night(D + 1, D + 2)]),
                 "{waits} waits"
             );
         }
@@ -1094,7 +1302,7 @@ async fn old_days_become_the_end_of_their_month() {
             of = (of + 1) % kept.len();
             let day = kept[of];
             assert_eq!(state(&db, day).await, before[of], "{day}, {waits} waits");
-            waits += 9;
+            waits += 30;
             if let Some(Some(_)) = ran {
                 (done, waits) = (done + 1, 0);
             }

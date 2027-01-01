@@ -372,8 +372,8 @@ impl Rows {
     async fn keep(&self, store: &Store, removal: u64, filter: &str) -> Result<(), Error> {
         bulk::limited(store.clickhouse())
             .query(&format!(
-                "INSERT INTO removed_copies (removal, {key}, insert_day, kind) \
-                 SELECT {removal}, {key}, insert_day, kind FROM {table} WHERE {filter}",
+                "INSERT INTO removed_copies (removal, {key}, insert_day, noticed_at, kind) \
+                 SELECT {removal}, {key}, insert_day, noticed_at, kind FROM {table} WHERE {filter}",
                 key = self.key,
                 table = self.table.as_str()
             ))

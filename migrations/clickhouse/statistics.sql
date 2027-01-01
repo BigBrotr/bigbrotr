@@ -84,7 +84,8 @@ CREATE TABLE IF NOT EXISTS changed (
   kind   UInt16 COMMENT 'Event kind.',
   was    Array(Tuple(relay_id UInt32, held UInt8, open UInt8)) COMMENT 'Its relays before the count: whether each still had it, and whether it ever gave it without auth.',
   now    Array(Tuple(relay_id UInt32, held UInt8, open UInt8)) COMMENT 'Its relays now.',
-  moves  Array(Tuple(sign Int8, relay_id UInt32, held UInt8, open UInt8)) COMMENT 'What differs: -1 a relay as it was, 1 as it is now.'
+  moves  Array(Tuple(sign Int8, relay_id UInt32, held UInt8, open UInt8)) COMMENT 'What differs: -1 a relay as it was, 1 as it is now.',
+  live   Array(Tuple(sign Int8, nth UInt8, relay_id UInt32, at_most UInt32)) COMMENT 'Of an event that came live first, the first relay that gave it live, the second and the fifth, and after how long, in the steps of delay_day: -1 as it was, 1 as it is now; nothing when both are the same.'
 ) ENGINE = MergeTree PARTITION BY number ORDER BY tuple() SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 -- The pubkeys of which the count changed a day, one row for each; the results that follow a pubkey read it
