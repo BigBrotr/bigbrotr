@@ -11,8 +11,8 @@ use serde::{Serialize, Serializer};
 use crate::events::{self, Row};
 use crate::filter::{AS_OF, Asked, Choice, KIND, choice, main};
 use crate::list::List;
-use crate::page::{Line, Page, Part, Section, Step, Table, no_data, pairs, quiet, text};
-use crate::say::{self, Unit};
+use crate::page::{AsOf, Line, Page, Part, Section, Step, Table, pairs, quiet, text};
+use crate::say::Unit;
 use crate::shape::{
     self, At, Count, Counts, Course, Hours, Matrix, Measure, Moved, OverTime, ReadFrom, over_time,
 };
@@ -263,7 +263,7 @@ pub struct All {
 /// Each statistic of the list, whatever is known of it. It is made by asking for every one, so none can be left out.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Each {
-    /// By its word: `counted`, `not_yet` with the day of its first number, `no_data`.
+    /// By its word: `counted` or `no_data`.
     #[serde(serialize_with = "by_word")]
     #[schemars(with = "BTreeMap<String, Stands>")]
     statistics: Vec<(&'static str, Stands)>,
@@ -278,8 +278,6 @@ pub enum Stand {
         now: Option<Moved>,
         values: Vec<Option<f64>>,
     },
-    /// The day of its first number, when that is known.
-    NotYet(Option<Date>),
     NoData,
 }
 
@@ -288,11 +286,6 @@ pub enum Stand {
 #[serde(tag = "state", rename_all = "snake_case")]
 enum Stands {
     Counted,
-    NotYet {
-        #[serde(serialize_with = "shape::some_day")]
-        #[schemars(with = "Option<String>")]
-        from: Option<Date>,
-    },
     NoData,
 }
 
@@ -308,7 +301,6 @@ impl Each {
         for one in &STATISTICS {
             let (stands, now, values) = match stand(one.count.key) {
                 Stand::Counted { now, values } => (Stands::Counted, now, values),
-                Stand::NotYet(from) => (Stands::NotYet { from }, None, vec![]),
                 Stand::NoData => (Stands::NoData, None, vec![]),
             };
             statistics.push((one.count.key, stands));
@@ -337,17 +329,10 @@ impl Each {
 
     /// The statistics of a group in one table, each a line with its link.
     fn table(&self, group: Group) -> Vec<Part> {
-        let of_group = STATISTICS.iter().zip(&self.statistics);
-        let of_group = of_group.zip(&self.over_time.counts);
-        let of_group = of_group.filter(|((one, _), _)| one.group == group);
-        let line = |((one, (_, stands)), course): ((&Statistic, &(_, Stands)), &Course)| {
-            let absent = match stands {
-                Stands::NotYet { from: None } => quiet("not counted yet"),
-                Stands::NotYet { from: Some(day) } => quiet(format!("from {}", say::day(*day))),
-                Stands::Counted | Stands::NoData => no_data(),
-            };
-            self.over_time.line(course, Some(one.place()), absent)
-        };
+        let of_group = STATISTICS.iter().zip(&self.over_time.counts);
+        let of_group = of_group.filter(|(one, _)| one.group == group);
+        let line =
+            |(one, course): (&Statistic, &Course)| self.over_time.line(course, Some(one.place()));
         vec![Part::Table(Table::over_time(
             "By month",
             of_group.map(line).collect(),
@@ -406,10 +391,11 @@ pub fn all(s: &All) -> Page {
             STATISTICS.len()
         ))
         .into(),
-        as_of: s.counted_to.map(say::day),
+        as_of: AsOf::Now,
         rows,
         groups: vec![],
     }
+    .counted(s.counted_to)
 }
 
 /// The answer of `/v1/statistics/NAME`.
@@ -553,10 +539,11 @@ pub fn one(s: &One) -> Page {
             .into_iter()
             .chain(how(s.statistic))
             .collect(),
-        as_of: s.counted_to.map(say::day),
+        as_of: AsOf::Now,
         rows,
         groups: vec![],
     }
+    .counted(s.counted_to)
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::filter::{AS_OF, Asked, Choice, KIND, choice, main};
-use crate::page::{Page, pairs, text};
+use crate::page::{AsOf, Page, pairs, text};
 use crate::say;
 use crate::shape::{self, At, Counts, Listed};
 use crate::things::Names;
@@ -102,8 +102,9 @@ pub fn page(t: &Tags) -> Page {
             Some(known) => text(format!("{} of tags.", say::many(known, "name", "names"))).into(),
             None => vec![],
         },
-        as_of: t.counted_to.map(say::day),
+        as_of: AsOf::Now,
         rows,
         groups: vec![],
     }
+    .counted(t.counted_to)
 }

@@ -7,7 +7,7 @@ use serde::Serialize;
 use crate::changes::{self, Changes};
 use crate::events::{self, Row};
 use crate::list::List;
-use crate::page::{Fact, Line, Page, Part, Section, Where, pairs, quiet, text};
+use crate::page::{AsOf, Fact, Line, Page, Part, Section, Where, pairs, quiet, text};
 use crate::say;
 use crate::shape::{self, At, Counts, OverTime, over_time};
 use crate::things::{self, Names, RelayState};
@@ -135,13 +135,18 @@ pub fn page(o: &Overview) -> Page {
         Some(name) => format!("{name}, one installation of BigBrotr"),
         None => "this installation of BigBrotr".to_owned(),
     };
-    Page {
+    let page = Page {
         to: Place::Overview.into(),
         title: text("What Nostr relays hold").into(),
         about: text(format!("Found, kept and counted by {here}{since}.")).into(),
-        as_of: None,
+        as_of: AsOf::Now,
         rows,
         groups: vec![],
+    };
+    // what it holds is of now, so a day stands beside the counts alone
+    match o.counted_to {
+        Some(_) => page,
+        None => page.not_counted(),
     }
 }
 
@@ -176,8 +181,8 @@ fn facts(o: &Overview) -> Vec<Fact> {
         .more(active.into_iter().collect::<Line>()),
     );
     facts.push(shape::copies(o.copies_per_event, o.on_one_relay_only));
-    facts.push(Fact::of("Copies in all", o.copies, |n| {
-        Fact::new("Copies in all", say::count(n))
+    facts.push(Fact::of("Copies", o.copies, |n| {
+        Fact::new("Copies", say::count(n))
     }));
     facts.push(Fact::of(
         "Relays for most events",

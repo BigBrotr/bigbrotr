@@ -8,8 +8,8 @@ use crate::event::Signed;
 use crate::filter::{Asked, Choice, KIND, choice, main};
 use crate::list::List;
 use crate::page::{
-    Cell, Column, Line, Message, Order, Page, Part, Role, Section, Table, no_data, quiet, text,
-    whole,
+    AsOf, Cell, Column, Line, Message, Order, Page, Part, Role, Section, Table, no_data, quiet,
+    text, whole,
 };
 use crate::say;
 use crate::shape::At;
@@ -123,7 +123,7 @@ pub fn page(e: &Events) -> Page {
         to: e.asked.to(Place::Events),
         title: text("Events").into(),
         about,
-        as_of: None,
+        as_of: AsOf::Now,
         rows: vec![vec![section.count(e.events.total).open()]],
         groups: vec![],
     }

@@ -465,6 +465,19 @@ fn all_pubkeys() -> Pubkeys {
     }
 }
 
+/// Before the first count.
+fn uncounted_pubkeys() -> Pubkeys {
+    Pubkeys {
+        counted_to: None,
+        known: None,
+        active_in_30_days: None,
+        pubkeys: None,
+        ranking: None,
+        distance: None,
+        ..all_pubkeys()
+    }
+}
+
 fn all_events() -> Events {
     Events {
         as_of: NOW,
@@ -521,6 +534,7 @@ pub(crate) fn states() -> Vec<super::Made> {
         pubkey("pubkey-few", few()),
         pubkey("pubkey-no-data", plain("Oren Vale")),
         super::made("pubkeys", &all_pubkeys(), pubkeys::page),
+        super::made("pubkeys-uncounted", &uncounted_pubkeys(), pubkeys::page),
         events("events", all_events()),
         events("events-none", no_events()),
         events("events-counted", counted_events()),

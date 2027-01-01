@@ -10,8 +10,8 @@ use serde::Serialize;
 
 use crate::list::List;
 use crate::page::{
-    Cell, Column, Fact, Line, Message, Order, Page, Part, Post, Role, Section, Series, Sign, Step,
-    Table, Text, Where, code, no_data, pairs, quiet, sign, text, whole,
+    AsOf, Cell, Column, Fact, Line, Message, Order, Page, Part, Post, Role, Section, Series, Sign,
+    Step, Table, Text, Where, code, no_data, pairs, quiet, sign, text, whole,
 };
 use crate::say::{self, Unit};
 use crate::things::{self, event, hex32, kind_name, note, pubkey, relay, seconds};
@@ -338,7 +338,7 @@ pub fn page(e: &Event) -> Page {
         to: Place::Event(e.event.id.clone()).into(),
         title: title(e),
         about: about(e),
-        as_of: None,
+        as_of: AsOf::Now,
         rows,
         groups: vec![],
     }
@@ -699,7 +699,7 @@ pub fn all_relays(e: &Event, state: Option<State>) -> Page {
         to: here,
         title: title(e),
         about: about(e),
-        as_of: None,
+        as_of: AsOf::Now,
         groups: vec![],
         rows: vec![vec![Section {
             list: "relays".to_owned(),

@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::events::{Row, start};
 use crate::filter::{AS_OF, Asked, Choice};
-use crate::page::{Fact, Page, Part, Section, Text, pairs, text};
+use crate::page::{AsOf, Fact, Page, Part, Section, Text, pairs, text};
 use crate::say;
 use crate::shape::{self, At, Counts, Has, Moved, OverTime, over_time};
 use crate::things::{self, KindInfo, Names};
@@ -134,10 +134,11 @@ pub fn page(k: &Kind) -> Page {
             text(about),
             text("Latest events").to(of_this(Place::Events)),
         ],
-        as_of: k.counted_to.map(say::day),
+        as_of: AsOf::Now,
         rows,
         groups: vec![],
     }
+    .counted(k.counted_to)
 }
 
 fn facts(k: &Kind) -> Vec<Fact> {

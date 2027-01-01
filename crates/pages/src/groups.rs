@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::filter::{AS_OF, Asked, Choice};
-use crate::page::{Fact, Page, Part, Section, quiet, text};
+use crate::page::{AsOf, Fact, Page, Part, Section, quiet, text};
 use crate::say;
 use crate::shape::{self, At, Counts, Listed};
 use crate::statistics::how;
@@ -145,8 +145,9 @@ pub fn page(g: &Groups) -> Page {
         to: g.asked.to(Place::Groups),
         title: text("Groups of relays").into(),
         about: how("groups-of-relays"),
-        as_of: g.counted_to.map(say::day),
+        as_of: AsOf::Now,
         rows,
         groups: vec![],
     }
+    .counted(g.counted_to)
 }

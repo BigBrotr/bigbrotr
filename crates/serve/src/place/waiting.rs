@@ -3,7 +3,7 @@
 //! `/docs/problems` is the address that the `type` of each problem names.
 
 use axum::routing::get;
-use bigbrotr_pages::page::{Message, Page, Part, Section, text};
+use bigbrotr_pages::page::{AsOf, Message, Page, Part, Section, text};
 use bigbrotr_pages::to::Place;
 
 use crate::http::{Caller, Pages};
@@ -35,7 +35,7 @@ fn page(title: &str, place: &Place) -> Page {
         to: place.clone().into(),
         title: text(title).into(),
         about: Vec::new(),
-        as_of: None,
+        as_of: AsOf::Now,
         rows: vec![vec![Section::first(vec![message])]],
         groups: Vec::new(),
     }

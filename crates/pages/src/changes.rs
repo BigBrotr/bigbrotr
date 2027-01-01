@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::filter::{AS_OF, Asked, Choice, choice, main};
-use crate::page::{Page, Part, Section, no_data, pairs, text};
+use crate::page::{AsOf, Page, Part, Section, no_data, pairs, text};
 use crate::say;
 use crate::shape::{self, At, Counts, OverTime};
 use crate::things::Names;
@@ -105,7 +105,7 @@ pub fn page(c: &Changes) -> Page {
         to: c.asked.to(Place::Changes),
         title: text("Changes").into(),
         about: text(format!("{}, against the four weeks before.", span(c))).into(),
-        as_of: Some(say::day(c.to)),
+        as_of: AsOf::Day(c.to),
         rows: vec![vec![first]],
         groups: crate::page::groups([
             ("relays", "Relays", of_relays),

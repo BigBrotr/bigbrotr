@@ -7,7 +7,7 @@ use crate::event::{Method, State, title_of};
 use crate::filter::{Asked, Choice, choice, main};
 use crate::list::List;
 use crate::page::{
-    Cell, Column, Message, Page, Part, Role, Section, Table, code, quiet, sign, text, whole,
+    AsOf, Cell, Column, Message, Page, Part, Role, Section, Table, code, quiet, sign, text, whole,
 };
 use crate::say;
 use crate::things::{self, Names, seconds};
@@ -134,7 +134,7 @@ pub fn page(c: &Copies) -> Page {
             text(" · "),
             event,
         ],
-        as_of: None,
+        as_of: AsOf::Now,
         rows: vec![vec![section.count(c.relays.total).open()]],
         groups: vec![],
     }

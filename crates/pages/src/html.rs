@@ -4,8 +4,8 @@
 use crate::draw::{self, Size};
 use crate::markup::Markup;
 use crate::page::{
-    Bit, Cell, Column, Dot, Fact, Field, Grid, Input, Layers, Line, Look, Message, Order, Page,
-    Part, Post, Role, Rows, Section, Sign, Table, Text, Where, words,
+    AsOf, Bit, Cell, Column, Dot, Fact, Field, Grid, Input, Layers, Line, Look, Message, Order,
+    Page, Part, Post, Role, Rows, Section, Sign, Table, Text, Where, words,
 };
 use crate::say;
 use crate::to::{BAR, Place, To};
@@ -156,15 +156,18 @@ fn title(page: &Page, out: &mut Markup) {
     out.raw(r#"<div class="head"><h1>"#);
     line(&page.title, out);
     out.raw("</h1>");
-    if let Some(day) = &page.as_of {
-        out.raw(r#"<span class="asof">As of "#)
-            .text(day)
+    if let AsOf::Day(_) = page.as_of {
+        out.raw(r#"<span class="asof">"#)
+            .text(&page.as_of.words())
             .raw("</span>");
     }
     if !page.about.is_empty() {
         out.raw("<p>");
         line(&page.about, out);
         out.raw("</p>");
+    }
+    if page.as_of == AsOf::NotCounted {
+        out.raw("<p>").text(&page.as_of.words()).raw("</p>");
     }
     out.raw("</div>");
     // the sections that stand first, and the groups of the others
@@ -497,10 +500,7 @@ fn table(table: &Table, out: &mut Markup) {
             Some(Order::Down) => " ↓",
             None => "",
         });
-        // the counts of a table stand on one time, so its words stand once, in the head
-        if let (Role::Time, Some(Cell::Series(series))) =
-            (column.role, table.rows.first().and_then(|row| row.get(i)))
-        {
+        if let Some(series) = table.time(i) {
             draw::axis(&series.axis(), series.values.len(), out);
         }
         out.raw("</th>");

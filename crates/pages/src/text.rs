@@ -5,8 +5,8 @@
 pub use crate::ink::Screen;
 use crate::ink::{Paint, Piece};
 use crate::page::{
-    Bit, Cell, Column, Dot, Fact, Grid, Layers, Line, Look, Message, Order, Page, Part, Post, Role,
-    Rows, Section, Series, Sign, Table, Text, Where, whole,
+    AsOf, Bit, Cell, Column, Dot, Fact, Grid, Layers, Line, Look, Message, Order, Page, Part, Post,
+    Role, Rows, Section, Series, Sign, Table, Text, Where, whole,
 };
 use crate::say;
 
@@ -29,8 +29,8 @@ pub fn page(page: &Page, screen: &Screen, only: Option<&str>) -> Option<String> 
     out.flow(vec![], out.line(&page.title, Paint::Accent));
     let about = out.line(&page.about, Paint::Muted);
     out.flow(vec![], about);
-    if let Some(day) = &page.as_of {
-        out.say(&format!("As of {day}"), Paint::Muted);
+    if page.as_of != AsOf::Now {
+        out.say(&page.as_of.words(), Paint::Muted);
     }
     let sections = || page.sections();
     if let Some(id) = only {
@@ -310,10 +310,8 @@ impl Out<'_> {
                 .map(|cell| self.cell(cell))
         };
         let heads = |i: usize, column: &Column| {
-            self.screen.piece(
-                &head(column, rows().next().and_then(|row| row.get(i))),
-                Paint::Muted,
-            )
+            self.screen
+                .piece(&head(column, table.time(i)), Paint::Muted)
         };
         let indexed = table.columns.iter().enumerate();
         let mut columns: Vec<Shown> = indexed
@@ -507,17 +505,15 @@ fn fit(columns: &mut Vec<Shown>, width: usize) {
         .for_each(|c| c.width = c.width.min(width));
 }
 
-fn head(column: &Column, first: Option<&Cell>) -> String {
+fn head(column: &Column, time: Option<&Series>) -> String {
     let order = match column.order {
         Some(Order::Up) => " ↑",
         Some(Order::Down) => " ↓",
         None => "",
     };
-    match first {
-        Some(Cell::Series(series)) if column.role == Role::Time => {
-            axis(&series.axis(), series.values.len(), 24)
-        }
-        _ => format!("{}{order}", column.name.text),
+    match time {
+        Some(series) => axis(&series.axis(), series.values.len(), 24),
+        None => format!("{}{order}", column.name.text),
     }
 }
 

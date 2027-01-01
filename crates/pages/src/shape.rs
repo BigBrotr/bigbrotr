@@ -15,8 +15,8 @@ use serde_json::{Value as Json, json};
 
 use crate::filter::{Asked, Choice};
 use crate::page::{
-    Bit, Cell, Column, Dot, Fact, Grid, Layers, Line, Message, Order, Part, Role, Section, Series,
-    Sign, Step, Table, Text, Where, code, no_data, quiet, strong, text, whole,
+    Cell, Column, Dot, Fact, Grid, Layers, Line, Message, Order, Part, Role, Section, Series, Sign,
+    Step, Table, Text, Where, code, no_data, quiet, strong, text, whole,
 };
 use crate::say::{self, Unit};
 use crate::things::{self, Names, RelayState, Standing};
@@ -471,10 +471,7 @@ impl OverTime {
 
     /// All counts in one table, and under it from which relays they are.
     pub(crate) fn table(&self, first: &str) -> Vec<Part> {
-        let lines = self
-            .counts
-            .iter()
-            .map(|one| self.line(one, None, no_data()));
+        let lines = self.counts.iter().map(|one| self.line(one, None));
         let mut parts = vec![Part::Table(Table::over_time(first, lines.collect()))];
         parts.extend(
             self.read_from
@@ -483,13 +480,8 @@ impl OverTime {
         parts
     }
 
-    /// The line of one count, with the place that its name opens; `absent` stands where it has no number now.
-    pub(crate) fn line(
-        &self,
-        course: &Course,
-        to: Option<Place>,
-        absent: Bit,
-    ) -> (Line, Line, String, Series) {
+    /// The line of one count, with the place that its name opens.
+    pub(crate) fn line(&self, course: &Course, to: Option<Place>) -> (Line, Line, String, Series) {
         let Count {
             name, note, unit, ..
         } = course.count;
@@ -502,7 +494,7 @@ impl OverTime {
         }
         let now = course
             .now
-            .map_or(absent, |moved| text(say::exact(moved.now, unit)));
+            .map_or_else(no_data, |moved| text(say::exact(moved.now, unit)));
         let change = course.now.map_or(String::new(), |moved| moved.change(unit));
         (name, now.into(), change, self.series(course))
     }
@@ -511,6 +503,9 @@ impl OverTime {
     pub(crate) fn chart(&self) -> Vec<Part> {
         let parts = self.counts.iter().map(|one| {
             let series = self.series(one);
+            if !series.is_known() {
+                return Part::Line(no_data().into());
+            }
             let [value] = series.values.as_slice() else {
                 return Part::Chart(series);
             };
@@ -532,11 +527,15 @@ impl OverTime {
                 .map(|c| c.values.get(i).copied().flatten());
             values.collect::<Option<Vec<f64>>>()
         };
+        let values: Vec<_> = (0..len).map(step).collect();
+        if values.iter().all(Option::is_none) {
+            return Part::Line(no_data().into());
+        }
         Part::Layers(Layers {
             start: self.start,
             step: self.step,
             names: self.counts.iter().map(|c| c.count.name).collect(),
-            values: (0..len).map(step).collect(),
+            values,
         })
     }
 }
@@ -961,12 +960,13 @@ pub(crate) fn of_which(name: &'static str, all: Option<u64>, in_30_days: Option<
     })
 }
 
-/// `Copies 4.3 on average; 27.3 % are on one relay only`
+/// `Copies per event 4.3 on average; 27.3 % are on one relay only`
 pub(crate) fn copies(average: Option<f64>, on_one_relay_only: Option<f64>) -> Fact {
-    Fact::of("Copies", average, |average| {
+    Fact::of("Copies per event", average, |average| {
         let alone = on_one_relay_only.map_or(String::new(), |share| {
             format!("; {} are on one relay only", say::share(share))
         });
-        Fact::new("Copies", format!("{average:.1}")).more(quiet(format!("on average{alone}")))
+        Fact::new("Copies per event", format!("{average:.1}"))
+            .more(quiet(format!("on average{alone}")))
     })
 }

@@ -12,6 +12,7 @@ use bigbrotr_pages::text::Screen;
 use bigbrotr_pages::{
     changes, compare, groups, html, kind, kinds, pubkeys, relays, statistics, tag, tags, text,
 };
+use serde_json::Value;
 
 fn sections(state: &states::Made) -> impl Iterator<Item = &Section> {
     let sections = state.page.sections();
@@ -190,4 +191,35 @@ fn a_link_asks_only_what_its_place_takes() {
         }
     }
     assert!(seen > 10, "{seen}");
+}
+
+// Property: before the first count a page has one sentence that says when it is made, and no block, number or day to
+// choose that waits for it; what is known without the count stays. Source of truth: the answers with `counted_to` null.
+#[test]
+fn before_the_first_count_one_sentence_stands_for_all_that_waits() {
+    let mut seen = Vec::new();
+    for state in states::every_place() {
+        // the page of the installation says it in the line of the statistics
+        if state.json.get("counted_to") != Some(&Value::Null) || state.name.starts_with("install") {
+            continue;
+        }
+        let page = html::page(&state.page, "style", false);
+        let printed = screens(&state, &SCREEN)[0].clone();
+        for shown in [&page, &printed] {
+            assert_eq!(
+                shown.matches("Nothing is counted yet").count(),
+                1,
+                "{}",
+                state.name
+            );
+            assert!(!shown.contains("No data"), "{}: {shown}", state.name);
+        }
+        assert!(!page.contains("name=\"as_of\""), "{}", state.name);
+        assert!(!page.contains("class=\"axis\""), "{}", state.name);
+        seen.push((state.name, page));
+    }
+    assert!(seen.len() > 7, "{}", seen.len());
+    let page = |name: &str| &seen.iter().find(|(of, _)| *of == name).unwrap().1;
+    assert!(page("kind-uncounted").contains("NIP-10"));
+    assert!(page("statistics-small").contains("/statistic/copies-per-event"));
 }

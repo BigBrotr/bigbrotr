@@ -5,7 +5,9 @@ use serde::Serialize;
 
 use crate::filter::{Asked, Choice, KIND, choice, main};
 use crate::list::List;
-use crate::page::{Cell, Column, Message, Page, Part, Role, Section, Table, no_data, pairs, text};
+use crate::page::{
+    AsOf, Cell, Column, Message, Page, Part, Role, Section, Table, no_data, pairs, text,
+};
 use crate::relay::{days, of_document};
 use crate::say::{self, Unit};
 use crate::shape::{At, Counts};
@@ -232,7 +234,7 @@ pub fn page(r: &Relays) -> Page {
             )
         ))
         .into(),
-        as_of: None,
+        as_of: AsOf::Now,
         rows,
         groups: vec![],
     }

@@ -6,8 +6,8 @@ use serde::Serialize;
 use crate::list::List;
 use crate::page::groups;
 use crate::page::{
-    Bit, Cell, Column, Fact, Line, Page, Part, Role, Section, Sign, Table, Text, Where, care, code,
-    no_data, pairs, quiet, text,
+    AsOf, Bit, Cell, Column, Fact, Line, Page, Part, Role, Section, Sign, Table, Text, Where, care,
+    code, no_data, pairs, quiet, text,
 };
 use crate::say;
 use crate::shape::{At, Counts, OverTime, Signed, State, over_time};
@@ -335,7 +335,7 @@ pub fn page(r: &Relay) -> Page {
         to: here(),
         title: text(name.unwrap_or_else(|| address(&r.url).to_owned())).into(),
         about,
-        as_of: None,
+        as_of: AsOf::Now,
         rows,
         groups,
     }

@@ -5,7 +5,9 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::filter::{AS_OF, Asked, Choice, choice, main};
-use crate::page::{Cell, Column, Fact, Message, Page, Part, Role, Section, Table, no_data, text};
+use crate::page::{
+    AsOf, Cell, Column, Fact, Message, Page, Part, Role, Section, Table, no_data, text,
+};
 use crate::relay::{Relay, facts, of_document, stated};
 use crate::say;
 use crate::shape::{self, At, Counts, OverTime, over_time};
@@ -118,10 +120,11 @@ pub fn page(c: &Compare) -> Page {
         to: c.asked.to(Place::Compare),
         title: text("Compare").into(),
         about: text("Two to four relays, side by side.").into(),
-        as_of: c.counted_to.map(say::day),
+        as_of: AsOf::Now,
         rows,
         groups: vec![],
     }
+    .counted(c.counted_to)
 }
 
 fn relays_as_columns(relays: &[Relay]) -> impl Iterator<Item = Column> {

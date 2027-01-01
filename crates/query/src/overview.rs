@@ -28,7 +28,7 @@ impl Query {
         let now_ms = clock::now_ms();
         let relays = db.part(|db| self.relay_states(now_ms, db)).await;
         let changes = Box::pin(db.part(|db| self.changed((WEEK, None), 1, now_ms, db))).await;
-        let night = db.part(Reader::night).await.flatten();
+        let night = db.night().await?;
         let mut answer = Overview {
             as_of: seconds(now_ms),
             installation: self.source().name.clone(),

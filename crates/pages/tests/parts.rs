@@ -34,7 +34,7 @@ fn page(parts: Vec<Part>) -> Page {
         to: Place::Kinds.into(),
         title: text("T").into(),
         about: vec![],
-        as_of: None,
+        as_of: AsOf::Now,
         rows,
         groups: vec![],
     }

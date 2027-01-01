@@ -52,17 +52,11 @@ pub(crate) fn full() -> All {
     }
 }
 
-/// On its first day: some wait for a day, some for what must be counted before, of the others nothing is known.
+/// Before the first count.
 pub(crate) fn empty() -> All {
-    let start = Date::new(2027, 1, 1).unwrap();
-    let stand = |slug| match slug {
-        "events" | "relays-online" => Stand::NotYet(Some(start)),
-        "active-pubkeys" => Stand::NotYet(Date::new(2027, 1, 30)),
-        "copies-per-event" => Stand::NotYet(None),
-        _ => Stand::NoData,
-    };
     All {
-        each: Each::of(start, None, stand),
+        counted_to: None,
+        each: Each::of(Date::new(2027, 1, 1).unwrap(), None, |_| Stand::NoData),
         hours: None,
         ..full()
     }

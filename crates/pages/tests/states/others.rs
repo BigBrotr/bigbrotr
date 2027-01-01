@@ -97,7 +97,7 @@ fn small_overview() -> Overview {
         copies: None,
         pubkeys: None,
         pubkeys_in_30_days: None,
-        copies_per_event: Some(1.3),
+        copies_per_event: None,
         on_one_relay_only: None,
         relays_for_90_percent: None,
         delay_s: None,
@@ -109,6 +109,7 @@ fn small_overview() -> Overview {
         events_by_month: None,
         over_time: None,
         changes: None,
+        kinds: None,
         latest: Some(list(264_118, rows().into_iter().take(4).collect())),
         ..overview()
     }
@@ -357,6 +358,23 @@ fn groups_of_relays() -> Groups {
             ],
             58,
         )),
+    }
+}
+
+/// Before the first count.
+fn uncounted_groups() -> Groups {
+    Groups {
+        counted_to: None,
+        with_company: None,
+        with_country: None,
+        with_software: None,
+        only_in_one: None,
+        companies: None,
+        as_numbers: None,
+        countries: None,
+        software: None,
+        nips: None,
+        ..groups_of_relays()
     }
 }
 
@@ -687,6 +705,7 @@ pub(crate) fn states() -> Vec<super::Made> {
         made("compare", &compare(), compare::page),
         made("compare-none", &compare_nothing(), compare::page),
         made("groups", &groups_of_relays(), groups::page),
+        made("groups-uncounted", &uncounted_groups(), groups::page),
         made("installation", &installation(), installation::page),
         made("installation-operator", &for_operator(), installation::page),
         made(

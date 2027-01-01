@@ -7,8 +7,8 @@ use serde::Serialize;
 use crate::list::List;
 use crate::overview::ReadingBack;
 use crate::page::{
-    Cell, Column, Fact, Line, Message, Page, Part, Role, Section, Table, Text, care, code, groups,
-    pairs, quiet, text,
+    AsOf, Cell, Column, FIRST_COUNT, Fact, Line, Message, Page, Part, Role, Section, Table, Text,
+    care, code, groups, pairs, quiet, text,
 };
 use crate::say::{self, Unit};
 use crate::shape::{At, Counts, OverTime};
@@ -285,7 +285,7 @@ pub fn page(i: &Installation) -> Page {
             say::many(i.looks_at.relays, "relay", "relays")
         ))
         .into(),
-        as_of: None,
+        as_of: AsOf::Now,
         rows,
         groups,
     }
@@ -318,10 +318,13 @@ fn facts(i: &Installation) -> Vec<Fact> {
             "Statistics",
             match i.counted_to {
                 Some(day) => text(format!("as of {}", say::day(day))),
-                None => text("not counted yet"),
+                None => crate::page::no_data(),
             },
         )
-        .more(quiet("new each night")),
+        .more(quiet(match i.counted_to {
+            Some(_) => "new each night",
+            None => FIRST_COUNT,
+        })),
     );
     facts.extend(i.name.clone().map(|name| Fact::new("Name", name)));
     facts.extend(
@@ -555,7 +558,7 @@ fn well(i: &Installation, at: At) -> Vec<Vec<Section>> {
         }
         None => match i.counted_to {
             Some(day) => Fact::new("Statistics", format!("as of {}", say::day(day))),
-            None => Fact::new("Statistics", "not counted yet"),
+            None => Fact::new("Statistics", crate::page::no_data()),
         },
     });
     let mut work = vec![Part::Facts(facts)];

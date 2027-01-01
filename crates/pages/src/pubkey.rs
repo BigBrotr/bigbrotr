@@ -8,8 +8,8 @@ use crate::events::{self, Row};
 use crate::list::List;
 use crate::page::groups;
 use crate::page::{
-    Cell, Column, Fact, Line, Message, Page, Part, Role, Section, Sign, Table, Text, Where, code,
-    no_data, pairs, quiet, text,
+    AsOf, Cell, Column, Fact, Line, Message, Page, Part, Role, Section, Sign, Table, Text, Where,
+    code, no_data, pairs, quiet, text,
 };
 use crate::say;
 use crate::shape::{At, Counts, Hours, OverTime, Signed, State, over_time};
@@ -313,7 +313,7 @@ pub fn page(p: &Pubkey) -> Page {
         to: here(),
         title: text(name.unwrap_or_else(|| npub(&p.pubkey))).into(),
         about,
-        as_of: None,
+        as_of: AsOf::Now,
         rows,
         groups,
     }
@@ -416,8 +416,8 @@ fn facts(p: &Pubkey) -> Vec<Fact> {
     facts.push(Fact::of("On no relay now", p.on_no_relay, |gone| {
         Fact::new("On no relay now", say::many(gone, "event", "events"))
     }));
-    facts.push(Fact::of("Copies", p.copies_per_event, |copies| {
-        Fact::new("Copies", format!("{copies:.1}")).more(quiet("on average"))
+    facts.push(Fact::of("Copies per event", p.copies_per_event, |copies| {
+        Fact::new("Copies per event", format!("{copies:.1}")).more(quiet("on average"))
     }));
     facts.push(Fact::of("Followers", p.followers.as_ref(), |followers| {
         let moved = followers.new_in_30_days.zip(followers.lost_in_30_days);

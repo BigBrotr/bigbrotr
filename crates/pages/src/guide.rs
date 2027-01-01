@@ -5,7 +5,8 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::page::{
-    Cell, Column, Fact, Line, Page, Part, Role, Section, Table, Text, code, groups, pairs, text,
+    AsOf, Cell, Column, Fact, Line, Page, Part, Role, Section, Table, Text, code, groups, pairs,
+    text,
 };
 use crate::relay::HowWeRead;
 use crate::say;
@@ -206,7 +207,7 @@ pub fn page(g: &Guide) -> Page {
         to: Place::Guide.into(),
         title: text("Guide").into(),
         about: text("What the words mean and how the numbers are made.").into(),
-        as_of: None,
+        as_of: AsOf::Now,
         rows: vec![],
         groups: groups([
             (

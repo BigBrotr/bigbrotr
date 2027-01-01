@@ -5,7 +5,9 @@ use serde::{Serialize, Serializer};
 
 use crate::events::{self, Row};
 use crate::list::List;
-use crate::page::{Column, Message, Page, Part, Role, Section, Table, code, pairs, quiet, text};
+use crate::page::{
+    AsOf, Column, Message, Page, Part, Role, Section, Table, code, pairs, quiet, text,
+};
 use crate::shape::{At, Counts};
 use crate::things::Names;
 use crate::to::{Place, To};
@@ -109,7 +111,7 @@ pub fn page(s: &Search) -> Page {
         })
         .into(),
         about: vec![],
-        as_of: None,
+        as_of: AsOf::Now,
         rows,
         groups: vec![],
     }

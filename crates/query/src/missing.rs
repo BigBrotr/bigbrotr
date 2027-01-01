@@ -22,8 +22,7 @@ pub struct Reason {
     pub fix: Option<&'static str>,
 }
 
-/// When a number of the daily job is there: it runs half an hour after midnight UTC.
-pub const FIRST_COUNT: &str = "a day is counted after midnight UTC, by 00:30";
+pub use bigbrotr_pages::page::FIRST_COUNT;
 
 /// Why nothing is counted here yet; with a maintain that does not run, the command that starts it.
 pub fn first(first: &FirstCount) -> Reason {

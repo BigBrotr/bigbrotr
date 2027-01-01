@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::filter::{AS_OF, Asked, Choice, choice, main};
-use crate::page::{Page, Section, text};
+use crate::page::{AsOf, Page, Section, text};
 use crate::say;
 use crate::shape::{self, At, Count, Counts, Listed, OverTime};
 use crate::things::{self, Names};
@@ -124,7 +124,7 @@ pub fn page(k: &Kinds) -> Page {
         to: k.asked.to(Place::Kinds),
         title: text("Kinds").into(),
         about: text(words).into(),
-        as_of: k.counted_to.map(say::day),
+        as_of: AsOf::Now,
         rows: vec![
             vec![list.section(at, &k.kinds)],
             vec![
@@ -138,4 +138,5 @@ pub fn page(k: &Kinds) -> Page {
         ],
         groups: vec![],
     }
+    .counted(k.counted_to)
 }

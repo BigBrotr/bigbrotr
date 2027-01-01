@@ -413,7 +413,6 @@ fn unknown_tag() -> Tag {
 fn photography() -> tag::Value {
     tag::Value {
         as_of: NOW,
-        counted_to: Some(yesterday()),
         tag: "t".into(),
         value: "photography".into(),
         names: names(),
@@ -565,6 +564,63 @@ fn reports() -> Kind {
     }
 }
 
+/// Before the first count.
+fn uncounted_kind() -> Kind {
+    Kind {
+        info: KindInfo::of(1),
+        counted_to: None,
+        events: None,
+        share_of_all: None,
+        in_30_days: None,
+        pubkeys: None,
+        pubkeys_in_30_days: None,
+        copies_per_event: None,
+        on_one_relay_only: None,
+        first_event: None,
+        on_relays: None,
+        over_time: None,
+        relays: None,
+        tags: None,
+        pubkeys_by_events: None,
+        replies: None,
+        length: None,
+        fields: None,
+        example: None,
+        ..unnamed()
+    }
+}
+
+fn uncounted_kinds() -> Kinds {
+    Kinds {
+        counted_to: None,
+        known: None,
+        with_name: None,
+        asked: Asked::default(),
+        kinds: None,
+        ..no_kinds()
+    }
+}
+
+fn uncounted_tag() -> Tag {
+    Tag {
+        counted_to: None,
+        events: None,
+        ..unknown_tag()
+    }
+}
+
+fn uncounted_tags() -> Tags {
+    Tags {
+        counted_to: None,
+        known: None,
+        tags: None,
+        hashtags: None,
+        clients: None,
+        other_protocols: None,
+        ..all_tags()
+    }
+}
+
 pub(crate) fn states() -> Vec<super::Made> {
     let kind = |name, answer: Kind| super::made(name, &answer, kind::page);
     vec![
@@ -572,6 +628,10 @@ pub(crate) fn states() -> Vec<super::Made> {
         kind("kind", short_text_note()),
         kind("kind-reports", reports()),
         kind("kind-unnamed", unnamed()),
+        kind("kind-uncounted", uncounted_kind()),
+        super::made("kinds-uncounted", &uncounted_kinds(), kinds::page),
+        super::made("tag-uncounted", &uncounted_tag(), tag::page),
+        super::made("tags-uncounted", &uncounted_tags(), tags::page),
         super::made("kinds", &all_kinds(), kinds::page),
         super::made("kinds-none", &no_kinds(), kinds::page),
         super::made("tag", &hashtag(), tag::page),

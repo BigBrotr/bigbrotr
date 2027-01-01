@@ -74,7 +74,8 @@ impl Query {
             ranking: None,
             distance: None,
         };
-        if let Some(night) = db.part(Reader::night).await.flatten() {
+        if let Some(night) = db.night().await? {
+            answer.counted_to = Some(night.day());
             answer.known = db.part(|db| night.pubkeys(db)).await.flatten();
             let active = db.part(|db| night.volume_30_days(None, db)).await;
             answer.active_in_30_days = active.map(|all| all.iter().map(|one| one.pubkeys).sum());

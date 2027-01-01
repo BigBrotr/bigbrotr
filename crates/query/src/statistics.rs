@@ -98,7 +98,7 @@ impl Query {
         let stand = |word: &str| {
             let of = |is_of: &dyn Fn(u16) -> bool, count: (Count, Number)| {
                 let (Some(cells), Some(day)) = (cells, day) else {
-                    return Stand::NotYet(None);
+                    return Stand::NoData;
                 };
                 let made = over_months(day, &cells.months(is_of), &[count]);
                 made.counts
@@ -143,7 +143,7 @@ impl Query {
                 "events-in-common" => only_now(same),
                 "followers" => only_now(followers.as_ref().map(Followers::with_ten)),
                 "relays-online" => only_now(online.as_ref().and_then(Online::online)),
-                _ => Stand::NotYet(None),
+                _ => Stand::NoData,
             }
         };
         let start = over_months(day.unwrap_or(today), &[], &[]).start;

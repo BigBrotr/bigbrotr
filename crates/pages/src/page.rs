@@ -4,6 +4,7 @@
 use bigbrotr_core::num;
 use bigbrotr_core::time::Date;
 
+use crate::filter::AS_OF;
 use crate::say::{self, Unit};
 use crate::to::To;
 
@@ -12,8 +13,7 @@ pub struct Page {
     pub title: Line,
     /// One line about the thing.
     pub about: Line,
-    /// The time of what is shown, when it is not now: `30 Dec 2026`.
-    pub as_of: Option<String>,
+    pub as_of: AsOf,
     /// What answers first.
     pub rows: Rows,
     /// The rest of a long page, in the order in which one asks.
@@ -31,7 +31,63 @@ pub struct Group {
     pub rows: Rows,
 }
 
+/// The time of what a page shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AsOf {
+    Now,
+    Day(Date),
+    /// The first count is not made.
+    NotCounted,
+}
+
+/// When a number of the daily job is there: it runs half an hour after midnight UTC.
+pub const FIRST_COUNT: &str = "a day is counted after midnight UTC, by 00:30";
+
+impl AsOf {
+    /// Empty for now.
+    pub fn words(self) -> String {
+        match self {
+            AsOf::Now => String::new(),
+            AsOf::Day(day) => format!("As of {}", say::day(day)),
+            AsOf::NotCounted => format!("Nothing is counted yet: {FIRST_COUNT}."),
+        }
+    }
+}
+
 impl Page {
+    /// Its numbers are counted up to the end of `day`; `None`: nothing is counted yet.
+    pub(crate) fn counted(self, day: Option<Date>) -> Page {
+        match day {
+            Some(day) => Page {
+                as_of: AsOf::Day(day),
+                ..self
+            },
+            None => self.not_counted(),
+        }
+    }
+
+    /// Before the first count one sentence at the top says when it is made, in place of "No data" in each block. A page
+    /// that lacks nothing stays as it is.
+    pub(crate) fn not_counted(mut self) -> Page {
+        let groups = self.groups.iter_mut().map(|group| &mut group.rows);
+        let mut all: Vec<&mut Rows> = [&mut self.rows].into_iter().chain(groups).collect();
+        let sections = all.iter_mut().flat_map(|rows| rows.iter_mut().flatten());
+        let lacks = sections.map(Section::take_no_data).filter(|lacks| *lacks);
+        if lacks.count() == 0 {
+            return self;
+        }
+        for rows in all {
+            for row in rows.iter_mut() {
+                row.iter_mut().for_each(Section::without_days);
+                row.retain(|section| !section.parts.is_empty());
+            }
+            rows.retain(|row| !row.is_empty());
+        }
+        self.groups.retain(|group| !group.rows.is_empty());
+        self.as_of = AsOf::NotCounted;
+        self
+    }
+
     /// All its sections.
     pub fn sections(&self) -> impl Iterator<Item = &Section> {
         let groups = self.groups.iter().map(|group| &group.rows);
@@ -89,6 +145,38 @@ impl Section {
             list,
             ..Section::new(id, name, parts)
         }
+    }
+
+    /// Takes out what says "No data" and nothing else, and says whether there was any. Where only links and choices
+    /// are left, they go too.
+    fn take_no_data(&mut self) -> bool {
+        let mut lacks = false;
+        let mut kept: Vec<Part> = Vec::new();
+        for mut part in std::mem::take(&mut self.parts) {
+            let (took, rest) = part.take_no_data();
+            lacks |= took;
+            if rest {
+                kept.push(part);
+            } else if matches!(kept.last(), Some(Part::Title(_))) {
+                kept.pop();
+            }
+        }
+        let says = |part: &Part| !matches!(part, Part::Ways(_) | Part::Filter(_));
+        if !lacks || kept.iter().any(says) {
+            self.parts = kept;
+        }
+        lacks
+    }
+
+    /// There is no day to choose.
+    fn without_days(&mut self) {
+        self.parts.retain_mut(|part| match part {
+            Part::Filter(fields) => {
+                fields.retain(|field| field.name != AS_OF.name);
+                !fields.is_empty()
+            }
+            _ => true,
+        });
     }
 
     pub fn count(self, n: u64) -> Section {
@@ -166,6 +254,23 @@ pub enum Part {
 }
 
 impl Part {
+    /// Takes out what says "No data": whether there was any, and whether something else is left.
+    fn take_no_data(&mut self) -> (bool, bool) {
+        match self {
+            Part::Line(line) => {
+                let lacks = is_no_data(line);
+                (lacks, !lacks)
+            }
+            Part::Facts(facts) => {
+                let all = facts.len();
+                facts.retain(|fact| !fact.value.is_no_data());
+                (facts.len() < all, !facts.is_empty())
+            }
+            Part::Table(table) => (table.take_no_data(), true),
+            _ => (false, true),
+        }
+    }
+
     /// It draws a time without data, so the sign stands under it with its words.
     pub(crate) fn has_gap(&self) -> bool {
         let cell = |cell: &Cell| match cell {
@@ -288,8 +393,15 @@ pub fn sign(sign: Sign, word: impl Into<String>) -> Bit {
     Bit::new(word, Look::Sign(sign))
 }
 
+const NO_DATA: &str = "No data";
+
 pub fn no_data() -> Bit {
-    sign(Sign::Unknown, "No data")
+    sign(Sign::Unknown, NO_DATA)
+}
+
+fn is_no_data(line: &Line) -> bool {
+    line.iter()
+        .any(|bit| bit.look == Look::Sign(Sign::Unknown) && bit.text == NO_DATA)
 }
 
 /// Whether something is so, in a table: empty for "no".
@@ -480,6 +592,10 @@ impl From<&str> for Cell {
 }
 
 impl Cell {
+    fn is_no_data(&self) -> bool {
+        matches!(self, Cell::Line(line) if is_no_data(line))
+    }
+
     fn is_empty(&self) -> bool {
         match self {
             Cell::Line(line) => line.is_empty(),
@@ -557,7 +673,26 @@ impl Table {
         Table::new(columns, parts.into_iter().map(row).collect())
     }
 
-    /// Several counts on the same time: each with its value now, its change, its first value and its course.
+    /// Takes out the column of the numbers when it says "No data" in each row, and says whether it did.
+    fn take_no_data(&mut self) -> bool {
+        let at = self.columns.iter().position(|one| one.role == Role::Main);
+        let lacks = |i: &usize| {
+            self.rows
+                .iter()
+                .all(|row| row.get(*i).is_some_and(Cell::is_no_data))
+        };
+        let Some(at) = at.filter(lacks).filter(|_| !self.rows.is_empty()) else {
+            return false;
+        };
+        self.columns.remove(at);
+        for row in &mut self.rows {
+            row.remove(at);
+        }
+        true
+    }
+
+    /// Several counts on the same time: each with its value now, its change, its first value and its course. One that
+    /// was never known has no course.
     pub fn over_time<N: Into<Cell>>(first: &str, rows: Vec<(Line, N, String, Series)>) -> Table {
         let row = |(name, now, change, series): (Line, N, String, Series)| {
             let known = series.values.iter().enumerate();
@@ -566,12 +701,17 @@ impl Table {
                 let at = quiet(format!(" {}", series.at(i)));
                 vec![text(say::amount(v, series.unit)), at]
             });
+            let is_known = series.is_known();
             vec![
                 name.into(),
                 now.into(),
                 change.into(),
                 first.into(),
-                Cell::Series(series),
+                if is_known {
+                    Cell::Series(series)
+                } else {
+                    "".into()
+                },
             ]
         };
         let columns = vec![
@@ -584,7 +724,17 @@ impl Table {
         Table::new(columns, rows.into_iter().map(row).collect())
     }
 
-    /// For a list that goes on before or behind these rows.
+    /// The counts of a table stand on one time, so the words of it stand once, in the head of the column.
+    pub(crate) fn time(&self, column: usize) -> Option<&Series> {
+        let role = self.columns.get(column)?.role;
+        let cells = self.rows.iter().filter_map(|row| row.get(column));
+        let mut series = cells.filter_map(|cell| match cell {
+            Cell::Series(series) => Some(series),
+            _ => None,
+        });
+        series.next().filter(|_| role == Role::Time)
+    }
+
     pub fn anchors(self, anchors: Vec<&'static str>) -> Table {
         Table { anchors, ..self }
     }
@@ -616,6 +766,11 @@ pub enum Step {
 }
 
 impl Series {
+    /// At one time at least.
+    pub(crate) fn is_known(&self) -> bool {
+        self.values.iter().any(Option::is_some)
+    }
+
     pub fn most(&self) -> f64 {
         self.values.iter().flatten().fold(0.0, |a, b| a.max(*b))
     }

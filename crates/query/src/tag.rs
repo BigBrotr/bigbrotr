@@ -46,7 +46,6 @@ impl Query {
         let now = seconds(clock::now_ms());
         let mut answer = Value {
             as_of: now,
-            counted_to: None,
             tag: tag.to_owned(),
             value: value.to_owned(),
             names: Names::new(),

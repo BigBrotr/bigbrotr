@@ -7,8 +7,8 @@ use serde::Serialize;
 use crate::filter::{Asked, Choice, choice, main};
 use crate::list::List;
 use crate::page::{
-    Cell, Column, Fact, Message, Page, Part, Role, Section, Series, Step, Table, no_data, pairs,
-    quiet, text,
+    AsOf, Cell, Column, Fact, Message, Page, Part, Role, Section, Series, Step, Table, no_data,
+    pairs, quiet, text,
 };
 use crate::say::{self, Unit};
 use crate::shape::{At, Counts};
@@ -183,10 +183,11 @@ pub fn page(p: &Pubkeys) -> Page {
             true => vec![],
             false => text(about.join(", ") + ".").into(),
         },
-        as_of: p.counted_to.map(say::day),
+        as_of: AsOf::Now,
         rows,
         groups: vec![],
     }
+    .counted(p.counted_to)
 }
 
 fn table(p: &Pubkeys, list: &List<Row>) -> Table {

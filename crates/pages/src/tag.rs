@@ -7,7 +7,7 @@ use serde::Serialize;
 use crate::events::{self, Row};
 use crate::filter::{AS_OF, Asked, Choice};
 use crate::list::List;
-use crate::page::{Fact, Page, Part, Section, pairs, quiet, text};
+use crate::page::{AsOf, Fact, Page, Part, Section, pairs, quiet, text};
 use crate::say;
 use crate::shape::{self, At, Counts, Moved, OverTime, over_time};
 use crate::things::{self, Names, tag_meaning};
@@ -91,7 +91,7 @@ pub fn page(t: &Tag) -> Page {
         to: t.asked.to(Place::Tag(t.tag.clone())),
         title: text(format!("Tag {}", t.tag)).into(),
         about: vec![text(what), text("Latest events").to(of_this(Place::Events))],
-        as_of: t.counted_to.map(say::day),
+        as_of: AsOf::Now,
         rows: vec![
             vec![
                 Section::first(vec![Part::Facts(facts), t.asked.form(&CHOICES)]),
@@ -102,16 +102,13 @@ pub fn page(t: &Tag) -> Page {
         ],
         groups: vec![],
     }
+    .counted(t.counted_to)
 }
 
 /// The answer of `/v1/tag/NAME/VALUE`.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Value {
     pub as_of: u64,
-    /// The last day that is counted; `null` before the first night.
-    #[serde(serialize_with = "shape::some_day")]
-    #[schemars(with = "Option<String>")]
-    pub counted_to: Option<Date>,
     pub tag: String,
     pub value: String,
     pub names: Names,
@@ -204,7 +201,7 @@ pub fn value_page(v: &Value) -> Page {
         })
         .into(),
         about: what.into_iter().chain([tag]).collect(),
-        as_of: v.counted_to.map(say::day),
+        as_of: AsOf::Now,
         rows,
         groups: vec![],
     }

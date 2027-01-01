@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::page::{Fact, Message, Page, Part, Section, code, text};
+use crate::page::{AsOf, Fact, Message, Page, Part, Section, code, text};
 use crate::say;
 use crate::to::Place;
 
@@ -150,7 +150,7 @@ pub fn page(problem: &Problem) -> Page {
         to: to.into(),
         title: text(title).into(),
         about: vec![],
-        as_of: None,
+        as_of: AsOf::Now,
         rows: vec![vec![Section::first(parts)]],
         groups: vec![],
     }

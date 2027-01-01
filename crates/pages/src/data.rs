@@ -5,7 +5,9 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::list::List;
-use crate::page::{Cell, Column, Fact, Page, Part, Role, Section, Table, Text, code, quiet, text};
+use crate::page::{
+    AsOf, Cell, Column, Fact, Page, Part, Role, Section, Table, Text, code, quiet, text,
+};
 use crate::say;
 use crate::shape;
 use crate::to::{Place, To};
@@ -130,7 +132,7 @@ pub fn page(d: &Data) -> Page {
             text("Everything on these pages, as files, from the API, or with SQL. "),
             text("Ask with an AI agent").to(guide),
         ],
-        as_of: d.counted_to.map(say::day),
+        as_of: d.counted_to.map_or(AsOf::Now, AsOf::Day),
         rows,
         groups: vec![],
     }
