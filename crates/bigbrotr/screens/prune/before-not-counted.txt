@@ -4,8 +4,7 @@ plan     drop 48 months, 2021-01 → 2024-12
 frees    about 412 GB at once
 keeps    the newest profile, contact list and relay list of each author,
          and the requests to delete or to vanish that name one;
-         the statistics, which count what was observed; to remove it there too:
-         bigbrotr rebuild <table> --drop-removed
+         the statistics, which count what was observed
 wait     3 statistics tables are behind or not built !
          kind_day, relay_day, author_day
          what they lack goes now, uncounted: let maintain finish them first

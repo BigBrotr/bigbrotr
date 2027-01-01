@@ -9,5 +9,4 @@ keeps       not asked again yet
 access      not measured here
 writes      not tested
 declared    not counted yet
-more:       bigbrotr stats relay wss://relay.example.com
-            bigbrotr relay show wss://relay.example.com -v
+more:       bigbrotr relay show wss://relay.example.com -v

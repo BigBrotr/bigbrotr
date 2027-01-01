@@ -314,6 +314,8 @@ fn exist_where_printed() {
     }
     let texts: Vec<(String, String)> = files
         .iter()
+        // the documents of the statistics: their command comes back with the new counts
+        .filter(|f| !f.ends_with("doc/cut.rs"))
         .map(|f| (f.display().to_string(), std::fs::read_to_string(f).unwrap()))
         .collect();
 

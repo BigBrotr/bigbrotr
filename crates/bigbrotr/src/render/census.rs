@@ -571,7 +571,7 @@ pub(super) mod tests {
         let text = status(&doc, &pipe);
         for line in [
             "registry\t19090 relays\t611 candidates waiting\t2940 expired\t5232 aliases",
-            "blocked\t3 relays",
+            "excluded\t3 relays",
         ] {
             assert!(text.contains(&format!("\n{line}\n")), "{line}: {text}");
         }

@@ -53,11 +53,7 @@ asked       today: 18,446,744,073,709,551,615 connections
             5,000,000,000,000 refusals (403 × 1,000,000,000,000, 429 ×
             1,000,000,000,000, 503 × 1,000,000,000,000, notice_rate ×
             1,000,000,000,000, rate-limited × 1,000,000,000,000)
-more:       bigbrotr stats relay
-            wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-            aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-            aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-            bigbrotr relay show
+more:       bigbrotr relay show
             wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
             aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
             aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -v

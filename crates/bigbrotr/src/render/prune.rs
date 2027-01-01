@@ -220,11 +220,8 @@ fn drop_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
                 vec!["and the requests to delete or to vanish that name one;".to_owned()],
             ]);
         }
-        keeps.extend([
-            vec![
-                "the statistics, which count what was observed; to remove it there too:".to_owned(),
-            ],
-            vec!["bigbrotr rebuild <table> --drop-removed".to_owned()],
+        keeps.push(vec![
+            "the statistics, which count what was observed".to_owned(),
         ]);
         s.row("keeps", &keeps);
     }

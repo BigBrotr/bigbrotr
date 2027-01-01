@@ -131,7 +131,7 @@ async fn first_round_of_an_installation_that_stores_nothing() {
     let Relays::Listed(listed) = &config.relays else {
         panic!("{:?}", config.relays);
     };
-    for table in ["governor", "role_status", "relay"] {
+    for table in ["governor", "role_status", "relay_url"] {
         let sql = format!("SELECT count(*) FROM {table}");
         let rows = db.postgres().query_one(&sql, &[]).await.unwrap();
         assert_eq!(rows.get::<_, i64>(0), 0, "{table}");

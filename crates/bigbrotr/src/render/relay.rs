@@ -517,9 +517,8 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
     if style.tty {
         // a command that goes on in the next line is no command that a person can copy
         let relay = inert(&shell_word(&doc.url));
-        s.whole("more:", &format!("bigbrotr stats relay {relay}"));
         if !style.detail {
-            s.whole("", &format!("bigbrotr relay show {relay} -v"));
+            s.whole("more:", &format!("bigbrotr relay show {relay} -v"));
         }
     }
     s.end()

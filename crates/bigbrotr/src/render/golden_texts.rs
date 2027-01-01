@@ -1621,7 +1621,7 @@ fn absence_proofs() {
         "wss://relay.snort.social  ○ absent  2026-12-02 15:10",
         "  served live 2026-11-28 14:03:11.902, vanished (unexplained)",
         "wss://atlas.nostr.land    ○ absent  2026-12-03 13:00",
-        "  neg anon from 2026-12-03 12:59:50.118 read 2026-11-28 → 2026-11-29, complete",
+        "  a reading from 2026-12-03 12:59:50.118 read 2026-11-28 → 2026-11-29, complete",
     ];
     let expected = content(&expected.join("\n")).join(" ");
     assert_eq!(content(&text).join(" "), expected, "{text}");

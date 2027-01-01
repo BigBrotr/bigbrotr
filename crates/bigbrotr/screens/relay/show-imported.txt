@@ -9,5 +9,4 @@ keeps       not collected
 access      not collected
 writes      not collected
 declared    not collected
-more:       bigbrotr stats relay wss://relay.example.com
-            bigbrotr relay show wss://relay.example.com -v
+more:       bigbrotr relay show wss://relay.example.com -v

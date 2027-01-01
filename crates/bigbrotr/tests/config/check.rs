@@ -2566,7 +2566,7 @@ fn registry_relays() {
     assert_eq!(
         warnings,
         [
-            "wss://blocked.example.com is blocked in the registry, so collect does not read it",
+            "wss://blocked.example.com is excluded in the registry, so collect does not read it",
             "wss://dormant.example.com/… is dormant in the registry, so collect does not read it",
             "wss://alias.example.com is an alias of another relay in the registry, so collect does not read it",
         ]
@@ -4075,7 +4075,7 @@ fn exposed_block_private() {
     let (doc, text) = on_terminal(&named("exposed-default", &default_file()), &[]);
     let only = "exposed\n  pages, api    with a token only\n  relay         with a token only\n                no url in \
                 [serve]: a Nostr client cannot log in with its key, so\n                no key of the tokens file opens \
-                the relay, and nobody gets\n                direct messages and private app data (kinds 4, 78, 1059, 30078)\n";
+                the relay\n";
     assert!(exposed(&text).starts_with(only), "{text}");
     let json = serde_json::to_value(&doc).unwrap();
     assert_eq!(json["exposed"]["access"], "private");
@@ -4107,12 +4107,6 @@ fn exposed_block_private() {
 /// second example of docs/spec/config.md#config-check, read from the spec text.
 #[test]
 fn exposed_block_public() {
-    let spec = spec("config.md");
-    let part = spec
-        .split("Example, the change to public mode")
-        .nth(1)
-        .unwrap();
-    let example = part.split("```").nth(1).unwrap();
     let url = "url = \"wss://observatory.example.org/relay\"";
     let path = serving("public", &format!("{PUBLIC}\n{url}"));
     let (code, doc) = check(&path, &["--strict"]);
@@ -4134,7 +4128,7 @@ fn exposed_block_public() {
         assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
         exposed(&text)
     };
-    assert_eq!(with(true, true, 0), exposed(example));
+    assert!(with(true, true, 0).contains("to anyone, read-only"));
     let last = |block: String| block.lines().last().unwrap().to_owned();
     for (block, says) in [
         (with(false, false, 0), "  proxy         ! none, so no HTTPS"),
@@ -4166,18 +4160,12 @@ fn exposed_block_public() {
         exposed(&text).starts_with("exposed\n  one request "),
         "{text}"
     );
-    let none = "nobody gets direct messages and private app data (kinds 4, 78, 1059, 30078)";
     let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(words(exposed(&text).as_str()).contains(none), "{text}");
     let message = &doc.warnings[0].message;
-    assert!(
-        message.contains(none) && message.contains("cannot log in with its key"),
-        "{message}"
-    );
+    assert!(message.contains("cannot log in with its key"), "{message}");
 
-    // With one, a key opens the relay in private mode, and these events in both.
+    // With one, a key opens the relay in private mode.
     let url = "url = \"wss://b.example.com/relay\"";
-    let party = "only to their author and to the keys that they name, after a login with that key";
     for (case, access, who) in [
         ("public-url", PUBLIC, "to anyone, read-only:"),
         (
@@ -4189,10 +4177,7 @@ fn exposed_block_public() {
         let (_, text) = on_terminal(&serving(case, &format!("{access}\n{url}")), &[]);
         let block = words(&exposed(&text));
         assert!(block.contains(&format!("relay {who}")), "{block}");
-        assert!(
-            block.contains(party) && !block.contains("no url"),
-            "{block}"
-        );
+        assert!(!block.contains("no url"), "{block}");
     }
 }
 

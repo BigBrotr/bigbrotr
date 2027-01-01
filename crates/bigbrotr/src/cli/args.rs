@@ -484,7 +484,7 @@ pub(crate) struct UpgradeArgs {
     pub(crate) confirm: Option<String>,
 }
 
-/// `rebuild <table> [--drop-removed [--confirm=<table>] [--dry-run]]` (docs/spec/cli.md#rebuild).
+/// `rebuild <table>`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct RebuildArgs {
     /// A locator: id_index, tags, by_time or by_author

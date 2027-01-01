@@ -813,7 +813,7 @@ mod tests {
     use super::*;
 
     // Property: the free space at a size leaves the tables of a run where they are, because `keep` does not count them: with
-    // 100 GB free and 60 GB of `events`, a size of 80 GB is reached 20 GB later, whatever `month_events` holds. Source of
+    // 100 GB free and 60 GB of `events`, a size of 80 GB is reached 20 GB later, whatever `rank_follows` holds. Source of
     // truth: the bytes of a disk, by hand.
     #[test]
     fn the_free_space_at_a_size_counts_what_stays() {
@@ -830,7 +830,7 @@ mod tests {
             free: 100 * GB,
             total: 200 * GB,
         };
-        let parts = [part("events", 60 * GB), part("month_events", 30 * GB)];
+        let parts = [part("events", 60 * GB), part("rank_follows", 30 * GB)];
         assert_eq!(free_at(80 * GB, volume, &parts), 80 * GB);
     }
 }

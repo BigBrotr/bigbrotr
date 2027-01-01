@@ -2788,7 +2788,7 @@ fn a_record_of_one_relay() {
     for line in [
         "\nregistry  0 relays · 1 candidate waiting · 0 expired · 1 alias\n",
         "· no check yet\n                      no round has ended yet · ",
-        "\nblocked   0 relays\n",
+        "\nexcluded  0 relays\n",
         "\ncanary    pool of 9\n",
     ] {
         assert!(text.contains(line), "{line:?}: {text}");

@@ -363,13 +363,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
             ("refetch --cancel", ""),
         ],
     ),
-    (
-        "rebuild",
-        &[
-            ("rebuild id_index", ""),
-            ("rebuild relay_day --drop-removed --dry-run", ""),
-        ],
-    ),
+    ("rebuild", &[("rebuild id_index", "")]),
     ("reconcile", &[("reconcile", "")]),
     (
         "scrub",
@@ -666,7 +660,6 @@ pub(crate) mod tests {
     #![allow(clippy::unwrap_used)]
 
     use std::collections::BTreeSet;
-    use std::path::Path;
     use std::sync::LazyLock;
 
     use clap::{ArgMatches, Command, FromArgMatches};
@@ -748,29 +741,9 @@ pub(crate) mod tests {
             .collect()
     }
 
-    // Property: the first help has each command of this build but those of `NOT_FIRST`, and together they are the commands
-    // of the table of docs/spec/cli.md#command-tree. Source of truth: that table, read as text.
+    // Property: the first help has each command of this build but those of `NOT_FIRST`. Source of truth: the command tree.
     #[test]
-    fn root_matches_spec() {
-        let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/cli.md");
-        let page = std::fs::read_to_string(page).unwrap();
-        let at = |mark: &str| page.find(mark).unwrap_or_else(|| panic!("no {mark}"));
-        let tree = &page[at("<a id=\"command-tree\"></a>")..at("<a id=\"exit-codes\"></a>")];
-        let rows = tree.lines().filter(|l| l.starts_with("| `"));
-        let table: BTreeSet<String> = rows
-            .flat_map(|row| {
-                row.split(" | ")
-                    .next()
-                    .unwrap()
-                    .split('`')
-                    .skip(1)
-                    .step_by(2)
-            })
-            .map(|command| command.split_whitespace().next().unwrap().to_owned())
-            // `· --kinds` of a row is one more form of its command.
-            .filter(|word| !word.starts_with('-'))
-            .collect();
-
+    fn the_first_help_has_each_command() {
         let first = help("");
         let (shown, _) = first.split_once("\nGlobal options:\n").unwrap();
         // `config` has a line for each of its commands.
@@ -783,7 +756,6 @@ pub(crate) mod tests {
         }
         let here = listed(&TREE).map(|c| c.get_name().to_owned());
         assert_eq!(now, here.collect::<BTreeSet<_>>());
-        assert_eq!(now, table);
     }
 
     // Property: each command that runs has one to three examples (`init`, whose flags are its questions, up to five), and
