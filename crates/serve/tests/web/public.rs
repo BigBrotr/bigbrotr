@@ -68,6 +68,10 @@ async fn every_read_without_a_token() {
     for event in [&note, &list] {
         targets.push(format!("/events/{event}"));
         targets.push(format!("/v1/events/{event}"));
+        for of in ["", "/relays"] {
+            targets.push(format!("/event/{event}{of}"));
+            targets.push(format!("/v1/event/{event}{of}"));
+        }
     }
     targets.push(format!("/v1/events/{note}/relays"));
     targets.push(format!("/v1/events?ids={note}"));

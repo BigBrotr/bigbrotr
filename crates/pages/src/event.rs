@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use bigbrotr_core::nip19::{self, Input, short};
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Date;
+use bigbrotr_core::url::HIDDEN_PATH;
 use bigbrotr_core::{EventId, Kind, PubKey, visible_json};
+use schemars::JsonSchema;
 use serde::{Serialize, Serializer};
 
 use crate::list::List;
@@ -25,21 +27,22 @@ const INLINE: u64 = 16 * 1024;
 
 /// The answer of `/v1/event/ID`. `null` is "no data", or a field that this kind does not have; an empty list is "none".
 /// Times of this installation end in `_ms` (Unix milliseconds); those that an author wrote are Unix seconds.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Event {
     /// When this was true.
     pub as_of: u64,
     pub event: Signed,
     /// Of the signed JSON, in bytes.
     pub size: u64,
-    /// Of the content, also when it is not kept.
-    pub characters: u64,
+    /// Of the content.
+    pub characters: Option<u64>,
     /// Since when the content is not kept here.
     pub content_removed: Option<Removed>,
     /// The names that the pubkeys of this answer give themselves (kind 0).
     pub names: BTreeMap<String, String>,
     /// The state on each relay, always in the same order; the JSON has the number of each state.
     #[serde(serialize_with = "numbers")]
+    #[schemars(with = "Option<BTreeMap<State, u64>>")]
     pub copies: Option<Vec<State>>,
     /// The relays that have it or had it. Each relay with its state: `/v1/event/ID/relays`.
     pub relays: Option<List<OnRelay>>,
@@ -64,7 +67,7 @@ pub struct Event {
 }
 
 /// The fields of NIP-01. `content` is `null` when it is not kept here.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Signed {
     pub id: String,
     pub pubkey: String,
@@ -75,14 +78,14 @@ pub struct Signed {
     pub sig: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Removed {
     pub at: u64,
     /// So long this installation keeps the content of the kind.
     pub kept_days: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
     Found,
@@ -95,14 +98,14 @@ pub enum State {
 }
 
 /// The event on one relay.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct OnRelay {
     pub relay: String,
     pub state: State,
     pub first_seen_ms: Option<i64>,
     pub last_seen_ms: Option<i64>,
     /// For each of the last days whether it was found; `null` for a day without a check.
-    pub days: Vec<Option<bool>>,
+    pub days: Option<Vec<Option<bool>>>,
     /// The author's relay list names the relay for writing.
     pub in_relay_list: bool,
     /// How many versions it has sent.
@@ -112,19 +115,19 @@ pub struct OnRelay {
     /// When the relay had the request to delete the event.
     pub deletion_request_ms: Option<i64>,
     /// Every event that the relay has now is newer.
-    pub older_than_all: bool,
+    pub older_than_all: Option<bool>,
     /// The first check that found it, and the ones that changed its state since.
     pub checks: Vec<Check>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Check {
     pub at_ms: i64,
     pub method: Method,
     pub found: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Method {
     /// The relay sent it as it came.
@@ -135,23 +138,26 @@ pub enum Method {
     Ids,
     /// Asked for this id.
     Id,
+    /// Another record said so, and was brought in here.
+    Import,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Seen {
     pub relay: String,
     pub at_ms: i64,
 }
 
 /// The relays that the author's list (kind 10002) names for writing.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct RelayList {
     pub relays: u64,
     pub found_on: u64,
 }
 
-/// A deletion request (kind 5) of the author that names this event.
-#[derive(Clone, Debug, Serialize)]
+/// A deletion request (kind 5) of the author that names this event, or one for all that the author wrote until then
+/// (kind 62).
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Request {
     pub id: String,
     pub created_at: u64,
@@ -159,7 +165,7 @@ pub struct Request {
     pub found_on: u64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Citations {
     pub events: u64,
     pub pubkeys: u64,
@@ -171,13 +177,13 @@ pub struct Citations {
     pub days: Vec<Option<u64>>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct KindCount {
     pub kind: u16,
     pub events: u64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Reply {
     pub depth: usize,
     pub id: String,
@@ -185,7 +191,7 @@ pub struct Reply {
     pub event: Option<Written>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Written {
     pub pubkey: String,
     pub created_at: u64,
@@ -193,7 +199,7 @@ pub struct Written {
     pub text: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Follow {
     pub pubkey: String,
     /// The relay that the tag names.
@@ -202,17 +208,17 @@ pub struct Follow {
     pub follows_back: Option<bool>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Version {
     pub id: String,
     pub created_at: u64,
     pub found_on: u64,
-    pub characters: u64,
+    pub characters: Option<u64>,
     pub tags: u64,
 }
 
 /// How the versions of an event came, by month.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Growth {
     /// The first day of the first month, in days since 1970-01-01.
     pub first_day: i64,
@@ -235,7 +241,7 @@ fn numbers<S: Serializer>(copies: &Option<Vec<State>>, out: S) -> Result<S::Ok, 
     numbers.serialize(out)
 }
 
-const ALL: [State; 6] = [
+pub const ALL: [State; 6] = [
     State::Found,
     State::IdOnly,
     State::OlderVersion,
@@ -245,6 +251,18 @@ const ALL: [State; 6] = [
 ];
 
 impl State {
+    /// As in the JSON and in `?state=`.
+    pub fn name(self) -> &'static str {
+        match self {
+            State::Found => "found",
+            State::IdOnly => "id_only",
+            State::OlderVersion => "older_version",
+            State::NoLongerFound => "no_longer_found",
+            State::NotFound => "not_found",
+            State::NotChecked => "not_checked",
+        }
+    }
+
     fn sign(self) -> Sign {
         match self {
             State::Found => Sign::Yes,
@@ -268,7 +286,7 @@ pub fn page(e: &Event) -> Page {
         State::NoLongerFound,
     ];
     let is_few = e.copies.is_some() && many(&has_it) <= FEW;
-    let is_long = e.event.content.is_some() && e.characters > u64::try_from(LONG).unwrap_or(0);
+    let is_long = e.characters > u64::try_from(LONG).ok();
 
     let (mut main, mut beside) = (content(e), vec![Part::Facts(facts(e))]);
     let mut halves = Vec::new();
@@ -337,8 +355,12 @@ fn pubkey(e: &Event, key: &str) -> Bit {
 
 /// A relay by its address: a name can be the same for many, and a relay can take any.
 fn relay(url: &str) -> Bit {
-    let address = url.strip_prefix("wss://").unwrap_or(url);
-    text(address).to(Place::Relay(url.to_owned()))
+    let address = text(url.strip_prefix("wss://").unwrap_or(url));
+    // who may not see the whole address has no page of the relay
+    if url.ends_with(HIDDEN_PATH) {
+        return address;
+    }
+    address.to(Place::Relay(url.to_owned()))
 }
 
 fn event(id: &str) -> Bit {
@@ -477,33 +499,33 @@ fn content(e: &Event) -> Vec<Part> {
 
 fn field(e: &Event, copies: &[State], small: bool) -> Where {
     let has_versions = Kind(e.event.kind).has_versions();
-    let list = |state: &str| Some(copies_in(e, state));
+    let list = |state| Some(copies_in(e, state));
     let found = if has_versions {
         "this version"
     } else {
         "found"
     };
     let part = if has_versions {
-        ("an older version", "older_version")
+        ("an older version", State::OlderVersion)
     } else {
-        ("id only", "id_only")
+        ("id only", State::IdOnly)
     };
     Where {
         relays: copies.iter().map(|state| state.sign()).collect(),
         key: vec![
-            (Sign::Yes, found, list("found")),
+            (Sign::Yes, found, list(State::Found)),
             (Sign::Part, part.0, list(part.1)),
-            (Sign::Was, "no longer found", list("no_longer_found")),
-            (Sign::No, "not found", list("not_found")),
-            (Sign::Unknown, "not checked", list("not_checked")),
+            (Sign::Was, "no longer found", list(State::NoLongerFound)),
+            (Sign::No, "not found", list(State::NotFound)),
+            (Sign::Unknown, "not checked", list(State::NotChecked)),
         ],
         small,
     }
 }
 
 /// The relays on which the event has this state.
-fn copies_in(e: &Event, state: &str) -> To {
-    To::from(Place::Copies(e.event.id.clone())).with("state", state)
+fn copies_in(e: &Event, state: State) -> To {
+    To::from(Place::Copies(e.event.id.clone())).with("state", state.name())
 }
 
 fn facts(e: &Event) -> Vec<Fact> {
@@ -589,19 +611,22 @@ fn facts(e: &Event) -> Vec<Fact> {
             .map_or(String::new(), |day| format!("since {}", say::day(day)));
         facts.push(Fact::new("Versions", say::count(versions.total)).more(quiet(since)));
     }
-    let characters = say::many(e.characters, "character", "characters");
+    let characters = e
+        .characters
+        .map_or_else(no_data, |n| quiet(say::many(n, "character", "characters")));
     if let Some(at) = e
         .content_removed
         .as_ref()
         .and_then(|removed| say::date(removed.at))
     {
         facts.push(
-            Fact::new("Text", characters).more(quiet(format!("not kept since {}", say::day(at)))),
+            Fact::new("Text", vec![characters])
+                .more(quiet(format!("not kept since {}", say::day(at)))),
         );
     } else if e.size > INLINE {
         let more = match e.relays_with_lower_limit {
             Some(n @ 1..) => quiet(format!("{} with a lower limit", relays(n))).into(),
-            _ if e.characters > 0 => quiet(characters).into(),
+            _ if e.characters > Some(0) => characters.into(),
             _ => vec![],
         };
         facts.push(Fact::new("Size", say::size(e.size)).more(more));
@@ -652,6 +677,85 @@ fn after(e: &Event, at_ms: i64) -> String {
 }
 
 fn relays(e: &Event, copies: &[OnRelay]) -> Vec<Part> {
+    let mut parts = vec![Part::Table(on_relays(e, copies))];
+    let states = e.copies.iter().flatten();
+    let number = |wanted: State| whole(states.clone().filter(|state| **state == wanted).count());
+    let way =
+        |words: &str, n, to: To| (n > 0).then(|| text(format!("{words} {}", say::count(n))).to(to));
+    let all = Place::Copies(e.event.id.clone()).into();
+    let ways = [
+        way(
+            "All",
+            number(State::Found) + number(State::OlderVersion),
+            all,
+        ),
+        way(
+            "Not found on",
+            number(State::NotFound),
+            copies_in(e, State::NotFound),
+        ),
+        way(
+            "Not checked on",
+            number(State::NotChecked),
+            copies_in(e, State::NotChecked),
+        ),
+    ];
+    let ways: Line = ways.into_iter().flatten().collect();
+    if !ways.is_empty() {
+        parts.push(Part::Ways(ways));
+    }
+    parts
+}
+
+/// The page of all its relays, or of those with one state.
+pub fn all_relays(e: &Event, state: Option<State>) -> Page {
+    let here = match state {
+        Some(state) => copies_in(e, state),
+        None => Place::Copies(e.event.id.clone()).into(),
+    };
+    let tabs = e.copies.iter().map(|copies| {
+        let tab = |(_, words, to): (Sign, &str, Option<To>)| {
+            let to = to?;
+            let wanted = to.choices.first().map(|(_, state)| state.as_str());
+            let n = copies
+                .iter()
+                .filter(|one| Some(one.name()) == wanted)
+                .count();
+            let name = text(say::capital(words));
+            if to == here {
+                return Some((name, whole(n)));
+            }
+            (n > 0).then(|| (name.to(to), whole(n)))
+        };
+        let key = field(e, copies, true).key;
+        Part::Tabs(key.into_iter().filter_map(tab).collect())
+    });
+    let table = e.relays.as_ref().map(|list| {
+        let next = list
+            .next
+            .clone()
+            .map(|next| here.clone().with("after", next));
+        on_relays(e, &list.rows).pages(list.first(), list.total, next)
+    });
+    let table = table.map_or_else(|| Part::Line(vec![no_data()]), Part::Table);
+    let section = Section::new(
+        "relays",
+        "Relays",
+        tabs.into_iter().chain([table]).collect(),
+    );
+    Page {
+        to: here,
+        title: title(e),
+        about: about(e),
+        as_of: None,
+        rows: vec![vec![Section {
+            list: "relays",
+            ..section
+        }]],
+    }
+}
+
+fn on_relays(e: &Event, copies: &[OnRelay]) -> Table {
     let now = e.as_of;
     let is_asked_to_go = e
         .deletion_requests
@@ -674,7 +778,7 @@ fn relays(e: &Event, copies: &[OnRelay]) -> Vec<Part> {
         let time = |ms: Option<i64>, words: fn(u64, u64) -> String| {
             ms.map_or(String::new(), |ms| words(seconds(ms), now))
         };
-        let days = copy.days.iter().map(|day| match day {
+        let days = copy.days.iter().flatten().map(|day| match day {
             Some(true) => Sign::Yes,
             Some(false) => Sign::No,
             None => Sign::Unknown,
@@ -689,11 +793,19 @@ fn relays(e: &Event, copies: &[OnRelay]) -> Vec<Part> {
             sign(copy.state.sign(), word).into(),
             time(copy.first_seen_ms, say::second).into(),
             time(copy.last_seen_ms, say::near).into(),
+            time(
+                copy.checks
+                    .last()
+                    .filter(|_| copy.state == State::NotFound)
+                    .map(|one| one.at_ms),
+                say::near,
+            )
+            .into(),
             Cell::Signs(days.collect()),
             copy.versions.map_or(String::new(), say::count).into(),
             if copy.in_relay_list { "yes" } else { "" }.into(),
             request.into(),
-            if copy.older_than_all {
+            if copy.older_than_all == Some(true) {
                 "older than all that the relay has"
             } else {
                 ""
@@ -710,6 +822,7 @@ fn relays(e: &Event, copies: &[OnRelay]) -> Vec<Part> {
         Column::new("Copy", Role::Main),
         Column::new("First seen", Role::Side).ordered(Order::Up),
         Column::new("Last seen", Role::Side),
+        Column::new("Last checked", Role::Side),
         Column::new("By day", Role::Days),
         Column::number("Versions", Role::Less),
         Column::new("In the relay list", Role::Less),
@@ -717,37 +830,7 @@ fn relays(e: &Event, copies: &[OnRelay]) -> Vec<Part> {
         Column::new("What else is known", Role::Text),
         Column::new("", Role::Fold),
     ];
-    let mut parts = vec![Part::Table(Table::new(
-        columns,
-        copies.iter().map(row).collect(),
-    ))];
-    let states = e.copies.iter().flatten();
-    let number = |wanted: State| whole(states.clone().filter(|state| **state == wanted).count());
-    let way =
-        |words: &str, n, to: To| (n > 0).then(|| text(format!("{words} {}", say::count(n))).to(to));
-    let all = Place::Copies(e.event.id.clone()).into();
-    let ways = [
-        way(
-            "All",
-            number(State::Found) + number(State::OlderVersion),
-            all,
-        ),
-        way(
-            "Not found on",
-            number(State::NotFound),
-            copies_in(e, "not_found"),
-        ),
-        way(
-            "Not checked on",
-            number(State::NotChecked),
-            copies_in(e, "not_checked"),
-        ),
-    ];
-    let ways: Line = ways.into_iter().flatten().collect();
-    if !ways.is_empty() {
-        parts.push(Part::Ways(ways));
-    }
-    parts
+    Table::new(columns, copies.iter().map(row).collect())
 }
 
 /// One check of a copy: how it was asked, and what came.
@@ -760,6 +843,8 @@ fn check(e: &Event, check: &Check) -> Line {
         (Method::Ids, false) => "Not in the list of ids (NIP-77)".to_owned(),
         (Method::Id, true) => "Found by its id".to_owned(),
         (Method::Id, false) => "Not found by its id".to_owned(),
+        (Method::Import, true) => "Found, by an import".to_owned(),
+        (Method::Import, false) => "Not found, by an import".to_owned(),
     };
     vec![
         quiet(format!("{} ", say::minute(seconds(check.at_ms), e.as_of))),
@@ -872,7 +957,7 @@ fn follows(e: &Event) -> Option<Section> {
         };
         vec![
             pubkey(e, &follow.pubkey).into(),
-            say::count(whole(i) + 1).into(),
+            say::count(whole(i) + follows.first()).into(),
             follow
                 .relay
                 .as_deref()
@@ -893,7 +978,7 @@ fn follows(e: &Event) -> Option<Section> {
         Column::number("Follows back", Role::Side),
     ];
     let table = Table::new(columns, follows.rows.iter().enumerate().map(row).collect());
-    let table = table.pages(1, follows.total, next(e, follows));
+    let table = table.pages(follows.first(), follows.total, next(e, follows));
     let section = Section::of("follows", "Follows", "follows", Some(follows), |_| {
         vec![Part::Table(table)]
     });
@@ -926,9 +1011,10 @@ fn versions(e: &Event) -> Option<Section> {
                 let written = text(say::minute(version.created_at, e.as_of));
                 let is_this = version.id == e.event.id;
                 // against the one before, which stands in the next row
-                let change = |of: fn(&Version) -> u64| {
-                    let before = versions.rows.get(i + 1).map(of);
-                    before.map_or(String::new(), |before| say::change(of(version), before))
+                let change = |of: fn(&Version) -> Option<u64>| {
+                    let before = versions.rows.get(i + 1).and_then(of);
+                    let both = of(version).zip(before);
+                    both.map_or(String::new(), |(now, before)| say::change(now, before))
                 };
                 vec![
                     if is_this {
@@ -942,10 +1028,13 @@ fn versions(e: &Event) -> Option<Section> {
                         n => say::many(n, "relay", "relays"),
                     }
                     .into(),
-                    say::count(version.characters).into(),
+                    version
+                        .characters
+                        .map_or_else(no_data, |n| text(say::count(n)))
+                        .into(),
                     change(|v| v.characters).into(),
                     say::count(version.tags).into(),
-                    change(|v| v.tags).into(),
+                    change(|v| Some(v.tags)).into(),
                 ]
             };
             let columns = vec![
@@ -958,7 +1047,7 @@ fn versions(e: &Event) -> Option<Section> {
             ];
             let table = Table::new(columns, versions.rows.iter().enumerate().map(row).collect());
             vec![Part::Table(table.pages(
-                1,
+                versions.first(),
                 versions.total,
                 next(e, versions),
             ))]

@@ -3,6 +3,7 @@
 //! and the OpenAPI document (docs/spec/api.md#openapi) read the same words, so no route is served without its
 //! description.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
@@ -11,6 +12,7 @@ use axum::http::StatusCode;
 use axum::middleware::from_fn;
 use axum::routing::{MethodFilter, MethodRouter, get, on};
 use bigbrotr_core::doc::{IndexRoute, RouteAccess};
+use serde_json::Value;
 use utoipa::openapi::RefOr;
 use utoipa::openapi::path::{HttpMethod, Paths};
 
@@ -18,6 +20,7 @@ use super::caller::{App, Unread, ops_only};
 use super::document::Text;
 use super::openapi;
 use super::problem::Problem;
+use crate::place::{self, Served};
 
 /// The pages of the web interface. A page is `ops` exactly when the route of its document is.
 #[derive(Default)]
@@ -74,6 +77,8 @@ pub struct Routes {
     mounted: Pages,
     paths: Paths,
     listed: Vec<IndexRoute>,
+    /// The schema of the answer of each place, by its name.
+    answers: BTreeMap<&'static str, Value>,
 }
 
 /// The routes of `/v1` as its index lists them, in each request; none without the surface `api`.
@@ -117,6 +122,25 @@ impl Routes {
         T: 'static,
     {
         self.mount(path, handler, RouteAccess::Ops)
+    }
+
+    /// The data of the place `P`, at its address behind `/v1`.
+    #[must_use]
+    pub(crate) fn place<P: Served>(mut self) -> Routes {
+        let path = format!("/v1{}", P::PATH);
+        let access = RouteAccess::Public;
+        self.mounted = self.mounted.public(&path, get(place::data::<P>));
+        self.listed.push(IndexRoute {
+            method: "GET".to_owned(),
+            path: path.clone(),
+            document: P::NAME.to_owned(),
+            access,
+        });
+        let operation = openapi::placed(openapi::place::<P>(), &HttpMethod::Get, &path, access);
+        self.paths
+            .add_path_operation(path, vec![HttpMethod::Get], operation);
+        self.answers.insert(P::NAME, place::schema::<P>());
+        self
     }
 
     /// `Pages::marks`, of the API.
@@ -172,12 +196,12 @@ impl Routes {
 
     /// What `/openapi.json` serves.
     pub fn openapi(self) -> String {
-        openapi::text(self.paths)
+        openapi::text(self.paths, self.answers)
     }
 
     /// The router of the routes, and `/openapi.json` with what they say of themselves.
     pub(super) fn into_router(self) -> Router<Arc<App>> {
-        let text: Arc<str> = openapi::text(self.paths).into();
+        let text: Arc<str> = openapi::text(self.paths, self.answers).into();
         self.mounted
             .public("/openapi.json", get(async |_: Unread| Text(text)))
             .into_router()

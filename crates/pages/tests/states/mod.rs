@@ -95,12 +95,12 @@ fn copy(relay: &str, state: State, first: u64, last: u64, in_relay_list: bool) -
         state,
         first_seen_ms: Some(ms(first)),
         last_seen_ms: Some(ms(last)),
-        days: days.collect(),
+        days: Some(days.collect()),
         in_relay_list,
         versions: None,
         versions_behind: None,
         deletion_request_ms: None,
-        older_than_all: false,
+        older_than_all: Some(false),
         checks: checks.into_iter().flatten().collect(),
     }
 }
@@ -117,7 +117,7 @@ pub(crate) fn plain(name: &str, kind: u16, created_at: u64, content: &str) -> Ev
     Event {
         as_of: NOW,
         size: 300 + u64::try_from(content.len()).unwrap(),
-        characters: u64::try_from(content.chars().count()).unwrap(),
+        characters: u64::try_from(content.chars().count()).ok(),
         content_removed: None,
         names: BTreeMap::from([(author.clone(), name.to_owned())]),
         event: Signed {
@@ -430,7 +430,7 @@ pub(crate) fn list() -> Event {
         },
         created_at: at - i * 2 * DAY,
         found_on: 220 / (1 + i * i),
-        characters: 0,
+        characters: Some(0),
         tags,
     };
     let newest = (0..)
@@ -461,7 +461,7 @@ pub(crate) fn list() -> Event {
         .zip([806, 790, 188])
     {
         copy.versions = Some(versions);
-        copy.days.clear();
+        copy.days = None;
         copy.checks.clear();
     }
     e.event
@@ -516,8 +516,8 @@ pub(crate) fn long() -> Event {
     };
     e.versions = whole(vec![
         version(e.event.id.clone(), at, 61, e.characters),
-        version(hex("v2"), 1_793_689_920, 9, e.characters + 88),
-        version(hex("v1"), 1_772_446_500, 0, 11_085),
+        version(hex("v2"), 1_793_689_920, 9, e.characters.map(|n| n + 88)),
+        version(hex("v1"), 1_772_446_500, 0, Some(11_085)),
     ]);
     e.versions_since = Some(1_772_446_500);
     e
@@ -539,7 +539,7 @@ pub(crate) fn encrypted() -> Event {
         copy("ninefold", State::Found, at + 1, NOW, true),
         copy("tidewater", State::Found, at + 3, NOW, false),
     ];
-    relays.iter_mut().for_each(|copy| copy.days.clear());
+    relays.iter_mut().for_each(|copy| copy.days = None);
     e.relays = whole(relays);
     e.last_seen = Some(Seen {
         relay: url("tidewater"),
@@ -556,7 +556,7 @@ pub(crate) fn without_text() -> Event {
     let at = 1_715_444_429;
     let mut e = plain("Yara Sundell", 1, at, "");
     e.event.content = None;
-    e.characters = 212;
+    e.characters = Some(212);
     e.content_removed = Some(Removed {
         at: 1_778_457_600,
         kept_days: 730,
@@ -608,7 +608,7 @@ pub(crate) fn deletion() -> Event {
     ]));
     let gone = |relay, last, request: Option<u64>| OnRelay {
         deletion_request_ms: request.map(ms),
-        older_than_all: request.is_none(),
+        older_than_all: Some(request.is_none()),
         ..copy(relay, State::NoLongerFound, at + 2, last, false)
     };
     let mut relays = vec![
@@ -621,7 +621,7 @@ pub(crate) fn deletion() -> Event {
         gone("velvetmill", 1_796_234_520, Some(1_796_234_580)),
         gone("ashbridge", 1_796_233_800, Some(1_796_234_700)),
     ];
-    relays.iter_mut().for_each(|copy| copy.days.clear());
+    relays.iter_mut().for_each(|copy| copy.days = None);
     e.relays = whole(relays);
     e
 }
@@ -641,7 +641,7 @@ pub(crate) fn nowhere() -> Event {
         (State::NotFound, 1_081),
     ]));
     let gone = |relay, last| OnRelay {
-        days: vec![],
+        days: None,
         ..copy(relay, State::NoLongerFound, at + 1, last, false)
     };
     e.relays = whole(vec![

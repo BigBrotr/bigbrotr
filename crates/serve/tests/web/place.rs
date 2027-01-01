@@ -1,0 +1,139 @@
+//! The places of `bigbrotr-pages` over HTTP: a page and its data are one answer.
+
+use bigbrotr_store::testkit::TempDb;
+use serde_json::{Value, json};
+
+use crate::common::{READ, asked, get};
+use crate::public::open;
+use crate::recorded::AUTHOR;
+use crate::story::{NOTE, WRITTEN, id, story};
+
+/// The `href` of each link and the address of each file of `page`, those of other sites left out.
+fn addresses(page: &str) -> Vec<String> {
+    let of = |name: &str| -> Vec<String> {
+        let parts = page.split(name).skip(1);
+        let values = parts.filter_map(|part| part.split('"').next());
+        values.map(|value| value.replace("&amp;", "&")).collect()
+    };
+    let all: Vec<String> = [of(" href=\""), of(" src=\"")].concat();
+    let here = |address: &String| address.starts_with('/') && !address.starts_with("//");
+    all.into_iter().filter(here).collect()
+}
+
+// Property: the page of an event, its JSON, its list as a file and the event alone say the same: each relay of the list
+// stands on the page of the relays with its state, and the numbers of the states are those of the rows. What the reader asks
+// wrong is refused with the words that are right. Source of truth: the copies that `story` writes for its note.
+#[tokio::test]
+async fn an_event_is_one_answer() {
+    let db: TempDb = story("mara", "a <b>text</b>").await;
+    let addr = open(&db).await;
+    let note = id(NOTE);
+
+    let doc = asked(addr, &format!("/v1/event/{note}"), READ).await.ok();
+    let found = ["wss://r1.example", "wss://r2.example", "wss://r3.example"];
+    assert_eq!(
+        (
+            &doc["copies"]["found"],
+            &doc["copies"]["id_only"],
+            &doc["relays"]["total"]
+        ),
+        (&json!(3), &json!(1), &json!(4)),
+        "{doc}"
+    );
+    let page = get(addr, &format!("/event/{note}")).await;
+    assert_eq!(page.status, 200, "{}", page.text());
+    assert!(
+        page.text().contains("Ran the numbers again."),
+        "{}",
+        page.text()
+    );
+
+    let every = get(addr, &format!("/v1/event/{note}/relays")).await.ok();
+    let rows = every["relays"]["rows"].as_array().unwrap();
+    let states = every["copies"].as_object().unwrap();
+    assert!(rows.len() > 4, "{every}");
+    for (state, n) in states {
+        let of = rows.iter().filter(|row| row["state"] == **state).count();
+        assert_eq!(json!(of), *n, "{state}");
+        let list = format!("/event/{note}/relays?state={state}");
+        let page = get(addr, &list).await;
+        for row in rows.iter().filter(|row| row["state"] == **state) {
+            let relay = row["relay"].as_str().unwrap();
+            let host = relay.trim_start_matches("wss://");
+            assert!(page.text().contains(host), "{list}: {relay}");
+        }
+    }
+
+    let list = format!("/v1/event/{note}?list=relays");
+    let alone = get(addr, &list).await.ok();
+    assert_eq!(alone["relays"], doc["relays"]);
+    let file = get(addr, &format!("{list}&format=csv&limit=3")).await;
+    assert_eq!(file.header("content-type"), Some("text/csv; charset=utf-8"));
+    let lines: Vec<&str> = file.text().lines().collect();
+    assert!(lines[0].starts_with("relay,state,"), "{lines:?}");
+    for (line, relay) in lines[1..].iter().zip(found) {
+        assert!(
+            line.starts_with(&format!("\"{relay}\",\"found\""))
+                || line.starts_with(&format!("{relay},found")),
+            "{line}"
+        );
+    }
+    let next = file.header("link").unwrap();
+    let next = next.trim_start_matches('<').split('>').next().unwrap();
+    assert_eq!(get(addr, next).await.text().lines().count(), 2, "{next}");
+
+    let signed = get(addr, &format!("/v1/event/{note}?format=signed"))
+        .await
+        .ok();
+    let names: Vec<&String> = signed.as_object().unwrap().keys().collect();
+    assert_eq!(names.len(), 7, "{names:?}");
+    assert_eq!(
+        (&signed["id"], &signed["pubkey"]),
+        (&json!(note), &json!(AUTHOR))
+    );
+
+    for (wrong, field, says) in [
+        ("?list=relay", "list", "the lists are relays, "),
+        ("?format=csv", "format", "name it with list="),
+        ("?state=found", "state", "no such parameter"),
+        ("?after=5", "after", "no `next` of a list"),
+        ("/relays?state=gone", "state", "not one of found, "),
+    ] {
+        let refused = get(addr, &format!("/v1/event/{note}{wrong}")).await;
+        let errors: Value = refused.json()["errors"].clone();
+        assert_eq!(
+            (refused.status, &errors[0]["field"]),
+            (400, &json!(field)),
+            "{errors}"
+        );
+        assert!(errors.to_string().contains(says), "{errors}");
+    }
+    let unknown = get(addr, &format!("/event/{}", "ab".repeat(32))).await;
+    assert_eq!(unknown.status, 404);
+}
+
+// Property: each link and each file of a page of an event leads somewhere, and no text of an author is markup. Source of
+// truth: the answers of the serve that gave the page.
+#[tokio::test]
+async fn each_link_of_an_event_leads_somewhere() {
+    let db = story("mara", "a <b>text</b>").await;
+    let addr = open(&db).await;
+    let mut all = Vec::new();
+    for event in [NOTE, WRITTEN] {
+        for of in ["", "/relays"] {
+            let page = get(addr, &format!("/event/{}{of}", id(event))).await;
+            assert!(!page.text().contains("<b>text"), "{}", page.text());
+            all.extend(addresses(page.text()));
+        }
+    }
+    all.sort();
+    all.dedup();
+    assert!(all.len() > 20, "{all:?}");
+    for address in all {
+        let mut answer = get(addr, address.split('#').next().unwrap()).await;
+        if let Some(to) = answer.header("location").map(str::to_owned) {
+            answer = get(addr, &to).await;
+        }
+        assert_eq!(answer.status, 200, "{address}");
+    }
+}

@@ -368,6 +368,7 @@ name = "bigbrotr-pages"
 version = "0.1.0"
 dependencies = [
  "bigbrotr-core",
+ "schemars",
  "serde",
  "serde_json",
 ]
@@ -377,6 +378,7 @@ name = "bigbrotr-query"
 version = "0.1.0"
 dependencies = [
  "bigbrotr-core",
+ "bigbrotr-pages",
  "bigbrotr-store",
  "blake3",
  "clickhouse",

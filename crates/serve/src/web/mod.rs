@@ -48,6 +48,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 
 use crate::http::{OwnPage, Pages};
+use crate::place;
 
 pub(crate) use crawl::tag as robots_tag;
 pub use head::{Context, Share, Visit};
@@ -56,7 +57,7 @@ pub use page::{Page, Place, Reader};
 
 /// The routes of the web interface.
 pub fn pages() -> Pages {
-    base()
+    let pages = base()
         .public(login::PATH, get(login::form).post(login::log_in))
         .public("/logout", post(login::log_out))
         .public(home::PATH, get(home::home))
@@ -72,7 +73,8 @@ pub fn pages() -> Pages {
         .ops(status::PATH, get(status::status))
         .ops(config::PATH, get(config::config))
         .public("/robots.txt", get(crawl::robots))
-        .public("/sitemap.xml", get(crawl::sitemap))
+        .public("/sitemap.xml", get(crawl::sitemap));
+    place::pages(pages)
 }
 
 /// What every serve has, whatever its surfaces: the files of a page, and the meaning of each error.

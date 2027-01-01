@@ -21,7 +21,10 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("bigbrotr-net", &["bigbrotr-core"]),
     ("bigbrotr-pages", &["bigbrotr-core"]),
     ("bigbrotr-store", &["bigbrotr-core"]),
-    ("bigbrotr-query", &["bigbrotr-core", "bigbrotr-store"]),
+    (
+        "bigbrotr-query",
+        &["bigbrotr-core", "bigbrotr-pages", "bigbrotr-store"],
+    ),
     (
         "bigbrotr-census",
         &["bigbrotr-core", "bigbrotr-net", "bigbrotr-store"],

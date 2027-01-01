@@ -46,6 +46,8 @@ async fn self_repeats() {
     let paths = paths.iter().filter(|(_, m)| m["get"].is_object());
     // the link of a resolved identifier is that of its object: `resolve::over_http`
     let paths = paths.filter(|(path, _)| *path != "/v1/resolve");
+    // the answer of a place is its page, whose address is its link
+    let paths = paths.filter(|(path, _)| !path.starts_with("/v1/event/"));
     let (mut linked, mut nexts) = (0, 0);
     for (path, _) in paths {
         let target = filled(path).replace("{sha256}", &sha256);

@@ -246,13 +246,13 @@ async fn stopped_rebuild_is_not_absent() {
             ("the new note", &id(new), Some(Locator::IdIndex)),
             ("the new profile", &profile, Some(Locator::IdIndex)),
         ] {
-            let got = answer(q.event(input, None, ANSWER).await).map(|_| ());
+            let got = answer(q.event_doc(input, None, ANSWER).await).map(|_| ());
             assert_eq!(got, gap(of), "{rebuilt:?}: {name}");
             let got = answer(relays(input).await);
             assert_eq!(got, gap(of), "{rebuilt:?}: the relays of {name}");
         }
         let p = q
-            .event(&id(MISSING), None, ANSWER)
+            .event_doc(&id(MISSING), None, ANSWER)
             .await
             .unwrap_err()
             .problem();
@@ -272,9 +272,12 @@ async fn stopped_rebuild_is_not_absent() {
             assert_eq!(count(&q, json).await, Ok(n), "{rebuilt:?}: {json}");
         }
         for input in [&id(new), &profile] {
-            assert!(q.event(input, None, ANSWER).await.is_ok(), "{rebuilt:?}");
+            assert!(
+                q.event_doc(input, None, ANSWER).await.is_ok(),
+                "{rebuilt:?}"
+            );
         }
-        let err = q.event(&id(MISSING), None, ANSWER).await.unwrap_err();
+        let err = q.event_doc(&id(MISSING), None, ANSWER).await.unwrap_err();
         assert_eq!((err.problem().status, err.exit_code()), (404, 4));
     }
 }
@@ -335,7 +338,7 @@ async fn a_body_that_is_being_stored_is_not_absent() {
     // Each answer that names the late body: whether it says that the body is there.
     let asked = async || {
         [
-            answer(q.event(&id(&late), None, ANSWER).await).map(|_| ()),
+            answer(q.event_doc(&id(&late), None, ANSWER).await).map(|_| ()),
             page(&q, &ids).await.map(|_| ()),
             answer(q.event_of(&short, ANSWER).await).map(|_| ()),
             answer(q.resolve(&late, ANSWER).await).map(|_| ()),
@@ -343,7 +346,7 @@ async fn a_body_that_is_being_stored_is_not_absent() {
         ]
         .map(|got| got.map_err(|(kind, _)| kind))
     };
-    let missing = async || answer(q.event(&id(MISSING), None, ANSWER).await).map(|_| ());
+    let missing = async || answer(q.event_doc(&id(MISSING), None, ANSWER).await).map(|_| ());
     let (waits, none) = (
         |of: &str| Err((of.to_owned(), false)),
         Err(("/docs/problems#not-found".to_owned(), false)),
@@ -597,7 +600,7 @@ async fn rebuild_during_a_request() {
             (Ok(()), 4)
         };
         assert_eq!((got, looks(&db).await), (want, n), "{state}: {gone}");
-        let hit = q.event(&id(new), None, ANSWER).await.unwrap();
+        let hit = q.event_doc(&id(new), None, ANSWER).await.unwrap();
         let is_told = [
             hit.marks.deletion_requested.is_some(),
             hit.references.is_some(),
@@ -608,7 +611,7 @@ async fn rebuild_during_a_request() {
         let of_list = if state.contains("WHEN 1") { 1 } else { 3 };
         assert_eq!(looks(&db).await, 5 + of_list, "{state}: a hit");
         let status = q
-            .event(&id(MISSING), None, ANSWER)
+            .event_doc(&id(MISSING), None, ANSWER)
             .await
             .unwrap_err()
             .problem()

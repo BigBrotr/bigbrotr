@@ -108,16 +108,16 @@ async fn data_routes_equal_query() {
     let q = &query(&db, &db.reader().await).await;
     let one = Input::Hex(event_id(1));
 
-    let doc = q.event(&one, None, ANSWER).await;
+    let doc = q.event_doc(&one, None, ANSWER).await;
     same(addr, &format!("/v1/events/{}", id(1)), doc, &id(1)).await;
     let doc = q
-        .event(&one, Some(1_796_774_400_000 + 7_200_000), ANSWER)
+        .event_doc(&one, Some(1_796_774_400_000 + 7_200_000), ANSWER)
         .await;
     let target = format!("/v1/events/{}?at=2026-12-09T02:00:00Z", id(1));
     same(addr, &target, doc, "\"at_ms\":1796781600000").await;
     let article = format!("30023:{AUTHOR}:a,b");
     let named = bigbrotr_core::nip19::decode(&article).unwrap();
-    let doc = q.event(&named, None, ANSWER).await;
+    let doc = q.event_doc(&named, None, ANSWER).await;
     same(addr, &format!("/v1/events/{article}"), doc, &id(40)).await;
 
     let all = EventRelayFilter::Words(vec![PresenceWord::Unknown, PresenceWord::Served]);
