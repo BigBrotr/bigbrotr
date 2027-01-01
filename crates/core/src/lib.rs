@@ -5,6 +5,7 @@ pub mod clock;
 pub mod csv;
 pub mod doc;
 mod event;
+pub mod keep;
 pub mod kinds;
 pub mod metrics;
 pub mod near;
@@ -52,7 +53,9 @@ impl PubKey {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct Kind(pub u16);
 
 /// Never reused, also after a restore.

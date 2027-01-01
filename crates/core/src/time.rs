@@ -334,12 +334,29 @@ pub fn month(text: &str) -> Result<(u64, u64), String> {
     }
 }
 
-/// A calendar day in UTC.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// A calendar day in UTC; `YYYY-MM-DD` in a document.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(into = "String", try_from = "String")]
 pub struct Date {
     year: i32,
     month: u32,
     day: u32,
+}
+
+impl From<Date> for String {
+    fn from(day: Date) -> String {
+        day.to_string()
+    }
+}
+
+impl TryFrom<String> for Date {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Date, Self::Error> {
+        Date::parse_day(&text).ok_or("no day as YYYY-MM-DD")
+    }
 }
 
 impl Date {

@@ -129,6 +129,111 @@ PARTITION BY toYYYYMM(started_at, 'UTC')
 ORDER BY (relay_url_id, started_at, looks_at)
 SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
+-- The tray: each row of the record passes it first, with the order and the engine of its table, in a partition for each day
+-- that the row was written. The engine says the day, never the writer: so a day is over when its last insert is. A
+-- backup takes what was written on a day from here, and a removal looks here for what was on its way.
+CREATE TABLE IF NOT EXISTS tray_events (
+  kind        UInt16               CODEC(ZSTD(3)),
+  pubkey      FixedString(32)      CODEC(ZSTD(3)),
+  created_at  UInt64               CODEC(Delta, ZSTD(3)),
+  id          FixedString(32)      CODEC(NONE),
+  sig         FixedString(64)      CODEC(ZSTD(1)),
+  tags        Array(Array(String)) CODEC(ZSTD(6)),
+  content     String               CODEC(ZSTD(6)),
+  content_len UInt32               CODEC(ZSTD(3)),
+  insert_day  UInt16               CODEC(ZSTD(3)),
+  import_id   UInt16               CODEC(ZSTD(1)),   -- who wrote the row, 0 for collect. In the key: two who bring one event leave two rows
+  written     UInt16 DEFAULT toUInt16(toDate(now('UTC'))) CODEC(ZSTD(1)),
+  ver         UInt16 MATERIALIZED 65535 - insert_day CODEC(ZSTD(1)),
+  pk4         FixedString(4) MATERIALIZED substring(pubkey, 1, 4) CODEC(ZSTD(3))
+) ENGINE = ReplacingMergeTree(ver)
+PARTITION BY written
+ORDER BY (kind, pk4, pubkey, created_at, id, import_id)
+SETTINGS index_granularity = 256, min_compress_block_size = 16384,
+         fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+CREATE TABLE IF NOT EXISTS tray_copy_changes (
+  created_at UInt64          CODEC(Delta, ZSTD(3)),
+  id         FixedString(32) CODEC(ZSTD(3)),
+  relay_url_id  UInt32       CODEC(Delta, ZSTD(3)),
+  change_number UInt16       CODEC(ZSTD(1)),
+  method     Enum8('live' = 1, 'req' = 2, 'neg' = 3, 'import' = 4) CODEC(ZSTD(1)),
+  with_auth  Bool            CODEC(ZSTD(1)),
+  import_id  UInt16          CODEC(ZSTD(1)),
+  first      SimpleAggregateFunction(min, Tuple(
+               insert_day UInt16,
+               noticed_at DateTime64(3),
+               pubkey8    FixedString(8))) CODEC(ZSTD(3)),
+  kind       SimpleAggregateFunction(any, UInt16) CODEC(ZSTD(1)),
+  written    SimpleAggregateFunction(any, UInt16) DEFAULT toUInt16(toDate(now('UTC'))) CODEC(ZSTD(1)),
+  insert_day UInt16         ALIAS first.insert_day,
+  noticed_at DateTime64(3)  ALIAS first.noticed_at,
+  pubkey8    FixedString(8) ALIAS first.pubkey8,
+  CONSTRAINT import_has_a_run CHECK (method = 'import') = (import_id != 0)
+) ENGINE = AggregatingMergeTree
+PARTITION BY written
+ORDER BY (created_at, id, relay_url_id, change_number, method, with_auth, import_id)
+PRIMARY KEY (created_at, id)
+SETTINGS index_granularity = 2048,
+         fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+CREATE TABLE IF NOT EXISTS tray_readings (
+  relay_url_id UInt32 CODEC(Delta, ZSTD(1)),
+  started_at DateTime64(3) CODEC(Delta, ZSTD(1)),
+  looks_at   Enum8('live' = 1, 'past' = 2) CODEC(ZSTD(1)),
+  with_auth Bool CODEC(ZSTD(1)),
+  kinds      Array(Tuple(UInt16, UInt16)) CODEC(ZSTD(1)),
+  created_from UInt64 CODEC(ZSTD(1)),
+  created_to   UInt64 CODEC(ZSTD(1)),
+  read_back_to UInt64 CODEC(ZSTD(1)),
+  incomplete_created_at Array(UInt64) CODEC(ZSTD(1)),
+  ended_at   DateTime64(3) CODEC(ZSTD(1)),
+  outcome    Enum8('complete' = 1, 'interrupted' = 2, 'refused' = 3, 'open' = 4) CODEC(ZSTD(1)),
+  reason     LowCardinality(String) CODEC(ZSTD(1)),
+  events_received UInt64 CODEC(ZSTD(1)),
+  copies_compared UInt64 CODEC(ZSTD(1)),
+  events_rejected Map(LowCardinality(String), UInt32) CODEC(ZSTD(1)),
+  listed     Nullable(UInt32) CODEC(ZSTD(1)),
+  ids_not_given   UInt32 CODEC(ZSTD(1)),
+  events_given_by_id UInt32 CODEC(ZSTD(1)),
+  copies_unanswered UInt32 CODEC(ZSTD(1)),
+  bytes_received  UInt64 CODEC(ZSTD(1)),
+  insert_day UInt16 CODEC(ZSTD(1)),
+  written    UInt16 DEFAULT toUInt16(toDate(now('UTC'))) CODEC(ZSTD(1)),
+  CONSTRAINT complete_is_whole CHECK looks_at = 'live' OR (outcome = 'complete') = (read_back_to <= created_from),
+  CONSTRAINT short_has_a_reason CHECK (outcome IN ('complete', 'open')) = (reason = '')
+) ENGINE = ReplacingMergeTree(ended_at)
+PARTITION BY written
+ORDER BY (relay_url_id, started_at, looks_at)
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+-- Where the record lost what it had: a reading that ended in [ended_from, ended_to) says nothing of these times and kinds.
+-- The plan of reading, what was read of a month and the state of a copy all obey it, so history reads there again.
+CREATE TABLE IF NOT EXISTS not_read (
+  created_from UInt64 CODEC(ZSTD(1)),      -- created_at, [created_from, created_to)
+  created_to   UInt64 CODEC(ZSTD(1)),
+  kinds        Array(Tuple(UInt16, UInt16)) CODEC(ZSTD(1)), -- as runs [first, last]
+  ended_from   DateTime64(3) CODEC(ZSTD(1)),
+  ended_to     DateTime64(3) CODEC(ZSTD(1)),
+  why          LowCardinality(String) CODEC(ZSTD(1)), -- rule | part lost | copy damaged
+  at           DateTime64(3) CODEC(ZSTD(1))
+) ENGINE = ReplacingMergeTree(at)
+ORDER BY (created_from, created_to, kinds, ended_from, ended_to, why)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+-- While an import is undone: the events whose copies were all of it, by their key. Written before the first copy goes, as
+-- nobody can tell these events from others after it, and emptied when the import is out.
+CREATE TABLE IF NOT EXISTS undone_events (
+  import_id  UInt16           CODEC(ZSTD(1)),
+  kind       UInt16           CODEC(ZSTD(3)),
+  pubkey     FixedString(32)  CODEC(ZSTD(3)),
+  created_at UInt64           CODEC(Delta, ZSTD(3)),
+  id         FixedString(32)  CODEC(ZSTD(3)),
+  pk4        FixedString(4) MATERIALIZED substring(pubkey, 1, 4) CODEC(ZSTD(3))
+) ENGINE = ReplacingMergeTree
+ORDER BY (import_id, kind, pk4, pubkey, created_at, id)   -- as events, so a delete by this list reads only their granules
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
 -- One row for each URL, also when two of them are one relay (relay_of_url)
 CREATE TABLE IF NOT EXISTS relay_urls (
   id           UInt32 CODEC(LZ4),

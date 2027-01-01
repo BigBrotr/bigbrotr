@@ -105,7 +105,8 @@ impl Level {
 }
 
 /// The left side of a rule. A range is closed: both ends are in it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Selector {
     Kind(Kind),
     Range(Kind, Kind),

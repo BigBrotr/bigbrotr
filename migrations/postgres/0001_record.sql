@@ -61,6 +61,42 @@ CREATE TABLE open_body (                 -- the bodies of each open block of an 
   PRIMARY KEY (epoch, part)
 );
 
+CREATE TABLE keep_rule (                 -- one row, made by the first start from the file: what is stored, and what a person wants
+  id         smallint PRIMARY KEY CHECK (id = 1),
+  in_force   jsonb NOT NULL,             -- core::keep::Keep: what is stored now
+  wish       jsonb,                      -- the one of the file when it takes something away: it waits whole for the yes. NULL: nothing waits
+  wish_code  text,                       -- the code that says yes to exactly this wish
+  floor      bigint NOT NULL DEFAULT 0 CHECK (floor >= 0), -- the oldest created_at that is kept, whatever the rule counts by. The worker alone raises it, once a night, so no clock of a writer decides; it only rises until a new rule
+  text_floor bigint NOT NULL DEFAULT 0 CHECK (text_floor >= 0), -- the oldest created_at whose text is kept, in the same way
+  next_month integer,                    -- with a size: the month that goes next, as a partition value, and since when a person was told
+  said_at    timestamptz,
+  CHECK ((wish IS NULL) = (wish_code IS NULL) AND (next_month IS NULL) = (said_at IS NULL))
+);
+CREATE TABLE removal (                   -- what a person removed. The row stays as long as it may not come back
+  id         serial PRIMARY KEY,
+  what       text NOT NULL CHECK (what IN ('pubkey', 'event', 'import')),
+  target     bytea NOT NULL,             -- the 32 B of a pubkey; the key of an event, as in open_body; the two bytes of an import, little-endian
+  asked_at   timestamptz NOT NULL DEFAULT now(),
+  epoch      bigint NOT NULL,            -- the highest number of open_epoch and batch when it was asked: what is on its way is at or below it
+  rules      bigint NOT NULL,            -- rules_version from which on nothing is judged by what goes; of an import it is set again once its copies are gone
+  deletes_at timestamptz,                -- of an import: since when its events go. From here to done_at the tray keeps its days
+  done_at    timestamptz,                -- NULL: it goes on
+  allowed_at timestamptz,                -- a person took it back: the events may come in again
+  CHECK (length(target) = CASE what WHEN 'pubkey' THEN 32 WHEN 'event' THEN 74 ELSE 2 END)
+);
+CREATE UNIQUE INDEX removal_once ON removal (what, target) WHERE allowed_at IS NULL;
+CREATE TABLE rules_version (             -- one row: a number that rises with each change of keep_rule, of removal and of not_read. A writer takes its number of open_epoch first and reads this one then, so it sees the rule or the rule sees its number
+  id      smallint PRIMARY KEY CHECK (id = 1),
+  version bigint NOT NULL
+);
+INSERT INTO rules_version (id, version) VALUES (1, 0);
+CREATE TABLE collect_start (             -- one row, written by each start of collect before it judges an event
+  id    smallint PRIMARY KEY CHECK (id = 1),
+  at    timestamptz NOT NULL,
+  epoch bigint NOT NULL,                 -- the highest number then: what is open at or below it is of an older process
+  rules bigint NOT NULL                  -- rules_version then
+);
+
 CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:event', 'rebuild:relay_day', 'import:<id>'
   id         bigserial PRIMARY KEY,
   name       text NOT NULL,
