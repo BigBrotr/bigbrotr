@@ -1,0 +1,497 @@
+//! The counts, night after night, on made worlds: each result against a count of the whole record in plain Rust, written
+//! from the question and not from the SQL.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::task::Poll;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use bigbrotr_core::time::Partition;
+use bigbrotr_jobs::stats::counts::{self, Done, RESULTS};
+use bigbrotr_jobs::stats::run::Job;
+use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::testkit::TempDb;
+
+/// Table and key, and the sums.
+type Results = BTreeMap<(&'static str, String), Vec<i64>>;
+
+const DAY: u64 = 86_400;
+/// The first insert day, 2026-12-09.
+const D: u16 = 20_796;
+const DAYS: u16 = 12;
+/// The pseudo relay of a file: it is no relay.
+const FILE: u32 = 8;
+/// The rows of a slice: fewer than one hour of the world has.
+const SLICE: u64 = 7;
+
+/// Splitmix64: a world is its seed.
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    /// True once in `n`.
+    fn one_in(&mut self, n: u64) -> bool {
+        self.below(n) == 0
+    }
+
+    fn of<T: Copy>(&mut self, all: &[T]) -> T {
+        all[usize::try_from(self.below(u64::try_from(all.len()).unwrap())).unwrap()]
+    }
+}
+
+/// A row of `copy_changes`. `came` is the day when the row is written, `day` the one that it says: a key that is written
+/// twice has two.
+#[derive(Clone, Debug)]
+struct Row {
+    event: usize,
+    url: u32,
+    change: u16,
+    method: &'static str,
+    with_auth: bool,
+    import: u16,
+    day: u16,
+}
+
+#[derive(Clone, Debug)]
+struct Event {
+    id: [u8; 32],
+    created_at: u64,
+    kind: u16,
+}
+
+#[derive(Default)]
+struct World {
+    events: Vec<Event>,
+    rows: Vec<Row>,
+    /// URL, relay, version, and the day when it comes.
+    map: Vec<(u32, u32, u32, u16)>,
+    /// The event, or the import, that a removal takes on a day.
+    removals: Vec<(u16, Taken)>,
+    /// The only event of the first day is gone before the first count.
+    early: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Taken {
+    Event(usize),
+    Import(u16),
+}
+
+impl Taken {
+    fn takes(self, row: &Row) -> bool {
+        match self {
+            Taken::Event(event) => row.event == event,
+            Taken::Import(import) => row.import == import,
+        }
+    }
+}
+
+impl World {
+    fn new(dice: &mut Dice) -> World {
+        let mut world = World::default();
+        let now = u64::from(D) * DAY;
+        for n in 0..40 {
+            let created_at = match dice.below(8) {
+                0 => dice.of(&[0, 1_577_836_799, 1_577_836_800, 2_208_988_800, u64::MAX]),
+                1 | 2 => now - dice.below(60 * DAY),
+                _ => now + dice.below(3) * 3_600,
+            };
+            let mut id = [0; 32];
+            id[0] = n;
+            id[1..9].copy_from_slice(&dice.next().to_le_bytes());
+            world.events.push(Event {
+                id,
+                created_at,
+                kind: dice.of(&[0, 1, 1, 4, 30_023]),
+            });
+            for _ in 0..dice.below(6) {
+                world.copy(dice, usize::from(n));
+            }
+        }
+        for version in 1..=dice.below(5) {
+            let (url, relay) = (1 + dice.below(7), 1 + dice.below(7));
+            let day = D + u16::try_from(version * 2 + dice.below(2)).unwrap();
+            let [url, relay, version] = [url, relay, version].map(|n| u32::try_from(n).unwrap());
+            world.map.push((url, relay, version, day));
+        }
+        for _ in 0..dice.below(4) {
+            let taken = match dice.below(3) {
+                0 => Taken::Import(1),
+                _ => Taken::Event(usize::try_from(dice.below(40)).unwrap()),
+            };
+            let day = D + 2 + u16::try_from(dice.below(u64::from(DAYS) - 3)).unwrap();
+            world.removals.push((day, taken));
+        }
+        world.early = dice.one_in(2);
+        if world.early {
+            world.rows.iter_mut().for_each(|r| r.day = r.day.max(D + 1));
+            let event = Event {
+                id: [40; 32],
+                created_at: now,
+                kind: 1,
+            };
+            world.rows.push(Row {
+                event: world.events.len(),
+                url: 1,
+                change: 0,
+                method: "live",
+                with_auth: false,
+                import: 0,
+                day: D,
+            });
+            world
+                .removals
+                .push((D + 1, Taken::Event(world.events.len())));
+            world.events.push(event);
+        }
+        world.removals.sort_by_key(|(day, _)| *day);
+        world
+    }
+
+    /// An event on a URL: found, maybe not found later, and found again, as one installation or one import says it.
+    fn copy(&mut self, dice: &mut Dice, event: usize) {
+        let import = if dice.one_in(4) {
+            1 + u16::try_from(dice.below(2)).unwrap()
+        } else {
+            0
+        };
+        let url = if import > 0 && dice.one_in(2) {
+            FILE
+        } else {
+            1 + u32::try_from(dice.below(7)).unwrap()
+        };
+        if self
+            .rows
+            .iter()
+            .any(|r| (r.event, r.url, r.import) == (event, url, import))
+        {
+            return;
+        }
+        let mut day = D + u16::try_from(dice.below(u64::from(DAYS))).unwrap();
+        for change in 0..1 + dice.below(4) {
+            if day >= D + DAYS {
+                break;
+            }
+            let row = Row {
+                event,
+                url,
+                change: u16::try_from(change).unwrap(),
+                method: if import > 0 {
+                    "import"
+                } else {
+                    dice.of(&["live", "req", "neg"])
+                },
+                with_auth: import == 0 && dice.one_in(3),
+                import,
+                day,
+            };
+            // the same change, noticed in another way or written twice, maybe days later
+            if import == 0 && dice.one_in(6) {
+                let day = (day + u16::try_from(dice.below(4)).unwrap()).min(D + DAYS - 1);
+                let method = dice.of(&["live", "req", "neg"]);
+                self.rows.push(Row {
+                    day,
+                    method,
+                    ..row.clone()
+                });
+            }
+            self.rows.push(row);
+            day += u16::try_from(dice.below(4)).unwrap();
+        }
+    }
+
+    /// The results over the rows up to `day`, by the map and without what the removals took up to the `morning` of the count.
+    fn results(&self, day: u16, morning: u16) -> Results {
+        let relay_of = |url: u32| {
+            let rows = self.map.iter().filter(|m| m.0 == url && m.3 <= morning);
+            rows.max_by_key(|m| m.2).map_or(url, |m| m.1)
+        };
+        let mut found = Results::new();
+        let mut add = |table, key: String, sums: &[i64]| {
+            let row = found
+                .entry((table, key))
+                .or_insert_with(|| vec![0; sums.len()]);
+            row.iter_mut().zip(sums).for_each(|(sum, n)| *sum += n);
+        };
+        for (n, event) in self.events.iter().enumerate() {
+            let rows: Vec<&Row> = self
+                .rows
+                .iter()
+                .filter(|r| r.event == n && self.is_there(r, day, morning))
+                .collect();
+            let month = Partition::of(event.created_at).value();
+            let relays: BTreeSet<u32> = rows.iter().map(|r| relay_of(r.url)).collect();
+            // (relay, whether it still has it, whether it ever gave it with no auth)
+            let relays: Vec<(u32, bool, bool)> = relays
+                .into_iter()
+                .map(|relay| {
+                    let of: Vec<&&Row> = rows.iter().filter(|r| relay_of(r.url) == relay).collect();
+                    let open = of
+                        .iter()
+                        .any(|r| !r.with_auth && ["live", "req"].contains(&r.method));
+                    let own = of.iter().any(|r| r.import == 0);
+                    let mut last: BTreeMap<(u32, u16), u16> = BTreeMap::new();
+                    for r in of.iter().filter(|r| !own || r.import == 0) {
+                        let change = last.entry((r.url, r.import)).or_default();
+                        *change = r.change.max(*change);
+                    }
+                    (relay, last.values().any(|change| change % 2 == 0), open)
+                })
+                .collect();
+            if relays.is_empty() {
+                continue;
+            }
+            let held = relays.iter().filter(|r| r.1).count();
+            add(
+                "copies_per_event",
+                format!("{month} {} ever {}", event.kind, relays.len()),
+                &[1],
+            );
+            add(
+                "copies_per_event",
+                format!("{month} {} now {held}", event.kind),
+                &[1],
+            );
+        }
+        found
+    }
+
+    /// Whether the row is of a day up to `day` and in the record on the `morning`. A removal takes what is there when it
+    /// runs, before the rows of its day, so the same event can come again.
+    fn is_there(&self, row: &Row, day: u16, morning: u16) -> bool {
+        let taken =
+            (self.removals.iter()).any(|(on, t)| *on <= morning && row.day < *on && t.takes(row));
+        row.url != FILE && row.day <= day && !taken
+    }
+}
+
+async fn ch(db: &TempDb, sql: &str) {
+    let done = db.clickhouse().query_raw(sql).execute().await;
+    done.unwrap_or_else(|e| panic!("{sql}: {e}"));
+}
+
+async fn pg(db: &TempDb, sql: &str) {
+    let done = db.postgres().batch_execute(sql).await;
+    done.unwrap_or_else(|e| panic!("{sql}: {e}"));
+}
+
+/// A pair with the URLs, on which collect stopped well: each day before now is closed.
+async fn database() -> TempDb {
+    let db = TempDb::without_fsync().await;
+    ch(
+        &db,
+        "INSERT INTO relay_urls (id, url, network, host) SELECT number + 1, \
+         if(number = 7, 'import:file', concat('wss://', toString(number + 1), '.example')), \
+         if(number = 7, 'import', 'clearnet'), number + 1 FROM numbers(8)",
+    )
+    .await;
+    pg(&db, "UPDATE collect_stop SET clean = true").await;
+    db
+}
+
+/// What a person and the census do in the morning of `day`, before the count: the removals and the map.
+async fn morning(db: &TempDb, world: &World, day: u16) {
+    for (n, (_, taken)) in world
+        .removals
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.0 == day)
+    {
+        let which = match taken {
+            Taken::Event(event) => {
+                format!("id = unhex('{}')", hex::encode(world.events[*event].id))
+            }
+            Taken::Import(import) => format!("import_id = {import}"),
+        };
+        let key = "created_at, id, relay_url_id, change_number, method, with_auth, import_id";
+        ch(
+            db,
+            &format!(
+                "INSERT INTO removed_copies (removal, {key}, insert_day, kind) \
+                 SELECT {n} + 1, {key}, insert_day, kind FROM copy_changes WHERE {which}"
+            ),
+        )
+        .await;
+        ch(db, &format!("DELETE FROM copy_changes WHERE {which}")).await;
+        ch(
+            db,
+            &format!(
+                "INSERT INTO prune_log (id, at, what, arg, state, step, updated) VALUES ({n} + 1, now64(3), 'id', '', 'done', 3, now64(3))"
+            ),
+        )
+        .await;
+    }
+    for (url, relay, version, _) in world.map.iter().filter(|m| m.3 == day) {
+        ch(db, &format!("INSERT INTO relay_of_url VALUES ({url}, {relay}, {version}, now64(3), 'alias-test')")).await;
+    }
+}
+
+/// What comes into the record on `day`.
+async fn arrives(db: &TempDb, world: &World, day: u16) {
+    let rows: Vec<String> = (world.rows.iter().filter(|r| r.day == day))
+        .map(|r| {
+            let e = &world.events[r.event];
+            format!(
+                "({}, unhex('{}'), {}, {}, '{}', {}, {}, ({day}, toDateTime64({}, 3), ''), {})",
+                e.created_at,
+                hex::encode(e.id),
+                r.url,
+                r.change,
+                r.method,
+                r.with_auth,
+                r.import,
+                u64::from(day) * DAY,
+                e.kind
+            )
+        })
+        .collect();
+    if !rows.is_empty() {
+        ch(
+            db,
+            &format!(
+                "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, with_auth, import_id, \
+                 first, kind) VALUES {}",
+                rows.join(", ")
+            ),
+        )
+        .await;
+    }
+    pg(
+        db,
+        &format!(
+            "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES ({day}, 'live', now(), {day}, 9, 1), \
+             (1000000 + {day}, 'bulk', now(), {day}, 0, 1)"
+        ),
+    )
+    .await;
+}
+
+/// 00:15 UTC on the day after `day`, and some seconds.
+fn after(day: u16, seconds: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs((u64::from(day) + 1) * DAY + 900 + seconds)
+}
+
+async fn run(db: &TempDb, now: SystemTime) -> Option<Done> {
+    let url = db.postgres_url();
+    let job = Job {
+        store: db.store(),
+        postgres_url: &url,
+        disk_free_min: DiskFreeMin::Bytes(1),
+        turns: None,
+    };
+    Box::pin(counts::run(job, now, SLICE)).await.unwrap()
+}
+
+/// `run`, killed when it has waited `waits` times. `None`: it was killed.
+async fn killed(db: &TempDb, now: SystemTime, waits: u64) -> Option<Option<Done>> {
+    let mut run = Box::pin(run(db, now));
+    let mut left = waits;
+    std::future::poll_fn(move |cx| match run.as_mut().poll(cx) {
+        Poll::Ready(done) => Poll::Ready(Some(done)),
+        Poll::Pending if left == 0 => Poll::Ready(None),
+        Poll::Pending => {
+            left -= 1;
+            Poll::Pending
+        }
+    })
+    .await
+}
+
+/// What the results say now.
+async fn says(db: &TempDb) -> Results {
+    let mut found = Results::new();
+    for (table, sums) in RESULTS {
+        let of: Vec<String> = sums.iter().map(|sum| format!("sum({sum})")).collect();
+        let sql = format!(
+            "SELECT arrayStringConcat(array(* EXCEPT (number, {})  APPLY toString), ' ') AS key, arrayStringConcat([{}], ' ') AS sums FROM {table} \
+             WHERE number IN (SELECT number FROM counted_now) GROUP BY key HAVING arrayExists(n -> n != 0, [{}])",
+            sums.join(", "),
+            of.join(", "),
+            of.join(", "),
+        );
+        let rows: Vec<(String, String)> = db.clickhouse().query(&sql).fetch_all().await.unwrap();
+        let sums = |sums: String| sums.split(' ').map(|n| n.parse().unwrap()).collect();
+        found.extend(rows.into_iter().map(|(key, of)| ((*table, key), sums(of))));
+    }
+    found
+}
+
+/// The last count: its number, its day, its month, and the rows that it found wrong.
+async fn last(db: &TempDb) -> Option<(u32, u16, Option<u32>, u64)> {
+    let sql = "SELECT number, day, month, wrong FROM counted ORDER BY number DESC LIMIT 1";
+    db.clickhouse().query(sql).fetch_optional().await.unwrap()
+}
+
+/// Lives the days of a world: on some mornings no count runs, on others one or more are killed. After each run the results
+/// are those of the whole record on the day of the last count.
+async fn live(seed: u64) {
+    let mut dice = Dice(seed);
+    let world = World::new(&mut dice);
+    let db = database().await;
+    let (mut number, mut want, mut seconds, mut months) = (0, Results::new(), 0, 0);
+    for day in D..D + DAYS {
+        arrives(&db, &world, day).await;
+        morning(&db, &world, day + 1).await;
+        if day + 1 < D + DAYS && (dice.one_in(4) || world.early && day == D) {
+            continue;
+        }
+        loop {
+            seconds += 1;
+            let waits = if dice.one_in(3) {
+                dice.below(400)
+            } else {
+                u64::MAX
+            };
+            let ran = killed(&db, after(day, seconds), waits).await;
+            if let Some((newest, counted, month, wrong)) = last(&db).await
+                && newest != number
+            {
+                number = newest;
+                want = world.results(counted, day + 1);
+                months += u32::from(month.is_some());
+                assert_eq!(wrong, 0, "seed {seed}, day {counted}, month {month:?}");
+            }
+            let is = says(&db).await;
+            let differs = want
+                .keys()
+                .chain(is.keys())
+                .filter(|k| is.get(k) != want.get(k));
+            let differs: Vec<_> = differs.map(|k| (k, is.get(k), want.get(k))).collect();
+            assert!(
+                differs.is_empty(),
+                "seed {seed}, {:?}: is, wanted: {differs:?}",
+                last(&db).await
+            );
+            if matches!(ran, Some(None)) {
+                break;
+            }
+        }
+        assert_eq!(last(&db).await.unwrap().1, day, "seed {seed}");
+    }
+    assert!(months > 0, "seed {seed}");
+}
+
+// Property: after each night each result is what a count of the whole record gives, whatever the order in which copies,
+// removals and the relay map came, and however often a count was late or killed; and a month from nothing finds nothing
+// wrong. Source of truth: `World::results`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sum_of_nights_is_the_whole_record() {
+    let seeds = std::env::var("SEEDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(4);
+    for seed in 1..=seeds {
+        live(seed).await;
+    }
+}

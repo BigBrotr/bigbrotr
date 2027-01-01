@@ -1,0 +1,153 @@
+use super::{Count, Last, Slice, Standing, due_count, slices};
+
+/// Counted up to the day 100 from the day 90 on, with the removal 7, and two months that can be counted again.
+fn counted() -> Standing {
+    Standing {
+        last: Some(Last {
+            day: 100,
+            removal: 7,
+            first_day: 90,
+            ..Last::default()
+        }),
+        first: None,
+        closed: Some(100),
+        removal: Some(7),
+        months: vec![0, 202_611, 202_612],
+        closed_months: Vec::new(),
+    }
+}
+
+// Property: the next count is the next closed day, and a month only when no day waits, a week after the last one, and with no
+// removal that the nights do not know. Source of truth: the rule written by hand, case by case.
+#[test]
+fn which_count_is_due() {
+    let with = |change: &dyn Fn(&mut Standing, &mut Last)| {
+        let mut s = counted();
+        let mut last = s.last.unwrap();
+        change(&mut s, &mut last);
+        s.last = Some(last);
+        due_count(&s)
+    };
+    let after = |month_day, month| {
+        with(&|_, last| (last.month_day, last.month) = (Some(month_day), Some(month)))
+    };
+    let cases = [
+        ("nothing is there", due_count(&Standing::default()), None),
+        (
+            "nothing is counted, the record begins at 90",
+            due_count(&Standing {
+                last: None,
+                first: Some(90),
+                ..counted()
+            }),
+            Some(Count::Night(90)),
+        ),
+        (
+            "nothing is counted, the first day is open",
+            due_count(&Standing {
+                last: None,
+                first: Some(101),
+                ..counted()
+            }),
+            None,
+        ),
+        (
+            "one day waits",
+            with(&|s, _| s.closed = Some(101)),
+            Some(Count::Night(101)),
+        ),
+        (
+            "five days wait",
+            with(&|s, _| s.closed = Some(105)),
+            Some(Count::Night(101)),
+        ),
+        ("no day is closed", with(&|s, _| s.closed = None), None),
+        (
+            "a removal is at work",
+            with(&|s, _| (s.closed, s.removal) = (Some(101), None)),
+            None,
+        ),
+        ("the first month", with(&|_, _| ()), Some(Count::Month(0))),
+        ("the first week", with(&|_, last| last.first_day = 94), None),
+        (
+            "a week after a month",
+            after(93, 0),
+            Some(Count::Month(202_611)),
+        ),
+        ("six days after a month", after(94, 0), None),
+        (
+            "after the last month, the first",
+            after(93, 202_612),
+            Some(Count::Month(0)),
+        ),
+        (
+            "after a month that is closed now",
+            after(93, 202_610),
+            Some(Count::Month(202_611)),
+        ),
+        (
+            "a removal that no night knows",
+            with(&|s, _| s.removal = Some(8)),
+            None,
+        ),
+        (
+            "no month can be counted",
+            with(&|s, _| s.months.clear()),
+            None,
+        ),
+    ];
+    for (case, is, want) in cases {
+        assert_eq!(is, want, "{case}");
+    }
+}
+
+// Property: the slices have every hour once, in order, with at most `most` rows together, but for an hour that has more:
+// that one is cut by its ids. Source of truth: the cases by hand.
+#[test]
+fn slices_hold_every_hour() {
+    let one = |a, b| Slice {
+        a,
+        b,
+        part: 0,
+        parts: 1,
+    };
+    let cases: [(&[(u64, u64)], Vec<Slice>); 5] = [
+        (&[], vec![]),
+        (&[(0, 10)], vec![one(0, 3_599)]),
+        (
+            &[(0, 4), (7_200, 6), (10_800, 1)],
+            vec![one(0, 10_799), one(10_800, 14_399)],
+        ),
+        (
+            &[(0, 21), (3_600, 1)],
+            vec![
+                Slice {
+                    a: 0,
+                    b: 3_599,
+                    part: 0,
+                    parts: 3,
+                },
+                Slice {
+                    a: 0,
+                    b: 3_599,
+                    part: 1,
+                    parts: 3,
+                },
+                Slice {
+                    a: 0,
+                    b: 3_599,
+                    part: 2,
+                    parts: 3,
+                },
+                one(3_600, 7_199),
+            ],
+        ),
+        (
+            &[(u64::MAX / 3_600 * 3_600, 1)],
+            vec![one(u64::MAX / 3_600 * 3_600, u64::MAX)],
+        ),
+    ];
+    for (hours, want) in cases {
+        assert_eq!(slices(hours, 10), want, "{hours:?}");
+    }
+}

@@ -532,6 +532,7 @@ async fn no_heavy_step_without_go_ahead() {
         started,
         [
             "statistics",
+            "counts",
             "backup",
             "backup_verify",
             "locators",
@@ -1049,7 +1050,14 @@ async fn daily_statistics_go_on_past_the_history_guard() {
 #[tokio::test]
 async fn a_disk_guard_in_a_pass_holds_back_no_backup() {
     let in_turns = TABLE.iter().filter(|j| j.turns).map(|j| j.name);
-    let waits = ["statistics", "rank", "nip85", "locators", "rebuilds"];
+    let waits = [
+        "statistics",
+        "counts",
+        "rank",
+        "nip85",
+        "locators",
+        "rebuilds",
+    ];
     assert_eq!(in_turns.collect::<Vec<_>>(), waits);
 
     let db = TempDb::new().await;

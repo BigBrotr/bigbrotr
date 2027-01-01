@@ -65,6 +65,27 @@ CREATE TABLE IF NOT EXISTS day_new (
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS index_granularity = 1024, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
   min_parts_to_merge_at_once = 50;
 
+-- The working tables of a count (0001_record.sql, counted). Each row has the number of its count, so what a statement of
+-- a stopped one still writes reaches no other.
+
+-- The events that the count looks at, one row for each reason
+CREATE TABLE IF NOT EXISTS touched (
+  number     UInt32         COMMENT 'counted.number.',
+  created_at UInt64         COMMENT 'created_at of the event.',
+  id8        FixedString(8) COMMENT 'The first 8 bytes of its id: an event looked at for nothing changes nothing.'
+) ENGINE = MergeTree PARTITION BY number ORDER BY created_at SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
+
+-- One slice of them, one row for each event, with its relays before and now; every result reads it
+CREATE TABLE IF NOT EXISTS changed (
+  number UInt32 COMMENT 'counted.number.',
+  month  UInt32 COMMENT 'Month of created_at, as a partition value.',
+  day    UInt16 COMMENT 'Day of created_at, from 1970-01-01; every later time is the day 49710.',
+  kind   UInt16 COMMENT 'Event kind.',
+  was    Array(Tuple(relay_id UInt32, held UInt8, open UInt8)) COMMENT 'Its relays before the count: whether each still had it, and whether it ever gave it without auth.',
+  now    Array(Tuple(relay_id UInt32, held UInt8, open UInt8)) COMMENT 'Its relays now.',
+  moves  Array(Tuple(sign Int8, relay_id UInt32, held UInt8, open UInt8)) COMMENT 'What differs: -1 a relay as it was, 1 as it is now.'
+) ENGINE = MergeTree PARTITION BY number ORDER BY tuple() SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
+
 -- The tables of the day job, one step each. A key with ins: a run again writes the same row.
 
 -- n is a sum: a day is put in place once, under the mark of the table (docs/spec/statistics.md#sum-once)
