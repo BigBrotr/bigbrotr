@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::task::JoinHandle;
 
 use super::*;
+use crate::maintain::worker::{Act, Lateness};
 
 /// The server of collect on a port of its own on 127.0.0.1, with the registry of the binary and the looks of `engines`.
 async fn server(engines: LastLook) -> (SocketAddr, oneshot::Sender<()>, JoinHandle<()>) {
@@ -499,7 +500,11 @@ fn handles_reach_the_role() {
         firing.set(&["RoleDown"]);
         notify_failed.inc_by(38);
         heartbeat_sent.inc_by(39);
-        lag.set(crate::maintain::lag::STATS, Some(40_500));
+        lag.set(&[Lateness {
+            act: Act::Days,
+            ms: 40_500,
+            kills: 0,
+        }]);
         serve.tail_lag(Lane::Bulk, 45.25);
         relays
             .get_or_create(&RelaysLabel::new(RelayState::Active, Health::Down))
@@ -571,7 +576,7 @@ fn handles_reach_the_role() {
             ),
             ("bb_jobs_notify_failed_total", 38.0),
             ("bb_jobs_heartbeat_sent_total", 39.0),
-            ("bb_jobs_lag_seconds{job=\"stats\"}", 40.5),
+            ("bb_jobs_lag_seconds{job=\"days\"}", 40.5),
             ("bb_serve_tail_lag_seconds{lane=\"bulk\"}", 45.25),
         ] {
             assert_eq!(sample(&body, name), Some(value), "{name}: {body}");

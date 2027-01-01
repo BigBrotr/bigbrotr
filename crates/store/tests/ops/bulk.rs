@@ -14,7 +14,7 @@ use bigbrotr_store::save::{self, Target};
 use bigbrotr_store::testkit::TempDb;
 use clickhouse::insert_formatted::InsertFormatted;
 
-use super::compact::ROOM;
+use super::ROOM;
 use super::governor::with_go_ahead;
 use super::record;
 use super::within;
@@ -34,7 +34,7 @@ fn text<T: std::fmt::Debug>(ended: Result<T, bigbrotr_store::Error>) -> String {
 
 /// A statement of `client` with the query id `id` that runs until it is killed: 600 blocks of one row, each 0.1 s of
 /// engine time, so the query of a failed test ends by itself.
-fn hold(client: &clickhouse::Client, id: &str) -> tokio::task::JoinHandle<()> {
+pub(super) fn hold(client: &clickhouse::Client, id: &str) -> tokio::task::JoinHandle<()> {
     let (ch, id) = (client.clone(), id.to_owned());
     tokio::spawn(async move {
         // Killed by the test or by the cancel: its error is the expected end.
@@ -46,9 +46,8 @@ fn hold(client: &clickhouse::Client, id: &str) -> tokio::task::JoinHandle<()> {
     })
 }
 
-// Property (hostile ids): `bulk::cancel` cancels the statements of its user with a bulk id of its database or the id of
-// an `OPTIMIZE` of compaction of its database (docs/spec/data.md#compaction), and no other: not the ids of the
-// databases `<database>:x` and `<database>_x`, whose names start with this one's, and not a statement of another
+// Property (hostile ids): `bulk::cancel` cancels the statements of its user with a bulk id of its database, and no
+// other: not the ids of the database `<database>:x`, whose name starts with this one's, and not a statement of another
 // user with a bulk id of this database, which a user that may choose its query id can send. With none of its
 // statements running it cancels 0, also after a `KILL QUERY` that finds no statement (an answer of no bytes). Source of
 // truth: the ids started here, and `system.processes` as the admin user.
@@ -59,13 +58,9 @@ async fn cancel_spares_other_statements() {
     let admin = db.clickhouse();
     let collect = db.clickhouse_as("collect");
     assert_eq!(bulk::cancel(db.store()).await.unwrap(), 0);
-    let ours = [
-        format!("bulk:{d}:locators.0"),
-        format!("compact_{d}_events"),
-    ];
+    let ours = [format!("bulk:{d}:locators.0"), format!("bulk:{d}:join.0")];
     let theirs = [
         (admin, format!("bulk:{d}:x:locators.0")),
-        (admin, format!("compact_{d}_x_events")),
         (&collect, format!("bulk:{d}:locators.1")),
     ];
     let mut held: Vec<_> = ours.iter().map(|id| hold(admin, id)).collect();
@@ -79,7 +74,7 @@ async fn cancel_spares_other_statements() {
                 .fetch_one()
                 .await
                 .unwrap();
-            if n == 5 {
+            if n == 4 {
                 break;
             }
         }

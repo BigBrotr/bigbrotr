@@ -1,4 +1,4 @@
-//! `rebuild <locator>` (docs/spec/statistics.md#rebuild, "Locators"; docs/spec/cli.md#rebuild): each locator
+//! `rebuild <locator>` (docs/spec/statistics.md#rebuild, "Locators"): each locator
 //! equals a build from `events` written here, while the writer commits epochs, after a kill of the role, after a stop of
 //! ClickHouse and a refusal of the engine in the middle, under the go-ahead of the governor, and as the SQL users with
 //! their grants. The record is planted through the writer and with SQL written here.
@@ -21,7 +21,7 @@ use bigbrotr_store::testkit::{self, TempDb};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
-use super::compact::ROOM;
+use super::ROOM;
 use super::governor::{Held, with_go_ahead};
 use super::within;
 use super::{copy, relays};
@@ -829,51 +829,18 @@ async fn rebuild_survives_a_stop_of_the_engine() {
     assert_eq!(jobs(&db, tbl).await, ["done", "done"]);
 }
 
-// Property: under the history guard (`bulk = days`) a rebuild empties the table, says `rebuilding`, and reads no month
-// until the governor gives the go-ahead; then it reads every month. Source of truth: docs/spec/cli.md#rebuild ("waits
-// for the governor between months; rebuilds stop at the history guard"), the `governor` rows written here, and the
-// table read while the run waits.
-#[tokio::test]
-async fn rebuild_waits_for_the_go_ahead() {
-    let db = TempDb::new().await;
-    let collect = db.store().collect_lock().await.unwrap();
-    record(&db).await;
-    let tbl = Locator::Lists;
-    let held = Held::new(&db, &collect, Disk::History, Bulk::Days).await;
-    let paused = AtomicBool::new(false);
-    let waited = async {
-        assert!(actual(&db, tbl).await.is_empty());
-        assert_eq!(states(&db, tbl).await, ok("rebuilding"));
-        paused.store(true, Ordering::SeqCst);
-        held.set(Disk::None, Bulk::MayStart).await;
-    };
-    let done = held
-        .during(rebuild_on(
-            db.store(),
-            tbl,
-            Hooks::awaiting(Step::Waiting, waited),
-        ))
-        .await;
-    assert!(
-        paused.load(Ordering::SeqCst),
-        "the run waited for the go-ahead"
-    );
-    assert_eq!(months(&done), all_months());
-    assert_eq!(actual(&db, tbl).await, expected(&db, tbl, "1").await);
-}
-
-// Property: the rebuild of the worker ends at the history guard before its next month, for what frees the disk is work of
+// Property: a rebuild ends at the history guard before its next month, for what frees the disk is work of
 // the same worker: the lock is free, the state stays `rebuilding`, and the next run
 // makes the table whole. While the engine is busy (`pause`) it waits. Source of truth: docs/spec/code.md#maintain-jobs,
 // the `governor` rows written here, and `expected`.
 #[tokio::test]
-async fn a_rebuild_of_the_worker_ends_at_the_history_guard() {
+async fn a_rebuild_ends_at_the_history_guard() {
     let db = TempDb::new().await;
     let collect = db.store().collect_lock().await.unwrap();
     record(&db).await;
     let tbl = Locator::Lists;
     let mut done = |_: &MonthDone| {};
-    let mut run = async || rebuild::run_by_worker(db.store(), tbl, ROOM, &mut done).await;
+    let mut run = async || rebuild::run(db.store(), tbl, ROOM, &mut done).await;
     let held = Held::new(&db, &collect, Disk::History, Bulk::Pause).await;
     let ran = {
         let mut ran = pin!(held.during(run()));

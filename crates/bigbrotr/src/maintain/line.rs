@@ -1,5 +1,5 @@
 //! When a line of the worker's list is due. What there is to do the record says; of a line only this is kept: the last
-//! night that it ended, since when it fails, and how often a kill cut it.
+//! night that it ended, since when it has work that is not finished or that fails, and how often a kill cut it.
 
 use bigbrotr_store::upkeep::told::Failed;
 use bigbrotr_store::upkeep::{Turn, Waits};
@@ -27,8 +27,10 @@ pub(crate) enum When {
 pub(crate) struct Line {
     /// The last night that it ended (`night`).
     night: Option<i64>,
+    /// Since when it has work that is not finished, in Unix ms.
+    open_ms: Option<i64>,
     pub(crate) failed: Option<Failed>,
-    /// How often in a row it began and the program died before the end of its step: `job::STARTS`. None is no key.
+    /// How often in a row it began and the program died before the end of its step. None is no key.
     #[serde(skip_serializing_if = "is_none")]
     pub(crate) starts: u32,
     /// What the act waits for.
@@ -70,9 +72,27 @@ impl Line {
         night.max(again).max(rests.unwrap_or(now_ms))
     }
 
-    /// The line while a step runs. What a kill leaves of it is a start without an end.
-    pub(crate) fn begun(&self) -> Line {
+    /// The line of a process that starts: what its row says, asked from now on.
+    pub(crate) fn taken_up(self, now_ms: i64) -> Line {
         Line {
+            rests_ms: Some(now_ms),
+            ..self
+        }
+    }
+
+    /// For how long its work waits: since a step began that did not finish it, or since it had to be asked and was not, as
+    /// while a step of another line runs. 0: it is not late.
+    pub(crate) fn late_ms(&self, when: When, now_ms: i64, quiet_ms: i64) -> i64 {
+        let night = self.night.filter(|_| when == When::Night);
+        let asked = night.map(|night| (night + 1) * DAY_MS + quiet_ms);
+        let since = self.open_ms.or(asked).or(self.rests_ms);
+        since.map_or(0, |since| (now_ms - since).max(0))
+    }
+
+    /// The line while a step runs. What a kill leaves of it is a start without an end.
+    pub(crate) fn begun(&self, now_ms: i64) -> Line {
+        Line {
+            open_ms: self.open_ms.or(Some(now_ms)),
             starts: self.starts.saturating_add(1),
             waits: None,
             ..self.clone()
@@ -95,25 +115,27 @@ impl Line {
         (from_ms, now_ms): (i64, i64),
         quiet_ms: i64,
     ) -> Line {
-        let rested = Line {
+        let open = Line {
             night: self.night,
+            open_ms: self.open_ms.or(Some(from_ms)),
             ..Line::default()
         };
         match (how, when) {
-            (Ok(Turn::More), _) => rested,
+            (Ok(Turn::More), _) => open,
             (Ok(Turn::Done), When::Night) => Line {
                 night: Some(night(from_ms, quiet_ms)),
-                ..rested
+                ..Line::default()
             },
             (Ok(Turn::Done), When::Every(ms)) => Line {
+                night: self.night,
                 rests_ms: Some(now_ms + ms),
-                ..rested
+                ..Line::default()
             },
             (Ok(Turn::Waits(waits)), _) => Line {
                 waits: Some(waits),
                 rests_ms: Some(now_ms + WAITS_MS),
                 failed: self.failed.clone(),
-                ..rested
+                ..open
             },
             (Err(why), _) => Line {
                 failed: Some(Failed {
@@ -121,7 +143,7 @@ impl Line {
                     tried_ms: now_ms,
                     why,
                 }),
-                ..rested
+                ..open
             },
         }
     }
@@ -129,6 +151,7 @@ impl Line {
     /// What it failed on, rested for or ended the night with has changed: it is asked again at once.
     pub(crate) fn again(&mut self) {
         *self = Line {
+            open_ms: self.open_ms,
             starts: self.starts,
             ..Line::default()
         };
@@ -141,7 +164,8 @@ impl Line {
 
     /// Whether the row of the line has to be written in the place of `old`.
     pub(crate) fn differs(&self, old: &Line) -> bool {
-        (self.night, &self.failed, self.starts) != (old.night, &old.failed, old.starts)
+        let row = |line: &Line| (line.night, line.open_ms, line.failed.clone(), line.starts);
+        row(self) != row(old)
     }
 }
 

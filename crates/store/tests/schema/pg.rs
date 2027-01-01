@@ -19,7 +19,6 @@ use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Journal};
 use bigbrotr_store::pg::rows::invariant_day::{self, Check, Invariant};
 use bigbrotr_store::pg::rows::migration_announce::{self, Announce};
 use bigbrotr_store::pg::rows::relay_state::{self, Change, Judged, Judgement};
-use bigbrotr_store::pg::rows::repeats::{self, Repeats, Table};
 use bigbrotr_store::testkit::TempDb;
 
 use crate::rows::{DAY_START, entry, host, t};
@@ -377,57 +376,6 @@ async fn relay_state_apply_is_atomic() {
         relay_row(pg, r).await,
         (s("dormant"), s("unknown"), None, t(DAY_START + 301))
     );
-}
-
-/// `repeats` as (tbl, part, rows, compacted_at), by key.
-async fn repeat_rows(pg: &tokio_postgres::Client) -> Vec<(Table, i32, i64)> {
-    let rows = repeats::list(pg).await.unwrap();
-    let row = |r: Repeats| (r.table, r.part, r.rows);
-    rows.into_iter().map(row).collect()
-}
-
-// Property: what an epoch adds to the repeated rows of a partition counts with the epoch or not at all, two adds at once both
-// count, and a sum past bigint leaves the row; a compaction takes off what it read, not what came since. Source of truth:
-// the numbers written here.
-#[tokio::test]
-async fn repeats_in_epoch_transaction() {
-    let db = TempDb::postgres_only().await;
-    let pg = db.postgres();
-    let mut own = second(&db).await;
-
-    let tx = own.transaction().await.unwrap();
-    repeats::add(&tx, Table::Events, 202_612, 5).await.unwrap();
-    tx.rollback().await.unwrap();
-    assert_eq!(repeat_rows(pg).await, []);
-
-    let tx = own.transaction().await.unwrap();
-    repeats::add(&tx, Table::Events, 202_612, 5).await.unwrap();
-    tx.commit().await.unwrap();
-    repeats::add(&own, Table::CopyChanges, 0, 2).await.unwrap();
-    // Two adds at once: the second waits on the row lock of the first and adds to its sum.
-    pg.batch_execute("BEGIN").await.unwrap();
-    repeats::add(pg, Table::Events, 202_612, 3).await.unwrap();
-    let mut call = pin!(repeats::add(&own, Table::Events, 202_612, 4));
-    until_blocked(pg, &mut call).await;
-    pg.batch_execute("COMMIT").await.unwrap();
-    call.await.unwrap();
-    let copies = (Table::CopyChanges, 0, 2);
-    let events = |rows| (Table::Events, 202_612, rows);
-    assert_eq!(repeat_rows(pg).await, [copies, events(12)]);
-
-    // Past bigint as a value, and as a sum.
-    for rows in [u64::MAX, u64::try_from(i64::MAX).unwrap()] {
-        let added = repeats::add(pg, Table::Events, 202_612, rows).await;
-        assert_eq!(sqlstate(&added), Some(s("22003")));
-    }
-
-    // A compaction read 12 rows, then the writer added 3: they stay. Done twice, it leaves 0, never less.
-    repeats::add(pg, Table::Events, 202_612, 3).await.unwrap();
-    for (read, left) in [(12, 3), (3, 0), (3, 0)] {
-        let done = repeats::reset(pg, Table::Events, 202_612, read).await;
-        done.unwrap();
-        assert_eq!(repeat_rows(pg).await, [copies, events(left)]);
-    }
 }
 
 // Property: two writers of one `epoch_journal` row at once: the second waits on the first, takes the row as its own
@@ -1012,7 +960,6 @@ async fn checkpoint_rows() {
         updated: t(DAY_START),
     };
     derived::put(pg, &d).await.unwrap();
-    // `since` is the first of the writes that are not `ok`.
     let again = Derived {
         state: derived::State::Failed,
         updated: t(DAY_START + 60),
@@ -1021,9 +968,7 @@ async fn checkpoint_rows() {
     derived::put(pg, &again).await.unwrap();
     assert_eq!(
         dump(pg, "derived").await,
-        [
-            "(author_kind,20796,2,20700,failed,\"2026-12-09 00:00:00+00\",\"2026-12-09 00:01:00+00\")"
-        ]
+        ["(author_kind,20796,2,20700,failed,\"2026-12-09 00:01:00+00\")"]
     );
     let done = Derived {
         state: derived::State::Ok,
@@ -1033,7 +978,7 @@ async fn checkpoint_rows() {
     assert_eq!(derived::get(pg, "author_kind").await.unwrap(), Some(done));
     assert_eq!(
         dump(pg, "derived").await,
-        ["(author_kind,20796,2,20700,ok,,\"2026-12-09 00:00:00+00\")"]
+        ["(author_kind,20796,2,20700,ok,\"2026-12-09 00:00:00+00\")"]
     );
 
     // invariant_day

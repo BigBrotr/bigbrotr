@@ -10,9 +10,7 @@ name what changes for you.
 
 1. `./bigbrotr upgrade 0.2.0`, with the version that you want. It gets the new `compose.yaml`, checks it, makes a
    backup, and keeps the old file as `compose.yaml.0.1.0`. The installation runs on as before.
-2. Did you start a `./bigbrotr rebuild` that still runs? Let it end first.
-   `docker compose --profile cli top cli` shows such a command, and nothing when none runs.
-3. The rest is what `upgrade` prints at its end:
+2. The rest is what `upgrade` prints at its end:
 
 <!-- test: run:install -->
 ```sh
@@ -41,9 +39,6 @@ With no [backup target](setup.md#backup) there is no way back, and `upgrade` ask
 
 - `docker compose up -d` stops at `migrate`, with roles that still hold the schema: a long backup was running. Type the same
   command again some minutes later: no relay is read until it passes.
-- `docker compose up -d` stops at `migrate`, because a rebuild writes the statistics: let that command end, or end it
-  with Ctrl-C, then type `docker compose up -d` again. Nothing was changed, but no relay is read until then, and nothing starts
-  by itself.
 - `status` says `SchemaBehind`: `migrate` did not run, or it stopped in the middle. Type `docker compose up -d` again; no event
   is lost.
 - A command or a role ends with `clickhouse started without the users and rights of this build`: `apply` or the start after it

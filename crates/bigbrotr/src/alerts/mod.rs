@@ -26,6 +26,7 @@ use bigbrotr_store::pg::rows::governor::{History, Live};
 use bigbrotr_store::pg::rows::relay_status::Listed;
 use bigbrotr_store::pg::rows::role_status::Role;
 
+use crate::maintain::worker::{Act, Lateness};
 use crate::render::form::{age, few, mb, size};
 use crate::site::here;
 use crate::status::stages::{LIVE_LAG_S, Late, PARTS_CALM};
@@ -71,7 +72,7 @@ const SYNC_LATE_MS: i64 = 5 * 60_000;
 const DERIVED_MS: i64 = DAY_MS;
 /// `DerivedLag`: maintain was killed so many times in a row in one job (start value). Each new run goes on from the last
 /// table that ended, so one kill, as at a restart of the host, holds nothing back.
-const KILLS: i64 = 2;
+const KILLS: u32 = 2;
 /// `StatisticFailed`, `DiscoveryFailed`: a try that fails is made again in an hour at most, so by now two of them have
 /// most often failed, and what another statement took at that moment is no more the cause (start value).
 const FAILED_MS: i64 = 2 * 3_600_000;
@@ -142,18 +143,6 @@ pub(crate) struct Backup {
     pub(crate) age_ms: i64,
     /// None was saved yet: `age_ms` counts from the first sight of the target.
     pub(crate) none_done: bool,
-}
-
-/// How far the derived tables are behind the record, ms.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Behind {
-    /// Since the end of the oldest closed insert day that a table of the statistics lacks; 0 with none.
-    pub(crate) statistics_ms: i64,
-    /// The tables and read indexes that are not whole, each for how long, the oldest first.
-    pub(crate) incomplete: Vec<(String, i64)>,
-    /// The job of the statistics that began most often since a run of it ended, and how often; `None`: none runs, and
-    /// none was cut.
-    pub(crate) cut: Option<(&'static str, i64)>,
 }
 
 /// A ClickHouse that refuses statements of a role, because it runs as many as it takes.
@@ -263,8 +252,8 @@ pub(crate) struct Inputs {
     pub(crate) hosts: BTreeMap<u32, String>,
     /// The broken or unexpected parts of record tables in `system.detached_parts`; `None` while not read.
     pub(crate) record_parts_broken: Option<u64>,
-    /// `None` while not read.
-    pub(crate) behind: Option<Behind>,
+    /// How each line of the worker stands; empty in a maintain that is not the worker.
+    pub(crate) upkeep: Vec<Lateness>,
     /// How long the statistics tables that failed have stood so, by the rows of this tick, ms; `None` without a row of
     /// maintain that says it.
     pub(crate) failed: Option<Vec<(FailedTable, i64)>>,
@@ -319,7 +308,8 @@ pub(crate) struct Beside {
     pub(crate) record_parts_broken: Option<u64>,
     /// `Inputs::unsynced`.
     pub(crate) unsynced: (i64, u64),
-    pub(crate) behind: Option<Behind>,
+    /// `Inputs::upkeep`.
+    pub(crate) upkeep: Vec<Lateness>,
     pub(crate) growth_per_day: Option<u64>,
 }
 
@@ -400,8 +390,18 @@ fn restarted(service: &str, restarts: Option<usize>) -> Option<String> {
 pub(crate) const RELAYS_NAMED: usize = 3;
 /// How many users `ClickHouseBusy` names.
 const USERS_NAMED: usize = 5;
-/// How many tables `DerivedLag` names: after a restore each of them waits.
-const TABLES_NAMED: usize = 3;
+/// A line of the worker whose work a person misses, as `DerivedLag` names it.
+fn missed(act: Act) -> Option<&'static str> {
+    match act {
+        Act::Remove => Some("the removals"),
+        Act::Tray => Some("the look for what came back after a removal"),
+        Act::Days => Some("the daily statistics"),
+        Act::Counts => Some("the counts"),
+        Act::Tables => Some("the rebuilds of the statistics"),
+        Act::Indexes => Some("the read indexes"),
+        _ => None,
+    }
+}
 
 /// The rules, those of a full disk, of an engine and of no live relay first: they are the cause of others. The
 /// conditions are start values.
@@ -616,33 +616,24 @@ pub(crate) const RULES: &[Rule] = &[
         severity: Severity::Warn,
         sends: true,
         tells: &[],
-        when: "at once when maintain was killed 2 times in a row in the same job of the statistics; else a closed insert \
-               day that the statistics lack ended more than 24 h ago, or a table of them or a read index is not whole for \
-               more than 24 h, for 60 min",
+        when: "at once when maintain was killed 2 times in a row in the same line of its work; else the removals, the look \
+               for what came back after one, the daily statistics, the counts, the rebuilds of the statistics or the read \
+               indexes wait for more than 24 h, for 60 min",
         condition: |i| {
-            let behind = i.behind.as_ref()?;
-            let is_late = |ms: i64| ms > DERIVED_MS;
-            let for_ms = |ms: i64| age(u64::try_from(ms).unwrap_or(0));
-            let mut facts = Vec::new();
-            if is_late(behind.statistics_ms) {
-                facts.push(format!(
-                    "statistics {} behind",
-                    for_ms(behind.statistics_ms)
-                ));
-            }
-            let late = behind.incomplete.iter().filter(|(_, ms)| is_late(*ms));
-            let late: Vec<(&str, i64)> = late.map(|(table, ms)| (table.as_str(), *ms)).collect();
-            if let Some((_, oldest)) = late.first() {
-                let named = few(late.iter().map(|(table, _)| *table), TABLES_NAMED);
-                facts.push(format!("{named} not whole for {}", for_ms(*oldest)));
-            }
+            let late = i.upkeep.iter().filter(|line| line.ms > DERIVED_MS);
+            let facts = late.filter_map(|line| {
+                let waits = age(u64::try_from(line.ms).unwrap_or(0));
+                Some(format!("{} not done for {waits}", missed(line.act)?))
+            });
+            let facts: Vec<String> = facts.collect();
             (!facts.is_empty()).then(|| facts.join(", "))
         },
         hold_s: 60 * 60,
         at_once: Some(|i| {
-            let (job, starts) = i.behind.as_ref()?.cut?;
-            let kills = starts - 1;
-            (kills >= KILLS).then(|| {
+            // Of any line: a kill ends the whole worker, and each line after this one waits.
+            let Lateness { act, kills, .. } = i.upkeep.iter().max_by_key(|line| line.kills)?;
+            (*kills >= KILLS).then(|| {
+                let job = missed(*act).unwrap_or(act.name());
                 format!(
                     "maintain was killed {kills} times in a row in {job}, most often for lack of memory: raise maintain \
                      in [resources.memory_parts]"
@@ -651,11 +642,11 @@ pub(crate) const RULES: &[Rule] = &[
         }),
         exists: always,
         because: &CAUSES,
-        read: |i, _| i.behind.is_some(),
-        says: "searches by id or tag, or statistics, are incomplete",
-        fix: "`bigbrotr doctor` names what is not whole; `docker compose logs maintain --tail 50` has the error of a job \
-              that fails each time; for a killed maintain, a larger maintain in [resources.memory_parts] of bigbrotr.toml, \
-              then `bigbrotr apply`",
+        read: |i, _| !i.upkeep.is_empty(),
+        says: "what a person waits for is not done: a removal, the newest statistics, or an index that a search needs",
+        fix: "`bigbrotr removed` shows each removal and what it waits for; `bigbrotr status` names each index that is rebuilt, with how much of it is there, and what maintain waits for; \
+              `docker compose logs maintain --tail 50` has the error of a step that fails each time; for a killed maintain, a \
+              larger maintain in [resources.memory_parts] of bigbrotr.toml, then `bigbrotr apply`",
     },
     Rule {
         name: "DiskLow",
@@ -1180,7 +1171,7 @@ pub(crate) fn inputs(
         map_broken: beside.map_broken.clone(),
         hosts: beside.hosts.clone(),
         record_parts_broken: beside.record_parts_broken,
-        behind: beside.behind.clone(),
+        upkeep: beside.upkeep.clone(),
         failed: maintain
             .and_then(|r| status::field::<Vec<FailedTable>>(r, FAILED))
             .map(|failed| {

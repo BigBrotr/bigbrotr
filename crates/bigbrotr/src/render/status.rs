@@ -14,9 +14,9 @@ pub(crate) use history::history;
 pub(crate) use relays::relays as relays_part;
 
 use bigbrotr_core::doc::{
-    Alert, Broken, CensusStatus, CollectRelays, CollectStatus, Delivery, HeavyState,
-    MaintainStatus, MemoryUse, MissingWord, NetworkPace, RankSurface, RoleState, SearchSurface,
-    SetupGap, SetupId, Sightings, StatusDoc, Verdict, VerdictState, failed_first,
+    Alert, Broken, CensusStatus, CollectRelays, CollectStatus, Delivery, MaintainStatus, MemoryUse,
+    MissingWord, NetworkPace, RankSurface, RoleState, SearchSurface, SetupGap, SetupId, Sightings,
+    StatusDoc, Verdict, VerdictState, failed_first,
 };
 use bigbrotr_core::path::KEEP_MS;
 use bigbrotr_core::service::{self, Service, only_reads};
@@ -82,7 +82,6 @@ fn screen<'a>(doc: &StatusDoc, style: &'a Style) -> Screen<'a> {
     network(&mut s, style, doc.network.as_ref(), doc.as_of_ms);
     disk_room(&mut s, style, doc);
     backup(&mut s, style, doc);
-    migration(&mut s, style, doc);
     ranking(&mut s, style, doc);
     memory(&mut s, style, doc);
     alerts(&mut s, style, doc);
@@ -637,7 +636,8 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
 /// `next: backup in 2 h 10 min`: the next of the daily jobs, the one that a user plans around.
 /// The others end in a moment or run only when there is work for them; the document has every job
 /// (docs/spec/code.md#maintain-jobs). Below them the month that `keep` removes next, once it is announced,
-/// the share of the text index while it is built, or why it stopped, the run that waits for space, and what a guard holds.
+/// the share of the text index while it is built, or why it stopped, each index that is rebuilt, the run that waits for
+/// space, and what a guard holds.
 fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
     let jobs = m
         .next
@@ -681,6 +681,13 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
         }
         None => None,
     });
+    let indexes = m.indexes.iter().flatten().map(|of| {
+        let index = inert_line(&of.index);
+        vec![match of.progress {
+            Some(progress) => format!("the index {index} is being rebuilt: {progress} % is there"),
+            None => format!("the index {index} waits to be rebuilt"),
+        }]
+    });
     let waiting = m.waiting.iter().map(|w| {
         let job = inert_line(&w.job);
         vec![match w.of.as_str() {
@@ -696,6 +703,7 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
     std::iter::once(jobs)
         .chain(keep)
         .chain(index)
+        .chain(indexes)
         .chain(waiting)
         .chain(space)
         .chain(failures(m))
@@ -744,38 +752,6 @@ fn held_back(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
         .into_iter()
         .chain(wait(d.history_guard_bytes, &others))
         .collect()
-}
-
-/// `0014_tags_codec running · 12 of 88 partitions · 310 GB`: the heavy migration whose rewrite has not ended, the space
-/// that its next partition misses, and the command that a waiting or a failed one asks for.
-fn migration(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
-    let Some(m) = doc
-        .roles
-        .maintain
-        .as_ref()
-        .and_then(|m| m.migration.as_ref())
-    else {
-        return;
-    };
-    let name = inert_line(&m.name);
-    let all = count(style, m.partitions);
-    let mut facts = vec![
-        format!("{name} {}", word(&m.state)),
-        if m.partitions_done > 0 || m.state == HeavyState::Running {
-            format!("{} of {all} partitions", count(style, m.partitions_done))
-        } else {
-            format!("{all} partitions")
-        },
-        disk_size(m.bytes),
-    ];
-    facts.extend(
-        m.missing_free_bytes
-            .map(|b| format!("needs {} more free space", disk_size(b))),
-    );
-    s.row("migration", &[facts]);
-    if matches!(m.state, HeavyState::Waiting | HeavyState::Failed) {
-        s.fix(LABEL, &[format!("bigbrotr migrate --confirm={name}")]);
-    }
 }
 
 /// `run 412 of 2026-12-09 · 84 passes`: the last run of the ranking. Behind one that did not converge, and behind a graph

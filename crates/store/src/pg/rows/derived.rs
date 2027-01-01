@@ -79,8 +79,7 @@ pub(crate) async fn names(c: &impl GenericClient) -> Result<Vec<String>, Error> 
         .collect()
 }
 
-/// Writes `d` as the row of its table: a new row, or every column of the row that has it. `since` keeps the time of the
-/// first write whose state is not `ok`, until one is.
+/// Writes `d` as the row of its table: a new row, or every column of the row that has it.
 pub async fn put(c: &impl GenericClient, d: &Derived) -> Result<(), Error> {
     put_with(c, d, &[]).await
 }
@@ -90,11 +89,9 @@ pub async fn put(c: &impl GenericClient, d: &Derived) -> Result<(), Error> {
 pub async fn put_with(c: &impl GenericClient, d: &Derived, done: &[i64]) -> Result<(), Error> {
     c.execute(
         "WITH ended AS (UPDATE job SET state = 'done', ended = $6 WHERE id = ANY($7) AND state = 'running') \
-         INSERT INTO derived AS d (tbl, done_insert_day, epoch, rolled, state, since, updated) \
-         VALUES ($1, $2, $3, $4, $5, CASE WHEN $5 <> 'ok' THEN $6::timestamptz END, $6) \
-         ON CONFLICT (tbl) DO UPDATE SET \
-           since = CASE WHEN EXCLUDED.state <> 'ok' THEN coalesce(d.since, EXCLUDED.updated) END, done_insert_day = EXCLUDED.done_insert_day, \
-           epoch = EXCLUDED.epoch, rolled = EXCLUDED.rolled, state = EXCLUDED.state, updated = EXCLUDED.updated",
+         INSERT INTO derived (tbl, done_insert_day, epoch, rolled, state, updated) VALUES ($1, $2, $3, $4, $5, $6) \
+         ON CONFLICT (tbl) DO UPDATE SET done_insert_day = EXCLUDED.done_insert_day, epoch = EXCLUDED.epoch, \
+           rolled = EXCLUDED.rolled, state = EXCLUDED.state, updated = EXCLUDED.updated",
         &[
             &d.tbl,
             &d.done_insert_day,

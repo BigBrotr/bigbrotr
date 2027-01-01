@@ -773,8 +773,6 @@ A known id is held for its `neg` sighting. Any other id waits for its body, also
 
 The last row is the worst case, as it needs both reads. Each of them takes one or two granules for a key and a part of its month at most. A granule of `sightings` has eight times the rows of one of `events`, so in bytes the two can take about three times as much as `events` alone: 1,658 MiB for 586 MiB, and 3.5 s of CPU for 2.0 s, with 50,000 stored bodies of six months (13.5 M bodies, 29 M sightings). Why no estimate that picks the cheaper way before the read: it could save a part of that one case, and costs every epoch one more look at the index, which is most of the CPU of a small read.
 
-Rows that the writer knows to repeat a stored key (every row of an epoch replayed after a crash) are counted per record partition in the PostgreSQL table `repeats` in the epoch transaction; compaction reads that count ([data.md#compaction](data.md#compaction)).
-
 <a id="known-read-cost"></a>**What the known read costs**, for 4,000 ids of which half are stored, on one month of 12 M events and 69 M sightings in 121 parts, with inserts beside it (CPU of the engine for each id; cold: no page cache and no marks; the development host at a load of 60 to 80; study of #2655):
 
 | The copies come from | by the key of `events`, warm · cold | by the seconds and the ids of `sightings`, warm · cold |

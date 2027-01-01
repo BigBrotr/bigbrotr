@@ -33,8 +33,6 @@ impl Key {
     pub(crate) const EPOCH_NUMBER: Key = Key::new("epoch_number", "x'626265706f63686e'::bigint");
     /// Who looks up the import of a name, or gives a new one its number.
     pub(crate) const IMPORT_NAME: Key = Key::new("import_name", "hashtext('import_name')::bigint");
-    /// One compaction at a time.
-    pub(crate) const COMPACT: Key = Key::new("compact", "hashtext('compact')::bigint");
     /// One discovery pass at a time, of the census or of `relay discover` (`discover::Queue`).
     pub(crate) const DISCOVER: Key = Key::new("discover", "hashtext('discover')::bigint");
     /// The day job, or a rebuild of a statistics table: `day::LOCK` of `crates/jobs`.

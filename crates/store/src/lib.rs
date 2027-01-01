@@ -180,8 +180,7 @@ pub enum Error {
     /// `migrate` waited `waited_s` for the schema lock, and these sessions still held it: it deleted its announcement
     /// and applied nothing (docs/spec/deploy.md#upgrade).
     SchemaHeld { waited_s: u64, holders: Vec<String> },
-    /// `migrate` refused before it wrote anything: no backup before a migration, or a `--confirm` that names no heavy
-    /// migration (docs/spec/cli.md#migrate). `fix` is the way on.
+    /// `migrate` refused before it wrote anything: no backup before a migration. `fix` is the way on.
     MigrateRefused { reason: String, fix: String },
     /// A reading says that a copy on `relay` vanished where it did not look: a bug of the code that made it. No row of its
     /// epoch is written.

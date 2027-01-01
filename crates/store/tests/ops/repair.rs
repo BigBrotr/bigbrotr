@@ -17,7 +17,7 @@ use bigbrotr_store::ops::{Hooks, check_day};
 use bigbrotr_store::save::{self, Mended, Month};
 use bigbrotr_store::testkit::{OwnClickHouse, TempDb};
 
-use super::compact::ROOM;
+use super::ROOM;
 use super::governor::with_go_ahead;
 use super::rebuild::{actual, commit, expected, noon, ok, states};
 

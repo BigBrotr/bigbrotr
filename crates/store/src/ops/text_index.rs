@@ -15,7 +15,6 @@ use bigbrotr_core::doc::{IndexStep, SearchSurface, StopReason, TextIndexStop};
 use bigbrotr_core::time::Partition;
 use bigbrotr_core::{KindRuns, clock};
 
-use crate::ops::compact;
 use crate::partition::OF_STANDING;
 use crate::{Error, Store, ch_error, disk};
 
@@ -469,11 +468,11 @@ impl<'a> TextIndex<'a> {
     }
 }
 
-/// What the build of a partition of `bytes` misses at `free` bytes, by the rule of a compaction. The engine does not start
+/// What the build of a partition of `bytes` misses at `free` bytes, as each partition that is written again. The engine does not start
 /// the mutation of a part above `free` / 1.1 and gives no error (measured on 26.8.73), so the build would wait for space
 /// with no end, and with it each other heavy job, the backup too.
 fn misses(bytes: u64, free: u64) -> Option<u64> {
-    let missing = compact::room(bytes).saturating_sub(free);
+    let missing = disk::to_rewrite(bytes).saturating_sub(free);
     (missing > 0).then_some(missing)
 }
 

@@ -8,9 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::KindRuns;
 use bigbrotr_core::clock;
-use bigbrotr_core::doc::{
-    HeavyMigration, RankOver, RankRun, RankStatus, RankSurface, SearchSurface, TextIndex,
-};
+use bigbrotr_core::doc::{RankOver, RankRun, RankStatus, RankSurface, SearchSurface, TextIndex};
 use bigbrotr_core::keep::Keep;
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_jobs::Error;
@@ -23,23 +21,21 @@ use bigbrotr_store::Store;
 use bigbrotr_store::canon::{self, Daily};
 use bigbrotr_store::door;
 use bigbrotr_store::governor::Full;
-use bigbrotr_store::migrations::rewrite::{self, Ran as Rewritten};
-use bigbrotr_store::migrations::{Files, SchemaLock};
+use bigbrotr_store::migrations::SchemaLock;
 use bigbrotr_store::ops::rebuild::{self, MonthDone, Rebuild};
-use bigbrotr_store::ops::{Checked, bulk, check_day, compact, repair, text_index};
+use bigbrotr_store::ops::{Checked, bulk, check_day, repair, text_index};
 use bigbrotr_store::pg::rows::keep_rule::InForce;
 use bigbrotr_store::save::{self, Mended, Target};
 use bigbrotr_store::upkeep::floor::Falls;
 use bigbrotr_store::upkeep::keep::{self, Sizes};
 use bigbrotr_store::upkeep::room::{Machine, Writes};
-use bigbrotr_store::upkeep::{Turn, Waits, fit, told};
+use bigbrotr_store::upkeep::{Turn, Waits, fit, join, told};
 use tokio::task::JoinHandle;
 
 use super::line::{Line, When};
 use super::search::Search;
 use super::tick::Released;
 use crate::date::{Date, unix_ms};
-use crate::rebuild::slice_rows;
 use crate::settings::value::QuietHour;
 
 const DAY_MS: i64 = 86_400_000;
@@ -53,6 +49,8 @@ const AT_ONCE: When = When::Every(0);
 const SOON: When = When::Every(5 * 60_000);
 /// The counts of a new installation are made again each minute at first.
 const EACH_MINUTE: When = When::Every(60_000);
+/// A month that was joined rests so long, in seconds: once a night is enough for one that gets rows all the time.
+const JOINED_S: u64 = 12 * 3_600;
 /// The wait before the cancel of the bulk statements is sent again after an error, and how often it is sent: over the
 /// 300 s that a `migrate` waits for the schema lock. With the lock no alert is evaluated.
 const CANCEL_AGAIN: Duration = Duration::from_secs(10);
@@ -91,13 +89,11 @@ pub(crate) enum Act {
     Join,
     /// The index of the words.
     Words,
-    /// A table in the form of a new version.
-    Upgrade,
 }
 
 /// The list. What a person waits for or misses goes first, then what the night brings, then what only makes the record
 /// smaller or faster. What can run for long stands at the end.
-pub(crate) const LIST: [Act; 18] = [
+pub(crate) const LIST: [Act; 17] = [
     Act::BringBack,
     Act::Mend,
     Act::Remove,
@@ -115,7 +111,6 @@ pub(crate) const LIST: [Act; 18] = [
     Act::SaveMonths,
     Act::Join,
     Act::Words,
-    Act::Upgrade,
 ];
 
 impl Act {
@@ -139,7 +134,6 @@ impl Act {
             Act::SaveMonths => "save_months",
             Act::Join => "join",
             Act::Words => "words",
-            Act::Upgrade => "upgrade",
         }
     }
 
@@ -149,9 +143,7 @@ impl Act {
 
     fn when(self) -> When {
         match self {
-            Act::BringBack | Act::Mend | Act::Remove | Act::Indexes | Act::Words | Act::Upgrade => {
-                AT_ONCE
-            }
+            Act::BringBack | Act::Mend | Act::Remove | Act::Indexes | Act::Words => AT_ONCE,
             Act::Counts => EACH_MINUTE,
             Act::Days | Act::Rank | Act::Sign | Act::Tables => SOON,
             Act::Tray
@@ -163,6 +155,16 @@ impl Act {
             | Act::Join => When::Night,
         }
     }
+}
+
+/// How a line stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Lateness {
+    pub(crate) act: Act,
+    /// For how long its work waits (`Line::late_ms`).
+    pub(crate) ms: i64,
+    /// So often in a row the program died in the middle of its step.
+    pub(crate) kills: u32,
 }
 
 /// What `bigbrotr.toml` asks of the worker.
@@ -194,12 +196,19 @@ struct Board {
     night: Option<(Sizes, u64)>,
     /// How far the clock of the host is off, as a census that runs measured it.
     clock_offset_s: Option<i64>,
-    /// `maintain.migration` and `maintain.text_index` of `bigbrotr.status/1`; `None` before the first read.
-    migration: Option<Option<HeavyMigration>>,
+    /// `maintain.text_index` of `bigbrotr.status/1`; `None` before the first read.
     index: Option<Option<TextIndex>>,
     rank: Option<RankStatus>,
     /// When the ranking was first found due; `None`: it is not.
     rank_due_ms: Option<i64>,
+}
+
+impl Board {
+    /// So often in a row the program died in the middle of a step of `act`: the step that runs is not one of them.
+    fn kills(&self, act: Act) -> u32 {
+        let starts = self.lines.get(&act).map_or(0, |line| line.starts);
+        starts.saturating_sub(u32::from(self.runs == Some(act)))
+    }
 }
 
 /// What the lines work with: a store of their own, so no statement of a tick waits behind one of theirs.
@@ -213,8 +222,6 @@ pub(super) struct Worker {
     rank: Option<View>,
     search: Search,
     quiet_ms: i64,
-    /// The migrations of this binary, or in a test those and a heavy file after them.
-    pub(super) files: Files<'static>,
     board: Mutex<Board>,
 }
 
@@ -236,9 +243,9 @@ impl Worker {
         Session::open(self.job(Full::Ends)).await
     }
 
-    /// K, the rows of one slice of a statistics job.
+    /// K, the rows of one slice of a statistics job: its memory, a third of the ClickHouse share, at 400 B for each row.
     fn k(&self) -> u64 {
-        slice_rows(self.config.clickhouse_share)
+        self.config.clickhouse_share / 3 / 400
     }
 
     /// Whether the installation has the line at all.
@@ -285,11 +292,12 @@ impl Worker {
         let mut lines = BTreeMap::new();
         for act in list {
             let row = session.position(&act.row()).await?.unwrap_or_default();
-            lines.insert(*act, serde_json::from_value(row).unwrap_or_default());
+            let line: Line = serde_json::from_value(row).unwrap_or_default();
+            lines.insert(*act, line.taken_up(unix_ms(clock::now())));
         }
         crate::keep::take(&self.store, &self.keep).await?;
         let mut board = self.board();
-        (board.lines, board.rule) = (lines, None);
+        (board.lines, board.rule, board.runs) = (lines, None, None);
         drop(board);
         Ok(Some(session))
     }
@@ -330,7 +338,7 @@ impl Worker {
                 self.put(session, act, &line, ends(&line, Ok(held))).await?;
                 continue;
             }
-            let begun = line.begun();
+            let begun = line.begun(from_ms);
             self.put(session, act, &line, begun.clone()).await?;
             self.board().runs = Some(act);
             let how = match Box::pin(self.step(act, time())).await {
@@ -436,11 +444,6 @@ impl Worker {
                 let builds = index.is_some_and(|i| i.state == SearchSurface::Building);
                 builds.then_some(Writes::Much(0))
             }
-            Act::Upgrade => {
-                let open = rewrite::read(store, self.files, self.config.disk_free_min).await?;
-                self.board().migration = Some(open.first);
-                open.due.then_some(Writes::Much(0))
-            }
         };
         Ok(writes)
     }
@@ -506,7 +509,6 @@ impl Worker {
                 }
                 Ok(turn)
             }
-            Act::Upgrade => self.upgrade().await,
         }
     }
 
@@ -722,7 +724,7 @@ impl Worker {
                 );
             };
             let min = self.config.disk_free_min;
-            let ran = rebuild::run_by_worker(&self.store, tbl, min, &mut progress);
+            let ran = rebuild::run(&self.store, tbl, min, &mut progress);
             match Box::pin(ran).await {
                 Ok(Rebuild::Done(doc)) => {
                     tracing::info!(index, months = doc.months.len(), "the index is whole again");
@@ -797,60 +799,7 @@ impl Worker {
     }
 
     async fn join(&self) -> Result<Turn, Error> {
-        let r = compact::run(&self.store, self.config.disk_free_min).await?;
-        if r.replaced.is_some() {
-            return Ok(Turn::Waits(Waits::Engine));
-        }
-        let joined = r.done.as_ref().map(|t| &t.partition);
-        tracing::info!(
-            busy = r.busy,
-            table = joined.map(|p| p.table.as_str()),
-            partition = joined.map(|p| p.part),
-            waiting = r.waiting.len(),
-            no_room = r.no_room.len(),
-            held = r.held.len(),
-            "the small parts of a partition are joined"
-        );
-        Ok(if r.goes_on() {
-            Turn::More
-        } else if r.busy {
-            Turn::Waits(Waits::Other)
-        } else if r.stopped.is_some() || !r.waiting.is_empty() {
-            Turn::Waits(Waits::Engine)
-        } else {
-            Turn::Done
-        })
-    }
-
-    async fn upgrade(&self) -> Result<Turn, Error> {
-        let ran = rewrite::run(&self.store, self.files, self.config.disk_free_min);
-        Ok(match Box::pin(ran).await? {
-            Rewritten::Nothing => Turn::Done,
-            Rewritten::Partition { name, partition } => {
-                tracing::info!(migration = name, partition, "a partition is rewritten");
-                Turn::More
-            }
-            Rewritten::Done { name } => {
-                tracing::info!(migration = name, "the rewrite of a heavy migration is done");
-                Turn::Done
-            }
-            Rewritten::NoRoom { name, missing } => {
-                tracing::warn!(
-                    migration = name,
-                    missing,
-                    "no room for the next partition of a heavy migration"
-                );
-                Turn::Waits(Waits::Room(missing))
-            }
-            Rewritten::Waits | Rewritten::Held => Turn::Waits(Waits::Engine),
-            Rewritten::Failed { name, error } => {
-                tracing::error!(
-                    %error,
-                    "the rewrite of a heavy migration failed; bigbrotr migrate --confirm={name} goes on with it"
-                );
-                Turn::Done
-            }
-        })
+        Ok(join::step(&self.store, self.config.disk_free_min, JOINED_S).await?)
     }
 
     /// The row of `act`, whose step this process stopped, as if it had not begun: a stop is no kill.
@@ -866,11 +815,10 @@ impl Worker {
         }
     }
 
-    /// Ends the statements of the worker in the engine, those of a killed one too, and the rewrite of a heavy migration and
-    /// the build of the text index, which go on after the cancel of their statement.
+    /// Ends the statements of the worker in the engine, those of a killed one too, and the build of the text index, which goes
+    /// on after the cancel of its statement.
     async fn cancel(&self) -> Result<(), bigbrotr_store::Error> {
         bulk::cancel(&self.store).await?;
-        rewrite::end(&self.store, self.files).await?;
         text_index::TextIndex::of(&self.store).await?.end().await
     }
 }
@@ -903,7 +851,6 @@ impl Work {
             rank: settings.rank,
             search: Search::new(settings.search),
             quiet_ms: settings.quiet_hour.utc_ms(),
-            files: Files::BINARY,
             board: Mutex::default(),
         };
         Work {
@@ -1036,21 +983,16 @@ impl Work {
 
     /// Takes what the last row of maintain said, which stands until ClickHouse answers: a restart stops no search, starts no
     /// stopped index, and does not move the time from which the ranking is due.
-    pub(crate) fn restore(
-        &self,
-        migration: Option<HeavyMigration>,
-        index: Option<TextIndex>,
-        rank: Option<RankStatus>,
-    ) {
+    pub(crate) fn restore(&self, index: Option<TextIndex>, rank: Option<RankStatus>) {
         self.worker.search.restore(index.as_ref());
         let mut board = self.board();
-        (board.migration, board.index) = (Some(migration), Some(index));
+        board.index = Some(index);
         board.rank_due_ms = rank.as_ref().and_then(|rank| rank.due_ms);
         board.rank = rank;
     }
 
     pub(crate) fn is_restored(&self) -> bool {
-        self.board().migration.is_some()
+        self.board().index.is_some()
     }
 
     // What the status row says.
@@ -1061,8 +1003,7 @@ impl Work {
 
     /// The worker at `now_ms`, for the status row.
     pub(crate) fn told(&self, now_ms: i64) -> told::Told {
-        let acts = self.list.iter().filter(|act| self.worker.has(**act));
-        let acts: Vec<Act> = acts.copied().collect();
+        let acts = self.acts();
         let board = self.board();
         let lines = acts.into_iter().filter_map(|act| {
             let line = board.lines.get(&act)?;
@@ -1076,9 +1017,7 @@ impl Work {
                 }),
                 waits: line.waits.clone(),
                 failed: line.failed.clone(),
-                cut: line
-                    .starts
-                    .saturating_sub(u32::from(board.runs == Some(act))),
+                cut: board.kills(act),
             })
         });
         told::Told {
@@ -1092,6 +1031,27 @@ impl Work {
         self.worker.quiet_ms
     }
 
+    /// The lines that this installation has. Before the lock of the board: one of them asks it.
+    fn acts(&self) -> Vec<Act> {
+        let acts = self.list.iter().filter(|act| self.worker.has(**act));
+        acts.copied().collect()
+    }
+
+    /// Each line that this installation has, with how late it is at `now_ms`. Empty: this process is not the worker.
+    pub(crate) fn late(&self, now_ms: i64) -> Vec<Lateness> {
+        let acts = self.acts();
+        let board = self.board();
+        let lines = acts.into_iter().filter_map(|act| {
+            let line = board.lines.get(&act)?;
+            Some(Lateness {
+                act,
+                ms: line.late_ms(act.when(), now_ms, self.worker.quiet_ms),
+                kills: board.kills(act),
+            })
+        });
+        lines.collect()
+    }
+
     /// Whether the file has `[rank] seeds`.
     pub(crate) fn ranks(&self) -> bool {
         self.worker.rank.is_some()
@@ -1101,10 +1061,6 @@ impl Work {
     pub(crate) fn ranking(&self) -> Option<RankStatus> {
         self.worker.rank.as_ref()?;
         self.board().rank.clone()
-    }
-
-    pub(crate) fn migration(&self) -> Option<HeavyMigration> {
-        self.board().migration.clone().flatten()
     }
 
     pub(crate) fn text_index(&self) -> Option<TextIndex> {

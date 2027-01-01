@@ -1,5 +1,5 @@
 //! The command `migrate` and its document `bigbrotr.migrate/1` (docs/spec/cli.md#migrate): `--dry-run`, the check of
-//! the backup before a migration, and `--confirm` of the rewrite of a heavy migration (docs/spec/deploy.md#upgrade).
+//! the backup before a migration (docs/spec/deploy.md#upgrade).
 
 use std::time::SystemTime;
 
@@ -7,24 +7,15 @@ use bigbrotr_core::{clock, unix_ms};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Done, Files, Kind, Migration, Options, access, rewrite};
-use crate::disk;
-use crate::pg::rows::{governor, job};
+use super::{Done, Migration, Options, access};
 use crate::{Engine, Error, Store, ch_error, pg_error};
-
-/// The rate of a rewrite in the estimate of `--dry-run`, bytes on disk per second (start value: the example of
-/// docs/spec/cli.md#migrate, 0.31 TB in about 50 min).
-const REWRITE_BYTES_PER_S: u64 = 100_000_000;
 
 /// `bigbrotr migrate`: the flags of docs/spec/cli.md#migrate.
 #[derive(clap::Args, Debug, Default)]
 pub struct MigrateCmd {
-    /// Print each pending migration with its type, rows, disk needed and an estimate; apply nothing
-    #[arg(long, conflicts_with = "confirm")]
+    /// Print each pending migration; apply nothing
+    #[arg(long)]
     pub dry_run: bool,
-    /// Consent to the rewrite of a heavy migration, by the full name that --dry-run prints (NNNN_<name>)
-    #[arg(long, value_name = "MIGRATION")]
-    pub confirm: Option<String>,
     /// Apply without a backup of the last day; a rollback is then impossible
     #[arg(long)]
     pub no_backup: bool,
@@ -35,7 +26,6 @@ impl MigrateCmd {
     pub async fn run(self, store: &Store) -> Result<MigrateDoc, Error> {
         let o = Options {
             dry_run: self.dry_run,
-            confirm: self.confirm.as_deref(),
             has_target: crate::save::url().is_some(),
             no_backup: self.no_backup,
             ..Options::new()
@@ -79,8 +69,6 @@ pub struct MigrateDoc {
     pub access: Option<FileState>,
     /// The check of the backup before the migrations.
     pub backup: BackupCheck,
-    /// Each heavy migration in the ledger after the run, with the state of its rewrite.
-    pub rewrites: Vec<Rewrite>,
     /// The last migration of each engine in the ledger after the run.
     pub schema: SchemaAfter,
 }
@@ -121,29 +109,13 @@ pub struct SchemaAfter {
     pub postgres: u32,
 }
 
-/// One pending migration as `--dry-run` prints it. An online one has no rewrite: every count is 0.
+/// One pending migration as `--dry-run` prints it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Planned {
     /// `clickhouse` or `postgres`.
     pub engine: String,
-    /// `NNNN_<name>`, the name that `--confirm` takes.
+    /// `NNNN_<name>`.
     pub name: String,
-    pub kind: Kind,
-    /// The tables that the rewrite changes.
-    pub tables: Vec<String>,
-    /// Their active partitions, rows and bytes on disk now.
-    pub partitions: u64,
-    /// The rows of these partitions.
-    pub rows: u64,
-    /// The size of these partitions on the disk, in bytes.
-    pub bytes: u64,
-    /// The free disk that the rewrite needs at most: it rewrites one partition at a time, so for the largest one 1.4 ×
-    /// its size above the history guard; 0 when the tables hold no part.
-    pub needs_free_bytes: u64,
-    /// The free bytes now, which the rewrite of each partition reads again; `null` when none was read.
-    pub free_bytes: Option<u64>,
-    /// The time of the rewrite at `REWRITE_BYTES_PER_S`, in seconds (estimate).
-    pub estimate_s: u64,
 }
 
 // docs/spec/deploy.md#upgrade.
@@ -174,15 +146,6 @@ pub enum BackupResult {
     Missing,
 }
 
-/// The rewrite of one heavy migration in the ledger.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Rewrite {
-    /// `NNNN_<name>`.
-    pub name: String,
-    /// `waiting` for `--confirm`, else the state of its `job` row: `queued`, `running`, `done` or `failed`.
-    pub state: String,
-}
-
 async fn rights(store: &Store) -> Result<Option<FileState>, Error> {
     let is_of_this_build = access::is_of_this_build(store.clickhouse()).await?;
     Ok(is_of_this_build.map(|yes| state(!yes, FileState::Pending)))
@@ -192,32 +155,25 @@ fn state(waited: bool, now: FileState) -> FileState {
     if waited { now } else { FileState::Current }
 }
 
-/// `--dry-run`: reads the ledgers, the backup and the size of each rewrite; writes nothing and takes no lock.
+/// `--dry-run`: reads the ledgers and the backup; writes nothing and takes no lock.
 pub(super) async fn plan(store: &Store, o: &Options<'_>) -> Result<MigrateDoc, Error> {
     let mut pending = super::waiting(store, o.files, super::On::Any).await?;
     pending.todo.read_counted_again(store).await?;
     let backup = backup_check(store, o, &pending.todo.files).await?;
-    // Before the first PostgreSQL file there is no `governor` table.
-    let governed = !pending
-        .todo
-        .files
-        .iter()
-        .any(|(engine, m)| *engine == Engine::Postgres && m.version == 1);
-    let mut planned = Vec::with_capacity(pending.todo.files.len());
-    for (engine, m) in &pending.todo.files {
-        planned.push(size(store, *engine, m, governed).await?);
-    }
+    let planned = |(engine, m): &(Engine, &Migration)| Planned {
+        engine: engine.name().to_owned(),
+        name: m.full_name(),
+    };
     Ok(MigrateDoc {
         format: MigrateFormat::V1,
         ok: true,
         applied: Vec::new(),
-        pending: planned,
+        pending: pending.todo.files.iter().map(planned).collect(),
         statistics: state(pending.todo.statistics.is_some(), FileState::Pending),
         counted_again: pending.todo.counted_again,
         views: state(pending.todo.views.is_some(), FileState::Pending),
         access: rights(store).await?,
         backup,
-        rewrites: rewrites(store, o.files, &pending.clickhouse).await?,
         schema: SchemaAfter {
             clickhouse: pending.last[0],
             postgres: pending.last[1],
@@ -231,7 +187,6 @@ pub(super) async fn doc(
     o: &Options<'_>,
     done: &Done<'_>,
 ) -> Result<MigrateDoc, Error> {
-    let in_ledger: Vec<u32> = o.files.clickhouse.iter().map(|m| m.version).collect();
     Ok(MigrateDoc {
         format: MigrateFormat::V1,
         ok: true,
@@ -251,70 +206,11 @@ pub(super) async fn doc(
         views: state(done.applied.views.is_some(), FileState::Applied),
         access: rights(store).await?,
         backup: done.backup.clone(),
-        rewrites: rewrites(store, o.files, &in_ledger).await?,
         schema: SchemaAfter {
             clickhouse: o.files.last(Engine::ClickHouse),
             postgres: o.files.last(Engine::Postgres),
         },
     })
-}
-
-/// The size of the rewrite of one pending migration, from `system.parts` and `system.disks`. `governed`: the schema has
-/// the table `governor`.
-async fn size(
-    store: &Store,
-    engine: Engine,
-    m: &Migration,
-    governed: bool,
-) -> Result<Planned, Error> {
-    let mut p = Planned {
-        engine: engine.name().to_owned(),
-        name: m.full_name(),
-        kind: m.kind(),
-        tables: m.rewritten(),
-        partitions: 0,
-        rows: 0,
-        bytes: 0,
-        needs_free_bytes: 0,
-        free_bytes: None,
-        estimate_s: 0,
-    };
-    if p.tables.is_empty() {
-        return Ok(p);
-    }
-    let largest: u64;
-    (p.partitions, p.rows, p.bytes, largest) = store
-        .clickhouse()
-        .query(
-            "SELECT count(), sum(rows), sum(bytes), max(bytes) FROM ( \
-               SELECT sum(rows) AS rows, sum(bytes_on_disk) AS bytes FROM system.parts \
-               WHERE database = currentDatabase() AND active AND table IN ? GROUP BY table, partition_id)",
-        )
-        .bind(&p.tables)
-        .fetch_one()
-        .await
-        .map_err(ch_error(format!("read the size of the rewrite of {}", p.name)))?;
-    p.free_bytes = Some(disk::volume(store).await?.free);
-    if p.partitions > 0 {
-        p.needs_free_bytes = rewrite::needs(history_guard(store, governed).await?, largest);
-    }
-    p.estimate_s = p.bytes.div_ceil(REWRITE_BYTES_PER_S);
-    Ok(p)
-}
-
-/// The history guard, from `disk_free_min_bytes` of the `governor` row, since `migrate` reads no configuration; with no
-/// row, or none that holds it, from the partitions of the moment as `"auto"` does.
-async fn history_guard(store: &Store, governed: bool) -> Result<u64, Error> {
-    let row = if governed {
-        governor::read(store.postgres()).await?
-    } else {
-        None
-    };
-    let min = match row.and_then(|r| r.disk_free_min()) {
-        Some(min) => min,
-        None => disk::auto_value(&disk::partitions(store).await?),
-    };
-    Ok(disk::thresholds(min).history)
 }
 
 /// The backup check, in its order: nothing pending, `--no-backup`, no target, no record row, then the time of the last
@@ -394,48 +290,4 @@ async fn record_rows(store: &Store) -> Result<u64, Error> {
         .fetch_one()
         .await
         .map_err(ch_error("count the rows of the record tables"))
-}
-
-/// The heavy ClickHouse migration that `--confirm=<name>` names, by its full name.
-pub(super) fn confirmed<'a>(files: Files<'a>, name: &str) -> Result<&'a Migration, Error> {
-    files
-        .clickhouse
-        .iter()
-        .find(|m| m.kind() == Kind::Heavy && m.full_name() == name)
-        .ok_or_else(|| Error::MigrateRefused {
-            reason: format!("--confirm={name} names no heavy migration of this binary"),
-            fix:
-                "bigbrotr migrate --dry-run prints each pending migration with its full name and type"
-                    .to_owned(),
-        })
-}
-
-/// The heavy files among `versions` of the ClickHouse ledger, each with the state of its rewrite.
-async fn rewrites(
-    store: &Store,
-    files: Files<'_>,
-    versions: &[u32],
-) -> Result<Vec<Rewrite>, Error> {
-    let heavy: Vec<&Migration> = files
-        .clickhouse
-        .iter()
-        .filter(|m| m.kind() == Kind::Heavy && versions.contains(&m.version))
-        .collect();
-    if heavy.is_empty() {
-        return Ok(Vec::new());
-    }
-    let names: Vec<String> = heavy.iter().map(|m| rewrite::job_name(m)).collect();
-    let states = job::states(store.postgres(), &names).await?;
-    Ok(heavy
-        .iter()
-        .zip(&names)
-        .map(|(m, job)| Rewrite {
-            name: m.full_name(),
-            state: states
-                .iter()
-                .find(|(name, _)| name == job)
-                .map_or("waiting", |(_, state)| state.as_str())
-                .to_owned(),
-        })
-        .collect())
 }

@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use super::{ChangeKey, ChangeRow, Completed, Epoch, Found, Writer, Written};
 use crate::disk_sync::{Ended, Rows};
 use crate::pg::rows::epoch_journal::Journal;
-use crate::pg::rows::{live_journal, open_epoch, repeats};
+use crate::pg::rows::{live_journal, open_epoch};
 use crate::{Error, Store, count, pg_error};
 
 /// The bytes that live keeps in `live_journal` before it waits for a call, as history does (start value): over ten
@@ -219,15 +219,11 @@ impl Writer {
         let pg = connection.client().await?;
         let tx = pg.transaction().await.map_err(pg_error(at))?;
         open_epoch::acknowledged(&tx, number).await?;
-        for (table, part, rows) in w.repeated(&epoch) {
-            repeats::add(&tx, table, part, rows).await?;
-        }
         tx.commit().await.map_err(pg_error(at))?;
         w.ended.ok_or(Error::CollectLocked)
     }
 
-    /// The epoch `kept` under `number`, with no step sent. ClickHouse can hold its rows already, so they count as those
-    /// of failed steps.
+    /// The epoch `kept` under `number`, with no step sent.
     async fn read(&mut self, kept: Kept, number: u64) -> Result<(Epoch, Written), Error> {
         let mut connection = self.pg.lock().await;
         // Only the holder of the collect lock frees an epoch.
@@ -241,7 +237,6 @@ impl Writer {
             kept: Some(kept),
             found,
             asked: true,
-            failed: ["events", "copy_changes"].into(),
             ..Written::new(number, self.disk.since())
         };
         Ok((epoch, w))

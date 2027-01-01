@@ -85,11 +85,11 @@ pub use relay_facts::{
 };
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, Broken, CensusRelays, CensusStatus,
-    CollectRelays, CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState,
-    HistoryLeft, HistoryWaits, Imported, IndexStep, Ingest, JobWait, KeepNext, Lag, MaintainStatus,
-    Memory, MemoryLimit, MemoryUse, NetworkPace, NextJob, NoLiveRelays, Pending, PresentLeft,
-    RankOver, RankRun, RankStatus, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap,
-    SetupId, SetupState, Sightings, SpaceWait, StatusDoc, StatusFormat, StopReason, TextIndex,
+    CollectRelays, CollectStatus, Delivery, Disk, EndedAlert, Governor, HistoryLeft, HistoryWaits,
+    Imported, IndexBuild, IndexStep, Ingest, JobWait, KeepNext, Lag, MaintainStatus, Memory,
+    MemoryLimit, MemoryUse, NetworkPace, NextJob, NoLiveRelays, Pending, PresentLeft, RankOver,
+    RankRun, RankStatus, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId,
+    SetupState, Sightings, SpaceWait, StatusDoc, StatusFormat, StopReason, TextIndex,
     TextIndexStop, Traffic, Verdict, VerdictState, every_key_required, wrong_clock_s,
 };
 pub use status_hours::{Last, StatusHour, StatusHoursDoc, StatusHoursFormat};

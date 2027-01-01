@@ -243,30 +243,15 @@ pub async fn volume(store: &Store) -> Result<Volume, Error> {
 /// The free space that a job which writes `bytes` misses now, so that the disk stays above the history guard; `None` when
 /// there is room.
 pub async fn missing(store: &Store, min: DiskFreeMin, bytes: u64) -> Result<Option<u64>, Error> {
-    missing_above(store, min, bytes, |guards| guards.history).await
-}
-
-/// `missing` of the daily statistics, which go on past the history guard: the disk stays above the point at which live
-/// comes back after the collection guard.
-pub async fn missing_for_days(
-    store: &Store,
-    min: DiskFreeMin,
-    bytes: u64,
-) -> Result<Option<u64>, Error> {
-    let guard = |guards: Guards| guards.collection.saturating_add(guards.resume);
-    missing_above(store, min, bytes, guard).await
-}
-
-async fn missing_above(
-    store: &Store,
-    min: DiskFreeMin,
-    bytes: u64,
-    guard: impl Fn(Guards) -> u64,
-) -> Result<Option<u64>, Error> {
     let volume = volume(store).await?;
-    let guard = guard(thresholds(min.value(volume, &partitions(store).await?)));
-    let missing = guard.saturating_add(bytes).saturating_sub(volume.free);
+    let guards = thresholds(min.value(volume, &partitions(store).await?));
+    let missing = (guards.history.saturating_add(bytes)).saturating_sub(volume.free);
     Ok((missing > 0).then_some(missing))
+}
+
+/// The free space that a partition of `bytes` needs to be written again: up to 1.34 times its size was taken (measured).
+pub(crate) fn to_rewrite(bytes: u64) -> u64 {
+    bytes.saturating_mul(7) / 5
 }
 
 /// The active partitions of every table of the database, from `system.parts`, with the parts and the bytes of each.

@@ -118,11 +118,6 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: schema_of::<crate::token::ListDoc>,
         },
         Document {
-            name: "maintain.rebuild",
-            major: 1,
-            schema: schema_of::<crate::rebuild::RebuildDoc>,
-        },
-        Document {
             name: "notify",
             major: 1,
             schema: schema_of::<crate::alerts::notify::NotifyDoc>,

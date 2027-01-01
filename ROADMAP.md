@@ -38,7 +38,7 @@ What is free to change until `1.0.0`: `DECISIONS.md`, "Everything may change unt
 | net | `crates/net/` | dial guard, actor, codec, REQ walk, NIP-77 client and server set | yes |
 | store | `crates/store/` | the writer and chain, dedupe, governor, lookups, `sql`, the relay map, the census writer, `StoreCmd`, the test kit | yes |
 | store-schema | `migrations/`, `crates/store/src/migrations/`, `crates/store/src/pg/rows/`, `crates/store/tests/schema/`, `crates/store/tests/migrate.rs` | the schema files (tables, users, `bb.*` views), the ledger and `migrate`, the DDL tests, `SCHEMA.md`, the coordination row functions | yes |
-| store-ops | `crates/store/src/ops/`, `crates/store/tests/ops/` | compaction, the repair of a broken part, `doctor` (`OpsCmd`) | yes |
+| store-ops | `crates/store/src/ops/`, `crates/store/tests/ops/` | the repair of a broken part, `doctor` (`OpsCmd`) | yes |
 | app | `crates/bigbrotr/` | the CLI, render, status, alerts, `maintain`, keys | no |
 | deploy | `crates/bigbrotr/src/install/`, `crates/bigbrotr/src/settings/`, `crates/bigbrotr/tests/deploy/`, `config/`, `compose.yaml`, `Dockerfile`, `deploy/` | the settings, `init`, `apply`, the files of an installation, the image, the shipped lists (`config/`), staging | no |
 | collect | `crates/bigbrotr/src/collect/`, `crates/bigbrotr/tests/collect.rs`, `crates/bigbrotr/tests/collect/` | the scheduler, admission, the collect wiring | yes |

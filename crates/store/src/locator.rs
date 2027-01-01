@@ -75,7 +75,9 @@ impl Look {
             derived::get(pg, locator.as_str())
         )?;
         let progress = match &row {
-            Some(row) if row.state != State::Ok => rebuild::progress(pg, locator).await?,
+            Some(row) if row.state != State::Ok => {
+                rebuild::progress(pg, locator).await?.unwrap_or(0)
+            }
             _ => 0,
         };
         Ok(Look {

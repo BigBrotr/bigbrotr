@@ -219,9 +219,6 @@ problem_types! {
     ExportFailed = "export-failed", 503,
         "An export did not complete.",
         "Run the same command again.";
-    RebuildRunning = "rebuild-running", 409,
-        "Another process runs a rebuild.",
-        "Wait for its end.";
     SqlFailed = "sql-failed", 422,
         "ClickHouse refused the statement or stopped it.",
         "Read `detail`.";

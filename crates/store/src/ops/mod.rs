@@ -1,9 +1,9 @@
-//! The operations commands of lane store-ops: compaction, the repair, `doctor`. `OpsCmd` is flattened into `StoreCmd`, so a
-//! new command is a variant here and an arm of `run`, its document a variant of `OpsReport` and a row of `DOCUMENTS`, and `lib.rs` never changes.
+//! The operations commands of lane store-ops: `doctor`, with what the worker of maintain shares with it. `OpsCmd` is
+//! flattened into `StoreCmd`, so a new command is a variant here and an arm of `run`, its document a variant of `OpsReport`
+//! and a row of `DOCUMENTS`, and `lib.rs` never changes.
 
 pub mod bulk;
 pub mod check_day;
-pub mod compact;
 pub mod doctor;
 pub mod large;
 pub mod page;
@@ -16,7 +16,6 @@ pub mod text_index;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::time::Duration;
 
 use bigbrotr_core::doc::{Document, SetupGap, schema_of};
 use serde::Serialize;
@@ -197,12 +196,9 @@ impl OpsReport {
     }
 }
 
-/// What a test changes in a run of an operations command: the bound of its wait, and a halt at a point `P` of its
-/// steps. A release run passes `Hooks::default()`; only the testkit entries of the commands build another.
+/// What a test changes in a run of an operations command: a halt at a point `P` of its steps. A release run passes
+/// `Hooks::default()`; only the testkit entries of the commands build another.
 pub struct Hooks<'a, P> {
-    /// In place of the bound of the command's wait: doctor's wait for the epoch in flight, compaction's wait for the parts that
-    /// a rewrite replaced.
-    pub bound: Option<Duration>,
     pub halt: Option<Halt<'a, P>>,
 }
 
@@ -216,10 +212,7 @@ pub enum Halt<'a, P> {
 
 impl<P> Default for Hooks<'_, P> {
     fn default() -> Self {
-        Hooks {
-            bound: None,
-            halt: None,
-        }
+        Hooks { halt: None }
     }
 }
 
@@ -227,7 +220,6 @@ impl<'a, P> Hooks<'a, P> {
     /// Awaits `then` once at `at`.
     pub fn awaiting(at: P, then: impl Future<Output = ()> + Send + 'a) -> Self {
         Hooks {
-            bound: None,
             halt: Some(Halt::Await(at, Box::pin(then))),
         }
     }
@@ -235,16 +227,7 @@ impl<'a, P> Hooks<'a, P> {
     /// Stops at `at` as a kill would.
     pub fn killed(at: P) -> Self {
         Hooks {
-            bound: None,
             halt: Some(Halt::Kill(at)),
-        }
-    }
-
-    /// `bound` in place of the bound of the command's wait.
-    pub fn bounded(bound: Duration) -> Self {
-        Hooks {
-            bound: Some(bound),
-            halt: None,
         }
     }
 

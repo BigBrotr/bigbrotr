@@ -2,7 +2,7 @@
 //! repair check after an unclean stop (docs/spec/data.md#unclean-stop, steps 1 and 2), the release of the epoch numbers
 //! of the writers that have stopped (docs/spec/flow.md#epoch-number, rule 3), the alert rules and where they go
 //! (docs/spec/flow.md#alerts), the engine refusal of `disk_free_min` (docs/spec/flow.md#disk), how far the jobs
-//! are behind (`lag`), the worker (`worker`), and the status row of maintain. Each step that fails is logged
+//! are late (`metrics`), the worker (`worker`), and the status row of maintain. Each step that fails is logged
 //! and tried again at the next tick: one failed read never stops the others. The clock is the caller's, so a test
 //! drives the tick over any span of time.
 
@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::clock;
-use bigbrotr_core::doc::{FailedTable, NextJob, RankStatus, RankSurface, VerdictState};
+use bigbrotr_core::doc::{FailedTable, IndexBuild, NextJob, RankStatus, RankSurface, VerdictState};
 use bigbrotr_core::num::whole;
 use bigbrotr_core::url::canonical;
 use bigbrotr_jobs::graph;
@@ -23,8 +23,10 @@ use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::{self, DiskFreeMin, Guards};
 use bigbrotr_store::engines::LastLook;
 use bigbrotr_store::governor;
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup;
 use bigbrotr_store::migrations::{self, SchemaLock};
+use bigbrotr_store::ops::rebuild;
 use bigbrotr_store::ops::repair::{self, Blocks};
 use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::installation::LastSaved;
@@ -36,16 +38,14 @@ use bigbrotr_store::{Error, Store};
 use tokio::task::JoinHandle;
 
 use crate::alerts::notify::{Courier, Sent};
-use crate::alerts::{
-    self, Backup, Behind, Beside, Busy, Change, Evaluation, Inputs, Previous, RelayDown,
-};
+use crate::alerts::{self, Backup, Beside, Busy, Change, Evaluation, Inputs, Previous, RelayDown};
 use crate::date::unix_ms;
 use crate::heartbeat::silent;
-use crate::maintain::lag::Lag;
+use crate::maintain::metrics::Lag;
 use crate::maintain::status_1;
 use crate::maintain::worker::Work;
 use crate::status::{
-    self, BACKUP_TARGET, EVALUATED, FAILED, MIGRATION, PENDING, RANK, SETUP, STALE_MS, WAITS,
+    self, BACKUP_TARGET, EVALUATED, FAILED, INDEXES, PENDING, RANK, SETUP, STALE_MS, WAITS,
     setup_gaps,
 };
 use bigbrotr_query::status::Limits;
@@ -122,8 +122,6 @@ pub(crate) struct Maintain<'a> {
     pub(crate) engines: LastLook,
     /// Why the schema is not known to be that of this binary: read at each tick of a hold of `lock` until it is.
     pub(crate) unproven: Option<String>,
-    /// What `lag` read at the tick before; `None` when it read nothing.
-    pub(crate) behind: Option<Behind>,
     pub(crate) work: Work,
 }
 
@@ -398,15 +396,7 @@ impl Maintain<'_> {
                 tracing::warn!(error = %e, "the engine refusal was not written; the next tick writes it")
             }
         }
-        let lag = self
-            .lag
-            .read(self.store, &self.coordination, self.target.is_some(), now);
-        self.behind = engine.of(lag).await.and_then(|read| {
-            read.map_err(|e| {
-                tracing::warn!(error = %e, "how far the jobs are was not read; the next tick reads it");
-            })
-            .ok()
-        });
+        self.lag.set(&self.work.late(now_ms));
         // Before the worker, which reads it.
         match engine.of(canon::load_again(self.store)).await {
             Some(Ok(true)) => tracing::info!("the relay map is loaded again"),
@@ -767,7 +757,7 @@ impl Maintain<'_> {
                 let age = unsynced.oldest.map_or(0, |ms| now_ms.saturating_sub(ms));
                 (age, unsynced.bytes)
             },
-            behind: self.behind.clone(),
+            upkeep: self.work.late(now_ms),
             growth_per_day: self
                 .growth(now, engine, &rows)
                 .await
@@ -793,8 +783,8 @@ impl Maintain<'_> {
             .ok()
     }
 
-    /// The `migration`, the `text_index` and the `rank` of the last status row, once: until ClickHouse answers, the row of
-    /// this maintain keeps them (docs/spec/cli.md#migrate).
+    /// The `text_index` and the `rank` of the last status row, once: until ClickHouse answers, the row of this maintain keeps
+    /// them.
     async fn last_row(&mut self) {
         if self.work.is_restored() {
             return;
@@ -802,10 +792,9 @@ impl Maintain<'_> {
         match self.coordination.role_statuses().await {
             Ok(rows) => {
                 let last = rows.iter().find(|r| r.role == Role::Maintain);
-                let migration = last.and_then(|r| status::field(r, MIGRATION));
                 let index = last.and_then(|r| status::field(r, TEXT_INDEX));
                 let rank = last.and_then(|r| status::field(r, RANK));
-                self.work.restore(migration, index, rank);
+                self.work.restore(index, rank);
             }
             Err(e) => {
                 tracing::warn!(error = %e, "the last status row of maintain was not read; the next tick reads it");
@@ -813,9 +802,9 @@ impl Maintain<'_> {
         }
     }
 
-    /// The status row of maintain at `now`: its heartbeat, its next jobs, the removal that `keep` has announced, the
-    /// heavy migration that is not done, a run that waits for space, the tables that failed, the last runs of the ranking and
-    /// the text index. A write that fails is written at the next tick.
+    /// The status row of maintain at `now`: its heartbeat, its next jobs, the removal that `keep` has announced, a run that
+    /// waits for space, the tables that failed, the last runs of the ranking and the indexes. A write that fails is
+    /// written at the next tick.
     pub(crate) async fn status(&self, now: SystemTime, state: State) -> Result<(), String> {
         self.write_status(now, state).await.map_err(|e| {
             tracing::warn!(error = %e, "the status row of maintain was not written; the next tick writes it");
@@ -834,7 +823,6 @@ impl Maintain<'_> {
         let gaps = setup_gaps(self.target.is_some(), notify, heartbeat, self.work.ranks());
         fields.insert(SETUP.into(), serde_json::json!(gaps));
         fields.insert(BACKUP_TARGET.into(), serde_json::json!(self.target));
-        fields.insert(MIGRATION.into(), serde_json::json!(self.work.migration()));
         let mut rank = self.work.ranking();
         match failed::standing(&self.coordination).await {
             Ok(failed) => {
@@ -850,6 +838,19 @@ impl Maintain<'_> {
             }
         }
         fields.insert(RANK.into(), serde_json::json!(rank));
+        match rebuild::left(self.store).await {
+            Ok(left) => {
+                let build = |(table, progress): (Locator, Option<u8>)| IndexBuild {
+                    index: table.as_str().to_owned(),
+                    progress,
+                };
+                let builds: Vec<IndexBuild> = left.into_iter().map(build).collect();
+                fields.insert(INDEXES.into(), serde_json::json!(builds));
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "the indexes that are built again were not read; the next tick reads them")
+            }
+        }
         let index = self.work.text_index();
         fields.insert(TEXT_INDEX.into(), serde_json::json!(index));
         fields.insert(EVALUATED.into(), serde_json::json!(self.evaluated_ms));

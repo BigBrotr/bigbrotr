@@ -1,4 +1,3 @@
--- online
 -- The whole PostgreSQL schema (docs/spec/data.md#fold, docs/spec/data.md#postgresql): the registry, the
 -- epochs and their journal, the jobs, the coordination and status rows, and the fence of the batch row. Until the tag
 -- 1.0.0 a schema change edits this file in place: no second file, and no ALTER TABLE,
@@ -287,7 +286,6 @@ CREATE TABLE derived (                   -- one row per derived table: the check
   epoch    integer NOT NULL DEFAULT 1,   -- rebuild number
   rolled   integer NOT NULL DEFAULT 0,   -- of by_arrival: insert day up to which its rows are gone (data.md#arrival-window)
   state    text NOT NULL CHECK (state IN ('ok', 'rebuilding', 'failed')),
-  since    timestamptz,                  -- since when state is not 'ok', over every try; NULL while it is
   updated  timestamptz NOT NULL
 );
 
@@ -298,13 +296,6 @@ CREATE TABLE invariant_day (             -- the invariant checks of one closed i
   checked_at timestamptz NOT NULL,
   ms         integer NOT NULL,           -- time of the pass that counted it, per day of the pass
   PRIMARY KEY (insert_day, name)
-);
-
-CREATE TABLE repeats (                   -- one counter for each record partition
-  tbl   text,                            -- 'events' | 'copy_changes'
-  part  integer,                         -- the partition value: YYYYMM, 0 or 1
-  rows  bigint NOT NULL DEFAULT 0,       -- rows known to repeat a stored key; added in the epoch transaction
-  PRIMARY KEY (tbl, part)                -- rows is reset when the partition is compacted
 );
 
 CREATE TABLE migration_announce (        -- one row while a migration waits for the schema lock (deploy.md#upgrade)

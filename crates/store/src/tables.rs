@@ -159,7 +159,6 @@ pub const TABLES: &[Table] = &[
     pg("seen", Whole),
     pg("job", Whole),
     pg("derived", Whole),
-    pg("repeats", Whole),
     pg("own_events", Whole),
     pg("own_event_send", Whole),
     pg("migration_announce", Whole),

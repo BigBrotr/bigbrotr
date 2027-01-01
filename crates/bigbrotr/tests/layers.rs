@@ -672,10 +672,10 @@ fn fuzz_findings(root: &Path, table: &[(&str, &str)]) -> Vec<String> {
 /// gives each row of the tray.
 const OF_THE_ENGINE: &[&str] = &[
     "crates/store/src/lib.rs",
-    "crates/store/src/ops/compact.rs",
     "crates/store/src/ops/repair.rs",
     "crates/store/src/ops/text_index.rs",
     "crates/store/src/save/out.rs",
+    "crates/store/src/upkeep/join.rs",
 ];
 
 /// One clock on a tree: a read of the host's time outside `core::clock`, and a statement that asks an engine for the

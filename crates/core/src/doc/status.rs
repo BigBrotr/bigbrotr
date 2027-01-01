@@ -628,11 +628,11 @@ pub struct MaintainStatus {
     pub keep: Option<KeepNext>,
     /// The build of the text index; null while the search is off and was not stopped.
     pub text_index: Option<TextIndex>,
+    /// The indexes by which events are found that lack some and are built again, in the order of their turn; empty when
+    /// each is whole, null while maintain has not read them.
+    pub indexes: Option<Vec<IndexBuild>>,
     /// Where the ranking stands; null with no `[rank] seeds`, and while maintain has not read the runs.
     pub rank: Option<RankStatus>,
-    /// The heavy migration whose rewrite has not ended, of several the one with the lowest number; null when there is
-    /// none.
-    pub migration: Option<HeavyMigration>,
     /// The jobs that wait, each with what it waits for; empty when none does.
     pub waiting: Vec<JobWait>,
     /// The first job that waits for free space; null when there is none.
@@ -663,36 +663,6 @@ pub struct SpaceWait {
     pub missing_free_bytes: u64,
 }
 
-// docs/spec/cli.md#migrate.
-/// The rewrite of a heavy migration.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct HeavyMigration {
-    /// `NNNN_<name>`, the name that `bigbrotr migrate --confirm` takes.
-    pub name: String,
-    /// Where the rewrite stands.
-    pub state: HeavyState,
-    /// The partitions of its tables that hold rows.
-    pub partitions: u64,
-    /// Those in the new form.
-    pub partitions_done: u64,
-    /// The size of all of them on disk.
-    pub bytes: u64,
-    /// The free space that the next partition still needs; null when there is room.
-    pub missing_free_bytes: Option<u64>,
-}
-
-/// Where the rewrite stands. An open list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum HeavyState {
-    /// It asks for `bigbrotr migrate --confirm`.
-    Waiting,
-    Queued,
-    Running,
-    /// The engine refused a statement: the same command queues it again.
-    Failed,
-}
-
 /// The month that `keep` removes next: `status` prints "keep removes 2025-06 in 23 h (keep = 18 months)".
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct KeepNext {
@@ -710,6 +680,15 @@ pub struct NextJob {
     pub job: String,
     /// When it starts, in Unix milliseconds.
     pub at_ms: i64,
+}
+
+/// An index that is built again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct IndexBuild {
+    /// The name of its table: `lists`, `ids` or `by_arrival`.
+    pub index: String,
+    /// The share that is there, 0 to 100; null until its build begins.
+    pub progress: Option<u8>,
 }
 
 // docs/spec/config.md#search-guard.

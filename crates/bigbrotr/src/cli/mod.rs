@@ -39,9 +39,9 @@ pub(crate) mod help;
 mod reference;
 
 pub(crate) use args::{
-    BackupArgs, BackupCmd, KeyCmd, NewKey, RebuildArgs, RelayAddArgs, RelayAliasArgs,
-    RelayBlockArgs, RelayDiscoverArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, RestoreArgs,
-    Shell, TokenCmd, UpgradeArgs,
+    BackupArgs, BackupCmd, KeyCmd, NewKey, RelayAddArgs, RelayAliasArgs, RelayBlockArgs,
+    RelayDiscoverArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, RestoreArgs, Shell, TokenCmd,
+    UpgradeArgs,
 };
 pub(crate) use fail::{
     Action, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, LIVE_COMES_FIRST, out_of_sight,
@@ -147,8 +147,6 @@ pub(crate) enum Command {
     Apply(ApplyArgs),
     /// What the record keeps, and the yes to what a smaller [keep] would remove
     Keep(KeepArgs),
-    /// Rebuild one derived table from the record
-    Rebuild(RebuildArgs),
     /// What is saved of this installation, and a backup now
     Backup(BackupArgs),
     /// Bring an installation back from its backup; with no installation named, show those of the target

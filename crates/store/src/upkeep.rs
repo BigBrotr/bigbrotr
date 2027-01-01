@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod fit;
 pub mod floor;
+pub mod join;
 pub mod keep;
 pub mod room;
 pub mod told;

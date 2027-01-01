@@ -201,15 +201,6 @@ backup_folder() {
   room "$BACKUP" "$1"
 }
 
-# rebuild DIR TABLE: `rebuild TABLE`, asked again for an hour while a job of maintain holds the lock of the table.
-rebuild() {
-  end=$(($(date +%s) + 3600)); log="$ACC_WORK/$ACC_NAME-rebuild.log"
-  until bb "$1" rebuild "$2" --json < /dev/null > "$log" 2>&1; do
-    { grep -q rebuild-running "$log" && [ "$(date +%s)" -lt "$end" ]; } || { tail -n 20 "$log" >&2; acc_fail "rebuild $2 on $(basename "$1") failed"; }
-    sleep 30
-  done
-}
-
 # snapshot DIR: the state that "nothing written" compares, one line per object. ClickHouse: engine, time of the last
 # change, rows, newest part and count of mutations of each table and view. PostgreSQL: each relation with the MD5 of its
 # columns, then each table with its rows and its count of changed rows. Call `quiesce` before the first one.

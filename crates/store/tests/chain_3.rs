@@ -26,8 +26,7 @@ mod chain {
 
     use super::*;
 
-    // The whole chain: hosts and checks, by_arrival before the bodies,
-    // and the repeated rows of an epoch in its transaction.
+    // The whole chain: hosts and checks, by_arrival before the bodies.
 
     use bigbrotr_core::doc::CheckStatus;
     use bigbrotr_core::relay_check::{Answer, State};
@@ -447,58 +446,6 @@ mod chain {
         });
     }
 
-    // Property: an epoch whose `events` or `copy_changes` insert failed and was sent again adds every row of that table to
-    // `repeats.rows` of its partition, in the transaction of W; a failed transaction adds
-    // nothing, and a step that the engine acknowledged adds nothing. Source of truth: docs/spec/data.md#compaction and
-    // the partitions of the rows the test sent, computed here from `created_at`.
-    #[tokio::test]
-    async fn repeats_counted() {
-        async fn repeats(db: &TempDb) -> Vec<(String, i32, i64)> {
-            db.postgres()
-                .query(
-                    "SELECT tbl, part, rows FROM repeats ORDER BY tbl, part",
-                    &[],
-                )
-                .await
-                .unwrap()
-                .iter()
-                .map(|r| (r.get(0), r.get(1), r.get(2)))
-                .collect()
-        }
-        // 20 events of 2023-11 and 10 of 2023-12.
-        let mut events = synthetic(30);
-        for (e, at) in events.iter_mut().skip(20).zip(1_702_000_000..) {
-            e.created_at = at;
-            e.id = e.computed_id();
-        }
-        for (table, rows) in [("events", [20, 10]), ("copy_changes", [40, 20])] {
-            let db = TempDb::without_fsync().await;
-            let relays = relays(&db, 2).await;
-            let epoch = walk_of(testkit::epoch(1), &events, &relays, 1_000, known_copy);
-            let mut w = db.writer().await;
-            db.revoke_insert(table).await;
-            assert!(w.commit(&epoch).await.is_err());
-            db.grant_insert(table).await;
-            db.refuse_insert_postgres("batch").await;
-            assert!(w.commit(&epoch).await.is_err());
-            assert_eq!(
-                repeats(&db).await,
-                [],
-                "{table}: a failed transaction added"
-            );
-            db.allow_insert_postgres("batch").await;
-            w.commit(&epoch).await.unwrap();
-            assert_eq!(
-                repeats(&db).await,
-                [
-                    (table.to_owned(), 202_311, rows[0]),
-                    (table.to_owned(), 202_312, rows[1])
-                ],
-                "{table}"
-            );
-        }
-    }
-
     /// The rows of an id in `events` and in the lists of its tags as `columns` of each, in order.
     async fn body_rows(db: &TempDb, e: &Event, events: &str, lists: &str) -> Vec<String> {
         let sql = format!(
@@ -582,15 +529,6 @@ mod chain {
         ch_count(db, "SELECT toUInt64(count() - uniqExact(id)) FROM events").await
     }
 
-    /// The rows that the transactions added to `repeats` for `events`.
-    async fn events_repeats(db: &TempDb) -> i64 {
-        pg_count(
-            db,
-            "SELECT coalesce(sum(rows), 0)::bigint FROM repeats WHERE tbl = 'events'",
-        )
-        .await
-    }
-
     async fn stop_merges(db: &TempDb) {
         db.clickhouse()
             .query("SYSTEM STOP MERGES events")
@@ -648,7 +586,6 @@ mod chain {
             }
             let copies = ch_count(&db, "SELECT count() FROM copy_changes").await;
             assert_eq!(copies, bodies + known, "epoch {n}");
-            assert_eq!(events_repeats(&db).await, 0, "epoch {n}");
             reads += usize::from(known > found);
             found = known;
             assert_eq!(key_reads(&db, reads).await, reads, "epoch {n}");

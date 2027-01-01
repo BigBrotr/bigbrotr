@@ -66,11 +66,10 @@ use crate::door::RuleNow;
 use crate::locator::Locator;
 use crate::metrics::{LaneLabel, StepLabel, StoreMetrics, TableLabel};
 use crate::ops::rebuild;
-use crate::partition::partition;
 use crate::pg::rows::epoch_journal::{self, Entry, Held, Journal};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::relay_fact::Fact;
-use crate::pg::rows::{collect_start, live_journal, named_url, repeats, seen};
+use crate::pg::rows::{collect_start, live_journal, named_url, seen};
 use crate::{Error, ch_error, count, pg, pg_error};
 
 /// The time limit of the PostgreSQL transaction of an epoch follows its measured time (docs/spec/flow.md#commit-limit):
@@ -657,9 +656,6 @@ struct Written {
     /// The rows of each acknowledged step, by table, and of the copies. A retry of the epoch sends no acknowledged
     /// step again, so the plain `MergeTree` table `checks` gets each row once (docs/spec/flow.md#epoch).
     done: BTreeMap<&'static str, u64>,
-    /// The steps that were sent and failed. The engine can have taken a failed insert (a lost answer, a timeout:
-    /// docs/spec/data.md#writer-stopped), so the rows that a later attempt sends again repeat stored keys.
-    failed: BTreeSet<&'static str>,
     steps: Duration,
     locators: Duration,
     /// Empty until `asked`: the read of it has answered. One read per epoch: after an `events` insert that failed, a
@@ -681,7 +677,6 @@ impl Written {
             kept: None,
             ended: None,
             done: BTreeMap::new(),
-            failed: BTreeSet::new(),
             steps: Duration::ZERO,
             locators: Duration::ZERO,
             found: Found::new(),
@@ -694,12 +689,10 @@ impl Written {
         self.done.contains_key(table)
     }
 
-    /// The disk did not take every row: the next attempt sends each step again. ClickHouse can still show the rows of
-    /// this one, so they count as those of failed steps.
+    /// The disk did not take every row: the next attempt sends each step again.
     fn lost(&mut self, since: Since) {
         self.since = since;
-        self.failed
-            .extend(std::mem::take(&mut self.done).into_keys());
+        self.done.clear();
     }
 
     /// Takes the outcome of the step of `table`, `None` when it did not run.
@@ -710,10 +703,7 @@ impl Written {
                 self.done.insert(table, n);
                 Ok(())
             }
-            Some(Err(e)) => {
-                self.failed.insert(table);
-                Err(e)
-            }
+            Some(Err(e)) => Err(e),
         }
     }
 
@@ -728,35 +718,6 @@ impl Written {
         };
         self.locators = self.locators.max(took);
         self.step(table.as_str(), Some(out))
-    }
-
-    /// The rows that this epoch writes again over stored keys, by table and partition: every row of a record step that
-    /// an earlier attempt sent and that failed.
-    fn repeated(&self, epoch: &Epoch) -> Vec<(repeats::Table, i32, u64)> {
-        let mut events: BTreeMap<u32, u64> = BTreeMap::new();
-        let mut changes: BTreeMap<u32, u64> = BTreeMap::new();
-        if self.failed.contains("events") {
-            for b in epoch.written(&self.found) {
-                *events
-                    .entry(partition(Kind(b.row.kind), b.row.created_at))
-                    .or_default() += 1;
-            }
-        }
-        if self.failed.contains("copy_changes") {
-            for c in epoch.changes.values() {
-                *changes
-                    .entry(partition(Kind(c.kind), c.created_at))
-                    .or_default() += 1;
-            }
-        }
-        let rows = |tbl: repeats::Table, parts: BTreeMap<u32, u64>| {
-            parts
-                .into_iter()
-                .map(move |(part, n)| (tbl, i32::try_from(part).unwrap_or(i32::MAX), n))
-        };
-        rows(repeats::Table::Events, events)
-            .chain(rows(repeats::Table::CopyChanges, changes))
-            .collect()
     }
 }
 
@@ -892,7 +853,6 @@ impl Writer {
         // Per id of the epoch, whether `events` holds its body: more than one row can name it.
         let mut stored = HashMap::new();
         let mut copies = 0;
-        let mut again = BTreeMap::new();
         let rule = self.rule_now().await?;
         // Each event that is there goes through the tray once more, after its copies, and onto the disk with its lists before
         // the first row that says so, as in the chain.
@@ -903,9 +863,7 @@ impl Writer {
             let rows = journal_copies(&row, &rule, &there);
             self.insert_chain("tray_copy_changes", tray_copies(rows.values(), cut).iter())
                 .await?;
-            for (part, rows) in doubt::bodies(&self.rewriter, &keys).await? {
-                *again.entry(part).or_default() += rows;
-            }
+            doubt::bodies(&self.rewriter, &keys).await?;
             rebuild::lists_of_bodies(&self.rewriter, &keys).await?;
         }
         self.disk.sync(since).await?;
@@ -921,10 +879,6 @@ impl Writer {
         let tx = pg.transaction().await.map_err(pg_error(at))?;
         if !epoch_journal::delete(&tx, &held).await? {
             return Err(Error::CollectLocked);
-        }
-        for (part, rows) in again {
-            let part = i32::try_from(part).unwrap_or(i32::MAX);
-            repeats::add(&tx, repeats::Table::Events, part, rows).await?;
         }
         tx.commit().await.map_err(pg_error(at))?;
         Ok(Completed {
@@ -1100,7 +1054,7 @@ impl Writer {
 
     /// The read of the `Unsure` keys -> hosts and relays copies and the `epoch_journal` row in parallel -> by_arrival ->
     /// events -> copy_changes, checks and ids in parallel -> readings, each step
-    /// acknowledged before the next; then the `batch` row, the facts of the relays, the repeated rows and the delete of the
+    /// acknowledged before the next; then the `batch` row, the facts of the relays and the delete of the
     /// journal row and of the open number in one PostgreSQL transaction. `Err` means
     /// nothing was acknowledged: the same epoch can be sent again under its number, and a step that the engine
     /// acknowledged is not sent again.
@@ -1110,7 +1064,7 @@ impl Writer {
         Box::pin(self.commit_steps(epoch).instrument(span)).await
     }
 
-    /// What `epoch` adds to the row `seen`; `found` as in `stored_bodies`. A body that an insert of this epoch wrote
+    /// What `epoch` adds to the row `seen`, but the bodies that `found` holds already. A body that an insert of this epoch wrote
     /// twice is one new event.
     fn added(&self, epoch: &Epoch, found: &Found) -> seen::Added {
         let relays: HashSet<i32> = epoch
@@ -1140,7 +1094,6 @@ impl Writer {
         // On the heap: the steps hold the futures of every insert at once.
         let steps = Box::pin(self.ch_steps(epoch, &mut w, &m)).await;
         w.steps += start.elapsed();
-        let repeated = w.repeated(epoch);
         let journal = w.journal.clone();
         let (kept, ended) = (w.kept, w.ended);
         let on_disk = self.on_disk();
@@ -1187,7 +1140,6 @@ impl Writer {
                     journal.as_ref(),
                     kept.map(|k| k.epoch),
                     &on_disk,
-                    &repeated,
                     &added,
                     &mut self.sent,
                 ),

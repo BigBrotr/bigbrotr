@@ -1,12 +1,12 @@
 //! The role `maintain`: a tick of 10 s that watches (`tick`), and beside it one worker with the list of all that can wait
 //! (`worker`).
 
-pub(crate) mod lag;
 mod line;
+pub(crate) mod metrics;
 mod search;
 mod status_1;
 mod tick;
-mod worker;
+pub(crate) mod worker;
 
 use std::num::NonZeroUsize;
 use std::time::SystemTime;
@@ -35,7 +35,7 @@ use crate::machine;
 use crate::settings::fit::Fit;
 use crate::settings::value::Relays;
 use crate::settings::{self, Settings as Values};
-use lag::Lag;
+use metrics::Lag;
 use tick::Maintain;
 use worker::{LIST, Settings, Work};
 
@@ -196,7 +196,6 @@ async fn run(
         lag,
         engines: metrics.engines,
         unproven: Some(tick::NOT_READ.to_owned()),
-        behind: None,
         work: Work::new(
             &LIST,
             own,

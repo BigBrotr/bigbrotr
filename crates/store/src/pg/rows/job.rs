@@ -2,7 +2,6 @@
 //! `queued` row (the index `job_queued`), so two writers at once queue one row and neither fails. The newest row of a
 //! name is the one with the largest id.
 
-use std::collections::BTreeMap;
 use std::num::NonZeroU16;
 use std::time::SystemTime;
 
@@ -16,12 +15,6 @@ use super::{get, json, text_enum};
 use crate::coordination::Coordination;
 use crate::pg::Again;
 use crate::{Error, Store, pg_error};
-
-/// The job of the compaction (`ops::compact`), which keeps one row.
-pub(crate) const COMPACT: &str = "compact";
-/// The key of its checkpoint with the end, Unix ms, of the first of the last runs that each left a partition; absent
-/// when the last run left none.
-pub(crate) const WAITS_SINCE: &str = "waits_since";
 
 /// One row for each import that was undone, below zero: the events that went with it (`went`).
 pub(crate) const RECOUNT: &str = "recount";
@@ -171,27 +164,6 @@ pub async fn sync_ends(
         .map_err(pg_error("end a window of a relay"))
     };
     store.postgres_run(Again::Always, write).await.map(|_| ())
-}
-
-/// Queues a row of `name` with `args` when its newest row is `failed` or it has none: a job that runs once, and again
-/// after a failure only, from the checkpoint of the failed row. Returns whether it wrote the row.
-pub async fn queue_once(
-    c: &impl GenericClient,
-    name: &str,
-    args: &serde_json::Value,
-) -> Result<bool, Error> {
-    let written = c
-        .execute(
-            "INSERT INTO job (name, args, state, checkpoint) SELECT $1, $2::text::jsonb, 'queued', last.checkpoint \
-             FROM (SELECT 1) AS one LEFT JOIN \
-               (SELECT state, checkpoint FROM job WHERE name = $1 ORDER BY id DESC LIMIT 1) AS last ON true \
-             WHERE coalesce(last.state, 'failed') = 'failed' \
-             ON CONFLICT (name) WHERE state = 'queued' DO NOTHING",
-            &[&name, &args.to_string()],
-        )
-        .await
-        .map_err(pg_error(format!("queue the job {name}")))?;
-    Ok(written == 1)
 }
 
 /// The state of the newest row of each name of `names`; a name with no row is not in the answer.
@@ -419,36 +391,6 @@ pub async fn import_is_undone(c: &impl GenericClient, run: NonZeroU16) -> Result
     Ok(())
 }
 
-/// The newest row of one name.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Newest {
-    pub id: i64,
-    pub name: String,
-    pub state: State,
-    pub checkpoint: Option<serde_json::Value>,
-}
-
-/// The newest row of each name of `names`; a name with no row is not in the answer.
-pub async fn newest(c: &impl GenericClient, names: &[String]) -> Result<Vec<Newest>, Error> {
-    let at = "read the newest rows of the jobs";
-    c.query(
-        "SELECT DISTINCT ON (name) id, name, state, checkpoint FROM job WHERE name = ANY($1) ORDER BY name, id DESC",
-        &[&names],
-    )
-    .await
-    .map_err(pg_error(at))?
-    .iter()
-    .map(|r| {
-        Ok(Newest {
-            id: get(r, 0, at)?,
-            name: get(r, 1, at)?,
-            state: get(r, 2, at)?,
-            checkpoint: json(r, 3, at)?,
-        })
-    })
-    .collect()
-}
-
 /// The row `id` runs: `running`, since `at` when it did not run before.
 pub async fn run(c: &impl GenericClient, id: i64, at: SystemTime) -> Result<(), Error> {
     c.execute(
@@ -626,85 +568,11 @@ pub async fn seed_done(c: &impl GenericClient, release: &str, at: SystemTime) ->
     done(c, SEED, &serde_json::json!({ "release": release }), at).await
 }
 
-/// How far the jobs of maintain are (docs/spec/flow.md#metrics), from one committed state.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct JobsDone {
-    /// The lowest `done_insert_day` of the tables of the day job that hold a day; `None`: none of them does.
-    pub day: Option<i32>,
-    /// The end, Unix ms, of the first daily compaction that left a partition; `None`: the last one left none.
-    pub waits_since: Option<i64>,
-    /// The last state that was saved.
-    pub saved: Option<SystemTime>,
-    /// The derived tables that are not whole, statistics and read indexes, each since when, the oldest first.
-    pub incomplete: Vec<(String, SystemTime)>,
-    /// Each of the asked jobs whose newest run has not ended, with its `STARTS`.
-    pub starts: BTreeMap<String, i64>,
-}
-
-/// The key, in the checkpoint of a job of maintain that runs or that a kill ended, of how many times it began since a
-/// run of it ended.
-pub const STARTS: &str = "starts";
-
-/// The facts of `Coordination::jobs_done`, in one statement.
-async fn jobs_done(
-    c: &impl GenericClient,
-    tables: &[&str],
-    jobs: &[&str],
-) -> Result<JobsDone, Error> {
-    let at = "read how far the jobs are";
-    let row = c
-        .query_one(
-            "SELECT (SELECT min(done_insert_day) FROM derived WHERE tbl = ANY($1) AND done_insert_day > 0), \
-                    (SELECT checkpoint -> $3 FROM job WHERE name = $2 ORDER BY id DESC LIMIT 1), \
-                    (SELECT saved_at FROM installation WHERE one), \
-                    ARRAY(SELECT tbl FROM derived WHERE state <> 'ok' ORDER BY coalesce(since, updated), tbl), \
-                    ARRAY(SELECT coalesce(since, updated) FROM derived WHERE state <> 'ok' \
-                          ORDER BY coalesce(since, updated), tbl), \
-                    (SELECT jsonb_object_agg(name, checkpoint -> $5) FROM job \
-                     WHERE name = ANY($4) AND checkpoint -> $5 IS NOT NULL)",
-            &[
-                &tables,
-                &COMPACT,
-                &WAITS_SINCE,
-                &jobs,
-                &STARTS,
-            ],
-        )
-        .await
-        .map_err(pg_error(at))?;
-    Ok(JobsDone {
-        day: get(&row, 0, at)?,
-        waits_since: json(&row, 1, at)?.and_then(|v| v.as_i64()),
-        saved: get(&row, 2, at)?,
-        incomplete: get::<Vec<String>>(&row, 3, at)?
-            .into_iter()
-            .zip(get::<Vec<SystemTime>>(&row, 4, at)?)
-            .collect(),
-        starts: json(&row, 5, at)?
-            .as_ref()
-            .and_then(|all| all.as_object())
-            .into_iter()
-            .flatten()
-            .filter_map(|(job, starts)| Some((job.clone(), starts.as_i64()?)))
-            .collect(),
-    })
-}
-
 impl Coordination {
     pub async fn last_import(&self) -> Result<Option<LastImport>, Error> {
         self.run(Again::Always, |c| async move {
             let last = last_import(&c).await;
             (c, last)
-        })
-        .await
-    }
-
-    /// How far the jobs of maintain are; `tables`: those of the day job of this build, and `jobs` those whose
-    /// starts are asked. A row of another one does not count.
-    pub async fn jobs_done(&self, tables: &[&str], jobs: &[&str]) -> Result<JobsDone, Error> {
-        self.run(Again::Always, |c| async move {
-            let done = jobs_done(&c, tables, jobs).await;
-            (c, done)
         })
         .await
     }

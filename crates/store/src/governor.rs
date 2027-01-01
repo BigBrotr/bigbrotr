@@ -338,16 +338,6 @@ pub async fn after_live(store: &Store) {
     }
 }
 
-/// Whether a disk guard holds now: then no go-ahead comes until space is free. A job that needs no space, or that frees
-/// some, does not wait for it (docs/spec/flow.md#disk).
-pub async fn disk_guarded(store: &Store, disk_free_min: DiskFreeMin) -> Result<bool, Error> {
-    let volume = disk::volume(store).await?;
-    let partitions = disk::partitions(store).await?;
-    let guards = disk::thresholds(disk_free_min.value(volume, &partitions));
-    // With a guard as the last state, so that it ends where it ends for the governor.
-    Ok(guards.disk(volume.free, Disk::History) != Disk::None)
-}
-
 /// What a job does when the disk has no room for it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Full {

@@ -2,7 +2,7 @@
 //! the product that is measured, `bb_build`, the `bb_collect_*` names of docs/spec/flow.md#metrics, and the metrics
 //! reference that `bigbrotr schema metrics` prints from the HELP lines. The endpoints are in `serve`. The names of the
 //! admission stage are registered by `collect/metrics.rs`, and those of the verdict, of the alerts and of the lag of the
-//! jobs by `alerts/metrics.rs` and `maintain/lag.rs`.
+//! upkeep by `alerts/metrics.rs` and `maintain/metrics.rs`.
 //!
 //! No label value comes from a relay: each label of this crate is an enum of fixed words.
 
@@ -23,7 +23,8 @@ pub(crate) use serve::{health, serving, with_port};
 
 use crate::alerts::metrics::AlertMetrics;
 use crate::collect::metrics::AdmitMetrics;
-use crate::maintain::lag::Lag;
+use crate::maintain::metrics::Lag;
+use crate::maintain::worker::{Act, Lateness};
 use crate::render::reference::table;
 
 /// The handles that the `register` of each crate returns. Clones count into the same series.
@@ -56,7 +57,7 @@ pub(crate) fn registry() -> (Registry, Handles) {
         census: bigbrotr_census::metrics::register(&mut registry),
         serve: bigbrotr_serve::metrics::register(&mut registry),
         alerts: crate::alerts::metrics::register(&mut registry),
-        lag: crate::maintain::lag::register(&mut registry),
+        lag: crate::maintain::metrics::register(&mut registry),
     };
     (registry, handles)
 }
@@ -128,7 +129,12 @@ pub(crate) fn reference_registry() -> Registry {
     alerts.verdict.set(VerdictState::Ok);
     // It has no series before the offset of the clock is known.
     let _ = census.clock_offset_seconds.get_or_create(&[]);
-    lag.set(crate::maintain::lag::STATS, Some(0));
+    let act = Act::Days;
+    lag.set(&[Lateness {
+        act,
+        ms: 0,
+        kills: 0,
+    }]);
     registry
 }
 
@@ -864,7 +870,7 @@ mod tests {
         // table families; the lane and the step on each of the 13 bucket samples, the sum and the count of the chain
         // histogram; one lane of the commit limit;
         // one pool in each of the two permit families; one method of the received bytes; one socket state; one state
-        // and health of the census relays; one job of the lags of maintain; one series per alert rule; the version and
+        // and health of the census relays; one line of the upkeep; one series per alert rule; the version and
         // the commit; the five states of the verdict; the two lanes of the tail of serve; the four reasons of no live
         // connection.
         let rules = crate::alerts::RULES.len();

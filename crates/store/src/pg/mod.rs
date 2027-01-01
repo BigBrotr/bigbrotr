@@ -26,7 +26,7 @@ use rows::endpoint::{self, Endpoint, Random, Scheme, Step1};
 use rows::open_epoch::BodyWriter;
 use rows::{
     batch, collect_fence, collect_stop, epoch_journal, live_journal, open_epoch, relay_fact,
-    relay_status, repeats, seen, text_enum,
+    relay_status, seen, text_enum,
 };
 
 /// The longest wait for the last backend of the writer of collect to release the collect lock as it ends. That backend
@@ -1012,7 +1012,6 @@ pub(crate) async fn commit_epoch(
     journal: Option<&epoch_journal::Held>,
     kept: Option<u64>,
     on_disk: &[u64],
-    repeated: &[(repeats::Table, i32, u64)],
     added: &seen::Added,
     sent: &mut Option<Sent>,
 ) -> Result<(), Error> {
@@ -1062,11 +1061,6 @@ pub(crate) async fn commit_epoch(
     }
     live_journal::delete(pg, on_disk).await?;
     open_epoch::acknowledged(pg, ack.epoch).await?;
-    // In the transaction of W: the rows count once, with the epoch that wrote them. Last, as the other lane writes these rows too: it waits for one of them
-    // no longer than this COMMIT takes.
-    for &(tbl, part, rows) in repeated {
-        repeats::add(pg, tbl, part, rows).await?;
-    }
     pg.batch_execute("COMMIT").await.map_err(pg_error(at))?;
     Ok(())
 }

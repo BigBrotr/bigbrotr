@@ -1,5 +1,5 @@
 //! `rebuild <locator>`: a locator built again from `events`, one `created_at` month at a time, while the chain
-//! keeps writing it (docs/spec/statistics.md#rebuild, "Locators"; docs/spec/cli.md#rebuild). Also the one SQL that
+//! keeps writing it (docs/spec/statistics.md#rebuild, "Locators"). Also the one SQL that
 //! builds the rows of a locator, for the bodies of a writer that ended after them too (`lists_of_bodies`, `ids_of_bodies`).
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -271,8 +271,6 @@ pub enum Step {
     Truncated,
     /// Of `by_arrival`: an epoch that was open when the table was emptied is still open, and the rebuild waits for it.
     Open,
-    /// The governor gave no go-ahead; the rebuild asks again in `GO_AHEAD_POLL`.
-    Waiting,
     /// Before the insert of month `n` of the list, counted from 0, once the go-ahead came.
     Month(usize),
 }
@@ -284,11 +282,11 @@ pub enum Rebuild {
     Done(RebuildDoc),
     /// Another process holds the job lock `rebuild:<table>`; this run changed nothing.
     Busy,
-    /// A run of the worker met the history guard; `state` stays `rebuilding`, and the next run starts again from step 1.
+    /// The run met the history guard; `state` stays `rebuilding`, and the next run starts again from step 1.
     HistoryGuard,
 }
 
-/// A finished rebuild: what the progress lines and the last line of docs/spec/cli.md#rebuild print.
+/// A finished rebuild.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RebuildDoc {
     pub table: String,
@@ -305,9 +303,8 @@ pub struct MonthDone {
 }
 
 /// Rebuilds `tbl` from `events`: steps 1, 3, 4 and 7 of docs/spec/statistics.md#rebuild on the table itself, after a
-/// `TRUNCATE`. Before each month it waits until the governor gives bulk work the go-ahead (docs/spec/cli.md#rebuild);
-/// with collect stopped that is a tick under the guards of `disk_free_min`, the value of the file that collect runs with.
-/// `progress` gets each month once it is in the table.
+/// `TRUNCATE`. Before each month it waits while the governor tells bulk work to pause, and ends at the history guard: what
+/// frees the disk is work of the same worker. `progress` gets each month once it is in the table.
 pub async fn run(
     store: &Store,
     tbl: Locator,
@@ -317,33 +314,12 @@ pub async fn run(
     run_with(store, tbl, disk_free_min, progress, Hooks::default()).await
 }
 
-/// `run` of the worker, which ends at the history guard: what frees the disk is work of the same worker.
-pub async fn run_by_worker(
-    store: &Store,
-    tbl: Locator,
-    disk_free_min: DiskFreeMin,
-    progress: &mut (dyn FnMut(&MonthDone) + Send),
-) -> Result<Rebuild, Error> {
-    let hooks = Hooks::default();
-    steps(store, tbl, (disk_free_min, Full::Ends), progress, hooks).await
-}
-
 /// `run` with the hooks of a test at its `Step`s. A `Kill` returns there as a kill of the role would: the lock goes
 /// with its session, `state` stays `rebuilding` and the `job` row `running`, and the next run starts again from step 1.
 pub async fn run_with(
     store: &Store,
     tbl: Locator,
     disk_free_min: DiskFreeMin,
-    progress: &mut (dyn FnMut(&MonthDone) + Send),
-    hooks: Hooks<'_, Step>,
-) -> Result<Rebuild, Error> {
-    steps(store, tbl, (disk_free_min, Full::Waits), progress, hooks).await
-}
-
-async fn steps(
-    store: &Store,
-    tbl: Locator,
-    (disk_free_min, full): (DiskFreeMin, Full),
     progress: &mut (dyn FnMut(&MonthDone) + Send),
     mut hooks: Hooks<'_, Step>,
 ) -> Result<Rebuild, Error> {
@@ -396,16 +372,13 @@ async fn steps(
     // Step 4: one statement per month, every row of `events` in it, with no `insert_day` limit and no token.
     for (i, month) in months.iter().enumerate() {
         loop {
-            match full.starts(governor::go_ahead(store, disk_free_min).await) {
+            match Full::Ends.starts(governor::go_ahead(store, disk_free_min).await) {
                 Some(true) => break,
                 Some(false) => {
                     lock.release(&name).await?;
                     return Ok(Rebuild::HistoryGuard);
                 }
-                None => {
-                    hooks.reached(|s| *s == Step::Waiting).await;
-                    tokio::time::sleep(GO_AHEAD_POLL).await;
-                }
+                None => tokio::time::sleep(GO_AHEAD_POLL).await,
             }
         }
         if hooks.halted(|s| *s == Step::Month(i)).await {
@@ -497,11 +470,12 @@ fn share(done: usize, all: usize) -> u8 {
     u8::try_from(done * 100 / all.max(1)).unwrap_or(100)
 }
 
-/// How much of `tbl` the rebuild that runs has written, in percent: the months done of those of the record.
-pub(crate) async fn progress(pg: &impl GenericClient, tbl: Locator) -> Result<u8, Error> {
+/// How much of `tbl` the rebuild that runs, or that stopped last, has written, in percent: the months done of those of the
+/// record. `None`: none began.
+pub(crate) async fn progress(pg: &impl GenericClient, tbl: Locator) -> Result<Option<u8>, Error> {
     let at = job::running_position(pg, &job_name(tbl)).await?;
     let built = at.as_ref().and_then(|at| at["progress"].as_u64());
-    Ok(built.and_then(|p| u8::try_from(p).ok()).unwrap_or(0))
+    Ok(built.and_then(|p| u8::try_from(p).ok()))
 }
 
 /// The time, Unix ms, up to which `by_arrival` lost rows of epochs that were not acknowledged then: the `TRUNCATE` of the
@@ -528,6 +502,19 @@ pub(crate) fn job_name(tbl: Locator) -> String {
 /// (docs/spec/code.md#maintain-jobs). A `running` row of a live rebuild counts too: `run` then answers `Busy`.
 pub async fn lacking(store: &Store) -> Result<Vec<Locator>, Error> {
     store.postgres_run(Again::Always, whole).await
+}
+
+/// What `lacking` names, each with its `progress`.
+pub async fn left(store: &Store) -> Result<Vec<(Locator, Option<u8>)>, Error> {
+    store.postgres_run(Again::Always, built).await
+}
+
+async fn built(pg: &impl GenericClient) -> Result<Vec<(Locator, Option<u8>)>, Error> {
+    let mut left = Vec::new();
+    for tbl in whole(pg).await? {
+        left.push((tbl, progress(pg, tbl).await?));
+    }
+    Ok(left)
 }
 
 /// The locators that need a whole rebuild, in the order of `REBUILT`: the state of each is not `ok`, or its rebuild is

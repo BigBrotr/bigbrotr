@@ -1,11 +1,11 @@
-//! The operations commands on the engines of compose.yaml (lane store-ops): compaction, `doctor`, `rebuild` and
+//! The operations commands on the engines of compose.yaml (lane store-ops): `rebuild` and
 //! the repair after an unclean stop. The faults are planted with SQL written here. The checks read the documents of the
 //! commands, and for the repair and the rebuilds also SQL written here from the rules of docs/spec/data.md.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod bulk;
-mod compact;
 mod governor;
+mod join;
 mod large;
 mod rebuild;
 mod repair;
@@ -20,10 +20,14 @@ use bigbrotr_core::verify::{Admitted, admit};
 use bigbrotr_core::{Access, Event, KindRuns, Method, Received, RelayId, Window};
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{Judged, Reading, ReadingRows, What};
 use serde_json::Value;
+
+/// `disk_free_min` of 1 byte: the history guard is 1 byte, so every partition of a test has room.
+pub(crate) const ROOM: DiskFreeMin = DiskFreeMin::Bytes(1);
 
 /// 2026-12-09 23:59:59.900 UTC: the seal of the epoch of `record`.
 pub const SEAL_MS: i64 = 1_796_860_799_900;

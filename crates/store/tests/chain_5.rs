@@ -1329,7 +1329,7 @@ mod one_sync {
     // the same boot writes each row again that it takes for stored. In the first call these are the bodies: with the parts
     // of before gone they are all there, with their arrivals and copies, and history asks their time again. After the
     // second one the copies are too, with the one that was found gone, and after the third one the readings, and the time
-    // is not asked again. The repeated bodies are counted for the compaction. Source of truth: the rows before the start,
+    // is not asked again. Source of truth: the rows before the start,
     // and the parts that this test takes away.
     #[tokio::test]
     async fn a_start_writes_again_what_a_failed_sync_lost() {
@@ -1389,8 +1389,6 @@ mod one_sync {
             let taken = taken_for_stored(&db, &events, relays[0]).await;
             assert_eq!(taken, (20, covered), "{case}");
             assert_eq!(ch_count(&db, arrivals).await, number, "{case}");
-            let repeats = "SELECT sum(rows)::bigint FROM repeats WHERE tbl = 'events'";
-            assert_eq!(pg_count(&db, repeats).await, 20, "{case}");
         }
     }
 

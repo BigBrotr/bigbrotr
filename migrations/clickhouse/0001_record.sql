@@ -1,4 +1,3 @@
--- online
 -- The tables of ClickHouse and what writes a row by itself (docs/spec/data.md#fold): the record and its locators, the relay
 -- map, the census record, and the materialized views. The tables that maintain can count again
 -- are in statistics.sql, and all that keeps no row (views, users, rights, limits) is in views.sql: migrate runs both after

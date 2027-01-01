@@ -156,8 +156,6 @@ fn seen_doc(s: &seen::Seen, now_ms: i64) -> Seen {
 pub const SETUP: &str = "setup";
 /// The key of the kind of the backup target in the same `fields`: null with no target.
 pub const BACKUP_TARGET: &str = "backup_target";
-/// The key of the heavy migration whose rewrite has not ended, in the same `fields`.
-pub const MIGRATION: &str = "migration";
 /// The key of `roles.maintain.waiting` in the fields of the status row of maintain.
 pub const WAITING: &str = "waiting";
 /// The key of `roles.maintain.waits_for_space` in the fields of the status row of maintain.
@@ -166,6 +164,8 @@ pub const WAITS_FOR_SPACE: &str = "waits_for_space";
 pub const FAILED: &str = "failed";
 /// The key of the removal that `keep` has announced, in the same `fields`.
 pub const KEEP: &str = "keep";
+/// The key of the indexes that are built again, in the same `fields`.
+pub const INDEXES: &str = "indexes";
 /// The key of the state of the ranking, in the same `fields`: null with no seeds.
 pub const RANK: &str = "rank";
 /// The key of the last tick that evaluated the rules, Unix ms, and of the conditions that hold and have not fired their
@@ -292,8 +292,8 @@ fn maintain(row: &RoleStatus, role: Option<&RoleRow>, now_ms: i64) -> MaintainSt
         next: field(row, "next").unwrap_or_default(),
         keep: field(row, KEEP),
         text_index: field(row, TEXT_INDEX),
+        indexes: field(row, INDEXES),
         rank: field(row, RANK),
-        migration: field(row, MIGRATION),
         waiting: field(row, WAITING).unwrap_or_default(),
         waits_for_space: field(row, WAITS_FOR_SPACE),
         failed: field(row, FAILED),

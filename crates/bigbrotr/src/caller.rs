@@ -31,7 +31,6 @@ pub(crate) const OWN: [(&str, &[&str]); 4] = [
             "import",
             "keep",
             "migrate",
-            "rebuild",
             "relay add",
             "relay alias",
             "relay block",

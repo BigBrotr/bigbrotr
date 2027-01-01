@@ -44,7 +44,6 @@
 --test run 36
 --test logs 36
 --test rank 31
---test rebuild 30
 --test pubkey 28
 --test strangers 24
 --test places 24

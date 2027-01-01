@@ -197,79 +197,25 @@ async fn a_checkpoint_is_one_row() {
     assert_eq!(job::position(pg, "canon").await.unwrap(), None);
 }
 
-// Property: a job that runs once is queued when it has no row and after a failure; not while it is queued or runs, nor
-// after it is done, whatever older rows say. `states` gives the newest state of each name, and nothing for a name with
-// no row. Source of truth: the states planted here.
+// Property: `states` gives the state of the newest row of each name, and nothing for a name with no row. Source of truth:
+// the rows planted here.
 #[tokio::test]
-async fn once_and_again_after_a_failure() {
+async fn the_newest_row_is_the_state() {
     let db = TempDb::new().await;
     let pg = db.postgres();
-    let name = "migrate:clickhouse/0002_x";
-    let once = || async { job::queue_once(pg, name, &json!({})).await.unwrap() };
+    let name = "rebuild:tags";
     let state = || async {
         job::states(pg, &[name.to_owned(), "none".to_owned()])
             .await
             .unwrap()
     };
     assert_eq!(state().await, []);
-    assert!(once().await);
-    assert!(!once().await, "queued");
-    for (at, done, again) in [(10, false, true), (20, true, false)] {
+    for (at, done) in [(10, false), (20, true), (30, false)] {
         let ids = job::take(pg, name, t(DAY_START + at)).await.unwrap();
-        assert!(!once().await, "running");
-        job::end(pg, &ids, done, t(DAY_START + at + 1))
-            .await
-            .unwrap();
+        assert_eq!(state().await, [(name.to_owned(), State::Running)]);
+        let end = t(DAY_START + at + 1);
+        job::end(pg, &ids, done, end).await.unwrap();
         let ended = if done { State::Done } else { State::Failed };
         assert_eq!(state().await, [(name.to_owned(), ended)]);
-        assert_eq!(once().await, again, "{ended:?}");
     }
-    assert_eq!(rows(pg).await.len(), 2);
-}
-
-// Property: `run` makes the row `running` and keeps its first start; `save` writes the checkpoint of its row alone; a
-// new row of `queue_once` after a failure starts with the checkpoint of the row that failed, and one with no row before
-// it has none; `newest` gives the last row of each name, whatever its state, and nothing for a name with no row. Source
-// of truth: docs/spec/cli.md#migrate ("`--confirm` … goes on after its checkpoint") and the rows planted here.
-#[tokio::test]
-async fn once_goes_on_from_the_checkpoint() {
-    let db = TempDb::new().await;
-    let pg = db.postgres();
-    let names = ["migrate:clickhouse/0002_x", "migrate:clickhouse/0003_y"].map(str::to_owned);
-    let ask = [
-        names[0].clone(),
-        names[1].clone(),
-        "migrate:clickhouse/0004_z".to_owned(),
-    ];
-    let newest = async || job::newest(pg, &ask).await.unwrap();
-    assert_eq!(newest().await, []);
-    for name in &names {
-        assert!(job::queue_once(pg, name, &json!({})).await.unwrap());
-    }
-    let first = newest().await;
-    let states = |rows: &[job::Newest]| -> Vec<_> {
-        let rows = rows.iter();
-        rows.map(|r| (r.name.clone(), r.state, r.checkpoint.clone()))
-            .collect()
-    };
-    let queued = |i: usize| (names[i].clone(), State::Queued, None);
-    assert_eq!(states(&first), [queued(0), queued(1)]);
-
-    let id = first[0].id;
-    for at in [10, 20] {
-        job::run(pg, id, t(DAY_START + at)).await.unwrap();
-    }
-    let done =
-        json!({"done": {"table": "events", "partition": "202501", "end_s": 7}, "error": null});
-    job::save(pg, id, &done).await.unwrap();
-    let running = (names[0].clone(), State::Running, Some(done.clone()));
-    assert_eq!(states(&newest().await), [running, queued(1)]);
-    assert_eq!(rows(pg).await[0].3, Some(t(DAY_START + 10)));
-
-    job::end(pg, &[id], false, t(DAY_START + 30)).await.unwrap();
-    assert!(job::queue_once(pg, &names[0], &json!({})).await.unwrap());
-    let again = newest().await;
-    assert!(again[0].id > id);
-    let goes_on = (names[0].clone(), State::Queued, Some(done));
-    assert_eq!(states(&again), [goes_on, queued(1)]);
 }

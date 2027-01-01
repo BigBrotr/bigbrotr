@@ -1,18 +1,19 @@
-//! `migrate` (docs/spec/cli.md#migrate): the migrations applied; with `--dry-run` each pending one with its type and
-//! the size of its rewrite; the check of the backup; the rewrite of each heavy migration in the ledger; then the schema.
+//! `migrate` (docs/spec/cli.md#migrate): the migrations applied; with `--dry-run` each pending one; the check of the backup;
+//! then the schema.
 
 use std::fmt::Write;
 
-use bigbrotr_store::migrations::{BackupCheck, BackupResult, FileState, Kind, Planned, Rewrite};
+use bigbrotr_store::migrations::{BackupCheck, BackupResult, FileState, Planned};
 
-use super::form::{DASH, DOT, count, minute, size, span, word};
+use super::form::{DASH, DOT, minute};
 use super::inert::inert;
 use super::screen::{WIDTH, words};
 use crate::cli::Style;
 use bigbrotr_store::MigrateDoc;
 
-/// With `--dry-run` the schema of each engine now and after, one line per pending migration, the backup, the rewrites, then what runs at start; else one line per migration applied, the backup, the
-/// rewrites, then the result. A pipe or a file gets the same lines, with the words of the symbols and bare counts:
+/// With `--dry-run` the schema of each engine now and after, one line per pending migration, the backup, then what runs at
+/// start; else one line per migration applied, the backup, then the result. A pipe or a file gets the same lines, with the
+/// words of the symbols:
 /// `migrate --dry-run > plan.txt` is a plan to read, and `tests/acceptance/upgrade.sh` reads its lines from such a
 /// file. `-q` leaves out the lines of the migrations applied.
 pub(crate) fn migrate(doc: &MigrateDoc, style: &Style) -> String {
@@ -52,9 +53,6 @@ pub(crate) fn migrate(doc: &MigrateDoc, style: &Style) -> String {
     }
     pending(&mut s, doc, style);
     backup(&mut s, &doc.backup, style);
-    for r in &doc.rewrites {
-        rewrite(&mut s, r);
-    }
     let files = [Some(doc.statistics), Some(doc.views), doc.access];
     if doc.pending.is_empty() && !files.contains(&Some(FileState::Pending)) {
         let result = if doc.applied.is_empty() && !files.contains(&Some(FileState::Applied)) {
@@ -67,8 +65,6 @@ pub(crate) fn migrate(doc: &MigrateDoc, style: &Style) -> String {
             "{} {result}{DOT}schema clickhouse {ch:04}{DOT}postgres {pg:04}",
             style.ok()
         );
-    } else {
-        at_start(&mut s, &doc.pending);
     }
     s
 }
@@ -78,8 +74,7 @@ fn number(p: &Planned) -> &str {
     p.name.split_once('_').map_or(&p.name, |(n, _)| n)
 }
 
-/// One line per pending migration: its engine, name, type and the size of its rewrite, and for a heavy one the free
-/// disk it needs. Then the files that are no migration, when they wait too.
+/// One line per pending migration: its engine and its name. Then the files that are no migration, when they wait too.
 fn pending(s: &mut String, doc: &MigrateDoc, style: &Style) {
     let again = match doc.counted_again.len() {
         0 => "no number changes".to_owned(),
@@ -107,45 +102,10 @@ fn pending(s: &mut String, doc: &MigrateDoc, style: &Style) {
             "postgres" => "pg",
             other => other,
         };
-        let kind = word(&p.kind);
-        let estimate = if p.estimate_s == 0 {
-            "< 1 s".to_owned()
-        } else {
-            format!("about {}", span(p.estimate_s.saturating_mul(1000)))
-        };
-        let head = format!("  {engine} {:<width$}  ", p.name);
-        if p.kind == Kind::Online {
-            let _ = writeln!(s, "{head}{kind:<6}  {estimate}");
-            continue;
-        }
-        let _ = writeln!(s, "{head}{kind:<6}  {estimate}");
-        let _ = writeln!(
-            s,
-            "     {} partitions{DOT}{} rows{DOT}{}",
-            count(style, p.partitions),
-            count(style, p.rows),
-            size(p.bytes)
-        );
-        let free = p.free_bytes.map_or_else(
-            || DASH.to_owned(),
-            |f| {
-                let mark = if f >= p.needs_free_bytes {
-                    style.ok()
-                } else {
-                    style.attention()
-                };
-                format!("{} {mark}", size(f))
-            },
-        );
-        let _ = writeln!(
-            s,
-            "     needs {} free at most, one partition at a time\n     free now {free}",
-            size(p.needs_free_bytes)
-        );
+        let _ = writeln!(s, "  {engine} {}", p.name);
     }
     for (name, _, changes) in waits() {
-        let online = word(&Kind::Online);
-        let _ = writeln!(s, "  ch {name:<width$}  {online}  {changes}");
+        let _ = writeln!(s, "  ch {name:<width$}  {changes}");
         if *name == "statistics" {
             counted_again(s, &doc.counted_again, style);
         }
@@ -194,31 +154,4 @@ fn backup(s: &mut String, b: &BackupCheck, style: &Style) {
         BackupResult::NoRecordRows => "not needed: the record holds no row".to_owned(),
     };
     let _ = writeln!(s, "backup  {text}");
-}
-
-/// The rewrite of one heavy migration in the ledger, with its state and the command that goes on from it.
-fn rewrite(s: &mut String, r: &Rewrite) {
-    let next = match r.state.as_str() {
-        "waiting" => format!("\n  bigbrotr migrate --confirm={}", r.name),
-        "queued" => {
-            format!("{DOT}maintain rewrites it in the background\n  progress: bigbrotr status")
-        }
-        "running" => "\n  progress: bigbrotr status".to_owned(),
-        _ => String::new(),
-    };
-    let _ = writeln!(s, "rewrite {} {}{next}", r.name, r.state);
-}
-
-/// What a run without `--dry-run` does: the online migrations, and the schema part of each heavy one, at once; the
-/// rewrite of each heavy one waits for its `--confirm`.
-fn at_start(s: &mut String, pending: &[Planned]) {
-    s.push_str("at start: online migrations\n");
-    for p in pending.iter().filter(|p| p.kind == Kind::Heavy) {
-        let _ = writeln!(
-            s,
-            "the rewrite of {} waits while collection runs on the new schema:\n  bigbrotr migrate --confirm={}",
-            number(p),
-            p.name
-        );
-    }
 }

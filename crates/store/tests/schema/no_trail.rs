@@ -451,7 +451,7 @@ fn no_trail_finds_each_planted_case() {
         (
             "a second migration file",
             "migrations/postgres/0002_planted.sql",
-            "-- online\n",
+            "SELECT 1;\n",
             Some((0, 1, "a second migration file")),
         ),
         (

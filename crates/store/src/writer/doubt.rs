@@ -3,8 +3,6 @@
 //! good one takes the failure with it, and the page cache goes on showing the rows until it lets them go. So whoever
 //! starts, or goes on with the work of a process that ended, writes again what it is about to take for stored.
 
-use std::collections::BTreeMap;
-
 use super::{ChainIds, Form, Lane, Rewriter};
 use crate::client::Query;
 use crate::dedupe::fallback::{self, Key, OfMonth};
@@ -60,21 +58,18 @@ pub(crate) async fn again(rewriter: &Rewriter, table: &str, filter: &str) -> Res
     Ok(true)
 }
 
-/// `again` of the bodies of `keys`. Returns how many of them were in doubt, by partition.
-pub(super) async fn bodies(rewriter: &Rewriter, keys: &[Key]) -> Result<BTreeMap<u32, u64>, Error> {
-    let mut again = BTreeMap::new();
+/// `again` of the bodies of `keys`.
+pub(super) async fn bodies(rewriter: &Rewriter, keys: &[Key]) -> Result<(), Error> {
     let mut months = fallback::by_month(keys);
     while let Some(of) = months.pop() {
-        match of_month(rewriter, &of).await {
-            Ok(0) => {}
-            Ok(rows) => *again.entry(of.month).or_default() += rows,
-            Err(e) => fallback::in_halves(&mut months, of, e)?,
+        if let Err(e) = of_month(rewriter, &of).await {
+            fallback::in_halves(&mut months, of, e)?;
         }
     }
-    Ok(again)
+    Ok(())
 }
 
-async fn of_month(rewriter: &Rewriter, of: &OfMonth) -> Result<u64, Error> {
+async fn of_month(rewriter: &Rewriter, of: &OfMonth) -> Result<(), Error> {
     let (filter, fields) = of.filter();
     let sql = format!(
         "SELECT uniqExact((kind, pubkey, created_at, id)) FROM events {filter} AND {DOUBT}"
@@ -94,7 +89,7 @@ async fn of_month(rewriter: &Rewriter, of: &OfMonth) -> Result<u64, Error> {
                 .await?;
         }
     }
-    Ok(rows)
+    Ok(())
 }
 
 /// An INSERT … SELECT is acknowledged after its parts are there, and a table has more partitions than one insert may

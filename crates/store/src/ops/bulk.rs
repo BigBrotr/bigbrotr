@@ -1,10 +1,9 @@
 //! The bulk statements of the operations in the engine, and their cancel when a `migrate` is announced
 //! (docs/spec/deploy.md#upgrade, step 2; docs/spec/flow.md#give-up-order, step 3). Each statement that copies or reads
 //! the record in bulk carries a query id of its record database (`Ids`): the reads of a file of a backup, the inserts of
-//! a rebuild, the reads of a discovery pass (`Store::mentions`), and each statement of
-//! `crates/jobs` (`Store::job_query` and `Store::job_insert`, the bulk door). The `OPTIMIZE`s of compaction have their
-//! ids of docs/spec/data.md#compaction (`compact::query_ids`). The engine goes on with a statement whose client went (a
-//! killed maintain), so only an id finds each one.
+//! a rebuild, the reads of a discovery pass (`Store::mentions`), the `OPTIMIZE` of a month in many parts (`upkeep::join`),
+//! and each statement of `crates/jobs` (`Store::job_query` and `Store::job_insert`, the bulk door). The engine goes on
+//! with a statement whose client went (a killed maintain), so only an id finds each one.
 
 use std::collections::BTreeSet;
 use std::hash::{BuildHasher, RandomState};
@@ -13,7 +12,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clickhouse::insert_formatted::InsertFormatted;
 
-use super::compact;
 use crate::client::{Client, Query};
 use crate::{Engine, Error, Store, ch_error};
 
@@ -211,7 +209,6 @@ pub async fn cancel(store: &Store) -> Result<u64, Error> {
         Ok(database) => Ids::new(database),
         Err(_) => Ids::of(store.clickhouse()).await?,
     };
-    let compact = compact::query_ids(&ids.database);
     let prefix = ids.prefix();
     // The first byte after the prefix, counted from 1 as `position` counts.
     let after = u64::try_from(prefix.len()).unwrap_or(u64::MAX) + 1;
@@ -221,11 +218,10 @@ pub async fn cancel(store: &Store) -> Result<u64, Error> {
         let answer = ch
             .query(
                 "KILL QUERY WHERE user = currentUser() \
-                 AND (startsWith(query_id, ?) AND position(query_id, ':', ?) = 0 OR has(?, query_id)) SYNC",
+                 AND startsWith(query_id, ?) AND position(query_id, ':', ?) = 0 SYNC",
             )
             .bind(&prefix)
             .bind(after)
-            .bind(&compact)
             .fetch_bytes("TSV")
             .map_err(ch_error("cancel the bulk statements"))?
             .collect()

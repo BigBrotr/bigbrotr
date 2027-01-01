@@ -30,7 +30,7 @@ flowchart LR
   subgraph PG[PostgreSQL: coordination]
     relay[relay_url / host / endpoint / candidate]
     batch[batch: one row per acknowledged epoch] --- derived[derived: checkpoint per table]
-    job[job] --- gov[governor / relay_status] --- inv[invariant_day / repeats]
+    job[job] --- gov[governor / relay_status] --- inv[invariant_day]
   end
   subgraph REC[ClickHouse record]
     events[(events)] --> copies[(copy_changes)] --- readings[(readings)]
@@ -63,7 +63,7 @@ flowchart LR
 Rules that hold the model together:
 
 - **Order instead of foreign keys.** Every 2 to 10 s the writer closes an epoch and writes the tray, which names all that can land, then the bodies (`by_arrival`, `events`), then `copy_changes` and the other locators, then `readings`, then one PostgreSQL transaction. A copy never exists without its body; progress is never newer than the data ([spec/data.md#write-chain](spec/data.md#write-chain)).
-- **Exact counts only through the merge rules.** Rows repeat until a merge. Public counts read `FINAL` (per partition) or `GROUP BY` the key through `bb.*` views. Exact reads never depend on compaction; `maintain` compacts a partition only on harm: too many parts or known repeated rows ([spec/data.md#compaction](spec/data.md#compaction)).
+- **Exact counts only through the merge rules.** Rows repeat until a merge. Public counts read `FINAL` (per partition) or `GROUP BY` the key through `bb.*` views. Exact reads never depend on compaction; `maintain` joins a month that is in too many parts.
 - **The record names URLs; reads name relays.** A copy keeps the URL that it was found at, imports included; the whole relay comes from the versioned relay map, applied by the day pass, the rebuilds and the views ([spec/data.md#canonical](spec/data.md#canonical)).
 - **Statistics are counted each night, and each month again from nothing.** A night counts what changed on one insert day, and a month counted anew tells and mends what was wrong. What was removed counts no more, except that a month that was removed whole keeps its numbers ([spec/statistics.md#counts](spec/statistics.md#counts)).
 

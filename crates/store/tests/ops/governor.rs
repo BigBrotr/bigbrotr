@@ -1,5 +1,5 @@
 //! `Held`, the `governor` row of collect for the tests of the commands that ask the go-ahead before each block
-//! (compaction, `backup verify`, rebuild).
+//! (a rebuild, a bulk statement).
 
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
@@ -152,7 +152,7 @@ async fn backends(db: &TempDb, pid: i32, lock: bool) -> i64 {
 // Property (race: a renewal in flight when the work ends; hostile: PostgreSQL answers that renewal late): `during`
 // returns only after every renewal it sent has committed, so a row that the test writes next stays. A second session
 // holds the row lock, and the work ends when the renewal of `Held` waits on it: then `during` has not returned. After
-// the lock goes, the test writes a `may_start` row 31 s old, as `compact::waits_for_bulk` does, and the go-ahead is
+// the lock goes, the test writes a `may_start` row 31 s old, and the go-ahead is
 // `pause`. Source of truth: `pg_locks` (the session of `Held` waits on a lock), the row lock taken here, the
 // go-ahead rule of docs/spec/flow.md#governor (a row older than 30 s is none).
 #[tokio::test]

@@ -258,13 +258,14 @@ async fn the_open_day_is_counted_again_and_again() {
     assert!(step(rested + MINUTE).await);
 }
 
-// Property: a step that the program dies in is counted, and the next start does it again; its end takes the count away.
-// Source of truth: the `job` row, and `day::due`.
+// Property: a step that the program dies in is counted, its work waits since the first of them, and the next start does it
+// again; its end takes the count away. Source of truth: the `job` row, and the kills of this test.
 #[tokio::test]
 async fn a_kill_loses_a_step_and_no_night() {
     static MAP: [Act; 1] = [Act::RelayMap];
     let db = TempDb::new().await;
-    let begun = worker(&db, &MAP, 1).await;
+    let work = work(&db, admin(&db).await, &MAP, 1);
+    let begun = &work.worker;
     // another session holds the table that the step reads: it cannot end
     let held = db.postgres_beside().await;
     let lock = "BEGIN; LOCK TABLE relay_url IN ACCESS EXCLUSIVE MODE";
@@ -274,13 +275,19 @@ async fn a_kill_loses_a_step_and_no_night() {
         let mut step = pin!(begun.pass(&session, &MAP, at(NIGHT)));
         tokio::select! {
             ended = &mut step => panic!("the step ended: {ended:?}"),
-            () = until(async || row(&other(&begun).await, Act::RelayMap).await["starts"] == kills) => {}
+            () = until(async || row(&other(begun).await, Act::RelayMap).await["starts"] == kills) => {}
         }
     }
     held.batch_execute("COMMIT").await.unwrap();
     let session = within_a_moment(async || begun.begins(&MAP).await.unwrap()).await;
-    assert_eq!(night_of(&begun, &session, &MAP, NIGHT).await, ["relay_map"]);
+    let [late] = work.late(NIGHT + 26 * HOUR)[..] else {
+        panic!("one line");
+    };
+    assert_eq!((late.act, late.kills), (Act::RelayMap, 2));
+    assert!((25 * HOUR..=26 * HOUR).contains(&late.ms), "{late:?}");
+    assert_eq!(night_of(begun, &session, &MAP, NIGHT).await, ["relay_map"]);
     assert!(row(&session, Act::RelayMap).await["starts"].is_null());
+    assert_eq!(work.late(NIGHT + HOUR)[0].kills, 0);
 }
 
 /// A session beside that of the worker.

@@ -63,9 +63,9 @@ prepare() {  # prepare STEP: the documented upgrade up to `docker compose up -d`
   test -s "$a/compose.yaml.$old" || acc_fail "$1: upgrade kept no compose.yaml.$old"
   bb "$a" apply --no-start > /dev/null || acc_fail "$1: apply --no-start failed"
   bb "$a" migrate --dry-run > "$a/plan-$1.out" || acc_fail "$1: migrate --dry-run failed"
-  pending=$(grep -E '^ +(ch|pg) +[0-9]+_[A-Za-z0-9_]+ ' "$a/plan-$1.out" || true)
-  { [ "$(echo "$pending" | grep -c .)" = 1 ] && echo "$pending" | grep -qE '^ +ch .* online( |$)'; } \
-    || { cat "$a/plan-$1.out" >&2; acc_fail "$1: migrate --dry-run does not list one pending migration, that of ClickHouse, online"; }
+  pending=$(grep -E '^ +(ch|pg) +[0-9]+_[A-Za-z0-9_]+$' "$a/plan-$1.out" || true)
+  { [ "$(echo "$pending" | grep -c .)" = 1 ] && echo "$pending" | grep -qE '^ +ch '; } \
+    || { cat "$a/plan-$1.out" >&2; acc_fail "$1: migrate --dry-run does not list one pending migration, that of ClickHouse"; }
   check "$(probes)" == 0 "$1: the new migration in the ledger before docker compose up -d"
 }
 rollback() {  # the documented way back, into a new data folder

@@ -122,30 +122,66 @@ fn due_by_the_table() {
     }
 }
 
-// Property: the row holds the three facts that a restart needs under the names that other reads know, and nothing of the
-// memory; a row with none of them is a line that never ran. Source of truth: `job::STARTS`, which the alert reads.
+// Property: the row holds the facts that a restart needs, and nothing of the memory: what a line waits for is asked again;
+// a row with none of them is a line that never ran. Source of truth: the row by its keys.
 #[test]
 fn what_a_restart_finds() {
-    let line = Line::default().begun();
+    let line = Line::default().begun(MIDNIGHT);
     let row = serde_json::to_value(&line).unwrap();
-    assert_eq!(row[bigbrotr_store::pg::rows::job::STARTS], 1);
+    assert_eq!(row["open_ms"], MIDNIGHT);
+    assert_eq!(row["starts"], 1);
     let waits = line.ended(
         Ok(Turn::Waits(Waits::Live)),
         When::Night,
         (MIDNIGHT, MIDNIGHT),
         QUIET,
     );
-    assert!(waits.waits.is_some() && !waits.differs(&Line::default()));
+    assert!(waits.waits.is_some() && waits.differs(&line));
     let row = serde_json::to_value(&waits).unwrap();
-    assert_eq!(
-        serde_json::from_value::<Line>(row).unwrap(),
-        Line::default()
-    );
+    let open = Line {
+        open_ms: Some(MIDNIGHT),
+        ..Line::default()
+    };
+    assert_eq!(serde_json::from_value::<Line>(row).unwrap(), open);
     let other = serde_json::json!({ "started_ms": 5, "done": true });
     assert_eq!(
         serde_json::from_value::<Line>(other).unwrap(),
         Line::default()
     );
+}
+
+// Property: work waits since the first step that did not finish it, over a kill, a stop, a failure and a new process, and
+// no more once a step ended it; with none begun, since the line had to be asked. Source of truth: the hours of the table.
+#[test]
+fn work_waits_since_it_was_first_there() {
+    let at = |hour: i64| MIDNIGHT + hour * HOUR;
+    let (soon, night) = (When::Every(HOUR), When::Night);
+    let late = |line: &Line, when, hour| line.late_ms(when, at(hour), QUIET) / HOUR;
+    let ended = |line: Line, how, when, hour| line.ended(how, when, (at(hour), at(hour)), QUIET);
+
+    // a process that starts at 1 and comes to the line at 9: a step of another line ran
+    let asked = Line::default().taken_up(at(1));
+    assert_eq!([late(&asked, soon, 1), late(&asked, soon, 9)], [0, 8]);
+    for how in [
+        Ok(Turn::More),
+        Ok(Turn::Waits(Waits::Live)),
+        Err("no answer".to_owned()),
+    ] {
+        let open = ended(asked.begun(at(10)), how, soon, 11);
+        assert_eq!(late(&open, soon, 30), 20, "{open:?}");
+        let killed = serde_json::to_value(open.begun(at(12))).unwrap();
+        let killed: Line = serde_json::from_value(killed).unwrap();
+        let line = killed.taken_up(at(20)).begun(at(21)).stopped();
+        assert_eq!(late(&line, soon, 30), 20, "{line:?}");
+        // it has none left: the next look is an hour later
+        let done = ended(line, Ok(Turn::Done), soon, 31);
+        assert_eq!([late(&done, soon, 32), late(&done, soon, 34)], [0, 2]);
+    }
+    // a night that ended, and the next one that nobody began: since 3:00
+    let done = ended(asked, Ok(Turn::Done), night, 4);
+    assert_eq!([late(&done, night, 26), late(&done, night, 30)], [0, 3]);
+    // a clock that went back
+    assert_eq!(late(&done.begun(at(40)), night, 30), 0);
 }
 
 #[derive(Clone, Debug)]
@@ -191,19 +227,19 @@ proptest! {
                 }
                 // A new process has the row alone.
                 Step::IsKilled => {
-                    let row = serde_json::to_value(line.begun()).unwrap();
+                    let row = serde_json::to_value(line.begun(now)).unwrap();
                     line = serde_json::from_value(row).unwrap();
                     kills += 1;
                 }
                 Step::IsStopped => {
-                    line = line.begun().stopped();
+                    line = line.begun(now).stopped();
                     kills = 0;
                 }
                 Step::Runs(ms, how) => {
                     prop_assert!(!done.contains(&tonight));
                     let from = now;
                     now += ms;
-                    line = line.begun();
+                    line = line.begun(now);
                     prop_assert_eq!(line.starts, kills + 1);
                     kills = 0;
                     tried = match &how {

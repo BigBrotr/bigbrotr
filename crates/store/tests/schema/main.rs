@@ -31,10 +31,9 @@ mod views_file;
 
 use std::path::{Path, PathBuf};
 
-use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::Engine;
 use bigbrotr_store::migrations::access::ACCESS;
-use bigbrotr_store::migrations::{Migration, STATISTICS, Target, VIEWS, list, statements};
+use bigbrotr_store::migrations::{Migration, STATISTICS, VIEWS, list};
 use bigbrotr_store::testkit::TempDb;
 
 /// The user `canon_loader` of docs/spec/security.md#secrets, which the dictionary `relay_of_url_now` logs in as: no password,
@@ -64,8 +63,7 @@ const BESIDE: [(&str, &str); 3] = [
 ];
 
 /// Every difference between the static list and the numbered `.sql` files of `dir`: a file the list lacks, an entry with no
-/// file, other bytes, a list out of order, or a file whose first line does not declare `online` or `heavy`
-/// (docs/spec/deploy.md#upgrade).
+/// file, other bytes, or a list out of order.
 fn differences(list: &[Migration], dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut files: Vec<String> = std::fs::read_dir(dir)
@@ -81,9 +79,6 @@ fn differences(list: &[Migration], dir: &Path) -> Vec<String> {
             Some(m) if m.sql != bytes => out.push(format!("{f}: the list holds other bytes")),
             Some(_) => {}
         }
-        if !matches!(bytes.lines().next(), Some("-- online" | "-- heavy")) {
-            out.push(format!("{f}: the first line is not -- online or -- heavy"));
-        }
     }
     for m in list {
         if !files.contains(&m.file()) {
@@ -97,8 +92,7 @@ fn differences(list: &[Migration], dir: &Path) -> Vec<String> {
 }
 
 // Property: the static list of crates/store/src/migrations/ equals migrations/<engine>/, file by file and byte by
-// byte, and each file declares its kind. Source of truth: the folder on disk. A planted extra file, a changed byte and
-// a missing declaration in a copy of the folder are each found.
+// byte. Source of truth: the folder on disk. A planted extra file and a changed byte in a copy of the folder are each found.
 #[test]
 fn list_equals_directory() {
     for engine in [Engine::ClickHouse, Engine::Postgres] {
@@ -131,7 +125,6 @@ fn list_equals_directory() {
         [
             format!("{first}: the list holds other bytes"),
             "9999_planted.sql: a file that the list lacks".to_owned(),
-            "9999_planted.sql: the first line is not -- online or -- heavy".to_owned(),
         ]
     );
     std::fs::remove_file(copy.join(&first)).unwrap();
@@ -140,143 +133,6 @@ fn list_equals_directory() {
             .contains(&format!("{first}: a list entry with no file"))
     );
     std::fs::remove_dir_all(&copy).unwrap();
-}
-
-/// The files of `list` that rewrite data and do not declare `-- heavy` on their first line. The files run in order in
-/// the empty database of `db`, statement by statement as `migrate` runs them; a file rewrites data when the engine
-/// counts a new mutation for it in `system.mutations`. An `ADD COLUMN` with a default or a new codec writes no
-/// mutation; a type change, `UPDATE`, `DELETE`, `DROP COLUMN` or `MATERIALIZE` does, even on an empty table.
-async fn undeclared_rewrites(db: &TempDb, list: &[Migration]) -> Vec<String> {
-    let ch = db.clickhouse();
-    let mutations = || async {
-        ch.query("SELECT count() FROM system.mutations WHERE database = currentDatabase()")
-            .fetch_one::<u64>()
-            .await
-            .unwrap()
-    };
-    let target = Target::of(db.store().clickhouse()).await.unwrap();
-    let mut out = Vec::new();
-    for m in list {
-        let before = mutations().await;
-        for s in statements(m.sql) {
-            ch.query_raw(&target.statement(s))
-                .param("password", db.clickhouse_password())
-                .execute()
-                .await
-                .unwrap_or_else(|e| panic!("{}: {e}", m.file()));
-        }
-        if mutations().await > before && m.sql.lines().next() != Some("-- heavy") {
-            out.push(m.file());
-        }
-    }
-    out
-}
-
-/// The PostgreSQL files of `list` that rewrite a table and do not declare `-- heavy` on their first line. The files
-/// run in order in the empty database of `db`, each in one transaction as `migrate` runs it; a file rewrites a table
-/// when the catalog gives a table that existed before it a new data file (`relfilenode`). An `ADD COLUMN` with no
-/// default or a constant one keeps the file; a type change, a volatile default or a `TRUNCATE` writes a new one.
-async fn undeclared_rewrites_pg(db: &TempDb, list: &[Migration]) -> Vec<String> {
-    let pg = db.postgres();
-    let files = || async {
-        pg.query(
-            "SELECT c.oid::bigint, c.relfilenode::bigint FROM pg_class c \
-             JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r'",
-            &[],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| (r.get::<_, i64>(0), r.get::<_, i64>(1)))
-        .collect::<Vec<_>>()
-    };
-    let mut out = Vec::new();
-    for m in list {
-        let before = files().await;
-        pg.batch_execute(&format!("BEGIN;\n{}\n;COMMIT", m.sql))
-            .await
-            .unwrap_or_else(|e| panic!("{}: {e}", m.file()));
-        let after = files().await;
-        let rewrote = before
-            .iter()
-            .any(|(oid, file)| after.iter().any(|(o, f)| o == oid && f != file));
-        if rewrote && m.sql.lines().next() != Some("-- heavy") {
-            out.push(m.file());
-        }
-    }
-    out
-}
-
-// Property: every file whose statements rewrite data declares itself heavy (docs/spec/code.md#migrations,
-// docs/spec/deploy.md#upgrade). Source of truth: what the engine itself records for each file: the mutations that
-// ClickHouse counts, the new data files of PostgreSQL tables. The files of the repository run first and give no
-// finding; of three planted files after them, an online ADD COLUMN passes, an online type change is found, and the same
-// change declared heavy passes.
-#[tokio::test]
-async fn rewriting_alter_is_declared_heavy() {
-    let db = TempDb::unmigrated().await;
-    let mut planted: Vec<Migration> = list(Engine::ClickHouse)
-        .iter()
-        .map(|m| Migration {
-            version: m.version,
-            name: m.name,
-            sql: m.sql,
-        })
-        .collect();
-    planted.extend([
-        Migration {
-            version: 9997,
-            name: "added",
-            sql: "-- online\nALTER TABLE readings ADD COLUMN IF NOT EXISTS later UInt8 DEFAULT 0 CODEC(LZ4);\n",
-        },
-        Migration {
-            version: 9998,
-            name: "retyped",
-            sql: "-- online\nALTER TABLE readings MODIFY COLUMN reason String CODEC(ZSTD(3));\n",
-        },
-        Migration {
-            version: 9999,
-            name: "declared",
-            sql: "-- heavy\nALTER TABLE readings MODIFY COLUMN reason LowCardinality(String) CODEC(ZSTD(3));\n",
-        },
-    ]);
-    let mut t = Cases::default();
-    t.case(Engine::ClickHouse);
-    t.eq(
-        undeclared_rewrites(&db, &planted).await,
-        ["9998_retyped.sql"],
-    );
-
-    let mut planted: Vec<Migration> = list(Engine::Postgres)
-        .iter()
-        .map(|m| Migration {
-            version: m.version,
-            name: m.name,
-            sql: m.sql,
-        })
-        .collect();
-    planted.extend([
-        Migration {
-            version: 9997,
-            name: "added",
-            sql: "-- online\nALTER TABLE repeats ADD COLUMN later timestamptz;\n",
-        },
-        Migration {
-            version: 9998,
-            name: "retyped",
-            sql: "-- online\nALTER TABLE repeats ALTER COLUMN rows TYPE numeric;\n",
-        },
-        Migration {
-            version: 9999,
-            name: "declared",
-            sql: "-- heavy\nALTER TABLE repeats ALTER COLUMN rows TYPE bigint;\n",
-        },
-    ]);
-    t.case(Engine::Postgres);
-    t.eq(
-        undeclared_rewrites_pg(&db, &planted).await,
-        ["9998_retyped.sql"],
-    );
 }
 
 /// `table.column` of every column of a record table without an explicit codec. A record table is one on the storage

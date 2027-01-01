@@ -25,7 +25,6 @@ mod metrics;
 mod open;
 mod places;
 mod read;
-mod rebuild;
 // The SQL rows of the read tests, shared with the process tests of `tests/read.rs`.
 #[cfg(test)]
 #[path = "../tests/common/record.rs"]
@@ -135,7 +134,7 @@ fn no_secret(text: &str) -> String {
 }
 
 /// The suggestions that clap does not make. A word that is no argument where it stands and is a command of its own
-/// (`maintain` before `rebuild ids`): that command. `--compare` where no number stands for it: the questions that
+/// (`maintain` before `status`): that command. `--compare` where no number stands for it: the questions that
 /// have one. A place with no name: the command that shows the names. A word that is no command of a group (`schema
 /// nope`): all the commands of the group; clap names only one
 /// that is near to the word.
@@ -246,7 +245,6 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Export(args) => export::command(&args, global, out),
         Command::Maintain => maintain::role(global, out),
         Command::Serve(ServeCmd::Serve) => serve::role(global, out),
-        Command::Rebuild(args) => rebuild::command(&args, global, out),
         Command::Backup(args) => backup::command(&args, out),
         Command::Restore(args) => restore::command(&args, out),
         Command::Wait => ended(caller::wait(out), out),

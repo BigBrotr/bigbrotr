@@ -417,15 +417,6 @@ impl Coordination {
         .await
     }
 
-    /// What collect has acknowledged, for the new events after the insert day `day` (`seen::acknowledged`).
-    pub async fn acknowledged(&self, day: u16) -> Result<seen::Acknowledged, Error> {
-        self.run(Again::Always, move |c| async move {
-            let acknowledged = seen::acknowledged(&c, day).await;
-            (c, acknowledged)
-        })
-        .await
-    }
-
     /// The end of the walk by arrival (docs/spec/flow.md#epoch-number): the last acknowledged epoch below every open
     /// one; `None` before the first acknowledged epoch.
     pub async fn end_of_walk(&self) -> Result<Option<u64>, Error> {

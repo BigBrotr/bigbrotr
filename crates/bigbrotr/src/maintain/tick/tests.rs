@@ -11,7 +11,6 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::engines::LastLook;
 use bigbrotr_store::ops::{Checked, Facts, doctor};
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
-use bigbrotr_store::pg::rows::derived as checkpoint;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::relay_status;
 use bigbrotr_store::pg::rows::role_status::{self, Role, State};
@@ -26,6 +25,7 @@ use crate::alerts::notify::tests::{
 use crate::alerts::notify::{Kind, NotifyDoc};
 use crate::collect::Collecting;
 use crate::maintain::worker::tests::work;
+use crate::maintain::worker::{Act, Lateness};
 use crate::render;
 use crate::status::Engines;
 use crate::status::tests::{NOW, PIPE, TTY, at, fit, governor, limits, only_measures, part};
@@ -96,7 +96,6 @@ pub(in crate::maintain) async fn maintain<'a>(
         lag: Lag::default(),
         engines: LastLook::default(),
         unproven: None,
-        behind: None,
         work: work(db, admin(db).await, &[], 1),
     }
 }
@@ -850,87 +849,90 @@ async fn record_part_broken() {
     unlock(m).await;
 }
 
-// alerts::derived_lag. Property: a read index that is not whole for more than 24 h fires `DerivedLag`, severity `warn`,
-// after its 60 minutes and not before; the time counts from the first failure, also over a try in between, so a table
-// that failed two hours ago is not named. The rebuild that writes `ok` ends it. Source of truth: docs/spec/flow.md#alerts
-// (`DerivedLag`), the rows and times written here.
-#[tokio::test]
-async fn derived_lag() {
-    let db = TempDb::new().await;
-    let put = async |tbl: &str, state: checkpoint::State, ms: i64| {
-        let row = checkpoint::Derived {
-            tbl: tbl.to_owned(),
-            done_insert_day: 0,
-            epoch: 1,
-            rolled: 0,
-            state,
-            updated: at(ms),
+// Property: work of the worker that a person waits for and that is not done for more than a day is named with its time, at
+// any hour, a removal too; a second kill in a row in any line is told at once, with the part of the memory to raise. One kill,
+// a day of waiting and a line that nobody waits for say nothing. Source of truth: the table.
+#[test]
+fn late_work_is_told() {
+    let rule = alerts::RULES.iter().find(|r| r.name == "DerivedLag");
+    let rule = rule.unwrap();
+    let says = |lines: &[(Act, i64, u32)]| {
+        let upkeep = lines
+            .iter()
+            .map(|&(act, ms, kills)| Lateness { act, ms, kills });
+        let inputs = alerts::Inputs {
+            upkeep: upkeep.collect(),
+            ..Default::default()
         };
-        checkpoint::put(db.postgres(), &row).await.unwrap();
+        let at_once = (rule.at_once.unwrap())(&inputs);
+        ((rule.condition)(&inputs), at_once)
     };
-    put("lists", checkpoint::State::Failed, NOW - 25 * HOUR).await;
-    put("lists", checkpoint::State::Rebuilding, NOW - 60_000).await;
-    put("ids", checkpoint::State::Failed, NOW - 2 * HOUR).await;
-
-    let url = db.postgres_url();
-    let mut m = maintain(&db, &url, courier(None, None)).await;
-    let mut tick = async |ms: i64| {
-        row::upsert(db.postgres(), &collect(ms, ms)).await.unwrap();
-        m.tick(at(ms)).await;
-        firing(&db).await
-    };
-    // The first tick reads how far the tables are, the second one judges it.
-    let none: [&str; 0] = [];
-    assert_eq!(tick(NOW).await, none);
-    let from = NOW + 10_000;
-    assert_eq!(tick(from).await, none);
-    assert_eq!(tick(from + HOUR - 10_000).await, none);
-    assert_eq!(tick(from + HOUR).await, ["DerivedLag"]);
-    let r = stored_row(&db, "DerivedLag").await;
-    assert_eq!(r.severity, alert_state::Severity::Warn);
-    assert_eq!(r.value.as_deref(), Some("lists not whole for 26 h"));
-
-    put("lists", checkpoint::State::Ok, from + HOUR).await;
-    tick(from + HOUR + 10_000).await;
-    assert_eq!(tick(from + HOUR + 20_000).await, none);
-    unlock(m).await;
-}
-
-// alerts::derived_lag. Property: a maintain that is killed twice in a row in the daily statistics fires `DerivedLag` at
-// the next tick, with no wait, and says the job and which part of the memory to raise; one kill does not, and the run
-// that ends ends the alert. Source of truth: docs/spec/flow.md#alerts (`DerivedLag`), the rows written here.
-#[tokio::test]
-async fn a_job_killed_twice_is_an_alert() {
-    let db = TempDb::new().await;
-    let url = db.postgres_url();
-    let mut m = maintain(&db, &url, courier(None, None)).await;
-    let mut tick = async |ms: i64, row: &str| {
-        let pg = db.postgres();
-        let clear = "DELETE FROM job WHERE name = 'maintain:days'";
-        pg.execute(clear, &[]).await.unwrap();
-        let put = "INSERT INTO job (name, state, checkpoint) VALUES ('maintain:days', 'running', $1::text::jsonb)";
-        pg.execute(put, &[&row]).await.unwrap();
-        row::upsert(pg, &collect(ms, ms)).await.unwrap();
-        // The first tick reads how far the jobs are, the second one judges it.
-        m.tick(at(ms)).await;
-        m.tick(at(ms + 1_000)).await;
-        firing(&db).await
-    };
-    let none: [&str; 0] = [];
-    let started = |starts: i64| format!(r#"{{"started_ms": 1, "done": true, "starts": {starts}}}"#);
-    assert_eq!(tick(NOW, &started(2)).await, none);
-    assert_eq!(tick(NOW + 10_000, &started(3)).await, ["DerivedLag"]);
-    let r = stored_row(&db, "DerivedLag").await;
+    assert_eq!(says(&[]), (None, None));
+    let calm = [(Act::Days, 24 * HOUR, 1), (Act::Join, 90 * HOUR, 1)];
+    assert_eq!(says(&calm), (None, None));
+    let late = [
+        (Act::Days, HOUR, 0),
+        (Act::Indexes, 26 * HOUR, 1),
+        (Act::Counts, 72 * HOUR, 2),
+        (Act::Remove, 48 * HOUR, 0),
+    ];
+    let (waits, kills) = says(&late);
     assert_eq!(
-        r.value.as_deref(),
+        waits.as_deref(),
         Some(
-            "maintain was killed 2 times in a row in the daily statistics, most often for lack of memory: raise \
-             maintain in [resources.memory_parts]"
+            "the read indexes not done for 26 h, the counts not done for 3 d, the removals not done for 2 d"
         )
     );
-    let ended = r#"{"started_ms": 2, "done": true}"#;
-    assert_eq!(tick(NOW + 20_000, ended).await, none);
-    unlock(m).await;
+    assert_eq!(
+        kills.as_deref(),
+        Some(
+            "maintain was killed 2 times in a row in the counts, most often for lack of memory: raise maintain in \
+             [resources.memory_parts]"
+        )
+    );
+    let (waits, kills) = says(&[(Act::Join, HOUR, 3), (Act::Days, HOUR, 0)]);
+    assert!(waits.is_none() && kills.unwrap().contains("3 times in a row in join,"));
+}
+
+// Property: `status` names each index by which events are found that lacks some: how much of it is there as its build says, or
+// that its turn has not come; and none once each is whole. Source of truth: the rows written here.
+#[tokio::test]
+async fn status_names_each_index_that_is_rebuilt() {
+    let db = TempDb::new().await;
+    let m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
+    row::upsert(db.postgres(), &governor(NOW, Some(part(NOW))))
+        .await
+        .unwrap();
+    let says = async |sql: &str| {
+        db.postgres().batch_execute(sql).await.unwrap();
+        m.status(at(NOW), State::Idle).await.unwrap();
+        let view = crate::status::view(
+            &Engines::of_postgres(db.postgres_url()),
+            &limits(),
+            crate::status::tests::no_file(),
+            NOW,
+        )
+        .await;
+        let text = render::status::status(&view.ok().unwrap().doc, &TTY);
+        let lines = text
+            .lines()
+            .filter_map(|l| l.find("the index ").map(|at| l[at..].to_owned()));
+        lines.collect::<Vec<String>>()
+    };
+    let none: [&str; 0] = [];
+    assert_eq!(says("").await, none);
+    let lacks = "INSERT INTO derived (tbl, done_insert_day, epoch, rolled, state, updated) \
+                   VALUES ('lists', 0, 1, 0, 'rebuilding', now()), ('ids', 0, 1, 0, 'rebuilding', now()); \
+                 INSERT INTO job (name, state, checkpoint) VALUES ('rebuild:lists', 'running', '{\"progress\": 43}')";
+    assert_eq!(
+        says(lacks).await,
+        [
+            "the index lists is being rebuilt: 43 % is there",
+            "the index ids waits to be rebuilt"
+        ]
+    );
+    let whole = "UPDATE job SET state = 'done'; UPDATE derived SET state = 'ok'";
+    assert_eq!(says(whole).await, none);
 }
 
 // alert::relay_map_cycle. Property: two decisions of an import that make a cycle fire `RelayMapCycle` at the next tick,

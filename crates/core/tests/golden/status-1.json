@@ -136,8 +136,17 @@
       ],
       "keep": null,
       "text_index": null,
+      "indexes": [
+        {
+          "index": "lists",
+          "progress": 43
+        },
+        {
+          "index": "ids",
+          "progress": null
+        }
+      ],
       "rank": null,
-      "migration": null,
       "waiting": [],
       "waits_for_space": null,
       "failed": []

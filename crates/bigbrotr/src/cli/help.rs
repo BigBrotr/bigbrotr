@@ -76,14 +76,7 @@ const GROUPS: [(&str, &[&str]); 8] = [
 
 /// What the first help does not have: the healthcheck of Docker, and the commands that another text names when they are
 /// the way forward.
-const NOT_FIRST: [&str; 6] = [
-    "wait",
-    "health",
-    "migrate",
-    "rebuild",
-    "relay check",
-    "relay sync",
-];
+const NOT_FIRST: [&str; 5] = ["wait", "health", "migrate", "relay check", "relay sync"];
 
 /// The options of a place that print one part of its page.
 pub(crate) const PARTS: &str = "One part of it alone";
@@ -448,7 +441,6 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
             ("removed --allow 3", "it can come in again"),
         ],
     ),
-    ("rebuild", &[("rebuild ids", "")]),
     (
         "schema json",
         &[

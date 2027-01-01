@@ -378,13 +378,6 @@ pub(crate) struct UpgradeArgs {
     pub(crate) confirm: Option<String>,
 }
 
-/// `rebuild <table>`.
-#[derive(clap::Args, Debug)]
-pub(crate) struct RebuildArgs {
-    /// A table that leads to the events: lists, ids or by_arrival
-    pub(crate) table: String,
-}
-
 /// The shells of `completions` (docs/spec/cli.md#short-commands).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Shell {

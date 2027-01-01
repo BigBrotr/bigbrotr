@@ -12,10 +12,9 @@
 //! Two versions never write at the same time (docs/spec/deploy.md#upgrade): with a migration pending, `migrate`
 //! checks the backup before it, writes the announcement, takes the schema lock in exclusive mode once every role has
 //! released its shared hold (`lock`), applies, and deletes the announcement. Each run that applies, also with nothing
-//! pending, ends with the three steps that no file can hold, and each writes only when it has something to change: the
-//! clean-stop mark of a database where collect never ran (docs/spec/data.md#postgresql), the table `kinds` when its
-//! rows are not those of this build (`kinds`), and the `done` row of a heavy migration with nothing to rewrite
-//! (`rewrite`).
+//! pending, ends with the two steps that no file can hold, and each writes only when it has something to change: the
+//! clean-stop mark of a database where collect never ran (docs/spec/data.md#postgresql), and the table `kinds` when its
+//! rows are not those of this build (`kinds`).
 
 pub mod access;
 mod cmd;
@@ -24,7 +23,6 @@ mod kinds;
 pub(crate) mod limits;
 mod lock;
 pub mod reader;
-pub mod rewrite;
 pub mod schema;
 pub mod secret;
 mod statistics;
@@ -34,11 +32,10 @@ use std::time::Duration;
 
 use bigbrotr_core::clock;
 use bigbrotr_core::kinds::{LINES, Line};
-use serde::{Deserialize, Serialize};
 
 pub use self::cmd::{
     Applied, BackupCheck, BackupResult, FileState, MigrateCmd, MigrateDoc, MigrateFormat, Planned,
-    Rewrite, SchemaAfter,
+    SchemaAfter,
 };
 pub use self::limits::{Machine, most_statements};
 pub(crate) use self::lock::SCHEMA;
@@ -63,22 +60,8 @@ pub struct Migration {
     pub sql: &'static str,
 }
 
-// docs/spec/data.md#migrations.
-/// What a file declares in its first line, `-- online` or `-- heavy`. A heavy file rewrites old data of ClickHouse:
-/// `migrate` applies the part before its line `-- rewrite`, and the statements after it wait for `migrate
-/// --confirm=<its full name>`; maintain runs them (`rewrite`). A closed list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum Kind {
-    Online,
-    Heavy,
-}
-
-/// The line of a heavy file after which its rewrite starts.
-const REWRITE: &str = "-- rewrite";
-
 impl Migration {
-    /// `NNNN_<name>`: the name that `--dry-run` prints and `--confirm` takes.
+    /// `NNNN_<name>`: the name that `--dry-run` prints.
     pub fn full_name(&self) -> String {
         format!("{:04}_{}", self.version, self.name)
     }
@@ -91,31 +74,6 @@ impl Migration {
     /// The fingerprint of the ledger.
     pub fn sha256(&self) -> String {
         fingerprint::of(self.sql)
-    }
-
-    /// `Heavy` when the first line is `-- heavy`; any other file is `Online`. The test `rewriting_alter_is_declared_heavy`
-    /// holds each file of this binary to one of the two lines.
-    pub fn kind(&self) -> Kind {
-        match self.sql.lines().next().map(str::trim_end) {
-            Some("-- heavy") => Kind::Heavy,
-            _ => Kind::Online,
-        }
-    }
-
-    /// The part that `migrate` applies, and the rewrite: an online file is all schema; a heavy file is cut at its line
-    /// `-- rewrite`.
-    pub fn parts(&self) -> (&'static str, Option<&'static str>) {
-        if self.kind() == Kind::Online {
-            return (self.sql, None);
-        }
-        let mut at = 0;
-        for line in self.sql.split_inclusive('\n') {
-            if line.trim_end() == REWRITE {
-                return (&self.sql[..at], Some(&self.sql[at + line.len()..]));
-            }
-            at += line.len();
-        }
-        (self.sql, None)
     }
 }
 
@@ -232,8 +190,6 @@ pub struct Options<'a> {
     pub kinds: &'a [Line],
     /// `--dry-run`: read what is pending and print it; write nothing.
     pub dry_run: bool,
-    /// `--confirm=<migration>`: consent to the rewrite of this heavy migration.
-    pub confirm: Option<&'a str>,
     /// The installation has a target of backups: a migration wants a backup of the last day.
     pub has_target: bool,
     /// `--no-backup`: apply without one; a rollback is then impossible.
@@ -250,7 +206,6 @@ impl Options<'static> {
             files: Files::BINARY,
             kinds: &LINES,
             dry_run: false,
-            confirm: None,
             has_target: false,
             no_backup: false,
             wait: SCHEMA_WAIT,
@@ -347,8 +302,7 @@ struct Done<'a> {
 
 /// Under the lock of `migrate`: the ledgers, the backup check, then with a migration pending the announcement, the
 /// schema lock, the files, and the end of the announcement; then how the inserts are synced, the clean-stop mark of a
-/// database where collect never ran, the kinds of this build, the `done` row of each rewrite with nothing to rewrite, and
-/// the rewrite that `--confirm` names.
+/// database where collect never ran, and the kinds of this build.
 async fn run_locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
     let pg = store.postgres();
     pg.execute("SELECT pg_advisory_lock($1)", &[&LOCK])
@@ -367,10 +321,6 @@ async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
         .await?
         .todo;
     todo.read_counted_again(store).await?;
-    let confirm = o
-        .confirm
-        .map(|name| cmd::confirmed(o.files, name))
-        .transpose()?;
     // The views hold no row and the statistics none that is the only one, so they need no way back but the earlier build.
     let backup = cmd::backup_check(store, o, &todo.files).await?;
     if !todo.is_empty() {
@@ -393,10 +343,6 @@ async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
     if !o.files.clickhouse.is_empty() {
         kinds::set(store, o.kinds).await?;
     }
-    rewrite::settle(store, o.files).await?;
-    if let Some(m) = confirm {
-        rewrite::queue(store, m).await?;
-    }
     Ok(Done {
         applied: todo,
         backup,
@@ -408,8 +354,6 @@ struct Pending<'a> {
     todo: Todo<'a>,
     /// The last version in the ledger of each engine, ClickHouse then PostgreSQL.
     last: [u32; 2],
-    /// The versions in the ClickHouse ledger.
-    clickhouse: Vec<u32>,
 }
 
 /// The PostgreSQL connection on which `pending` reads the ledger.
@@ -481,7 +425,6 @@ async fn waiting<'a>(store: &Store, files: Files<'a>, on: On<'_>) -> Result<Pend
     Ok(Pending {
         todo,
         last: [last(&ledgers[0].1), last(&ledgers[1].1)],
-        clickhouse: ledgers[0].1.iter().map(|r| r.version).collect(),
     })
 }
 
@@ -765,8 +708,7 @@ fn code(statement: &str) -> String {
 async fn apply_clickhouse(store: &Store, m: &Migration, target: &Target) -> Result<(), Error> {
     let ch = store.clickhouse();
     set_mark(ch, &mark(m)).await?;
-    // A heavy file: its schema part only; the rewrite waits for `--confirm` (`Migration::parts`).
-    for (i, statement) in statements(m.parts().0).into_iter().enumerate() {
+    for (i, statement) in statements(m.sql).into_iter().enumerate() {
         ch.query_raw(&target.statement(statement))
             .execute()
             .await
@@ -806,7 +748,7 @@ async fn apply_postgres(store: &Store, m: &Migration) -> Result<(), Error> {
         .await
         .map_err(pg_error(at.clone()))?;
     let done = async {
-        pg.batch_execute(m.parts().0).await?;
+        pg.batch_execute(m.sql).await?;
         pg.execute(
             "INSERT INTO schema_migrations (version, name, sha256, applied) VALUES ($1, $2, $3, $4)",
             &[&version, &m.name, &m.sha256(), &clock::now()],
@@ -1002,6 +944,6 @@ mod tests {
     #[test]
     fn statements_of_an_empty_file() {
         assert!(statements("").is_empty());
-        assert!(statements("-- online\n\n/* x */\n").is_empty());
+        assert!(statements("-- a word\n\n/* x */\n").is_empty());
     }
 }
