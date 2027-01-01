@@ -24,7 +24,6 @@ mod maintain;
 mod metrics;
 mod open;
 mod places;
-mod probe;
 mod prune;
 mod read;
 mod rebuild;

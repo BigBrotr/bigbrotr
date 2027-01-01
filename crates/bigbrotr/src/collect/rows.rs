@@ -52,7 +52,7 @@ use super::metrics::OUT_OF_FILTER;
 use super::relays;
 use super::stages::{States, Tally};
 use crate::date::unix_ms;
-use crate::probe;
+use crate::relay::check;
 use crate::status::stages::NoOther;
 
 /// The URL of each relay that has an actor: the role and the runner add one with each actor they start.
@@ -861,7 +861,7 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
     t.live_event_at = s.live_event_at_ms.and_then(time);
     // The row keeps the answer of the relay across a restart: the actor knows none until its first subscription.
     if let Some(f) = s.live_filter {
-        t.live_filter = Some(probe::filter_column(f));
+        t.live_filter = Some(check::filter_column(f));
     }
     if s.auth_required.is_some() {
         t.auth_required = s.auth_required;

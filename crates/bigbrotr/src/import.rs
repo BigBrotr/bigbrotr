@@ -123,7 +123,7 @@ pub(crate) fn command(args: &ImportArgs, global: &Global, out: &Out) -> u8 {
     };
     let admission = Admission {
         policy: Arc::new(config.policy()),
-        max_event_size: crate::probe::MAX_EVENT_SIZE,
+        max_event_size: crate::relay::check::MAX_EVENT_SIZE,
         pool: Pool::new(u64::MAX, 0, 0),
         now_ms: clock::now_ms(),
     };

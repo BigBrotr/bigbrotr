@@ -85,22 +85,22 @@ enum Open {
 
 /// What one connection saw.
 #[derive(Debug)]
-struct Saw {
+pub(crate) struct Saw {
     relay: RelayId,
     at_ms: i64,
     opened_for: OpenedFor,
     /// Of a connection of its own; else live heard it on one that is open for long.
     is_new: bool,
-    answer: Answer,
+    pub(crate) answer: Answer,
     /// The answer came in words of the protocol.
     spoke: bool,
     /// What the connection went over, as far as it came.
     roads: Vec<Road>,
-    detail: String,
-    text: String,
-    phases: Phases,
-    answer_ms: Option<u32>,
-    ip: Option<std::net::IpAddr>,
+    pub(crate) detail: String,
+    pub(crate) text: String,
+    pub(crate) phases: Phases,
+    pub(crate) answer_ms: Option<u32>,
+    pub(crate) ip: Option<std::net::IpAddr>,
 }
 
 impl Saw {
@@ -319,25 +319,8 @@ impl Heard {
         };
         let r = self.relay(relay, place, look.at_ms);
         r.again_ms = Some(now_ms + AGAIN_MS);
-        let saw = match (&look.outcome, &look.said) {
-            (Err(u), _) => dial_failed(relay, (look.at_ms, OpenedFor::Check), place.0, u),
-            (Ok(of), Some(said)) => {
-                let (answer, detail, text) = said_first(&said.first, said.was_challenged);
-                let is_silent = matches!(said.first, FirstAnswer::Silence | FirstAnswer::SlowDown);
-                // Only valid events speak for what never answered before.
-                let is_forged = said.was_forged && r.standing.answered_ms.is_none();
-                Some(Saw {
-                    detail: if is_forged { "forged-event" } else { detail }.to_owned(),
-                    text,
-                    spoke: !is_forged,
-                    answer: if is_forged { Answer::Error } else { answer },
-                    answer_ms: (!is_silent).then_some(said.first_ms),
-                    ..Saw::new(relay, look.at_ms, OpenedFor::Check, answer).over(place.0, of)
-                })
-            }
-            // A pause of its host began before the question could go.
-            (Ok(_), None) => None,
-        };
+        let answered_before = r.standing.answered_ms.is_some();
+        let saw = saw_in(relay, look, place.0, answered_before);
         saw.map_or_else(Vec::new, |saw| self.saw(saw))
     }
 
@@ -499,6 +482,33 @@ impl Heard {
             ip: saw.ip,
         })
     }
+}
+
+/// What `look` saw of `relay`, which is on `network`; `None`: nothing. `answered_before`: it is known as a relay.
+pub(crate) fn saw_in(
+    relay: RelayId,
+    look: &Look,
+    network: Network,
+    answered_before: bool,
+) -> Option<Saw> {
+    let of = match &look.outcome {
+        Err(u) => return dial_failed(relay, (look.at_ms, OpenedFor::Check), network, u),
+        Ok(of) => of,
+    };
+    // `None`: a pause of its host began before the question could go.
+    let said = look.said.as_ref()?;
+    let (answer, detail, text) = said_first(&said.first, said.was_challenged);
+    let is_silent = matches!(said.first, FirstAnswer::Silence | FirstAnswer::SlowDown);
+    // Only valid events speak for what never answered before.
+    let is_forged = said.was_forged && !answered_before;
+    Some(Saw {
+        detail: if is_forged { "forged-event" } else { detail }.to_owned(),
+        text,
+        spoke: !is_forged,
+        answer: if is_forged { Answer::Error } else { answer },
+        answer_ms: (!is_silent).then_some(said.first_ms),
+        ..Saw::new(relay, look.at_ms, OpenedFor::Check, answer).over(network, of)
+    })
 }
 
 /// What a dial that gave no WebSocket saw of `relay`; `None`: nothing.

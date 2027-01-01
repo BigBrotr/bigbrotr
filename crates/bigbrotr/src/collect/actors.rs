@@ -25,7 +25,7 @@ use super::live_cap::{self, Choice};
 use super::relays::{self, Candidate, Given, Placement, Reason, Standing};
 use super::rows::Board;
 use crate::date::unix_ms;
-use crate::probe;
+use crate::relay::check;
 use crate::settings::fit::{Collect, Demand};
 use crate::settings::live_cap::{LiveTraffic, Priced};
 
@@ -322,7 +322,7 @@ impl Crew {
             let waits = probed.and_then(|p| p.backoff.as_ref());
             let stored = Stored {
                 no_live: self.refused_by(relay),
-                history_filter: filter.map(probe::filter_of),
+                history_filter: filter.map(check::filter_of),
                 ladder: waits.map_or_else(actor::Ladder::default, ladder_of),
                 stated: stated.get(&relay).copied().unwrap_or_default(),
             };
@@ -402,7 +402,7 @@ impl Crew {
         };
         self.refused.remove(&relay);
         let _rows = self.parts.board.write().await;
-        let row = probe::row(&p, self.now);
+        let row = check::row(&p, self.now);
         match self.parts.store.write_probe(relay, self.now, &row).await {
             Ok(()) => tracing::debug!(relay_id = relay.0, "relay probed"),
             Err(e) => tracing::warn!(error = %e, relay_id = relay.0, "probe not written"),

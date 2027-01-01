@@ -188,7 +188,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
             .cloned()
             .collect(),
     };
-    let limits = Limits::start(crate::probe::MAX_EVENT_SIZE);
+    let limits = Limits::start(crate::relay::check::MAX_EVENT_SIZE);
     let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Collect, out) {
         Ok(ready) => ready,
         Err(code) => return code,

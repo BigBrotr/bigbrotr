@@ -48,9 +48,9 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: schema_of::<crate::report::ReportDoc>,
         },
         Document {
-            name: "relay.probe",
+            name: "relay.check",
             major: 1,
-            schema: schema_of::<crate::probe::ProbeDoc>,
+            schema: schema_of::<crate::relay::check::CheckDoc>,
         },
         Document {
             name: "relay.add",

@@ -37,10 +37,10 @@ use self::places::Places;
 const MOST: Duration = Duration::from_secs(60);
 
 /// Asks the facts of a relay. A host in a pause is asked nothing and gives nothing.
-pub(super) type Facts =
+pub(crate) type Facts =
     Arc<dyn Fn(RelayId, RelayUrl) -> Pin<Box<dyn Future<Output = Vec<Fact>> + Send>> + Send + Sync>;
 
-pub(super) fn facts<R: Resolve + Send + Sync + 'static>(
+pub(crate) fn facts<R: Resolve + Send + Sync + 'static>(
     guard: Guard,
     resolver: Arc<R>,
     table: Table,

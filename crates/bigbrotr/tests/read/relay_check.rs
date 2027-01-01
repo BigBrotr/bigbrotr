@@ -34,18 +34,23 @@ async fn relay(
     Server::spawn_on(RELAYS_AT, config).await.unwrap()
 }
 
-/// One replay relay that serves, the only well-known one of the file of `env`, on a host of its own.
-async fn well_known(env: &mut [(&'static str, String)]) -> (String, Handle) {
+/// One more replay relay that serves, on a host of its own that `env` knows.
+async fn another(env: &mut [(&'static str, String)]) -> (String, Handle) {
     let net = relay(old(5), Class::Paged, None).await;
-    let url = urls(&net)[0].replace("r0.", "known.");
+    let url = urls(&net)[0].replace("r0.", "another.");
     let url = canonical(&url).unwrap().to_string();
     let (_, names) = env.iter_mut().find(|(k, _)| *k == "BB_TEST_HOSTS").unwrap();
     names.push_str(&format!(",{}", hosts(std::slice::from_ref(&url))));
-    let file = &env.iter().find(|(k, _)| *k == "BIGBROTR_CONFIG").unwrap().1;
-    let mut text = std::fs::read_to_string(file).unwrap();
-    text.push_str(&format!("[census]\ncanary = [\"{url}\"]\n"));
-    std::fs::write(file, text).unwrap();
     (url, net)
+}
+
+/// `relay` stands online, as collect wrote it a moment ago.
+async fn stands_online(db: &TempDb, relay: i32) {
+    let sql = format!(
+        "INSERT INTO relay_standing (relay_url_id, state, since, until, answered_at, next_at) \
+         VALUES ({relay}, 'online', now(), now() + interval '2 hours', now(), now() + interval '1 hour')"
+    );
+    record::pg(db, &sql).await;
 }
 
 /// `n` of the 12 connections that an hour gives relay `relay` are used now, and none comes back in the next 4 min.
@@ -161,7 +166,7 @@ async fn steps_printed() {
         let of = |key: &str| -> Vec<Value> { steps.iter().map(|s| s[key].clone()).collect() };
         assert_eq!(of("step"), ["live", "nip77", "history"], "{doc}");
         assert_eq!(of("passed"), passed, "{doc}");
-        // the `REQ` of the `read` check comes before those of the steps
+        // the question of the check comes before those of the steps
         assert_eq!(steps.len() + 1, net.counters(0).requests.len());
         assert_eq!(steps[2]["created_at"], json!(created_at), "{doc}");
         assert!(steps.iter().all(|s| s["ms"].is_u64()), "{doc}");
@@ -196,22 +201,16 @@ async fn steps_printed() {
             let found = shown.lines().filter(|l| l.starts_with(&line)).count();
             assert_eq!(found, 1, "{line:?} in {shown}");
         }
-        assert_eq!(
-            shown.contains("the relay never said that it was done"),
-            closes,
-            "{shown}"
-        );
         let class = format!("  class    {word} · access anon");
         assert!(shown.lines().any(|l| l == class), "{shown}");
         assert!(shown.lines().all(|l| l.chars().count() <= 80), "{shown}");
     }
 }
 
-// Property (`relay::check_prints_not_stores`): on a relay of the registry the text of a terminal has one line for each
-// check, in the order of the example, then the line of the canary and the "one-off check" line, and `--json` the same
-// checks; a relay that closed its port gets the same lines and no class, exit 1. No row of `rounds`, `checks` or `docs`
-// is written, and each connection that the relay counted is in `conns_day`. Source of truth: the example of
-// docs/spec/census.md#checks, the document that the relay serves, and the counts of the relay and of the record.
+// Property: on a relay of the registry the text of a terminal has a line for its answer, one for each fact, then `host` and
+// the "one-off check" line, and `--json` has the same; a relay that closed its port gets its answer and no class, exit 1.
+// No row of `relay_checks`, `relay_facts` or `relay_standing` is written, and each connection that the relay counted is in
+// `conns_day`. Source of truth: the document that the relay serves, and the counts of the relay and of the record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn check_prints_not_stores() {
     let db = record::database().await;
@@ -223,30 +222,31 @@ async fn check_prints_not_stores() {
     net.set_nip11(0, Some(stated));
     let (url, env) = command_env(&db, &net, "prints", &[OTHER]).await;
     record::registry(&db, &[R::active(7, &url, 1, "up")], record::now_ms()).await;
-    let stored = async || -> (u64, u64, u64) {
+    let stored = async || {
         let of = async |table: &str| -> u64 {
             let sql = format!("SELECT count() FROM {table}");
             db.clickhouse().query(&sql).fetch_one().await.unwrap()
         };
-        (of("rounds").await, of("checks").await, of("docs").await)
+        let sql = "SELECT count(*) FROM relay_standing";
+        let stands: i64 = db.postgres().query_one(sql, &[]).await.unwrap().get(0);
+        (of("relay_checks").await, of("relay_facts").await, stands)
     };
     let before = stored().await;
 
     let doc = check("7", &env, 0).await;
     assert_eq!((&doc["ok"], &doc["class"]), (&json!(true), &json!("paged")));
-    let of = |key: &str| -> Vec<Value> {
-        let checks = doc["checks"].as_array().unwrap();
-        checks.iter().map(|c| c[key].clone()).collect()
-    };
-    let types = [
-        "open", "read", "write", "nip11", "http", "dns", "ssl", "net", "geo",
-    ];
-    assert_eq!(of("type"), types, "{doc}");
-    // a `ws://` relay has no certificate, and the file names no address database
-    let ended = ["ok", "ok", "skip", "ok", "ok", "ok", "skip", "skip", "skip"];
-    assert_eq!(of("status"), ended, "{doc}");
-    assert_eq!(of("declared_nips")[3], json!([1, 11]));
-    // the open, the `GET` of the document, and the socket of the class probe
+    let answer = &doc["answer"];
+    assert_eq!(answer["answer"], "online", "{doc}");
+    assert!(
+        answer["upgrade_ms"].is_u64() && answer["answer_ms"].is_u64(),
+        "{doc}"
+    );
+    let facts = doc["facts"].as_array().unwrap();
+    // a `ws://` relay has no certificate, and the file names no file of networks; its address is one of loopback
+    let document = facts.iter().find(|f| f["name"] == "document").unwrap();
+    assert_eq!(document["value"]["doc"]["supported_nips"], json!([1, 11]));
+    let names: Vec<&str> = facts.iter().map(|f| f["name"].as_str().unwrap()).collect();
+    // the question, the `GET` of the document, and the socket of the class probe
     let sent = net.counters(0).http.len();
     assert_eq!(row(&db, 7).await["conns_day"], json!(sent), "{doc}");
 
@@ -271,7 +271,12 @@ async fn check_prints_not_stores() {
     };
     let (code, text) = shown().await;
     assert_eq!(code, Some(0), "{text}");
-    let lines = [&types[..], &["host", "live", "nip-77", "history", "class"]].concat();
+    let lines = [
+        &["answer"],
+        &names[..],
+        &["host", "live", "nip-77", "history", "class"],
+    ]
+    .concat();
     assert_eq!(printed(&text), lines, "{text}");
     assert!(
         text.contains("one-off check: printed, not stored"),
@@ -282,112 +287,74 @@ async fn check_prints_not_stores() {
     drop(net);
     let (code, text) = shown().await;
     assert_eq!(code, Some(1), "{text}");
-    let lines = [&types[..], &["host", "class"]].concat();
-    assert_eq!(printed(&text), lines, "{text}");
+    assert_eq!(printed(&text).first().unwrap(), "answer", "{text}");
+    assert!(
+        !text.contains("nip-77") && text.contains("port-closed"),
+        "{text}"
+    );
     assert!(text.contains("is not reached"), "{text}");
     assert!(text.contains("the fault can be one of this host"), "{text}");
     assert_eq!(stored().await, before);
 }
 
-// Property: a check by hand of a relay that answers asks no well-known relay: its answer shows that the network of this
-// host works. A check of one that is silent, one that the registry does not hold, a `dormant`, a `blocked` and an `active`
-// one, opens no connection to a well-known relay that has only the last 5 for its live socket, nor to one with one more,
-// which is for the next probe of the census; with two more it opens one. What it did not ask it does not judge: the
-// document says that no relay was asked, and the failure is `unknown`. Source of truth: the upgrades that the well-known
-// relay counted, and docs/spec/collect.md#live-only and docs/spec/census.md#canary.
+// Property: a check of a relay that answers asks no other one: its answer shows that the network of this host works. A check
+// of one that is silent asks those that stand online, and no one that has only the last 5 connections, which are for its
+// live socket. What it did not ask it does not judge: the document says so, and the problem says that the fault can be one of
+// this host. Source of truth: the upgrades that the other relay counted, and docs/spec/collect.md#live-only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_well_known_relays_keep_their_connections() {
+async fn a_silence_is_weighed_against_others() {
     let db = record::database().await;
     let net = relay(old(5), Class::Paged, None).await;
-    let (url, mut env) = command_env(&db, &net, "keep", &[OTHER]).await;
-    let (known, asked) = well_known(&mut env).await;
-    let state = |id, state| R {
-        state,
-        health: "unknown",
-        ..R::active(id, &url.replace("r0.", &format!("s{id}.")), id, "up")
-    };
-    let relays = [
-        R::active(1, &known, 1, "up"),
-        state(2, "dormant"),
-        state(3, "excluded"),
-        state(4, "active"),
-    ];
-    let (_, names) = env.iter_mut().find(|(k, _)| *k == "BB_TEST_HOSTS").unwrap();
-    names.push_str(&format!(",{}", hosts(&relays.clone().map(|r| r.url))));
+    let (url, mut env) = command_env(&db, &net, "others", &[OTHER]).await;
+    let (other, asked) = another(&mut env).await;
+    let relays = [R::active(1, &other, 1, "up"), R::active(2, &url, 2, "up")];
     record::registry(&db, &relays, record::now_ms()).await;
+    stands_online(&db, 1).await;
     let doc = check(&url, &env, 0).await;
-    let canary = &doc["canary"];
-    assert_eq!((&canary["ok"], &canary["asked"]), (&json!(true), &json!(0)));
+    let of =
+        |doc: &Value| [&doc["others"]["asked"], &doc["others"]["answered"]].map(|n| n.as_u64());
+    assert_eq!(of(&doc), [Some(0), Some(0)], "{doc}");
     assert!(asked.counters(0).upgrades.is_empty(), "{doc}");
     drop(net);
-    for (of, spent, goes) in [
-        (url.as_str(), 7, 0),
-        ("2", 7, 0),
-        ("3", 7, 0),
-        ("4", 7, 0),
-        ("2", 6, 0),
-        ("2", 5, 1),
-    ] {
+    for (spent, goes) in [(7, 0), (6, 1)] {
         used(&db, 1, spent).await;
         record::pg(
             &db,
             "UPDATE relay_status SET conns_full = NULL WHERE relay_url_id > 1",
         )
         .await;
-        let before = asked.counters(0).upgrades.len();
-        let doc = check(of, &env, 1).await;
-        let went = asked.counters(0).upgrades.len() - before;
-        assert_eq!(went, goes, "{of} with {spent} used: {doc}");
-        assert_eq!(doc["canary"]["asked"], goes, "{doc}");
-        let status = if goes == 0 { "unknown" } else { "fail" };
-        assert_eq!(doc["checks"][0]["status"], status, "{doc}");
+        let doc = check("2", &env, 1).await;
+        assert_eq!(doc["answer"]["answer"], "silent", "{doc}");
+        assert_eq!(of(&doc), [Some(goes); 2], "{doc}");
+        let went = u64::try_from(asked.counters(0).upgrades.len()).unwrap();
+        assert_eq!(went, goes, "{doc}");
+        let why = doc["no_class"]["detail"].as_str().unwrap();
+        let is_of_host = why.contains("the fault can be one of this host");
+        assert_eq!(is_of_host, goes == 0, "{why}");
     }
-}
-
-// Property: checks by hand of a silent relay, one after the other, open no connection to a well-known relay that the
-// registry does not hold: no row counts it, so nothing would bound them, and no row keeps its pause. The document says
-// that no relay was asked.
-// Source of truth: the requests that the well-known relay counted, and docs/spec/census.md#checks.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_well_known_relay_that_nothing_counts_is_not_asked() {
-    let db = record::database().await;
-    let net = relay(old(5), Class::Paged, None).await;
-    let (url, mut env) = command_env(&db, &net, "no-count", &[OTHER]).await;
-    let (_, asked) = well_known(&mut env).await;
-    drop(net);
-    for _ in 0..2 {
-        let doc = check(&url, &env, 1).await;
-        assert_eq!(doc["canary"]["asked"], 0, "{doc}");
-        assert_eq!(doc["checks"][0]["status"], "unknown", "{doc}");
-    }
-    assert!(asked.counters(0).http.is_empty());
 }
 
 // Property: with `relays = []` the command asks the relay that it names and no other one, and says that it does not know
-// whose fault a failure is. Source of truth: the requests that a well-known relay of the file counted, and
-// docs/spec/census.md#scope (no probe of the canary, which is a connection to a relay too).
+// whose fault a failure is. Source of truth: the requests that another relay, which stands online, counted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_other_relay_is_asked_with_no_relays() {
     let db = record::database().await;
     let net = relay(old(5), Class::Paged, None).await;
     let (url, mut env) = command_env(&db, &net, "import-only", &[]).await;
-    let (known, asked) = well_known(&mut env).await;
-    // a relay that the budget would let it ask
-    record::registry(&db, &[R::active(1, &known, 1, "up")], record::now_ms()).await;
+    let (other, asked) = another(&mut env).await;
+    record::registry(&db, &[R::active(1, &other, 1, "up")], record::now_ms()).await;
+    stands_online(&db, 1).await;
     let doc = check(&url, &env, 0).await;
     assert_eq!(doc["class"], "paged", "{doc}");
-    let canary = |doc: &Value| ["ok", "asked", "dns"].map(|key| doc["canary"][key].clone());
-    assert_eq!(canary(&doc), [json!(true), json!(0), Value::Null]);
     drop(net);
     let doc = check(&url, &env, 1).await;
-    assert_eq!(canary(&doc), [json!(false), json!(0), Value::Null]);
-    assert_eq!(doc["checks"][0]["status"], "unknown", "{doc}");
+    assert_eq!(doc["others"], json!({ "asked": 0, "answered": 0 }), "{doc}");
     let why = doc["no_class"]["detail"].as_str().unwrap();
     assert!(why.contains("the fault can be one of this host"), "{why}");
     assert!(asked.counters(0).http.is_empty());
 }
 
-// Property: a relay that refuses the `read` of the checks gets no second connection and no second `REQ`, also when the
+// Property: a relay that refuses the question of the check gets no second connection and no second `REQ`, also when the
 // registry holds no relay of its host, so no row has its pause; the problem says that it refused. Source of truth: the
 // requests that the replay relay counted, and docs/spec/collect.md#limits (a refused answer pauses the host).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -410,8 +377,8 @@ async fn a_relay_that_refused_is_not_asked_again() {
 }
 
 // Property: a relay that answers the upgrade with an HTTP status answered, so the network of this host works: no other
-// relay is asked, and the failure is one of the relay. Source of truth: the requests that the well-known relay counted,
-// and docs/spec/census.md#checks, "One relay by hand".
+// relay is asked, and the failure is one of the relay. Source of truth: the requests that another relay, which stands
+// online, counted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refusal_is_an_answer() {
     let db = record::database().await;
@@ -422,15 +389,14 @@ async fn a_refusal_is_an_answer() {
     };
     let net = relay(old(5), Class::Paged, Some(Hostile::Refuse(refusal))).await;
     let (url, mut env) = command_env(&db, &net, "http-status", &[OTHER]).await;
-    let (known, asked) = well_known(&mut env).await;
-    record::registry(&db, &[R::active(1, &known, 1, "up")], record::now_ms()).await;
+    let (other, asked) = another(&mut env).await;
+    record::registry(&db, &[R::active(1, &other, 1, "up")], record::now_ms()).await;
+    stands_online(&db, 1).await;
     let doc = check(&url, &env, 1).await;
-    let canary = &doc["canary"];
-    assert_eq!((&canary["ok"], &canary["asked"]), (&json!(true), &json!(0)));
-    let open = &doc["checks"][0];
+    let answer = &doc["answer"];
     assert_eq!(
-        (&open["type"], &open["status"]),
-        (&json!("open"), &json!("fail"))
+        (&answer["answer"], &answer["detail"]),
+        (&json!("refuses"), &json!("HTTP 403"))
     );
     assert!(asked.counters(0).http.is_empty(), "{doc}");
 }
@@ -441,7 +407,7 @@ async fn a_refusal_is_an_answer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_interrupted_check_counts_its_requests() {
     let db = record::database().await;
-    // it sends no event and no end, so its `read` stays open
+    // it sends no event and no end, so its answer stays open
     let net = relay(Vec::new(), Class::Paged, Some(Hostile::NoEose)).await;
     let (url, env) = command_env(&db, &net, "stop", &[OTHER]).await;
     record::registry(&db, &[R::active(7, &url, 1, "up")], record::now_ms()).await;
@@ -481,14 +447,12 @@ async fn checks_without_room_for_the_class() {
     let (url, env) = command_env(&db, &net, "room", &[OTHER]).await;
     record::registry(&db, &[R::active(7, &url, 1, "up")], record::now_ms()).await;
     check("7", &env, 0).await;
-    // two are left for a command: the `open` and the document
+    // two are left for a command: the question and the document
     let spent = "UPDATE relay_status SET conns_full = now() + interval '24 minutes 30 seconds'";
     record::pg(&db, spent).await;
     let before = net.counters(0).http.len();
     let doc = check("7", &env, 1).await;
-    let of = |i: usize| (&doc["checks"][i]["type"], &doc["checks"][i]["status"]);
-    assert_eq!(of(0), (&json!("open"), &json!("ok")), "{doc}");
-    assert_eq!(of(3).0, &json!("nip11"), "{doc}");
+    assert_eq!(doc["answer"]["answer"], "online", "{doc}");
     assert_eq!(net.counters(0).http.len(), before + 2, "{doc}");
     let why = &doc["no_class"];
     assert_eq!(
@@ -685,7 +649,7 @@ async fn counts_requests_and_refusals() {
         let counts = counts().await;
         if day() == started {
             let [served, limited, closed] = counts;
-            // the `read` and the three steps
+            // the question and the three steps
             assert_eq!(served, (4, json!(4), Value::Null));
             assert_eq!(limited, (1, json!(1), json!({ "rate-limited": 1 })));
             assert_eq!(closed, (0, json!(0), json!({ "429": 1 })));
@@ -819,13 +783,7 @@ async fn refused_steps_are_asked_again() {
         );
         assert_eq!(of(&doc, "access").last(), Some(&json!(last)), "{doc}");
         // the relay answered, so its refusal is no fault of this host
-        let read = &doc["checks"][1];
-        assert_eq!(doc["canary"]["ok"], true, "{doc}");
-        assert_eq!(
-            (&read["type"], &read["status"], &read["reason"]),
-            (&json!("read"), &json!("fail"), &json!("auth-required")),
-            "{doc}"
-        );
+        assert_eq!(doc["answer"]["answer"], "auth_required", "{doc}");
         let auths = net.counters(0).auths.len();
         assert_eq!(auths, usize::from(log_in));
         assert!(!doc.to_string().contains(SECRET), "the secret key is shown");
@@ -869,25 +827,14 @@ async fn a_tor_relay_goes_through_the_proxy() {
             .ends_with("#relay-unreachable"),
         "{doc}"
     );
-    let open = &doc["checks"][0];
-    assert_eq!(
-        (&open["type"], &open["status"], &open["reason"]),
-        (&json!("open"), &json!("unknown"), &json!("monitor")),
-        "{doc}"
-    );
-    let tor = |doc: &Value| {
-        (
-            doc["canary"]["tor"].clone(),
-            doc["canary"]["tor_asked"].clone(),
-        )
-    };
-    assert_eq!(tor(&doc), (json!(false), Value::Null), "{doc}");
+    // the fault is ours, so nothing is said of the relay
+    assert_eq!(doc["answer"], Value::Null, "{doc}");
 
     let proxy = socks::Proxy::to(net.addr(0)).await;
     env.push(("BIGBROTR_TOR_PROXY", proxy.url()));
     let doc = check(&onion, &env, 0).await;
     assert_eq!(doc["class"], "paged", "{doc}");
-    assert_eq!(tor(&doc), (json!(true), Value::Null), "{doc}");
+    assert_eq!(doc["answer"]["answer"], "online", "{doc}");
     assert!(
         proxy
             .requests()
@@ -904,7 +851,7 @@ async fn a_tor_relay_goes_through_the_proxy() {
         then: socks::Then::Close,
     });
     let doc = check(&onion, &env, 1).await;
-    assert_eq!(tor(&doc), (Value::Null, json!(0)), "{doc}");
+    assert_eq!(doc["others"]["asked"], 0, "{doc}");
     let why = &doc["no_class"];
     let detail = why["detail"].as_str().unwrap();
     assert!(

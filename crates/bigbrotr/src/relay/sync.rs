@@ -23,12 +23,12 @@ use bigbrotr_store::{Error, Store};
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use super::check::{self, Alone, Asking, Dialler, Fail, Host, NoClass};
 use super::with_coordination;
 use crate::cli::{Class as Exit, Failure, Global, Out, RelaySyncArgs, Style, relay_reference};
 use crate::collect::known_copies;
 use crate::date::unix_s;
 use crate::login::User;
-use crate::probe::{self, Alone, Asking, Dialler, Fail, Host, NoClass};
 use crate::render::form::{bytes, count, counted, day, second, secs_ms, span, word};
 use crate::render::inert::{inert, inert_field};
 use crate::render::screen::Screen;
@@ -244,7 +244,7 @@ fn queue(url: &RelayUrl, window: Window, out: &Out) -> Result<SyncDoc, u8> {
 /// Asks the relay what the window would bring.
 fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result<SyncDoc, u8> {
     let (config, _) = crate::read_settings(global, out, "no relay is asked")?;
-    let tor = probe::dials(url, &config).map_err(|failure| failure.print(out))?;
+    let tor = check::dials(url, &config).map_err(|failure| failure.print(out))?;
     let ((ch, pg), runtime) = crate::engines_and_runtime(User::Reader, out)?;
     let days = [window.t_from, window.t_to.saturating_sub(1)].map(created_day);
     let relay = shell_word(url.as_str());
@@ -253,10 +253,10 @@ fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result
         days[0], days[1]
     );
     let made: Result<Result<SyncDoc, Failure>, Fail> = runtime.block_on(async {
-        let mut interrupted = pin!(probe::interrupted());
+        let mut interrupted = pin!(check::interrupted());
         let Dialler { guard, resolver } = match Dialler::new(url, &config, tor, (&ch, &pg)).await? {
             Ok(dialler) => dialler,
-            Err(no) => return Ok(Err(probe::failure_of(url, &no, false, &again))),
+            Err(no) => return Ok(Err(check::failure_of(url, &no, false, &again))),
         };
         let budget = Coordination::connect(&pg).await.map_err(Fail::Store)?;
         // No relay is asked for a record that cannot take the answer.
@@ -280,10 +280,10 @@ fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result
             .map_err(Fail::Store)?
             .pop();
         let kinds = store.record_kinds().await.map_err(Fail::Store)?;
-        let admitted = probe::admitted(&budget, url, clock::now(), here).await;
+        let admitted = check::admitted(&budget, url, clock::now(), here).await;
         let row = match admitted.map_err(Fail::Store)? {
             Ok(row) => row,
-            Err(no) => return Ok(Err(probe::failure_of(url, &no, false, &again))),
+            Err(no) => return Ok(Err(check::failure_of(url, &no, false, &again))),
         };
         let policy = config.keep.kinds.policy();
         let asks = Asking {
@@ -295,10 +295,10 @@ fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result
         let stored = Stored {
             history_filter: probed
                 .and_then(|p| p.probe.history_filter)
-                .map(probe::filter_of),
+                .map(check::filter_of),
             ..Stored::default()
         };
-        let limits = Limits::start(probe::MAX_EVENT_SIZE);
+        let limits = Limits::start(check::MAX_EVENT_SIZE);
         let mut alone = Alone::start((url.clone(), stored), asks, (guard, resolver), limits);
         let mut compare = Compare {
             store: &store,
@@ -328,7 +328,7 @@ fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result
             Err(Halt::Broken(why)) => Err(no_plan(
                 url,
                 why,
-                probe::no_answer(refused.first(), ours),
+                check::no_answer(refused.first(), ours),
                 &again,
             )),
         })
@@ -515,7 +515,7 @@ impl Compare<'_> {
                     });
                 }
                 Report::Ended(ended) => return Ok(Ok(ended)),
-                report => probe::note(&mut self.refused, report),
+                report => check::note(&mut self.refused, report),
             }
         }
         Ok(Err(Halt::Stopped))

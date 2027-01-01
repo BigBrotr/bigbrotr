@@ -1,14 +1,11 @@
-//! The text of one check of the census (docs/spec/census.md#checks): the facts of its line, after the name of the
-//! check. `relay check` prints one line of each, and `relay show` those of the last ones.
+//! The words for what was seen of a relay: of its document, its certificate, its addresses and its network.
+//! `relay check` and `relay show` say them alike.
 
-use bigbrotr_core::doc::{
-    CheckItem, CheckStatus, CheckType, KindRange, Limitation, RetentionEntry,
-};
+use bigbrotr_core::doc::{KindRange, Limitation, RetentionEntry};
 
 use crate::cli::Style;
-use crate::render::form::{count, counted, day, span, word};
-use crate::render::inert::{inert_field, inert_line};
-use crate::render::mark::Mark;
+use crate::render::form::{count, counted, day, span};
+use crate::render::inert::inert_field;
 
 /// More NIPs, errors or addresses than this are a number.
 const NAMED: usize = 16;
@@ -16,66 +13,6 @@ const NAMED: usize = 16;
 const LONG: &str = "long:";
 /// The start of the code of a field of another type than that of NIP-11.
 const TYPE: &str = "type:";
-
-/// The name of the check in the first column.
-pub(crate) fn name(kind: CheckType) -> String {
-    word(&kind)
-}
-
-/// The facts of the check `c`: how it ended and its time, then what it found. A text of the relay is inert.
-pub(crate) fn facts(style: &Style, c: &CheckItem) -> Vec<String> {
-    let mark = match c.status {
-        CheckStatus::Ok => Some(Mark::Done),
-        CheckStatus::Fail => Some(Mark::Refused),
-        CheckStatus::Unknown => Some(Mark::Attention),
-        CheckStatus::Skip => None,
-    };
-    let mark = mark.map_or(String::new(), |m| format!("{} ", m.show(style)));
-    let took = c.ms.map(|ms| match ms {
-        0..1_000 => format!("{ms} ms"),
-        _ => span(ms),
-    });
-    let mut facts = Vec::new();
-    if c.status != CheckStatus::Ok {
-        // the text of a check that is turned off names the key that does it
-        let token = c.reason.as_deref();
-        let token = token.filter(|r| *r != "disabled" || c.reason_text.is_none());
-        // no failure: a pause, or the pace of this installation
-        let is_held = c.status == CheckStatus::Skip && token == Some("monitor");
-        let why = match is_held {
-            true => Some("this installation held it back".to_owned()),
-            false => token.map(reason),
-        };
-        let why = [why, c.reason_text.clone()];
-        let why = why.into_iter().flatten().map(|t| inert_field(style, &t));
-        let status = match c.status {
-            CheckStatus::Skip => "not run",
-            CheckStatus::Unknown => "not known",
-            CheckStatus::Fail | CheckStatus::Ok => "failed",
-        };
-        let said: Vec<String> = std::iter::once(status.to_owned()).chain(why).collect();
-        facts.push(said.join(": "));
-    }
-    if c.status != CheckStatus::Skip {
-        facts.extend(took);
-        facts.extend(match c.kind {
-            CheckType::Open => open(style, c),
-            CheckType::Read => read(style, c),
-            CheckType::Nip11 => nip11(style, c),
-            CheckType::Http => http(style, c),
-            CheckType::Dns => dns(style, c),
-            CheckType::Ssl => ssl(style, c),
-            CheckType::Net => net(style, c),
-            CheckType::Geo => c.country.iter().map(|c| inert_field(style, c)).collect(),
-            CheckType::Write | CheckType::Stored | CheckType::Retained => Vec::new(),
-        });
-    }
-    if facts.is_empty() {
-        facts.push("done".to_owned());
-    }
-    facts[0].insert_str(0, &mark);
-    facts
-}
 
 /// The words of a reason of `checks`: those that a person cannot read as they are.
 pub(crate) fn reason(token: &str) -> String {
@@ -93,51 +30,6 @@ pub(crate) fn reason(token: &str) -> String {
 /// The address is that of a CDN: what it says of the relay is what its edge says.
 pub(crate) fn behind(style: &Style, cdn: &str) -> String {
     format!("behind CDN {}", inert_field(style, cdn))
-}
-
-fn open(style: &Style, c: &CheckItem) -> Vec<String> {
-    let mut facts = Vec::new();
-    if let Some(ip) = &c.ip {
-        let family = c.family.as_ref().map_or(String::new(), |f| format!(" {f}"));
-        facts.push(inert_line(&format!("{ip}{family}")));
-    }
-    facts.extend(c.cdn.as_ref().map(|c| behind(style, c)));
-    if let Some(p) = &c.phases_ms {
-        let phases = [
-            ("dns", p.dns),
-            ("tcp", p.tcp),
-            ("tls", p.tls),
-            ("upgrade", p.upgrade),
-        ];
-        let told = phases.iter().filter_map(|(name, ms)| Some((name, (*ms)?)));
-        facts.extend(told.map(|(name, ms)| format!("{name} {ms}")));
-    }
-    facts
-}
-
-fn read(style: &Style, c: &CheckItem) -> Vec<String> {
-    let events = |n: u32| match (n, c.status) {
-        (0, CheckStatus::Ok) => "EOSE with no event".to_owned(),
-        (n, _) => counted(style, n.into(), "event", "events"),
-    };
-    c.events.map(events).into_iter().collect()
-}
-
-/// What the document states: declared, not measured.
-fn nip11(style: &Style, c: &CheckItem) -> Vec<String> {
-    if c.status != CheckStatus::Ok {
-        return Vec::new();
-    }
-    let codes = c.conformance_errors.as_deref().unwrap_or_default();
-    let stated = (c.software.as_deref(), c.version.as_deref());
-    let mut facts = vec![
-        software(style, stated, codes),
-        nips(style, c.declared_nips.as_deref(), codes),
-    ];
-    facts.extend(limits(style, c.limitation.as_ref()));
-    facts.push(retention(style, c.retention.as_deref(), codes));
-    facts.extend(errors(style, codes));
-    facts
 }
 
 /// Why no value of the field `field` is shown: the document states none, `none`, or one of more bytes than a fact keeps,
@@ -263,10 +155,6 @@ pub(crate) fn retention(
     }
 }
 
-fn http(style: &Style, c: &CheckItem) -> Vec<String> {
-    answered(style, c.http_status, c.server.as_ref())
-}
-
 /// The status and the `Server` header of the answer that opened the socket.
 pub(crate) fn answered(style: &Style, status: Option<u16>, server: Option<&String>) -> Vec<String> {
     let mut facts: Vec<String> = status.iter().map(|s| format!("http {s}")).collect();
@@ -275,14 +163,6 @@ pub(crate) fn answered(style: &Style, status: Option<u16>, server: Option<&Strin
         false => format!("server {}", inert_field(style, s)),
     }));
     facts
-}
-
-fn dns(style: &Style, c: &CheckItem) -> Vec<String> {
-    // the text of a failure names each question with no answer: it is not known whether the name has such a record
-    let failed = c.reason_text.as_deref().unwrap_or_default();
-    let known = |name: &str| !failed.split(' ').any(|record| record == name);
-    let a = c.a.as_ref().filter(|_| known("A"));
-    records(style, (a, c.aaaa.as_ref().filter(|_| known("AAAA"))))
 }
 
 /// The addresses of the host name, `no AAAA` for a kind with none.
@@ -303,10 +183,6 @@ pub(crate) fn records(
         .collect()
 }
 
-fn ssl(style: &Style, c: &CheckItem) -> Vec<String> {
-    certificate(style, (&c.verify, &c.issuer, c.not_after_ms), c.at_ms)
-}
-
 /// The verdict on the certificate, who gave it, and its end as seen at `at_ms`.
 pub(crate) fn certificate(
     style: &Style,
@@ -325,11 +201,6 @@ pub(crate) fn certificate(
         false => format!("expires {}", day(end)),
     }));
     facts
-}
-
-fn net(style: &Style, c: &CheckItem) -> Vec<String> {
-    let edge = c.edge == Some(true);
-    network(style, (c.asn, edge), (c.as_org.as_ref(), c.prefix.as_ref()))
 }
 
 /// The network of an address: `AS64500`, who runs it, its prefix; the edge of a CDN says so, as it is not that of the

@@ -6,6 +6,7 @@
 
 mod add;
 pub(crate) mod alias;
+pub(crate) mod check;
 pub(crate) mod discover;
 mod normalize;
 pub(crate) mod sync;
@@ -72,7 +73,7 @@ pub(crate) fn command(cmd: RelayCmd, global: &Global, out: &Out) -> u8 {
         RelayCmd::Alias(args) => alias(&args, out),
         RelayCmd::Block(args) => block(&args, out),
         RelayCmd::Unblock { relay } => unblock(&relay, global, out),
-        RelayCmd::Check { relay } => crate::probe::command(&relay, global, out),
+        RelayCmd::Check { relay } => check::command(&relay, global, out),
         RelayCmd::Sync(args) => sync(&args, global, out),
         RelayCmd::Normalize { urls } => normalize(&urls, out),
         RelayCmd::Discover(args) => discover(&args, global, out),
