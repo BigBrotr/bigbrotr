@@ -30,6 +30,7 @@ use crate::Error;
 pub const RESULTS: &[(&str, &[&str])] = &[
     ("copies_per_event", &["events"]),
     ("relay_day", &["events", "held"]),
+    ("relay_kind_month", &["events", "held", "open"]),
 ];
 
 const LOCK: &str = "counts";

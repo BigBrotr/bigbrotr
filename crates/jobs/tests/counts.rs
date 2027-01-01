@@ -273,6 +273,13 @@ impl World {
                     &[1, i64::from(*held)],
                 );
             }
+            for (relay, held, open) in &relays {
+                add(
+                    "relay_kind_month",
+                    format!("{relay} {month} {}", event.kind),
+                    &[1, i64::from(*held), i64::from(*open)],
+                );
+            }
         }
         found
     }
