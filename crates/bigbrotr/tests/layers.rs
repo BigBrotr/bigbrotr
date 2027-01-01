@@ -6,6 +6,7 @@
 //! One clock (docs/spec/code.md#one-clock): only `core::clock` reads the time of the host, no statement asks an engine for it,
 //! and no release build can be told another time.
 //! Rule 7 (engine part): only store, query and jobs depend on an engine client (DECISIONS.md).
+//! Rule 8: a short key of a pubkey or an id is a `FixedString` in every statement.
 //! Dependency policy (docs/spec/code.md#dependencies): every version requirement is exact, `=x.y.z`.
 //! Each member names the crates of its open v0.1 and v0.2 issues (#1046): the table MEMBER_CRATES.
 //! Source of truth: the tables below (lock `plan`), not the manifests and sources they check.
@@ -776,6 +777,83 @@ fn record_insert_findings(root: &Path) -> Vec<String> {
     found
 }
 
+/// Rule 8: the files that are open in another change, each with its name. The list ends with them.
+const SHORT_KEYS_LATER: &[(&str, &str)] = &[
+    ("crates/query/src/event/rows.rs", "worker"),
+    ("crates/query/src/short.rs", "worker"),
+    ("crates/query/src/stored.rs", "worker"),
+    ("crates/store/src/ops/doctor/day.rs", "save"),
+    ("crates/store/src/ops/rebuild.rs", "save"),
+    ("crates/store/src/testkit.rs", "save"),
+    ("crates/store/src/writer/doubt.rs", "door"),
+];
+
+/// Rule 8 on a tree: a pubkey or an id that lost the zero bytes at its end, or can lose them. `toString` and a cast take them
+/// off a `FixedString`; and a `FixedString` is not found among the Strings of a subquery or of a `JOIN`, such as the first
+/// 4 or 8 bytes by `substring`. So Rust has a short key from `store::locator::short_key`, and a file of SQL writes
+/// `toFixedString(...)` around it. `substring(x, 1, 32)` is the whole key as a `String`, and the half of a text in hex,
+/// `unhex(substring(text, 1, 8))`, loses nothing. The tables are not read: there the type of the column decides.
+fn short_key_findings(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut sources = files(root, "crates", &["rs", "sql"]);
+    sources.retain(|(path, _)| path.contains("/src/") || path.contains("/sql/"));
+    sources.retain(|(path, _)| !path.contains("tests"));
+    sources.extend(files(root, "migrations/clickhouse", &["sql"]));
+    sources.retain(|(path, _)| !path.ends_with("/0001_record.sql"));
+    for (path, text) in sources {
+        let packed: String = text
+            .split(|c: char| c.is_whitespace() || c == '\\')
+            .collect();
+        for key in ["pubkey", "id", "author"] {
+            for of in ["toString(", "reinterpretAsString("] {
+                let whole = format!("{key})");
+                let calls = packed
+                    .match_indices(of)
+                    .map(|(i, _)| &packed[i + of.len()..]);
+                let args = calls.filter_map(|after| after.split_inclusive(')').next());
+                let lost = args.filter(|arg| **arg == whole || arg.ends_with(&format!(".{whole}")));
+                found.extend(lost.map(|arg| format!("{path}: {of}{arg}")));
+            }
+            for cast in ["ASString)", "::String"] {
+                let end = format!("{key}{cast}");
+                let casts = packed.match_indices(&end).filter(|(i, _)| {
+                    let before = packed[..*i].chars().next_back();
+                    before.is_some_and(|c| !c.is_alphanumeric() && c != '_')
+                });
+                found.extend(casts.map(|_| format!("{path}: {end}")));
+            }
+        }
+        for (i, name) in packed
+            .match_indices("substring(")
+            .chain(packed.match_indices("left("))
+        {
+            let mut depth = 0;
+            let after = &packed[i + name.len()..];
+            let end = after.find(|c| {
+                depth += i32::from(c == '(') - i32::from(c == ')');
+                depth < 0
+            });
+            let Some(args) = end.map(|end| &after[..end]) else {
+                continue;
+            };
+            let first = if name == "left(" { "" } else { ",1" };
+            if ![4, 8]
+                .iter()
+                .any(|n| args.ends_with(&format!("{first},{n}")))
+            {
+                continue;
+            }
+            let before = &packed[..i];
+            let in_a_view = path.ends_with(".sql") && before.ends_with("toFixedString(");
+            let is_a_name = before.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+            if !in_a_view && !is_a_name && !before.ends_with("unhex(") {
+                found.push(format!("{path}: {name}{args})"));
+            }
+        }
+    }
+    found
+}
+
 /// The setting of a tree that makes a `GROUP BY` stream, where it does nothing: inside a subquery or a view. ClickHouse
 /// takes it from the statement alone (docs/spec/api.md#sql-streams).
 fn idle_setting_findings(root: &Path) -> Vec<String> {
@@ -907,6 +985,18 @@ fn only_the_writer_inserts_the_record() {
 }
 
 #[test]
+fn a_short_key_has_a_fixed_length() {
+    let mut found = short_key_findings(&workspace_root());
+    let is_later = |one: &String| {
+        SHORT_KEYS_LATER
+            .iter()
+            .any(|(path, _)| one.starts_with(path))
+    };
+    found.retain(|one| !is_later(one));
+    assert!(found.is_empty(), "a short key as a String: {found:?}");
+}
+
+#[test]
 fn a_setting_stands_on_its_statement() {
     let found = idle_setting_findings(&workspace_root());
     assert!(
@@ -959,6 +1049,26 @@ fn scanners_find_planted_violations() {
     assert!(core_io_findings(&root).is_empty());
     assert!(record_insert_findings(&root).is_empty());
     assert!(idle_setting_findings(&root).is_empty());
+    write(
+        "migrations/clickhouse/views.sql",
+        "WHERE id8 = toFixedString(substring(unhex({id:String}), 1, 8), 8) AND v = unhex(substring(text, 1, 8))\n",
+    );
+    assert_eq!(short_key_findings(&root), Vec::<String>::new());
+    write(
+        "crates/query/src/planted.rs",
+        "let a = \"(SELECT kind, substring(unhex(x), \\\n  1, 4) FROM t)\";\nlet b = \"left(id, 8)\";\n\
+         let c = \"toString(e.pubkey), CAST(id AS String), toString(relay_id)\";\n",
+    );
+    assert_eq!(
+        short_key_findings(&root),
+        [
+            "toString(e.pubkey)",
+            "idASString)",
+            "substring(unhex(x),1,4)",
+            "left(id,8)"
+        ]
+        .map(|one| format!("crates/query/src/planted.rs: {one}"))
+    );
     assert!(fuzz_findings(&root, fuzzed).is_empty());
 
     write(

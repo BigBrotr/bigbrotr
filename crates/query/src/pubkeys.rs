@@ -152,7 +152,7 @@ fn from_called(pubkeys: &[PubKey], of_run: Option<&str>) -> String {
     format!(
         "(SELECT toFixedString(key, 32) AS pubkey, place AS position, by AS followers \
           FROM (SELECT arrayJoin(CAST([{keys}], 'Array(String)')) AS key) AS called \
-          LEFT JOIN (SELECT toString(pubkey) AS key, position AS place, followers AS by FROM bigbrotr.rank \
+          LEFT JOIN (SELECT substring(pubkey, 1, 32) AS key, position AS place, followers AS by FROM bigbrotr.rank \
                      WHERE {} AND pubkey IN (CAST([{keys}], 'Array(String)'))) AS ranked USING key) WHERE 1",
         of_run.unwrap_or("0")
     )

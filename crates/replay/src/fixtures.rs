@@ -11,7 +11,7 @@ pub const SYNTHETIC_BASE: u64 = 1_700_000_000;
 /// The kinds of the generated events.
 pub const SYNTHETIC_KINDS: [u16; 4] = [1, 6, 7, 1111];
 
-/// The secret keys of the generated events are `[k; 32]` for `k` in `1..=SYNTHETIC_AUTHORS`.
+/// How many keys sign the generated events (`keys`).
 pub const SYNTHETIC_AUTHORS: u8 = 8;
 
 /// `synthetic_at(n, SYNTHETIC_BASE)`: `n` events with seconds in 2023.
@@ -36,20 +36,34 @@ pub struct Draft {
     kind: Kind,
     tags: Vec<Vec<String>>,
     content: String,
+    /// The byte of the id that is zero; the short forms of an id end at 3 and at 7.
+    zero: Option<usize>,
 }
 
 impl Draft {
     /// The event, signed with its key of `keys` (`keys()`).
     pub fn sign(self, keys: &[Keypair]) -> Event {
-        signed(
-            &keys[self.key % keys.len()],
-            self.created_at,
-            self.kind,
-            self.tags,
-            self.content,
-        )
+        let key = &keys[self.key % keys.len()];
+        let mut draft = unsigned(key, self.created_at, self.kind, self.tags, self.content);
+        if let Some(at) = self.zero {
+            let text = draft.content.clone();
+            let mut n = 0;
+            while draft.computed_id().0[at] != 0 {
+                n += 1;
+                draft.content = format!("{text}, {n}");
+            }
+        }
+        sign(key, draft)
     }
 }
+
+/// The secret key of the first test key: the 4th byte of its pubkey is zero, where the short form of a pubkey ends. One key
+/// in 256 is such a one, and a statement that loses the zero passes every test of the others.
+const ENDS_IN_ZERO: [u8; 32] = {
+    let mut secret = [1; 32];
+    (secret[30], secret[31]) = (0, 0x99);
+    secret
+};
 
 /// The drafts of `synthetic_at(n, base)`, in its order, made one at a time.
 pub fn synthetic_drafts(n: usize, base: u64) -> impl Iterator<Item = Draft> {
@@ -69,6 +83,7 @@ pub fn synthetic_drafts(n: usize, base: u64) -> impl Iterator<Item = Draft> {
                 Vec::new()
             },
             content: format!("synthetic event {i}"),
+            zero: [3, 7].get(i).copied(),
         }
     })
 }
@@ -84,14 +99,15 @@ pub fn sized_at(bytes: usize, created_at: u64) -> Event {
     signed(key, created_at, Kind(1), Vec::new(), "x".repeat(pad))
 }
 
-/// The test keys, `SYNTHETIC_AUTHORS` of them: the secret key of key `k - 1` is `[k; 32]`. They are test data,
-/// written in this source, so a signature by one proves nothing about who made the event. Only test builds reach
+/// The test keys, `SYNTHETIC_AUTHORS` of them: `ENDS_IN_ZERO`, and for key `k - 1` after it the secret key `[k; 32]`.
+/// They are test data, written in this source, so a signature by one proves nothing about who made the event. Only test builds reach
 /// them: `bigbrotr-replay` is a dev-dependency of the other crates, never a normal one (`has_no_net_edge` in
 /// `crates/replay/tests/replay.rs`, `crate_edges_point_down` in `crates/bigbrotr/tests/layers.rs`).
 pub fn keys() -> Vec<Keypair> {
     // [k; 32] for k in 1..=8 is below the group order, so each is a valid secret key.
     (1..=SYNTHETIC_AUTHORS)
-        .flat_map(|k| Keypair::from_secret_bytes([k; 32]))
+        .map(|k| if k == 1 { ENDS_IN_ZERO } else { [k; 32] })
+        .flat_map(Keypair::from_secret_bytes)
         .collect()
 }
 
@@ -106,7 +122,18 @@ pub fn signed(
     tags: Vec<Vec<String>>,
     content: String,
 ) -> Event {
-    let mut event = Event {
+    sign(key, unsigned(key, created_at, kind, tags, content))
+}
+
+/// The event before its id and its signature.
+fn unsigned(
+    key: &Keypair,
+    created_at: u64,
+    kind: Kind,
+    tags: Vec<Vec<String>>,
+    content: String,
+) -> Event {
+    Event {
         id: EventId([0; 32]),
         pubkey: PubKey(key.x_only_public_key().0.to_byte_array()),
         created_at,
@@ -114,7 +141,10 @@ pub fn signed(
         tags,
         content,
         sig: [0; 64],
-    };
+    }
+}
+
+fn sign(key: &Keypair, mut event: Event) -> Event {
     event.id = event.computed_id();
     event.sig = schnorr::sign_no_aux_rand(&event.id.0, key).to_byte_array();
     event
@@ -234,8 +264,8 @@ mod tests {
     }
 
     /// Property: the same input gives the same ids on every run and build: no clock and no random source.
-    /// Source of truth: these ids, which the `nostr` crate 0.45.10 parsed from the JSON of the events and
-    /// accepted with `Event::verify` (its own SHA-256 of the id and Schnorr check), once, outside the gate.
+    /// Source of truth: these ids, made once outside the gate by a program in Python with the same draws, which has its own
+    /// arithmetic of the curve for the pubkeys and its own text of NIP-01 for the SHA-256.
     #[test]
     fn ids_are_fixed() {
         let hex = |e: &Event| {
@@ -250,10 +280,10 @@ mod tests {
         assert_eq!(at_max, [ID_AT_MAX_0, ID_AT_MAX_1]);
     }
 
-    const ID_AT_ZERO_0: &str = "3012a6a6cd38a0a6f357622809050daf3c38370df69bcf0426e19a047c9f2712";
-    const ID_AT_ZERO_1: &str = "e1f419add0ed95ffb4628de52a0a40ebe5aa12ea6c1a6ed28e71436a54470140";
-    const ID_AT_MAX_0: &str = "3f41a374631c5d26392a48ba792ea08bad0d9e2bc0ebeb16cdad623f4d488d59";
-    const ID_AT_MAX_1: &str = "63cb943b9d8161ab8f7c9bfb5d87f5cad2c49e1daccbbfb10fac3ec0505140e7";
+    const ID_AT_ZERO_0: &str = "5f23df00da84e54720fcecd916aec3d135d0f29f5e6512484c8dac19647c622f";
+    const ID_AT_ZERO_1: &str = "2577766edb8aae00f2e12876a2cfa535e0d4229d629207da7e5ccfbaf044eddf";
+    const ID_AT_MAX_0: &str = "37a43d00aa0363c2e5ab3334a37cc297320ba7cf3d4d08e649ead365137bf21f";
+    const ID_AT_MAX_1: &str = "38e0b282fa49cc0043afc439a2cc6e351564214e4dda02fe759e48300f974768";
 
     /// Property: `sized_at` gives a validly signed kind 1 event of its `created_at` whose JSON is exactly the bytes
     /// asked, so its `EVENT` message is those bytes and the frame of the subscription id; below the smallest size

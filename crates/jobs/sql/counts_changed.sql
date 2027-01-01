@@ -49,11 +49,11 @@ FROM (
   FROM (
     SELECT created_at, id, kind, import_id, relay_url_id, change_number, insert_day, method, with_auth, noticed_at, true AS is_there
     FROM copy_changes FINAL
-    WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND (created_at, substring(id, 1, 8)) IN (slice) AND insert_day <= {day:UInt16}
+    WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND (created_at, toFixedString(substring(id, 1, 8), 8)) IN (slice) AND insert_day <= {day:UInt16}
     UNION ALL
     SELECT created_at, id, kind, import_id, relay_url_id, change_number, insert_day, method, with_auth, noticed_at, false
     FROM removed_copies FINAL
-    WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND (created_at, substring(id, 1, 8)) IN (slice) AND insert_day < {from:UInt16}
+    WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND (created_at, toFixedString(substring(id, 1, 8), 8)) IN (slice) AND insert_day < {from:UInt16}
       AND removal > {removal_before:UInt64} AND removal <= {removal:UInt64})
   -- the events of a file of an import are on no relay that anybody knows
   WHERE relay_url_id NOT IN (SELECT id FROM relay_urls WHERE network = 'import'))

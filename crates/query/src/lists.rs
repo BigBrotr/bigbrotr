@@ -17,7 +17,7 @@ use bigbrotr_core::clock;
 use bigbrotr_core::doc::Sought;
 use bigbrotr_core::filter::Filter;
 use bigbrotr_core::time::Date;
-use bigbrotr_store::locator::Locator;
+use bigbrotr_store::locator::{Locator, short_key};
 use clickhouse::Row;
 use serde::Deserialize;
 
@@ -531,8 +531,9 @@ impl Reader<'_> {
             ),
             Lead::Relay(relay) => return self.keys_on(relay, f, stretch, most).await,
             Lead::Words => format!(
-                "SELECT DISTINCT created_at, kind, pk4, toFixedString(substring(id, 1, 4), 4) AS id4 \
+                "SELECT DISTINCT created_at, kind, pk4, {} AS id4 \
                  FROM bigbrotr.events WHERE {} AND {time}{}{} ORDER BY created_at DESC, id4 LIMIT {most}",
+                short_key("id", 4),
                 words.map(Question::in_index).unwrap_or_default(),
                 beside_kinds(f),
                 beside_authors(f)
@@ -557,7 +558,7 @@ impl Reader<'_> {
         most: usize,
     ) -> Result<Step, ReadError> {
         let kinds = beside_kinds(f);
-        let time = stretch.condition().replace("id4", "substring(id, 1, 4)");
+        let time = stretch.condition().replace("id4", &short_key("id", 4));
         let sql = format!(
             "SELECT DISTINCT created_at, id FROM bigbrotr.copy_changes \
              WHERE {relay} AND {time}{kinds} ORDER BY created_at DESC, id LIMIT {most}"
@@ -587,8 +588,9 @@ impl Reader<'_> {
             return Ok(Vec::new());
         }
         let sql = format!(
-            "SELECT DISTINCT created_at, kind, pk4, toFixedString(substring(id8, 1, 4), 4) AS id4 \
+            "SELECT DISTINCT created_at, kind, pk4, {} AS id4 \
              FROM bigbrotr.ids WHERE id8 IN ({})",
+            short_key("id8", 4),
             among(starts.iter())
         );
         self.rows("places of the events", &sql).await
@@ -604,8 +606,9 @@ impl Reader<'_> {
             .map(|key| format!("({}, unhex('{}'))", key.created_at, hex::encode(key.id4)));
         let sql = format!(
             "SELECT DISTINCT created_at, id FROM bigbrotr.copy_changes \
-             WHERE {} AND {relay} AND (created_at, toFixedString(substring(id, 1, 4), 4)) IN ({})",
+             WHERE {} AND {relay} AND (created_at, {}) IN ({})",
             stored::at_times(keys.iter().map(|key| (key.kind, key.created_at))),
+            short_key("id", 4),
             of.collect::<Vec<_>>().join(", ")
         );
         let there: Vec<Copied> = self.rows("copies on the relay", &sql).await?;
@@ -694,8 +697,9 @@ impl Reader<'_> {
                 let of = format!("bigbrotr.copy_changes WHERE {relay} AND {time}{kinds}");
                 let of = match has_lists {
                     true => format!(
-                        "{of} AND (created_at, kind, toFixedString(substring(id, 1, 4), 4)) IN \
+                        "{of} AND (created_at, kind, {}) IN \
                          (SELECT created_at, kind, id4 FROM bigbrotr.lists WHERE {})",
+                        short_key("id", 4),
                         counted_rows(&lists, f, &time)
                     ),
                     false => of,

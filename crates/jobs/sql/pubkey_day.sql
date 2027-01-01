@@ -2,7 +2,7 @@
 -- event alone, as of a gift wrap, is nobody.
 INSERT INTO pubkey_day (number, month, pubkey8, day, kind, events)
 SELECT {number:UInt32} AS number, multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1, toYYYYMM(toDateTime(created_at, 'UTC'))) AS month,
-       substring(pubkey, 1, 8) AS pubkey8, intDiv(least(created_at, 4294967295), 86400) AS day, kind, count() AS events
+       toFixedString(substring(pubkey, 1, 8), 8) AS pubkey8, intDiv(least(created_at, 4294967295), 86400) AS day, kind, count() AS events
 FROM events FINAL
 WHERE insert_day BETWEEN {from:UInt16} AND {day:UInt16} AND created_at BETWEEN {a:UInt64} AND {b:UInt64}
   AND toUInt32(_partition_id) NOT IN {closed:Array(UInt32)} AND month NOT IN {again:Array(UInt32)}

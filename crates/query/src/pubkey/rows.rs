@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use bigbrotr_core::{PubKey, clock};
 use bigbrotr_pages::shape::{Counts, EVENTS, Thing};
+use bigbrotr_store::locator::short_key;
 use bigbrotr_store::versions::can_be_newest;
 use clickhouse::Row;
 use serde::Deserialize;
@@ -247,7 +248,7 @@ impl Reader<'_> {
     /// Each of its events that a relay gave, with its relays. What an import says counts where this installation noticed
     /// nothing.
     pub(super) async fn copies_of(self, key: &Key) -> Result<Vec<Held>, ReadError> {
-        let list = &key.list;
+        let (list, id4) = (&key.list, short_key("id", 4));
         let sql = format!(
             "WITH x -> dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(x), x) AS relay_of \
              SELECT created_at, groupArray((relay, is_there, last_seen)) AS relays FROM (\
@@ -258,7 +259,7 @@ impl Reader<'_> {
                  FROM (SELECT created_at, id, relay_url_id, change_number, method, min(first).2 AS noticed \
                        FROM bigbrotr.copy_changes \
                        WHERE created_at IN (SELECT created_at FROM ({list})) \
-                         AND (created_at, substring(id, 1, 4)) IN (SELECT created_at, id4 FROM ({list})) \
+                         AND (created_at, {id4}) IN (SELECT created_at, id4 FROM ({list})) \
                        GROUP BY created_at, id, relay_url_id, change_number, method) \
                  GROUP BY created_at, id, relay_url_id) \
                GROUP BY created_at, id, relay) \

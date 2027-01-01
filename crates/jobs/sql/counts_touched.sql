@@ -9,7 +9,7 @@ WITH
     SELECT relay_url_id FROM relay_of_url GROUP BY relay_url_id
     HAVING (argMaxIf(relay_id, version, version <= {map:UInt32}) AS now) != 0
        AND now != if((argMaxIf(relay_id, version, version <= {map_before:UInt32}) AS before) = 0, relay_url_id, before))
-SELECT {number:UInt32}, created_at, substring(id, 1, 8)
+SELECT {number:UInt32}, created_at, toFixedString(substring(id, 1, 8), 8)
 FROM (
   SELECT created_at, id, kind, _partition_id AS part FROM copy_changes WHERE insert_day BETWEEN {from:UInt16} AND {day:UInt16}
   UNION ALL

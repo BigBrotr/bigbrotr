@@ -19,8 +19,7 @@ use serde::{Deserialize, Serialize};
 
 pub use self::cut::{Cut, Place};
 use crate::client::Query;
-use crate::locator::Locator;
-use crate::locator::Look;
+use crate::locator::{Locator, Look, short_key};
 use crate::ops::doctor::Day;
 use crate::pg::Again;
 use crate::pg::lock::{JobLock, Key};
@@ -414,7 +413,8 @@ impl Store {
             Some(epochs) => {
                 let rows = cut.in_arrivals(epochs);
                 wanted.push(format!(
-                    "(created_at, substring(id, 1, 8)) IN (SELECT created_at, id8 FROM by_arrival WHERE {rows})"
+                    "(created_at, {}) IN (SELECT created_at, id8 FROM by_arrival WHERE {rows})",
+                    short_key("id", 8)
                 ));
                 if cut.events.is_none() {
                     arrived = format!(
@@ -428,14 +428,14 @@ impl Store {
         // The copies of an event that are not merged yet hold the same tags, but a poorer one can lack them: one of the
         // levels that hold the URLs counts. Each event has one item beside its URLs, so the group of that item, the
         // first row, counts the events, those with no URL too.
-        let most = READ_URLS + 1;
+        let (most, id8) = (READ_URLS + 1, short_key("id", 8));
         let mut rows = self
             .pass_query(
                 &format!(
                     "SELECT toValidUTF8(item.2) AS text, argMin(id, (created_at, id)) AS from, countIf(holds) AS events, \
                        sum(least(n, {EVENT_URLS})) AS urls, \
                        groupArrayIf({CAPPED})(id, item.1 AND n > {EVENT_URLS}) AS capped, \
-                       uniqExactIf(reinterpretAsUInt64(substring(id, 1, 8)), item.1) AS found, {arrived} AS arrived \
+                       uniqExactIf(reinterpretAsUInt64({id8}), item.1) AS found, {arrived} AS arrived \
                      FROM (SELECT id, created_at, holds, length(named) AS n, \
                              arrayJoin(arrayConcat([(true, '')], \
                                arrayMap(v -> (false, substringUTF8(v, 1, {TEXT_CHARS})), arraySlice(named, 1, {EVENT_URLS})) \
