@@ -552,17 +552,16 @@ impl Inputs<'_> {
         tracing::info!("collect starts");
         // A list of the file is the word of a person: other addresses wait, and nobody asks them.
         if self.listed.urls.is_none() {
-            let networks = self.listed.networks.clone();
-            let may = Box::new(move |url: &RelayUrl| networks.contains(&url.network()));
             let look = looking(
                 guard.clone(),
                 Arc::clone(&self.resolver),
                 shared.table.clone(),
             );
-            let names = names::Names::new(of_names, look, may, names::most(self.pools.3.0));
-            let (to, trust) = watch::channel(names::Trust::default());
-            listing.spawn(names::keep_trust(Arc::clone(&store), to));
-            listing.spawn(names.run(trust));
+            let pg = Arc::new(of_names);
+            let networks = self.listed.networks.iter().copied();
+            let names = names::Names::new(Arc::clone(&pg), look, networks);
+            listing.spawn(names::keep_trust(Arc::clone(&store), pg));
+            listing.spawn(names.run());
         }
         let actors: flow::Actors = Arc::default();
         listing.spawn(

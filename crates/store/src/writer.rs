@@ -82,6 +82,8 @@ use crate::{Error, ch_error, count, pg, pg_error};
 const COMMIT_WINDOW: usize = 100;
 /// The addresses that a writer remembers to have given to `named_url`: about 100 bytes each.
 const NAMES_KNOWN: usize = 200_000;
+/// The addresses that one statement adds: an event gives some more at most.
+const NAMES_PART: usize = 10_000;
 const COMMIT_FACTOR: u32 = 3;
 const COMMIT_FLOOR: Duration = Duration::from_secs(5);
 const COMMIT_CEILING: Duration = Duration::from_secs(60);
@@ -1626,32 +1628,43 @@ impl Writer {
             .await
     }
 
-    /// The relays that the new bodies name (`core::named`), into the addresses that wait for a first look.
+    /// The relays that the new bodies name (`core::named`), into the addresses that wait for a first look, in parts: an
+    /// epoch can name many more than its memory has room for.
     async fn add_names(&self, epoch: &Epoch, found: &Found) -> Result<(), Error> {
+        let at = self.inputs.clock.now_ms();
+        let at = UNIX_EPOCH + Duration::from_millis(u64::try_from(at).unwrap_or(0));
+        let mut seen = self.named.lock().await;
         let mut new: BTreeMap<RelayUrl, named_url::New> = BTreeMap::new();
         for b in epoch.written(found).map(|b| &b.row) {
             for (url, named_in) in named(Kind(b.kind), &b.tags, &b.content) {
-                new.entry(url.clone()).or_insert(named_url::New {
-                    url,
-                    named_in,
-                    named_by: Some(b.id),
-                });
+                if !seen.contains(url.as_str()) {
+                    new.entry(url.clone()).or_insert(named_url::New {
+                        url,
+                        named_in,
+                        named_by: Some(b.id),
+                    });
+                }
+            }
+            if new.len() >= NAMES_PART {
+                self.add_part(&mut seen, std::mem::take(&mut new), at)
+                    .await?;
             }
         }
-        let mut seen = self.named.lock().await;
-        new.retain(|url, _| !seen.contains(url.as_str()));
+        self.add_part(&mut seen, new, at).await
+    }
+
+    async fn add_part(
+        &self,
+        seen: &mut HashSet<String>,
+        new: BTreeMap<RelayUrl, named_url::New>,
+        at: SystemTime,
+    ) -> Result<(), Error> {
         if new.is_empty() {
             return Ok(());
         }
         let rows: Vec<named_url::New> = new.into_values().collect();
         let mut pg = self.pg.lock().await;
-        named_url::add(
-            pg.client().await?,
-            &rows,
-            UNIX_EPOCH
-                + Duration::from_millis(u64::try_from(self.inputs.clock.now_ms()).unwrap_or(0)),
-        )
-        .await?;
+        named_url::add(pg.client().await?, &rows, at).await?;
         if seen.len() > NAMES_KNOWN {
             seen.clear();
         }

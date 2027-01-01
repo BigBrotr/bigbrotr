@@ -1,5 +1,5 @@
 //! From a name to a relay that is read, with the whole program against made relays: a person gives one address, and an event
-//! of that relay names the others. Who is asked first is a table of its own (`core/tests/relay_turns.rs`).
+//! of that relay names the others. Who is asked first is a test of the store (`store/tests/names.rs`).
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -60,8 +60,8 @@ async fn a_relay_that_an_event_names_is_found_asked_and_read() {
     )
     .unwrap();
     let person = format!(
-        "INSERT INTO named_url (url, host, port, network, named_at, named_in, next_at) \
-         SELECT '{known}', 'r0.replay.test', {}, 'clearnet', now(), 'person', now()",
+        "INSERT INTO named_url (url, host, port, domain, network, named_at, named_in, next_at) \
+         SELECT '{known}', 'r0.replay.test', {}, 'replay.test', 'clearnet', now(), 'person', now()",
         net.addr(0).port()
     );
     db.postgres().batch_execute(&person).await.unwrap();

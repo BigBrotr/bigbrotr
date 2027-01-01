@@ -1,15 +1,30 @@
 //! `named_url`: the addresses that somebody named and that never answered as a relay, and `door`: their hosts and ports
 //! that did not open. An answer makes a relay of an address (`registry`), and its row here goes. The writer of collect and
 //! an import write the names, collect alone the rest.
+//!
+//! Names cost nothing and anybody can invent them. So the table has room for `ROOM` of them, a read gives a part of it, and
+//! for both, domains take turns (`core::relay_turns`): the first of each domain, the second of each, and so on. Whoever
+//! invents names gains a better place in their own domain alone.
+//!
+//! Each transaction here writes `named_url` first and `door` after it: in one order, so none waits for another that waits
+//! for it.
 
+use std::collections::HashMap;
 use std::time::SystemTime;
 
 use bigbrotr_core::named::NamedIn;
-use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::relay_turns::domain;
+use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use tokio_postgres::{GenericClient, Row};
 
 use super::get;
 use crate::{Error, pg_error};
+
+/// The names that the table keeps, on every installation: about 70 MB. A read that puts all of them in order takes 0.4 s
+/// (measured with half of them in one domain, and each other one in a domain of its own).
+pub const ROOM: u32 = 200_000;
+/// The first key of the lock of a statement that writes many names, "bbnm".
+const MANY_LOCK: i32 = 0x6262_6e6d;
 
 /// An address that somebody named.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,8 +39,6 @@ pub struct New {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Due {
     pub url: RelayUrl,
-    pub named_at: SystemTime,
-    pub is_by_hand: bool,
     /// Its failures in a row; `None`: it was not asked yet.
     pub failing_since: Option<SystemTime>,
     pub door_since: Option<SystemTime>,
@@ -40,8 +53,8 @@ pub struct Waits<'a> {
 }
 
 /// Adds the addresses that are neither here nor relays. One that is here stays as it is: a flood of mentions moves
-/// nothing. Returns how many are new.
-pub async fn add(c: &impl GenericClient, new: &[New], at: SystemTime) -> Result<u64, Error> {
+/// nothing. Makes room when there are more than `ROOM` then. Returns how many were new.
+pub async fn add(c: &mut impl GenericClient, new: &[New], at: SystemTime) -> Result<u64, Error> {
     if new.is_empty() {
         return Ok(0);
     }
@@ -51,11 +64,11 @@ pub async fn add(c: &impl GenericClient, new: &[New], at: SystemTime) -> Result<
         .iter()
         .map(|n| n.named_by.as_ref().map(|id| &id[..]))
         .collect();
-    c.execute(
-        "INSERT INTO named_url (url, host, port, network, named_at, named_in, named_by, next_at) \
-         SELECT n.url, n.host, n.port, n.network, $7, n.named_in, n.named_by, $7 \
-         FROM unnest($1::text[], $2::text[], $3::integer[], $4::text[], $5::text[], $6::bytea[]) \
-           AS n(url, host, port, network, named_in, named_by) \
+    let added = c.execute(
+        "INSERT INTO named_url (url, host, port, network, named_at, named_in, named_by, next_at, domain) \
+         SELECT n.url, n.host, n.port, n.network, $7, n.named_in, n.named_by, $7, n.domain \
+         FROM unnest($1::text[], $2::text[], $3::integer[], $4::text[], $5::text[], $6::bytea[], $8::text[]) \
+           AS n(url, host, port, network, named_in, named_by, domain) \
          WHERE NOT EXISTS (SELECT FROM relay_url r WHERE r.url = n.url) \
          ORDER BY n.url ON CONFLICT (url) DO NOTHING",
         &[
@@ -66,32 +79,119 @@ pub async fn add(c: &impl GenericClient, new: &[New], at: SystemTime) -> Result<
             &text(|n| n.named_in.word().to_owned()),
             &by,
             &at,
+            &text(|n| domain(&n.url).to_owned()),
         ],
     )
     .await
-    .map_err(pg_error("add the addresses that somebody named"))
+    .map_err(pg_error("add the addresses that somebody named"))?;
+    if added > 0 {
+        make_room(c, ROOM).await?;
+    }
+    Ok(added)
 }
 
-const ROW: &str = "SELECT n.url, n.named_at, n.named_in = 'person', n.failing_since, d.since \
-                   FROM named_url n LEFT JOIN door d USING (host, port)";
+/// With more than `most` names, takes out those over 9/10 of it, so that the next ones find room for a while. A name that a
+/// person gave stays. Each time the last one of the domain that has most of them goes: in a domain the trusted ones stay
+/// longest, then those that nobody asked yet, then the first ones named.
+pub async fn make_room(c: &mut impl GenericClient, most: u32) -> Result<(), Error> {
+    let what = "make room for new addresses";
+    let count = "SELECT count(*) FROM named_url";
+    let is_full = |n: i64| n > i64::from(most);
+    let row = c.query_one(count, &[]).await.map_err(pg_error(what))?;
+    if !is_full(get(&row, 0, what)?) {
+        return Ok(());
+    }
+    let tx = c.transaction().await.map_err(pg_error(what))?;
+    alone(&tx).await?;
+    // An import beside collect can have made room while this one waited.
+    let row = tx.query_one(count, &[]).await.map_err(pg_error(what))?;
+    let names: i64 = get(&row, 0, what)?;
+    if is_full(names) {
+        let over = names - i64::from(most - most / 10);
+        let gone = tx
+            .execute(
+                "DELETE FROM named_url WHERE url IN ( \
+                   SELECT url FROM (SELECT *, row_number() OVER \
+                       (PARTITION BY domain ORDER BY trust DESC, asked, named_at, url) AS turn \
+                     FROM (SELECT n.*, coalesce(n.failing_since, d.since) IS NOT NULL AS asked \
+                       FROM named_url n LEFT JOIN door d USING (host, port) WHERE n.named_in <> 'person') n) n \
+                   ORDER BY turn DESC, trust, asked DESC, named_at DESC, url DESC LIMIT $1)",
+                &[&over],
+            )
+            .await
+            .map_err(pg_error(what))?;
+        tx.execute(
+            "DELETE FROM door d WHERE NOT EXISTS \
+               (SELECT FROM named_url n WHERE (n.host, n.port) = (d.host, d.port))",
+            &[],
+        )
+        .await
+        .map_err(pg_error(what))?;
+        tracing::info!(
+            names = gone,
+            "more addresses wait for a first answer than there is room: some leave"
+        );
+    }
+    tx.commit().await.map_err(pg_error(what))
+}
 
-/// The addresses that can be asked at `now`. What became a relay by another way, or was excluded, is asked as one or not
-/// at all.
-pub async fn due(c: &impl GenericClient, now: SystemTime) -> Result<Vec<Due>, Error> {
-    let sql = format!(
-        "{ROW} WHERE n.next_at <= $1 AND (d.next_at IS NULL OR d.next_at <= $1) \
-         AND NOT EXISTS (SELECT FROM relay_url r WHERE r.url = n.url)"
-    );
-    let rows = c.query(&sql, &[&now]).await;
+/// Two statements that write many names take the rows in an order of their own, so one waits for the other.
+async fn alone(tx: &impl GenericClient) -> Result<(), Error> {
+    tx.execute("SELECT pg_advisory_xact_lock($1, 0)", &[&MANY_LOCK])
+        .await
+        .map_err(pg_error("wait for another writer of the addresses"))?;
+    Ok(())
+}
+
+/// Writes how much the pubkeys are trusted that list each address (`Store::relay_trust`); an address that is not in `trust`
+/// has none.
+pub async fn trust(c: &mut impl GenericClient, trust: &[(String, f64)]) -> Result<(), Error> {
+    let what = "write who lists the addresses that wait";
+    let urls: Vec<&str> = trust.iter().map(|(url, _)| url.as_str()).collect();
+    let sums: Vec<f64> = trust.iter().map(|(_, sum)| *sum).collect();
+    let tx = c.transaction().await.map_err(pg_error(what))?;
+    alone(&tx).await?;
+    tx.execute(
+        "UPDATE named_url n SET trust = of.trust FROM ( \
+           SELECT m.url, coalesce(t.trust, 0) AS trust FROM named_url m \
+           LEFT JOIN unnest($1::text[], $2::double precision[]) AS t(url, trust) USING (url)) of \
+         WHERE n.url = of.url AND n.trust <> of.trust",
+        &[&urls, &sums],
+    )
+    .await
+    .map_err(pg_error(what))?;
+    tx.commit().await.map_err(pg_error(what))
+}
+
+/// The next `most` addresses to ask at `now`, the first one first, of `networks`. Each door gives one: while it is shut that
+/// asks for all of them. Within a domain: what a person gave, then the most trusted, then the first one named. A domain
+/// begins after the turns that it `had`, else one with many names would come first each time. What became a relay by another
+/// way, or was excluded, is asked as one or not at all.
+pub async fn next(
+    c: &impl GenericClient,
+    now: SystemTime,
+    networks: &[Network],
+    had: &HashMap<String, i64>,
+    most: u32,
+) -> Result<Vec<Due>, Error> {
+    let networks: Vec<&str> = networks.iter().map(|n| n.as_str()).collect();
+    let (domains, turns): (Vec<&str>, Vec<i64>) = had.iter().map(|(d, n)| (d.as_str(), *n)).unzip();
+    let rows = c
+        .query(
+            "WITH one_of_door AS ( \
+               SELECT DISTINCT ON (n.host, n.port) n.*, n.named_in = 'person' AS by_hand, d.since AS door_since \
+               FROM named_url n LEFT JOIN door d USING (host, port) \
+               WHERE n.network = ANY($2) AND n.next_at <= $1 AND (d.next_at IS NULL OR d.next_at <= $1) \
+                 AND NOT EXISTS (SELECT FROM relay_url r WHERE r.url = n.url) \
+               ORDER BY n.host, n.port, by_hand DESC, n.trust DESC, n.named_at, n.url) \
+             SELECT url, failing_since, door_since, coalesce(h.turns, 0) + row_number() OVER \
+                 (PARTITION BY domain ORDER BY by_hand DESC, trust DESC, named_at, url) AS turn \
+             FROM one_of_door LEFT JOIN unnest($3::text[], $4::bigint[]) AS h(domain, turns) USING (domain) \
+             ORDER BY turn, by_hand DESC, trust DESC, named_at, url LIMIT $5",
+            &[&now, &networks, &domains, &turns, &i64::from(most)],
+        )
+        .await;
     names_of(&rows.map_err(pg_error("read the addresses that wait for a first answer"))?)
-}
-
-/// Every address, when there are more than `most`; else none.
-pub async fn over(c: &impl GenericClient, most: usize) -> Result<Vec<Due>, Error> {
-    let most = i64::try_from(most).unwrap_or(i64::MAX);
-    let sql = format!("{ROW} WHERE (SELECT count(*) FROM named_url) > $1");
-    let rows = c.query(&sql, &[&most]).await;
-    names_of(&rows.map_err(pg_error("read all addresses that wait"))?)
 }
 
 fn names_of(rows: &[Row]) -> Result<Vec<Due>, Error> {
@@ -104,10 +204,8 @@ fn names_of(rows: &[Row]) -> Result<Vec<Due>, Error> {
         };
         names.push(Due {
             url,
-            named_at: get(r, 1, at)?,
-            is_by_hand: get(r, 2, at)?,
-            failing_since: get(r, 3, at)?,
-            door_since: get(r, 4, at)?,
+            failing_since: get(r, 1, at)?,
+            door_since: get(r, 2, at)?,
         });
     }
     Ok(names)
@@ -136,20 +234,22 @@ pub async fn shut(c: &impl GenericClient, url: &RelayUrl, w: Waits<'_>) -> Resul
 pub async fn waits(c: &mut impl GenericClient, url: &RelayUrl, w: Waits<'_>) -> Result<(), Error> {
     let at = "write that an address gave no answer";
     let tx = c.transaction().await.map_err(pg_error(at))?;
-    opened(&tx, url).await?;
     tx.execute(
         "UPDATE named_url SET failing_since = $2, next_at = $3, reason = $4 WHERE url = $1",
         &[&url.as_str(), &w.since, &w.next_at, &w.reason],
     )
     .await
     .map_err(pg_error(at))?;
+    opened(&tx, url).await?;
     tx.commit().await.map_err(pg_error(at))
 }
 
 /// The address answered: it is a relay now, in the transaction of `c`.
 pub async fn answered(c: &impl GenericClient, url: &RelayUrl) -> Result<(), Error> {
-    opened(c, url).await?;
-    remove(c, &[url.as_str()]).await
+    c.execute("DELETE FROM named_url WHERE url = $1", &[&url.as_str()])
+        .await
+        .map_err(pg_error("take out an address that answered"))?;
+    opened(c, url).await
 }
 
 async fn opened(c: &impl GenericClient, url: &RelayUrl) -> Result<(), Error> {
@@ -159,18 +259,5 @@ async fn opened(c: &impl GenericClient, url: &RelayUrl) -> Result<(), Error> {
     )
     .await
     .map_err(pg_error("write that a host opened"))?;
-    Ok(())
-}
-
-/// Takes out `urls`: relays now, or there is no room (`core::relay_turns::leave`). A door that no address needs goes too.
-pub async fn remove(c: &impl GenericClient, urls: &[&str]) -> Result<(), Error> {
-    c.execute(
-        "WITH gone AS (DELETE FROM named_url WHERE url = ANY($1) RETURNING url, host, port) \
-         DELETE FROM door d USING gone g WHERE (d.host, d.port) = (g.host, g.port) AND NOT EXISTS ( \
-           SELECT FROM named_url n WHERE (n.host, n.port) = (g.host, g.port) AND n.url <> ALL($1))",
-        &[&urls],
-    )
-    .await
-    .map_err(pg_error("take out addresses"))?;
     Ok(())
 }

@@ -220,10 +220,12 @@ CREATE TABLE named_url (                 -- the addresses that somebody named an
   url           text PRIMARY KEY,          -- canonical URL
   host          text NOT NULL,
   port          integer NOT NULL,
+  domain        text NOT NULL,             -- what shares a turn (core::relay_turns::domain)
   network       text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki')),
   named_at      timestamptz NOT NULL,      -- the first time
   named_in      text NOT NULL CHECK (named_in IN ('relay_list', 'monitor', 'tag', 'seed', 'import', 'person')),
   named_by      bytea,                     -- the event that named it first
+  trust         double precision NOT NULL DEFAULT 0, -- how much the pubkeys are trusted that have it in their relay list, written each hour
   failing_since timestamptz,               -- its door opened, and it gave no answer of a relay; NULL: it was not asked yet
   reason        text,                      -- what it gave last
   next_at       timestamptz NOT NULL       -- when to ask it again, once its door opens

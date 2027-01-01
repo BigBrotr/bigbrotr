@@ -580,28 +580,25 @@ impl Coordination {
         .await
     }
 
-    /// The addresses that can have a first look at `now`.
-    pub async fn names_due(&self, now: SystemTime) -> Result<Vec<named_url::Due>, Error> {
+    /// The next addresses to have a first look (`named_url::next`).
+    pub async fn names_next(
+        &self,
+        now: SystemTime,
+        networks: &[Network],
+        had: &HashMap<String, i64>,
+        most: u32,
+    ) -> Result<Vec<named_url::Due>, Error> {
         self.run(Again::Always, |c| async move {
-            let rows = named_url::due(&c, now).await;
+            let rows = named_url::next(&c, now, networks, had, most).await;
             (c, rows)
         })
         .await
     }
 
-    /// Every address that waits, when there are more than `most`; else none.
-    pub async fn names(&self, most: usize) -> Result<Vec<named_url::Due>, Error> {
-        self.run(Again::Always, |c| async move {
-            let rows = named_url::over(&c, most).await;
-            (c, rows)
-        })
-        .await
-    }
-
-    pub async fn names_out(&self, urls: &[&str]) -> Result<(), Error> {
-        self.run(Again::Always, |c| async move {
-            let gone = named_url::remove(&c, urls).await;
-            (c, gone)
+    pub async fn names_trust(&self, trust: &[(String, f64)]) -> Result<(), Error> {
+        self.run(Again::Always, |mut c| async move {
+            let written = named_url::trust(&mut c, trust).await;
+            (c, written)
         })
         .await
     }
