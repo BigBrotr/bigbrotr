@@ -16,7 +16,7 @@ mod lists;
 mod live_cap;
 mod memory;
 pub(crate) mod metrics;
-mod names;
+pub(crate) mod names;
 pub(crate) mod offset;
 mod plan;
 mod publish;

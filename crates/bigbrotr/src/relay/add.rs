@@ -1,13 +1,10 @@
-//! `relay add <url>… [--file F|-]` (docs/spec/cli.md#relay, docs/spec/census.md#validation): each URL becomes a
-//! candidate with source `operator` (`Coordination::relay_add`), then its first attempt runs in this process with the
-//! one validation of the census (`bigbrotr_census::validate::attempt`: the shared budget, then steps 1 to 3), and
-//! its result is written as the census writes it (`Coordination::relay_added`). The census makes every later attempt.
+//! `relay add <url>… [--file F|-]` (docs/spec/cli.md#relay): each address is asked now, in this process, with the first
+//! question of collect (`collect::names`), and what it answers is written as collect writes it: an answer in words of
+//! the protocol makes a relay of it, and any other address waits with those that events name, for its next turn.
 //!
-//! Pace: a list of more than one URL opens its connections one every census gap of `[machine]
-//! new_connections_per_second` (`Net::new` paces the one table of the process, docs/spec/census.md#pace, rule 6), so
-//! a list of thousands of URLs never opens them at once beside collect and the census; one URL waits for no turn. The
-//! URLs of one host go one after the other, `CLI_GAP` apart, at most `PARALLEL` hosts at once, as in a pass of the
-//! census. The wait for a turn is outside the timeouts of an attempt (`net::dial`), so no attempt fails for it.
+//! Pace: a list of more than one URL opens one connection every gap of the part of the host's pace that is not that of
+//! collect, so a list of thousands of URLs never opens them at once; one URL waits for no turn. The URLs of one host go
+//! one after the other, `GAP` apart, at most `PARALLEL` hosts at once.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
@@ -15,34 +12,37 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::host::in_cli_service;
-use bigbrotr_census::checks::{CLI_GAP, Net, PARALLEL};
-use bigbrotr_census::validate::{self, Outcome};
 use bigbrotr_core::clock;
 use bigbrotr_core::doc::RelayState;
-use bigbrotr_core::path::census_gap;
+use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::url::{Network, RelayUrl, reference};
-use bigbrotr_net::addr::{Clock, Table, TokioClock};
-use bigbrotr_net::dial::{Guard, Resolve};
-use bigbrotr_net::metrics::NetMetrics;
-use bigbrotr_store::chain::{self, Wall};
+use bigbrotr_net::dial::{DialError, Guard, Resolve};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::APPLY;
-use bigbrotr_store::registry::{ADD_HOLD, Added, Validation};
 use bigbrotr_store::{Error, engine_hosts};
 use schemars::JsonSchema;
 use serde::Serialize;
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex, Semaphore};
 use tokio::task::JoinSet;
+use tokio::time::{Interval, MissedTickBehavior};
 
+use super::check::{Host, Line, NoClass, admitted, refused};
 use super::normalize::rejection;
 use crate::cli::{COPY_OR_GIVE, Failure, Global, Out, RelayAddArgs, Style, out_of_sight};
+use crate::collect::names::{self, Told};
 use crate::date::unix_ms;
-use crate::host::{Resolver, engine_addresses, no_address, tor_proxy};
+use crate::host::{Resolver, engine_addresses, in_cli_service, no_address, tor_proxy};
 use crate::login::User;
 use crate::render::form::{count, first_width, second, word};
 use crate::render::inert::{inert, inert_line};
 use crate::settings::value::Relays;
+
+/// The hosts that are asked at once.
+const PARALLEL: usize = 200;
+/// Between two URLs of one host.
+const GAP: Duration = Duration::from_secs(1);
+/// Collect asks a URL that is being asked here so much later, if this process ends first.
+const HOLD: Duration = Duration::from_secs(600);
 
 /// `bigbrotr.relay.add/1`: the result of each URL, the counts, and the lines to add to a `[collect] relays` list.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -78,10 +78,9 @@ pub(crate) struct AddItem {
     pub(crate) relay_id: Option<u32>,
     /// `active` for an added relay; the state of a known one.
     pub(crate) state: Option<RelayState>,
-    /// `rejected`: the URL rule and why; `failed`: the reason word of the attempt, as `last_reason`; `waiting`: why
-    /// the attempt did not count.
+    /// `rejected`: the URL rule and why; `failed`: how it failed; `waiting`: why it was not asked.
     pub(crate) reason: Option<String>,
-    /// When the census makes the next attempt, when this process knows it.
+    /// When collect asks it again, if it runs.
     pub(crate) next_attempt_ms: Option<i64>,
 }
 
@@ -89,22 +88,19 @@ pub(crate) struct AddItem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum AddResult {
-    /// The attempt passed: the relay is `active`, health `unknown`.
+    /// It answered as a relay does: it is one from now on.
     Added,
     /// A relay of the registry: nothing was written.
     Known,
-    /// A candidate whose attempt did not count (a refused answer, a pause, the budget of its host spent, a
-    /// network that the file does not hold): the census tries it later.
+    /// It was not asked, or the fault is one of this host (a pause, the budget of its host spent, a network that the
+    /// file does not hold): collect asks it later.
     Waiting,
-    /// A candidate whose attempt failed: the census tries it again on the ladder.
+    /// It gave no answer of a relay: collect asks it again, ever more rarely.
     Failed,
     /// Refused by the URL rules: nothing was written.
     Rejected,
     /// The same canonical URL as an earlier item.
     Repeated,
-    /// Another writer changed the URL during the attempt (`relay block`, a listed URL), or a census attempt counted
-    /// meanwhile: the attempt wrote nothing.
-    Taken,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
@@ -115,14 +111,12 @@ pub(crate) struct Counts {
     pub(crate) known: u64,
     /// The URLs that wait for their check.
     pub(crate) waiting: u64,
-    /// The URLs whose check failed; they stay candidates.
+    /// The URLs that gave no answer of a relay; they stay known, and collect asks them again.
     pub(crate) failed: u64,
     /// The URLs that the URL rules reject.
     pub(crate) rejected: u64,
     /// The URLs that were given twice.
     pub(crate) repeated: u64,
-    /// The URLs that another command is checking.
-    pub(crate) taken: u64,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -166,28 +160,19 @@ pub(crate) fn command(args: &RelayAddArgs, global: &Global, out: &Out) -> u8 {
         let engines = engine_addresses(&hosts, &resolver, Duration::ZERO)
             .await
             .map_err(|host| no_address(&host, "relay add"))?;
-        let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
-        let connect = |pg: String| async move {
-            Coordination::connect(&pg)
-                .await
-                .map_err(|e| Failure::store(&e))
-        };
-        let coordination = connect(pg.clone()).await?;
-        // The path carries both roles and this command.
-        let kept = coordination.path(clock::now_ms()).await;
-        let pace = kept
-            .map_err(|e| Failure::store(&e))?
-            .pace(config.machine.new_connections_per_second.0);
-        let net = net(
-            config.guard(engines, tor),
+        let pg = Coordination::connect(&pg).await;
+        let asks = Asks {
+            guard: config.guard(engines, tor),
             resolver,
-            clock,
-            coordination,
-            (inputs.len(), census_gap(pace), config.collects()),
-        )
-        .with_own_hosts(config.machine.own_hosts.clone());
-        let writes = connect(pg).await?;
-        run(&inputs, Arc::new(net), Arc::new(writes), Arc::new(Wall))
+            pg: pg.map_err(|e| Failure::store(&e))?,
+            own_hosts: config.machine.own_hosts.clone(),
+            collects: config.collects(),
+            pace: pace(
+                inputs.len(),
+                bigbrotr_core::path::census_gap(config.machine.new_connections_per_second.0),
+            ),
+        };
+        run(&inputs, Arc::new(asks))
             .await
             .map_err(|e| Failure::store(&e))
     });
@@ -202,19 +187,25 @@ pub(crate) fn command(args: &RelayAddArgs, global: &Global, out: &Out) -> u8 {
     }
 }
 
-/// The dialer of `relay add` for `urls` URLs: a table paced at `census_gap` (the census part of the pace of the host) for
-/// a list, and with no pace for one URL, which waits for no turn. `collects`: collect runs, and a URL whose host has a
-/// relay counts in the row of that relay, whose live socket keeps its part.
-pub(crate) fn net<R: Resolve>(
-    guard: Guard,
-    resolver: R,
-    clock: Arc<dyn Clock>,
-    coordination: Coordination,
-    (urls, census_gap, collects): (usize, Duration, bool),
-) -> Net<R> {
-    let gap = if urls > 1 { census_gap } else { Duration::ZERO };
-    let table = Table::new(Arc::clone(&clock), &NetMetrics::default());
-    Net::new(guard, resolver, table, clock, coordination, gap).beside_live(collects)
+/// What one run asks with.
+pub(crate) struct Asks<R> {
+    pub(crate) guard: Guard,
+    pub(crate) resolver: R,
+    pub(crate) pg: Coordination,
+    pub(crate) own_hosts: OwnHosts,
+    /// collect runs, and a URL whose host has a relay counts in the row of that relay, whose live socket keeps its part.
+    pub(crate) collects: bool,
+    /// The turns of a list; `None`: no turn.
+    pub(crate) pace: Option<Mutex<Interval>>,
+}
+
+/// The turns of `urls` URLs, `gap` apart; one URL waits for none.
+pub(crate) fn pace(urls: usize, gap: Duration) -> Option<Mutex<Interval>> {
+    (urls > 1 && !gap.is_zero()).then(|| {
+        let mut turns = tokio::time::interval(gap);
+        turns.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        Mutex::new(turns)
+    })
 }
 
 /// The URLs of the arguments, then the lines of `--file` (`-`: stdin): one URL a line, blank lines and lines that
@@ -260,13 +251,11 @@ fn read_file(file: &Path) -> std::io::Result<String> {
     }
 }
 
-/// The first attempt of each URL of `inputs` on `net`, written with `writes`, at the times of `clock`: one item per
-/// input, in order. `Err` at the first write that fails; the attempts that ended before it are written.
+/// Asks each URL of `inputs`: one item per input, in order. `Err` at the first write that fails; what was told before it
+/// is written.
 pub(crate) async fn run<R: Resolve + Send + Sync + 'static>(
     inputs: &[String],
-    net: Arc<Net<R>>,
-    writes: Arc<Coordination>,
-    clock: Arc<dyn chain::Clock>,
+    asks: Arc<Asks<R>>,
 ) -> Result<Vec<AddItem>, Error> {
     let mut items: Vec<Option<AddItem>> = vec![None; inputs.len()];
     let mut seen = HashSet::new();
@@ -279,7 +268,7 @@ pub(crate) async fn run<R: Resolve + Send + Sync + 'static>(
                     ..item(input, None, AddResult::Rejected)
                 });
             }
-            Ok(url) if net.is_own(&url) => {
+            Ok(url) if asks.guard.is_own(&url) => {
                 items[i] = Some(AddItem {
                     reason: Some("the archive relay of this installation, [serve] url".into()),
                     ..item(input, Some(&url), AddResult::Rejected)
@@ -300,16 +289,11 @@ pub(crate) async fn run<R: Resolve + Send + Sync + 'static>(
     let room = Arc::new(Semaphore::new(PARALLEL));
     let mut hosts = JoinSet::new();
     for urls in by_host.into_values() {
-        let (net, writes, clock, room) = (
-            Arc::clone(&net),
-            Arc::clone(&writes),
-            Arc::clone(&clock),
-            Arc::clone(&room),
-        );
+        let (asks, room) = (Arc::clone(&asks), Arc::clone(&room));
         hosts.spawn(async move {
             // The semaphore is never closed.
             let _place = room.acquire_owned().await;
-            host(&net, &writes, clock.as_ref(), urls).await
+            asks.host(urls).await
         });
     }
     while let Some(done) = hosts.join_next().await {
@@ -318,7 +302,6 @@ pub(crate) async fn run<R: Resolve + Send + Sync + 'static>(
             items[i] = Some(item);
         }
     }
-    net.write_asks().await;
     Ok(items.into_iter().flatten().collect())
 }
 
@@ -334,92 +317,97 @@ fn item(input: &str, url: Option<&RelayUrl>, result: AddResult) -> AddItem {
     }
 }
 
-/// The URLs of one host, one after the other, `CLI_GAP` apart after an attempt that dialled.
-async fn host<R: Resolve + Sync>(
-    net: &Net<R>,
-    writes: &Coordination,
-    clock: &dyn chain::Clock,
-    urls: Vec<(usize, String, RelayUrl)>,
-) -> Result<Vec<(usize, AddItem)>, Error> {
-    let mut done = Vec::with_capacity(urls.len());
-    let mut dialed = false;
-    for (i, input, url) in urls {
-        if dialed {
-            let gap = i64::try_from(CLI_GAP.as_millis()).unwrap_or(i64::MAX);
-            clock.until(clock.now_ms().saturating_add(gap)).await;
+impl<R: Resolve + Sync> Asks<R> {
+    /// The URLs of one host, one after the other, `GAP` apart after one that was dialled.
+    async fn host(
+        &self,
+        urls: Vec<(usize, String, RelayUrl)>,
+    ) -> Result<Vec<(usize, AddItem)>, Error> {
+        let mut done = Vec::with_capacity(urls.len());
+        let mut dialed = false;
+        for (i, input, url) in urls {
+            if dialed {
+                tokio::time::sleep(GAP).await;
+            }
+            let (item, dial) = self.one(&input, &url).await?;
+            dialed = dial;
+            done.push((i, item));
         }
-        let (item, dial) = one(net, writes, clock, &input, &url).await?;
-        dialed = dial;
-        done.push((i, item));
+        Ok(done)
     }
-    Ok(done)
-}
 
-/// One URL: the candidate, its attempt at the time of `clock`, its write; and whether the attempt dialled.
-async fn one<R: Resolve + Sync>(
-    net: &Net<R>,
-    writes: &Coordination,
-    clock: &dyn chain::Clock,
-    input: &str,
-    url: &RelayUrl,
-) -> Result<(AddItem, bool), Error> {
-    let base = |result| item(input, Some(url), result);
-    let added = writes.relay_add(url, clock).await?;
-    let attempts = match added {
-        Added::Known { relay, state } => {
+    /// One URL, and whether it was dialled.
+    async fn one(&self, input: &str, url: &RelayUrl) -> Result<(AddItem, bool), Error> {
+        let base = |result| item(input, Some(url), result);
+        let now = clock::now();
+        if let Some((row, _)) = self.pg.url_host(url, now).await?
+            && let Some(relay) = row.of(url)
+        {
             let known = AddItem {
                 relay_id: Some(relay.0),
-                state: Some(state),
+                state: Some(row.state),
                 ..base(AddResult::Known)
             };
             return Ok((known, false));
         }
-        Added::New => 0,
-        // Read under the URL lock: a failure is written on it, and `relay_added` writes none if another attempt
-        // counted meanwhile.
-        Added::Candidate { attempts, .. } => attempts,
-    };
-    let at_ms = clock.now_ms();
-    let outcome = validate::attempt(net, url, at_ms).await;
-    let dialed = matches!(outcome, Outcome::Passed | Outcome::Failed(_));
-    let written = validate::written(attempts, None, &outcome, at_ms);
-    if let Some(v) = &written
-        && !writes.relay_added(url, clock, v).await?
-    {
-        return Ok((base(AddResult::Taken), dialed));
-    }
-    let item = match (outcome, &written) {
-        (Outcome::Passed, _) => AddItem {
-            state: Some(RelayState::Active),
-            ..base(AddResult::Added)
-        },
-        (Outcome::Failed(f), written) => AddItem {
-            reason: Some(validate::reason(&f)),
-            next_attempt_ms: match written {
-                Some(Validation::Failed(a)) => a.next_attempt_at.map(unix_ms),
-                _ => None,
+        let held = now + HOLD;
+        let waits = |reason: &str| AddItem {
+            reason: Some(reason.to_owned()),
+            next_attempt_ms: Some(unix_ms(held)),
+            ..base(AddResult::Waiting)
+        };
+        let due = self.pg.name_by_hand(url, now, held).await?;
+        // The URL reads back as it is, so it has a row.
+        let Some(due) = due else {
+            return Ok((waits("it was taken away meanwhile"), false));
+        };
+        if let Some(pace) = &self.pace {
+            pace.lock().await.tick().await;
+        }
+        let here = Host {
+            own: self.own_hosts.hold(url),
+            collects: self.collects,
+        };
+        let row = match admitted(&self.pg, url, clock::now(), here).await? {
+            Ok(row) => row,
+            Err(NoClass::Paused(_)) => {
+                return Ok((waits("no dial: its host is in a pause"), false));
+            }
+            Err(_) => {
+                let why = "no dial: the budget of new connections of its host is spent";
+                return Ok((waits(why), false));
+            }
+        };
+        let line = Line::new();
+        let look = line.look(url, &self.guard, &self.resolver).await;
+        if let Some(row) = row {
+            let refused = refused(&look).map(|(refusal, _)| refusal);
+            line.count(&self.pg, (row, url), refused).await;
+        }
+        let item = match names::told(&self.pg, &due, &look, clock::now()).await? {
+            Told::Relay(relay) => AddItem {
+                relay_id: Some(relay.0),
+                state: Some(RelayState::Active),
+                ..base(AddResult::Added)
             },
-            ..base(AddResult::Failed)
-        },
-        (Outcome::Later(until), _) => AddItem {
-            reason: Some("no attempt counted: a refused answer, a pause of the host, or a fault of this host".into()),
-            next_attempt_ms: Some(unix_ms(until)),
-            ..base(AddResult::Waiting)
-        },
-        (Outcome::NotDialled, _) => AddItem {
-            reason: Some(match url.network() {
-                Network::Tor => "no dial: [collect] networks does not hold \"tor\"",
-                _ => "no dial: this network comes with a later release",
-            }.into()),
-            ..base(AddResult::Waiting)
-        },
-        (Outcome::Late, _) => AddItem {
-            reason: Some("no dial: the budget of new connections of its host is spent, or it was not read".into()),
-            next_attempt_ms: Some(at_ms.saturating_add(i64::try_from(ADD_HOLD.as_millis()).unwrap_or(0))),
-            ..base(AddResult::Waiting)
-        },
-    };
-    Ok((item, dialed))
+            Told::Waits { reason, next_at } => AddItem {
+                reason: Some(reason),
+                next_attempt_ms: Some(unix_ms(next_at)),
+                ..base(AddResult::Failed)
+            },
+            Told::Nothing => match look.outcome.as_ref().err().map(|u| &u.reason) {
+                Some(DialError::NotApplicable) => {
+                    let why = match url.network() {
+                        Network::Tor => "no dial: [collect] networks does not hold \"tor\"",
+                        _ => "no dial: this network comes with a later release",
+                    };
+                    return Ok((waits(why), false));
+                }
+                _ => waits("it was not reached, and the fault is one of this host"),
+            },
+        };
+        Ok((item, true))
+    }
 }
 
 /// The document of `items` for the file `file` whose `[collect] relays` is `relays`.
@@ -433,7 +421,6 @@ pub(crate) fn document(items: Vec<AddItem>, relays: &Relays, file: &Path) -> Add
             AddResult::Failed => &mut counts.failed,
             AddResult::Rejected => &mut counts.rejected,
             AddResult::Repeated => &mut counts.repeated,
-            AddResult::Taken => &mut counts.taken,
         };
         *n += 1;
     }
@@ -496,8 +483,11 @@ pub(crate) fn text(doc: &AddDoc, style: &Style) -> String {
             AddResult::Added => (
                 style.ok(),
                 match unread {
-                    "" => "candidate (operator) · validation passed · active, health unknown".to_owned(),
-                    _ => format!("candidate (operator) · validation passed · the census measures it{unread}"),
+                    "" => format!("it answers: relay {}", i.relay_id.unwrap_or_default()),
+                    _ => format!(
+                        "it answers: relay {}{unread}",
+                        i.relay_id.unwrap_or_default()
+                    ),
                 },
             ),
             AddResult::Known => (
@@ -507,21 +497,27 @@ pub(crate) fn text(doc: &AddDoc, style: &Style) -> String {
                     i.relay_id.unwrap_or_default(),
                     i.state.map(|s| word(&s)).unwrap_or_default(),
                     if i.state == Some(RelayState::Excluded) {
-                        " (bigbrotr relay unblock to measure it again)"
+                        " (bigbrotr relay unblock to read it again)"
                     } else {
                         ""
                     }
                 ),
             ),
-            AddResult::Waiting => ("·".to_owned(), format!("waiting: {reason} · {}", next("next attempt"))),
-            AddResult::Failed => (style.fail(), format!("validation failed: {reason} · {}", next("the census tries it again"))),
-            AddResult::Rejected => (style.fail(), format!("rejected: {reason}")),
-            AddResult::Repeated => ("·".to_owned(), "repeated: the same URL as a line before".to_owned()),
-            AddResult::Taken => (
+            AddResult::Waiting => (
                 "·".to_owned(),
-                "changed meanwhile by another writer (relay block, a listed URL) or a census attempt counted \
-                 meanwhile: the attempt wrote nothing"
-                    .to_owned(),
+                format!("waiting: {reason} · {}", next("next attempt")),
+            ),
+            AddResult::Failed => (
+                style.fail(),
+                format!(
+                    "no answer of a relay: {reason} · {}",
+                    next("collect asks it again")
+                ),
+            ),
+            AddResult::Rejected => (style.fail(), format!("rejected: {reason}")),
+            AddResult::Repeated => (
+                "·".to_owned(),
+                "repeated: the same URL as a line before".to_owned(),
             ),
         };
         if style.tty {
@@ -542,7 +538,6 @@ pub(crate) fn text(doc: &AddDoc, style: &Style) -> String {
         (c.waiting, "waiting"),
         (c.failed, "failed"),
         (c.repeated, "repeated"),
-        (c.taken, "changed meanwhile"),
     ] {
         if n > 0 {
             parts.push(format!("{} {what}", count(style, n)));

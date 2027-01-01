@@ -7,10 +7,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::clock;
 use bigbrotr_core::relay_check::next_first_look;
 use bigbrotr_core::relay_turns::domain;
 use bigbrotr_core::url::{Network, RelayUrl};
+use bigbrotr_core::{RelayId, clock};
 use bigbrotr_net::actor::FirstAnswer;
 use bigbrotr_net::dial::DialError;
 use bigbrotr_net::look;
@@ -78,6 +78,42 @@ fn first(look: &look::Look) -> First {
         FirstAnswer::Silence if !said.was_challenged => First::Waits("no-answer".to_owned()),
         _ => First::Relay,
     }
+}
+
+/// What became of an address after a look.
+pub(crate) enum Told {
+    Relay(RelayId),
+    Waits {
+        reason: String,
+        next_at: SystemTime,
+    },
+    /// The look says nothing of it.
+    Nothing,
+}
+
+/// Writes what the `look` at the address `due` says.
+pub(crate) async fn told(
+    pg: &Coordination,
+    due: &Due,
+    look: &look::Look,
+    now: SystemTime,
+) -> Result<Told, Error> {
+    let first = first(look);
+    let Some((of, waits)) = waits(&first, due, now) else {
+        let relay = pg.name_answered(&due.url, now).await?;
+        return Ok(Told::Relay(relay));
+    };
+    match of {
+        Of::Door => pg.door_shut(&due.url, waits).await?,
+        Of::Name => pg.name_waits(&due.url, waits).await?,
+    }
+    Ok(match first {
+        First::Nothing => Told::Nothing,
+        _ => Told::Waits {
+            reason: waits.reason.to_owned(),
+            next_at: waits.next_at,
+        },
+    })
 }
 
 /// Writes each hour how much the pubkeys are trusted that list each name. A read that fails leaves the one before: the order
@@ -160,7 +196,7 @@ impl Names {
                     for side in &mut self.sides {
                         side.asked.remove(due.url.as_str());
                     }
-                    self.told(&due, &look).await
+                    told(&self.pg, &due, &look, clock::now()).await.map(drop)
                 }
             };
             if let Err(e) = done {
@@ -193,15 +229,6 @@ impl Names {
                 let look = (self.look)(due.url.clone(), (1, None));
                 self.looks.spawn(async move { (due, look.await) });
             }
-        }
-    }
-
-    async fn told(&mut self, due: &Due, look: &look::Look) -> Result<(), Error> {
-        let now = clock::now();
-        match waits(&first(look), due, now) {
-            None => self.pg.name_answered(&due.url, now).await.map(drop),
-            Some((Of::Door, waits)) => self.pg.door_shut(&due.url, waits).await,
-            Some((Of::Name, waits)) => self.pg.name_waits(&due.url, waits).await,
         }
     }
 }

@@ -1,33 +1,27 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::as_conversions)]
 
-//! `relay add` in this process on a paused clock: the pace of a list, the open of one URL, and the rules of each
-//! result; and the documents of the relay commands rendered from what they print with `--json`.
+//! `relay add` in this process: the pace of a list and the rules of each result; and the documents of the relay commands rendered from what they print with `--json`.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::RelayState;
+use bigbrotr_core::named::NamedIn;
+use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::time::Time;
 use bigbrotr_core::url::{Network, canonical};
+use bigbrotr_core::{RelayId, clock};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_pages::things::{RelayState as Stands, Standing};
 use bigbrotr_replay::{Config, Handle, Rate, Server};
 use bigbrotr_store::coordination::{Askers, Coordination};
+use bigbrotr_store::pg::rows::named_url::{self, New, Waits};
 use bigbrotr_store::testkit::TempDb;
 
 use super::add::{self, AddItem, AddResult};
 use super::{BlockDoc, BlockFormat, BlockPlan, NextAsk};
-use crate::settings::tests::of;
-use crate::turns::Turns;
-
-/// 2026-12-09 22:00:00 UTC: an hour boundary.
-const HOUR: i64 = 1_796_853_600_000;
-/// The deadline of a test on the wall clock: far above what each run takes, so only a run that waits for a time that
-/// never comes reaches it.
-const DEADLINE: Duration = Duration::from_secs(180);
 
 // Property: with a list in `[collect] relays`, `relay add` ends with the lines to add to that list and the one way to
 // apply them, and a relay that is on the list needs none. Source of truth: the example of docs/spec/cli.md#relay.
@@ -53,12 +47,6 @@ fn add_names_the_one_way() {
     let end = "    \"wss://a.example\",\n    \"wss://b.example\",\n  then: bigbrotr apply\n";
     assert!(two.ends_with(end), "{two}");
     assert!(!add::text(&doc(&[]), &TTY).contains("collect"));
-}
-
-/// The census gap with `new_connections_per_second = key` in `[machine]`.
-fn census_gap(key: u32) -> Duration {
-    let settings = of(&format!("[machine]\nnew_connections_per_second = {key}\n"));
-    bigbrotr_core::path::census_gap(settings.machine.new_connections_per_second.0)
 }
 
 /// The resolver of these tests: each host name to its addresses.
@@ -88,77 +76,43 @@ async fn replay_on(ip: Ipv4Addr) -> Handle {
     .unwrap()
 }
 
-/// What a run of `relay add` gave: its items, and the wall time of each upgrade that the replay relays counted,
-/// sorted.
-struct Added {
-    items: Vec<AddItem>,
-    upgrades_ms: Vec<i64>,
+/// `relay add` of `urls`, whose names `hosts` resolves, with `gap` between two turns.
+async fn add_all(
+    db: &TempDb,
+    hosts: Fixed,
+    urls: &[String],
+    (gap, collects): (Duration, bool),
+) -> Vec<AddItem> {
+    let asks = add::Asks {
+        guard: Guard::default().with_own(canonical("wss://own.add.test/relay").ok()),
+        resolver: hosts,
+        pg: Coordination::connect(&db.postgres_url()).await.unwrap(),
+        own_hosts: OwnHosts::default(),
+        collects,
+        pace: add::pace(urls.len(), gap),
+    };
+    add::run(urls, Arc::new(asks)).await.unwrap()
 }
 
-/// `relay add` of `urls` with the census gap `census_gap`, from the wall time `base_ms`, on the relays `nets` whose
-/// names `hosts` resolves. The paused clock moves to the next turn only while each URL in flight waits for one: every
-/// relay that upgraded has sent its `EOSE`, and the URLs that sleep or upgraded are all of them (each host has one URL,
-/// and the list is below `PARALLEL`). So no open, read or close timeout of an attempt runs while the clock moves, and
-/// each open is at a turn of the pace. With `still`, the clock never moves: the run must end with no turn.
-async fn run(
-    db: &TempDb,
-    (hosts, nets): (Fixed, &[Handle]),
-    urls: &[String],
-    census_gap: Duration,
-    base_ms: i64,
-    still: bool,
-) -> Added {
-    let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
-    let writes = Coordination::connect(&db.postgres_url()).await.unwrap();
-    // From here the clock is tokio's, paused, and moves only by `advance`: a blocking task that runs keeps the
-    // runtime from moving it by itself (tokio::time::pause, "Preventing auto-advance").
-    let (hold, held) = std::sync::mpsc::channel::<()>();
-    let blocker = tokio::task::spawn_blocking(move || {
-        let _ = held.recv();
-    });
-    tokio::time::pause();
-    let turns = Arc::new(Turns::new(base_ms));
-    let net = add::net(
-        Guard::default(),
-        hosts,
-        turns.clone(),
-        coordination,
-        (urls.len(), census_gap, false),
-    );
-    let first = Instant::now();
-    let drive = async {
-        loop {
-            tokio::task::yield_now().await;
-            assert!(first.elapsed() < DEADLINE, "relay add did not end");
-            let (sleeping, next) = turns.waiting();
-            // On a clock that never moves, a sleep of the table is a wait for a turn of the pace.
-            assert!(!still || sleeping == 0, "relay add waits for a turn");
-            let Some(next) = next.filter(|_| !still) else {
-                continue;
-            };
-            let (upgraded, eoses) = nets.iter().fold((0, 0), |(u, e), n| {
-                let c = n.counters(0);
-                (u + c.upgrades.len(), e + usize::try_from(c.eoses).unwrap())
-            });
-            if upgraded == eoses && sleeping + upgraded >= urls.len() {
-                Turns::reach(next).await;
-            }
-        }
-    };
-    let items = tokio::select! {
-        items = add::run(urls, Arc::new(net), Arc::new(writes), turns.clone()) => items.unwrap(),
-        () = drive => unreachable!(),
-    };
-    let mut upgrades_ms: Vec<i64> = nets
-        .iter()
-        .flat_map(|n| n.counters(0).upgrades)
-        .map(|at| turns.unix_ms(at))
-        .collect();
-    upgrades_ms.sort_unstable();
-    tokio::time::resume();
-    drop(hold);
-    blocker.await.unwrap();
-    Added { items, upgrades_ms }
+/// What PostgreSQL knows of the address `url` that waits: whether a person named it, its reason, its next turn, and that of
+/// its door.
+async fn waits(db: &TempDb, url: &str) -> (bool, Option<String>, i64, Option<(String, i64)>) {
+    let sql = "SELECT n.named_in = 'person', n.reason, (extract(epoch FROM n.next_at) * 1000)::bigint, d.reason, \
+                 (extract(epoch FROM d.next_at) * 1000)::bigint \
+               FROM named_url n LEFT JOIN door d USING (host, port) WHERE n.url = $1";
+    let url = canonical(url).unwrap();
+    let row = db
+        .postgres()
+        .query_one(sql, &[&url.as_str()])
+        .await
+        .unwrap();
+    let door: Option<String> = row.get(3);
+    (
+        row.get(0),
+        row.get(1),
+        row.get(2),
+        door.map(|why| (why, row.get(4))),
+    )
 }
 
 /// `n` replay relays that answer `EOSE`, each on a host and an address of its own (127.1.3.x), and their URLs.
@@ -177,117 +131,42 @@ async fn listed(n: u8) -> (Fixed, Vec<Handle>, Vec<String>) {
     (hosts, nets, urls)
 }
 
-/// Each URL of the run is an `added` relay, and the registry holds it `active` with a `validated` log row.
-async fn all_added(db: &TempDb, added: &Added, urls: &[String]) {
-    assert_eq!(added.items.len(), urls.len());
-    for (item, url) in added.items.iter().zip(urls) {
-        assert_eq!(item.result, AddResult::Added, "{item:?}");
-        let canonical = bigbrotr_core::url::canonical(url).unwrap();
-        assert_eq!(item.url.as_deref(), Some(canonical.as_str()));
-        let row = db
-            .postgres()
-            .query_one(
-                "SELECT r.state::text, r.discovered_source, \
-                   (SELECT count(*) FROM relay_state_log l WHERE l.relay_url_id = r.id AND l.reason = 'validated') \
-                 FROM relay_url r WHERE r.url = $1",
-                &[&canonical.as_str()],
-            )
-            .await
-            .unwrap();
-        let state: String = row.get(0);
-        let source: String = row.get(1);
-        let logged: i64 = row.get(2);
-        assert_eq!(
-            (state.as_str(), source.as_str(), logged),
-            ("active", "operator", 1),
-            "{url}"
-        );
-    }
-}
-
-// Property: at the key 20 (the census gap of 200 ms), `relay add` of a list of 12 replay relays, each on an address of
-// its own, opens them at least 200 ms apart, and all 12 validate: a list never opens its connections at once beside
-// collect and the census. Source of truth: docs/spec/cli.md#relay and docs/spec/census.md#pace, rule 6 (a `relay add`
-// of more than one URL at the census part of the key: ⌈4,000 / 20⌉ = 200 ms), and the instants of the upgrades that
-// the replay relays counted, on the test clock.
+/// A list of relays is asked with a turn for each, none of them at once, and each that answers is a relay of the registry
+/// that an operator named. One URL waits for no turn.
 #[tokio::test]
 async fn add_list_paced() {
     let db = TempDb::new().await;
-    let (hosts, nets, urls) = listed(12).await;
-    let gap = census_gap(20);
-    assert_eq!(gap, Duration::from_millis(200));
-    let added = run(&db, (hosts, &nets), &urls, gap, HOUR, false).await;
-    all_added(&db, &added, &urls).await;
-    let ups = &added.upgrades_ms;
-    assert_eq!(ups.len(), 12);
-    for pair in ups.windows(2) {
-        assert!(pair[1] - pair[0] >= 200, "{ups:?}");
-    }
-}
-
-// Property: at the key 1 (the census gap of 4 s), the same list of 12 opens at least 4 s apart, over 44 s that cross
-// the end of a UTC clock hour, and still all 12 validate: the wait for a turn is outside the timeouts of an attempt,
-// so a URL that waits is late, never failed. Source of truth: docs/spec/census.md#pace, rule 6 (⌈4,000 / 1⌉ = 4,000
-// ms; "a check that waits is late, never failed") and the upgrade instants of the replay relays.
-#[tokio::test]
-async fn add_list_late_not_failed() {
-    let db = TempDb::new().await;
-    let (hosts, nets, urls) = listed(12).await;
-    let gap = census_gap(1);
-    assert_eq!(gap, Duration::from_secs(4));
-    let added = run(&db, (hosts, &nets), &urls, gap, HOUR - 10_000, false).await;
-    all_added(&db, &added, &urls).await;
-    let ups = &added.upgrades_ms;
-    assert_eq!(ups.len(), 12);
-    for pair in ups.windows(2) {
-        assert!(pair[1] - pair[0] >= 4_000, "{ups:?}");
-    }
-    assert!(
-        ups[11] >= HOUR + 30_000,
-        "the last open is not past the hour: {ups:?}"
-    );
-}
-
-// Property: at the key 1, `relay add` of one URL whose host has an IPv6 and an IPv4 address waits for no turn: it
-// opens both families (the IPv6 one refuses) and upgrades over IPv4 at the instant of its start, on a clock that never
-// moves; a paced table would hold its second open 4 s. Source of truth: docs/spec/cli.md#relay ("one URL sets no
-// pace"), docs/spec/census.md#pace, rule 6, RFC 8305 (both families), and the upgrade instant of the replay relay.
-#[tokio::test]
-async fn add_one_unpaced() {
-    let db = TempDb::new().await;
-    let ip = Ipv4Addr::new(127, 1, 3, 100);
-    // The port of the replay relay, free on the IPv6 loopback: a listener bound there and dropped at once, so a SYN
-    // to it is refused (only net's dial.rs opens a socket that connects: crates/net/tests/dial.rs). A port that is
-    // taken on ::1 gets another replay relay; a host with no IPv6 loopback fails here, not by a hang.
-    let mut tries = 0;
-    let net = loop {
-        tries += 1;
-        assert!(
-            tries <= 20,
-            "no free port on ::1: the host has no IPv6 loopback"
+    let (hosts, nets, urls) = listed(6).await;
+    let gap = Duration::from_millis(200);
+    let items = add_all(&db, hosts, &urls, (gap, false)).await;
+    for (item, url) in items.iter().zip(&urls) {
+        assert_eq!(item.result, AddResult::Added, "{item:?}");
+        let url = canonical(url).unwrap();
+        assert_eq!(item.url.as_deref(), Some(url.as_str()));
+        let sql = "SELECT id, state::text, discovered_source FROM relay_url WHERE url = $1";
+        let row = db
+            .postgres()
+            .query_one(sql, &[&url.as_str()])
+            .await
+            .unwrap();
+        let id = item.relay_id.and_then(|id| i32::try_from(id).ok());
+        assert_eq!(
+            (Some(row.get(0)), row.get(1), row.get(2)),
+            (id, "active", "operator")
         );
-        let net = replay_on(ip).await;
-        if std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, net.addr(0).port())).is_ok() {
-            break net;
-        }
-    };
-    let mut hosts = Fixed::default();
-    hosts.0.insert(
-        "both.add.test".into(),
-        vec![IpAddr::V6(Ipv6Addr::LOCALHOST), IpAddr::V4(ip)],
+    }
+    let left = db.postgres().query("SELECT FROM named_url", &[]).await;
+    assert_eq!(left.unwrap().len(), 0);
+    let ups = nets.iter().flat_map(|n| n.counters(0).upgrades);
+    let (first, last) = ups.fold(
+        (None, None),
+        |(a, b): (Option<Instant>, Option<Instant>), at| {
+            (Some(a.map_or(at, |a| a.min(at))), b.max(Some(at)))
+        },
     );
-    let urls = vec![format!("ws://both.add.test:{}", net.addr(0).port())];
-    let added = run(
-        &db,
-        (hosts, std::slice::from_ref(&net)),
-        &urls,
-        census_gap(1),
-        HOUR,
-        true,
-    )
-    .await;
-    all_added(&db, &added, &urls).await;
-    assert_eq!(added.upgrades_ms, vec![HOUR]);
+    let took = last.unwrap() - first.unwrap();
+    assert!(took >= gap * 5 - Duration::from_millis(50), "{took:?}");
+    assert!(add::pace(1, gap).is_none());
 }
 
 use crate::record;
@@ -422,167 +301,145 @@ async fn later_page_keeps_the_range() {
 }
 
 /// Property: the archive relay of this installation is rejected in any spelling, with no lookup and no connection, and
-/// no row of it enters the registry. Source of truth: docs/spec/config.md#serve (the row `url`).
+/// no row of it is written. Source of truth: docs/spec/config.md#serve (the row `url`).
 #[tokio::test]
 async fn add_own_relay() {
     let db = TempDb::new().await;
-    let own = bigbrotr_core::url::reference("wss://own.add.test/relay").unwrap();
-    let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
-    let writes = Coordination::connect(&db.postgres_url()).await.unwrap();
-    let turns = Arc::new(Turns::new(0));
-    let net = add::net(
-        Guard::default().with_own(Some(own)),
-        // it knows no name, so a lookup would give another answer
-        Fixed::default(),
-        turns.clone(),
-        coordination,
-        (1, census_gap(1), false),
-    );
+    // it knows no name, so a lookup would give another answer
     let urls = ["WSS://Own.add.test:443/relay".to_owned()];
-    let items = add::run(&urls, Arc::new(net), Arc::new(writes), turns).await;
-    let item = items.unwrap().remove(0);
+    let item = add_all(&db, Fixed::default(), &urls, (Duration::ZERO, false))
+        .await
+        .remove(0);
     assert_eq!(item.result, AddResult::Rejected, "{item:?}");
     assert!(item.reason.unwrap().contains("[serve] url"));
-    let rows = db
-        .postgres()
-        .query("SELECT FROM relay_url", &[])
-        .await
-        .unwrap();
-    assert_eq!(rows.len(), 0);
+    for table in ["relay_url", "named_url"] {
+        let rows = db
+            .postgres()
+            .query(&format!("SELECT FROM {table}"), &[])
+            .await;
+        assert_eq!(rows.unwrap().len(), 0);
+    }
 }
 
-// Property: `relay add` of a URL whose host has no new connection left does not dial: the URL is `waiting`, the replay
-// relay counts no upgrade, and the candidate keeps 0 attempts, due at the hold of `relay add`. Source of truth:
-// docs/spec/cli.md#relay (the CLI counts in the budget of the roles), docs/spec/collect.md#limits (60 new connections to
-// a host, one back each minute), docs/spec/census.md#validation; the rows read here and the replay counters.
+// Property: a URL whose host has no new connection left is not dialled; it waits, and collect asks it after the hold.
+// Where collect runs, a new path on the host of a relay leaves the live socket of that relay, whose row counts the dial,
+// the 5 connections that are its part: with 7 of the 12 used nothing goes; with no collect it goes. Source of truth:
+// docs/spec/collect.md#limits and #live-only, the upgrades of the replay relay.
 #[tokio::test]
-async fn add_cap_reached() {
-    let db = record::database().await;
-    let ip = Ipv4Addr::new(127, 1, 3, 200);
-    let net = replay_on(ip).await;
-    let mut hosts = Fixed::default();
-    hosts
-        .0
-        .insert("capped.add.test".into(), vec![IpAddr::V4(ip)]);
-    record::registry(
-        &db,
-        &[record::R::active(
-            1,
-            "ws://capped.add.test:1/other",
-            1,
-            "up",
-        )],
-        HOUR,
-    )
-    .await;
-    // All 60 are taken: they are back in an hour.
-    db.postgres()
-        .execute(
-            "UPDATE host SET conns_full = to_timestamp($1::float8 / 1000) + interval '61 min'",
-            &[&(HOUR as f64)],
-        )
-        .await
-        .unwrap();
-    let urls = vec![format!("ws://capped.add.test:{}", net.addr(0).port())];
-    let added = run(
-        &db,
-        (hosts, std::slice::from_ref(&net)),
-        &urls,
-        census_gap(1),
-        HOUR + 60_000,
-        true,
-    )
-    .await;
-    assert_eq!(
-        added.items[0].result,
-        AddResult::Waiting,
-        "{:?}",
-        added.items
-    );
-    assert!(
-        added.items[0].reason.as_deref().unwrap().contains("budget"),
-        "{:?}",
-        added.items
-    );
-    assert!(added.upgrades_ms.is_empty());
-    let url = bigbrotr_core::url::canonical(&urls[0]).unwrap();
-    let row = db
-        .postgres()
-        .query_one(
-            "SELECT status::text, attempts, (extract(epoch FROM next_attempt_at) * 1000)::bigint FROM candidate \
-             WHERE url = $1",
-            &[&url.as_str()],
-        )
-        .await
-        .unwrap();
-    let (status, attempts, next): (String, i16, i64) = (row.get(0), row.get(1), row.get(2));
-    let hold = i64::try_from(bigbrotr_store::registry::ADD_HOLD.as_millis()).unwrap();
-    assert_eq!(
-        (status.as_str(), attempts, next),
-        ("waiting", 0, HOUR + 60_000 + hold)
-    );
-}
-
-// Property: where collect runs, `relay add` of a new path on the host of a relay leaves the live socket of that relay, whose
-// row counts the dial, the 6 connections that are its part: with 6 of the 12 used it dials nothing and the URL is `waiting`;
-// with no collect it goes. Source of truth: docs/spec/collect.md#live-only, the upgrades of the replay relay.
-#[tokio::test]
-async fn add_leaves_live_its_part() {
-    for collects in [true, false] {
+async fn add_keeps_to_the_budget() {
+    for (spent, collects, goes) in [
+        (
+            "host SET conns_full = now() + interval '61 min'",
+            false,
+            false,
+        ),
+        (
+            "relay_status SET conns_full = now() + interval '35 min'",
+            true,
+            false,
+        ),
+        (
+            "relay_status SET conns_full = now() + interval '35 min'",
+            false,
+            true,
+        ),
+    ] {
         let db = record::database().await;
         let net = replay_on(Ipv4Addr::LOCALHOST).await;
         let at = |path: &str| format!("ws://live.add.test:{}/{path}", net.addr(0).port());
         let known = record::R::active(100, &at("known"), 1, "up");
-        record::registry(&db, &[known], HOUR).await;
-        let connect = async || Coordination::connect(&db.postgres_url()).await.unwrap();
-        let now = UNIX_EPOCH + Duration::from_millis(HOUR.unsigned_abs());
-        for _ in 0..6 {
-            let counts = connect().await.count_connection(RelayId(100), now).await;
-            counts.unwrap();
-        }
+        record::registry(&db, &[known], clock::now_ms()).await;
+        let pg = Coordination::connect(&db.postgres_url()).await.unwrap();
+        pg.count_connection(RelayId(100), clock::now())
+            .await
+            .unwrap();
+        db.postgres()
+            .execute(&format!("UPDATE {spent}"), &[])
+            .await
+            .unwrap();
         let ip = vec![IpAddr::V4(Ipv4Addr::LOCALHOST)];
         let hosts = Fixed(HashMap::from([("live.add.test".to_owned(), ip)]));
-        let turns = Arc::new(Turns::new(HOUR));
-        let one = (1, census_gap(1), collects);
-        let dialer = add::net(Guard::default(), hosts, turns.clone(), connect().await, one);
-        let writes = Arc::new(connect().await);
-        let items = add::run(&[at("new")], Arc::new(dialer), writes, turns).await;
-        let (item, dials) = (items.unwrap().remove(0), net.counters(0).upgrades.len());
-        let want = match collects {
-            true => (AddResult::Waiting, 0),
-            false => (AddResult::Added, 1),
-        };
-        assert_eq!((item.result, dials), want, "{item:?}");
+        let item = add_all(&db, hosts, &[at("new")], (Duration::ZERO, collects))
+            .await
+            .remove(0);
+        let dials = net.counters(0).upgrades.len();
+        if goes {
+            assert_eq!((item.result, dials), (AddResult::Added, 1), "{item:?}");
+            continue;
+        }
+        assert_eq!((item.result, dials), (AddResult::Waiting, 0), "{item:?}");
+        assert!(item.reason.unwrap().contains("budget"));
+        let (is_by_hand, _, next_ms, door) = waits(&db, &at("new")).await;
+        assert!(is_by_hand && next_ms > clock::now_ms() + 500_000 && door.is_none());
+        assert_eq!(
+            item.next_attempt_ms.map(|ms| ms / 1_000),
+            Some(next_ms / 1_000)
+        );
     }
 }
 
-// Property: `relay add` of a `.onion` URL with Tor off queues it with no attempt, due at the hold of `relay add`, and
-// says which key turns Tor on. Source of truth: docs/spec/census.md#networks ("Tor off by default"); the row read here.
+// Property: a `.onion` URL with Tor off waits with no attempt, and the line says which key turns Tor on. Source of truth:
+// docs/spec/collect.md#tor; the row read here.
 #[tokio::test]
 async fn add_of_an_onion_waits() {
-    let db = record::database().await;
+    let db = TempDb::new().await;
     let urls = vec![format!("ws://{}d.onion", "a".repeat(55))];
-    let hosts = (Fixed::default(), &[][..]);
-    let added = run(&db, hosts, &urls, census_gap(1), HOUR, true).await;
-    let item = &added.items[0];
+    let item = add_all(&db, Fixed::default(), &urls, (Duration::ZERO, false))
+        .await
+        .remove(0);
     assert_eq!(item.result, AddResult::Waiting, "{item:?}");
-    let reason = item.reason.as_deref().unwrap();
+    let reason = item.reason.unwrap();
     assert!(
         reason.contains("[collect] networks does not hold \"tor\""),
         "{reason}"
     );
-    let row = db
-        .postgres()
-        .query_one(
-            "SELECT status, attempts, (extract(epoch FROM next_attempt_at) * 1000)::bigint, network FROM candidate",
-            &[],
-        )
+    assert!(waits(&db, &urls[0]).await.0);
+}
+
+/// An address that an event named and that failed for a day is asked at once when a person names it, and is of that person
+/// then. That it fails again is written on the same run of failures: its next turn is as rare as before.
+#[tokio::test]
+async fn add_of_an_address_that_waits() {
+    let db = TempDb::new().await;
+    let ip = Ipv4Addr::new(127, 1, 3, 151);
+    let url = format!("ws://closed.add.test:{}", free_port(ip));
+    let day = Duration::from_hours(24);
+    let (begun, pg) = (clock::now() - day, db.postgres());
+    let named = New {
+        url: canonical(&url).unwrap(),
+        named_in: NamedIn::Tag,
+        named_by: Some([7; 32]),
+    };
+    named_url::add(pg, std::slice::from_ref(&named), begun)
         .await
         .unwrap();
-    let hold = i64::try_from(bigbrotr_store::registry::ADD_HOLD.as_millis()).unwrap();
+    let shut = Waits {
+        since: begun,
+        next_at: clock::now() + day,
+        reason: "timeout",
+    };
+    named_url::shut(pg, &named.url, shut).await.unwrap();
+    let hosts = Fixed(HashMap::from([(
+        "closed.add.test".to_owned(),
+        vec![IpAddr::V4(ip)],
+    )]));
+    let item = add_all(
+        &db,
+        hosts,
+        std::slice::from_ref(&url),
+        (Duration::ZERO, false),
+    )
+    .await
+    .remove(0);
+    let said = (item.result, item.reason.as_deref());
+    assert_eq!(said, (AddResult::Failed, Some("port-closed")), "{item:?}");
+    let (is_by_hand, _, _, door) = waits(&db, &url).await;
+    let (why, next_ms) = door.unwrap();
+    assert!(is_by_hand && why == "port-closed");
+    assert!(next_ms > clock::now_ms() + 12 * 3_600_000, "{next_ms}");
     assert_eq!(
-        (row.get(0), row.get(1), row.get(2), row.get(3)),
-        ("waiting", 0_i16, HOUR + hold, "tor")
+        item.next_attempt_ms.map(|ms| ms / 1_000),
+        Some(next_ms / 1_000)
     );
 }
 
@@ -649,117 +506,6 @@ fn file_lines() {
         crate::cli::Class::Usage
     );
     std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// A candidate of `url` queued before, `waiting` with `attempts` failures and the reason `reason`.
-async fn queued(db: &TempDb, url: &str, attempts: i16, reason: &str) {
-    db.postgres()
-        .execute(
-            "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status, \
-               attempts, next_attempt_at, last_reason) \
-             VALUES ($1, 'clearnet', now(), 'event', now(), 'waiting', $2, now(), $3)",
-            &[&url, &attempts, &reason],
-        )
-        .await
-        .unwrap();
-}
-
-/// The `attempts`, `last_reason` and `next_attempt_at` (Unix ms) of the candidate of `url`.
-async fn candidate(db: &TempDb, url: &str) -> (i16, String, Option<i64>) {
-    let row = db
-        .postgres()
-        .query_one(
-            "SELECT attempts, coalesce(last_reason, ''), (extract(epoch FROM next_attempt_at) * 1000)::bigint \
-             FROM candidate WHERE url = $1",
-            &[&url],
-        )
-        .await
-        .unwrap();
-    (row.get(0), row.get(1), row.get(2))
-}
-
-// Property: `relay add` of a candidate queued before with 2 failures, whose attempt fails (`port-closed`), writes the
-// failure on the count that `relay_add` read under the URL lock: 3 failures, the reason of the attempt, and the next
-// attempt of the ladder that the item names. When a census attempt counts a failure of the same candidate while the
-// attempt of `relay add` runs, the failure of `relay add` is not written: the item is `taken`, and the row keeps the
-// count and the reason of the census. Source of truth: docs/spec/census.md#validation (each failure counts once, on
-// the ladder), the candidate rows read here, and the listener of the test, which counts the census failure by SQL
-// when the dial of `relay add` reaches it, before it answers.
-#[tokio::test]
-async fn add_queued_counts_once() {
-    let db = TempDb::new().await;
-    let closed = format!(
-        "ws://closed.add.test:{}",
-        free_port(Ipv4Addr::new(127, 1, 3, 151))
-    );
-    let listener = tokio::net::TcpListener::bind((Ipv4Addr::new(127, 1, 3, 152), 0))
-        .await
-        .unwrap();
-    let bumped = format!(
-        "ws://bumped.add.test:{}",
-        listener.local_addr().unwrap().port()
-    );
-    for url in [&closed, &bumped] {
-        queued(&db, url, 2, "timeout").await;
-    }
-    let resolver = || {
-        let mut hosts = Fixed::default();
-        hosts.0.insert(
-            "closed.add.test".into(),
-            vec![IpAddr::V4(Ipv4Addr::new(127, 1, 3, 151))],
-        );
-        hosts.0.insert(
-            "bumped.add.test".into(),
-            vec![IpAddr::V4(Ipv4Addr::new(127, 1, 3, 152))],
-        );
-        hosts
-    };
-
-    let added = run(
-        &db,
-        (resolver(), &[]),
-        std::slice::from_ref(&closed),
-        census_gap(1),
-        HOUR,
-        true,
-    )
-    .await;
-    let item = &added.items[0];
-    assert_eq!(
-        (item.result, item.reason.as_deref()),
-        (AddResult::Failed, Some("port-closed")),
-        "{item:?}"
-    );
-    let (attempts, reason, next) = candidate(&db, &closed).await;
-    assert_eq!((attempts, reason.as_str()), (3, "port-closed"));
-    assert!(next.is_some_and(|n| n > HOUR), "{next:?}");
-    assert_eq!(item.next_attempt_ms, next);
-
-    let census = async {
-        let (socket, _) = listener.accept().await.unwrap();
-        db.postgres()
-            .execute(
-                "UPDATE candidate SET attempts = attempts + 1, last_reason = 'census' WHERE url = $1",
-                &[&bumped],
-            )
-            .await
-            .unwrap();
-        drop(socket);
-    };
-    let (added, ()) = tokio::join!(
-        run(
-            &db,
-            (resolver(), &[]),
-            std::slice::from_ref(&bumped),
-            census_gap(1),
-            HOUR,
-            true
-        ),
-        census
-    );
-    assert_eq!(added.items[0].result, AddResult::Taken, "{:?}", added.items);
-    let (attempts, reason, _) = candidate(&db, &bumped).await;
-    assert_eq!((attempts, reason.as_str()), (3, "census"));
 }
 
 /// A port of `ip` that the kernel gave and that nothing listens on now, so a SYN to it is refused.

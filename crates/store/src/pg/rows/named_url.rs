@@ -93,6 +93,7 @@ pub struct Due {
     /// Its failures in a row; `None`: it was not asked yet.
     pub failing_since: Option<SystemTime>,
     pub door_since: Option<SystemTime>,
+    pub is_by_hand: bool,
 }
 
 /// Why an address gave no answer, and when it is asked again.
@@ -186,6 +187,41 @@ pub async fn make_room(c: &mut impl GenericClient, most: u32) -> Result<(), Erro
     tx.commit().await.map_err(pg_error(what))
 }
 
+/// A person names `url` and asks it at once, so its next turn is at `next_at`: what is known of it until now.
+pub async fn by_hand(
+    c: &impl GenericClient,
+    url: &RelayUrl,
+    at: SystemTime,
+    next_at: SystemTime,
+) -> Result<Option<Due>, Error> {
+    let what = "add an address that a person named";
+    c.execute(
+        "INSERT INTO named_url (url, host, port, domain, network, named_at, named_in, next_at) \
+         VALUES ($1, $2, $3, $8, $4, $5, $6, $7) \
+         ON CONFLICT (url) DO UPDATE SET named_in = EXCLUDED.named_in, next_at = EXCLUDED.next_at",
+        &[
+            &url.as_str(),
+            &url.host(),
+            &i32::from(url.port()),
+            &url.network().as_str(),
+            &at,
+            &NamedIn::Person.word(),
+            &next_at,
+            &domain(url),
+        ],
+    )
+    .await
+    .map_err(pg_error(what))?;
+    let rows = c
+        .query(
+            "SELECT n.url, n.failing_since, d.since, n.named_in = 'person' \
+             FROM named_url n LEFT JOIN door d USING (host, port) WHERE n.url = $1",
+            &[&url.as_str()],
+        )
+        .await;
+    Ok(names_of(&rows.map_err(pg_error(what))?)?.pop())
+}
+
 /// Two statements that write many names take the rows in an order of their own, so one waits for the other.
 async fn alone(tx: &impl GenericClient) -> Result<(), Error> {
     tx.execute("SELECT pg_advisory_xact_lock($1, 0)", &[&MANY_LOCK])
@@ -235,7 +271,7 @@ pub async fn next(
                WHERE n.network = ANY($2) AND n.next_at <= $1 AND (d.next_at IS NULL OR d.next_at <= $1) \
                  AND NOT EXISTS (SELECT FROM relay_url r WHERE r.url = n.url) \
                ORDER BY n.host, n.port, by_hand DESC, n.trust DESC, n.named_at, n.url) \
-             SELECT url, failing_since, door_since, coalesce(h.turns, 0) + row_number() OVER \
+             SELECT url, failing_since, door_since, by_hand, coalesce(h.turns, 0) + row_number() OVER \
                  (PARTITION BY domain ORDER BY by_hand DESC, trust DESC, named_at, url) AS turn \
              FROM one_of_door LEFT JOIN unnest($3::text[], $4::bigint[]) AS h(domain, turns) USING (domain) \
              ORDER BY turn, by_hand DESC, trust DESC, named_at, url LIMIT $5",
@@ -257,6 +293,7 @@ fn names_of(rows: &[Row]) -> Result<Vec<Due>, Error> {
             url,
             failing_since: get(r, 1, at)?,
             door_since: get(r, 2, at)?,
+            is_by_hand: get(r, 3, at)?,
         });
     }
     Ok(names)

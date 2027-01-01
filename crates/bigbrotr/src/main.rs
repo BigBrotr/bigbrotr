@@ -40,8 +40,6 @@ mod settings;
 mod site;
 mod status;
 mod token;
-#[cfg(test)]
-mod turns;
 mod upgrade;
 mod waits;
 

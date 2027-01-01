@@ -84,7 +84,7 @@ async fn a_door_holds_its_addresses_and_an_answer_makes_a_relay() {
         .unwrap();
     assert_eq!(due(&c, 3_611).await, text(&[&b, &other]));
 
-    c.name_answered(&b, at(3_620)).await.unwrap();
+    c.name_answered(&b, at(3_620), false).await.unwrap();
     assert_eq!(due(&c, 9_000).await, text(&[&a, &other]));
     let is_relay = |u: &RelayUrl| {
         format!(

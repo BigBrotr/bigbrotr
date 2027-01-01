@@ -615,14 +615,14 @@ struct Seen {
 }
 
 /// The connections of this command to one relay, apart from its probe, and what they sent.
-struct Line {
+pub(crate) struct Line {
     table: Table,
     net: NetMetrics,
     dials: mpsc::UnboundedReceiver<NewConnection>,
 }
 
 impl Line {
-    fn new() -> Line {
+    pub(crate) fn new() -> Line {
         let net = NetMetrics::default();
         let table = Table::new(Arc::new(TokioClock::default()), &net);
         Line {
@@ -632,12 +632,17 @@ impl Line {
         }
     }
 
-    async fn look(&self, url: &RelayUrl, guard: &Guard, resolver: &impl Resolve) -> Look {
+    pub(crate) async fn look(
+        &self,
+        url: &RelayUrl,
+        guard: &Guard,
+        resolver: &impl Resolve,
+    ) -> Look {
         look(url, (1, None), guard, resolver, &self.table).await
     }
 
     /// Counts what went out to `url` (`Sent::count`), with the refusal that came, and its pause.
-    async fn count(
+    pub(crate) async fn count(
         mut self,
         budget: &Coordination,
         to: (RelayId, &RelayUrl),
@@ -664,7 +669,7 @@ impl Line {
 }
 
 /// The word with which `look` was told to wait, and for how long.
-fn refused(look: &Look) -> Option<(Refusal, Option<u32>)> {
+pub(crate) fn refused(look: &Look) -> Option<(Refusal, Option<u32>)> {
     match (&look.outcome, &look.said) {
         (Err(u), _) => {
             let DialError::Http(status) = u.reason else {

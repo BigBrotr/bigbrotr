@@ -605,6 +605,20 @@ impl Coordination {
         .await
     }
 
+    /// A person names `url` and asks it now; collect does at `next_at`, when nobody has until then.
+    pub async fn name_by_hand(
+        &self,
+        url: &RelayUrl,
+        at: SystemTime,
+        next_at: SystemTime,
+    ) -> Result<Option<named_url::Due>, Error> {
+        self.run(Again::Always, |c| async move {
+            let due = named_url::by_hand(&c, url, at, next_at).await;
+            (c, due)
+        })
+        .await
+    }
+
     pub async fn names_trust(&self, trust: &[(String, f64)]) -> Result<(), Error> {
         self.run(Again::Always, |mut c| async move {
             let written = named_url::trust(&mut c, trust).await;
@@ -629,10 +643,15 @@ impl Coordination {
         .await
     }
 
-    /// `url` answered as a relay does: it is one from now on.
-    pub async fn name_answered(&self, url: &RelayUrl, at: SystemTime) -> Result<(), Error> {
+    /// `url` answered as a relay does: it is one from now on, found in an event or named by the operator (`is_by_hand`).
+    pub async fn name_answered(
+        &self,
+        url: &RelayUrl,
+        at: SystemTime,
+        is_by_hand: bool,
+    ) -> Result<RelayId, Error> {
         self.run(Again::Always, |mut c| async move {
-            let written = name_answered(&mut c, url, at).await;
+            let written = name_answered(&mut c, url, at, is_by_hand).await;
             (c, written)
         })
         .await
@@ -1006,12 +1025,21 @@ async fn url_row(c: &Client, url: &RelayUrl) -> Result<Option<UrlRow>, Error> {
     }))
 }
 
-async fn name_answered(c: &mut Client, url: &RelayUrl, at: SystemTime) -> Result<(), Error> {
+async fn name_answered(
+    c: &mut Client,
+    url: &RelayUrl,
+    at: SystemTime,
+    is_by_hand: bool,
+) -> Result<RelayId, Error> {
     let what = "make a relay of an address that answered";
     let tx = c.transaction().await.map_err(pg_error(what))?;
-    crate::registry::relay_of_url(&tx, url, "event", at).await?;
+    let source = if is_by_hand { "operator" } else { "event" };
+    let (id, _) = crate::registry::relay_of_url(&tx, url, source, at).await?;
     named_url::answered(&tx, url).await?;
-    tx.commit().await.map_err(pg_error(what))
+    tx.commit().await.map_err(pg_error(what))?;
+    u32::try_from(id)
+        .map(RelayId)
+        .map_err(|_| Error::NoRelay { relay: 0 })
 }
 
 /// Ends a read-only transaction. It wrote nothing, so `COMMIT` only frees its snapshot.
