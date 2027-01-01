@@ -66,7 +66,7 @@ The yardsticks: Beck's four rules of simple design, "A Philosophy of Software De
 
 | Task | Command |
 |---|---|
-| Setup | `docker compose up -d --wait --no-recreate clickhouse postgres` |
+| Setup | `docker compose up -d --wait --no-recreate clickhouse postgres`; `git config core.hooksPath tools/hooks` |
 
 ## Before the push
 
@@ -77,7 +77,7 @@ The yardsticks: Beck's four rules of simple design, "A Philosophy of Software De
 ## Hard rules
 
 - Never relax a criterion or weaken a test. A check looks wrong: say so on the issue.
-- Never tag or write a status by hand, or push to `main` or `dev`. `next` goes to `dev` once, at the end, by the lead.
+- Never tag or write a status by hand, push with `--no-verify`, or push to `main` or `dev`. `next` goes to `dev` once, at the end, by the lead.
 - No file and no command is closed to an agent (the owner, 31 December 2026): tools, settings, workflows and acceptance tests too. Start the tests on GitHub by hand when it helps.
 - **The code and its tests are the truth, `docs/spec/` is not.** Nobody brings a chapter up to date. A piece takes away what `docs/spec/` says about it: a promise gets a test, a reason that the code cannot say gets one comment, what a user needs goes into the guide, and the rest is deleted (#2752). A test that only compares the code with a chapter goes with it.
 - A row of `DECISIONS.md` is wrong: change it with the piece, with the reason in the row. Only a row marked "(the owner)" and a choice that would make another product wait for the lead.

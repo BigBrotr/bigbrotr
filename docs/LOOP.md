@@ -6,7 +6,7 @@ The design of each piece, the faults of the past and what was measured stand on 
 
 ## The branch `next`
 
-All of this work stands on one branch, `next`, begun from `dev` on 31 December 2026 (the owner). `dev` and its staging stay as they are. When the whole product on `next` is right, finished and better than the one on `dev`, it goes to `dev` as one pull request. On that day the coordinator changes, once, the check that GitHub requires for `dev`: `gate`, the job of `ci.yml`, in place of `gate/full`, which nothing writes any more.
+All of this work stands on one branch, `next`, begun from `dev` on 31 December 2026 (the owner). `dev` and its staging stay as they are. When the whole product on `next` is right, finished and better than the one on `dev`, it goes to `dev` as one pull request. On that day, with the yes of the owner, the coordinator changes, once, the check that GitHub requires for `dev`: `gate`, the job of `ci.yml`, in place of `gate/full`, which nothing writes any more.
 
 - The author of a piece commits on `next` and pushes it. No pull request for a piece.
 - Each push of `next` starts the whole tests on GitHub by itself (`.github/workflows/ci.yml`); read them with `gh run list --workflow ci.yml --branch next`. The job `gate` says it in one word. Green before the next piece begins. A newer push ends the run of the one before it. `next` is never pushed by force.
