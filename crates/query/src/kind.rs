@@ -21,7 +21,7 @@ use bigbrotr_pages::things::{KindInfo, Names};
 use crate::counted::{
     Cells, Facets, Night, Sum, Volume, by_month, copies, of_bits, over_months, summed,
 };
-use crate::error::{NOT_COUNTED, refused};
+use crate::error::refused;
 use crate::reader::{Pages, Reader, whole};
 use crate::relay::standing::seconds;
 use crate::{Budget, Query, ReadError};
@@ -308,7 +308,6 @@ fn filters(asked: &Asked) -> Result<Vec<Choice>, ReadError> {
                 let words = format!("{:0>2}", words.trim_start_matches("nip-"));
                 Box::new(move |info| info.nip.eq_ignore_ascii_case(&words))
             }
-            "period" => return Err(refused("period", NOT_COUNTED)),
             _ => continue,
         });
     }
@@ -413,7 +412,7 @@ fn on_relays(day: Date, rows: &[(u32, u32, u64, u64)]) -> Course {
 
 impl Night {
     /// The events of `kind` on each relay by month: the relay, the month, those that it ever had and those that it still has.
-    async fn of_kind(
+    pub(crate) async fn of_kind(
         &self,
         kind: u16,
         db: Reader<'_>,
@@ -462,8 +461,6 @@ mod tests {
         ] {
             assert_eq!(finds(name, value, kind), is, "{name}={value} {kind}");
         }
-        let period = filters(&Asked(vec![("period", "7d".to_owned())]));
-        assert!(matches!(period, Err(ReadError::InvalidFilter { .. })));
     }
 
     #[test]

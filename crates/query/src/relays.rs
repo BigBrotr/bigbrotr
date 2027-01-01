@@ -2,7 +2,7 @@
 //! thousands, so all are read, and the filters and the order are here.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bigbrotr_core::clock;
 use bigbrotr_core::doc::{RelayState as Life, Sought};
@@ -15,7 +15,7 @@ use bigbrotr_store::lookup::{self, Registered};
 
 use crate::changes::online;
 use crate::counted::Delays;
-use crate::error::{NOT_COUNTED, refused};
+use crate::error::refused;
 use crate::reader::{Pages, Reader, whole};
 use crate::relay::standing::{found_in, seconds, standing, words};
 use crate::relay::{DAYS, answered, day_of, facts, last_days};
@@ -35,11 +35,12 @@ struct One {
     network: &'static str,
     known_since: u64,
     found_in: &'static str,
+    /// An event of the kind that was asked for was found there. That a relay has none is proved by no count.
+    has_kind: bool,
 }
 
 impl Query {
-    /// The relays that `asked` chooses, in its order, by the names of `bigbrotr_pages::relays`. A choice that needs a count that
-    /// this record does not have yet is refused: a list that does not look at it would be wrong.
+    /// The relays that `asked` chooses, in its order, by the names of `bigbrotr_pages::relays`.
     pub async fn all_relays(
         &self,
         asked: Asked,
@@ -48,9 +49,10 @@ impl Query {
     ) -> Result<Relays, ReadError> {
         let pages = Pages::of(asked.get("after"), limit, &["relays"])?;
         let filters = filters(&asked)?;
+        let kind = asked.get("kind").and_then(|kind| kind.parse().ok());
         let order = order(asked.get("order").unwrap_or_default())?;
         let db = Reader::new(self, Sought::Relay, budget);
-        let read = Box::pin(self.relays_in(db));
+        let read = Box::pin(self.relays_in(kind, db));
         let (now, mut all) = RowCount::measured(budget.max_rows_to_read, read).await.0?;
         let (known, online) = (
             whole(all.len()),
@@ -78,7 +80,11 @@ impl Query {
         })
     }
 
-    async fn relays_in(&self, db: Reader<'_>) -> Result<(u64, Vec<One>), ReadError> {
+    async fn relays_in(
+        &self,
+        kind: Option<u16>,
+        db: Reader<'_>,
+    ) -> Result<(u64, Vec<One>), ReadError> {
         let now_ms = clock::now_ms();
         let today = day_of(now_ms);
         let first = today.saturating_sub(DAYS - 1);
@@ -97,6 +103,12 @@ impl Query {
             Some(night) => db.part(|db| night.first_relays(None, db)).await,
             None => None,
         };
+        let of_kind = match (&night, kind) {
+            (Some(night), Some(kind)) => db.part(|db| night.of_kind(kind, db)).await,
+            _ => None,
+        };
+        let have_kind = of_kind.into_iter().flatten().filter(|(.., held)| *held > 0);
+        let have_kind: HashSet<u32> = have_kind.map(|(relay, ..)| relay).collect();
         let one = |relay: &Registered| {
             let was_first = firsts.as_ref().and_then(|all| all.get(&relay.id));
             let facts = facts.get(&relay.id);
@@ -123,14 +135,13 @@ impl Query {
                     on_no_other_relay: counted
                         .map(|of| num::float(of.on_no_other) / num::float(of.events)),
                     delay_s: was_first.and_then(Delays::half_s),
-                    // not counted yet
-                    not_valid: None,
                 },
                 nips: nips.unwrap_or_default(),
                 company: host.and_then(|host| host.company),
                 network: relay.network.as_str(),
                 known_since: seconds(relay.discovered_ms),
                 found_in: found_in(&relay.discovered_source),
+                has_kind: have_kind.contains(&relay.id),
             }
         };
         let relays = all.iter().filter(|relay| relay.state != Life::Alias);
@@ -214,6 +225,12 @@ fn filter(name: &str, value: &str) -> Result<Filter, &'static str> {
                 Some(most.is_some_and(|most| most >= least))
             })
         }
+        "kind" => {
+            let _: u16 = value
+                .parse()
+                .map_err(|_| "the number of a kind, 0 to 65535")?;
+            Box::new(|one, _| one.has_kind.then_some(true))
+        }
         "nip" => {
             let nip: u16 = value.parse().map_err(|_| "the number of a NIP")?;
             Box::new(move |one, _| one.row.stated.as_ref().map(|_| one.nips.contains(&nip)))
@@ -232,9 +249,6 @@ fn filter(name: &str, value: &str) -> Result<Filter, &'static str> {
             }
             _ => return Err("clearnet, tor, i2p or loki"),
         },
-        "kind" | "read_back" | "in_relay_lists" | "not_valid" => {
-            return Err(NOT_COUNTED);
-        }
         _ => return Err("no filter of the relays"),
     })
 }
@@ -258,9 +272,6 @@ fn order(name: &str) -> Result<Order, ReadError> {
         "on_no_other_relay" => |a, b| more(a.row.on_no_other_relay, b.row.on_no_other_relay),
         // the shortest one first
         "delay" => |a, b| more(a.row.delay_s.map(|s| -s), b.row.delay_s.map(|s| -s)),
-        "not_valid" => {
-            return Err(refused("order", NOT_COUNTED));
-        }
         _ => {
             return Err(refused(
                 "order",

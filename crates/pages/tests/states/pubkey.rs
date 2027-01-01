@@ -427,7 +427,6 @@ fn all_pubkeys() -> Pubkeys {
         rank,
         events: Some(events),
         events_in_30_days: Some(events / 29),
-        found_on: Some(150),
         relay_list: Some(rank.map_or(0, |n| 3 + n % 4)),
         relay_list_no_answer: Some(rank.map_or(0, |n| n % 2)),
         first_month: Date::new(2021, 1, 1).unwrap(),

@@ -14,7 +14,7 @@ use crate::counted::{
     Night, Number, OfTag, OfValue, Sum, TAG_TEXT, TagsAsked, by_month, kinds_of, over_months,
     summed,
 };
-use crate::error::{NOT_COUNTED, refused};
+use crate::error::refused;
 use crate::reader::{Pages, Reader, whole};
 use crate::relay::standing::seconds;
 use crate::{Budget, Query, ReadError};
@@ -270,10 +270,7 @@ fn choices(asked: &Asked) -> Result<TagsAsked, ReadError> {
             ("nip", "none") => choices.in_a_nip = Some(false),
             ("nip", _) => return Err(refused("nip", "any or none")),
             ("period", "30d") => choices.in_30_days = true,
-            ("period", "7d") => {
-                return Err(refused("period", NOT_COUNTED));
-            }
-            ("period", _) => return Err(refused("period", "30d or 7d")),
+            ("period", _) => return Err(refused("period", "30d")),
             ("order", "events") => {}
             ("order", "pubkeys") => choices.order = "pubkeys DESC",
             // the name ends each order

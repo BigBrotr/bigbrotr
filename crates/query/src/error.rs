@@ -22,9 +22,6 @@ use crate::status::{Unread, setup_gaps};
 /// The refused fields that a problem names at most.
 const REFUSED: usize = 20;
 
-/// The reason for a choice that the pages have and no count of this version answers.
-pub(crate) const NOT_COUNTED: &str = "this version of BigBrotr does not count it";
-
 /// The choice `name` of a reader has a value that is not taken.
 pub(crate) fn refused(name: &str, reason: &str) -> ReadError {
     invalid(vec![ProblemField::new(name, reason.to_owned())])

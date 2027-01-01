@@ -39,7 +39,7 @@ pub const CHOICES: [Choice; 6] = [
     choice(
         "Events of",
         "period",
-        &[("", "All time"), ("30d", "30 days"), ("7d", "7 days")],
+        &[("", "All time"), ("30d", "30 days")],
     ),
     AS_OF,
     choice(

@@ -14,7 +14,7 @@ use bigbrotr_pages::things::{Names, RelayState};
 use clickhouse::Row as Columns;
 use serde::Deserialize;
 
-use crate::error::{NOT_COUNTED, refused};
+use crate::error::refused;
 use crate::pubkey::rows::{Key, Newest, OfPubkey};
 use crate::pubkey::{PROFILE, RELAY_LIST, Relays, named};
 use crate::reader::{Pages, Reader, whole};
@@ -200,8 +200,6 @@ impl OfPage {
             rank: (one.position > 0).then(|| one.position.into()),
             events: events.map(|all| all.iter().map(|one| one.events).sum()),
             events_in_30_days: events.map(|all| all.iter().map(|one| one.in_30_days).sum()),
-            // where the events of so many pubkeys are is not counted yet
-            found_on: None,
             relay_list: list.map(|(relays, _)| relays),
             relay_list_no_answer: list.map(|(_, silent)| silent),
             first_month,
@@ -263,18 +261,16 @@ fn choices(asked: &Asked) -> Result<Choices, ReadError> {
                 "1000" | "10000" | "100000" => {
                     choices.filter += &format!(" AND position BETWEEN 1 AND {value}");
                 }
-                "none" => return Err(refused("rank", NOT_COUNTED)),
-                _ => return Err(refused("rank", "1000, 10000, 100000 or none")),
+                _ => return Err(refused("rank", "1000, 10000 or 100000")),
             },
             "order" => {
                 choices.order = match value {
                     "followers" => choices.order,
                     "rank" => "position = 0, position",
-                    "events" | "new" => return Err(refused("order", NOT_COUNTED)),
-                    _ => return Err(refused("order", "followers, rank, events or new")),
+                    _ => return Err(refused("order", "followers or rank")),
                 }
             }
-            name => return Err(refused(name, NOT_COUNTED)),
+            name => return Err(refused(name, "no filter of the pubkeys")),
         }
     }
     Ok(choices)

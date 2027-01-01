@@ -49,8 +49,6 @@ pub struct Row {
     /// Why none was read.
     pub no_document: Option<NoDocument>,
     pub country: Option<String>,
-    /// The events that it gave and that are not valid.
-    pub not_valid: Option<u64>,
 }
 
 /// `null` in it: the document was read and does not state it.
@@ -62,7 +60,7 @@ pub struct Terms {
     pub software: Option<String>,
 }
 
-pub const CHOICES: [Choice; 15] = [
+pub const CHOICES: [Choice; 12] = [
     main(choice("Name or URL", "name", &[])),
     main(choice(
         "Now",
@@ -134,21 +132,6 @@ pub const CHOICES: [Choice; 15] = [
         &[("", "Any"), ("clearnet", "clearnet"), ("tor", "Tor")],
     ),
     choice(
-        "How far back we read",
-        "read_back",
-        &[
-            ("", "Any"),
-            ("all", "To the first event"),
-            ("part", "In part"),
-        ],
-    ),
-    choice("In relay lists of", "in_relay_lists", &[]),
-    choice(
-        "Events not valid",
-        "not_valid",
-        &[("", "Any"), ("none", "none"), ("some", "one or more")],
-    ),
-    choice(
         "Order",
         "order",
         &[
@@ -157,7 +140,6 @@ pub const CHOICES: [Choice; 15] = [
             ("on_no_other_relay", "On no other relay"),
             ("delay", "Delay"),
             ("online", "Online, 90 days"),
-            ("not_valid", "Events not valid"),
             ("new", "Newest first"),
         ],
     ),
@@ -263,7 +245,6 @@ pub fn page(r: &Relays) -> Page {
 
 fn table(r: &Relays) -> Table {
     let row = |one: &Row| -> Vec<Cell> {
-        let number = |n: Option<u64>| n.map_or(String::new(), say::count);
         let stated = |field: fn(&Terms) -> Option<String>| {
             let terms = one.stated.as_ref();
             Cell::from(of_document(terms, one.no_document, terms.and_then(field)))
@@ -286,7 +267,6 @@ fn table(r: &Relays) -> Table {
             stated(|terms| terms.max_limit.map(say::count)),
             stated(|terms| terms.software.clone()),
             one.country.clone().unwrap_or_default().into(),
-            number(one.not_valid).into(),
         ]
     };
     let by = |name: &'static str, column: Column| Column {
@@ -308,7 +288,6 @@ fn table(r: &Relays) -> Table {
         Column::number("Max limit", Role::Less),
         Column::new("Software", Role::Less),
         Column::new("Country", Role::Less),
-        by("not_valid", Column::number("Events not valid", Role::Less)),
     ];
     let list = &r.relays;
     let table = Table::new(columns, list.rows.iter().map(row).collect());

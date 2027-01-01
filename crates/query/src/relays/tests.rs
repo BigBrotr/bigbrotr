@@ -25,13 +25,13 @@ fn one(name: &str, state: RelayState, silent_days: Option<u64>) -> One {
             stated: None,
             no_document: None,
             country: None,
-            not_valid: None,
         },
         nips: vec![],
         company: None,
         network: "clearnet",
         known_since: NOW,
         found_in: "an event",
+        has_kind: false,
     }
 }
 
@@ -46,6 +46,7 @@ fn all() -> Vec<One> {
     rich.row.country = Some("FI".into());
     rich.company = Some("Larkfield Hosting".into());
     rich.nips = vec![1, 77];
+    rich.has_kind = true;
     rich.known_since = NOW - DAY;
     let mut onion = one("onion", RelayState::AuthRequired, None);
     onion.network = "tor";
@@ -72,7 +73,7 @@ fn names(all: &[One]) -> String {
 
 #[test]
 fn each_choice_takes_its_relays() {
-    let cases: [(&'static str, &str, &str); 19] = [
+    let cases: [(&'static str, &str, &str); 20] = [
         ("name", "WSS://Mon", "month"),
         ("name", "", "week month years never closed rich onion"),
         ("now", "online", "rich"),
@@ -87,6 +88,7 @@ fn each_choice_takes_its_relays() {
         ("max_message_length", "65536", "rich"),
         ("max_message_length", "65537", ""),
         ("nip", "77", "rich"),
+        ("kind", "1", "rich"),
         ("country", "fi", "rich"),
         ("company", "larkfield hosting", "rich"),
         ("software", "strfry", "rich"),
@@ -105,7 +107,8 @@ fn each_choice_takes_its_relays() {
 // Source of truth: "no data is said, never guessed".
 #[test]
 fn a_relay_of_which_it_is_not_known_is_not_left_out_in_silence() {
-    let cases: [(&[(&'static str, &str)], &str); 6] = [
+    let cases: [(&[(&'static str, &str)], &str); 7] = [
+        (&[("kind", "1")], "week month years never closed onion"),
         (&[("country", "IT")], "week month years never closed onion"),
         (&[("country", "IT"), ("now", "refuses")], "closed"),
         (&[("country", "IT"), ("now", "online")], ""),
@@ -126,22 +129,18 @@ fn a_relay_of_which_it_is_not_known_is_not_left_out_in_silence() {
 
 #[test]
 fn a_choice_that_cannot_be_answered_is_refused() {
-    let cases: [(&'static str, &str); 7] = [
+    let cases: [(&'static str, &str); 5] = [
         ("now", "offline"),
         ("nip", "x"),
+        ("kind", "x"),
         ("network", "mars"),
-        ("kind", "1"),
-        ("not_valid", "none"),
-        ("read_back", "all"),
         ("colour", "red"),
     ];
     for (name, value) in cases {
         let asked = Asked(vec![(name, value.to_owned())]);
         assert!(filters(&asked).is_err(), "{name}={value}");
     }
-    for name in ["not_valid", "size"] {
-        assert!(order(name).is_err(), "{name}");
-    }
+    assert!(order("size").is_err());
 }
 
 #[test]

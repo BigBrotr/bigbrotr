@@ -47,7 +47,7 @@ const FAMILIES: &[(&str, &str)] = &[
     ("other", "Other"),
 ];
 
-pub const CHOICES: [Choice; 7] = [
+pub const CHOICES: [Choice; 6] = [
     main(choice("Number or name", "name", &[])),
     main(choice("Family", "family", FAMILIES)),
     choice("NIP, as 57, or none", "nip", &[]),
@@ -61,11 +61,6 @@ pub const CHOICES: [Choice; 7] = [
             ("ephemeral", "Ephemeral"),
             ("addressable", "Addressable"),
         ],
-    ),
-    choice(
-        "Events of",
-        "period",
-        &[("", "All time"), ("30d", "30 days"), ("7d", "7 days")],
     ),
     AS_OF,
     choice(

@@ -320,7 +320,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         "pubkeys",
         &[
             ("pubkeys", "by rank"),
-            ("pubkeys --active 7d --csv --all", "as a file"),
+            ("pubkeys --rank 1000 --csv --all", "as a file"),
         ],
     ),
     (

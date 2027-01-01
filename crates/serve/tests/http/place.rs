@@ -26,6 +26,34 @@ fn addresses(page: &str) -> Vec<String> {
     all.into_iter().filter(here).collect()
 }
 
+/// What the form of `page` offers, each choice alone as `name=value`: each value of a list, and for a field of words one that
+/// can stand in it.
+fn offered(page: &str) -> Vec<String> {
+    let value = |name: &str| match name {
+        "as_of" | "since" | "until" => "2021-03-02",
+        "author" => AUTHOR,
+        "company" | "name" | "search" | "software" => "ferry",
+        "country" => "FI",
+        "nip" => "25",
+        "relay" => "r3.example",
+        "tag" => "t=ferry",
+        name => panic!("a word for the field {name}"),
+    };
+    let form = page.split("<form class=\"filter\">").nth(1);
+    let form = form.map_or("", |form| form.split("</form>").next().unwrap());
+    let first = |text: &str| text.split('"').next().unwrap().to_owned();
+    let mut all = Vec::new();
+    for field in form.split(" name=\"").skip(1) {
+        let name = first(field);
+        let values: Vec<String> = field.split("<option value=\"").skip(1).map(first).collect();
+        match values.is_empty() {
+            true => all.push(format!("{name}={}", value(&name))),
+            false => all.extend(values.iter().map(|value| format!("{name}={value}"))),
+        }
+    }
+    all
+}
+
 // Property: the page of an event, its JSON, its list as a file and the event alone say the same: each relay of the list
 // stands on the page of the relays with its state, and the numbers of the states are those of the rows. What the reader asks
 // wrong is refused with the words that are right. Source of truth: the copies that `story` writes for its note.
@@ -662,6 +690,25 @@ async fn the_pages_of_the_counts_say_what_is_counted() {
                 let answer = get(addr, &address).await;
                 assert_eq!(answer.status, 200, "{path}: {address}: {}", answer.text());
             }
+        }
+    }
+    // whatever a form offers has an answer
+    for path in PAGES
+        .into_iter()
+        .chain(["/changes", "/events", "/pubkeys", "/relays"])
+    {
+        let page = get(addr, path).await;
+        for choice in offered(page.text()) {
+            let answer = get(addr, &format!("{path}?{choice}")).await;
+            // words are searched only where the operator turned that on, and here nobody did
+            let words = [("/events", "search=ferry"), ("/pubkeys", "name=ferry")];
+            if words.contains(&(path, choice.as_str())) {
+                assert_eq!(answer.status, 422, "{path}: {choice}");
+                let why = "search is off on this installation";
+                assert!(answer.text().contains(why), "{}", answer.text());
+                continue;
+            }
+            assert_eq!(answer.status, 200, "{path}: {choice}: {}", answer.text());
         }
     }
     for path in [

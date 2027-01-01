@@ -55,7 +55,6 @@
         "delay_s": 2.5,
         "events": 214300110,
         "no_document": null,
-        "not_valid": 3,
         "now": {
           "since": null,
           "state": "online"
@@ -79,7 +78,6 @@
         "delay_s": 2.5,
         "events": 190762003,
         "no_document": null,
-        "not_valid": 5,
         "now": {
           "since": null,
           "state": "online"

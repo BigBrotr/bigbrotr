@@ -40,8 +40,6 @@ pub struct Row {
     pub rank: Option<u64>,
     pub events: Option<u64>,
     pub events_in_30_days: Option<u64>,
-    /// So many relays have one of its events.
-    pub found_on: Option<u64>,
     /// The relays of its relay list, 0 when none was found, and those of them that give no answer.
     pub relay_list: Option<u64>,
     pub relay_list_no_answer: Option<u64>,
@@ -61,39 +59,8 @@ pub struct Ranking {
     pub follow_lists: u64,
 }
 
-pub const CHOICES: [Choice; 8] = [
+pub const CHOICES: [Choice; 3] = [
     main(choice("Name, npub or name@domain", "name", &[])),
-    main(choice(
-        "Active",
-        "active",
-        &[
-            ("", "Any time"),
-            ("30d", "In 30 days"),
-            ("7d", "In 7 days"),
-            ("not-1y", "Not for one year"),
-        ],
-    )),
-    choice(
-        "Relay list",
-        "relay_list",
-        &[
-            ("", "Any"),
-            ("online", "All online"),
-            ("no_answer", "One with no answer"),
-            ("none", "None found"),
-        ],
-    ),
-    choice("First event since", "first_event", &[]),
-    choice(
-        "User metadata",
-        "metadata",
-        &[("", "Any"), ("found", "Found"), ("none", "None found")],
-    ),
-    choice(
-        "NIP-05",
-        "nip05",
-        &[("", "Any"), ("stated", "Stated"), ("none", "None stated")],
-    ),
     choice(
         "Rank",
         "rank",
@@ -102,19 +69,9 @@ pub const CHOICES: [Choice; 8] = [
             ("1000", "First 1,000"),
             ("10000", "First 10,000"),
             ("100000", "First 100,000"),
-            ("none", "None"),
         ],
     ),
-    choice(
-        "Order",
-        "order",
-        &[
-            ("", "Followers"),
-            ("rank", "Rank"),
-            ("events", "Events"),
-            ("new", "Newest first"),
-        ],
-    ),
+    choice("Order", "order", &[("", "Followers"), ("rank", "Rank")]),
 ];
 
 /// The sections of its page, each with the list of the answer that stands in it.
@@ -235,7 +192,6 @@ fn table(p: &Pubkeys, list: &List<Row>) -> Table {
             one.rank.map_or(String::new(), say::count).into(),
             number(one.events),
             number(one.events_in_30_days),
-            number(one.found_on),
             relays.into(),
             Cell::Series(series),
         ]
@@ -248,9 +204,8 @@ fn table(p: &Pubkeys, list: &List<Row>) -> Table {
         Column::new("Pubkey", Role::Name),
         by("followers", Column::number("Followers", Role::Main)),
         by("rank", Column::number("Rank", Role::Side)),
-        by("events", Column::number("Events", Role::Side)),
+        Column::number("Events", Role::Side),
         Column::number("30 days", Role::Less),
-        Column::number("Found on", Role::Less),
         Column::new("Relay list", Role::Side),
         Column::new("Events by month", Role::Time),
     ];

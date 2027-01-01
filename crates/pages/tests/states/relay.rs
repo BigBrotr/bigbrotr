@@ -418,7 +418,6 @@ fn row(name: &str, state: RelayState, events: u64, days: Vec<Option<bool>>) -> R
             _ => Some(NoDocument::NotReadYet),
         },
         country: Some("Finland".into()),
-        not_valid: Some(events % 7),
     }
 }
 
