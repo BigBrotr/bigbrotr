@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use bigbrotr_core::clock;
-use bigbrotr_core::doc::{ProblemField, RelayState as Life, Sought};
+use bigbrotr_core::doc::{RelayState as Life, Sought};
 use bigbrotr_core::num;
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::relays::{Relays, Row, Terms};
@@ -15,7 +15,7 @@ use bigbrotr_store::lookup::{self, Registered};
 
 use crate::changes::online;
 use crate::counted::Delays;
-use crate::error::invalid;
+use crate::error::{NOT_COUNTED, refused};
 use crate::reader::{Pages, Reader, whole};
 use crate::relay::standing::{found_in, seconds, standing, words};
 use crate::relay::{DAYS, answered, day_of, facts, last_days};
@@ -31,7 +31,7 @@ const NEW_DAYS: u64 = 7;
 struct One {
     row: Row,
     nips: Vec<u16>,
-    company: String,
+    company: Option<String>,
     network: &'static str,
     known_since: u64,
     found_in: &'static str,
@@ -59,7 +59,12 @@ impl Query {
         let new = new(&all, now);
         let tries = db.part(|db| db.registry(lookup::last_tries(&self.store)));
         let not_checked = tries.await.map(|tries| not_checked(&tries));
-        all.retain(|one| filters.iter().all(|filter| filter(one, now)));
+        let mut not_known = 0;
+        all.retain(|one| {
+            let fits = fits(&filters, one, now);
+            not_known += u64::from(fits.is_none());
+            fits == Some(true)
+        });
         all.sort_by(|a, b| order(a, b).then_with(|| usual(a, b)));
         Ok(Relays {
             as_of: now,
@@ -67,6 +72,7 @@ impl Query {
             known,
             online,
             relays: pages.cut("relays", all.into_iter().map(|one| one.row).collect()),
+            not_known,
             new: Some(new),
             not_checked,
         })
@@ -121,7 +127,7 @@ impl Query {
                     not_valid: None,
                 },
                 nips: nips.unwrap_or_default(),
-                company: host.and_then(|host| host.company).unwrap_or_default(),
+                company: host.and_then(|host| host.company),
                 network: relay.network.as_str(),
                 known_since: seconds(relay.discovered_ms),
                 found_in: found_in(&relay.discovered_source),
@@ -132,7 +138,17 @@ impl Query {
     }
 }
 
-type Filter = Box<dyn Fn(&One, u64) -> bool + Send + Sync>;
+/// Whether a relay is as it was asked; `None`: what the filter looks at is not known of it.
+type Filter = Box<dyn Fn(&One, u64) -> Option<bool> + Send + Sync>;
+
+/// One `false` is enough to leave a relay out, whatever is not known of it.
+fn fits(filters: &[Filter], one: &One, now: u64) -> Option<bool> {
+    let all: Vec<Option<bool>> = filters.iter().map(|filter| filter(one, now)).collect();
+    if all.contains(&Some(false)) {
+        return Some(false);
+    }
+    (!all.contains(&None)).then_some(true)
+}
 
 /// One condition for each choice that is not the usual one.
 fn filters(asked: &Asked) -> Result<Vec<Filter>, ReadError> {
@@ -146,21 +162,17 @@ fn filters(asked: &Asked) -> Result<Vec<Filter>, ReadError> {
     Ok(all)
 }
 
-pub(crate) fn refused(name: &str, reason: &str) -> ReadError {
-    invalid(vec![ProblemField::new(name, reason.to_owned())])
-}
-
 fn filter(name: &str, value: &str) -> Result<Filter, &'static str> {
     let words = value.trim().to_lowercase();
     Ok(match name {
         "name" => {
             let words = words.trim_start_matches("wss://").to_owned();
-            Box::new(move |one, _| one.row.relay.to_lowercase().contains(&words))
+            Box::new(move |one, _| Some(one.row.relay.to_lowercase().contains(&words)))
         }
         "now" => {
             let words = "online, auth_required, refuses, error, no_answer or not_checked";
             let state = RelayState::of_word(value).ok_or(words)?;
-            Box::new(move |one, _| one.row.now.state == state)
+            Box::new(move |one, _| Some(one.row.now.state == state))
         }
         "no_answer_for" => {
             let days = match value {
@@ -168,14 +180,14 @@ fn filter(name: &str, value: &str) -> Result<Filter, &'static str> {
                 "30d" => 7..30,
                 "1y" => 30..365,
                 "more" => 365..u64::MAX,
-                "never" => return Ok(Box::new(|one, _| is_silent(&one.row.now, None))),
+                "never" => return Ok(Box::new(|one, _| Some(is_silent(&one.row.now, None)))),
                 _ => return Err("7d, 30d, 1y, more or never"),
             };
             Box::new(move |one, now| {
                 let since = one.row.now.since;
                 let of =
                     since.is_some_and(|since| days.contains(&(now.saturating_sub(since) / DAY)));
-                of && is_silent(&one.row.now, since)
+                Some(of && is_silent(&one.row.now, since))
             })
         }
         "writes" => {
@@ -191,45 +203,44 @@ fn filter(name: &str, value: &str) -> Result<Filter, &'static str> {
             }
             let writes = value.replace('_', " ");
             Box::new(move |one, _| {
-                // one whose document was never read is neither
-                let stated = one.row.stated.as_ref();
-                stated.is_some_and(|all| all.writes.as_deref().unwrap_or("not stated") == writes)
+                let stated = one.row.stated.as_ref()?;
+                Some(stated.writes.as_deref().unwrap_or("not stated") == writes)
             })
         }
         "max_message_length" => {
             let least: u64 = value.parse().map_err(|_| "a number of bytes")?;
             Box::new(move |one, _| {
-                let stated = one.row.stated.as_ref();
-                let most = stated.and_then(|all| all.max_message_length);
-                most.is_some_and(|most| most >= least)
+                let most = one.row.stated.as_ref()?.max_message_length;
+                Some(most.is_some_and(|most| most >= least))
             })
         }
         "nip" => {
             let nip: u16 = value.parse().map_err(|_| "the number of a NIP")?;
-            Box::new(move |one, _| one.nips.contains(&nip))
+            Box::new(move |one, _| one.row.stated.as_ref().map(|_| one.nips.contains(&nip)))
         }
-        "country" => Box::new(move |one, _| is(one.row.country.as_deref(), &words)),
-        "company" => Box::new(move |one, _| is(Some(&one.company), &words)),
+        "country" => Box::new(move |one, _| is(one.row.country.as_ref(), &words)),
+        "company" => Box::new(move |one, _| is(one.company.as_ref(), &words)),
         "software" => Box::new(move |one, _| {
-            let stated = one.row.stated.as_ref();
-            let software = stated.and_then(|all| all.software.as_deref());
+            let software = one.row.stated.as_ref()?.software.as_deref();
             let software = software.unwrap_or_default().to_lowercase();
             // with its version or without
-            software == words || software.split(' ').next() == Some(&words)
+            Some(software == words || software.split(' ').next() == Some(&words))
         }),
         "network" => match value {
-            "clearnet" | "tor" | "i2p" | "loki" => Box::new(move |one, _| one.network == words),
+            "clearnet" | "tor" | "i2p" | "loki" => {
+                Box::new(move |one, _| Some(one.network == words))
+            }
             _ => return Err("clearnet, tor, i2p or loki"),
         },
         "kind" | "read_back" | "in_relay_lists" | "not_valid" => {
-            return Err("not counted yet on this installation");
+            return Err(NOT_COUNTED);
         }
         _ => return Err("no filter of the relays"),
     })
 }
 
-fn is(value: Option<&str>, words: &str) -> bool {
-    value.is_some_and(|value| value.to_lowercase() == words)
+fn is(value: Option<&String>, words: &str) -> Option<bool> {
+    value.map(|value| value.to_lowercase() == words)
 }
 
 fn is_silent(now: &Standing, since: Option<u64>) -> bool {
@@ -248,7 +259,7 @@ fn order(name: &str) -> Result<Order, ReadError> {
         // the shortest one first
         "delay" => |a, b| more(a.row.delay_s.map(|s| -s), b.row.delay_s.map(|s| -s)),
         "not_valid" => {
-            return Err(refused("order", "not counted yet on this installation"));
+            return Err(refused("order", NOT_COUNTED));
         }
         _ => {
             return Err(refused(

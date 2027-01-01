@@ -124,6 +124,9 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("distance", "distance"),
 ];
 
+const NO_RANKING: &str =
+    "No ranking is made yet. Where start pubkeys are set, the first night makes one.";
+
 pub fn page(p: &Pubkeys) -> Page {
     let at = At {
         names: &p.names,
@@ -131,11 +134,14 @@ pub fn page(p: &Pubkeys) -> Page {
     };
     let form = p.asked.form(&CHOICES);
     let list = match &p.pubkeys {
-        None => Section::new(
-            "pubkeys",
-            "Pubkeys",
-            vec![form, Part::Line(no_data().into())],
-        ),
+        // they stand by the ranking, and that needs more than the first count
+        None => {
+            let why = match p.counted_to {
+                Some(_) => text(NO_RANKING),
+                None => no_data(),
+            };
+            Section::new("pubkeys", "Pubkeys", vec![form, Part::Line(why.into())])
+        }
         Some(list) => {
             let rows = if list.rows.is_empty() {
                 let all = text("All pubkeys").to(Place::Pubkeys);

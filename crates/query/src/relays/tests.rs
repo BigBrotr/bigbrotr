@@ -6,7 +6,7 @@ use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::relays::{Row, Terms};
 use bigbrotr_pages::things::{RelayState, Standing};
 
-use super::{DAY, One, filters, more, not_checked, order, usual};
+use super::{DAY, One, filters, fits, more, not_checked, order, usual};
 
 const NOW: u64 = 1_798_000_000;
 
@@ -28,7 +28,7 @@ fn one(name: &str, state: RelayState, silent_days: Option<u64>) -> One {
             not_valid: None,
         },
         nips: vec![],
-        company: String::new(),
+        company: None,
         network: "clearnet",
         known_since: NOW,
         found_in: "an event",
@@ -44,7 +44,7 @@ fn all() -> Vec<One> {
         software: Some("Strfry 1.0".into()),
     });
     rich.row.country = Some("FI".into());
-    rich.company = "Larkfield Hosting".into();
+    rich.company = Some("Larkfield Hosting".into());
     rich.nips = vec![1, 77];
     rich.known_since = NOW - DAY;
     let mut onion = one("onion", RelayState::AuthRequired, None);
@@ -97,8 +97,30 @@ fn each_choice_takes_its_relays() {
         let asked = Asked(vec![(name, value.to_owned())]);
         let filters = filters(&asked).unwrap();
         let mut found = all();
-        found.retain(|one| filters.iter().all(|filter| filter(one, NOW)));
+        found.retain(|one| fits(&filters, one, NOW) == Some(true));
         assert_eq!(names(&found), wanted, "{name}={value}");
+    }
+}
+
+// Source of truth: "no data is said, never guessed".
+#[test]
+fn a_relay_of_which_it_is_not_known_is_not_left_out_in_silence() {
+    let cases: [(&[(&'static str, &str)], &str); 6] = [
+        (&[("country", "IT")], "week month years never closed onion"),
+        (&[("country", "IT"), ("now", "refuses")], "closed"),
+        (&[("country", "IT"), ("now", "online")], ""),
+        (&[("writes", "open")], "week month years never closed"),
+        (&[("nip", "50")], "week month years never closed"),
+        (&[("network", "tor")], ""),
+    ];
+    for (asked, wanted) in cases {
+        let choices = asked
+            .iter()
+            .map(|(name, value)| (*name, (*value).to_owned()));
+        let filters = filters(&Asked(choices.collect())).unwrap();
+        let mut not_known = all();
+        not_known.retain(|one| fits(&filters, one, NOW).is_none());
+        assert_eq!(names(&not_known), wanted, "{asked:?}");
     }
 }
 

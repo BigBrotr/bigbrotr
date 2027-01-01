@@ -471,6 +471,7 @@ fn all_relays() -> Relays {
         known: 2_585,
         online: Some(1_297),
         relays: list(2_585, rows),
+        not_known: 0,
         new: Some(Counts::first(
             vec![
                 Count::new("online_since", "Online since"),
@@ -503,6 +504,7 @@ fn no_relay() -> Relays {
             ("kind", "1573".into()),
         ]),
         relays: list(0, vec![]),
+        not_known: 212,
         new: None,
         not_checked: None,
         ..all_relays()

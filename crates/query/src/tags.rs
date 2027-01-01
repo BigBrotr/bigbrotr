@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use bigbrotr_core::doc::{ProblemField, Sought};
+use bigbrotr_core::doc::Sought;
 use bigbrotr_core::{clock, num};
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::shape::{BY_MONTH, Count, Counts, EVENTS, Moved, PUBKEYS, Thing, Value};
@@ -14,7 +14,7 @@ use crate::counted::{
     Night, Number, OfTag, OfValue, Sum, TAG_TEXT, TagsAsked, by_month, kinds_of, over_months,
     summed,
 };
-use crate::error::invalid;
+use crate::error::{NOT_COUNTED, refused};
 use crate::reader::{Pages, Reader, whole};
 use crate::relay::standing::seconds;
 use crate::{Budget, Query, ReadError};
@@ -255,10 +255,6 @@ fn most_used(tag: &str, values: &[OfValue], different: u64) -> Counts {
     Counts::first(vec![PUBKEYS, EVENTS], rows, total)
 }
 
-fn refused(name: &str, reason: &str) -> ReadError {
-    invalid(vec![ProblemField::new(name, reason.to_owned())])
-}
-
 fn choices(asked: &Asked) -> Result<TagsAsked, ReadError> {
     let mut choices = TagsAsked::default();
     for (name, value) in &asked.0 {
@@ -275,7 +271,7 @@ fn choices(asked: &Asked) -> Result<TagsAsked, ReadError> {
             ("nip", _) => return Err(refused("nip", "any or none")),
             ("period", "30d") => choices.in_30_days = true,
             ("period", "7d") => {
-                return Err(refused("period", "not counted yet on this installation"));
+                return Err(refused("period", NOT_COUNTED));
             }
             ("period", _) => return Err(refused("period", "30d or 7d")),
             ("order", "events") => {}

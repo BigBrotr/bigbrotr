@@ -24,6 +24,8 @@ pub struct Relays {
     /// `null` while none of them was checked.
     pub online: Option<u64>,
     pub relays: List<Row>,
+    /// Relays that are not in the list because something that was asked is not known of them, as their country.
+    pub not_known: u64,
     /// Those that were online for the first time in the last 7 days.
     pub new: Option<Counts>,
     /// The addresses that were not proved to be a relay, by what the last try gave.
@@ -177,7 +179,11 @@ pub fn page(r: &Relays) -> Page {
     };
     let list = if r.relays.rows.is_empty() {
         let all = text("All relays").to(Place::Relays);
-        Message::nothing(text("No relay is like this."), vec![all.into()])
+        let words = match r.not_known {
+            0 => "No relay is like this.",
+            _ => "No relay is known to be like this.",
+        };
+        Message::nothing(text(words), vec![all.into()])
     } else {
         Part::Table(table(r))
     };
@@ -186,6 +192,10 @@ pub fn page(r: &Relays) -> Page {
         ..Section::new("relays", "Relays", vec![r.asked.form(&CHOICES), list])
             .count(r.relays.total)
             .open()
+    };
+    let list = match r.not_known {
+        0 => list,
+        n => list.note(format!("Not known of {}.", say::many(n, "relay", "relays"))),
     };
     let new = at
         .first_of("new", "New relays", "Relay", &r.new, Place::Changes)

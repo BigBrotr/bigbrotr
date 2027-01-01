@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use bigbrotr_core::doc::{ProblemField, Sought};
+use bigbrotr_core::doc::Sought;
 use bigbrotr_core::filter::Filter;
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::time::Date;
@@ -21,7 +21,7 @@ use bigbrotr_pages::things::{KindInfo, Names};
 use crate::counted::{
     Cells, Facets, Night, Sum, Volume, by_month, copies, of_bits, over_months, summed,
 };
-use crate::error::invalid;
+use crate::error::{NOT_COUNTED, refused};
 use crate::reader::{Pages, Reader, whole};
 use crate::relay::standing::seconds;
 use crate::{Budget, Query, ReadError};
@@ -30,10 +30,6 @@ use crate::{Budget, Query, ReadError};
 const LAYERS: usize = 4;
 /// So many relays stand on the page of a kind.
 const FIRST: usize = 10;
-
-fn refused(name: &str, reason: &str) -> ReadError {
-    invalid(vec![ProblemField::new(name, reason.to_owned())])
-}
 
 fn number(of: &Sum) -> u16 {
     u16::try_from(of.of).unwrap_or(u16::MAX)
@@ -292,8 +288,6 @@ fn stands_in(answer: &mut One, facets: Facets, events: u64) {
         )
     });
 }
-
-const NOT_COUNTED: &str = "not counted yet on this installation";
 
 type Choice = Box<dyn Fn(&KindInfo) -> bool + Send + Sync>;
 

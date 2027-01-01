@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use bigbrotr_core::doc::{ProblemField, Sought, declared};
+use bigbrotr_core::doc::{Sought, declared};
 use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_core::time::Date;
 use bigbrotr_core::{EventId, PubKey, clock};
@@ -14,14 +14,12 @@ use bigbrotr_pages::things::{Names, RelayState};
 use clickhouse::Row as Columns;
 use serde::Deserialize;
 
-use crate::error::invalid;
+use crate::error::{NOT_COUNTED, refused};
 use crate::pubkey::rows::{Key, Newest, OfPubkey};
 use crate::pubkey::{PROFILE, RELAY_LIST, Relays, named};
 use crate::reader::{Pages, Reader, whole};
 use crate::relay::standing::seconds;
 use crate::{Budget, Query, ReadError, RowCount};
-
-const NOT_COUNTED: &str = "not counted yet on this installation";
 
 /// A pubkey of a run, or one that has the words and no place in the run: `position` is 0 then.
 #[derive(Clone, Copy, Debug, Columns, Deserialize)]
@@ -240,10 +238,6 @@ fn months(today: Date, all: &[OfPubkey]) -> (Date, Vec<Option<u64>>) {
         at = at.next_month();
     }
     (first, by_month)
-}
-
-fn refused(name: &str, reason: &str) -> ReadError {
-    invalid(vec![ProblemField::new(name, reason.to_owned())])
 }
 
 fn choices(asked: &Asked) -> Result<Choices, ReadError> {

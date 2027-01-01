@@ -480,6 +480,16 @@ fn uncounted_pubkeys() -> Pubkeys {
     }
 }
 
+/// The first count is there, and the first ranking is not.
+fn unranked_pubkeys() -> Pubkeys {
+    Pubkeys {
+        pubkeys: None,
+        ranking: None,
+        distance: None,
+        ..all_pubkeys()
+    }
+}
+
 fn all_events() -> Events {
     Events {
         known_approximate: true,
@@ -544,6 +554,7 @@ pub(crate) fn states() -> Vec<super::Made> {
         pubkey("pubkey-no-data", plain("Oren Vale")),
         super::made("pubkeys", &all_pubkeys(), pubkeys::page),
         super::made("pubkeys-uncounted", &uncounted_pubkeys(), pubkeys::page),
+        super::made("pubkeys-unranked", &unranked_pubkeys(), pubkeys::page),
         events("events", all_events()),
         events("events-none", no_events()),
         events("events-counted", counted_events()),

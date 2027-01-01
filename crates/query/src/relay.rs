@@ -30,8 +30,8 @@ use self::rows::{Checked, LastCheck, Readings};
 use self::standing::{found_in, of_detail, seconds, standing, words};
 use self::stated::Kept;
 use crate::doors::of_relay;
+use crate::error::refused;
 use crate::reader::{Pages, Reader, whole};
-use crate::relays::refused;
 use crate::{Budget, Query, ReadError, RowCount};
 
 /// The days of which the answer says whether a relay answered.

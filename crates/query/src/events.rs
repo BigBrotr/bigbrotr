@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use bigbrotr_core::clock;
-use bigbrotr_core::doc::{ProblemField, Sought};
+use bigbrotr_core::doc::Sought;
 use bigbrotr_core::filter::Filter;
 use bigbrotr_core::time::{self, Axis, Date, End};
 use bigbrotr_pages::events::{Events, Row, Without};
@@ -12,7 +12,7 @@ use bigbrotr_pages::list::List;
 use bigbrotr_pages::shape::{Count, Counts, Thing};
 use bigbrotr_pages::things::Names;
 
-use crate::error::invalid;
+use crate::error::{invalid, refused};
 use crate::event::copies::Copy;
 use crate::follow::{Batches, Came};
 use crate::lists::{By, Found, Page, Place};
@@ -50,10 +50,6 @@ const OTHERS: [&str; 6] = [
     "arrived_since",
     "arrived_until",
 ];
-
-fn refused(name: &str, reason: &str) -> ReadError {
-    invalid(vec![ProblemField::new(name, reason.to_owned())])
-}
 
 /// The filter of `asked`, without the choice `less`.
 fn filter(asked: &Asked, less: Option<&str>) -> Result<Filter, ReadError> {
