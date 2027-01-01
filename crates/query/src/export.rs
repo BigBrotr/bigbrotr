@@ -354,7 +354,7 @@ pub fn cut(source: clickhouse::error::Error) -> Error {
 
 fn failed(kind: &str) -> impl FnOnce(clickhouse::error::Error) -> Error {
     let at = format!("run the statement {kind}");
-    move |source| Error::ClickHouse { at, source }
+    move |source| Error::of_clickhouse(at, source)
 }
 
 /// The URL in `column` as others may read it: the secret path of a relay never leaves (`RelayUrl::shown`).

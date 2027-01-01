@@ -12,7 +12,7 @@ use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::App;
 use bigbrotr_serve::place::{self, Asked, Form, Known, Said, Section};
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::interrupt;
+use bigbrotr_store::{Store, interrupt};
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Args, Command, FromArgMatches, Subcommand};
 
 use crate::cli::help::PARTS;
@@ -400,7 +400,15 @@ pub(crate) fn command(cmd: &PlaceCmd, global: &Global, out: &Out) -> u8 {
         Err(code) => return code,
     };
     let answered = async {
-        let query = read::open(&ch, &pg, &config).await;
+        // How the installation is, is asked when an engine is down: that is the answer, and no reason to wait.
+        let store = match cmd.word {
+            "installation" => Store::connect_now(&ch, &pg).await,
+            _ => Store::connect(&ch, &pg).await,
+        };
+        let store = store
+            .map_err(|e| Failure::store(&e))?
+            .ending_dropped_reads();
+        let query = read::on(store, &pg, &config).await;
         let query = query.map_err(|e| Failure::read(&e))?;
         let coordination = Coordination::connect(&pg).await;
         let coordination = coordination.map_err(|e| Failure::store(&e))?;

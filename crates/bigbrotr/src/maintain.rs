@@ -126,7 +126,8 @@ async fn run(
     let mut signals = Signals::new().map_err(Ended::Signals)?;
     let begun = async {
         let of = async |places| {
-            let store = Store::connect(ch, pg).await?.with_metrics(&metrics);
+            let store = Store::connect(ch, pg).await?.with_clickhouse().await?;
+            let store = store.with_metrics(&metrics);
             Ok::<_, Error>(store.with_places(places))
         };
         let store = of(Places::MAINTAIN_TICKS).await?;

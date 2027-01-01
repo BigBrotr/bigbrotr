@@ -903,13 +903,13 @@ The disk reaches a threshold. Live collection stops at the collection guard, and
 
 From v0.4 a way forward of `status disk` is `keep = "360GB"` in `[collect]`, which bounds the disk: the oldest whole months go by themselves ([config.md#keep](config.md#keep)); the size is that of the file system minus 2 × the history guard. A month row has the size that `prune --before` frees; the three oldest are named, and the rest is one row.
 
-ClickHouse does not answer. `status` still works, because it reads the status rows in PostgreSQL ([flow.md#status](flow.md#status)); a read command fails:
+ClickHouse does not answer. `installation` still works, as PostgreSQL has most of its answer, and says so; `status` too ([flow.md#status](flow.md#status)). Any other read command fails:
 
 ```
 $ ./bigbrotr event a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18
 error: cannot reach ClickHouse at http://clickhouse:8123
 connection refused, 3 tries in 6 s.
-PostgreSQL answers: bigbrotr status shows the roles.
+PostgreSQL answers: bigbrotr installation says how it is.
 ways forward:
     docker compose up -d --no-recreate clickhouse
                       starts it when it does not run
@@ -921,12 +921,12 @@ $ echo $?
 1
 $ ./bigbrotr event a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18 --json
 {"format":"bigbrotr.problem/1","type":"/guide#store-unavailable","title":"ClickHouse does not answer","status":503,
- "detail":"connection refused, 3 tries in 6 s.\nPostgreSQL answers: bigbrotr status shows the roles.",
+ "detail":"connection refused, 3 tries in 6 s.\nPostgreSQL answers: bigbrotr installation says how it is.",
  "engine":"clickhouse","address":"http://clickhouse:8123",
  "fix":["docker compose up -d --no-recreate clickhouse","docker compose ps -a clickhouse","docker compose logs clickhouse --tail 50"]}
 ```
 
-A command, and a role at its start, tries the first connection of an engine 3 times, with waits of 2 s and 4 s (start values): that carries the restart of an engine, and a person still looks at the terminal. No second try follows an engine that answers (a refused login, a database that is not there) or one that was silent for 30 s. A command that says how the installation is now (`status`, `doctor`, `health`, `open`) gives up after 3 s, whether the engine refuses or is silent; the block of `settings` about the record has one try, and `health <role>` asks no engine. The cause is in words: `connection refused`, `name not found`, `timed out`, `no route to the host`, `the connection was closed`, `the answer is not from ClickHouse`.
+A command, and a role at its start, asks PostgreSQL first, and ClickHouse with its first statement. It tries the first connection of an engine 3 times, with waits of 2 s and 4 s (start values): that carries the restart of an engine, and a person still looks at the terminal. No second try follows an engine that answers (a refused login, a database that is not there) or one that was silent for 30 s. A command that says how the installation is now (`installation`, `status`, `doctor`, `health`, `login-link`) gives up on an engine after 3 s, whether the engine refuses or is silent; the block of `settings` about the record has one try, and `health <role>` asks no engine. The cause is in words: `connection refused`, `name not found`, `timed out`, `no route to the host`, `the connection was closed`, `the answer is not from ClickHouse`.
 
 An engine that answers and refuses a statement is another problem than "ClickHouse does not answer", and no way forward looks at the container. Its type says what helps:
 

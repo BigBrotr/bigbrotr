@@ -364,7 +364,7 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     let report = runtime.block_on(async {
         // A dead engine is an answer of `doctor`; any other command waits for one that starts again.
         let store = match doctor {
-            Some(_) => Store::connect_now(&ch, &pg).await,
+            Some(_) => async { Store::connect_now(&ch, &pg).await?.with_clickhouse().await }.await,
             None => Store::connect(&ch, &pg).await,
         };
         let mut store = store.map_err(UserError::Engine)?;

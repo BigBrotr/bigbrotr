@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use bigbrotr_store::migrations::SchemaLock;
 use bigbrotr_store::testkit::TempDb;
 use common::closed_port;
+use common::proxy::Proxy;
 use common::role::{
     Collect as Role, clickhouse_url, get, health, listening, postgres_url, wait_until,
 };
@@ -488,6 +489,34 @@ async fn serve_starts_and_stops() {
         assert_eq!(status_row(&db).await.unwrap().0, "stopped");
         clean(&log);
         assert!(!log.contains("\"level\":\"warn\""), "{log}");
+    }
+}
+
+/// Property: a serve that runs goes on without ClickHouse: its page and its API say how the installation is, by PostgreSQL
+/// alone, and that the database of the events does not answer; once it answers again, so does the page. Source of truth: a
+/// proxy that this test turns off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_installation_is_shown_without_clickhouse() {
+    let db = TempDb::new().await;
+    record::governor(&db).await;
+    let proxy = Proxy::to(db.clickhouse_addr().to_owned()).await;
+    let (_folder, mut env) = installed(&db, "").await;
+    for (name, url) in &mut env {
+        if *name == "BIGBROTR_CLICKHOUSE_URL" {
+            *url = url.replace(db.clickhouse_addr(), &proxy.addr.to_string());
+        }
+    }
+    let (_role, addr, _) = serving(&env).await;
+    let bearer = format!("Authorization: Bearer {}", ops());
+    for is_up in [true, false, true] {
+        proxy.set(is_up);
+        let (status, _, body) = page(addr, "/v1/installation", &[&bearer]);
+        assert_eq!(status, 200, "{body}");
+        let doc: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(doc["record_answers"], is_up, "{body}");
+        assert_eq!(doc["disk"]["free"], 900_000_000_000_u64);
+        let (status, _, html) = page(addr, "/installation", &[&bearer]);
+        assert_eq!((status, html.contains("does not answer")), (200, !is_up));
     }
 }
 

@@ -3,10 +3,12 @@
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
+use bigbrotr_store::Store;
 use serde_json::{Value, json};
 
+use crate::common::proxy::Proxy;
 use crate::record::{self, Ev, R};
-use crate::{bigbrotr, config, env, started, text};
+use crate::{bigbrotr, common, config, env, started, text};
 
 // Property: a place answers in the terminal as a screen, as JSON and as a file; an event opens by its short id; what the
 // record does not have exits 4, and a question that the place does not take exits 2 with no answer on stdout. Source of
@@ -66,6 +68,84 @@ async fn a_place_answers_in_the_terminal() {
         ask(&format!("event {id} --thread --csv --state found"), 2),
         ""
     );
+}
+
+// Property: an engine that is down is what a person asks `installation` about, so PostgreSQL alone answers it: all that it
+// knows, that ClickHouse does not answer, and no number in place of one that only ClickHouse has. Without PostgreSQL nobody
+// knows, and the answer is that and what to type. Source of truth: the rows that this test writes, and a port where nothing
+// listens.
+#[tokio::test]
+async fn the_installation_answers_without_clickhouse() {
+    let db = record::database().await;
+    let now = record::now_ms();
+    record::registry(&db, &[R::active(1, "wss://r1.example", 1, "up")], now).await;
+    record::governor(&db).await;
+    let file = config(&db, "engines", &["wss://r1.example"], None);
+    let env = env(&db, &file).await;
+    let closed = common::closed_port();
+    // The same URL at a port where nothing listens.
+    let without = |engine: &str| -> Vec<(&'static str, String)> {
+        let moved = |(name, url): &(&'static str, String)| {
+            let (login, at) = url.split_once('@').filter(|_| *name == engine)?;
+            let (_, database) = at.split_once('/')?;
+            Some(format!("{login}@127.0.0.1:{closed}/{database}"))
+        };
+        let all = env.iter();
+        all.map(|one| (one.0, moved(one).unwrap_or_else(|| one.1.clone())))
+            .collect()
+    };
+    let ask = |words: &[&str], env: &[(&'static str, String)]| {
+        let out = bigbrotr(words, env, "");
+        (out.status.code(), text(&out.stdout), text(&out.stderr))
+    };
+    let json = |env: &[(&'static str, String)]| -> Value {
+        let (code, said, why) = ask(&["installation", "--json"], env);
+        assert_eq!(code, Some(0), "{said}{why}");
+        serde_json::from_str(&said).unwrap()
+    };
+
+    let (whole, rest) = (json(&env), json(&without("BIGBROTR_CLICKHOUSE_URL")));
+    for (answer, answers) in [(&whole, true), (&rest, false)] {
+        assert_eq!(answer["record_answers"], answers, "{answer}");
+        assert_eq!(answer["disk"]["free"], 900_000_000_000_u64);
+        assert_eq!(answer["work"]["checks_in_24_hours"].is_u64(), answers);
+    }
+    for of_postgres in ["looks_at", "disk", "version"] {
+        assert_eq!(rest[of_postgres], whole[of_postgres], "{of_postgres}");
+    }
+    let (_, screen, _) = ask(&["installation"], &without("BIGBROTR_CLICKHOUSE_URL"));
+    assert!(screen.contains("does not answer"), "{screen}");
+    let (_, screen, _) = ask(&["installation"], &env);
+    assert!(!screen.contains("does not answer"), "{screen}");
+
+    let (code, said, why) = ask(&["installation"], &without("BIGBROTR_POSTGRES_URL"));
+    assert_eq!((code, said.as_str()), (Some(1), ""), "{why}");
+    for words in [
+        "cannot reach PostgreSQL at 127.0.0.1:",
+        "docker compose up -d --no-recreate postgres",
+    ] {
+        assert!(why.contains(words), "{why}");
+    }
+}
+
+// Property: a store opens without ClickHouse. The first statement asks for it, and its error is that no connection came
+// about and not what the statement wanted; the next statement asks again. Source of truth: a proxy that this test turns off.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_statement_asks_for_clickhouse() {
+    let db = record::database().await;
+    let proxy = Proxy::to(db.clickhouse_addr().to_owned()).await;
+    proxy.set(false);
+    let url = common::role::clickhouse_url(&db, &db.reader().await);
+    let (login, _) = url.split_once('@').unwrap();
+    let url = format!("{login}@{}/{}", proxy.addr, db.name());
+    let store = Store::connect_once(&url, &db.postgres_url()).await.unwrap();
+    for _ in 0..2 {
+        let problem = store.login_most().await.unwrap_err().problem();
+        assert_eq!(problem.title, "ClickHouse does not answer");
+        assert_eq!(problem.address, Some(format!("http://{}", proxy.addr)));
+    }
+    proxy.set(true);
+    store.login_most().await.unwrap();
 }
 
 // Property: `events` takes its filter as options or as a whole one of NIP-01, never both; `--all` prints every row once,

@@ -26,6 +26,8 @@ pub struct Installation {
     pub version: String,
     /// Everybody can read it.
     pub public: bool,
+    /// The database of the events answers; what it alone knows is `null` while it does not.
+    pub record_answers: bool,
     pub names: Names,
     pub events: u64,
     pub copies: Option<u64>,
@@ -314,8 +316,12 @@ fn facts(i: &Installation) -> Vec<Fact> {
     let newest = i
         .newest_ms
         .map(|ms| quiet(format!("the newest {}", say::ago(seconds(ms), i.as_of))));
-    let mut facts =
-        vec![Fact::number("Events", i.events, "", "").more(newest.into_iter().collect::<Line>())];
+    let mut facts = Vec::new();
+    if !i.record_answers {
+        let what = "nothing new is stored until it does, and what it alone knows is left out";
+        facts.push(Fact::new("Database of the events", care("does not answer")).more(quiet(what)));
+    }
+    facts.push(Fact::number("Events", i.events, "", "").more(newest.into_iter().collect::<Line>()));
     facts.push(Fact::of("Copies", i.copies, |n| {
         Fact::new("Copies", say::count(n)).more(quiet("on all relays"))
     }));
@@ -341,6 +347,7 @@ fn facts(i: &Installation) -> Vec<Fact> {
         .more(quiet(match i.counted_to {
             Some(CountedTo::Day(_)) => "new each night",
             Some(CountedTo::Open(..)) => "new each hour, until the first day is over",
+            None if !i.record_answers => "the database does not answer",
             None => FIRST_COUNT,
         })),
     );

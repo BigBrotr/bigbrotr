@@ -425,10 +425,7 @@ fn statement_error(e: clickhouse::error::Error) -> Error {
                 fix: fix.to_owned(),
             }
         }
-        source => Error::ClickHouse {
-            at: format!("run the statement as {USER}"),
-            source,
-        },
+        source => Error::of_clickhouse(format!("run the statement as {USER}"), source),
     }
 }
 

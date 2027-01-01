@@ -382,7 +382,9 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
             Err(no) => return Ok(Err((no, false))),
         };
         let budget = Coordination::connect(&pg).await.map_err(Fail::Store)?;
-        let store = Store::connect(&ch, &pg).await.map_err(Fail::Store)?;
+        // No relay is asked for a record that cannot take the answer.
+        let store = async { Store::connect(&ch, &pg).await?.with_clickhouse().await };
+        let store = store.await.map_err(Fail::Store)?;
         let here = Host {
             own: config.machine.own_hosts.hold(&url),
             collects: config.collects(),

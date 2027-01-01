@@ -413,6 +413,7 @@ fn installation() -> Installation {
         since: Some(1_675_209_600),
         version: "0.5.0".into(),
         public: true,
+        record_answers: true,
         names: names(),
         events: 585_204_118,
         copies: Some(2_095_030_742),

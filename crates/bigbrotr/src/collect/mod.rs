@@ -1224,7 +1224,8 @@ async fn engines(ch: &str, pg: &str, resolver: &Resolver) -> Result<Vec<IpAddr>,
 async fn connect(ch: &str, pg: &str) -> Result<Store, Error> {
     let first = Instant::now();
     loop {
-        match Store::connect_once(ch, pg).await {
+        let both = async { Store::connect_once(ch, pg).await?.with_clickhouse().await };
+        match both.await {
             Ok(store) => return Ok(store),
             Err(e) if e.exit_code() == 2 || first.elapsed() >= ENGINES_WAIT => return Err(e),
             Err(e) => {

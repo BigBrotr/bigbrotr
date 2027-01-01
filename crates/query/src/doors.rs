@@ -482,10 +482,10 @@ fn late(what: &str) -> LookupError {
 }
 
 pub(crate) fn unread(what: &str, source: clickhouse::error::Error) -> LookupError {
-    LookupError::Store(bigbrotr_store::Error::ClickHouse {
-        at: format!("read {what}"),
+    LookupError::Store(bigbrotr_store::Error::of_clickhouse(
+        format!("read {what}"),
         source,
-    })
+    ))
 }
 
 /// The page size of a relay list. A page of these lists holds at least one row, so its cursor always moves.

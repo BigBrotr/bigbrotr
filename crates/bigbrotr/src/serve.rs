@@ -166,8 +166,12 @@ async fn run(
         let visitors = match &secrets.public {
             None => None,
             Some(password) => {
-                let store = Store::connect_as(ch, pg, PUBLIC_USER, password).await;
-                let store = store.map_err(|e| public_user(&e))?.with_metrics(&of_store);
+                let store = async {
+                    let store = Store::connect_as(ch, pg, PUBLIC_USER, password).await?;
+                    store.with_clickhouse().await
+                };
+                let store = store.await.map_err(|e| public_user(&e))?;
+                let store = store.with_metrics(&of_store);
                 Some(readers(store, Places::visitors, pg, config).await?)
             }
         };

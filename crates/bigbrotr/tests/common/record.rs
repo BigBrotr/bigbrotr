@@ -73,6 +73,18 @@ pub(crate) async fn ch(db: &TempDb, sql: &str) {
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
 
+/// The row of a collect that runs now, with 900 GB free on a disk of 1 TB: without one an installation says how it is only
+/// in its first two minutes.
+pub(crate) async fn governor(db: &TempDb) {
+    pg(
+        db,
+        "INSERT INTO governor (id, at, history, history_since, live, bulk, guard, rejected, disk_free, stages) \
+         VALUES (1, now(), 'goes', now(), 'reading', 'may_start', 'none', 0, 900000000000, \
+           '{\"store\": {\"volume_bytes\": 1000000000000, \"tables_bytes\": 1000000, \"disk_free_min_bytes\": 50000000000}}')",
+    )
+    .await;
+}
+
 /// The day job has closed the insert day `day` for every table that the query core reads.
 #[allow(dead_code)]
 pub(crate) async fn closed(db: &TempDb, day: u64) {

@@ -9,7 +9,7 @@ use tokio::sync::watch;
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
 
-use crate::reach::{self, Tries};
+use crate::reach::{self, Patience};
 use crate::{Error, connect_timed_out, postgres_client};
 
 /// When a call runs again, once, on a new connection after its connection ended in the call.
@@ -139,11 +139,11 @@ struct Link {
 impl Shared {
     pub(crate) async fn open(
         config: &tokio_postgres::Config,
-        tries: Tries,
+        patience: Patience,
     ) -> Result<Shared, Error> {
         Ok(Shared {
             config: config.clone(),
-            first: Link::from(reach::postgres(config, tries).await?),
+            first: Link::from(reach::postgres(config, patience).await?),
             opening: tokio::sync::Mutex::new(()),
             timeouts: Timeouts::default(),
         })

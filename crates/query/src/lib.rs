@@ -143,7 +143,8 @@ pub struct Query {
 impl Query {
     /// `store` runs the key reads of `store::lookup`, and its client the other paths: one user, in one database.
     /// `coordination` says which locators are complete and where the walk by arrival ends; `collect` says which relays
-    /// the installation collects, `kinds` which kinds it never stores; `source` names it.
+    /// the installation collects, `kinds` which kinds it never stores; `source` names it. ClickHouse is not asked here,
+    /// unless the URL of `store` names no database.
     pub async fn new(
         store: Store,
         coordination: Coordination,
@@ -151,10 +152,10 @@ impl Query {
         kinds: KindPolicy,
         source: Source,
     ) -> Result<Query, ReadError> {
-        let target = Target::of(store.clickhouse()).await?;
+        let database = store.database().await?.to_owned();
         Ok(Query {
             store: Arc::new(store),
-            target,
+            target: Target { database },
             collect,
             kinds,
             source,

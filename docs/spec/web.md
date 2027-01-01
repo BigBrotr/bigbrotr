@@ -47,6 +47,8 @@ Each place has one word. From it come its address, the address of its data behin
 
 A place that does not read the record yet opens and says so.
 
+While ClickHouse does not answer, `/installation` stays: it says so, shows all that PostgreSQL knows, and leaves out what ClickHouse alone has.
+
 <a id="states"></a>
 ## When something is not known
 

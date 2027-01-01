@@ -48,6 +48,10 @@ impl Query {
             excluded.map(|urls| urls.iter().map(|url| self.shown(url)).collect());
 
         let mut answer = of(&status, &meta, &config, excluded.as_deref());
+        answer.operator = is_operator.then(|| operator(&status, &config));
+        if !answer.record_answers {
+            return Ok(answer);
+        }
         let night = db.part(Reader::night).await.flatten();
         answer.counted_to = night.map(|night| night.to());
         answer.not_valid = db.part(|db| db.rejected(status.as_of_ms)).await;
@@ -55,7 +59,6 @@ impl Query {
         let every = CoverageFilter::default();
         let read = db.part(|_| self.coverage(By::Month, &every, MONTHS, None, budget));
         answer.read_by_month = read.await.and_then(|read| by_month(read.items));
-        answer.operator = is_operator.then(|| operator(&status, &config));
         Ok(answer)
     }
 }
@@ -104,6 +107,8 @@ fn of(
             None => meta.software.version.clone(),
         },
         public: meta.access_mode == AccessMode::Public,
+        // ClickHouse alone has the periods
+        record_answers: meta.collect.is_some(),
         names: Names::new(),
         // none came yet: that is 0 and not unknown
         events: status.stored.unwrap_or(0),

@@ -1,10 +1,13 @@
-//! The first connection of a command to an engine (docs/spec/cli.md#errors): how often it is tried, and what a person
-//! reads when no try got through.
+//! The first contact with an engine (docs/spec/cli.md#errors): how often it is tried, and what a person reads when no try
+//! got through. PostgreSQL is asked when a store opens, and ClickHouse by the first statement of the store: how an
+//! installation is can be told without it.
 
 use std::error::Error as StdError;
+use std::fmt;
 use std::io::{self, ErrorKind};
 use std::time::{Duration, Instant};
 
+use tokio::sync::OnceCell;
 use tokio_postgres::config::Host;
 
 use crate::problem::{clickhouse_answered, postgres_answered};
@@ -16,7 +19,7 @@ const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
 /// The tries themselves may take this long together: the name of a container that does not run takes the resolver 5 s,
 /// and another try is no news then.
 const TRYING: Duration = Duration::from_secs(4);
-/// The whole connect of a command that says how the installation is: a dead engine is its answer.
+/// The whole contact of a command that says how the installation is: a dead engine is its answer.
 pub(crate) const NOW: Duration = Duration::from_secs(3);
 /// Its waits: an engine that is up again at once is no dead one.
 const NOW_WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(1)];
@@ -26,15 +29,6 @@ const NOW_WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(1)
 /// hold the caller for good.
 pub(crate) const ANSWER: Duration = Duration::from_secs(30);
 
-/// Where an engine is and why it gave no connection.
-#[derive(Debug)]
-pub struct NoConnection {
-    /// As its URL gives it, with no user and no password.
-    pub address: String,
-    /// In words: `connection refused`.
-    pub cause: String,
-}
-
 /// An engine that took no connection in any try.
 #[derive(Debug)]
 pub struct Unreachable {
@@ -43,8 +37,109 @@ pub struct Unreachable {
     pub cause: String,
     pub tries: u32,
     pub after_s: u64,
-    /// What PostgreSQL did meanwhile, when the engine is ClickHouse.
-    pub postgres: Option<Result<(), NoConnection>>,
+}
+
+impl fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.address, self.cause)
+    }
+}
+
+impl StdError for Unreachable {}
+
+/// How long somebody waits for an engine that takes no connection.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Patience {
+    /// A person waits for the answer of a command, and a role starts.
+    Command,
+    /// `NOW`.
+    Now,
+    /// A check that says how an engine is now, or a caller with a loop of its own.
+    Once,
+}
+
+impl Patience {
+    fn tries(self) -> Tries {
+        Tries::with(match self {
+            Patience::Command => &WAITS,
+            Patience::Now => &NOW_WAITS,
+            Patience::Once => &[],
+        })
+    }
+
+    /// What `try_it` gives, tried again while `engine` at `address` takes no connection.
+    async fn first<T, F: Future<Output = Result<T, Error>>>(
+        self,
+        engine: Engine,
+        address: impl Fn() -> String,
+        mut try_it: impl FnMut() -> F,
+    ) -> Result<T, Error> {
+        let mut tries = self.tries();
+        let contact = async {
+            loop {
+                match try_it().await {
+                    Ok(made) => return Ok(made),
+                    Err(e) => tokio::time::sleep(tries.next(engine, &address, e)?).await,
+                }
+            }
+        };
+        if !matches!(self, Patience::Now) {
+            return contact.await;
+        }
+        let silent = |_| {
+            Err(Error::Unreachable(Box::new(Unreachable {
+                engine,
+                address: address(),
+                cause: TIMED_OUT.to_owned(),
+                tries: 1,
+                after_s: NOW.as_secs(),
+            })))
+        };
+        tokio::time::timeout(NOW, contact)
+            .await
+            .unwrap_or_else(silent)
+    }
+}
+
+/// The first contact of a store with ClickHouse: who sends the first statement makes it, and the others wait for it. One
+/// that fails is made again by the next statement.
+#[derive(Debug)]
+pub(crate) struct First {
+    address: String,
+    patience: Patience,
+    made: OnceCell<()>,
+}
+
+impl First {
+    pub(crate) fn new(address: String, patience: Patience) -> First {
+        First {
+            address,
+            patience,
+            made: OnceCell::new(),
+        }
+    }
+
+    /// An engine that took no connection is the `Unreachable` in a `Network`, which `Error::of_clickhouse` takes out.
+    pub(crate) async fn with(
+        &self,
+        ch: &clickhouse::Client,
+    ) -> Result<(), clickhouse::error::Error> {
+        // The client connects at the first request: this one fails at once on a wrong address, user or database.
+        let asks = || async {
+            let answer = tokio::time::timeout(ANSWER, crate::answers(ch)).await;
+            let silent = |_| crate::ch_error("connect")(clickhouse::error::Error::TimedOut);
+            answer.map_err(silent).flatten()
+        };
+        let address = || self.address.clone();
+        let contact = || self.patience.first(Engine::ClickHouse, address, asks);
+        let made = self.made.get_or_try_init(contact).await;
+        match made {
+            Ok(()) => Ok(()),
+            Err(Error::Unreachable(why)) => Err(clickhouse::error::Error::Network(why)),
+            Err(Error::ClickHouse { source, .. }) => Err(source),
+            Err(e) => Err(clickhouse::error::Error::Other(Box::new(e))),
+        }
+    }
 }
 
 /// The tries of one connect. It only decides, so a test needs no clock: the caller sleeps what `next` gives.
@@ -56,21 +151,6 @@ pub(crate) struct Tries {
 }
 
 impl Tries {
-    /// A command: a person waits for its answer.
-    pub(crate) fn patient() -> Tries {
-        Tries::with(&WAITS)
-    }
-
-    /// A command that has `NOW` for its connect.
-    pub(crate) fn quick() -> Tries {
-        Tries::with(&NOW_WAITS)
-    }
-
-    /// A check that says how an engine is now, or a caller with a loop of its own.
-    pub(crate) fn one() -> Tries {
-        Tries::with(&[])
-    }
-
     fn with(waits: &'static [Duration]) -> Tries {
         Tries {
             waits: waits.iter(),
@@ -107,20 +187,11 @@ impl Tries {
             cause,
             tries: self.made,
             after_s: self.waited.max(self.began.elapsed()).as_secs(),
-            postgres: None,
         })))
     }
 }
 
 const TIMED_OUT: &str = "timed out";
-
-/// Why there is no session, also when the engine refused it.
-pub(crate) fn why(e: &Error) -> String {
-    no_connection(e).unwrap_or_else(|| match e {
-        Error::Postgres { source, .. } => in_words(source),
-        _ => e.to_string(),
-    })
-}
 
 /// Why `e` is a connection that did not come about; `None` for an answer of an engine.
 fn no_connection(e: &Error) -> Option<String> {
@@ -183,40 +254,14 @@ fn of_kind(e: &io::Error) -> Option<&'static str> {
     }
 }
 
-/// One PostgreSQL connection, tried again as `tries` says.
+/// One PostgreSQL connection.
 pub(crate) async fn postgres(
     config: &tokio_postgres::Config,
-    mut tries: Tries,
+    patience: Patience,
 ) -> Result<(tokio_postgres::Client, crate::pg::Ended), Error> {
-    loop {
-        match crate::postgres_client(config).await {
-            Ok(opened) => return Ok(opened),
-            Err(e) => {
-                let wait = tries.next(Engine::Postgres, || postgres_address(config), e)?;
-                tokio::time::sleep(wait).await;
-            }
-        }
-    }
-}
-
-/// `postgres` within `NOW`.
-pub(crate) async fn postgres_now(
-    config: &tokio_postgres::Config,
-) -> Result<(tokio_postgres::Client, crate::pg::Ended), Error> {
-    let opened = tokio::time::timeout(NOW, postgres(config, Tries::quick())).await;
-    opened.unwrap_or_else(|_| Err(silent(Engine::Postgres, postgres_address(config))))
-}
-
-/// The error of an engine that gave no answer in `NOW`.
-pub(crate) fn silent(engine: Engine, address: String) -> Error {
-    Error::Unreachable(Box::new(Unreachable {
-        engine,
-        address,
-        cause: TIMED_OUT.to_owned(),
-        tries: 1,
-        after_s: NOW.as_secs(),
-        postgres: None,
-    }))
+    let address = || postgres_address(config);
+    let opens = || crate::postgres_client(config);
+    patience.first(Engine::Postgres, address, opens).await
 }
 
 /// `host:port` of each host of a libpq URL, or the folder of its socket.
@@ -262,7 +307,7 @@ mod tests {
     #[test]
     fn three_tries_in_six_seconds() {
         let at = || "http://clickhouse:8123".to_owned();
-        let mut tries = Tries::patient();
+        let mut tries = Patience::Command.tries();
         let mut next = |e| tries.next(Engine::ClickHouse, at, e);
         for wait in [2, 4] {
             let given = next(closed(ErrorKind::ConnectionRefused)).unwrap();
@@ -277,12 +322,12 @@ mod tests {
             end(next(closed(ErrorKind::ConnectionRefused))),
             (at(), refused.clone(), 3, 6)
         );
-        let mut one = Tries::one();
+        let mut one = Patience::Once.tries();
         assert_eq!(
             end(one.next(Engine::ClickHouse, at, closed(ErrorKind::ConnectionRefused))),
             (at(), refused, 1, 0)
         );
-        let mut silent = Tries::patient();
+        let mut silent = Patience::Command.tries();
         let e = Error::Timeout {
             at: "connect".into(),
             after_s: 30,
@@ -296,7 +341,9 @@ mod tests {
                 "Code: 81. DB::Exception: Database x does not exist. (UNKNOWN_DATABASE)".into(),
             ),
         };
-        let given = Tries::patient().next(Engine::ClickHouse, at, answer);
+        let given = Patience::Command
+            .tries()
+            .next(Engine::ClickHouse, at, answer);
         assert!(matches!(given, Err(Error::ClickHouse { .. })), "{given:?}");
     }
 

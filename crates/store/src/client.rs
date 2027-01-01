@@ -19,6 +19,8 @@ use prometheus_client::metrics::counter::Counter;
 use serde::Serialize;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use crate::reach::First;
+
 /// The waits between two tries of a statement that was refused: they double from the first to the second (start values).
 const AGAIN: (Duration, Duration) = (Duration::from_millis(100), Duration::from_secs(2));
 /// A wait is said in the log once it is this long, then at each `SAID_EVERY` (start values).
@@ -205,6 +207,8 @@ pub struct Client {
     /// read, for an insert that ClickHouse took runs to its end.
     is_read: bool,
     refusals: Refusals,
+    /// The first contact with the engine, which the first statement makes; `None`: no statement waits for one.
+    first: Option<Arc<First>>,
 }
 
 impl Client {
@@ -216,6 +220,21 @@ impl Client {
             patience: None,
             is_read: false,
             refusals: Refusals::default(),
+            first: None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn after(mut self, first: First) -> Client {
+        self.first = Some(Arc::new(first));
+        self
+    }
+
+    /// Once the engine has answered this client.
+    pub(crate) async fn reached(&self) -> Result<()> {
+        match &self.first {
+            Some(first) => Box::pin(first.with(&self.ch)).await,
+            None => Ok(()),
         }
     }
 
@@ -314,6 +333,7 @@ impl Client {
         mut send: impl FnMut() -> F,
     ) -> Result<(T, OwnedSemaphorePermit)> {
         let ends = self.patience.map(|most| Instant::now() + most);
+        self.reached().await?;
         let place = self.place().await?;
         let mut waiting = None;
         let mut refusal = None;

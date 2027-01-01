@@ -390,17 +390,9 @@ fn unreachable(u: &Unreachable) -> ProblemDoc {
         (1, s) => format!("{}, 1 try in {s} s.", u.cause),
         (n, s) => format!("{}, {n} tries in {s} s.", u.cause),
     };
-    match &u.postgres {
-        None => {}
-        Some(Ok(())) => {
-            detail.push_str("\nPostgreSQL answers: bigbrotr status shows the roles.");
-        }
-        Some(Err(no)) => {
-            detail.push_str(&format!(
-                "\nPostgreSQL at {} gives no connection either: {}.",
-                no.address, no.cause
-            ));
-        }
+    // A store asks PostgreSQL first, so it answers.
+    if u.engine == Engine::ClickHouse {
+        detail.push_str("\nPostgreSQL answers: bigbrotr installation says how it is.");
     }
     ProblemDoc {
         address: Some(u.address.clone()),
@@ -566,7 +558,6 @@ mod errors {
 
     use super::*;
     use crate::coordination::Coordination;
-    use crate::reach::NoConnection;
     use crate::testkit::TempDb;
 
     /// An error that ClickHouse answers the statement of the step `count` with.
@@ -584,16 +575,7 @@ mod errors {
             cause: "connection refused".into(),
             tries,
             after_s,
-            postgres: None,
         }))
-    }
-
-    fn with_postgres(answer: Result<(), NoConnection>) -> Error {
-        let mut e = unreachable(Engine::ClickHouse, 3, 6);
-        if let Error::Unreachable(u) = &mut e {
-            u.postgres = Some(answer);
-        }
-        e
     }
 
     // Property: each error of the store has the type, title, fix and exit code of this table, and the status of its
@@ -643,28 +625,8 @@ mod errors {
                 unreachable(Engine::ClickHouse, 3, 6),
                 ("store-unavailable", 503, 1),
                 "ClickHouse does not answer",
-                Some("connection refused, 3 tries in 6 s."),
-                &CLICKHOUSE,
-            ),
-            (
-                with_postgres(Ok(())),
-                ("store-unavailable", 503, 1),
-                "ClickHouse does not answer",
                 Some(
-                    "connection refused, 3 tries in 6 s.\nPostgreSQL answers: bigbrotr status shows the roles.",
-                ),
-                &CLICKHOUSE,
-            ),
-            (
-                with_postgres(Err(NoConnection {
-                    address: "postgres:5432".into(),
-                    cause: "name not found".into(),
-                })),
-                ("store-unavailable", 503, 1),
-                "ClickHouse does not answer",
-                Some(
-                    "connection refused, 3 tries in 6 s.\nPostgreSQL at postgres:5432 gives no connection either: \
-                     name not found.",
+                    "connection refused, 3 tries in 6 s.\nPostgreSQL answers: bigbrotr installation says how it is.",
                 ),
                 &CLICKHOUSE,
             ),

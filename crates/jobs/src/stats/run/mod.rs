@@ -200,9 +200,9 @@ pub(crate) fn open(
 
 pub(crate) fn failed(kind: &str) -> impl FnOnce(clickhouse::error::Error) -> Error {
     move |source| {
-        Error::Store(bigbrotr_store::Error::ClickHouse {
-            at: format!("run the job statement {kind}"),
+        Error::Store(bigbrotr_store::Error::of_clickhouse(
+            format!("run the job statement {kind}"),
             source,
-        })
+        ))
     }
 }

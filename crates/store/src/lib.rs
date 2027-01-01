@@ -55,7 +55,7 @@ use std::num::NonZeroU16;
 
 use bigbrotr_core::doc::Document;
 use client::{Client, Places};
-use reach::{NoConnection, Tries, Unreachable};
+use reach::{First, Patience, Unreachable};
 use url::ClickHouseUrl;
 
 pub use migrations::MigrateDoc;
@@ -270,7 +270,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Url { engine, reason } => write!(f, "the {engine} URL cannot be read: {reason}"),
-            Error::Unreachable(u) => write!(f, "{}: {}", u.address, u.cause),
+            Error::Unreachable(u) => u.fmt(f),
             Error::ClickHouse { at, source } => write!(f, "clickhouse: {at}: {source}"),
             Error::Postgres { at, source } => match source.as_db_error() {
                 Some(db) => write!(f, "postgres: {at}: {}", db.message()),
@@ -442,9 +442,25 @@ pub(crate) fn count(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
+impl Error {
+    /// What ClickHouse, or the client, said at the step `at`. An engine that took no connection is `Unreachable`, whichever
+    /// statement was the first to ask it.
+    pub fn of_clickhouse(at: String, source: clickhouse::error::Error) -> Error {
+        use clickhouse::error::Error::Network;
+        let source = match source {
+            Network(why) => match why.downcast::<Unreachable>() {
+                Ok(why) => return Error::Unreachable(why),
+                Err(why) => Network(why),
+            },
+            source => source,
+        };
+        Error::ClickHouse { at, source }
+    }
+}
+
 pub(crate) fn ch_error(at: impl Into<String>) -> impl FnOnce(clickhouse::error::Error) -> Error {
     let at = at.into();
-    move |source| Error::ClickHouse { at, source }
+    move |source| Error::of_clickhouse(at, source)
 }
 
 pub(crate) fn pg_error(at: impl Into<String>) -> impl FnOnce(tokio_postgres::Error) -> Error {
@@ -484,48 +500,25 @@ async fn answers(client: &clickhouse::Client) -> Result<(), Error> {
     }
 }
 
-/// The error `e` of ClickHouse with what PostgreSQL does now: `status` works without ClickHouse, so a person can go on.
-async fn beside(mut e: Error, pg: &tokio_postgres::Config) -> Error {
-    if let Error::Unreachable(u) = &mut e {
-        let answer = postgres_client(pg).await;
-        u.postgres = Some(answer.map(|_| ()).map_err(|e| NoConnection {
-            address: reach::postgres_address(pg),
-            cause: reach::why(&e),
-        }));
-    }
-    e
-}
-
 impl Store {
     /// `clickhouse_url`: `http://user:password@host:port/database`; `postgres_url`: a libpq URL. Both connect as the
-    /// admin user of the engine. An engine that takes no connection is tried 3 times in 6 s: this is the connect of a
-    /// command, for which a person waits.
+    /// admin user of the engine. This asks PostgreSQL, and the first statement asks ClickHouse: an engine that takes no
+    /// connection is tried 3 times in 6 s, as a person waits for a command.
     pub async fn connect(clickhouse_url: &str, postgres_url: &str) -> Result<Store, Error> {
         let (ch, pg) = parse_urls(clickhouse_url, postgres_url)?;
-        Store::reach(&ch, &pg, Tries::patient).await
+        Store::reach(&ch, &pg, Patience::Command).await
     }
 
     /// `connect` with one try: for a check of how the engines are now, and for a caller that tries again itself.
     pub async fn connect_once(clickhouse_url: &str, postgres_url: &str) -> Result<Store, Error> {
         let (ch, pg) = parse_urls(clickhouse_url, postgres_url)?;
-        Store::reach(&ch, &pg, Tries::one).await
+        Store::reach(&ch, &pg, Patience::Once).await
     }
 
-    /// `connect` within 3 s, for a command whose answer says that an engine is down.
+    /// `connect` with 3 s for each engine, for a command whose answer says that one is down.
     pub async fn connect_now(clickhouse_url: &str, postgres_url: &str) -> Result<Store, Error> {
         let (ch, pg) = parse_urls(clickhouse_url, postgres_url)?;
-        let ends = tokio::time::Instant::now() + reach::NOW;
-        let client = tokio::time::timeout_at(ends, reached(&ch, &pg, Tries::quick)).await;
-        let client =
-            client.unwrap_or_else(|_| Err(reach::silent(Engine::ClickHouse, ch.origin.clone())))?;
-        let shared = tokio::time::timeout_at(ends, pg::Shared::open(&pg, Tries::quick())).await;
-        let silent = |_| {
-            Err(reach::silent(
-                Engine::Postgres,
-                reach::postgres_address(&pg),
-            ))
-        };
-        Ok(Store::of(client, shared.unwrap_or_else(silent)?, &ch, &pg))
+        Store::reach(&ch, &pg, Patience::Now).await
     }
 
     /// `connect`, as the ClickHouse user `user` with `password` in place of the one of the URL: a role with a second
@@ -542,17 +535,24 @@ impl Store {
             password: password.to_owned(),
             ..ch
         };
-        Store::reach(&ch, &pg, Tries::patient).await
+        Store::reach(&ch, &pg, Patience::Command).await
     }
 
     async fn reach(
         ch: &ClickHouseUrl,
         pg: &tokio_postgres::Config,
-        tries: fn() -> Tries,
+        patience: Patience,
     ) -> Result<Store, Error> {
-        let client = reached(ch, pg, tries).await?;
-        let shared = pg::Shared::open(pg, tries()).await?;
-        Ok(Store::of(client, shared, ch, pg))
+        let shared = pg::Shared::open(pg, patience).await?;
+        let mut store = Store::of(clickhouse_client(ch), shared, ch, pg);
+        store.ch = store.ch.after(First::new(ch.origin.clone(), patience));
+        Ok(store)
+    }
+
+    /// This store once ClickHouse has answered it: for a caller that does something outside before its first statement.
+    pub async fn with_clickhouse(self) -> Result<Store, Error> {
+        self.ch.reached().await.map_err(ch_error("connect"))?;
+        Ok(self)
     }
 
     #[cfg(feature = "testkit")]
@@ -643,7 +643,7 @@ impl Store {
         ch: &ClickHouseUrl,
         pg: &tokio_postgres::Config,
     ) -> Result<Store, Error> {
-        let shared = pg::Shared::open(pg, Tries::one()).await?;
+        let shared = pg::Shared::open(pg, Patience::Once).await?;
         Ok(Store::of(client, shared, ch, pg))
     }
 
@@ -715,7 +715,7 @@ impl Store {
     }
 
     /// The database of the record.
-    async fn database(&self) -> Result<&str, Error> {
+    pub async fn database(&self) -> Result<&str, Error> {
         let asked = || async {
             let name = self.reading().query("SELECT currentDatabase()").fetch_one();
             name.await.map_err(ch_error("read the database name"))
@@ -839,28 +839,6 @@ pub fn engine_hosts(clickhouse_url: &str, postgres_url: &str) -> Result<Vec<Stri
         }
     }
     Ok(hosts)
-}
-
-/// The client of `ch` once ClickHouse has answered it. An error says too whether PostgreSQL, at `pg`, is down with it.
-async fn reached(
-    ch: &ClickHouseUrl,
-    pg: &tokio_postgres::Config,
-    tries: fn() -> Tries,
-) -> Result<clickhouse::Client, Error> {
-    let client = clickhouse_client(ch);
-    let mut asked = tries();
-    // The client connects at the first request: this one fails at once on a wrong address, user or database.
-    loop {
-        let answer = tokio::time::timeout(reach::ANSWER, answers(&client)).await;
-        let silent = |_| ch_error("connect")(clickhouse::error::Error::TimedOut);
-        let Err(e) = answer.map_err(silent).flatten() else {
-            return Ok(client);
-        };
-        match asked.next(Engine::ClickHouse, || ch.origin.clone(), e) {
-            Ok(wait) => tokio::time::sleep(wait).await,
-            Err(e) => return Err(beside(e, pg).await),
-        }
-    }
 }
 
 /// Whether the ClickHouse of `url` answers its user within `NOW`.

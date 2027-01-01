@@ -50,7 +50,7 @@ use crate::pg::rows::relay_status::{
 use crate::pg::rows::role_status::{self, Role, RoleStatus, Sessions, State};
 use crate::pg::rows::seen::{self, Seen};
 use crate::pg::{Again, Connection, Slot, relay_key};
-use crate::reach::{self, Tries};
+use crate::reach::{self, Patience};
 use crate::writer::{Lane, Lanes};
 use crate::{Error, pg, pg_error};
 
@@ -153,24 +153,22 @@ impl Coordination {
     /// `postgres_url`: a libpq URL, as for `Store::connect`, with its 3 tries in 6 s. No ClickHouse request: the
     /// connection is the only I/O.
     pub async fn connect(postgres_url: &str) -> Result<Coordination, Error> {
-        Coordination::reach(postgres_url, Tries::patient()).await
+        Coordination::reach(postgres_url, Patience::Command).await
     }
 
     /// `connect` within 3 s, for a command whose answer says that the engine is down.
     pub async fn connect_now(postgres_url: &str) -> Result<Coordination, Error> {
-        let config = crate::postgres_config(postgres_url)?;
-        let opened = reach::postgres_now(&config).await?;
-        Ok(Coordination::on(config, opened))
+        Coordination::reach(postgres_url, Patience::Now).await
     }
 
     /// `connect` with one try, as `Store::connect_once`.
     pub async fn connect_once(postgres_url: &str) -> Result<Coordination, Error> {
-        Coordination::reach(postgres_url, Tries::one()).await
+        Coordination::reach(postgres_url, Patience::Once).await
     }
 
-    async fn reach(postgres_url: &str, tries: Tries) -> Result<Coordination, Error> {
+    async fn reach(postgres_url: &str, patience: Patience) -> Result<Coordination, Error> {
         let config = crate::postgres_config(postgres_url)?;
-        let opened = reach::postgres(&config, tries).await?;
+        let opened = reach::postgres(&config, patience).await?;
         Ok(Coordination::on(config, opened))
     }
 

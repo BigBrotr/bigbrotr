@@ -259,7 +259,9 @@ fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result
             Err(no) => return Ok(Err(probe::failure_of(url, &no, false, &again))),
         };
         let budget = Coordination::connect(&pg).await.map_err(Fail::Store)?;
-        let store = Store::connect(&ch, &pg).await.map_err(Fail::Store)?;
+        // No relay is asked for a record that cannot take the answer.
+        let store = async { Store::connect(&ch, &pg).await?.with_clickhouse().await };
+        let store = store.await.map_err(Fail::Store)?;
         let store = store.ending_dropped_reads();
         let known = match known(&budget, url).await.map_err(Fail::Store)? {
             Ok(known) => known,

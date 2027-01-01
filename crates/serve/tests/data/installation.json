@@ -63,6 +63,7 @@
   "not_valid": null,
   "operator": null,
   "public": false,
+  "record_answers": true,
   "read_by_month": null,
   "reading": {
     "first": 1,
