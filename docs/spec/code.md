@@ -218,11 +218,12 @@ The tests read `cargo metadata` and the source files, and compare them with hand
 const ALLOWED: &[(&str, &[&str])] = &[
     ("bigbrotr-core",   &[]),
     ("bigbrotr-net",    &["bigbrotr-core"]),
+    ("bigbrotr-pages",  &["bigbrotr-core"]),
     ("bigbrotr-store",  &["bigbrotr-core"]),
     ("bigbrotr-query",  &["bigbrotr-core", "bigbrotr-store"]),
     ("bigbrotr-census", &["bigbrotr-core", "bigbrotr-net", "bigbrotr-store"]),
     ("bigbrotr-jobs",   &["bigbrotr-core", "bigbrotr-store"]),
-    ("bigbrotr-serve",  &["bigbrotr-core", "bigbrotr-net", "bigbrotr-query"]),
+    ("bigbrotr-serve",  &["bigbrotr-core", "bigbrotr-net", "bigbrotr-pages", "bigbrotr-query"]),
     ("bigbrotr-replay", &["bigbrotr-core"]),
     ("bigbrotr",        &["bigbrotr-core", "bigbrotr-net", "bigbrotr-store", "bigbrotr-query",
                           "bigbrotr-census", "bigbrotr-serve", "bigbrotr-jobs"]),

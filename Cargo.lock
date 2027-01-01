@@ -364,6 +364,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bigbrotr-pages"
+version = "0.1.0"
+dependencies = [
+ "bigbrotr-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bigbrotr-query"
 version = "0.1.0"
 dependencies = [
@@ -407,6 +416,7 @@ dependencies = [
  "axum",
  "bigbrotr-core",
  "bigbrotr-net",
+ "bigbrotr-pages",
  "bigbrotr-query",
  "bigbrotr-store",
  "blake3",

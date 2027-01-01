@@ -1,0 +1,623 @@
+//! A page: what it is called, and its parts in rows. It holds words that are ready to read, signs and links, and says
+//! nothing of tags, classes, columns or colours: those belong to `html` and `text`.
+
+use bigbrotr_core::num;
+use bigbrotr_core::time::Date;
+
+use crate::say::{self, Unit};
+use crate::to::To;
+
+pub struct Page {
+    pub to: To,
+    pub title: Line,
+    /// One line about the thing.
+    pub about: Line,
+    /// The time of what is shown, when it is not now: `30 Dec 2026`.
+    pub as_of: Option<String>,
+    /// One to three sections stand side by side; where there is no room, one after the other.
+    pub rows: Vec<Vec<Section>>,
+}
+
+pub struct Section {
+    /// Its address in the page and its option in the terminal.
+    pub id: &'static str,
+    /// Empty for what stands directly under the title.
+    pub name: String,
+    /// How many: `214`, `412 KB`.
+    pub count: String,
+    pub note: Line,
+    /// The list of the JSON with what stands here, as a file of its own: `relays`, `cited_by.kinds`. Empty for none.
+    pub list: &'static str,
+    /// The terminal prints it only when it is asked for by its id.
+    pub asked: bool,
+    pub parts: Vec<Part>,
+}
+
+impl Section {
+    /// What stands directly under the title.
+    pub fn first(parts: Vec<Part>) -> Section {
+        Section {
+            asked: false,
+            ..Section::new("", "", parts)
+        }
+    }
+
+    pub fn new(id: &'static str, name: impl Into<String>, parts: Vec<Part>) -> Section {
+        Section {
+            id,
+            name: name.into(),
+            count: String::new(),
+            note: Vec::new(),
+            list: "",
+            asked: true,
+            parts,
+        }
+    }
+
+    /// The section of a block that the answer can lack: `None` says "No data".
+    pub fn of<T>(
+        id: &'static str,
+        name: impl Into<String>,
+        list: &'static str,
+        block: Option<&T>,
+        parts: impl FnOnce(&T) -> Vec<Part>,
+    ) -> Section {
+        let parts = block.map_or_else(|| vec![Part::Line(vec![no_data()])], parts);
+        Section {
+            list: if block.is_some() { list } else { "" },
+            ..Section::new(id, name, parts)
+        }
+    }
+
+    pub fn count(self, n: u64) -> Section {
+        Section {
+            count: say::count(n),
+            ..self
+        }
+    }
+}
+
+pub enum Part {
+    Text(Text),
+    Where(Where),
+    Facts(Vec<Fact>),
+    Table(Table),
+    Chart(Series),
+    Layers(Layers),
+    Grid(Grid),
+    Thread(Vec<Post>),
+    Message(Message),
+    Line(Line),
+    /// A small head inside a section.
+    Title(&'static str),
+    /// Links to go on, under a part.
+    Ways(Line),
+    /// The views of a list, each with its number; the one without a link is shown.
+    Tabs(Vec<(Bit, u64)>),
+    Filter(Vec<Field>),
+    /// The large search, with what was asked.
+    Search(String),
+}
+
+/// A piece of a line. Its text can be a stranger's: the printers make it safe.
+#[derive(Clone, Debug)]
+pub struct Bit {
+    pub text: String,
+    pub look: Look,
+    pub to: Option<To>,
+}
+
+pub type Line = Vec<Bit>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Plain,
+    /// The number that a person comes for.
+    Strong,
+    Quiet,
+    /// An id, an address, a command.
+    Code,
+    /// A word that asks for care: "no answer", "to do".
+    Care,
+    Sign(Sign),
+}
+
+/// The state of an event on a relay, or of a relay. It is never shown without a word or a number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Sign {
+    /// Found; online.
+    Yes,
+    /// Id only, an older version; online, auth required.
+    Part,
+    /// No longer found.
+    Was,
+    Refuses,
+    /// Not found.
+    No,
+    NoAnswer,
+    /// Not checked; no data.
+    Unknown,
+}
+
+impl Bit {
+    fn new(text: impl Into<String>, look: Look) -> Bit {
+        Bit {
+            text: text.into(),
+            look,
+            to: None,
+        }
+    }
+
+    pub fn to(self, to: impl Into<To>) -> Bit {
+        Bit {
+            to: Some(to.into()),
+            ..self
+        }
+    }
+}
+
+pub fn text(text: impl Into<String>) -> Bit {
+    Bit::new(text, Look::Plain)
+}
+
+pub fn strong(text: impl Into<String>) -> Bit {
+    Bit::new(text, Look::Strong)
+}
+
+pub fn quiet(text: impl Into<String>) -> Bit {
+    Bit::new(text, Look::Quiet)
+}
+
+pub fn code(text: impl Into<String>) -> Bit {
+    Bit::new(text, Look::Code)
+}
+
+pub fn care(text: impl Into<String>) -> Bit {
+    Bit::new(text, Look::Care)
+}
+
+pub fn sign(sign: Sign, word: impl Into<String>) -> Bit {
+    Bit::new(word, Look::Sign(sign))
+}
+
+pub fn no_data() -> Bit {
+    sign(Sign::Unknown, "No data")
+}
+
+/// The text alone, for a title of a window or a description.
+pub fn words(line: &Line) -> String {
+    line.iter().map(|bit| bit.text.as_str()).collect()
+}
+
+pub enum Text {
+    /// What an author wrote to be read.
+    Prose(String),
+    /// JSON, encrypted text, a command.
+    Code(String),
+}
+
+/// Where something is: how many relays are in each state, and each relay at its own place.
+pub struct Where {
+    /// One for each relay, always in the same order.
+    pub relays: Vec<Sign>,
+    /// The states in their order, each with its word and the list of its relays.
+    pub key: Vec<(Sign, &'static str, Option<To>)>,
+    /// It stands beside something else that comes first.
+    pub small: bool,
+}
+
+impl Where {
+    /// The states that a relay is in, and how many are; the first one of the key stands there also with zero.
+    pub fn counted(&self) -> impl Iterator<Item = (Bit, String)> {
+        let many = |sign| self.relays.iter().filter(|s| **s == sign).count();
+        let rows = self.key.iter().enumerate().map(move |(i, (s, word, to))| {
+            let (n, mut bit) = (many(*s), sign(*s, *word));
+            bit.to.clone_from(to);
+            (i == 0 || n > 0).then(|| (bit, say::count(whole(n))))
+        });
+        rows.flatten()
+    }
+}
+
+pub struct Fact {
+    pub name: &'static str,
+    pub value: Cell,
+    /// What belongs to the value and is not it.
+    pub more: Line,
+}
+
+impl Fact {
+    pub fn new(name: &'static str, value: impl Into<Cell>) -> Fact {
+        Fact {
+            name,
+            value: value.into(),
+            more: Vec::new(),
+        }
+    }
+
+    pub fn more(self, more: impl Into<Line>) -> Fact {
+        Fact {
+            more: more.into(),
+            ..self
+        }
+    }
+}
+
+impl From<Bit> for Line {
+    fn from(bit: Bit) -> Line {
+        vec![bit]
+    }
+}
+
+pub struct Table {
+    pub columns: Vec<Column>,
+    pub rows: Vec<Vec<Cell>>,
+    pub pages: Option<Pages>,
+}
+
+/// Which rows of a longer list stand here.
+pub struct Pages {
+    /// The number of the first row, from 1.
+    pub first: u64,
+    pub total: u64,
+    pub next: Option<To>,
+}
+
+pub struct Column {
+    /// With a link when the list can be ordered by it, or when it is a thing itself.
+    pub name: Bit,
+    pub role: Role,
+    pub right: bool,
+    pub order: Option<Order>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Order {
+    Up,
+    Down,
+}
+
+/// What a column is for. It decides how it stands on a wide page, on a phone and in a terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// What the row is about.
+    Name,
+    /// The same, when it is a text of any length.
+    Words,
+    /// What a person looks for beside the name.
+    Main,
+    Side,
+    /// A text that says itself what it is.
+    Text,
+    /// Goes first when there is no room.
+    Less,
+    /// `Cell::Bar`
+    Bar,
+    /// `Cell::Signs`
+    Days,
+    /// `Cell::Series`
+    Time,
+    /// `Cell::Fold`
+    Fold,
+}
+
+pub enum Cell {
+    Line(Line),
+    /// A part of the widest bar of the column, 0 to 1.
+    Bar(f64),
+    /// One sign for each day.
+    Signs(Vec<Sign>),
+    Series(Series),
+    /// One step away: a word that opens, and the lines behind it.
+    Fold(&'static str, Vec<Line>),
+}
+
+impl From<Line> for Cell {
+    fn from(line: Line) -> Cell {
+        Cell::Line(line)
+    }
+}
+
+impl From<Bit> for Cell {
+    fn from(bit: Bit) -> Cell {
+        Cell::Line(vec![bit])
+    }
+}
+
+impl From<String> for Cell {
+    fn from(words: String) -> Cell {
+        let line = if words.is_empty() {
+            vec![]
+        } else {
+            vec![text(words)]
+        };
+        Cell::Line(line)
+    }
+}
+
+impl From<&str> for Cell {
+    fn from(words: &str) -> Cell {
+        words.to_owned().into()
+    }
+}
+
+impl Cell {
+    fn is_empty(&self) -> bool {
+        match self {
+            Cell::Line(line) => line.is_empty(),
+            Cell::Signs(signs) => signs.is_empty(),
+            Cell::Fold(_, lines) => lines.is_empty(),
+            Cell::Bar(_) | Cell::Series(_) => false,
+        }
+    }
+}
+
+impl Column {
+    pub fn new(name: impl Into<String>, role: Role) -> Column {
+        Column {
+            name: text(name),
+            role,
+            right: false,
+            order: None,
+        }
+    }
+
+    /// Of numbers: they stand at the right.
+    pub fn number(name: impl Into<String>, role: Role) -> Column {
+        Column {
+            right: true,
+            ..Column::new(name, role)
+        }
+    }
+
+    pub fn ordered(self, order: Order) -> Column {
+        Column {
+            order: Some(order),
+            ..self
+        }
+    }
+}
+
+impl Table {
+    /// A column that says nothing in any row is left out.
+    pub fn new(columns: Vec<Column>, rows: Vec<Vec<Cell>>) -> Table {
+        let says = |i: usize| rows.iter().any(|r| r.get(i).is_some_and(|c| !c.is_empty()));
+        let keep: Vec<bool> = (0..columns.len()).map(says).collect();
+        fn kept<T>(items: Vec<T>, keep: &[bool]) -> Vec<T> {
+            let pairs = items.into_iter().zip(keep);
+            pairs
+                .filter_map(|(item, keep)| keep.then_some(item))
+                .collect()
+        }
+        Table {
+            columns: kept(columns, &keep),
+            rows: rows.into_iter().map(|row| kept(row, &keep)).collect(),
+            pages: None,
+        }
+    }
+
+    /// Parts of a whole, each with its number, its share and a bar. The share is counted here, from the number.
+    pub fn shares(names: [&str; 2], parts: Vec<(Bit, u64)>, whole: u64) -> Table {
+        let most = parts.iter().map(|(_, n)| *n).max().unwrap_or(0).max(1);
+        let ratio = |n: u64, of: u64| num::float(n) / num::float(of.max(1));
+        let row = |(name, n): (Bit, u64)| {
+            vec![
+                name.into(),
+                say::count(n).into(),
+                say::share(ratio(n, whole)).into(),
+                Cell::Bar(ratio(n, most)),
+            ]
+        };
+        let [name, number] = names;
+        let columns = vec![
+            Column::new(name, Role::Words),
+            Column::number(number, Role::Side),
+            Column::number("Share", Role::Main),
+            Column::new("", Role::Bar),
+        ];
+        Table::new(columns, parts.into_iter().map(row).collect())
+    }
+
+    /// Several counts on the same time: each with its value now, its change, its first value and its course.
+    pub fn over_time(first: &str, rows: Vec<(Line, String, String, Series)>) -> Table {
+        let row = |(name, now, change, series): (Line, String, String, Series)| {
+            let known = series.values.iter().enumerate();
+            let first = known.into_iter().find_map(|(i, v)| v.map(|v| (i, v)));
+            let first = first.map_or(vec![], |(i, v)| {
+                let at = quiet(format!(" {}", series.at(i)));
+                vec![text(say::amount(v, series.unit)), at]
+            });
+            vec![
+                name.into(),
+                now.into(),
+                change.into(),
+                first.into(),
+                Cell::Series(series),
+            ]
+        };
+        let columns = vec![
+            Column::new(first, Role::Name),
+            Column::number("Now", Role::Main),
+            Column::number("Change", Role::Less),
+            Column::number("First", Role::Less),
+            Column::new("", Role::Time),
+        ];
+        Table::new(columns, rows.into_iter().map(row).collect())
+    }
+
+    /// For a list that goes on before or behind these rows.
+    pub fn pages(self, first: u64, total: u64, next: Option<To>) -> Table {
+        let is_whole = first == 1 && whole(self.rows.len()) >= total;
+        let pages = (!is_whole).then_some(Pages { first, total, next });
+        Table { pages, ..self }
+    }
+}
+
+/// One count over time. `None` is a time without data: a gap, never a zero.
+#[derive(Clone)]
+pub struct Series {
+    pub start: Date,
+    pub step: Step,
+    pub values: Vec<Option<f64>>,
+    pub unit: Unit,
+    /// A share or an average has no area: it is a line.
+    pub line: bool,
+    /// The last step is not over.
+    pub open: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Day,
+    Month,
+}
+
+impl Series {
+    pub fn most(&self) -> f64 {
+        self.values.iter().flatten().fold(0.0, |a, b| a.max(*b))
+    }
+
+    /// The words of the axis, each with the step at which it stands.
+    pub fn axis(&self) -> Vec<(usize, String)> {
+        axis(self.start, self.step, self.values.len())
+    }
+
+    /// The name of one step: `Nov 2026`, `14 Nov 2026`.
+    pub fn at(&self, i: usize) -> String {
+        match self.step {
+            Step::Day => say::day(nth(self.start, self.step, i)),
+            Step::Month => say::month(nth(self.start, self.step, i)),
+        }
+    }
+}
+
+fn nth(start: Date, step: Step, i: usize) -> Date {
+    match step {
+        Step::Day => Date::from_days(start.days() + i64::try_from(i).unwrap_or(0)),
+        Step::Month => (0..i).fold(start.month_start(), |date, _| date.next_month()),
+    }
+}
+
+/// Years for more than two years of months, each third month for fewer; for days about six dates.
+fn axis(start: Date, step: Step, len: usize) -> Vec<(usize, String)> {
+    let dates = (0..len).map(|i| (i, nth(start, step, i)));
+    let short = |words: String| {
+        words
+            .rsplit_once(' ')
+            .map_or(String::new(), |w| w.0.to_owned())
+    };
+    match step {
+        Step::Month if len > 24 => {
+            let first = dates.filter(|(i, date)| *i == 0 || date.ymd().1 == 1);
+            let mut years: Vec<_> = first.map(|(i, d)| (i, d.ymd().0.to_string())).collect();
+            // a first year with a few months has no room for its name
+            if years.get(1).is_some_and(|(i, _)| *i < 6) {
+                years.remove(0);
+            }
+            years
+        }
+        Step::Month => dates.step_by(3).map(|(i, d)| (i, say::month(d))).collect(),
+        Step::Day => {
+            let every = len.div_ceil(6).max(1);
+            let dates = dates.step_by(every);
+            dates.map(|(i, d)| (i, short(say::day(d)))).collect()
+        }
+    }
+}
+
+/// How the parts of a whole moved. Each step has one value for each name; `None` is a time without data.
+pub struct Layers {
+    pub start: Date,
+    pub step: Step,
+    pub names: Vec<&'static str>,
+    pub values: Vec<Option<Vec<f64>>>,
+}
+
+impl Layers {
+    /// The share of each part, for the steps with data.
+    pub fn shares(&self) -> Vec<Option<Vec<f64>>> {
+        let share = |values: &Vec<f64>| {
+            let whole: f64 = values.iter().sum();
+            values
+                .iter()
+                .map(|v| v / whole.max(f64::MIN_POSITIVE))
+                .collect()
+        };
+        self.values.iter().map(|v| v.as_ref().map(share)).collect()
+    }
+
+    pub fn axis(&self) -> Vec<(usize, String)> {
+        axis(self.start, self.step, self.values.len())
+    }
+}
+
+/// Two things against each other, where the pattern is the answer.
+pub struct Grid {
+    pub columns: Vec<String>,
+    /// The name of each row and its cells.
+    pub rows: Vec<(String, Vec<Dot>)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Dot {
+    Amount(f64),
+    NoData,
+    /// Nothing can stand there: a relay against itself, a month that did not come yet.
+    Nothing,
+}
+
+impl Grid {
+    /// 0 for nothing, then four steps up to the largest amount.
+    pub fn step(&self, amount: f64) -> u8 {
+        let dots = self.rows.iter().flat_map(|(_, dots)| dots);
+        let most = dots.fold(0.0, |most: f64, dot| match dot {
+            Dot::Amount(amount) => most.max(*amount),
+            Dot::NoData | Dot::Nothing => most,
+        });
+        let quarter = most / 4.0;
+        (0..4)
+            .filter(|i| amount > f64::from(*i) * quarter)
+            .count()
+            .try_into()
+            .unwrap_or(4)
+    }
+}
+
+/// An event of a thread.
+pub struct Post {
+    pub depth: usize,
+    /// Who and when.
+    pub by: Line,
+    pub text: Line,
+    /// The event of this page.
+    pub here: bool,
+}
+
+pub struct Message {
+    pub title: String,
+    pub text: Line,
+    pub ways: Vec<Line>,
+    /// A failure of ours.
+    pub failed: bool,
+}
+
+pub struct Field {
+    pub label: &'static str,
+    /// Its name in the address.
+    pub name: &'static str,
+    /// It stands behind "All filters" where there is little room.
+    pub less: bool,
+    pub input: Input,
+}
+
+pub enum Input {
+    Words(String),
+    /// Value and label of each, and which one is chosen.
+    Choice(Vec<(String, String)>, usize),
+    /// Several lines: SQL.
+    Long(String),
+}
+
+pub(crate) fn whole(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}

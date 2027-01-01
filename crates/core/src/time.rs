@@ -369,6 +369,11 @@ impl Date {
         Date::new(number(y)?, number(m)?, 1)
     }
 
+    /// Year, month from 1, day from 1.
+    pub fn ymd(self) -> (i32, u32, u32) {
+        (self.year, self.month, self.day)
+    }
+
     pub fn days_ago(self, n: u32) -> Date {
         Date::from_days(self.days() - i64::from(n))
     }
