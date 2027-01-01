@@ -28,7 +28,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::doc::Network;
 use bigbrotr_core::named::named;
 use bigbrotr_core::permit::Permit;
-use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, EventId, Kind, Level, Method, PubKey, RelayId};
 use serde::de::IntoDeserializer;
@@ -82,8 +81,6 @@ use crate::{Error, ch_error, count, pg, pg_error};
 const COMMIT_WINDOW: usize = 100;
 /// The addresses that a writer remembers to have given to `named_url`: about 100 bytes each.
 const NAMES_KNOWN: usize = 200_000;
-/// The addresses that one statement adds: an event gives some more at most.
-const NAMES_PART: usize = 10_000;
 const COMMIT_FACTOR: u32 = 3;
 const COMMIT_FLOOR: Duration = Duration::from_secs(5);
 const COMMIT_CEILING: Duration = Duration::from_secs(60);
@@ -728,6 +725,8 @@ struct Written {
     /// read could find the rows that the engine took anyway (docs/spec/data.md#writer-stopped).
     found: Found,
     asked: bool,
+    /// The names of the epoch went to `named_url`: another attempt would add those that the first one left out.
+    named: bool,
 }
 
 impl Written {
@@ -746,6 +745,7 @@ impl Written {
             locators: Duration::ZERO,
             found: Found::new(),
             asked: false,
+            named: false,
         }
     }
 
@@ -1379,8 +1379,9 @@ impl Writer {
         );
         w.step("by_arrival", by_arrival.await)?;
         // Before the bodies: an event that is stored is never new again, and with it would go the relays that it names.
-        if !w.has("events") {
+        if !w.has("events") && !w.named {
             self.add_names(epoch, &w.found).await?;
+            w.named = true;
         }
         let events = maybe(
             !w.has("events"),
@@ -1614,41 +1615,31 @@ impl Writer {
             .await
     }
 
-    /// The relays that the new bodies name (`core::named`), into the addresses that wait for a first look, in parts: an
-    /// epoch can name many more than its memory has room for.
+    /// The relays that the new bodies name (`core::named`), into the addresses that wait for a first look: no more than
+    /// `named_url::AT_ONCE`, as live waits for it.
     async fn add_names(&self, epoch: &Epoch, found: &Found) -> Result<(), Error> {
         let at = self.inputs.clock.now_ms();
         let at = UNIX_EPOCH + Duration::from_millis(u64::try_from(at).unwrap_or(0));
         let mut seen = self.named.lock().await;
-        let mut new: BTreeMap<RelayUrl, named_url::New> = BTreeMap::new();
+        let mut first = named_url::First::default();
         for b in epoch.written(found).map(|b| &b.row) {
             for (url, named_in) in named(Kind(b.kind), &b.tags, &b.content) {
                 if !seen.contains(url.as_str()) {
-                    new.entry(url.clone()).or_insert(named_url::New {
+                    first.push(named_url::New {
                         url,
                         named_in,
                         named_by: Some(b.id),
                     });
                 }
             }
-            if new.len() >= NAMES_PART {
-                self.add_part(&mut seen, std::mem::take(&mut new), at)
-                    .await?;
-            }
         }
-        self.add_part(&mut seen, new, at).await
-    }
-
-    async fn add_part(
-        &self,
-        seen: &mut HashSet<String>,
-        new: BTreeMap<RelayUrl, named_url::New>,
-        at: SystemTime,
-    ) -> Result<(), Error> {
-        if new.is_empty() {
-            return Ok(());
+        let (rows, left) = first.into_names();
+        if left > 0 {
+            tracing::info!(
+                names = left,
+                "the new events name more addresses than one epoch adds: the last ones of the largest domains are left out"
+            );
         }
-        let rows: Vec<named_url::New> = new.into_values().collect();
         let mut pg = self.pg.lock().await;
         named_url::add(pg.client().await?, &rows, at).await?;
         if seen.len() > NAMES_KNOWN {

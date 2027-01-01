@@ -9,7 +9,8 @@
 //! Each transaction here writes `named_url` first and `door` after it: in one order, so none waits for another that waits
 //! for it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
 use std::time::SystemTime;
 
 use bigbrotr_core::named::NamedIn;
@@ -23,6 +24,8 @@ use crate::{Error, pg_error};
 /// The names that the table keeps, on every installation: about 70 MB. A read that puts all of them in order takes 0.4 s
 /// (measured with half of them in one domain, and each other one in a domain of its own).
 pub const ROOM: u32 = 200_000;
+/// The names that one epoch adds at most: as many as one making of room frees, so no epoch makes room twice.
+pub const AT_ONCE: usize = 20_000;
 /// The first key of the lock of a statement that writes many names, "bbnm".
 const MANY_LOCK: i32 = 0x6262_6e6d;
 
@@ -33,6 +36,54 @@ pub struct New {
     pub named_in: NamedIn,
     /// The event; `None`: a person or a list.
     pub named_by: Option<[u8; 32]>,
+}
+
+/// The first `AT_ONCE` of many names, by turns of their domains, in the memory of those alone: whoever names a hundred
+/// thousand addresses of one domain takes no place of another domain.
+#[derive(Default)]
+pub struct First {
+    /// By turn, then by the order in which they came.
+    names: BTreeMap<(u32, u64), New>,
+    urls: HashSet<RelayUrl>,
+    /// The turns that each domain had. A name that is refused had none, so this does not grow with the flood.
+    turns: HashMap<String, u32>,
+    /// The hashes of the names that are left out.
+    left: HashSet<u64>,
+    hasher: RandomState,
+    came: u64,
+}
+
+impl First {
+    pub fn push(&mut self, name: New) {
+        if self.urls.contains(&name.url) {
+            return;
+        }
+        let turn = self.turns.get(domain(&name.url)).copied().unwrap_or(0);
+        let is_full = self.names.len() >= AT_ONCE;
+        // The last turn only comes down, so what is left out once stays out.
+        if is_full
+            && self
+                .names
+                .last_key_value()
+                .is_some_and(|(last, _)| last.0 <= turn)
+        {
+            self.left.insert(self.hasher.hash_one(&name.url));
+            return;
+        }
+        self.turns.insert(domain(&name.url).to_owned(), turn + 1);
+        self.urls.insert(name.url.clone());
+        self.names.insert((turn, self.came), name);
+        self.came += 1;
+        if is_full && let Some((_, last)) = self.names.pop_last() {
+            self.urls.remove(&last.url);
+            self.left.insert(self.hasher.hash_one(&last.url));
+        }
+    }
+
+    /// The names, and how many are left out.
+    pub fn into_names(self) -> (Vec<New>, usize) {
+        (self.names.into_values().collect(), self.left.len())
+    }
 }
 
 /// An address whose turn can come: its own wait and that of its door are over.

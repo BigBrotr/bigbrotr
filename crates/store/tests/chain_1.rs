@@ -8,16 +8,18 @@ mod chain_common;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::admit;
 use bigbrotr_core::{Access, Event, Kind, KindPolicy, Level, Method, Received, RelayId};
 use bigbrotr_replay::cases::Cases;
-use bigbrotr_replay::fixtures::synthetic;
+use bigbrotr_replay::fixtures::{keys, signed, synthetic};
 use bigbrotr_store::chain::Item;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
+use bigbrotr_store::pg::rows::named_url;
 use bigbrotr_store::testkit::{self, INSERT_INTO, TempDb};
 use bigbrotr_store::writer::Ack;
 use sha2::{Digest, Sha256};
@@ -221,6 +223,66 @@ async fn ack_line_follows_the_transaction() {
         let ack = w.commit(&epoch).await.unwrap();
         t.eq(log::take_acknowledged(), [ack_line(&db, &ack).await]);
     }
+}
+
+// Property: an epoch whose events name 200,000 addresses of one domain, before 20 relay lists that name 2,000 relays in domains
+// of their own, adds 20,000 names to a full table, all of the lists among them, makes room once, and says once how many it
+// left out. Another attempt of it adds no more. Source of truth: the names of the test.
+#[tokio::test]
+async fn an_epoch_full_of_names_holds_nothing_up() {
+    let db = TempDb::new().await;
+    let full = "INSERT INTO named_url (url, host, port, domain, network, named_at, named_in, next_at) \
+         SELECT 'wss://h' || i || '.flood.example', 'h' || i || '.flood.example', 443, 'flood.example', 'clearnet', \
+           now(), 'tag', now() FROM generate_series(1, $1) i";
+    let room = i64::from(named_url::ROOM);
+    let pg = db.postgres();
+    pg.execute(full, &[&i32::try_from(room).unwrap()])
+        .await
+        .unwrap();
+    let relays = relays(&db, 1).await;
+    let list = |nth: u64, urls: Vec<String>| {
+        let tags = urls.into_iter().map(|url| vec!["r".to_owned(), url]);
+        signed(
+            &keys()[0],
+            1_796_774_400 + nth,
+            Kind(10_002),
+            tags.collect(),
+            String::new(),
+        )
+    };
+    let hundred = |nth: u64| nth * 100..(nth + 1) * 100;
+    let invented = (0..1_000).map(|nth| {
+        let urls = hundred(nth).map(|i| format!("wss://n{i}.invented.example/{i}"));
+        list(nth, urls.collect())
+    });
+    let honest = (1_000..1_020).map(|nth| {
+        let urls = hundred(nth).map(|i| format!("wss://relay.honest{i}.example"));
+        list(nth, urls.collect())
+    });
+    let events: Vec<_> = invented.chain(honest).collect();
+    let epoch = walk(1, &events, &relays, 1_000);
+    let mut w = db.writer().await;
+    refuse(&db, "events").await;
+    log::take();
+
+    let began = Instant::now();
+    assert!(w.commit(&epoch).await.is_err());
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    allow(&db, "events").await;
+    w.commit(&epoch).await.unwrap();
+
+    let lines = log::take();
+    let said = |what: &str| -> Vec<Option<u64>> {
+        let lines = lines.iter().filter(|l| l.msg.contains(what));
+        lines.map(|l| l.fields["names"]).collect()
+    };
+    assert_eq!(said("more addresses than one epoch adds"), [Some(182_000)]);
+    assert_eq!(said("than there is room"), [Some(40_000)]);
+    let names = "SELECT count(*) FROM named_url";
+    assert_eq!(pg_count(&db, names).await, room - room / 10);
+    let honest = format!("{names} WHERE domain ~ '^honest'");
+    assert_eq!(pg_count(&db, &honest).await, 2_000);
 }
 
 // Property: the inserts of one commit run in the order of the chain: hosts and relays, then by_arrival, then one insert
