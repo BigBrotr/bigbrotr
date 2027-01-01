@@ -1,5 +1,5 @@
-//! Acts A and B: a pubkey, an event or an import leaves the record. Nothing remembers how far an act came: each step asks
-//! the record what is left, so a kill costs the step that ran, and every step can be done twice.
+//! Acts A and B: a pubkey, an event, an import or the copies of lost events leave the record. Nothing remembers how far an
+//! act came: each step asks the record what is left, so a kill costs the step that ran, and every step can be done twice.
 //!
 //! The copies of an event go before the event, as only it names them, and a row of an index goes after it: two events can
 //! give one row, for an index holds the start of an id, so a row goes only when no event gives it any more.
@@ -18,12 +18,12 @@ use crate::dedupe::fallback::{self, Key as EventKey};
 use crate::locator::{Locator, short_key};
 use crate::lookup::LookupError;
 use crate::migrations::Target;
-use crate::ops::bulk;
+use crate::ops::{bulk, repair};
 use crate::pg::Again;
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::{collect_start, job, removal};
-use crate::save;
+use crate::save::{self, Month};
 use crate::upkeep::fit::{INDEXES, delete, first};
 use crate::upkeep::{Turn, Waits};
 use crate::writer::{Lane, Runs};
@@ -117,6 +117,7 @@ fn of_events(what: &What) -> String {
                 "(created_at, id) IN (SELECT created_at, id FROM undone_events WHERE import_id = {run})"
             )
         }
+        What::Lost(_) => "false".to_owned(),
     }
 }
 
@@ -206,7 +207,7 @@ pub(super) async fn take(store: &Store, removal: &Removal) -> Result<Turn, Error
             "(first.pubkey8 = unhex('{}') OR (created_at, id) IN (SELECT created_at, id FROM tray_events WHERE {events}))",
             hex::encode(pubkey8(&pubkey.0))
         ),
-        What::Import(_) => return Ok(Turn::Done),
+        What::Import(_) | What::Lost(_) => return Ok(Turn::Done),
     };
     if clear(store, "tray_copy_changes", &copies).await? {
         return Ok(Turn::More);
@@ -333,6 +334,7 @@ fn of_index(
                 ),
             )
         }
+        What::Lost(_) => ("false".to_owned(), "false".to_owned()),
     }
 }
 
@@ -399,8 +401,61 @@ pub(super) async fn undo(store: &Store, removal: &Removal, run: NonZeroU16) -> R
     end(store, removal).await
 }
 
-/// Who can still call an event known by a copy that the import had: an import that runs under a number from before, and a
-/// process of collect that began before, with what it left open.
+/// The copies of a month whose event the engine lost, once nobody writes such a copy from its memory any more. An event comes into
+/// the record before its copies, so none goes of an event that is on its way. In the tray they stay: what brings them back from
+/// there begins each removal again. And none goes while the month waits for its mend, which brings events back and not their
+/// copies.
+pub(super) async fn take_lone(store: &Store, removal: &Removal, month: u32) -> Result<Turn, Error> {
+    let of = Month {
+        table: "events",
+        partition: month,
+    };
+    if repair::lost_months(store).await?.contains(&of) {
+        return Ok(Turn::Waits(Waits::Mend));
+    }
+    if removal.deletes_at.is_none() {
+        if let Some(waits) = is_known(store, removal).await? {
+            return Ok(Turn::Waits(waits));
+        }
+        let (id, now) = (removal.id, clock::now());
+        store
+            .postgres_run(Again::Always, |pg| removal::takes(pg, id, now))
+            .await?;
+        return Ok(Turn::More);
+    }
+    let month = month.to_string();
+    let here = format!("_partition_id = '{month}'");
+    let slice = Slice::for_rows(rows_of(store, "events", &here).await?);
+    for n in 0..slice.of {
+        let part = slice.part(n, "id");
+        let lone = format!(
+            "{part} AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {here} AND {part})"
+        );
+        let here = format!("{here} AND {lone}");
+        if first(store, "copy_changes", &here).await?.is_some() {
+            take_copies(store, removal.rules, &month, &lone).await?;
+        }
+    }
+    let sql = format!(
+        "SELECT count(), uniqExact(id) FROM removed_copies FINAL WHERE {here} AND removal = {}",
+        removal.rules
+    );
+    let went = store.clickhouse().query(&sql).fetch_one().await;
+    let (copies, events): (u64, u64) = went.map_err(ch_error("count the copies of lost events"))?;
+    if copies > 0 {
+        tracing::warn!(
+            month,
+            events,
+            copies,
+            "the copies of lost events are out: history asks the relays for these events again"
+        );
+    }
+    on_disk(store).await?;
+    end(store, removal).await
+}
+
+/// Who can still call an event known by a copy that goes: an import that runs under a number from before, and a process of
+/// collect that began before, with what it left open.
 async fn is_known(store: &Store, removal: &Removal) -> Result<Option<Waits>, Error> {
     let before = |pg| open_epoch::writers_to(pg, removal.epoch);
     let mut imports = 0;
@@ -609,6 +664,7 @@ pub(super) async fn in_tray(store: &Store, done: Vec<Removal>) -> Result<Vec<Rem
         What::Pubkey(pubkey) => starts.contains(&pubkey8(&pubkey.0)),
         What::Event(key) => events.contains(&key.id.0),
         What::Import(run) => imports.contains(&run.get()),
+        What::Lost(_) => false,
     };
     Ok(done.into_iter().filter(is_there).collect())
 }

@@ -20,7 +20,8 @@ use crate::pg::rows::{keep_rule, removal};
 use crate::upkeep::Turn;
 use crate::upkeep::fit::Misfit;
 use crate::{Error, Store, ch_error, pg_error};
-pub use lost::{NotRead, not_read};
+pub(crate) use lost::{COLLECT_STARTS, collect_starts, events_lost};
+pub use lost::{NotRead, lone_copies_go, not_read};
 pub use remove::{Plan, find, import_name, plan};
 pub use tables::take_out;
 pub(crate) use tables::{indexes_again, lists_again, made_again};
@@ -93,6 +94,8 @@ pub(crate) async fn in_force(pg: &Client) -> Result<(Rule, i64), Error> {
             What::Event(key) => removed.events.insert(key.id),
             // Its writer asks for itself (`removal::is_undone`).
             What::Import(_) => false,
+            // A relay may give it again.
+            What::Lost(_) => false,
         };
     }
     let rule = Rule::new(&keep, floor, text_floor, removed).map_err(|e| Error::KeepRule {
@@ -199,6 +202,7 @@ async fn remove(store: &Store, removal: &Removal) -> Result<Turn, Error> {
     match removal.what {
         What::Pubkey(_) | What::Event(_) => remove::take(store, removal).await,
         What::Import(run) => remove::undo(store, removal, run).await,
+        What::Lost(month) => remove::take_lone(store, removal, month).await,
     }
 }
 

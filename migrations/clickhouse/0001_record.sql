@@ -208,16 +208,17 @@ ORDER BY (relay_url_id, started_at, looks_at)
 SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- Where the record lost what it had: a reading that ended in [ended_from, ended_to) says nothing of these times and kinds.
--- The plan of reading, what was read of a month and the state of a copy all obey it, so history reads there again.
+-- The plan of reading, what was read of a month and the state of a copy all obey it, so history reads there again. The newest
+-- row of a loss stands.
 CREATE TABLE IF NOT EXISTS not_read (
   created_from UInt64 CODEC(ZSTD(1)),      -- created_at, [created_from, created_to)
   created_to   UInt64 CODEC(ZSTD(1)),
   kinds        Array(Tuple(UInt16, UInt16)) CODEC(ZSTD(1)), -- as runs [first, last]
   ended_from   DateTime64(3) CODEC(ZSTD(1)),
-  ended_to     DateTime64(3) CODEC(ZSTD(1)),
-  why          LowCardinality(String) CODEC(ZSTD(1)), -- rule | part lost | copy damaged
+  ended_to     DateTime64(3) CODEC(ZSTD(1)),          -- 2299-12-31: until the next start of collect, as the one that runs knows the lost events
+  why          LowCardinality(String) CODEC(ZSTD(1)), -- rule | events lost | copies lost | copy damaged: what the engine lost has a word for each table, as the newest row of a word stands
   at           DateTime64(3) CODEC(ZSTD(1))
-) ENGINE = ReplacingMergeTree(ended_to)     -- of two that differ in their end alone the later one holds the other
+) ENGINE = ReplacingMergeTree(at)
 ORDER BY (created_from, created_to, kinds, ended_from, why)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 

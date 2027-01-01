@@ -20,7 +20,7 @@ use crate::door::{self, NotRead};
 use crate::locator::Locator;
 use crate::migrations::{self, Mode};
 use crate::ops::{REBUILT, check_day, rebuild, repair};
-use crate::partition::OF_STANDING;
+use crate::partition::{self, OF_STANDING};
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::{derived, installation, job, removal};
 use crate::tables::{Saved, TABLES, Table, saved};
@@ -466,14 +466,21 @@ pub(super) async fn goes_on(store: &Store, target: &Target) -> Result<Turn, Erro
             here.found_damaged(what, at);
         }
     };
-    let lost = needs.lost(&written(pg, None).await?);
-    let mut lost: Vec<NotRead> = lost.into_iter().map(day_not_read).collect();
+    let days = needs.lost(&written(pg, None).await?);
+    // A later day can have copies of the events of a lost one, of any month.
+    let months = match days.is_empty() {
+        true => Vec::new(),
+        false => partition::held(store, "copy_changes").await?,
+    };
+    let lost: Vec<NotRead> = days.into_iter().map(day_not_read).collect();
+    door::events_lost(store, &months, &lost).await?;
     for what in plan::gone(&here, &newest.months, &loaded) {
         if let What::Month(month) = what {
-            lost.extend(month.not_read("copy damaged"));
+            month
+                .is_lost(store, clock::now_ms(), "copy damaged")
+                .await?;
         }
     }
-    door::not_read(store, &lost).await?;
     match removals(store).await? {
         Turn::Done => {}
         waits => return Ok(waits),
@@ -526,7 +533,9 @@ async fn one(
         return Ok(false);
     }
     if let What::Month(month) = what {
-        door::not_read(store, &month.not_read("copy damaged")).await?;
+        month
+            .is_lost(store, clock::now_ms(), "copy damaged")
+            .await?;
     }
     Ok(true)
 }
@@ -552,8 +561,8 @@ pub enum Mended {
 }
 
 /// Act E: the engine lost a part of `month`. What is left of it in the tray and at the target comes back, and what was read
-/// of its time is read again. The word for it is the last step: a reading that ends before it can still have called an
-/// event known that was lost.
+/// of its time is read again when that is not all. The word for it is the last step: a reading that ends before it can still
+/// have called an event known that was lost.
 pub(super) async fn mend(
     store: &Store,
     target: Option<&Target>,
@@ -593,8 +602,20 @@ pub(super) async fn mend(
         door::fill(store, month.table, today, today).await?;
         door::begin_again(store, None).await?;
     }
-    door::not_read(store, &month.not_read("part lost")).await?;
-    Ok(match is_whole(store, pg, month, &loaded).await? {
+    let is_whole = is_whole(store, pg, month, &loaded).await?;
+    // A word for each table: two losses with the same one are one row, and the end of the copies is none of the events.
+    let why = match month.table {
+        "events" => "events lost",
+        _ => "copies lost",
+    };
+    match (month.table, is_whole) {
+        (_, false) => month.is_lost(store, door::COLLECT_STARTS, why).await?,
+        // Each event that a reading called known meanwhile is there again.
+        ("events", true) => {}
+        // What a reading did not find any more meanwhile was compared with too few copies.
+        (_, true) => month.is_lost(store, clock::now_ms(), why).await?,
+    }
+    Ok(match is_whole {
         true => Mended::Whole,
         false => Mended::InPart,
     })
@@ -911,33 +932,42 @@ async fn counted_up_to(store: &Store, last: Date) -> Result<(), Error> {
 }
 
 impl Month {
-    /// The time and the kinds of its rows, of which no reading says anything any more; nothing for a table whose rows say
-    /// nothing of an event.
-    fn not_read(self, why: &'static str) -> Vec<NotRead> {
+    /// Writes that it lost rows: no reading that ended before `to_ms` says anything any more of its time and kinds. Nothing for
+    /// a table whose rows say nothing of an event.
+    async fn is_lost(self, store: &Store, to_ms: i64, why: &'static str) -> Result<(), Error> {
         // A reading that is lost claims nothing.
         if !self.is_of_tray() || self.table == "readings" {
-            return Vec::new();
+            return Ok(());
         }
-        let standing: KindRuns = STANDING.into_iter().collect();
-        let (created, kinds) = if self.partition == OF_STANDING {
-            (ALL_TIME, standing)
-        } else {
-            let Some(month) = Partition::new(self.partition) else {
-                return Vec::new();
-            };
-            let seconds = month.seconds();
-            let time = Window {
-                t_from: *seconds.start(),
-                t_to: seconds.end().saturating_add(1),
-            };
-            (time, KindRuns::all().without(&standing))
+        let Some((created, kinds)) = self.of_events() else {
+            return Ok(());
         };
-        vec![NotRead {
+        let lost = NotRead {
             created,
             kinds,
-            ended_ms: (0, clock::now_ms()),
+            ended_ms: (0, to_ms),
             why,
-        }]
+        };
+        let lone: &[u32] = match self.table {
+            "events" => &[self.partition],
+            _ => &[],
+        };
+        door::events_lost(store, lone, &[lost]).await
+    }
+
+    /// The time and the kinds of the events of its partition.
+    fn of_events(self) -> Option<(Window, KindRuns)> {
+        let standing: KindRuns = STANDING.into_iter().collect();
+        if self.partition == OF_STANDING {
+            return Some((ALL_TIME, standing));
+        }
+        let month = Partition::new(self.partition)?;
+        let seconds = month.seconds();
+        let time = Window {
+            t_from: *seconds.start(),
+            t_to: seconds.end().saturating_add(1),
+        };
+        Some((time, KindRuns::all().without(&standing)))
     }
 }
 
@@ -946,12 +976,12 @@ const ALL_TIME: Window = Window {
     t_to: u64::MAX,
 };
 
-/// What a reading said that ended on `day`, whose rows are lost.
+/// What the readings said from `day` on, whose rows are lost: a later one called the events known that came on it.
 fn day_not_read(day: Date) -> NotRead {
     NotRead {
         created: ALL_TIME,
         kinds: KindRuns::all(),
-        ended_ms: (day.start_ms(), Date::from_days(day.days() + 1).start_ms()),
+        ended_ms: (day.start_ms(), clock::now_ms()),
         why: "copy damaged",
     }
 }

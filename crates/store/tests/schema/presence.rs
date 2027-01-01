@@ -500,7 +500,7 @@ async fn what_the_record_lost_is_read_by_nobody() {
     let db = TempDb::without_fsync().await;
     let mut dice = dice();
     let mut losses = Vec::new();
-    for why in ["rule", "part lost", "copy damaged"]
+    for why in ["rule", "events lost", "copies lost", "copy damaged"]
         .into_iter()
         .cycle()
         .take(9)

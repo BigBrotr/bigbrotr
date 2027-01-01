@@ -62,7 +62,7 @@ use crate::client::Client;
 use crate::dedupe::fallback::{self, Key};
 use crate::dedupe::{KnownId, Seen, known};
 use crate::disk_sync::{DiskSync, Ended, Since};
-use crate::door::RuleNow;
+use crate::door::{self, RuleNow};
 use crate::locator::Locator;
 use crate::metrics::{LaneLabel, StepLabel, StoreMetrics, TableLabel};
 use crate::ops::rebuild;
@@ -294,16 +294,20 @@ impl Epoch {
             .collect()
     }
 
-    /// Those copies as the change that they are after `last`, what the record says of them.
-    fn follow(&mut self, last: &HashMap<(EventId, RelayId), crate::presence::Copy>) {
+    /// Those copies as the change that they are after `last`, what the record says of them. One that the record has already goes
+    /// out, but for a body that `found` lacks: the engine lost that event, and the copy that is there can go (`What::Lost`).
+    fn follow(&mut self, last: &HashMap<(EventId, RelayId), crate::presence::Copy>, found: &Found) {
         let late = self.changes.extract_if(|_, c| {
             c.is_heard_late() && last.contains_key(&(EventId(c.id), RelayId(c.relay_url_id)))
         });
         let late: Vec<ChangeRow> = late.map(|(_, c)| c).collect();
         for c in late {
-            let copy = last.get(&(EventId(c.id), RelayId(c.relay_url_id)));
-            let seq = copy.and_then(|copy| copy.came(Method::Live, c.access()));
-            if let Some(seq) = seq {
+            let Some(copy) = last.get(&(EventId(c.id), RelayId(c.relay_url_id))) else {
+                continue;
+            };
+            let is_new = self.body_at.contains_key(&c.id) && !found.contains(&c.id);
+            let seq = copy.came(Method::Live, c.access());
+            if let Some(seq) = seq.or(is_new.then_some(copy.seq)) {
                 self.change(ChangeRow {
                     change_number: seq,
                     ..c
@@ -830,6 +834,7 @@ impl Writer {
             open_epoch::release(pg.client().await?, BodyWriter::Collect(lane)).await?;
         }
         // Nothing of an older process is open, and this one has judged no event yet.
+        door::collect_starts(&self.ch).await?;
         collect_start::is_ready(self.pg.lock().await.client().await?).await?;
         Ok(done)
     }
@@ -1007,11 +1012,11 @@ impl Writer {
         if is_kept {
             self.settle(self.most).await?;
         }
+        let found = self.unsure_found(epoch, &self.metrics).await?;
         let older = epoch.older();
         if !older.is_empty() {
-            epoch.follow(&crate::presence::last(&self.ch, &older).await?);
+            epoch.follow(&crate::presence::last(&self.ch, &older).await?, &found);
         }
-        let found = self.unsure_found(epoch, &self.metrics).await?;
         let whole = if is_kept { epoch.whole(&found)? } else { None };
         let mut connection = self.pg.lock().await;
         let pg = connection.client().await?;

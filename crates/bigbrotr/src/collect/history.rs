@@ -16,6 +16,7 @@ use bigbrotr_core::{EventId, KindRuns, RelayId, Window};
 use bigbrotr_net::actor::{By, Ended, Order, OwnFault};
 use bigbrotr_net::reading::EVENTS;
 use bigbrotr_store::config_log::ConfigStart;
+use bigbrotr_store::door;
 use bigbrotr_store::door::RuleNow;
 use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::presence;
@@ -42,6 +43,8 @@ use progress::Gave;
 pub(super) const READ_EVERY: Duration = Duration::from_secs(30);
 /// The next readings are chosen this long after the end of one.
 const AGAIN: Duration = Duration::from_secs(1);
+/// So long after a start that could not begin to read it tries again.
+const BEGINS_EVERY: Duration = Duration::from_secs(5);
 /// The longest time that a relay keeps its connection while others wait (start value).
 const TURN: Duration = Duration::from_secs(900);
 /// The reads of known copies at once: each is one range of the record, and a core of ClickHouse.
@@ -121,6 +124,8 @@ pub(super) struct Runner {
     plans: HashMap<RelayId, ReadingPlan>,
     /// The record told what was looked at before this start.
     is_loaded: bool,
+    /// It said that it waits for maintain.
+    waits: bool,
     /// The memory of each reading that runs, and why each one was ordered.
     charges: HashMap<RelayId, Charge>,
     syncs: Syncs,
@@ -145,6 +150,7 @@ impl Runner {
             setup,
             plans: HashMap::new(),
             is_loaded: false,
+            waits: false,
             charges: HashMap::new(),
             syncs: Syncs::default(),
             gave: HashMap::new(),
@@ -164,7 +170,12 @@ impl Runner {
             let again = self.again_at;
             tokio::select! {
                 _ = &mut stop => return,
-                _ = tick.tick() => self.step().await,
+                _ = tick.tick() => {
+                    self.step().await;
+                    if !self.is_loaded {
+                        tick.reset_after(BEGINS_EVERY);
+                    }
+                }
                 Ok(()) = self.parts.wake.changed() => self.plan().await,
                 () = sleep_until(again.unwrap_or_else(Instant::now)), if again.is_some() => self.plan().await,
                 Some(told) = self.parts.toward.recv() => self.toward(told).await,
@@ -195,11 +206,13 @@ impl Runner {
         }
         if !self.is_loaded {
             match self.load().await {
-                Ok(()) => self.is_loaded = true,
+                Ok(is_loaded) => self.is_loaded = is_loaded,
                 Err(e) => {
                     tracing::warn!(error = %e, "what was read of the relays is not known; read again at the next step");
-                    return;
                 }
+            }
+            if !self.is_loaded {
+                return;
             }
         }
         self.obey().await;
@@ -208,8 +221,17 @@ impl Runner {
         self.tells();
     }
 
-    /// What the record says of the times that were looked at.
-    async fn load(&mut self) -> Result<(), Error> {
+    /// What the record says of the times that were looked at. `false`: not yet, as it has copies of events that it lost, and a
+    /// reading would take these for stored.
+    async fn load(&mut self) -> Result<bool, Error> {
+        if door::lone_copies_go(&self.parts.store).await? {
+            if !std::mem::replace(&mut self.waits, true) {
+                tracing::warn!(
+                    "history waits until maintain has taken the copies of lost events out"
+                );
+            }
+            return Ok(false);
+        }
         let mut plans: HashMap<RelayId, ReadingPlan> = HashMap::new();
         let mut looked = std::pin::pin!(presence::looked(&self.parts.store));
         let mut readings = 0_u64;
@@ -228,7 +250,7 @@ impl Runner {
             relays = self.plans.len(),
             "the readings of the record are known"
         );
-        Ok(())
+        Ok(true)
     }
 
     fn stopped(&mut self, relay: RelayId) {

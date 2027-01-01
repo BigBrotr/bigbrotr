@@ -349,13 +349,14 @@ fn what_comes_again_needs_a_row_only_when_it_is_news() {
 }
 
 // Property: an event that vanished from a relay and comes back by live is there again from that moment; one that was there
-// all the time gets no second row; another relay says nothing of this one. Source of truth: the script, by hand.
+// all the time gets no second row; another relay says nothing of this one. One that the engine lost comes with its copy, as the
+// one that is there can go, and after a change that is there. Source of truth: the script, by hand.
 #[tokio::test]
 async fn live_brings_back_what_had_vanished() {
     let db = TempDb::without_fsync().await;
     let relay = relays(&db, 2).await;
-    let events = synthetic(4);
-    let [back, there, new, elsewhere] = &events[..] else {
+    let events = synthetic(5);
+    let [back, there, new, elsewhere, lost] = &events[..] else {
         unreachable!()
     };
     let mut writers = db.writers().await;
@@ -363,6 +364,7 @@ async fn live_brings_back_what_had_vanished() {
     for e in [back, there] {
         past.push(copy(e, relay[0], Method::Req, NOON), Seen::New);
     }
+    past.push(copy(lost, relay[0], Method::Live, NOON), Seen::New);
     past.push(copy(elsewhere, relay[1], Method::Req, NOON), Seen::New);
     let gone = |e, of| {
         let r = reading(of, around(&events), End::Complete, NOON + HOUR);
@@ -375,6 +377,15 @@ async fn live_brings_back_what_had_vanished() {
         testkit::commit(&mut writers.bulk, &mut seal(epoch, at_ms))
             .await
             .unwrap();
+    }
+    let gone = format!(
+        "DELETE FROM events WHERE id IN (unhex('{}'), unhex('{}'))",
+        hex::encode(back.id.0),
+        hex::encode(lost.id.0)
+    );
+    // The same copy twice stays two rows, to be counted.
+    for sql in ["SYSTEM STOP MERGES copy_changes", &gone] {
+        db.clickhouse().query(sql).execute().await.unwrap();
     }
 
     let mut live = testkit::epoch(0);
@@ -400,9 +411,9 @@ async fn live_brings_back_what_had_vanished() {
         (of(new), of(elsewhere)),
         ((0, NOON + 3 * HOUR), (0, NOON + 3 * HOUR))
     );
-    // Three came by the past, two of them vanished, and live brought one back and two that are new on this relay.
+    // Four came first, two of them vanished, and live brought one back, two that are new on this relay, and the lost one.
     let rows = number(&db, "SELECT count() FROM copy_changes").await;
-    assert_eq!(rows, 3 + 2 + 3);
+    assert_eq!(rows, 4 + 2 + 4);
 }
 
 // Property: the answer for one event at one instant follows the last change up to then; with no change, the readings that
@@ -472,7 +483,7 @@ async fn an_event_is_where_its_last_change_says() {
 
     // The record lost that time, and the loss is open: no reading says anything of it, and a change still does.
     let lost = format!(
-        "INSERT INTO not_read VALUES ({}, {}, [(0, 65535)], 0, fromUnixTimestamp64Milli({}), 'part lost', now64(3))",
+        "INSERT INTO not_read VALUES ({}, {}, [(0, 65535)], 0, fromUnixTimestamp64Milli({}), 'events lost', now64(3))",
         window.t_from,
         window.t_to,
         NOON + OPEN * HOUR

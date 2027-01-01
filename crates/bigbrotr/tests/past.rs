@@ -11,16 +11,17 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::keep::{Events, Keep, Since};
-use bigbrotr_core::time::Date;
+use bigbrotr_core::time::{Date, Partition};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Event, Kind};
 use bigbrotr_replay::fixtures::{keys, signed};
 use bigbrotr_replay::{Class, Config, Handle, Hostile, Nip77, Rate, Server};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::door;
+use bigbrotr_store::save::{self, Mended, Month};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::upkeep::keep::{self, Taken};
-use bigbrotr_store::upkeep::{Turn, fit};
+use bigbrotr_store::upkeep::{Turn, Waits, fit};
 
 use common::role::{Collect, RELAYS_AT, count, env, recent, urls, wait_until};
 use common::strfry::Strfry;
@@ -186,6 +187,79 @@ async fn what_a_rule_took_comes_back_with_a_wider_one() {
     let c = Collect::spawn(&env, &[], Stdio::null());
     wait_until("the old events are back", &c, || async {
         of(events).await == (120, 600)
+    })
+    .await;
+    let (status, log) = c.term().await;
+    assert!(status.success(), "{status}; log:\n{log}");
+}
+
+// Property: an event that the engine lost, and that no copy of ours has, is in the record again once collect has begun anew and a
+// relay still gives it, each relay that has it beside it: also when the collect that ran at the loss knew it still, and read a
+// relay that gave it in between. Source of truth: the corpus of the relays. Two starts of collect, and a relay that it still
+// reads when the loss comes: some 40 s.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_the_engine_lost_comes_back_from_the_relays() {
+    let db = TempDb::new().await;
+    let new = recent(100);
+    let old = (new[0].created_at / DAY - 200) * DAY + DAY / 2;
+    let lost: Vec<Event> = (0..20).map(|n| note(old + n, &n.to_string())).collect();
+    let config = Config {
+        corpus: [lost, new].concat(),
+        relays: 1,
+        rate: Rate::off(),
+        // Some seconds for all that it has, the old ones last.
+        hostile: vec![Hostile::Slow {
+            bytes_per_s: 60_000,
+        }],
+        classes: vec![Class::Nip77(Nip77::default()), Class::Paged],
+        served_log: None,
+    };
+    let net = Server::spawn_with_paths_on(RELAYS_AT, config, Vec::new());
+    let net = net.await.unwrap();
+    let env = env(&db, &urls(&net));
+    let of = async |sql: &str| (count(&db, sql).await, there(&db).await.len());
+    let events = "SELECT uniqExact(id) FROM events";
+
+    let c = Collect::spawn(&env, &[], Stdio::null());
+    wait_until("one relay is read", &c, || async {
+        count(&db, DONE).await == 1
+    })
+    .await;
+    // A part of the month is gone, of the events and then of the copies, and nothing else has its events: they came on a day
+    // that left the tray, with no backup.
+    let earlier = "UPDATE batch SET insert_day = insert_day - 9";
+    db.postgres().batch_execute(earlier).await.unwrap();
+    let partition = Partition::of(old).value();
+    let tray = "TRUNCATE TABLE tray_events";
+    db.clickhouse().query(tray).execute().await.unwrap();
+    for table in ["events", "copy_changes"] {
+        let gone = format!("ALTER TABLE {table} DROP PARTITION ID '{partition}'");
+        db.clickhouse().query(&gone).execute().await.unwrap();
+    }
+    for table in ["events", "copy_changes"] {
+        let mended = save::mend(db.store(), None, Month { table, partition });
+        assert_eq!(mended.await.unwrap(), Mended::InPart, "{table}");
+    }
+    let waits = Turn::Waits(Waits::CollectStart);
+    assert_eq!(door::go_on(db.store()).await.unwrap(), waits);
+    wait_until("the slow relay is read", &c, || async {
+        count(&db, DONE).await == 2
+    })
+    .await;
+    let (status, log) = c.term().await;
+    assert!(status.success(), "{status}; log:\n{log}");
+    assert_eq!(of(events).await, (100, 240), "it knew the lost events");
+    net.set_hostile(1, None).unwrap();
+
+    let rested = "UPDATE relay_status SET conns_full = NULL; UPDATE host SET conns_full = NULL";
+    db.postgres().batch_execute(rested).await.unwrap();
+    let c = Collect::spawn(&env, &[], Stdio::null());
+    wait_until("the copies of the lost events are out", &c, || async {
+        door::go_on(db.store()).await.unwrap() == Turn::Done
+    })
+    .await;
+    wait_until("the lost events are back", &c, || async {
+        of(events).await == (120, 240)
     })
     .await;
     let (status, log) = c.term().await;

@@ -1067,8 +1067,10 @@ async fn a_backup_of_now_has_all_that_came_in_today() {
 }
 
 // Property: a month of which the engine lost a part is whole again, from its own copy and the days since or the tray; also one
-// of a result, one that adds its rows up, and a day of the tray itself. What was read there is read again. It is never said to be
-// whole when rows are lost: what came after its copy, or what has no copy. Source of truth: the sums before the loss.
+// of a result, one that adds its rows up, and a day of the tray itself. What was read against too few copies is read again, and
+// events that are back need nothing more. It is never said to be whole when rows are lost: what came after its copy, or what has
+// no copy. Then each copy whose event did not come back goes, and is told to the counts, and nothing else goes. Source of truth:
+// the sums before the loss.
 #[tokio::test]
 async fn a_lost_month_comes_back() {
     let TwoNights {
@@ -1120,10 +1122,10 @@ async fn a_lost_month_comes_back() {
     assert_eq!(
         number(
             &db,
-            "SELECT uniqExact(created_from, created_to) FROM not_read"
+            "SELECT countIf(toYear(ended_to) < 2299 AND kinds[1] = (0, 0)) FROM not_read FINAL"
         )
         .await,
-        2
+        1
     );
 
     assert_eq!(lose("events", 202_611, None).await, Mended::Whole);
@@ -1136,6 +1138,18 @@ async fn a_lost_month_comes_back() {
         .await;
     }
     assert_eq!(lose("events", 202_611, None).await, Mended::InPart);
+
+    // The copies of what did not come back go, as no collect runs that knows these events.
+    let before = all_rows(&db).await;
+    let lost = number(&db, LONE).await;
+    assert!(lost > 0);
+    let stops = through_stops(async || door::go_on(db.store()).await).await;
+    assert!(stops > 5, "{stops}");
+    let after = all_rows(&db).await;
+    assert_eq!(number(&db, LONE).await, 0);
+    assert_eq!(number(&db, TAKEN).await, lost);
+    assert_eq!(after["copy_changes"].0, before["copy_changes"].0 - lost);
+    assert_eq!(after["events"], before["events"]);
 
     // Of the month of a table whose rows do not join with themselves no copy is good: what the engine still has stays.
     let files = folder.files();
@@ -1158,6 +1172,12 @@ async fn a_lost_month_comes_back() {
     assert_eq!(came.unwrap(), Mended::InPart);
     assert_eq!(all_rows(&db).await["checks"], before["checks"]);
 }
+
+/// The copies whose event is not there.
+const LONE: &str = "SELECT uniqExact(id, relay_url_id) FROM copy_changes \
+                    WHERE (created_at, id) NOT IN (SELECT created_at, id FROM events)";
+/// The copies that a removal took.
+const TAKEN: &str = "SELECT uniqExact(id, relay_url_id) FROM removed_copies";
 
 /// Writes another byte into the file at `path`.
 fn damage(folder: &Folder, path: &str) {
@@ -1182,7 +1202,8 @@ fn a_newer_one(folder: &Folder, path: &str) -> String {
 }
 
 // Property: what a damaged copy does not give is told, with its times and kinds, and everything else comes back; also of a
-// month whose copy is gone from the target. Source of truth: the files that the test changes.
+// month whose copy is gone from the target. No copy says that an event is stored which did not come back. Source of truth: the
+// files that the test changes, and the record itself.
 #[tokio::test]
 async fn what_a_damaged_copy_lacks_is_told() {
     let all = two_nights().await;
@@ -1220,6 +1241,14 @@ async fn what_a_damaged_copy_lacks_is_told() {
     let months = [(november, 1_796_083_200, why()), (october, november, why())];
     assert_eq!(told[..2], months);
     assert_eq!(told[2..], [(0, u64::MAX, why())]);
+
+    assert_eq!(number(&db, LONE).await, 0);
+    assert!(number(&db, TAKEN).await > 0);
+    let stays = format!(
+        "SELECT uniqExact(id, relay_url_id) FROM {}.copy_changes WHERE (created_at, id) IN (SELECT created_at, id FROM events)",
+        all.db.name()
+    );
+    assert_eq!(after["copy_changes"].0, number(&db, &stays).await);
 }
 
 // Property: an older good copy takes the place of one that is damaged, of a month and of a whole night, and then nothing is

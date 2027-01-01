@@ -65,12 +65,9 @@ pub fn any_of(partitions: impl IntoIterator<Item = u32>) -> String {
     format!("_partition_id IN ({})", each.join(", "))
 }
 
-/// The months of `created_at` that `table`, one of the record, has rows of, the oldest first: those with a partition of
-/// their own, and those of which it has events of `STANDING` alone.
-pub async fn months(store: &Store, table: &str) -> Result<Vec<Partition>, Error> {
-    let at = || ch_error(format!("read the months of {table}"));
-    let ch = bulk::limited(store.clickhouse());
-    let held: Vec<u32> = ch
+/// The partitions of `table` that have rows.
+pub(crate) async fn held(store: &Store, table: &str) -> Result<Vec<u32>, Error> {
+    (bulk::limited(store.clickhouse()))
         .query(
             "SELECT DISTINCT toUInt32(partition_id) FROM system.parts \
              WHERE database = currentDatabase() AND table = ? AND active AND rows > 0",
@@ -78,7 +75,15 @@ pub async fn months(store: &Store, table: &str) -> Result<Vec<Partition>, Error>
         .bind(table)
         .fetch_all()
         .await
-        .map_err(at())?;
+        .map_err(ch_error(format!("read the partitions of {table}")))
+}
+
+/// The months of `created_at` that `table`, one of the record, has rows of, the oldest first: those with a partition of
+/// their own, and those of which it has events of `STANDING` alone.
+pub async fn months(store: &Store, table: &str) -> Result<Vec<Partition>, Error> {
+    let at = || ch_error(format!("read the months of {table}"));
+    let ch = bulk::limited(store.clickhouse());
+    let held = held(store, table).await?;
     let mut months: BTreeSet<Partition> = held.iter().filter_map(|p| Partition::new(*p)).collect();
     if held.contains(&OF_STANDING) {
         // By the day, and the times with no month as one day each: a stranger chooses `created_at`, and the days of every

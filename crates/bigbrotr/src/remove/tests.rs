@@ -60,6 +60,7 @@ fn a_removal_is_in_the_state_of_its_last_step() {
         What::Pubkey(PubKey([7; 32])),
         What::Import(7.try_into().unwrap()),
     );
+    let lost = What::Lost(202_611);
     let cases = [
         (pubkey, [None; 4], (State::Goes, 0)),
         (pubkey, [None, None, at(3), None], (State::Gone, 3_000)),
@@ -72,6 +73,9 @@ fn a_removal_is_in_the_state_of_its_last_step() {
         ),
         (import, [at(1), at(2), None, None], (State::Goes, 0)),
         (import, [at(1), at(2), at(3), None], (State::Gone, 3_000)),
+        (lost, [None; 4], (State::WaitsForCollect, 0)),
+        (lost, [None, at(2), None, None], (State::Goes, 0)),
+        (lost, [at(3), at(2), at(3), None], (State::Gone, 3_000)),
     ];
     for (what, steps, want) in cases {
         assert_eq!(of(what, steps), want, "{what:?} {steps:?}");

@@ -8,6 +8,7 @@ use bigbrotr_core::time::Date;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::Error;
 use bigbrotr_store::disk_sync::SYNCED;
+use bigbrotr_store::door;
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::ops::rebuild as whole;
@@ -16,6 +17,7 @@ use bigbrotr_store::ops::repair::lost_parts;
 use bigbrotr_store::ops::{Hooks, check_day};
 use bigbrotr_store::save::{self, Mended, Month};
 use bigbrotr_store::testkit::{OwnClickHouse, TempDb};
+use bigbrotr_store::upkeep::{Turn, Waits};
 
 use super::ROOM;
 use super::governor::with_go_ahead;
@@ -451,7 +453,8 @@ async fn broken_derived_part() {
 }
 
 // Property: a part of the record that the engine set aside goes only once its month is whole again. Of one that no copy can
-// make whole it stays, and counts as lost, and the month is not mended again for it, but for the next part that it loses.
+// make whole it stays, and counts as lost, and the month is not mended again for it, but for the next part that it loses. The
+// copies of its events go once nothing can bring the events back, and not before.
 // Source of truth: the parts that this test breaks, with no target that has a copy of them.
 #[tokio::test]
 async fn a_lost_part_stays_until_its_month_is_whole() {
@@ -465,6 +468,9 @@ async fn a_lost_part_stays_until_its_month_is_whole() {
         (months, lost_parts(db.store()).await.unwrap())
     };
     commit(&db, 1, &synthetic_at(6, BASE), D).await;
+    // Its day has left the tray.
+    let leaves = "TRUNCATE TABLE tray_events";
+    db.clickhouse().query(leaves).execute().await.unwrap();
     assert_eq!(lost().await, (vec![], 0));
     break_a_part(&db, "events").await;
     assert_eq!(lost().await, (vec![month], 1));
@@ -477,7 +483,22 @@ async fn a_lost_part_stays_until_its_month_is_whole() {
     );
     let came = save::mend(db.store(), None, month).await.unwrap();
     assert_eq!(came, Mended::InPart);
+    let copies = async || {
+        let sql = "SELECT count() FROM copy_changes";
+        let of = db.clickhouse().query(sql).fetch_one::<u64>();
+        of.await.unwrap()
+    };
+    let waits = Turn::Waits(Waits::Mend);
+    assert_eq!(door::go_on(db.store()).await.unwrap(), waits);
+    assert_eq!(copies().await, 6);
     repair::kept(db.store(), month).await.unwrap();
+    let ends = loop {
+        match door::go_on(db.store()).await.unwrap() {
+            Turn::More => {}
+            ends => break ends,
+        }
+    };
+    assert_eq!((ends, copies().await), (Turn::Done, 0));
     assert_eq!(lost().await, (vec![], 1));
     assert!(saves().await.is_ok());
 

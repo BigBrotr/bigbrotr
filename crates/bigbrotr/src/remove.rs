@@ -57,7 +57,7 @@ enum RemoveFormat {
     V1,
 }
 
-/// `bigbrotr.removed/1`: everything that a person removed, the newest first.
+/// `bigbrotr.removed/1`: everything that a person removed, and the copies of what the engine lost, the newest first.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct RemovedDoc {
     format: RemovedFormat,
@@ -78,7 +78,7 @@ struct Item {
     /// Its number, for `removed --allow`.
     id: i32,
     what: Kind,
-    /// `npub1…`, `note1…`, or the number of the import.
+    /// `npub1…`, `note1…`, the number of the import, or the month of the lost events.
     target: String,
     asked_ms: i64,
     state: State,
@@ -92,6 +92,8 @@ enum Kind {
     Pubkey,
     Event,
     Import,
+    /// The copies of events that the engine lost: they go, so that a relay can give these events again.
+    Lost,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -99,7 +101,7 @@ enum Kind {
 enum State {
     /// The worker takes it out.
     Goes,
-    /// The copies of an import are out. Its events go after the next start of collect.
+    /// The copies of an import are out, and its events go after the next start of collect. So do the copies of lost events.
     WaitsForCollect,
     /// Nothing of it is here, and nothing of it comes in.
     Gone,
@@ -113,11 +115,13 @@ impl Item {
             What::Pubkey(pubkey) => (Kind::Pubkey, nip19::encode(&Input::Author(*pubkey))),
             What::Event(key) => (Kind::Event, nip19::encode(&Input::Event(key.id))),
             What::Import(run) => (Kind::Import, run.to_string()),
+            What::Lost(month) => (Kind::Lost, bigbrotr_store::partition::name(*month)),
         };
         let (state, since) = match (r.allowed_at, r.done_at, r.deletes_at, r.copies_gone_at) {
             (Some(at), ..) => (State::Allowed, at),
             (_, Some(at), ..) => (State::Gone, at),
             (_, _, None, Some(at)) if what == Kind::Import => (State::WaitsForCollect, at),
+            (_, _, None, _) if what == Kind::Lost => (State::WaitsForCollect, r.asked_at),
             _ => (State::Goes, r.asked_at),
         };
         Item {
@@ -136,6 +140,7 @@ impl Item {
             Kind::Pubkey => "the pubkey",
             Kind::Event => "the event",
             Kind::Import => "the import",
+            Kind::Lost => "the copies of the lost events of",
         };
         format!("{what} {}", self.target)
     }
@@ -236,7 +241,7 @@ pub(crate) fn command(args: &RemoveArgs, out: &Out) -> u8 {
         }
         let plan = door::plan(&store, what).await;
         let plan = plan.map_err(|e| Failure::store(&e))?;
-        agreed(args, out, &what, plan)?;
+        agreed(args, out, &named, plan)?;
         let removal = door::ask(&store, what).await;
         Ok(doc(&removal.map_err(|e| Failure::store(&e))?, Some(plan)))
     });
@@ -247,12 +252,12 @@ pub(crate) fn command(args: &RemoveArgs, out: &Out) -> u8 {
 }
 
 /// The yes of the person, who sees how much goes.
-fn agreed(args: &RemoveArgs, out: &Out, what: &What, plan: Plan) -> Result<(), Failure> {
+fn agreed(args: &RemoveArgs, out: &Out, named: &Named, plan: Plan) -> Result<(), Failure> {
     let typed = args.what.first().map(String::as_str);
-    let (name, also, asks) = match what {
-        What::Pubkey(pubkey) => (nip19::encode(&Input::Author(*pubkey)), typed, "the npub1…"),
-        What::Event(key) => (nip19::encode(&Input::Event(key.id)), typed, "the note1…"),
-        What::Import(run) => (run.to_string(), None, "the number of the import"),
+    let (name, also, asks) = match named {
+        Named::Pubkey(pubkey) => (nip19::encode(&Input::Author(*pubkey)), typed, "the npub1…"),
+        Named::Event(id) => (nip19::encode(&Input::Event(*id)), typed, "the note1…"),
+        Named::Import(run) => (run.to_string(), None, "the number of the import"),
     };
     let action = Action {
         title: "remove",
@@ -264,16 +269,16 @@ fn agreed(args: &RemoveArgs, out: &Out, what: &What, plan: Plan) -> Result<(), F
     };
     match action.confirm(args.confirm.as_deref())? {
         Confirm::Given => Ok(()),
-        Confirm::Ask => action.ask(out, |_| question(what, plan)),
+        Confirm::Ask => action.ask(out, |_| question(named, plan)),
     }
 }
 
 /// What goes, before the yes.
-fn question(what: &What, plan: Plan) -> String {
+fn question(named: &Named, plan: Plan) -> String {
     let events = say::many(plan.events, "event", "events");
     let copies = say::many(plan.copies, "copy", "copies");
-    match what {
-        What::Import(_) => format!(
+    match named {
+        Named::Import(_) => format!(
             "{events} that only this import brought, and {copies} that it says of events.\n\
              Its copies go at once, its events after the next start of collect.\n"
         ),
@@ -334,7 +339,7 @@ async fn allow(store: &Store, id: i32) -> Result<(), Failure> {
     let removals = door::removals(store).await.map_err(failed)?;
     let fix = || vec!["bigbrotr removed".to_owned()];
     match removals.iter().find(|r| r.id == id) {
-        Some(r) if !r.stands() => Ok(()),
+        Some(r) if !r.stands() || matches!(r.what, What::Lost(_)) => Ok(()),
         Some(_) => Err(Failure::usage(
             format!("the removal {id} still goes"),
             "it can be taken back once it is done; nothing was changed".into(),

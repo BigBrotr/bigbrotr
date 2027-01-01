@@ -1,7 +1,7 @@
-//! `removal`, what a person removed, and `rules_version`, the number that rises in the transaction of each change of it, of
-//! `keep_rule` and of `not_read`. A writer takes its number of `open_epoch` first and reads the version then; `ask`
-//! holds the lock of these numbers while it writes. So each writer either sees the rule, or has a number that is at or
-//! below `Removal::epoch`.
+//! `removal`, what a person removed and the copies of what the engine lost, and `rules_version`, the number that rises in the
+//! transaction of each change of it, of `keep_rule` and of `not_read`. A writer takes its number of `open_epoch` first and reads
+//! the version then; `ask` holds the lock of these numbers while it writes. So each writer either sees the rule, or has a number
+//! that is at or below `Removal::epoch`.
 
 use std::error::Error as StdError;
 use std::num::NonZeroU16;
@@ -22,6 +22,7 @@ text_enum! {
         Pubkey = "pubkey",
         Event = "event",
         Import = "import",
+        Lost = "lost",
     }
 }
 
@@ -30,6 +31,8 @@ pub enum What {
     Pubkey(PubKey),
     Event(EventKey),
     Import(NonZeroU16),
+    /// The copies in this partition whose event the engine lost: nobody removed it, and it may come in again.
+    Lost(u32),
 }
 
 impl What {
@@ -40,6 +43,7 @@ impl What {
             Kind::Import => What::Import(NonZeroU16::new(u16::from_le_bytes(
                 target.try_into().ok()?,
             ))?),
+            Kind::Lost => What::Lost(u32::from_le_bytes(target.try_into().ok()?)),
         })
     }
 
@@ -48,6 +52,7 @@ impl What {
             What::Pubkey(_) => Kind::Pubkey,
             What::Event(_) => Kind::Event,
             What::Import(_) => Kind::Import,
+            What::Lost(_) => Kind::Lost,
         }
     }
 
@@ -56,6 +61,7 @@ impl What {
             What::Pubkey(pubkey) => pubkey.0.to_vec(),
             What::Event(key) => fallback::packed(&[*key]),
             What::Import(run) => run.get().to_le_bytes().to_vec(),
+            What::Lost(month) => month.to_le_bytes().to_vec(),
         }
     }
 }
@@ -68,7 +74,8 @@ pub struct Removal {
     pub asked_at: SystemTime,
     /// The highest epoch number when it began: what is on its way under no rule of it is at or below it.
     pub epoch: i64,
-    /// The version that says it. Of an import that lost its copies: the one from which on nobody calls their events known.
+    /// The version that says it. Of an import that lost its copies: the one from which on nobody calls their events known. Of
+    /// what the engine lost: from `deletes_at` on the one under which its copies go.
     pub rules: i64,
     pub copies_gone_at: Option<SystemTime>,
     pub deletes_at: Option<SystemTime>,
@@ -157,7 +164,7 @@ pub enum Gone {
 pub(crate) async fn gone(c: &impl GenericClient) -> Result<Gone, Error> {
     let at = "read whether events left the record";
     let sql = "SELECT EXISTS (SELECT 1 FROM keep_rule WHERE taking IS NOT NULL) \
-                   OR EXISTS (SELECT 1 FROM removal WHERE done_at IS NULL AND (what <> 'import' OR deletes_at IS NOT NULL)), \
+                   OR EXISTS (SELECT 1 FROM removal WHERE done_at IS NULL AND (what NOT IN ('import', 'lost') OR deletes_at IS NOT NULL)), \
                  EXISTS (SELECT 1 FROM keep_rule WHERE has_taken) \
                    OR EXISTS (SELECT 1 FROM removal WHERE what <> 'import')";
     let row = c.query_one(sql, &[]).await.map_err(pg_error(at))?;
@@ -195,6 +202,42 @@ pub async fn ask(c: &mut Client, what: What, now: SystemTime) -> Result<Removal,
 async fn hold_numbers(tx: &impl GenericClient, at: &str) -> Result<(), Error> {
     let sql = format!("SELECT pg_advisory_xact_lock({})", Key::EPOCH_NUMBER.sql());
     tx.execute(&sql, &[]).await.map(drop).map_err(pg_error(at))
+}
+
+/// Writes that the copies go whose event the engine lost in each of these partitions, also when some went before.
+pub(crate) async fn events_lost(
+    c: &mut Client,
+    months: &[u32],
+    now: SystemTime,
+) -> Result<(), Error> {
+    let at = "write that events were lost";
+    let tx = c.transaction().await.map_err(pg_error(at))?;
+    for month in months {
+        let target = What::Lost(*month).target();
+        let sql = "INSERT INTO removal (what, target, asked_at, epoch, rules) VALUES ('lost', $1, $2, 0, 0) \
+                   ON CONFLICT (what, target) WHERE allowed_at IS NULL DO UPDATE SET asked_at = excluded.asked_at RETURNING id";
+        let row = tx.query_one(sql, &[&target, &now]).await;
+        let row = row.map_err(pg_error(at))?;
+        begin_again(&tx, Some(get(&row, 0, at)?)).await?;
+    }
+    tx.commit().await.map_err(pg_error(at))
+}
+
+/// Whether copies of lost events go now: the collect that runs began after the loss, or none runs.
+pub(crate) async fn lone_copies_go(c: &impl GenericClient) -> Result<bool, Error> {
+    let at = "read whether copies of lost events go";
+    let sql = "SELECT EXISTS (SELECT 1 FROM removal WHERE what = 'lost' AND done_at IS NULL \
+                 AND (deletes_at IS NOT NULL OR rules <= (SELECT max(rules) FROM collect_start)))";
+    get(&c.query_one(sql, &[]).await.map_err(pg_error(at))?, 0, at)
+}
+
+/// The copies of lost events go from now on, under a number of their own: the counts can have gone past the one of before.
+pub(crate) async fn takes(c: &impl GenericClient, id: i32, now: SystemTime) -> Result<(), Error> {
+    let sql = "WITH raised AS (UPDATE rules_version SET version = version + 1 WHERE id = 1 RETURNING version) \
+               UPDATE removal SET deletes_at = $2, rules = raised.version FROM raised WHERE id = $1 AND deletes_at IS NULL";
+    let done = c.execute(sql, &[&id, &now]).await;
+    done.map(drop)
+        .map_err(pg_error("write that the copies of lost events go"))
 }
 
 /// Begins removals again, in a transaction of the caller: `id`, or with `None` each one that stands. Something of them came
@@ -247,11 +290,12 @@ pub(crate) async fn done(c: &impl GenericClient, id: i32, now: SystemTime) -> Re
 }
 
 /// Takes the removal `id` back: its events may come in again. `false`: there is none that stands and is done, as one that is
-/// half way goes to its end first.
+/// half way goes to its end first. Copies of lost events are never taken back: no rule keeps these events out.
 pub async fn allow(c: &mut Client, id: i32, now: SystemTime) -> Result<bool, Error> {
     let at = "take a removal back";
     let tx = c.transaction().await.map_err(pg_error(at))?;
-    let sql = "UPDATE removal SET allowed_at = $2 WHERE id = $1 AND allowed_at IS NULL AND done_at IS NOT NULL";
+    let sql = "UPDATE removal SET allowed_at = $2 WHERE id = $1 AND allowed_at IS NULL AND done_at IS NOT NULL \
+               AND what <> 'lost'";
     let changed = tx.execute(sql, &[&id, &now]).await.map_err(pg_error(at))?;
     if changed > 0 {
         raise(&tx).await?;
@@ -273,10 +317,11 @@ pub(crate) async fn is_undone(c: &impl GenericClient, run: NonZeroU16) -> Result
 }
 
 /// The highest number under which a removal took copies out, 0 with none; `None` while one takes some, as a read can then
-/// find half of it.
+/// find half of it. The copies of lost events can wait for weeks, and the counts do not wait with them.
 pub async fn last_taken(c: &impl GenericClient) -> Result<Option<u64>, Error> {
     let at = "read the last removal";
-    let sql = "SELECT coalesce(max(rules), 0), count(*) FILTER (WHERE copies_gone_at IS NULL) FROM removal";
+    let sql = "SELECT coalesce(max(rules), 0), count(*) FILTER (WHERE copies_gone_at IS NULL \
+                 AND (what <> 'lost' OR deletes_at IS NOT NULL)) FROM removal";
     let row = c.query_one(sql, &[]).await.map_err(pg_error(at))?;
     let (last, at_work): (i64, i64) = (get(&row, 0, at)?, get(&row, 1, at)?);
     Ok((at_work == 0).then(|| u64::try_from(last).unwrap_or(0)))

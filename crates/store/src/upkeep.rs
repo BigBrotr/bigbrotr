@@ -34,8 +34,10 @@ pub enum Waits {
     Room(u64),
     /// So many epochs or blocks that were on their way when the rule was written.
     Writers(u64),
-    /// The next start of collect: until then it calls events known that are about to go.
+    /// The next start of collect: until then it calls events known that are about to go, or that are lost.
     CollectStart,
+    /// The mend of a month that lost a part: what is out of it now can come back.
+    Mend,
     /// The counts, which do not hold all of a month that goes.
     Counts,
     /// The target of the backups does not answer.

@@ -66,18 +66,18 @@ CREATE TABLE keep_rule (                 -- one row, made by the first start fro
   said_at    timestamptz,
   CHECK ((wish IS NULL) = (wish_code IS NULL) AND (next_month IS NULL) = (said_at IS NULL))
 );
-CREATE TABLE removal (                   -- what a person removed. The row stays as long as it may not come back
+CREATE TABLE removal (                   -- what a person removed: the row stays as long as it may not come back. And the copies whose event the engine lost
   id         serial PRIMARY KEY,
-  what       text NOT NULL CHECK (what IN ('pubkey', 'event', 'import')),
-  target     bytea NOT NULL,             -- the 32 B of a pubkey; the key of an event: kind 2, pubkey 32, created_at 8, id 32; the two bytes of an import, little-endian
+  what       text NOT NULL CHECK (what IN ('pubkey', 'event', 'import', 'lost')),
+  target     bytea NOT NULL,             -- the 32 B of a pubkey; the key of an event: kind 2, pubkey 32, created_at 8, id 32; the two bytes of an import, little-endian; the four of the partition in which events were lost
   asked_at   timestamptz NOT NULL,
   epoch      bigint NOT NULL,            -- the highest number of open_epoch and batch when it was asked: what is on its way is at or below it
   rules      bigint NOT NULL,            -- rules_version when it began, or began again, and the number of what it took in removed_copies; of an import it is set again once its copies are gone
-  copies_gone_at timestamptz,            -- the counts go on from here. An import waits then for the next start of collect
-  deletes_at timestamptz,                -- of an import: since when its events go. From here to done_at the tray keeps its days
+  copies_gone_at timestamptz,            -- the counts go on from here. An import waits then for the next start of collect, and what was lost before
+  deletes_at timestamptz,                -- of an import: since when its events go; of what was lost: since when its copies go. From here to done_at the tray keeps its days
   done_at    timestamptz,                -- NULL: it goes on
   allowed_at timestamptz,                -- a person took it back: the events may come in again
-  CHECK (length(target) = CASE what WHEN 'pubkey' THEN 32 WHEN 'event' THEN 74 ELSE 2 END)
+  CHECK (length(target) = CASE what WHEN 'pubkey' THEN 32 WHEN 'event' THEN 74 WHEN 'import' THEN 2 ELSE 4 END)
 );
 CREATE UNIQUE INDEX removal_once ON removal (what, target) WHERE allowed_at IS NULL;
 CREATE TABLE rules_version (             -- one row: a number that rises with each change of keep_rule and of removal. A writer takes its number of open_epoch first and reads this one then, so it sees the rule or the rule sees its number
@@ -368,7 +368,7 @@ INSERT INTO chain_token (id) VALUES (1) ON CONFLICT DO NOTHING;
 CREATE TABLE installation (              -- one row, written by migrate: the id of this record, the name of its folder at the target of the backups
   one      boolean PRIMARY KEY DEFAULT true CHECK (one),
   id       uuid NOT NULL DEFAULT gen_random_uuid(),  -- no secret: it opens nothing; a restore writes a new one
-  database uuid,                         -- the database of ClickHouse that has the record, by the id that the engine gave it; NULL: no state was saved yet. Another one there is a disk that was lost
+  database uuid,                         -- the database of ClickHouse that has the record, by the id that the engine gave it, written by the first migrate. Another one there is a disk that was lost
   saved_at timestamptz,                  -- the last state at the target, which has this time as its name: a target without it is not the one of yesterday
   target_at timestamptz                  -- when maintain first saw a target
 );
