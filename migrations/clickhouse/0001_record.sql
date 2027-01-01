@@ -688,3 +688,12 @@ CREATE TABLE IF NOT EXISTS relay_kind_month (
   open     Int64 COMMENT 'Those that it ever gave without a login.' CODEC(ZSTD(3))
 ) ENGINE = SummingMergeTree((events, held, open)) PARTITION BY month ORDER BY (relay_id, month, kind, number)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+CREATE TABLE IF NOT EXISTS events_in_common (
+  month    UInt32 COMMENT 'Month of created_at, as a partition value.' CODEC(ZSTD(3)),
+  relay_id UInt32 COMMENT 'The relay of the two with the lower number.' CODEC(ZSTD(3)),
+  other    UInt32 COMMENT 'The other one.' CODEC(ZSTD(3)),
+  number   UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
+  events   Int64 COMMENT 'Events that both ever had; below 0 what the count took away.' CODEC(ZSTD(3))
+) ENGINE = SummingMergeTree(events) PARTITION BY month ORDER BY (month, relay_id, other, number)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';

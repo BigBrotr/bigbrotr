@@ -280,6 +280,11 @@ impl World {
                     &[1, i64::from(*held), i64::from(*open)],
                 );
             }
+            for (n, (one, ..)) in relays.iter().enumerate() {
+                for (other, ..) in &relays[n + 1..] {
+                    add("events_in_common", format!("{month} {one} {other}"), &[1]);
+                }
+            }
         }
         found
     }
