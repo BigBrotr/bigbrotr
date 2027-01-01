@@ -97,10 +97,11 @@ impl LastCheck {
 pub(crate) fn found_in(source: &str) -> &'static str {
     match source.split(':').next().unwrap_or_default() {
         "seed" => "the list that BigBrotr begins with",
-        "event" => "an event",
-        "nip66" => "the events of a relay monitor",
+        "relay_list" => "a relay list",
+        "event" | "tag" => "an event",
+        "nip66" | "monitor" => "the events of a relay monitor",
         "directory" => "a directory of relays",
-        "operator" => "the operator of this installation",
+        "operator" | "person" => "the operator of this installation",
         "import" => "an import",
         _ => "another source",
     }

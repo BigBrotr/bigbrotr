@@ -20,6 +20,7 @@ use std::time::SystemTime;
 
 use bigbrotr_core::asks::Asked;
 use bigbrotr_core::doc::RelayState;
+use bigbrotr_core::named::NamedIn;
 use bigbrotr_core::path::{Kept, Opens};
 use bigbrotr_core::relay_check::Standing;
 use bigbrotr_core::relay_fact::FactName;
@@ -619,6 +620,15 @@ impl Coordination {
         .await
     }
 
+    /// `named_url::add`.
+    pub async fn names_add(&self, new: &[named_url::New], at: SystemTime) -> Result<u64, Error> {
+        self.run(Again::Always, |mut c| async move {
+            let added = named_url::add(&mut c, new, at).await;
+            (c, added)
+        })
+        .await
+    }
+
     pub async fn names_trust(&self, trust: &[(String, f64)]) -> Result<(), Error> {
         self.run(Again::Always, |mut c| async move {
             let written = named_url::trust(&mut c, trust).await;
@@ -643,15 +653,10 @@ impl Coordination {
         .await
     }
 
-    /// `url` answered as a relay does: it is one from now on, found in an event or named by the operator (`is_by_hand`).
-    pub async fn name_answered(
-        &self,
-        url: &RelayUrl,
-        at: SystemTime,
-        is_by_hand: bool,
-    ) -> Result<RelayId, Error> {
+    /// `url` answered as a relay does: it is one from now on, found where somebody named it (`NamedIn`).
+    pub async fn name_answered(&self, url: &RelayUrl, at: SystemTime) -> Result<RelayId, Error> {
         self.run(Again::Always, |mut c| async move {
-            let written = name_answered(&mut c, url, at, is_by_hand).await;
+            let written = name_answered(&mut c, url, at).await;
             (c, written)
         })
         .await
@@ -1025,17 +1030,13 @@ async fn url_row(c: &Client, url: &RelayUrl) -> Result<Option<UrlRow>, Error> {
     }))
 }
 
-async fn name_answered(
-    c: &mut Client,
-    url: &RelayUrl,
-    at: SystemTime,
-    is_by_hand: bool,
-) -> Result<RelayId, Error> {
+async fn name_answered(c: &mut Client, url: &RelayUrl, at: SystemTime) -> Result<RelayId, Error> {
     let what = "make a relay of an address that answered";
     let tx = c.transaction().await.map_err(pg_error(what))?;
-    let source = if is_by_hand { "operator" } else { "event" };
+    let named_in = named_url::answered(&tx, url).await?;
+    // No row any more: the table made room while it was asked, and that takes only what nobody gave by hand.
+    let source = named_in.as_deref().unwrap_or(NamedIn::Tag.word());
     let (id, _) = crate::registry::relay_of_url(&tx, url, source, at).await?;
-    named_url::answered(&tx, url).await?;
     tx.commit().await.map_err(pg_error(what))?;
     u32::try_from(id)
         .map(RelayId)

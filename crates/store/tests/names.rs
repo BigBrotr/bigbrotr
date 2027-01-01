@@ -84,7 +84,7 @@ async fn a_door_holds_its_addresses_and_an_answer_makes_a_relay() {
         .unwrap();
     assert_eq!(due(&c, 3_611).await, text(&[&b, &other]));
 
-    c.name_answered(&b, at(3_620), false).await.unwrap();
+    c.name_answered(&b, at(3_620)).await.unwrap();
     assert_eq!(due(&c, 9_000).await, text(&[&a, &other]));
     let is_relay = |u: &RelayUrl| {
         format!(
@@ -100,6 +100,9 @@ async fn a_door_holds_its_addresses_and_an_answer_makes_a_relay() {
             .get(0)
     };
     assert_eq!((relays(&a).await, relays(&b).await), (0, 1));
+    let found = "SELECT discovered_source FROM relay_url WHERE url = $1";
+    let found = db.postgres().query_one(found, &[&b.as_str()]).await;
+    assert_eq!(found.unwrap().get::<_, &str>(0), NamedIn::Tag.word());
     // A person excluded it while it waited.
     c.relay_block(&other, &Wall).await.unwrap();
     assert_eq!(due(&c, 9_000).await, text(&[&a]));

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::named::NamedIn;
@@ -152,7 +152,7 @@ async fn add_list_paced() {
         let id = item.relay_id.and_then(|id| i32::try_from(id).ok());
         assert_eq!(
             (Some(row.get(0)), row.get(1), row.get(2)),
-            (id, "active", "operator")
+            (id, "active", "person")
         );
     }
     let left = db.postgres().query("SELECT FROM named_url", &[]).await;
@@ -160,7 +160,7 @@ async fn add_list_paced() {
     let ups = nets.iter().flat_map(|n| n.counters(0).upgrades);
     let (first, last) = ups.fold(
         (None, None),
-        |(a, b): (Option<Instant>, Option<Instant>), at| {
+        |(a, b): (Option<tokio::time::Instant>, Option<tokio::time::Instant>), at| {
             (Some(a.map_or(at, |a| a.min(at))), b.max(Some(at)))
         },
     );
@@ -410,7 +410,8 @@ async fn add_of_an_address_that_waits() {
         named_in: NamedIn::Tag,
         named_by: Some([7; 32]),
     };
-    named_url::add(pg, std::slice::from_ref(&named), begun)
+    let own = Coordination::connect(&db.postgres_url()).await.unwrap();
+    own.names_add(std::slice::from_ref(&named), begun)
         .await
         .unwrap();
     let shut = Waits {

@@ -93,7 +93,6 @@ pub struct Due {
     /// Its failures in a row; `None`: it was not asked yet.
     pub failing_since: Option<SystemTime>,
     pub door_since: Option<SystemTime>,
-    pub is_by_hand: bool,
 }
 
 /// Why an address gave no answer, and when it is asked again.
@@ -214,7 +213,7 @@ pub async fn by_hand(
     .map_err(pg_error(what))?;
     let rows = c
         .query(
-            "SELECT n.url, n.failing_since, d.since, n.named_in = 'person' \
+            "SELECT n.url, n.failing_since, d.since \
              FROM named_url n LEFT JOIN door d USING (host, port) WHERE n.url = $1",
             &[&url.as_str()],
         )
@@ -271,7 +270,7 @@ pub async fn next(
                WHERE n.network = ANY($2) AND n.next_at <= $1 AND (d.next_at IS NULL OR d.next_at <= $1) \
                  AND NOT EXISTS (SELECT FROM relay_url r WHERE r.url = n.url) \
                ORDER BY n.host, n.port, by_hand DESC, n.trust DESC, n.named_at, n.url) \
-             SELECT url, failing_since, door_since, by_hand, coalesce(h.turns, 0) + row_number() OVER \
+             SELECT url, failing_since, door_since, coalesce(h.turns, 0) + row_number() OVER \
                  (PARTITION BY domain ORDER BY by_hand DESC, trust DESC, named_at, url) AS turn \
              FROM one_of_door LEFT JOIN unnest($3::text[], $4::bigint[]) AS h(domain, turns) USING (domain) \
              ORDER BY turn, by_hand DESC, trust DESC, named_at, url LIMIT $5",
@@ -293,7 +292,6 @@ fn names_of(rows: &[Row]) -> Result<Vec<Due>, Error> {
             url,
             failing_since: get(r, 1, at)?,
             door_since: get(r, 2, at)?,
-            is_by_hand: get(r, 3, at)?,
         });
     }
     Ok(names)
@@ -332,12 +330,18 @@ pub async fn waits(c: &mut impl GenericClient, url: &RelayUrl, w: Waits<'_>) -> 
     tx.commit().await.map_err(pg_error(at))
 }
 
-/// The address answered: it is a relay now, in the transaction of `c`.
-pub async fn answered(c: &impl GenericClient, url: &RelayUrl) -> Result<(), Error> {
-    c.execute("DELETE FROM named_url WHERE url = $1", &[&url.as_str()])
-        .await
-        .map_err(pg_error("take out an address that answered"))?;
-    opened(c, url).await
+/// The address answered: it is a relay now, in the transaction of `c`. Where it was named, by the word of `NamedIn`; `None`:
+/// it had no row.
+pub async fn answered(c: &impl GenericClient, url: &RelayUrl) -> Result<Option<String>, Error> {
+    let what = "take out an address that answered";
+    let sql = "DELETE FROM named_url WHERE url = $1 RETURNING named_in";
+    let row = c.query_opt(sql, &[&url.as_str()]).await;
+    let named_in = row
+        .map_err(pg_error(what))?
+        .map(|r| get(&r, 0, what))
+        .transpose()?;
+    opened(c, url).await?;
+    Ok(named_in)
 }
 
 async fn opened(c: &impl GenericClient, url: &RelayUrl) -> Result<(), Error> {
