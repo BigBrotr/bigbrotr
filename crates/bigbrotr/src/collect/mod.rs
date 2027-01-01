@@ -7,7 +7,6 @@ mod budget;
 mod due;
 mod ends;
 mod evidence;
-#[cfg_attr(not(test), expect(dead_code, reason = "the loop of checks calls it"))]
 pub(crate) mod facts;
 mod flow;
 pub(crate) mod heard;
@@ -33,7 +32,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -413,7 +412,8 @@ impl Inputs<'_> {
             // After `start`: the engines answered, so a name of the Compose network has its address now.
             let engines = engines(ch, pg, &self.resolver).await?;
             let identity = self.reach.identity(pg, &tally).await?;
-            let beside = (live_lists, policy, identity);
+            let of_facts = Coordination::connect(pg).await?;
+            let beside = (live_lists, policy, identity, of_facts);
             Ok::<_, Ended>((started, of_governor, of_stage, engines, beside))
         };
         let (started, (of_governor, of_rows, of_budget), of_stage, engines, beside) = tokio::select! {
@@ -431,7 +431,7 @@ impl Inputs<'_> {
         } = started;
         let store = Arc::new(store);
         let guard = self.reach.config.guard(engines, self.reach.tor.clone());
-        let (live_lists, policy, identity) = beside;
+        let (live_lists, policy, identity, of_facts) = beside;
         // Ends with this run of the role: a paused role writes no row.
         let mut listing = JoinSet::new();
         let identity = identity.map(|(identity, keep)| {
@@ -491,6 +491,24 @@ impl Inputs<'_> {
             tracing::warn!(error = %e, "how the relays stood is not read: each one begins at its next check");
             Vec::new()
         });
+        let facts_at = of_facts.relay_facts_seen().await.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "when the facts of the relays were seen is not read: each is asked at its next check");
+            Vec::new()
+        });
+        let of_census = &self.reach.config.census;
+        let path = |file: &Option<String>| file.as_ref().map(PathBuf::from);
+        let places = facts::places::Places::new(
+            path(&of_census.asn_database),
+            path(&of_census.geo_database),
+        );
+        let facts = facts::facts(
+            guard.clone(),
+            Arc::clone(&self.resolver),
+            shared.table.clone(),
+            of_facts,
+            self.reach.config.own_hosts.clone(),
+            Arc::new(places),
+        );
         let admission = admit::Admission {
             reads: admit::reads_of(of_stage),
             metrics: handles.admission.clone(),
@@ -508,6 +526,8 @@ impl Inputs<'_> {
                 Arc::clone(&self.resolver),
                 shared.table.clone(),
             ),
+            facts,
+            facts_at: facts_at.into_iter().collect(),
             own_hosts: self.reach.config.own_hosts.clone(),
             clock: Arc::new(chain::Wall),
             cold: chain_out.cold.clone(),

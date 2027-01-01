@@ -12,6 +12,8 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_replay::{Config, Hostile, Rate, Refusal, Server};
 use bigbrotr_store::testkit::TempDb;
 
+use serde_json::{Value, json};
+
 use common::role::{Collect, RELAYS_AT, count, env, recent, urls, wait_until};
 
 /// How a relay stands, from PostgreSQL: the state, since when, and whether a silence waits for a second one.
@@ -24,6 +26,18 @@ async fn standings(db: &TempDb) -> BTreeMap<String, Stands> {
     rows.iter()
         .map(|r| (r.get(0), (r.get(1), r.get(2), r.get(3))))
         .collect()
+}
+
+/// The relays whose document is known, each with the name in it.
+async fn documents(db: &TempDb) -> Vec<(String, String)> {
+    let sql = "SELECT u.url, f.value::text FROM relay_fact f JOIN relay_url u ON u.id = f.relay_url_id \
+               WHERE f.name = 'document'";
+    let rows = db.postgres().query(sql, &[]).await.unwrap();
+    let name = |text: String| {
+        let value: Value = serde_json::from_str(&text).unwrap();
+        value["doc"]["name"].as_str().unwrap_or_default().to_owned()
+    };
+    rows.iter().map(|r| (r.get(0), name(r.get(1)))).collect()
 }
 
 // Property: each relay stands as it answers, and its rows say what it said; after a start at which none of them can be
@@ -55,6 +69,9 @@ async fn each_connection_says_how_the_relay_stands() {
     let net = Server::spawn_with_paths_on(RELAYS_AT, config, Vec::new());
     let net = net.await.unwrap();
     let urls = urls(&net);
+    for (relay, name) in [(0, "one"), (3, "refuses")] {
+        net.set_nip11(relay, Some(json!({"name": name})));
+    }
     let env = env(&db, &urls);
     // The relay `urls[1]` is on a machine of the user. `[resources]` is the last part of the file.
     let file = env.iter().find(|(k, _)| *k == "BIGBROTR_CONFIG").unwrap();
@@ -64,6 +81,7 @@ async fn each_connection_says_how_the_relay_stands() {
     wait_until("each relay has a row and stands", &c, || async {
         count(&db, "SELECT uniqExact(relay_url_id) FROM relay_checks").await == 6
             && standings(&db).await.len() == 6
+            && !documents(&db).await.is_empty()
     })
     .await;
     let (status, log) = c.term().await;
@@ -100,6 +118,16 @@ async fn each_connection_says_how_the_relay_stands() {
         let is_own = url.host() == "r1.replay.test";
         assert_eq!(count(&db, &sql).await == 0, is_own, "{url}");
     }
+
+    // Once a day, and only of a relay that answers as one.
+    let of_one = canonical(&urls[0]).unwrap().as_str().to_owned();
+    assert_eq!(
+        documents(&db).await,
+        [(of_one, "one".to_owned())],
+        "log:\n{log}"
+    );
+    let told = "SELECT count() FROM relay_facts WHERE name = 'document'";
+    assert_eq!(count(&db, told).await, 1);
 
     drop(net);
     let rows = async || count(&db, "SELECT count() FROM relay_checks").await;

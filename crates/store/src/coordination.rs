@@ -571,6 +571,14 @@ impl Coordination {
         .await
     }
 
+    pub async fn relay_facts_seen(&self) -> Result<Vec<(RelayId, i64)>, Error> {
+        self.run(Again::Always, |c| async move {
+            let rows = relay_fact::last_seen(&c).await;
+            (c, rows)
+        })
+        .await
+    }
+
     pub async fn keep_relay_standings(&self, rows: &[(RelayId, Standing)]) -> Result<(), Error> {
         self.run(Again::Always, |c| async move {
             let written = relay_standing::write(&c, rows).await;

@@ -17,6 +17,7 @@ use std::time::Duration;
 use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::reading::LooksAt;
+use bigbrotr_core::relay_check::Answer;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{EventId, Method, RelayId, Window};
@@ -28,6 +29,7 @@ use bigbrotr_store::Store;
 use bigbrotr_store::chain::{Clock, Item, Rows as ToChains};
 use bigbrotr_store::dedupe::fallback::Key;
 use bigbrotr_store::dedupe::{KnownId, Recent, Seen, known};
+use bigbrotr_store::pg::rows::relay_fact::Fact;
 use bigbrotr_store::presence::{self, Copy};
 use bigbrotr_store::writer::{Ack, CheckRow, ColdBytes, Lane, Lanes, RelayCheck};
 use futures_util::stream::{FuturesUnordered, StreamExt};
@@ -38,6 +40,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 pub(super) use self::readings::Told;
 use self::readings::{Asks, Readings};
 use super::evidence::Evidence;
+use super::facts::Facts;
 use super::flow::{New, Shares, changed};
 use super::heard::Heard;
 use super::metrics::AdmitMetrics;
@@ -49,6 +52,10 @@ use super::stages::{self, Decided};
 const WATERMARK_EVERY: Duration = Duration::from_millis(500);
 /// The connections for the check alone that are open at once.
 const LOOKS: usize = 100;
+
+/// The relays that are asked for their facts at once, and how often each is.
+const FACTS: usize = 10;
+const FACTS_MS: i64 = 86_400_000;
 
 /// One connection to a relay, for the check alone (`bigbrotr_net::look`).
 pub(super) type Look =
@@ -136,6 +143,9 @@ pub(super) struct Admission {
     pub(super) heard: Heard,
     /// Connects to a relay for the check alone.
     pub(super) look: Look,
+    pub(super) facts: Facts,
+    /// As the last process left it.
+    pub(super) facts_at: HashMap<RelayId, i64>,
     /// The hosts of the user: their addresses are written nowhere.
     pub(super) own_hosts: OwnHosts,
     /// The time of the seal of an epoch and of W.
@@ -317,9 +327,11 @@ pub(super) async fn stage(
             _ = &mut stopping, if own.is_some() => {
                 (own, mark) = (None, None);
                 s.looks.abort_all();
+                s.facts_run.abort_all();
                 Ok(())
             }
             Some(Ok((relay, look))) = s.looks.join_next(), if !s.looks.is_empty() => s.looked(relay, &look),
+            Some(Ok(facts)) = s.facts_run.join_next(), if !s.facts_run.is_empty() => s.has_facts(facts),
             _ = tick.tick(), if own.is_some() && !marked => {
                 mark = own.clone().map(|own| s.mark(own));
                 marked = true;
@@ -483,6 +495,12 @@ struct Stage {
     own_hosts: OwnHosts,
     look: Look,
     looks: JoinSet<(RelayId, look::Look)>,
+    facts: Facts,
+    facts_run: JoinSet<Vec<Fact>>,
+    /// The relays whose turn it is, until one of the `FACTS` places is free.
+    facts_wait: VecDeque<RelayId>,
+    /// When each relay was last asked for its facts.
+    facts_at: HashMap<RelayId, i64>,
     clock: Arc<dyn Clock>,
 }
 
@@ -519,6 +537,10 @@ impl Stage {
             heard: admission.heard,
             look: admission.look,
             looks: JoinSet::new(),
+            facts: admission.facts,
+            facts_run: JoinSet::new(),
+            facts_wait: VecDeque::new(),
+            facts_at: admission.facts_at,
             own_hosts: admission.own_hosts,
             clock: admission.clock,
         }
@@ -1010,7 +1032,43 @@ impl Stage {
         self.board.standings().extend(changed);
     }
 
-    fn relay_checks(&self, rows: Vec<RelayCheck>) -> Result<(), Closed> {
+    /// Each of `relays` answered now, and is asked for its facts when a day has passed since the last time.
+    fn wants_facts(&mut self, relays: impl Iterator<Item = RelayId>) {
+        let now_ms = self.clock.now_ms();
+        for relay in relays {
+            let last = self.facts_at.get(&relay);
+            if last.is_none_or(|at| now_ms >= at + FACTS_MS) {
+                // Also one that will give nothing: it is asked tomorrow.
+                self.facts_at.insert(relay, now_ms);
+                self.facts_wait.push_back(relay);
+            }
+        }
+        self.ask_facts();
+    }
+
+    fn ask_facts(&mut self) {
+        while self.facts_run.len() < FACTS {
+            let Some(relay) = self.facts_wait.pop_front() else {
+                return;
+            };
+            if let Some(url) = self.board.url(relay) {
+                self.facts_run.spawn((self.facts)(relay, url));
+            }
+        }
+    }
+
+    /// The epoch writes them, also those that are the same again.
+    fn has_facts(&mut self, facts: Vec<Fact>) -> Result<(), Closed> {
+        self.ask_facts();
+        let mut facts = facts.into_iter();
+        facts.try_for_each(|fact| self.send(Item::RelayFact(Box::new(fact))))
+    }
+
+    fn relay_checks(&mut self, rows: Vec<RelayCheck>) -> Result<(), Closed> {
+        let answered = rows
+            .iter()
+            .filter(|r| matches!(r.answer, Answer::Online | Answer::AuthRequired));
+        self.wants_facts(answered.map(|r| r.relay));
         let mut rows = rows.into_iter();
         rows.try_for_each(|mut row| {
             let url = self.board.url(row.relay);

@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::RelayId;
 use bigbrotr_core::relay_fact::FactName;
+use bigbrotr_core::{RelayId, unix_ms};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_postgres::GenericClient;
@@ -63,6 +63,22 @@ pub(crate) async fn write(c: &impl GenericClient, rows: &[Fact]) -> Result<(), E
     .await
     .map_err(pg_error(at))?;
     Ok(())
+}
+
+/// When something was last seen of each relay, in Unix milliseconds.
+pub async fn last_seen(c: &impl GenericClient) -> Result<Vec<(RelayId, i64)>, Error> {
+    let at = "read when the facts of the relays were seen";
+    let rows = c
+        .query(
+            "SELECT relay_url_id, max(seen_at) FROM relay_fact GROUP BY relay_url_id",
+            &[],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    let id = |id: i32| RelayId(u32::try_from(id).unwrap_or(0));
+    rows.iter()
+        .map(|r| Ok((id(get(r, 0, at)?), unix_ms(get(r, 1, at)?))))
+        .collect()
 }
 
 pub async fn values(
