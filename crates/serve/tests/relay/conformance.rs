@@ -4,6 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::sync::LazyLock;
 
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{Digest, Kind, Level, Sha256};
@@ -14,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::{Client, common, serve};
 use crate::record::fixture::quote;
-use crate::record::{ALL, INS, T0, database, done, rebuild, run};
+use crate::record::{ALL, INS, T0, database, rebuild, run};
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/filters-1000.jsonl");
 const EVENTS: usize = 2_000;
@@ -203,37 +204,26 @@ async fn world() -> TempDb {
         )
         .await;
     }
-    let mut winners: BTreeMap<_, &Ev> = BTreeMap::new();
-    for e in &record {
-        if let Some(address) = e.address() {
-            let best = winners.entry(address).or_insert(e);
-            if (e.at, Reverse(&e.id)) > (best.at, Reverse(&best.id)) {
-                *best = e;
-            }
-        }
-    }
-    let rows = winners.iter().map(|((kind, pubkey, d), e)| {
-        format!(
-            "({kind}, unhex('{pubkey}'), '{d}', ({}, bitNot(toFixedString(unhex('{}'), 32))), 2)",
-            e.at, e.id
+    let deletion = |(n, e): (usize, &Ev)| {
+        let tags = format!("[['e', '{}']]", e.id);
+        (format!("request {n}"), 5, e.pubkey.clone(), tags)
+    };
+    let of_all = "[['relay', 'ALL_RELAYS']]".to_owned();
+    let vanish = vanished(&record).pubkey.clone();
+    let requests = deleted(&record).into_iter().enumerate().map(deletion);
+    for (name, kind, author, tags) in
+        requests.chain([("request of all".to_owned(), 62, vanish, of_all)])
+    {
+        let id = hashed(&name);
+        run(
+            &db,
+            &format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES \
+                 ({kind}, unhex('{author}'), {T0}, unhex('{id}'), unhex(repeat('{id}', 2)), {tags}, '', 0, 'full', {INS})"
+            ),
         )
-    });
-    let rows: Vec<String> = rows.collect();
-    run(
-        &db,
-        &format!("INSERT INTO current VALUES {}", rows.join(", ")),
-    )
-    .await;
-    let requests = deleted(&record)
-        .into_iter()
-        .map(|e| ("e", &e.id, &e.pubkey));
-    let vanished = &vanished(&record).pubkey;
-    for (tk, target, author) in requests.chain([("v", vanished, vanished)]) {
-        let row = format!("'{tk}', unhex('{target}'), unhex('{author}'), '', 1900000000");
-        let asked = "INSERT INTO deletion (tk, target, author, scope, del_ca)";
-        run(&db, &format!("{asked} SELECT {row}")).await;
+        .await;
     }
-    done(&db, "deletion", INS, "ok").await;
     rebuild(&db, &ALL).await;
     db
 }
@@ -325,11 +315,24 @@ struct Seen {
     left_out: BTreeMap<&'static str, usize>,
 }
 
-/// Why the relay does not serve an item of HTTP; `None`: it does.
-fn reason(item: &Value) -> Option<&'static str> {
-    if item["level"] != "full" {
+/// The events of the record that a newer version has replaced: of two of one second the one with the lower id stays.
+fn replaced(record: &[Ev]) -> BTreeSet<String> {
+    let place = |e: &Ev| (e.at, Reverse(e.id.clone()));
+    let is_old = |e: &&Ev| {
+        let of = e.address();
+        of.is_some()
+            && record
+                .iter()
+                .any(|other| other.address() == of && place(other) > place(e))
+    };
+    record.iter().filter(is_old).map(|e| e.id.clone()).collect()
+}
+
+/// Why the relay does not serve an event of HTTP; `None`: it does.
+fn reason(event: &Value, replaced: &BTreeSet<String>) -> Option<&'static str> {
+    if event["content"].is_null() {
         Some("level")
-    } else if item["marks"]["replaced"] == true {
+    } else if replaced.contains(event["id"].as_str().unwrap()) {
         Some("version")
     } else {
         None
@@ -338,34 +341,32 @@ fn reason(item: &Value) -> Option<&'static str> {
 
 /// The items of HTTP for `filter` that a relay serves, up to `limit`.
 async fn of_http(addr: SocketAddr, filter: &Value, limit: usize, seen: &mut Seen) -> Vec<Value> {
+    static REPLACED: LazyLock<BTreeSet<String>> = LazyLock::new(|| replaced(&record()));
     let mut body = filter.clone();
-    // a list over HTTP ends near now, the relay has no end
-    if body.get("until").is_none() {
-        body["until"] = json!(u64::MAX);
-    }
     if limit == 0 {
         body["limit"] = json!(1);
     }
     let token = format!("authorization: Bearer {}", common::OPS);
-    let (mut events, mut target) = (Vec::new(), "/v1/events/query".to_owned());
+    let (mut events, mut target) = (Vec::new(), "/v1/events".to_owned());
     loop {
         let headers = [token.as_str(), "content-type: application/json"];
         let answer = common::send(addr, "POST", &target, &headers, &body.to_string()).await;
         let text = String::from_utf8(answer.body).unwrap();
         assert_eq!(answer.status, 200, "{filter}: {text}");
         let page: Value = serde_json::from_str(&text).unwrap();
-        for item in page["items"].as_array().unwrap() {
+        for row in page["events"]["rows"].as_array().unwrap() {
+            let event = &row["event"];
             if events.len() == limit {
                 return events;
             }
-            match reason(item) {
+            match reason(event, &REPLACED) {
                 Some(reason) => *seen.left_out.entry(reason).or_default() += 1,
-                None => events.push(item["event"].clone()),
+                None => events.push(event.clone()),
             }
         }
-        match page["next"].as_str() {
+        match page["events"]["next"].as_str() {
             Some(next) if events.len() < limit => {
-                target = format!("/v1/events/query?cursor={next}");
+                target = format!("/v1/events?after={next}");
             }
             _ => return events,
         }
@@ -474,7 +475,7 @@ async fn equal(of: &str, (part, parts): (usize, usize), reasons: &[&str]) {
 /// `conformance::relay_equals_http`. Property of its tests, one or two for each read path: for each filter of the file the
 /// events of the relay before `EOSE` are the items of HTTP that it serves, field by field and in the same order, up to the
 /// `limit`; an item that it leaves out is not stored whole or has a newer version; a deleted, a
-/// vanished and an expired event is in the answers of both. Source of truth: `POST /v1/events/query`,
+/// vanished and an expired event is in the answers of both. Source of truth: `POST /v1/events`,
 /// docs/spec/api.md#relay-equals-http.
 mod relay_equals_http {
     use super::*;
@@ -550,15 +551,18 @@ mod relay_equals_http {
             is_expired && e.address().is_none() && e.level == "full"
         });
         let mut client = client(addr).await;
-        for (mark, e, is_served) in [
-            ("deletion_requested", whole, true),
-            ("deletion_requested", lowered, false),
-            ("expired", expired.unwrap(), true),
-            ("vanish_requested", vanished(&record), true),
+        for (mark, e, is_asked_to_go, is_served) in [
+            ("deleted", whole, true, true),
+            ("deleted and lowered", lowered, true, false),
+            ("expired", expired.unwrap(), false, true),
+            ("vanished", vanished(&record), true, true),
         ] {
-            let answer = common::asked(addr, &format!("/v1/events/{}", e.id), common::OPS).await;
+            let answer = common::asked(addr, &format!("/v1/event/{}", e.id), common::OPS).await;
             let doc: Value = serde_json::from_slice(&answer.body).unwrap();
-            assert_eq!(doc["marks"][mark], true, "{mark}: {doc}");
+            assert_eq!(doc["event"]["id"], e.id, "{mark}: {doc}");
+            let requests = doc["deletion_requests"].as_array();
+            let has_requests = requests.is_some_and(|all| !all.is_empty());
+            assert_eq!(has_requests, is_asked_to_go, "{mark}: {doc}");
             let (got, _) = client.req(&[json!({ "ids": [e.id] })]).await;
             assert_eq!(got.len(), usize::from(is_served), "{mark}");
         }

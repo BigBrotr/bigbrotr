@@ -8,15 +8,17 @@ use bigbrotr_query::config;
 use serde_json::{Map, Value, json};
 use utoipa::openapi::Required;
 use utoipa::openapi::path::{
-    HttpMethod, Operation, OperationBuilder, ParameterBuilder, ParameterIn, Paths,
+    HttpMethod, Operation, OperationBuilder, Parameter, ParameterBuilder, ParameterIn, Paths,
 };
+use utoipa::openapi::request_body::RequestBodyBuilder;
 use utoipa::openapi::response::{Response, ResponseBuilder};
 use utoipa::openapi::schema::Type;
 use utoipa::openapi::security::SecurityRequirement;
-use utoipa::openapi::{AllOfBuilder, ObjectBuilder, OneOfBuilder};
+use utoipa::openapi::{AllOfBuilder, ArrayBuilder, ObjectBuilder, OneOfBuilder};
 use utoipa::openapi::{ContentBuilder, InfoBuilder, OpenApi, Ref, RefOr, Schema};
 
 use super::routes::name;
+use crate::place::events::OF_THE_BODY;
 use crate::place::{self, Served};
 
 /// The name of the token in the security of an operation.
@@ -132,6 +134,40 @@ pub(super) fn place<P: Served>() -> Operation {
         .parameters(Some(parameters))
         .response("200", answer)
         .build()
+}
+
+/// `operation`, the one of the list of events, for a request whose body is the filter.
+pub(super) fn by_filter(mut operation: Operation) -> Operation {
+    let one = |of: Type| ObjectBuilder::new().schema_type(of);
+    let many = |of: Type| ArrayBuilder::new().items(one(of).build());
+    let filter = one(Type::Object)
+        .description(Some(
+            "A filter of NIP-01, with `search` of NIP-50; `#t` and each other letter have a list of values.",
+        ))
+        .property("ids", many(Type::String))
+        .property("authors", many(Type::String))
+        .property("kinds", many(Type::Integer))
+        .property("since", one(Type::Integer))
+        .property("until", one(Type::Integer))
+        .property("limit", one(Type::Integer))
+        .property("search", one(Type::String))
+        .examples([json!({"kinds": [1], "#t": ["nostr"], "limit": 20})]);
+    let body = ContentBuilder::new().schema(Some(Schema::from(filter.build())));
+    let body = RequestBodyBuilder::new()
+        .content("application/json", body.build())
+        .required(Some(Required::True))
+        .build();
+    let is_beside = |one: &RefOr<Parameter>| match one {
+        RefOr::T(one) => !OF_THE_BODY.contains(&one.name.as_str()),
+        RefOr::Ref(_) => false,
+    };
+    operation.operation_id = Some("askEvents".to_owned());
+    operation.request_body = Some(RefOr::T(body));
+    operation
+        .parameters
+        .iter_mut()
+        .for_each(|all| all.retain(is_beside));
+    operation
 }
 
 /// `operation` with what its place says: its name, who may ask, and the errors that it can answer.

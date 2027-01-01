@@ -3,8 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use bigbrotr_core::clock;
 use bigbrotr_core::doc::{RelayState as Life, Sought};
+use bigbrotr_core::{PubKey, clock};
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::groups::Groups;
 use bigbrotr_pages::shape::{Count, Counts, RELAYS, Thing, Value};
@@ -122,26 +122,21 @@ impl Query {
         };
         answer.nips = Some(table(nips, Thing::Nip, "nips", of_nips));
         if let Some(operators) = &answer.operators {
-            let keys: Vec<[u8; 32]> = operators
+            let keys: Vec<PubKey> = operators
                 .rows
                 .iter()
                 .filter_map(|(thing, _)| key_of(thing))
                 .collect();
-            let names = db.part(|db| async move {
-                let names = self.names(keys.iter().copied(), db.rest).await;
-                let names = names.map_err(|e| db.refused(e))?;
-                let name = |key: &[u8; 32]| Some((hex::encode(key), names.of(key)?));
-                Ok(keys.iter().filter_map(name).collect())
-            });
+            let names = db.part(|db| async move { db.names(&keys).await });
             answer.names = names.await.unwrap_or_default();
         }
         Ok(answer)
     }
 }
 
-fn key_of(thing: &Thing) -> Option<[u8; 32]> {
+fn key_of(thing: &Thing) -> Option<PubKey> {
     match thing {
-        Thing::Pubkey(key) => hex::decode(key).ok()?.try_into().ok(),
+        Thing::Pubkey(key) => hex::decode(key).ok()?.try_into().ok().map(PubKey),
         _ => None,
     }
 }

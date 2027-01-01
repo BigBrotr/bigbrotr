@@ -22,7 +22,7 @@ use crate::changes::{self, is_online};
 use crate::counted::{
     Cells, Night, Number, OfRelay, Pair, Sum, Volume, copies, largest, over_months,
 };
-use crate::filter::invalid;
+use crate::error::invalid;
 use crate::kind::{families, nips};
 use crate::reader::{Reader, whole};
 use crate::relay::day_of;

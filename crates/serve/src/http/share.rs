@@ -5,14 +5,13 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use bigbrotr_core::doc::Quota;
-use bigbrotr_query::{Budget, RowCount, in_a_slot};
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, SemaphorePermit};
+use bigbrotr_query::{Budget, RowCount};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 use super::problem::Problem;
@@ -169,8 +168,6 @@ impl Windows {
 struct Queue {
     places: Arc<Semaphore>,
     slots: Arc<Semaphore>,
-    /// Half of the slots.
-    half: usize,
     /// Wakes the requests that wait for a turn of their site, at the end of each turn.
     ended: Notify,
 }
@@ -180,7 +177,6 @@ impl Queue {
         Queue {
             places: Arc::new(Semaphore::new(slots + waiting)),
             slots: Arc::new(Semaphore::new(slots)),
-            half: slots.div_ceil(2),
             ended: Notify::new(),
         }
     }
@@ -194,14 +190,6 @@ impl Queue {
             _slot: slot,
             _turn: None,
         })
-    }
-
-    /// A second slot for a request that has one, when half of the slots stay free after it; it waits for none. So no more
-    /// than a quarter of the slots are second ones.
-    fn second(&self) -> Option<SemaphorePermit<'_>> {
-        // looked at after it is taken: two requests at one instant see the slot of each other
-        let second = self.slots.try_acquire().ok()?;
-        (self.slots.available_permits() >= self.half).then_some(second)
     }
 }
 
@@ -244,26 +232,6 @@ impl Drop for Turn {
             of.turns -= 1;
         }
         self.shares.anonymous.ended.notify_waiters();
-    }
-}
-
-/// Whether a request holds its second slot now.
-#[derive(Default)]
-pub(super) struct SecondSlot(AtomicBool);
-
-impl SecondSlot {
-    /// `None` while it is held. It is free again when the guard drops, also with a request that goes away.
-    fn take(&self) -> Option<HeldSecond<'_>> {
-        let was_held = self.0.swap(true, Ordering::AcqRel);
-        (!was_held).then_some(HeldSecond(&self.0))
-    }
-}
-
-struct HeldSecond<'a>(&'a AtomicBool);
-
-impl Drop for HeldSecond<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -361,33 +329,6 @@ impl Shares {
             of.turns += usize::from(begins);
             begins
         })
-    }
-
-    /// The results of two reads of one request, which has a slot: side by side when the queue of its class gives a second
-    /// one now (`Queue::second`), else one after the other. `second_slot`: whether the request has its second slot, so a read
-    /// that is itself two takes no third one. So a request never has more than two reads at once, and the reads of all
-    /// requests are never more than the slots of their ClickHouse user.
-    pub(super) async fn both<A, B>(
-        &self,
-        has_token: bool,
-        second_slot: &SecondSlot,
-        first: impl Future<Output = A>,
-        second: impl Future<Output = B>,
-    ) -> (A, B) {
-        let queue = if has_token {
-            &self.operator
-        } else {
-            &self.anonymous
-        };
-        let held = second_slot.take();
-        match held.as_ref().and_then(|_| queue.second()) {
-            Some(_second) => tokio::join!(first, in_a_slot(second)),
-            None => {
-                // it is free for what these reads ask
-                drop(held);
-                (first.await, second.await)
-            }
-        }
     }
 
     /// The same for a request that reads no table: it is one of the requests at once of its site, and it waits for no
@@ -610,91 +551,12 @@ mod tests {
         shares.pay(None, site, now).unwrap().unwrap()
     }
 
-    // Property: two reads of one request stand side by side only while half of the slots stay free after the second one:
-    // with two of four slots taken by requests the second read starts after the first has ended. A request that ends gives
-    // back both slots. Source of truth: four slots, and reads that say when they start.
-    #[tokio::test]
-    async fn two_reads_take_two_slots() {
-        let shares = Arc::new(Shares::new(Limits {
-            anonymous_slots: 4,
-            ..LIMITS
-        }));
-        let enter = |n| shares.enter(None, site(n), RowCount::new(1));
-        let order = |met: Arc<Semaphore>, waits: bool| {
-            let shares = Arc::clone(&shares);
-            async move {
-                let said = Mutex::new(Vec::new());
-                let say = |word| said.lock().unwrap().push(word);
-                let first = async {
-                    say("first starts");
-                    if waits {
-                        // ends only beside a second read that runs
-                        met.acquire().await.unwrap().forget();
-                    }
-                    say("first ends");
-                };
-                let second = async {
-                    say("second starts");
-                    met.add_permits(1);
-                    shares.anonymous.slots.available_permits()
-                };
-                let ((), left) = shares
-                    .both(false, &SecondSlot::default(), first, second)
-                    .await;
-                (said.into_inner().unwrap(), left)
-            }
-        };
-        let one = enter(1).await.unwrap();
-        let (said, left) = order(Arc::new(Semaphore::new(0)), true).await;
-        assert_eq!(said, ["first starts", "second starts", "first ends"]);
-        assert_eq!(left, 2);
-        assert_eq!(shares.anonymous.slots.available_permits(), 3);
-
-        let two = enter(2).await.unwrap();
-        let (said, left) = order(Arc::new(Semaphore::new(0)), false).await;
-        assert_eq!(said, ["first starts", "first ends", "second starts"]);
-        assert_eq!(left, 2);
-        // the slots of the operator are others
-        let ((), ()) = shares
-            .both(true, &SecondSlot::default(), async {}, async {})
-            .await;
-        drop((one, two));
-        assert_eq!(shares.anonymous.slots.available_permits(), 4);
-    }
-
-    // Property: a request has two slots at most, also when one of its two reads is itself two; when they end or go away, its
-    // next two reads stand side by side again. Source of truth: the free ones of 8 slots.
-    #[tokio::test]
-    async fn a_read_of_two_takes_no_third_slot() {
-        let shares = Arc::new(Shares::new(Limits::START));
-        let free = || shares.anonymous.slots.available_permits();
-        let _pass = shares.enter(None, site(1), RowCount::new(1)).await;
-        let slot = SecondSlot::default();
-        let count = async || free();
-        for _ in 0..2 {
-            let two = shares.both(false, &slot, count(), count());
-            let (inner, outer) = shares.both(false, &slot, two, count()).await;
-            assert_eq!((inner, outer), ((6, 6), 6));
-            assert_eq!(free(), 7);
-            // the same with the two as the second read, by a reader who goes away
-            let endless = || std::future::pending::<()>();
-            let two = shares.both(false, &slot, endless(), endless());
-            let mut reads = Box::pin(shares.both(false, &slot, endless(), two));
-            tokio::select! {
-                biased;
-                _ = &mut reads => unreachable!("a read with no end"),
-                () = std::future::ready(()) => assert_eq!(free(), 6),
-            }
-        }
-        assert_eq!(free(), 7);
-    }
-
-    // Property: at every number of slots a site whose requests never end, each with two reads, leaves a slot to the first
+    // Property: at every number of slots a site whose requests never end leaves a slot to the first
     // request of another one; when they go away, all slots are free. Source of truth: the numbers of slots of
     // docs/spec/deploy.md#places, 2 to 8, and the 4 requests at once of docs/spec/api.md#access.
     #[tokio::test(start_paused = true)]
     async fn one_site_leaves_slots() {
-        for (slots, held) in [(2, 1), (3, 1), (4, 2), (6, 3), (8, 5)] {
+        for (slots, held) in [(2, 1), (3, 1), (4, 2), (6, 3), (8, 4)] {
             let shares = Arc::new(Shares::new(Limits {
                 anonymous_slots: slots,
                 ..Limits::START
@@ -704,9 +566,7 @@ mod tests {
                 let shares = Arc::clone(&shares);
                 tokio::spawn(async move {
                     let _pass = shares.enter(None, site(1), RowCount::new(1)).await;
-                    let second = SecondSlot::default();
-                    let read = std::future::pending::<()>;
-                    shares.both(false, &second, read(), read()).await
+                    std::future::pending::<()>().await;
                 })
             };
             let open: Vec<_> = (0..4).map(|_| endless()).collect();

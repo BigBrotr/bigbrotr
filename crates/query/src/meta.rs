@@ -20,9 +20,10 @@ use serde::Deserialize;
 
 use crate::doors::DAILY;
 use crate::error::date;
-use crate::filter::{DEFAULT_LIMIT, MAX_LIMIT, MAX_VALUES};
 use crate::status::RANK;
 use crate::{Budget, Query, ReadError, Rest};
+use bigbrotr_core::doc::DEFAULT_LIMIT;
+use bigbrotr_core::filter::{MAX_LIMIT, MAX_VALUES};
 
 /// The largest body of a request (docs/spec/security.md#input-limits).
 pub const MAX_BODY: usize = 64 * 1024;

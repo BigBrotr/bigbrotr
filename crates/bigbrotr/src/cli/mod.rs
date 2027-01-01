@@ -27,19 +27,20 @@ use crate::render::{self, mark::Mark};
 pub(crate) mod args;
 mod fail;
 pub(crate) mod help;
+pub(crate) mod place;
 pub(crate) mod read;
 mod reference;
 
 pub(crate) use args::{
-    EventArgs, InitArgs, KeyCmd, NewKey, PresenceWord, RebuildArgs, RelayAddArgs, RelayAliasArgs,
-    RelayBlockArgs, RelayDiscoverArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, Shell,
-    TokenCmd, UpgradeArgs,
+    InitArgs, KeyCmd, NewKey, RebuildArgs, RelayAddArgs, RelayAliasArgs, RelayBlockArgs,
+    RelayDiscoverArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, Shell, TokenCmd, UpgradeArgs,
 };
 pub(crate) use fail::{
     Action, COPY_FILE, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, out_of_sight, relay_url,
 };
-use read::{AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, RankArgs};
-pub(crate) use reference::{is_relay_number, relay_named, relay_reference};
+use place::{EventArgs, EventsArgs};
+use read::{CoverageArgs, KindsArgs, RankArgs};
+pub(crate) use reference::{relay_named, relay_reference};
 
 #[derive(Parser, Debug)]
 #[command(name = "bigbrotr", version = bigbrotr_net::VERSION, about = help::ABOUT)]
@@ -156,14 +157,12 @@ pub(crate) enum Command {
     /// The relays: the registry, one relay, and what to collect
     #[command(subcommand)]
     Relay(RelayCmd),
-    /// One event, and the relays where it was found (hex, note, nevent, naddr)
+    /// One event: what it says, its relays, its thread, what cites it, its versions
     Event(EventArgs),
-    /// An author's summary (hex, npub, nprofile)
-    Author(AuthorArgs),
+    /// The events of a filter, newest first or as they came; or how many they are
+    Events(EventsArgs),
     /// What was collected per relay and month, and what is unknown
     Coverage(CoverageArgs),
-    /// Run a NIP-01 filter through the query core
-    Query(QueryArgs),
     /// The kind registry: name, NIP, family and the storage level here
     Kinds(KindsArgs),
     /// The newest ranking run, one key in it, or --from a key
@@ -180,16 +179,8 @@ impl Command {
     pub(crate) fn shows_strangers(&self) -> bool {
         matches!(
             self,
-            Command::Event(_) | Command::Author(_) | Command::Query(_) | Command::Relay(_)
+            Command::Relay(_) | Command::Event(_) | Command::Events(_)
         )
-    }
-
-    /// `--cite`.
-    pub(crate) fn cites(&self) -> bool {
-        match self {
-            Command::Query(args) => args.cite,
-            _ => false,
-        }
     }
 
     /// The words of a command that a way forward can name, with no option; empty for the others.
@@ -374,18 +365,11 @@ pub(crate) struct Style {
     pub(crate) quiet: bool,
     /// `-v`: the parts of a screen that name what is inside the program (docs/spec/cli.md#first-screen, rule 5).
     pub(crate) detail: bool,
-    /// `--cite`: how to cite the answer (docs/spec/api.md#cut).
-    pub(crate) cite: bool,
     /// The columns of the terminal. Only a table takes more than 80 of them (docs/spec/cli.md#first-screen, rule 1).
     pub(crate) width: usize,
 }
 
 impl Style {
-    /// With `-v` a screen has everything that the document has.
-    pub(crate) fn cites(&self) -> bool {
-        self.cite || self.detail
-    }
-
     /// `✓` on a terminal, `ok` in a pipe.
     pub(crate) fn ok(&self) -> String {
         Mark::Done.show(self)
@@ -444,7 +428,6 @@ impl Out {
             color: false,
             quiet: true,
             detail: false,
-            cite: false,
             width: 80,
         };
         Out {
@@ -486,7 +469,6 @@ impl Out {
                 color: colored(out_tty),
                 quiet: global.quiet,
                 detail: global.verbose > 0,
-                cite: false,
                 width,
             },
             stderr_style: Style {
@@ -494,7 +476,6 @@ impl Out {
                 color: colored(err_tty),
                 quiet: global.quiet,
                 detail: global.verbose > 0,
-                cite: false,
                 width,
             },
             strangers: false,
@@ -507,12 +488,6 @@ impl Out {
     pub(crate) fn of_command(self, words: &str) -> Out {
         let runs = format!("bigbrotr {words}");
         Out { runs, ..self }
-    }
-
-    /// This output, for a command that says how to cite its answer.
-    pub(crate) fn of_citation(self, cite: bool) -> Out {
-        let style = Style { cite, ..self.style };
-        Out { style, ..self }
     }
 
     /// This output, for a command that shows what strangers wrote.
@@ -718,6 +693,11 @@ impl Out {
                 Err(_) => return Ok(1),
             }
         }
+    }
+
+    /// Text for people, a part of a result that has no end.
+    pub(crate) fn printed(&self, text: String) -> u8 {
+        self.stdout(&self.people(text))
     }
 
     /// Text that is the result as it is (a JSON Schema).

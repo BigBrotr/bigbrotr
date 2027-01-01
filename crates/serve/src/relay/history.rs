@@ -5,8 +5,9 @@ use std::cmp::Reverse;
 use std::collections::VecDeque;
 
 use bigbrotr_core::EventId;
-use bigbrotr_query::filter::MAX_LIMIT;
-use bigbrotr_query::{Cursor, Filter, ServedEvent};
+use bigbrotr_core::doc::DEFAULT_LIMIT;
+use bigbrotr_core::filter::{Filter, MAX_LIMIT};
+use bigbrotr_query::{Page, Place as After, Stored};
 use tokio::time::Instant;
 
 use super::Reader;
@@ -31,8 +32,8 @@ struct Source {
     filter: Filter,
     /// The events that its `limit` leaves.
     left: usize,
-    page: VecDeque<ServedEvent>,
-    after: Option<Cursor>,
+    page: VecDeque<Stored>,
+    after: Option<After>,
     /// It gets a whole floor set.
     is_whole: bool,
     /// The date of its first event, which is its newest.
@@ -44,7 +45,7 @@ struct Source {
 
 /// What one step gives.
 pub(super) struct Events {
-    pub(super) events: Vec<ServedEvent>,
+    pub(super) events: Vec<Stored>,
     /// Those of them that `History::whole` does not know.
     pub(super) ids: Vec<EventId>,
     /// The place of the read among those of its site, which the answer keeps.
@@ -54,15 +55,15 @@ pub(super) struct Events {
 }
 
 /// The place of an event in the answer.
-fn order(event: &ServedEvent) -> (Reverse<u64>, EventId) {
+fn order(event: &Stored) -> (Reverse<u64>, EventId) {
     (Reverse(event.created_at), event.id)
 }
 
 impl Source {
     fn new(filter: Filter) -> Source {
         Source {
-            left: usize::from(filter.limit),
-            is_read: filter.limit == 0,
+            left: usize::from(filter.limit.unwrap_or(DEFAULT_LIMIT)),
+            is_read: filter.limit == Some(0),
             filter,
             page: VecDeque::new(),
             after: None,
@@ -78,14 +79,13 @@ impl Source {
         while self.page.is_empty() && !self.is_read {
             // each read is a request of its site, and one `REQ` is no more than one of those at once
             drop(place.take());
-            let filter = Filter {
-                limit: u16::try_from(self.left).unwrap_or(u16::MAX).min(MAX_LIMIT),
-                ..self.filter.clone()
+            let page = Page {
+                after: self.after,
+                limit: self.left.min(MAX_LIMIT.into()),
+                bytes,
             };
-            let after = self.after.take();
-            let read = reader.ask(async |core, budget| {
-                core.served(&filter, after.as_ref(), bytes, budget).await
-            });
+            let read =
+                reader.ask(async |core, budget| core.served(&self.filter, page, budget).await);
             let (page, open) = read.await.map_err(|e| reason(&e))?;
             place = open;
             self.page = page.events.into();
@@ -102,7 +102,7 @@ impl Source {
 impl History {
     pub(super) fn new(filters: Vec<Filter>) -> History {
         History {
-            asks_none: filters.iter().all(|f| f.limit == 0),
+            asks_none: filters.iter().all(|f| f.limit == Some(0)),
             is_admitted: false,
             floor_set: None,
             sources: filters.into_iter().map(Source::new).collect(),
@@ -126,7 +126,7 @@ impl History {
                 open = source.fill(reader, bytes).await?;
             }
         }
-        let mut events: Vec<ServedEvent> = Vec::new();
+        let mut events: Vec<Stored> = Vec::new();
         let mut ids = Vec::new();
         while self.sources.iter().all(|s| s.is_read || !s.page.is_empty()) {
             let heads = self.sources.iter().enumerate();
@@ -164,7 +164,7 @@ impl History {
     /// so no client can page them with `until` (docs/spec/nip85.md#serve).
     async fn whole_sets(&mut self, reader: &Reader) -> Result<Option<Place>, Reason> {
         for source in &mut self.sources {
-            if source.filter.is_unlimited {
+            if source.filter.limit.is_none() {
                 let is_whole = reader.app.is_of_floor_set(&source.filter).await;
                 source.is_whole = is_whole.map_err(|e| reason(&e))?;
                 if source.is_whole {

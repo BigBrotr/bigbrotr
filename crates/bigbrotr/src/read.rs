@@ -1,24 +1,22 @@
-//! The read commands of the query core: `author`, `coverage`, `query`, `kinds`, `rank` and `meta`. Each refuses what no
+//! The read commands of the query core: `coverage`, `kinds`, `rank` and `meta`. Each refuses what no
 //! retry can change before it reaches an engine.
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::clock;
 use bigbrotr_core::doc::{
-    AccessMode, EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, RankEstimateDoc,
-    Software, Sought,
+    AccessMode, Instead, ProblemDoc, ProblemField, ProblemType, RankEstimateDoc, Software, Sought,
 };
-use bigbrotr_core::nip19::{AUTHOR_FORMS, Input, decode, encode};
+use bigbrotr_core::nip19::{AUTHOR_FORMS, Input, decode};
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_query::meta::{self, About};
 use bigbrotr_query::{
-    Budget, By, CoverageFilter, Cursor, Filter, KindsAsk, Newest, Publication, Query, RankAsk,
-    ReadError, Wait, in_a_slot, walk,
+    Budget, By, CoverageFilter, KindsAsk, Publication, Query, RankAsk, ReadError, walk,
 };
 use bigbrotr_serve::settings::{Access, Surface};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 
-use crate::cli::read::{AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, Range, RankArgs};
+use crate::cli::read::{CoverageArgs, KindsArgs, Range, RankArgs};
 use crate::cli::{self, Class, Failure, Global, Out, Style, relay_named};
 use crate::config::Config;
 use crate::date::Date;
@@ -27,20 +25,6 @@ use crate::render;
 
 /// The items of a page with no `--limit`, as in the API.
 const PAGE: u16 = 100;
-
-/// `author`: `bigbrotr.author/1`.
-pub(crate) fn author(args: &AuthorArgs, global: &Global, out: &Out) -> u8 {
-    let key = match author_reference(&args.author) {
-        Ok(key) => key,
-        Err(failure) => return failure.print(out),
-    };
-    let npub = encode(&Input::Author(key));
-    on_core(global, out, async |core| {
-        let doc = core.author(&key, Budget::OPERATOR).await;
-        let doc = doc.map_err(|e| Failure::read(&e))?;
-        Ok(out.document(&doc, |style| render::author::author(&doc, &npub, style)))
-    })
-}
 
 /// `rank`: the pages of `bigbrotr.rank/1`, or with `--from` one `bigbrotr.rank_estimate/1`.
 pub(crate) fn rank(args: &RankArgs, global: &Global, out: &Out) -> u8 {
@@ -214,70 +198,6 @@ fn on_core(global: &Global, out: &Out, ask: impl AsyncFnOnce(Query) -> Result<u8
     with_core(&config, out, ask)
 }
 
-/// `query`: the pages of `bigbrotr.events/1`, or with `--count` one `bigbrotr.count/1`, as `reader` when
-/// `BIGBROTR_CLICKHOUSE_URL` names no user, under the budget of the operator.
-pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
-    let now_ms = clock::now_ms();
-    let filter = match asked(args, now_ms) {
-        Ok(filter) => filter,
-        Err(failure) => return failure.print(out),
-    };
-    let newest = Newest::ToNow(now_ms);
-    let later = newest.end(&filter).map(|end| (end, filter.after(end)));
-    on_core(global, out, async |core| {
-        if args.count {
-            let budget = Budget::OPERATOR;
-            let (number, behind) = core.count_parts(&filter, args.by.map(Into::into), budget);
-            let parts = async { tokio::join!(number, in_a_slot(behind)) };
-            let doc = core.counted(budget, parts).await;
-            let doc = doc.map_err(|e| Failure::read(&e))?;
-            let style = out.style();
-            // a pipe has the number alone
-            if !(out.json() || style.tty || style.quiet) {
-                for line in render::query::beside_count(&doc, style) {
-                    out.line(&line);
-                }
-            }
-            return Ok(out.document(&doc, |style| render::query::count(&doc, style)));
-        }
-        out.pages(
-            &args.page,
-            render::query::no_event,
-            async |cursor| {
-                let page = events(&core, &filter, newest, cursor).await?;
-                // A pipe has the rows alone, so there a short page would look like the last one.
-                let style = out.style();
-                if let (Some((end, later)), None, false) = (&later, cursor, style.quiet)
-                    && let Ok(doc) = core.count(later, None, Budget::OPERATOR).await
-                    && let Some(said) = render::query::later(&doc, *end, style)
-                {
-                    out.line(&said);
-                }
-                let is_piped = !(out.json() || style.tty || style.quiet);
-                if let Some(why) = render::query::no_list(&page).filter(|_| is_piped) {
-                    out.line(&why);
-                }
-                if is_piped
-                    && !args.page.all
-                    && let Some(short) = render::query::short(&page, filter.limit)
-                {
-                    out.line(&short);
-                }
-                if is_piped && (!args.page.all || page.page.next.is_none()) {
-                    let missed = render::query::missed(&page);
-                    for line in missed.into_iter().chain(render::query::searched(&page)) {
-                        out.line(&line);
-                    }
-                }
-                Ok(page)
-            },
-            |page| page.page.next.as_ref(),
-            |page, style, listing| render::query::events(page, filter.limit, style, listing),
-        )
-        .await
-    })
-}
-
 /// Runs `work` on the query core of the engines of the environment, as `reader` when the URL names no user.
 pub(crate) fn with_core(
     config: &Config,
@@ -364,57 +284,6 @@ pub(crate) fn meta(global: &Global, out: &Out) -> u8 {
     })
 }
 
-/// The page of the events of `filter` after `cursor`.
-async fn events(
-    core: &Query,
-    filter: &Filter,
-    newest: Newest,
-    cursor: Option<&str>,
-) -> Result<EventsDoc, Failure> {
-    let after = cursor.map(Cursor::parse).transpose();
-    let after = after.map_err(|e| Failure::read(&e))?;
-    let (budget, wait) = (Budget::OPERATOR, Wait::of(Budget::OPERATOR));
-    let rows = core.rows(filter, newest, after.as_ref(), None, budget, &wait);
-    let both = async { tokio::join!(rows, in_a_slot(core.matching(budget, &wait))) };
-    core.paged(budget, both)
-        .await
-        .map_err(|e| Failure::read(&e))
-}
-
-/// The filter of `query` at `now_ms`: the JSON or its fields as flags, then the order and the page size of the flags
-/// that go with both.
-fn asked(args: &QueryArgs, now_ms: i64) -> Result<Filter, Failure> {
-    let mut filter = match &args.filter {
-        Some(json) => Filter::parse(json.as_bytes(), now_ms),
-        None => {
-            let mut fields = args.fields.parameters();
-            // its number is a name that the core does not read
-            for (_, relay) in fields.iter_mut().filter(|(name, _)| name == "relay") {
-                if cli::is_relay_number(relay) {
-                    *relay = relay_named(relay)?.as_str().to_owned();
-                }
-            }
-            Filter::of_parameters(&fields, now_ms)
-        }
-    }
-    .and_then(|filter| match &args.with {
-        Some(names) => filter.with(names),
-        None => Ok(filter),
-    })
-    .map_err(|e| Failure::read(&e))?;
-    if let Some(sort) = args.sort {
-        filter.sort = sort.into();
-    }
-    if let Some(limit) = args.page.limit {
-        filter.limit = limit;
-    }
-    // The bounds of a later page are in its cursor: the core judges them there.
-    if args.page.cursor.is_none() {
-        filter.check().map_err(|e| Failure::read(&e))?;
-    }
-    Ok(filter)
-}
-
 /// `kinds`: `bigbrotr.kinds/1` from the build and the configuration, no engine.
 pub(crate) fn kinds(args: &KindsArgs, global: &Global, out: &Out) -> u8 {
     let (config, _) = match crate::checked_file(global, out, "kinds does not run") {
@@ -457,16 +326,14 @@ fn or_the_first_day(out: &Out, is_csv: bool, read: Result<u8, Failure>) -> Resul
     Ok(0)
 }
 
-/// The reference of `author`: a key, never an event. The reason of a refusal never holds the input: it can be a
+/// The key that `rank` is asked for: a key, never an event. The reason of a refusal never holds the input: it can be a
 /// secret key (docs/spec/security.md#output).
 fn author_reference(text: &str) -> Result<PubKey, Failure> {
     let reason = match decode(text.trim()) {
         Ok(Input::Author(key)) => return Ok(key),
         // 64 hex characters are an event or an author: the command says which.
         Ok(Input::Hex(id)) => return Ok(PubKey(id.0)),
-        Ok(Input::Event(_) | Input::Address(_)) => {
-            "the reference names an event: bigbrotr event takes it".to_owned()
-        }
+        Ok(Input::Event(_) | Input::Address(_)) => "the reference names an event".to_owned(),
         Err(bad) => bad.words(text.trim(), AUTHOR_FORMS),
     };
     Err(Failure::usage(

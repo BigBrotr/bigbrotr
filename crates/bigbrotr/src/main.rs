@@ -10,7 +10,6 @@ mod config;
 mod date;
 mod deploy;
 mod doc;
-mod event;
 mod heartbeat;
 mod host;
 mod https;
@@ -22,6 +21,7 @@ mod machine;
 mod maintain;
 mod metrics;
 mod open;
+mod place;
 mod probe;
 mod prune;
 mod read;
@@ -84,7 +84,6 @@ fn main() -> ExitCode {
     caller::follow();
     let out = Out::new(&cli.global)
         .of_strangers(cli.command.shows_strangers())
-        .of_citation(cli.command.cites())
         .of_command(&cli.command.words());
     if let Some(role) = cli.command.role() {
         out.role(role);
@@ -160,7 +159,7 @@ fn suggest_command(e: &mut clap::Error) {
     }
 }
 
-/// `bigbrotr relay wss://nos.lol`, as `bigbrotr event <id>` is written: the command that shows the relay.
+/// `bigbrotr relay wss://nos.lol`: the command that shows the relay.
 fn relay_of_group(e: &clap::Error) -> Option<String> {
     let of = |kind| match e.get(kind) {
         Some(ContextValue::String(word)) => Some(word.clone()),
@@ -268,7 +267,6 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Config(ConfigCmd::Env) => ended(deploy::config_env(global, out), out),
         Command::Completions { shell } => ended(deploy::completions(shell, out), out),
         Command::Relay(RelayCmd::Sync(args)) => relay::sync(&args, global, out),
-        Command::Event(args) => event::command(&args, global, out),
         Command::Relay(RelayCmd::List(args)) => relay::list(&args, global, out),
         Command::Relay(RelayCmd::Show(args)) => relay::show(&args, global, out),
         Command::Relay(RelayCmd::Add(args)) => relay::add(&args, global, out),
@@ -283,10 +281,10 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         // #705: the decision and the reload of the relay map.
         Command::Relay(RelayCmd::Alias(args)) => relay::alias(&args, out),
         // #702: the documents of the query core.
-        Command::Author(args) => read::author(&args, global, out),
+        Command::Event(args) => place::event(&args, global, out),
+        Command::Events(args) => place::events(&args, global, out),
         Command::Coverage(args) => read::coverage(&args, global, out),
         Command::Rank(args) => read::rank(&args, global, out),
-        Command::Query(args) => read::query(&args, global, out),
         Command::Meta => read::meta(global, out),
         Command::Kinds(args) => read::kinds(&args, global, out),
         Command::Jobs(JobsCmd::Io(cmd)) => transfer::command(cmd, global, out),
@@ -330,35 +328,6 @@ fn config_check(
     ConfigCheckDoc {
         exposed,
         ..ConfigCheckDoc::new(path, checked, around, strict, kinds, setup, install)
-    }
-}
-
-/// The reference of `event`: an event id or an address, never an author. The reason of a refusal never holds the
-/// input: it can be a secret key (docs/spec/security.md#output).
-fn event_reference(text: &str) -> Result<event::Named, Failure> {
-    use bigbrotr_core::nip19::{Input, ShortId, decode};
-    use event::Named;
-    let refuse = |reason: String| {
-        Failure::usage(
-            "the event reference is not valid".into(),
-            reason,
-            vec![
-                "write the event as hex, its short form c25bcd77…ea93, note1…, nevent1…, naddr1… or kind:pubkey:d"
-                    .into(),
-            ],
-        )
-    };
-    if let Some(short) = ShortId::read(text.trim()) {
-        return Ok(Named::Short(short));
-    }
-    match decode(text.trim()) {
-        Ok(Input::Author(_)) => Err(refuse(
-            "an author reference names no event: bigbrotr author takes it".into(),
-        )),
-        Ok(input) => Ok(Named::Whole(input)),
-        Err(bad) => Err(refuse(
-            bad.words(text.trim(), bigbrotr_core::nip19::EVENT_FORMS),
-        )),
     }
 }
 
@@ -906,7 +875,6 @@ mod tests {
                 color: tty,
                 quiet: false,
                 detail: false,
-                cite: false,
                 width: 80,
             };
             assert_eq!(

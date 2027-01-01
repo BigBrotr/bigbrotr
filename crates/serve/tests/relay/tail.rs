@@ -305,7 +305,7 @@ async fn history_is_read_for_who_is_there() {
         acknowledge_of(&db, "bulk", &[number]).await;
         assert_eq!(next_of(&mut stays, "s", 1).await, [new.id]);
         let sql = "SELECT toUInt64(extract(query, 'created_at >= ([0-9]+)')) FROM system.query_log \
-                   WHERE current_database = ? AND type = 'QueryFinish' AND log_comment = 'query arrival read' \
+                   WHERE current_database = ? AND type = 'QueryFinish' AND log_comment = 'query what came' \
                    AND query LIKE '%by_arrival%' ORDER BY event_time_microseconds";
         let bounds: Vec<u64> = db.query_log(sql, usize::from(epochs)).await;
         assert_eq!(bounds.len(), usize::from(epochs));

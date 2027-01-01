@@ -1,23 +1,14 @@
-//! The arguments of the read commands: `author`, `coverage`, `query`, `kinds` and `rank`.
+//! The arguments of the read commands: `coverage`, `kinds` and `rank`.
 
-use bigbrotr_core::doc::GroupBy;
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_store::ops::page::Page;
 use clap::ValueEnum;
-use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser, TypedValueParser};
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 
 use super::Failure;
 use super::args::{Network, State, parse_month};
 use crate::date::Date;
-
-/// `author <hex|npub|nprofile>`.
-#[derive(clap::Args, Debug)]
-pub(crate) struct AuthorArgs {
-    /// hex, npub1… or nprofile1…
-    // Text, not a parsed value, as the reference of `event`: the input can be an nsec1… key.
-    pub(crate) author: String,
-}
 
 /// `rank [<pubkey>]`, or `rank --from <key>` (docs/spec/cli.md#rank).
 #[derive(clap::Args, Debug)]
@@ -79,151 +70,6 @@ pub(crate) struct Range {
     /// One month YYYY-MM, in place of --since and --until
     #[arg(long, value_name = "M", value_parser = parse_month, conflicts_with_all = ["since", "until"])]
     pub(crate) month: Option<Date>,
-}
-
-/// `query '<NIP-01 filter>'` or its fields as flags: one walk of the event list, or its count
-/// (docs/spec/api.md#pagination, #counts).
-#[derive(clap::Args, Debug)]
-pub(crate) struct QueryArgs {
-    /// A NIP-01 filter: one JSON object, in quotes; or its fields as flags, never both
-    #[arg(
-        value_parser = NonEmptyStringValueParser::new(),
-        required_unless_present = "fields",
-        conflicts_with = "fields"
-    )]
-    pub(crate) filter: Option<String>,
-    #[command(flatten)]
-    pub(crate) fields: Fields,
-    /// created_at: newest first (the default); arrived_ms: as the events arrived here, to follow new data
-    #[arg(long, value_enum)]
-    pub(crate) sort: Option<EventSort>,
-    #[command(flatten)]
-    pub(crate) page: Page,
-    /// Print how many events of the filter are stored now, in place of them; `stats events` has the closed days
-    #[arg(long, conflicts_with_all = ["sort", "arrived_since", "arrived_until", "cursor", "all"])]
-    pub(crate) count: bool,
-    /// With --count, also print how to cite the number
-    #[arg(long, requires = "count")]
-    pub(crate) cite: bool,
-    /// With --count, the count of each UTC day, UTC month or kind too
-    #[arg(long, value_enum, requires = "count")]
-    pub(crate) by: Option<Groups>,
-    /// Give each event its relays too, 100 events a page at most
-    #[arg(long, value_name = "relays", conflicts_with = "count")]
-    pub(crate) with: Option<String>,
-}
-
-/// The groups of `--count`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Groups {
-    Day,
-    Month,
-    Kind,
-}
-
-impl From<Groups> for GroupBy {
-    fn from(by: Groups) -> GroupBy {
-        match by {
-            Groups::Day => GroupBy::Day,
-            Groups::Month => GroupBy::Month,
-            Groups::Kind => GroupBy::Kind,
-        }
-    }
-}
-
-/// The fields of a filter as flags, each the parameter of the same name of `GET /v1/events`
-/// (docs/spec/api.md#query-encoding). Text, not parsed values: the filter has one parser, that of the query core.
-#[derive(clap::Args, Debug)]
-#[group(id = "fields", multiple = true)]
-pub(crate) struct Fields {
-    /// Event ids, comma-separated: hex, note1… or nevent1…
-    #[arg(long, value_name = "ID")]
-    ids: Vec<String>,
-    /// The current version of an address: naddr1… or kind:pubkey:d; repeat it for more
-    #[arg(long, value_name = "ADDR")]
-    coordinates: Vec<String>,
-    /// Author keys, comma-separated: hex, npub1… or nprofile1…
-    #[arg(long, value_name = "KEY")]
-    authors: Vec<String>,
-    /// Kinds, comma-separated
-    #[arg(long, value_name = "K")]
-    kinds: Vec<String>,
-    /// A value of a single-letter tag, as t=nostr; repeat it for more
-    #[arg(long, value_name = "LETTER=VALUE", value_parser = tag)]
-    tag: Vec<(String, String)>,
-    /// The first created_at: Unix seconds, a day, a month, a UTC time, a span (24h, 30d) or now
-    #[arg(long, value_name = "T")]
-    since: Option<String>,
-    /// The last created_at, included: the same forms. With none the list ends 15 minutes after now
-    #[arg(long, value_name = "T")]
-    until: Option<String>,
-    /// One month YYYY-MM, in place of --since and --until
-    #[arg(long, value_name = "M", conflicts_with_all = ["since", "until"])]
-    month: Option<String>,
-    /// Only the events seen on this relay
-    #[arg(long, value_name = "URL")]
-    relay: Option<String>,
-    /// With --sort arrived_ms, the first arrival: the forms of --since; now is the end of the data
-    #[arg(long, value_name = "T")]
-    arrived_since: Option<String>,
-    /// With --sort arrived_ms, the last arrival, included: the forms of --since
-    #[arg(long, value_name = "T")]
-    arrived_until: Option<String>,
-}
-
-impl Fields {
-    /// The parameters of the `GET` that asks the same.
-    pub(crate) fn parameters(&self) -> Vec<(String, String)> {
-        let lists = [
-            ("ids", &self.ids),
-            ("coordinates", &self.coordinates),
-            ("authors", &self.authors),
-            ("kinds", &self.kinds),
-        ];
-        let single = [
-            ("since", &self.since),
-            ("until", &self.until),
-            ("month", &self.month),
-            ("relay", &self.relay),
-            ("arrived_since", &self.arrived_since),
-            ("arrived_until", &self.arrived_until),
-        ];
-        let lists = lists
-            .into_iter()
-            .flat_map(|(name, values)| values.iter().map(move |v| (name, v)));
-        let single = single
-            .into_iter()
-            .filter_map(|(name, value)| Some((name, value.as_ref()?)));
-        lists
-            .chain(single)
-            .map(|(name, value)| (name.to_owned(), value.clone()))
-            .chain(self.tag.iter().cloned())
-            .collect()
-    }
-}
-
-/// `--tag <letter>=<value>`: the parameter `#<letter>` and its value, which can be empty and can hold a `=`.
-fn tag(text: &str) -> Result<(String, String), String> {
-    text.split_once('=')
-        .map(|(letter, value)| (format!("#{letter}"), value.to_owned()))
-        .ok_or_else(|| "write a letter, =, and the value: t=nostr".to_owned())
-}
-
-/// The value names the field that orders the walk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-#[value(rename_all = "snake_case")]
-pub(crate) enum EventSort {
-    CreatedAt,
-    ArrivedMs,
-}
-
-impl From<EventSort> for bigbrotr_query::EventSort {
-    fn from(sort: EventSort) -> bigbrotr_query::EventSort {
-        match sort {
-            EventSort::CreatedAt => bigbrotr_query::EventSort::CreatedAt,
-            EventSort::ArrivedMs => bigbrotr_query::EventSort::ArrivedMs,
-        }
-    }
 }
 
 /// The form of a list as a file, in place of the text and of `--json`.

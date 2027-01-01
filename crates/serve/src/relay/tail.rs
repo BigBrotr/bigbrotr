@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use bigbrotr_core::clock;
-use bigbrotr_query::live::{Arrived, Lane, Lanes, Position};
+use bigbrotr_query::Came;
+use bigbrotr_query::live::{Arrived, Lane, Lanes};
 use tokio::sync::{broadcast, watch};
 use tokio::time::{Interval, MissedTickBehavior, interval, timeout};
 
@@ -261,12 +262,7 @@ impl Lag {
 }
 
 /// Sends what arrived after `at` and moves it to the end of the walk. Of history it reads only what a subscription takes.
-async fn read(
-    app: &App,
-    lane: Lane,
-    at: &mut Option<Position>,
-    lag: &mut Lag,
-) -> Result<(), Problem> {
+async fn read(app: &App, lane: Lane, at: &mut Option<Came>, lag: &mut Lag) -> Result<(), Problem> {
     let tail = &app.relay().tail;
     let walked_to = |ms| {
         tail.walked
@@ -305,7 +301,7 @@ async fn read(
         walked_to(page.whole_ms);
         from = page.at;
         *at = Some(from);
-        lag.says(app.metrics(), lane, Some(from.epoch()), clock_ms());
+        lag.says(app.metrics(), lane, Some(from.batch), clock_ms());
     }
 }
 

@@ -8,7 +8,6 @@ pub(crate) const TTY: Style = Style {
     color: false,
     quiet: false,
     detail: false,
-    cite: false,
     width: 80,
 };
 pub(crate) const PIPE: Style = Style { tty: false, ..TTY };

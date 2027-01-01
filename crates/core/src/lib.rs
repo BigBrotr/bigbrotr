@@ -5,6 +5,7 @@ pub mod clock;
 pub mod csv;
 pub mod doc;
 mod event;
+pub mod filter;
 pub mod keep;
 pub mod kinds;
 pub mod metrics;
@@ -40,12 +41,12 @@ pub use sha2::{Digest, Sha256};
 pub use shell::{is_hidden, shell_word, visible_json};
 pub use time::unix_ms;
 
-/// SHA-256 of the NIP-01 serialization of an event.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// SHA-256 of the NIP-01 serialization of an event. It is read from its 32 bytes, as the record has it, and not from hex.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Deserialize)]
 pub struct EventId(pub [u8; 32]);
 
 /// The x-only public key of the author (BIP-340).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Deserialize)]
 pub struct PubKey(pub [u8; 32]);
 
 impl PubKey {

@@ -2,11 +2,11 @@
 //! sign, and who may read.
 
 use bigbrotr_core::doc::AccessMode;
+use bigbrotr_core::filter::MAX_LIMIT;
 use bigbrotr_pages::installation::{self as place, ItsRelay, Signs, Token};
 use bigbrotr_pages::list::List;
 use bigbrotr_pages::page::Page;
 use bigbrotr_query::Publication;
-use bigbrotr_query::filter::MAX_LIMIT;
 
 use super::guide::own_relay;
 use super::{By, Served};
@@ -80,7 +80,7 @@ impl Served for Installation {
             });
             let rows: Vec<Token> = tokens.collect();
             operator.tokens = List {
-                total: u64::try_from(rows.len()).unwrap_or(u64::MAX),
+                total: u64::try_from(rows.len()).ok(),
                 first: 1,
                 rows,
                 next: None,

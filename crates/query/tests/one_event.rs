@@ -371,7 +371,7 @@ async fn an_event_has_what_the_record_says_of_it() {
             versions.rows[0].tags,
             versions.rows[1].id.clone()
         ),
-        (2, 4, id(OLD))
+        (Some(2), 4, id(OLD))
     );
     let rows = &e.relays.as_ref().unwrap().rows;
     let of: Vec<_> = rows

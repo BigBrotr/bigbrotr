@@ -12,7 +12,6 @@ use clickhouse::error::Error;
 use tokio::time::{Instant, timeout_at};
 
 use crate::error::date;
-use crate::walk::SIGHTING_ROWS;
 use crate::{Budget, Query};
 
 /// How long a screen waits for all of it (start value): it is one line of many, and a slow engine holds none of the
@@ -54,6 +53,13 @@ async fn read(limited: impl Limited) -> Sightings {
         _ => Sightings::none(MissingWord::NotRead),
     }
 }
+
+/// The rows of `sightings`, from the marks of its parts, and the relays that stand for an import. The pairs of an event
+/// and a relay are no more than these rows (`Sightings::count_at_most`). A `count()` would read the table while a part has
+/// rows that a prune hid; the marks count those too.
+const SIGHTING_ROWS: &str = "SELECT \
+     assumeNotNull((SELECT sum(rows_in_granule) FROM mergeTreeIndex(currentDatabase(), 'sightings'))), \
+     assumeNotNull((SELECT count() FROM relay_urls WHERE network = 'import'))";
 
 /// Before the first closed day: each pair once while a read of `FIRST_DAY` rows holds them all, and from there on no
 /// count, but the most that it can be. The read of the pairs ends at `ends`, the end of all, so the most is said then too.

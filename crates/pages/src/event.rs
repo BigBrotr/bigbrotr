@@ -6,7 +6,7 @@ use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Date;
 use bigbrotr_core::{Kind, visible_json};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::list::List;
 use crate::page::{
@@ -66,7 +66,7 @@ pub struct Event {
 }
 
 /// The fields of NIP-01. `content` is `null` when it is not kept here.
-#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Signed {
     pub id: String,
     pub pubkey: String,
@@ -508,7 +508,9 @@ fn facts(e: &Event) -> Vec<Fact> {
     let mut facts = Vec::new();
 
     if let Some(follows) = &e.follows {
-        facts.push(Fact::number("Follows", follows.total, "pubkey", "pubkeys"));
+        facts.push(Fact::of("Follows", follows.total, |n| {
+            Fact::number("Follows", n, "pubkey", "pubkeys")
+        }));
     }
     let this = number(State::Found);
     let others = number(State::OlderVersion) + number(State::NewerVersion);
@@ -583,7 +585,9 @@ fn facts(e: &Event) -> Vec<Fact> {
             .versions_since
             .and_then(say::date)
             .map_or(String::new(), |day| format!("since {}", say::day(day)));
-        facts.push(Fact::new("Versions", say::count(versions.total)).more(quiet(since)));
+        facts.push(Fact::of("Versions", versions.total, |n| {
+            Fact::new("Versions", say::count(n)).more(quiet(since))
+        }));
     }
     let characters = e
         .characters
@@ -948,7 +952,15 @@ fn next<T>(e: &Event, list: &List<T>) -> Option<To> {
 
 /// `None` for a kind without versions, and for an event that is the only one.
 fn versions(e: &Event) -> Option<Section> {
-    if !Kind(e.event.kind).has_versions() || e.versions.as_ref().is_some_and(|v| v.total < 2) {
+    if !Kind(e.event.kind).has_versions()
+        || matches!(
+            &e.versions,
+            Some(List {
+                total: Some(..2),
+                ..
+            })
+        )
+    {
         return None;
     }
     let section = Section::of(
@@ -959,7 +971,8 @@ fn versions(e: &Event) -> Option<Section> {
         |versions| {
             if let Some(growth) = &e.growth {
                 let to = To::from(Place::Event(e.event.id.clone())).with("list", "versions");
-                let all = text(format!("All {} versions", say::count(versions.total))).to(to);
+                let n = versions.total.map(|n| format!("{} ", say::count(n)));
+                let all = text(format!("All {}versions", n.unwrap_or_default())).to(to);
                 return vec![over_time(e, growth), Part::Ways(vec![all])];
             }
             let row = |(i, version): (usize, &Version)| -> Vec<Cell> {

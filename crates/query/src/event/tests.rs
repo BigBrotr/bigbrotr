@@ -267,7 +267,7 @@ fn a_list_is_read_in_pages() {
     let page = asked(None).page("relays", vec![1, 2, 3], None);
     assert_eq!(
         (page.total, page.rows, page.next.as_deref()),
-        (3, vec![1, 2], Some("relays-2"))
+        (Some(3), vec![1, 2], Some("relays-2"))
     );
     let last = asked(Some("relays-2")).page("relays", vec![1, 2, 3], None);
     assert_eq!((last.first, last.rows, last.next), (3, vec![3], None));

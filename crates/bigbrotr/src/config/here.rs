@@ -143,8 +143,6 @@ fn needs(command: &Command) -> &'static [&'static str] {
             "serve.access",
         ],
         Command::Rank(_) => &["rank.seeds", "resources.memory"],
-        // Their answer says the place in the ranking, or that no seeds are set.
-        Command::Author(_) => &["rank.seeds"],
         Command::Rebuild(_) => &["resources.disk_free_min", "resources.memory"],
         Command::Jobs(JobsCmd::Io(IoCmd::Export(_))) => {
             &["identity.licence", "rank.seeds", "resources.disk_free_min"]
@@ -356,9 +354,7 @@ mod tests {
         "status",
         "status relays",
         "status backup",
-        "event",
         "kinds",
-        "query",
         "coverage",
         "sql",
         "scrub",

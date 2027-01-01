@@ -1,103 +1,36 @@
 use std::collections::BTreeSet;
 use std::io::Read as _;
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::{Path, RawQuery};
 use axum::http::StatusCode;
 
-use bigbrotr_core::doc::{CountDoc, Instead, Sought};
-use bigbrotr_core::nip19::decode;
+use bigbrotr_core::doc::Sought;
 use bigbrotr_core::url::canonical;
-use bigbrotr_query::{Budget, Newest, ReadError};
 use bigbrotr_serve::http::{
-    self, Asked, Caller, Document, Limits, Pages, Problem, Relay, Routes, Trust, link, params,
+    self, Caller, Document, Pages, Problem, Relay, Routes, link,
+    params::{self, Params},
 };
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::locator::Locator;
-use bigbrotr_store::testkit::{self, TempDb, without_cost};
+use bigbrotr_store::testkit::TempDb;
 use flate2::Compression;
 use flate2::read::{GzDecoder, GzEncoder};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::common::{
-    ANSWER, Answer, HOUR, OPS, READ, app, asked, bare, get, limited, log, send, start,
-};
-use crate::record::whole::Whole as _;
+use crate::common::{Answer, OPS, READ, bare, get, log, send, start};
 
-/// The insert day of the fixture: 2026-11-28.
-const INS: i32 = 20_785;
-const AUTHOR: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const MISSING: &str = "eeeeeeeeeeeeeeee00000000000000000000000000000000000000000000000e";
 
-/// Three events of one author, one second apart, with their locators.
-async fn events(db: &TempDb) {
-    let rows: Vec<String> = (1..=3)
-        .map(|i| {
-            format!(
-                "(1, unhex('{AUTHOR}'), {}, unhex('{:064x}'), unhex(repeat('00', 64)), [['t', 'a,b']], 'text', 4, 'full', {INS})",
-                1_796_000_000 + i, i
-            )
-        })
-        .collect();
-    let sql = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
-        rows.join(", ")
-    );
-    db.clickhouse().query(&sql).execute().await.unwrap();
-    testkit::locate(
-        db.store(),
-        &[
-            Locator::Ids,
-            Locator::Tags,
-            Locator::ByTime,
-            Locator::ByAuthor,
-        ],
-        "1",
-    )
-    .await;
-}
-
-/// A list of the query core as `/v1/events` gives it: the ids, the next cursor, the time of the data.
-#[utoipa::path(method(get, post), path = "/v1/probe/events")]
-async fn list(caller: Caller, asked: Asked) -> Result<Document<Value>, Problem> {
-    let page = caller
-        .query()
-        .events(
-            &asked.filter,
-            Newest::OfAnyDate,
-            asked.cursor.as_ref(),
-            ANSWER,
-        )
-        .await?;
-    Ok(Document(json!({
-        "ids": page.items.iter().flatten().map(|e| &e.event.id).collect::<Vec<_>>(),
-        "next": page.page.next,
-        "as_of_ms": page.page.as_of_ms,
-    })))
-}
-
-#[utoipa::path(get, path = "/v1/probe/events/{id}")]
-async fn event(
-    caller: Caller,
-    Path(id): Path<String>,
-) -> Result<Document<bigbrotr_core::doc::EventDoc>, Problem> {
-    let input = decode(&id).unwrap();
-    let doc = caller
-        .query()
-        .event_doc(&input, None, Budget::OPERATOR)
-        .await?;
-    Ok(Document(doc))
-}
-
-/// The filter as the extractor read it, with no read of an engine.
+/// The kinds as the parameters were read, with no read of an engine.
 #[utoipa::path(method(get, post), path = "/v1/probe/asked")]
-async fn echo(asked: Asked) -> Document<Value> {
-    Document(json!({"filter": asked.filter.canonical()}))
+async fn echo(mut p: Params) -> Result<Document<Value>, Problem> {
+    let kinds = p.list("kind", params::number::<u16>);
+    p.done()?;
+    Ok(Document(json!({ "kinds": kinds })))
 }
 
 // Property: each of the six relays of the specification, read from the registry, resolves with each of its
@@ -226,208 +159,6 @@ async fn relay_path_vs_subresource() {
         let answer = get(addr, absent).await;
         assert_eq!(answer.status, 404, "{absent}: {}", answer.text());
     }
-}
-
-/// The `(type, status)` pairs of the first table of docs/spec/api.md#errors, the types of the API.
-fn documented_types() -> BTreeSet<(String, u16)> {
-    let section = include_str!("../../../../docs/spec/api.md")
-        .split("<a id=\"errors\"></a>")
-        .nth(1)
-        .unwrap();
-    let table = section.split("| type | status | When |").nth(1).unwrap();
-    table
-        .lines()
-        .skip(2)
-        .take_while(|l| l.starts_with('|'))
-        .map(|l| {
-            let mut cells = l.split('|').skip(1).map(str::trim);
-            let name = cells.next().unwrap().trim_matches('`').to_owned();
-            (name, cells.next().unwrap().parse().unwrap())
-        })
-        .collect()
-}
-
-// Property: every type of the specification comes with its status and its headers, as a problem document that names
-// the id of its request, and with input cut at 256 characters. Source of truth: the table of docs/spec/api.md#errors;
-// the cases that this build can meet are met on the engines, by a request.
-#[tokio::test]
-async fn problem_types() {
-    /// The type that no code of this build reaches yet (a cut that a question does not keep), and an engine that does
-    /// not answer.
-    #[utoipa::path(get, path = "/v1/probe/problem/{name}")]
-    async fn problem(Path(name): Path<String>) -> Problem {
-        match name.as_str() {
-            "store" => ReadError::Store(bigbrotr_store::Error::Timeout {
-                at: "SELECT 'secret-of-the-record'".to_owned(),
-                after_s: 5,
-            })
-            .into(),
-            _ => ReadError::CutNotKept {
-                as_of: "2026-12-09".to_owned(),
-                available: None,
-                instead: Instead::Recipe(12),
-            }
-            .into(),
-        }
-    }
-    #[utoipa::path(get, path = "/v1/probe/broad")]
-    async fn broad(caller: Caller, asked: Asked) -> Result<Document<CountDoc>, Problem> {
-        let budget = Budget {
-            max_rows_to_read: 1,
-            ..ANSWER
-        };
-        Ok(Document(
-            caller.query().count(&asked.filter, None, budget).await?,
-        ))
-    }
-
-    #[utoipa::path(get, path = "/v1/probe/ops")]
-    async fn ops(_: Caller) -> Document<Value> {
-        Document(json!({}))
-    }
-
-    let db = TempDb::new().await;
-    events(&db).await;
-    let api = Routes::default()
-        .public(__path_problem, problem)
-        .public(__path_broad, broad)
-        .public(__path_list, list)
-        .public(__path_event, event)
-        .ops(__path_ops, ops);
-    let addr = start(app(&db).await, api, Pages::default()).await;
-    // The two serves in which no anonymous request finds a place.
-    let refusing = async |limits: Limits| {
-        let app = limited(&db, limits, Trust::default()).await;
-        let api = Routes::default().public(__path_list, list);
-        let addr = start(app, api, Pages::default()).await;
-        get(addr, "/v1/probe/events?kinds=1").await
-    };
-    let read = format!("authorization: Bearer {READ}");
-
-    let long = "é".repeat(300);
-    let next = get(addr, "/v1/probe/events?%23t=a,b&limit=1").await.ok()["next"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let body = format!("{{\"#t\":[\"{}\"]}}", "x".repeat(64 * 1024));
-    let mut answers = vec![
-        send(
-            addr,
-            "GET",
-            &format!("/v1/probe/events?{}=1", "%C3%A9".repeat(300)),
-            &[],
-            "",
-        )
-        .await,
-        get(addr, "/v1/probe/problem/cut-not-kept").await,
-        get(addr, "/v1/probe/events?kinds=1&search=nostr").await,
-        get(addr, &format!("/v1/probe/events?%23t=c&cursor={next}")).await,
-        get(addr, "/v1/probe/ops").await,
-        send(addr, "GET", "/v1/probe/ops", &[&read], "").await,
-        get(addr, &format!("/v1/probe/events/{MISSING}")).await,
-        get(addr, &format!("/v1/probe/events/30078:{MISSING}:")).await,
-        send(addr, "POST", "/v1/probe/events", &[], &body).await,
-        get(addr, "/v1/probe/broad?kinds=1").await,
-        refusing(Limits {
-            site_open: 0,
-            ..HOUR
-        })
-        .await,
-        refusing(Limits {
-            anonymous_slots: 0,
-            waiting: 0,
-            ..HOUR
-        })
-        .await,
-        get(addr, "/v1/probe/problem/store").await,
-    ];
-    // maintain removed the arrivals up to a day of 2024
-    let removed = "INSERT INTO derived (tbl, done_insert_day, rolled, state, updated) \
-                   VALUES ('by_arrival', 0, 20000, 'ok', now())";
-    db.postgres().batch_execute(removed).await.unwrap();
-    let old = "/v1/probe/events?sort=arrived_ms&arrived_since=2020-01-01";
-    answers.push(get(addr, old).await);
-    // a miss is no 404 while the index waits for its whole rebuild
-    testkit::is_whole(db.postgres(), Locator::Ids, false).await;
-    answers.push(get(addr, &format!("/v1/probe/events/{MISSING}")).await);
-    // no search runs before the end of the build of the text index
-    let building = "INSERT INTO role_status (role, at, state, since, fields) VALUES ('maintain', now(), 'running', \
-        now(), '{\"text_index\": {\"state\": \"building\", \"progress\": 41, \"kinds\": [[1, 1]], \"stop\": null}}')";
-    db.postgres().batch_execute(building).await.unwrap();
-    answers.push(get(addr, "/v1/probe/events?kinds=1&search=nostr").await);
-    // the engine refuses a read of a table that is gone
-    let gone = "DROP TABLE events SYNC";
-    db.clickhouse().query(gone).execute().await.unwrap();
-    answers.push(get(addr, "/v1/probe/events?kinds=1").await);
-
-    let mut met = BTreeSet::new();
-    for answer in &answers {
-        let doc = answer.json();
-        let name = doc["type"]
-            .as_str()
-            .unwrap()
-            .strip_prefix("/docs/problems#")
-            .unwrap();
-        assert_eq!(doc["format"], "bigbrotr.problem/1");
-        assert_eq!(doc["status"], json!(answer.status), "{name}");
-        assert_eq!(
-            answer.header("content-type"),
-            Some("application/problem+json"),
-            "{name}"
-        );
-        assert_eq!(
-            doc["request_id"].as_str(),
-            answer.header("x-request-id"),
-            "{name}"
-        );
-        assert_eq!(doc["request_id"].as_str().unwrap().len(), 26);
-        assert_eq!(answer.header("cache-control"), Some("no-store"), "{name}");
-        assert_eq!(
-            answer.header("x-content-type-options"),
-            Some("nosniff"),
-            "{name}"
-        );
-        assert_eq!(
-            answer.header("vary"),
-            Some("authorization, cookie, accept-encoding, origin"),
-            "{name}"
-        );
-        let waits = [
-            "rate-limited",
-            "index-incomplete",
-            "search-building",
-            "store-unavailable",
-            "busy",
-        ]
-        .contains(&name);
-        assert_eq!(answer.header("retry-after").is_some(), waits, "{name}");
-        let wait = doc["retry_after_s"].as_u64().map(|s| s.to_string());
-        assert_eq!(answer.header("retry-after"), wait.as_deref(), "{name}");
-        assert_eq!(doc.get("needs").is_some(), name == "token-scope", "{doc}");
-        assert_eq!(doc.get("quota").is_some(), name == "rate-limited", "{doc}");
-        assert_eq!(
-            answer.header("www-authenticate").is_some(),
-            ["token-required", "restricted-kind"].contains(&name)
-        );
-        assert_eq!(doc.get("what").is_some(), name == "not-found", "{doc}");
-        assert!(!answer.text().contains("secret-of-the-record"));
-        met.insert((name.to_owned(), answer.status));
-    }
-    // no answer has these types yet: there is no ranking and no route of a statistic
-    let mut documented = documented_types();
-    for (later, status) in [("rank-unavailable", 503), ("statistics-unavailable", 503)] {
-        assert!(
-            documented.remove(&(later.to_owned(), status)),
-            "{later} has no row"
-        );
-    }
-    assert_eq!(met, documented);
-
-    let echoed = &answers[0].json()["errors"][0]["field"];
-    assert_eq!(
-        echoed.as_str().unwrap(),
-        long.chars().take(256).collect::<String>()
-    );
 }
 
 // Property: two answers that state the same facts at two times have one weak etag, a changed fact has another, and a
@@ -616,81 +347,14 @@ async fn log_has_route_template() {
     }
 }
 
-// Property (`http::post_equals_get`): a filter as parameters and as a JSON body gives one page, equal in every key but
-// `links`: the path of the request, and none for a body. Source of truth: docs/spec/api.md#query-encoding (a tag value
-// with a comma stays one value) and #documents ("Links"), and the three rows of the fixture.
-#[tokio::test]
-async fn post_equals_get() {
-    let db = TempDb::new().await;
-    events(&db).await;
-    let addr = start(app(&db).await, http::api(), Pages::default()).await;
-    let ids = |page: &Value| -> Vec<Value> {
-        let items = page["items"].as_array().unwrap().iter();
-        items.map(|item| item["event"]["id"].clone()).collect()
-    };
-    let id = |i: u8| json!(format!("{i:064x}"));
-    // the token of `answer`
-    let token = format!("authorization: Bearer {OPS}");
-    let post = async |target: &str, body: &str| {
-        in_time(async || send(addr, "POST", target, &[&token], body).await).await
-    };
-
-    // with an end of its own: the one that a list gets without it moves with each minute, between two answers too
-    let list = "/v1/events?%23t=a,b&until=4102444800";
-    let get = async |more: &str| without_cost(answer(addr, &format!("{list}{more}")).await.ok());
-    // the page that a body gets where its parameters get `page`, with its link
-    let as_a_body = |page: &Value, link: String| {
-        assert_eq!(page["links"], json!({ "self": link }));
-        let mut page = page.clone();
-        page["links"] = json!({ "self": null });
-        page
-    };
-    let first = get("&limit=2").await;
-    assert_eq!(ids(&first), [id(3), id(2)]);
-    let body = r##"{"#t":["a,b"],"until":4102444800,"limit":2}"##;
-    assert_eq!(
-        without_cost(post("/v1/events/query", body).await.ok()),
-        as_a_body(&first, format!("{list}&limit=2"))
-    );
-
-    let next = first["next"].as_str().unwrap();
-    let rest = get(&format!("&cursor={next}")).await;
-    assert_eq!((ids(&rest), &rest["next"]), (vec![id(1)], &Value::Null));
-    let target = format!("/v1/events/query?cursor={next}");
-    let body = r##"{"#t":["a,b"],"until":4102444800}"##;
-    assert_eq!(
-        without_cost(post(&target, body).await.ok()),
-        as_a_body(&rest, format!("{list}&cursor={next}"))
-    );
-
-    let split = answer(addr, "/v1/events?%23t=a&%23t=b").await.ok();
-    assert_eq!(ids(&split), Vec::<Value>::new());
-    for (target, body) in [
-        ("/v1/events/query?limit=1", "{}"),
-        ("/v1/events/query?cursor=a&cursor=b", "{}"),
-        ("/v1/events/query?cursor=", "{}"),
-        ("/v1/events/query", "[]"),
-        ("/v1/events/query", "{\"kinds\":[1]} {}"),
-        ("/v1/events/query", ""),
-    ] {
-        let answer = post(target, body).await;
-        assert_eq!(answer.status, 400, "{target} {body}: {}", answer.text());
-        assert_eq!(answer.json()["type"], "/docs/problems#invalid-filter");
-    }
-}
-
 // Property: a head or a body over its limit, a method a route does not take, and bytes that are no request get their
 // answer or the end of their connection, and serve goes on. Source of truth: the row "HTTP request line and headers"
 // and "POST body" of docs/spec/security.md#input-limits; RFC 9110, 15.5.6 (`allow`).
 #[tokio::test]
 async fn hostile_requests() {
     let db = TempDb::unmigrated().await;
-    let addr = start(
-        bare(&db).await,
-        Routes::default().public(__path_echo, echo),
-        Pages::default(),
-    )
-    .await;
+    let api = http::api().public(__path_echo, echo);
+    let addr = start(bare(&db).await, api, Pages::default()).await;
     let blank = |answer: &Answer, status: u16| {
         let doc = answer.json();
         assert_eq!(
@@ -744,18 +408,14 @@ async fn hostile_requests() {
         .collect();
     assert_eq!(allow, BTreeSet::from(["GET", "HEAD", "POST"]));
 
-    // the largest body, and one byte more: by its length, and in chunks, which name no length
-    let json = |n: usize| format!("{{\"#t\":[\"{}\"]}}", "x".repeat(n - 11));
-    let post = async |body: &str| {
-        send(addr, "POST", "/v1/probe/asked", &[], body)
-            .await
-            .status
-    };
-    assert_eq!(post(&json(64 * 1024)).await, 200);
-    assert_eq!(post(&json(64 * 1024 + 1)).await, 413);
-    let chunked = format!("10001\r\n{}\r\n0\r\n\r\n", json(64 * 1024 + 1));
+    // the largest body, which is read and is no filter, and one byte more: by its length, and in chunks, which name no length
+    let text = |n: usize| "x".repeat(n);
+    let post = async |body: &str| send(addr, "POST", "/v1/events", &[], body).await.status;
+    assert_eq!(post(&text(64 * 1024)).await, 400);
+    assert_eq!(post(&text(64 * 1024 + 1)).await, 413);
+    let chunked = format!("10001\r\n{}\r\n0\r\n\r\n", text(64 * 1024 + 1));
     let chunks = ["transfer-encoding: chunked"];
-    let head = "POST /v1/probe/asked HTTP/1.1\r\nhost: serve\r\nconnection: close\r\n";
+    let head = "POST /v1/events HTTP/1.1\r\nhost: serve\r\nconnection: close\r\n";
     let raw = async |bytes: String| {
         let mut stream = TcpStream::connect(addr).await.unwrap();
         // serve can answer and close before it has read everything
@@ -793,7 +453,7 @@ async fn hostile_requests() {
     ] {
         assert_eq!(get(addr, path).await.status, 404, "{path}");
     }
-    assert_eq!(get(addr, "/v1/probe/asked?limit=0").await.status, 200);
+    assert_eq!(get(addr, "/v1/probe/asked?kind=0").await.status, 200);
 }
 
 // Property: an error that the router itself makes leaves serve as a problem document, never with the text of the
@@ -896,10 +556,9 @@ async fn slow_clients_end() {
         Document(json!({"text": "done"}))
     }
     let db = TempDb::unmigrated().await;
-    let api = Routes::default()
+    let api = http::api()
         .public(__path_large, large)
-        .public(__path_long, long)
-        .public(__path_echo, echo);
+        .public(__path_long, long);
     let addr = start(bare(&db).await, api, Pages::default()).await;
     tokio::time::pause();
     let started = tokio::time::Instant::now();
@@ -959,7 +618,8 @@ async fn slow_clients_end() {
     // a body that stops
     let from = at();
     let mut stream = TcpStream::connect(addr).await.unwrap();
-    let half = "POST /v1/probe/asked HTTP/1.1\r\nhost: s\r\nconnection: close\r\ncontent-length: 9\r\n\r\n{";
+    let half =
+        "POST /v1/events HTTP/1.1\r\nhost: s\r\nconnection: close\r\ncontent-length: 9\r\n\r\n{";
     stream.write_all(half.as_bytes()).await.unwrap();
     let mut answer = Vec::new();
     stream.read_to_end(&mut answer).await.unwrap();
@@ -999,11 +659,10 @@ async fn half_a_request_holds_no_door() {
         .public("/held", axum::routing::get(held))
         .public("/page", axum::routing::get(async || "a page"));
     let db = TempDb::unmigrated().await;
-    let api = Routes::default().public(__path_echo, echo);
-    let addr = start(bare(&db).await, api, web).await;
+    let addr = start(bare(&db).await, http::api(), web).await;
     let at_work = tokio::spawn(async move { get(addr, "/held").await });
     asked.await.unwrap();
-    let half = "POST /v1/probe/asked HTTP/1.1\r\nhost: s\r\ncontent-length: 9\r\n\r\n{";
+    let half = "POST /v1/events HTTP/1.1\r\nhost: s\r\ncontent-length: 9\r\n\r\n{";
     let mut waiting = Vec::new();
     for _ in 1..1024 {
         let mut stream = TcpStream::connect(addr).await.unwrap();
@@ -1068,9 +727,13 @@ async fn stop_after_the_answers() {
 #[tokio::test]
 async fn openapi_names_the_routes() {
     let db = TempDb::unmigrated().await;
+    #[utoipa::path(get, path = "/v1/probe/one/{id}")]
+    async fn one(Path(_): Path<String>) -> Document<Value> {
+        Document(json!({}))
+    }
     let api = Routes::default()
-        .public(__path_event, event)
-        .public(__path_list, list);
+        .public(__path_one, one)
+        .public(__path_echo, echo);
     let web = Pages::default().public("/page", axum::routing::get(async || "a page"));
     let addr = start(bare(&db).await, api, web).await;
     let answer = get(addr, "/openapi.json").await;
@@ -1088,10 +751,10 @@ async fn openapi_names_the_routes() {
         paths,
         [
             (
-                &"/v1/probe/events".to_owned(),
+                &"/v1/probe/asked".to_owned(),
                 vec![&"get".to_owned(), &"post".to_owned()]
             ),
-            (&"/v1/probe/events/{id}".to_owned(), vec![&"get".to_owned()]),
+            (&"/v1/probe/one/{id}".to_owned(), vec![&"get".to_owned()]),
         ]
     );
 }
@@ -1118,7 +781,7 @@ async fn cache_rules() {
     let cookie = format!("cookie: {}", set.split(';').next().unwrap());
 
     for who in [&bearer(OPS), &bearer(READ), &cookie] {
-        for target in ["/v1/probe/asked?kinds=1"] {
+        for target in ["/v1/probe/asked?kind=1"] {
             let first = send(addr, "GET", target, &[who], "").await;
             assert_eq!(
                 (first.status, cache(&first).as_str()),
@@ -1133,7 +796,7 @@ async fn cache_rules() {
         for target in [
             "/v1/status",
             "/v1/none",
-            "/v1/probe/asked?kinds=x",
+            "/v1/probe/asked?kind=x",
             "/login",
             "/page",
         ] {
@@ -1141,7 +804,7 @@ async fn cache_rules() {
             assert_eq!(cache(&answer), "no-store", "{target}");
         }
     }
-    for target in ["/v1/probe/asked?kinds=1", "/openapi.json", "/page"] {
+    for target in ["/v1/probe/asked?kind=1", "/openapi.json", "/page"] {
         let answer = get(addr, target).await;
         assert_eq!(
             (answer.status, cache(&answer).as_str()),
@@ -1287,22 +950,4 @@ async fn compression() {
     )
     .await;
     assert_eq!((font.status, font.header("content-encoding")), (200, None));
-}
-
-/// The answer to `target` for the token `ops`.
-async fn answer(addr: SocketAddr, target: &str) -> Answer {
-    in_time(async || asked(addr, target, OPS).await).await
-}
-
-/// The answer of `ask`. While a disk sync stalls, the whole shared server waits, and a request has 10 s: one that ended by
-/// its time says nothing of its answer, so it is asked again.
-async fn in_time(ask: impl AsyncFn() -> Answer) -> Answer {
-    let mut answer = ask().await;
-    for _ in 0..30 {
-        if !(answer.status == 422 && answer.text().contains("the time of the request ended")) {
-            break;
-        }
-        answer = ask().await;
-    }
-    answer
 }

@@ -10,7 +10,7 @@ use axum::Router;
 use axum::handler::Handler;
 use axum::http::StatusCode;
 use axum::middleware::from_fn;
-use axum::routing::{MethodFilter, MethodRouter, get, on};
+use axum::routing::{MethodFilter, MethodRouter, get, on, post};
 use bigbrotr_core::doc::{IndexRoute, RouteAccess};
 use serde_json::Value;
 use utoipa::openapi::RefOr;
@@ -20,6 +20,7 @@ use super::caller::{App, Unread, ops_only};
 use super::document::Text;
 use super::openapi;
 use super::problem::Problem;
+use crate::place::events::{Events, by_filter};
 use crate::place::{self, Served};
 
 /// The pages of the web interface. A page is `ops` exactly when the route of its document is.
@@ -140,6 +141,25 @@ impl Routes {
         self.paths
             .add_path_operation(path, vec![HttpMethod::Get], operation);
         self.answers.insert(P::NAME, place::schema::<P>());
+        self
+    }
+
+    /// The events by a whole filter, which the body of the request has.
+    #[must_use]
+    pub(crate) fn asked_by_filter(mut self) -> Routes {
+        let path = format!("/v1{}", Events::PATH);
+        let access = RouteAccess::Public;
+        self.mounted = self.mounted.public(&path, post(by_filter));
+        self.listed.push(IndexRoute {
+            method: "POST".to_owned(),
+            path: path.clone(),
+            document: Events::NAME.to_owned(),
+            access,
+        });
+        let operation = openapi::by_filter(openapi::place::<Events>());
+        let operation = openapi::placed(operation, &HttpMethod::Post, &path, access);
+        self.paths
+            .add_path_operation(path, vec![HttpMethod::Post], operation);
         self
     }
 

@@ -105,7 +105,7 @@ impl Served for Data {
             questions_at_once: quota.requests_at_once.map(u64::from),
             files: None,
             tables: tables.map(|rows| List {
-                total: u64::try_from(rows.len()).unwrap_or(u64::MAX),
+                total: u64::try_from(rows.len()).ok(),
                 first: 1,
                 rows,
                 next: None,

@@ -161,7 +161,7 @@ CREATE USER reader_public IDENTIFIED WITH sha256_hash BY '{ch_reader_public}' SE
 -- text, so only what stands behind it is here. Every other table is closed. The test schema::public::the_grants_are_what_an_answer_reads compares the list with the statements.
 GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.copy_changes, SELECT ON bigbrotr.readings,
     SELECT ON bigbrotr.read_pieces, SELECT ON bb.readings, SELECT ON bigbrotr.relay_urls, SELECT ON bigbrotr.config_log,
-    SELECT ON bigbrotr.ids, SELECT ON bigbrotr.lists, SELECT ON bigbrotr.tags, SELECT ON bigbrotr.by_time, SELECT ON bigbrotr.by_author,
+    SELECT ON bigbrotr.ids, SELECT ON bigbrotr.lists, SELECT ON bigbrotr.tags, SELECT ON bigbrotr.by_author,
     SELECT ON bigbrotr.by_arrival, SELECT ON bigbrotr.relay_of_url, SELECT ON bigbrotr.prune_log,
     SELECT ON bigbrotr.imports, SELECT ON bigbrotr.derived_state, SELECT ON bigbrotr.relay_state_log,
     SELECT ON bigbrotr.rounds, SELECT ON bigbrotr.checks, SELECT ON bigbrotr.docs, SELECT ON bigbrotr.certs,
@@ -169,8 +169,7 @@ GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.copy_changes, SELECT ON bigb
     SELECT ON bigbrotr.author_kind, SELECT ON bigbrotr.current, SELECT ON bigbrotr.deletion,
     SELECT ON bigbrotr.list_span, SELECT ON bigbrotr.write_relay_span, SELECT ON bigbrotr.kinds,
     SELECT ON bigbrotr.author_counts, SELECT ON bigbrotr.rank_runs, SELECT ON bigbrotr.rank,
-    SELECT ON bigbrotr.relay_list, SELECT ON bigbrotr.one_time_kinds, SELECT ON bb.events,
-    SELECT ON bigbrotr.stored_facts,
+    SELECT ON bb.events, SELECT ON bigbrotr.stored_facts,
     SELECT ON bigbrotr.relay_names, SELECT ON bigbrotr.check_day, SELECT ON bigbrotr.hosts,
     SELECT ON bigbrotr.nip11_facts, SELECT ON bigbrotr.relay_latest,
     SELECT ON bigbrotr.counted, SELECT ON bigbrotr.copies_per_event, SELECT ON bigbrotr.relay_day,

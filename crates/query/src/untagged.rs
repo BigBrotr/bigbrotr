@@ -10,7 +10,11 @@ use bigbrotr_core::{Kind, Level};
 use bigbrotr_store::lookup::Limit;
 
 use crate::doors::{AGAIN, Rest, USE_SQL, refused};
-use crate::{Budget, Filter, Query, ReadError};
+use crate::{Budget, Query, ReadError};
+use bigbrotr_core::filter::Filter;
+use bigbrotr_store::Error;
+use bigbrotr_store::lookup::LookupError;
+use bigbrotr_store::periods::{PeriodRow, Periods};
 
 /// Why the number of events that a relay has for its filters can be too low (docs/spec/api.md#archive-relay, `COUNT`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -55,6 +59,23 @@ impl Lacks {
 }
 
 impl Query {
+    pub(crate) async fn periods(&self, rest: Rest) -> Result<Periods, LookupError> {
+        let rows = self
+            .read(Periods::SQL, "levels of the periods", rest)
+            .await?;
+        self.periods_of(rows).await.map_err(LookupError::Store)
+    }
+
+    /// The periods of `rows`, those of `Periods::SQL`, with what the raises say of them.
+    pub(crate) async fn periods_of(&self, rows: Vec<PeriodRow>) -> Result<Periods, Error> {
+        let periods = Periods::of(rows);
+        let Some(runs) = periods.undecided() else {
+            return Ok(periods);
+        };
+        let raises = self.coordination.lock().await.raises(&runs).await?;
+        Ok(periods.raised(raises))
+    }
+
     /// What the number of a relay for `f` lacks. A filter that names no kind asks for each one but the ephemeral ones, which no relay keeps. The events that this installation signs are all here, whatever
     /// the level of their kind.
     pub async fn lacks_of_relay(&self, f: &Filter, budget: Budget) -> Result<Lacks, ReadError> {
@@ -73,13 +94,9 @@ impl Query {
         })
     }
 
-    /// Those of `f`, each with its number; where `f` names no kind, those of every kind, as ranges.
-    /// A kind of `f` at `skip` is left out: `skipped_kinds` names it.
-    pub(crate) async fn untagged(
-        &self,
-        f: &Filter,
-        rest: Rest,
-    ) -> Result<Vec<KindRange>, ReadError> {
+    /// Those of `f`, each with its number; where `f` names no kind, those of every kind, as ranges. A kind of `f` at `skip`
+    /// is left out.
+    async fn untagged(&self, f: &Filter, rest: Rest) -> Result<Vec<KindRange>, ReadError> {
         if f.tags.is_empty() {
             return Ok(Vec::new());
         }
@@ -90,20 +107,13 @@ impl Query {
             let fix = again.into_iter().chain([USE_SQL]).map(str::to_owned);
             refused(e, Sought::Event, Some(rest.budget), fix.collect())
         })?;
-        let ms = |ms: u64| i64::try_from(ms).unwrap_or(i64::MAX);
-        let arrived = (
-            ms(f.arrived_since.unwrap_or(0)),
-            ms(f.arrived_until.unwrap_or(u64::MAX)),
-        );
-        let is_bare = periods.bare(&self.kinds, arrived);
+        let is_bare = periods.bare(&self.kinds, (0, i64::MAX));
         let is_lost = |kind: Kind| {
             let mut letters = f.tags.keys();
             letters.any(|letter| !Level::Meta.keeps(kind, *letter))
         };
         let is_untagged = |kind: &Kind| is_bare(kind.0) && is_lost(*kind);
-        // a coordinate names the kind of its events
-        let of_coordinates: BTreeSet<u16> = f.coordinates.iter().map(|c| c.kind.0).collect();
-        if f.kinds.is_empty() && of_coordinates.is_empty() {
+        if f.kinds.is_empty() {
             let every: KindRuns = (0..=u16::MAX).map(Kind).filter(is_untagged).collect();
             let ranges = every.runs().iter().map(|[from, to]| match from == to {
                 true => KindRange::One(*from),
@@ -111,11 +121,7 @@ impl Query {
             });
             return Ok(ranges.collect());
         }
-        let named: Vec<u16> = match f.kinds.is_empty() {
-            true => of_coordinates.into_iter().collect(),
-            false => f.kinds.clone(),
-        };
-        let named = named.into_iter().map(Kind);
+        let named = f.kinds.iter().copied().map(Kind);
         let named = named.filter(|kind| self.kinds.level(*kind) != Level::Skip);
         let named = named.filter(is_untagged);
         Ok(named.map(|kind| KindRange::One(kind.0)).collect())

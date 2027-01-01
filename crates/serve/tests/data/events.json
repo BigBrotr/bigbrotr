@@ -1,0 +1,70 @@
+{
+  "as_of": 1798750691,
+  "asked": {
+    "kind": "1,9735",
+    "since": "24h"
+  },
+  "counted": null,
+  "events": {
+    "first": 1,
+    "next": "2-1798750540-3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3",
+    "rows": [
+      {
+        "cited_by_events": null,
+        "cited_by_pubkeys": null,
+        "event": {
+          "content": "The evening ferry is late again.",
+          "created_at": 1798750612,
+          "id": "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
+          "kind": 1,
+          "pubkey": "c8b6c061e8591dfeaabefdbad7cdacc0ece53900f0bb02160860a0e3ef7d2acc",
+          "sig": "ad326cfc17fd72ae0e06185137e202b8ec8e97b07974bfa69168fc862cc95141ec8f54c49f46f56fdb0dd824276ab89079c4ffcb81936637bb639ef6e29c2d81",
+          "tags": [
+            [
+              "t",
+              "ferry"
+            ]
+          ]
+        },
+        "first_seen_ms": 1798750613071,
+        "found_on": 14,
+        "relays": null,
+        "sats": null
+      },
+      {
+        "cited_by_events": null,
+        "cited_by_pubkeys": null,
+        "event": {
+          "content": "",
+          "created_at": 1798750540,
+          "id": "3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3",
+          "kind": 9735,
+          "pubkey": "e8d44050873dba865aa7c170ab4cce64d90839a34dcfd6cf71d14e0205443b1b",
+          "sig": "224bf059b0dd8a93acef5dcbb4043b1e307697a24e47bbaf753008e955f40a151458e6d243389c193b450911a09c112b10eec29f5f75f9e8a566d4a85c70eb0f",
+          "tags": [
+            [
+              "bolt11",
+              "lnbc210n1pexample"
+            ],
+            [
+              "e",
+              "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed"
+            ]
+          ]
+        },
+        "first_seen_ms": 1798750541207,
+        "found_on": 6,
+        "relays": null,
+        "sats": 21
+      }
+    ],
+    "total": 18402
+  },
+  "known": 585204118,
+  "names": {
+    "c8b6c061e8591dfeaabefdbad7cdacc0ece53900f0bb02160860a0e3ef7d2acc": "mara"
+  },
+  "newest_ms": 1798750689412,
+  "not_kept": [],
+  "without": []
+}

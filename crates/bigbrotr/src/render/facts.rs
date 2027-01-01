@@ -2,21 +2,14 @@
 
 use std::fmt::Write;
 
-use bigbrotr_core::doc::{FirstCount, Missing, MissingWord, RelaysBucket, unknown_failure};
+use bigbrotr_core::doc::{FirstCount, Missing, unknown_failure};
 
-use super::form::DOT;
-use super::inert::{inert, inert_line};
-use super::screen::{Screen, WIDTH, width, words};
+use super::inert::inert_line;
+use super::screen::{Screen, WIDTH, words};
 use crate::cli::Style;
 
 /// The column of the facts under the rows, after the labels.
 const LABEL: usize = 11;
-
-/// Why the field at `path` is null.
-pub(super) fn why(missing: &Missing, path: &str) -> Option<MissingWord> {
-    let mut words = missing.0.iter();
-    words.find(|(of, _)| of == path).map(|(_, word)| *word)
-}
 
 pub(crate) type Fact = (String, Vec<String>);
 
@@ -50,38 +43,6 @@ pub(super) fn missing(missing: &Missing) -> Vec<Fact> {
             )
         })
         .collect()
-}
-
-/// The citation in lines of the terminal. Joined by one space they are the citation again: a line ends between two
-/// words, first where a part ends, and a longer word stays whole.
-pub(super) fn cite(text: &str) -> Vec<String> {
-    let text = inert(text);
-    let mut lines: Vec<String> = Vec::new();
-    let mut put = |piece: &str, starts: bool| match lines.last_mut() {
-        Some(line) if !starts && width(line) + 1 + width(piece) <= WIDTH => {
-            line.push(' ');
-            line.push_str(piece);
-        }
-        _ => lines.push(piece.to_owned()),
-    };
-    for (used, part) in text.split_inclusive(DOT).map(str::trim_end).enumerate() {
-        if width(part) <= WIDTH {
-            put(part, false);
-        } else {
-            for (i, piece) in part.split(' ').enumerate() {
-                put(piece, i == 0 && used > 0);
-            }
-        }
-    }
-    lines
-}
-
-/// The numbers of relays of a bucket: `3`, or `5-8`.
-pub(super) fn relays_of(b: &RelaysBucket) -> String {
-    if b.relays_min == b.relays_max {
-        return b.relays_min.to_string();
-    }
-    format!("{}-{}", b.relays_min, b.relays_max)
 }
 
 /// The first day of an installation: when its first numbers are there, and what answers until then.

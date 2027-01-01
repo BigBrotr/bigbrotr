@@ -278,15 +278,17 @@ pub fn page(r: &Relay) -> Page {
     answers.extend(r.checks.as_ref().map(|list| {
         let section = checks(r, list);
         match list.total {
-            0 => section.none("No check yet."),
+            Some(0) => section.none("No check yet."),
             all => section.all(list.rows.len(), all, here().with("list", "checks")),
         }
     }));
     answers.extend(r.versions.as_ref().map(|list| {
         let section = versions(r, list);
         match (list.total, &r.stated) {
-            (0, None) => section.none("Its document was not read yet."),
-            (0, Some(_)) => section.none("It did not change since the first time that we read it."),
+            (Some(0), None) => section.none("Its document was not read yet."),
+            (Some(0), Some(_)) => {
+                section.none("It did not change since the first time that we read it.")
+            }
             (all, _) => section.all(list.rows.len(), all, here().with("list", "versions")),
         }
     }));

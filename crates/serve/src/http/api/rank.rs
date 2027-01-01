@@ -6,14 +6,14 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use bigbrotr_core::doc::{Named, RankDoc, RankEstimateDoc};
-use bigbrotr_query::filter::MAX_LIMIT;
+use bigbrotr_core::filter::MAX_LIMIT;
 use bigbrotr_query::{MOST_ESTIMATED, RankAsk};
 use utoipa::IntoResponses;
 use utoipa::openapi::RefOr;
 use utoipa::openapi::response::Response as Described;
 
 use super::given::{AsOf, Ranked};
-use super::{authors, insert_day};
+use super::{insert_day, key};
 use crate::http::params::{self, Params};
 use crate::http::{App, Caller, Document, Problem, Routes, openapi};
 
@@ -62,9 +62,9 @@ async fn rank(
     } else {
         MAX_LIMIT
     };
-    let from = p.one("from", authors::key);
+    let from = p.one("from", key);
     let ask = RankAsk {
-        pubkey: p.one("pubkey", authors::key),
+        pubkey: p.one("pubkey", key),
         min_rank: p.one("min_rank", least),
         as_of: p.one("as_of", insert_day),
     };

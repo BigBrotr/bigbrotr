@@ -315,11 +315,6 @@ pub(crate) fn second(ms: i64) -> String {
     format!("{} {}", day(ms), clock(ms))
 }
 
-/// `2027-05-14 08:58:22.104`: a sighting time, whole milliseconds.
-pub(crate) fn milli(ms: i64) -> String {
-    format!("{}.{:03}", second(ms), ms.rem_euclid(1000))
-}
-
 /// A Nostr time in seconds as ms; a time past the range of ms is the largest one.
 pub(crate) fn secs_ms(secs: u64) -> i64 {
     i64::try_from(secs)

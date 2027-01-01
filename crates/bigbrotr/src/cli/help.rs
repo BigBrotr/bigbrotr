@@ -39,9 +39,7 @@ const GROUPS: [(&str, &[&str]); 8] = [
     ("Relays", &["relay"]),
     (
         "Read (read-only ClickHouse user)",
-        &[
-            "event", "author", "kinds", "query", "coverage", "rank", "sql",
-        ],
+        &["event", "events", "kinds", "coverage", "rank", "sql"],
     ),
     ("Data in and out", &["export", "import"]),
     ("Care", &["backup", "restore", "upgrade", "prune", "scrub"]),
@@ -234,26 +232,29 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     (
         "event",
         &[
-            ("event note1…", ""),
+            ("event note1…", "the page of the event"),
             (
-                "event note1… --relays --presence absent,unknown",
-                "who lacks it",
+                "event note1… --relays --all",
+                "each relay that has it or had it",
             ),
-            ("event note1… --relays --json --all | jq -c '.items[]'", ""),
+            ("event note1… --signed", "the event itself, one JSON line"),
         ],
     ),
     (
-        "query",
+        "events",
         &[
-            ("query --authors npub1… --kinds 1 --since 30d", ""),
-            ("query --kinds 30023 --count", "how many"),
             (
-                "query '{\"kinds\":[1],\"limit\":20}' --json",
-                "a filter of NIP-01",
+                "events --author npub1… --kind 1",
+                "the newest notes of a pubkey",
             ),
+            (
+                "events --tag t=ferry --since 30d --by day",
+                "how many, day by day",
+            ),
+            (r#"events '{"kinds":[1],"limit":5}'"#, "a filter of NIP-01"),
+            ("events --follow --json", "the events that come, one a line"),
         ],
     ),
-    ("author", &[("author npub1…", "")]),
     (
         "kinds",
         &[

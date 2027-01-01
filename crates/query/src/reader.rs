@@ -8,7 +8,7 @@ use bigbrotr_store::lookup::LookupError;
 use clickhouse::{RowOwned, RowRead};
 
 use crate::doors::{Rest, USE_SQL, refused};
-use crate::filter::invalid;
+use crate::error::invalid;
 use crate::{Budget, Query, ReadError};
 
 /// The record, for the time that is left of one request about `what`.
@@ -21,7 +21,10 @@ pub(crate) struct Reader<'q> {
 
 impl<'q> Reader<'q> {
     pub(crate) fn new(query: &'q Query, what: Sought, budget: Budget) -> Reader<'q> {
-        let rest = Rest::of(budget);
+        Reader::within(query, what, Rest::of(budget))
+    }
+
+    pub(crate) fn within(query: &'q Query, what: Sought, rest: Rest) -> Reader<'q> {
         Reader { query, rest, what }
     }
 
@@ -115,11 +118,9 @@ impl Pages {
         columns: Vec<Count>,
         all: Vec<(Thing, Vec<Value>)>,
     ) -> Counts {
+        let total = whole(all.len());
         let List {
-            total,
-            first,
-            rows,
-            next,
+            first, rows, next, ..
         } = self.cut(list, all);
         Counts {
             first,
@@ -133,7 +134,7 @@ impl Pages {
         let before = whole(self.part(list).0);
         let end = before + whole(rows.len());
         List {
-            total,
+            total: Some(total),
             first: before + 1,
             next: (end < total && !rows.is_empty()).then(|| format!("{list}-{end}")),
             rows,

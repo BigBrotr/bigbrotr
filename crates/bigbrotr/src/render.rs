@@ -8,14 +8,12 @@ use bigbrotr_core::doc::ProblemDoc;
 
 use crate::cli::Style;
 
-pub(crate) mod author;
 pub(crate) mod backup;
 pub(crate) mod census;
 pub(crate) mod checked;
 mod config;
 pub(crate) mod coverage;
 pub(crate) mod doctor;
-pub(crate) mod event;
 pub(crate) mod facts;
 pub(crate) mod form;
 pub(crate) mod host;
@@ -27,7 +25,6 @@ pub(crate) mod migrate;
 mod ops;
 pub(crate) mod plan;
 mod prune;
-pub(crate) mod query;
 pub(crate) mod rank;
 pub(crate) mod reference;
 pub(crate) mod refetch;

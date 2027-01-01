@@ -7,8 +7,7 @@ use bigbrotr_pages::page::Page;
 use bigbrotr_pages::{pubkey, pubkeys};
 use bigbrotr_query::PubkeyAsked;
 
-use super::relay::chosen;
-use super::{By, Served, after, limit};
+use super::{By, Served, after, chosen, limit};
 use crate::http::Problem;
 use crate::http::params::{self, Params};
 

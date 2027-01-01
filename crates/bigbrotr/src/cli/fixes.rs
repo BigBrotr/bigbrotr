@@ -78,7 +78,7 @@ static SERVICES: LazyLock<Vec<String>> = LazyLock::new(|| {
 
 /// Literals that start with the name of this program or of Compose and go on as a sentence or a title, with the command
 /// that each names.
-const SENTENCES: [(&str, &str); 13] = [
+const SENTENCES: [(&str, &str); 12] = [
     ("bigbrotr has another version", "bigbrotr"),
     (
         "bigbrotr init {}{DOT}this folder becomes an installation",
@@ -91,10 +91,6 @@ const SENTENCES: [(&str, &str); 13] = [
     (
         "bigbrotr init --secrets writes a missing one",
         "bigbrotr init --secrets",
-    ),
-    (
-        "bigbrotr event <ref> --json prints the stored row",
-        "bigbrotr event <ref> --json",
     ),
     (
         "bigbrotr relay list prints the relays",

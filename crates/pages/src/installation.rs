@@ -380,11 +380,11 @@ fn looks_at(i: &Installation) -> Section {
         Fact::new("Auth at relays", yes(l.auth_at_relays)),
     ];
     if !excluded.is_empty() {
-        facts.push(Fact::new("Excluded", excluded).more(quiet(say::many(
-            l.excluded.total,
-            "relay",
-            "relays",
-        ))));
+        let all = l
+            .excluded
+            .total
+            .map(|n| quiet(say::many(n, "relay", "relays")));
+        facts.push(Fact::new("Excluded", excluded).more(all.into_iter().collect::<Line>()));
     }
     facts.extend(
         l.memory_limit

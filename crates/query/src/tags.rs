@@ -13,7 +13,7 @@ use bigbrotr_pages::things::{Names, tags_in_nips};
 use crate::counted::{
     Night, Number, OfTag, OfValue, Sum, TagsAsked, by_month, kinds_of, over_months, summed,
 };
-use crate::filter::invalid;
+use crate::error::invalid;
 use crate::reader::{Pages, Reader, whole};
 use crate::relay::standing::seconds;
 use crate::{Budget, Query, ReadError};

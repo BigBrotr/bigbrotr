@@ -10,10 +10,7 @@ use crate::http::{Caller, Pages};
 use crate::web::{Context, Html};
 
 /// The address, the title, and the place of the bar.
-const WAITING: [(&str, &str, Place); 2] = [
-    ("/events", "Events", Place::Events),
-    ("/docs/problems", "Data", Place::Data),
-];
+const WAITING: [(&str, &str, Place); 1] = [("/docs/problems", "Data", Place::Data)];
 
 pub(super) fn pages(pages: Pages) -> Pages {
     WAITING.iter().fold(pages, |pages, (path, title, place)| {

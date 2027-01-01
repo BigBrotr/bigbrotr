@@ -37,7 +37,6 @@ pub(crate) use conn::Peer;
 pub use document::Document;
 pub(crate) use front::OwnPage;
 pub use front::Relay;
-pub use params::Asked;
 pub use problem::Problem;
 pub use relay_path::link;
 pub use routes::{Mounted, Pages, Routes};

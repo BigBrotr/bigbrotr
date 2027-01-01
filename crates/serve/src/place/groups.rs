@@ -5,8 +5,8 @@ use bigbrotr_pages::filter::{Asked, Choice};
 use bigbrotr_pages::page::Page;
 use bigbrotr_pages::{compare, groups};
 
-use super::relay::{chosen, named};
-use super::{By, Served, limit};
+use super::relay::named;
+use super::{By, Served, chosen, limit};
 use crate::http::Problem;
 use crate::http::params::{self, Params};
 

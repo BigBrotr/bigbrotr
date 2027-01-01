@@ -13,7 +13,7 @@ use bigbrotr_pages::things::{Names, RelayState};
 use clickhouse::Row as Columns;
 use serde::Deserialize;
 
-use crate::filter::invalid;
+use crate::error::invalid;
 use crate::pubkey::rows::{Key, Newest, OfPubkey};
 use crate::pubkey::{PROFILE, RELAY_LIST, Relays, named};
 use crate::reader::{Pages, Reader, whole};

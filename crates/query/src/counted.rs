@@ -21,7 +21,7 @@ use tokio::sync::OnceCell;
 pub(crate) use self::pubkeys::{Cohort, Step as Volume};
 pub(crate) use self::tags::{Facets, OfTag, OfValue, TagsAsked};
 use crate::ReadError;
-use crate::filter::invalid;
+use crate::error::invalid;
 use crate::reader::{Reader, whole};
 
 /// The first month of a chart: what is written in earlier ones is few and mostly not true.

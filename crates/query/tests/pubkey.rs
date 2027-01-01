@@ -307,7 +307,7 @@ async fn a_pubkey_without_events_has_a_page() {
         p.followers.is_none() && p.rank.is_none(),
         "nobody counted them"
     );
-    assert_eq!(p.follows.unwrap().list.total, 0);
+    assert_eq!(p.follows.unwrap().list.total, Some(0));
 }
 
 #[tokio::test]
@@ -336,7 +336,10 @@ async fn the_pubkeys_are_those_of_the_ranking() {
         (A1.to_owned(), Some(5), Some(2), Some(6), Some(2)),
         (A2.to_owned(), Some(1), Some(1), Some(3), Some(0)),
     );
-    assert_eq!((rows, list.total), (vec![one.clone(), two.clone()], 2));
+    assert_eq!(
+        (rows, list.total),
+        (vec![one.clone(), two.clone()], Some(2))
+    );
     assert_eq!(list.rows[0].nip05.as_deref(), Some("marta@quill.example"));
     assert_eq!(
         (all.names[A1].as_str(), all.names[A2].as_str()),
@@ -345,7 +348,7 @@ async fn the_pubkeys_are_those_of_the_ranking() {
     assert_eq!(all.ranking.unwrap().pubkeys, 3);
     let by_rank = of(&[("order", "rank")]).await.pubkeys.unwrap();
     assert_eq!(by_rank.rows.iter().map(row).collect::<Vec<_>>(), [two, one]);
-    assert_eq!(of(&[("name", A1)]).await.pubkeys.unwrap().total, 1);
+    assert_eq!(of(&[("name", A1)]).await.pubkeys.unwrap().total, Some(1));
 
     let statistic = q.statistic("followers", Asked::default(), ANSWER).await;
     let statistic = serde_json::to_value(statistic.unwrap()).unwrap();

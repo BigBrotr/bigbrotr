@@ -4,8 +4,7 @@ use bigbrotr_pages::filter::{Asked, Choice};
 use bigbrotr_pages::page::Page;
 use bigbrotr_pages::{tag, tags};
 
-use super::relay::chosen;
-use super::{By, Served, limit};
+use super::{By, Served, chosen, limit};
 use crate::http::Problem;
 use crate::http::params::Params;
 

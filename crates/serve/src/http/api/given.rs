@@ -3,19 +3,17 @@
 //! `openapi::parameters_are_the_ones_read` compares them with what the handler takes.
 
 use bigbrotr_core::doc::{
-    Asks, CheckType, GroupBy, Health, Last, Network, PresenceWord, ReadingOutcome, RelayScope,
-    RelayState, RelaysBy, Written, words,
+    Asks, CheckType, DEFAULT_LIMIT, Health, Last, Network, ReadingOutcome, RelayScope, RelayState,
+    RelaysBy, Written, words,
 };
+use bigbrotr_core::filter::MAX_LIMIT;
 use bigbrotr_core::reading::LooksAt;
-use bigbrotr_query::filter::{DEFAULT_LIMIT, EventSort, MAX_LIMIT};
 use bigbrotr_query::{By as CoverageBy, MOST_ESTIMATED, Socket};
 use serde_json::{Value, json};
+use utoipa::IntoParams;
 use utoipa::openapi::path::{Parameter, ParameterBuilder, ParameterIn, ParameterStyle};
-use utoipa::openapi::schema::{
-    AdditionalProperties, ArrayBuilder, ObjectBuilder, SchemaType, Type,
-};
+use utoipa::openapi::schema::{ArrayBuilder, ObjectBuilder, SchemaType, Type};
 use utoipa::openapi::{RefOr, Required, Schema};
-use utoipa::{IntoParams, PartialSchema, ToSchema};
 
 /// Each set of parameters as a type that an annotation can name.
 macro_rules! sets {
@@ -32,11 +30,6 @@ macro_rules! sets {
 }
 
 sets! {
-    /// `{id}` of an event.
-    EventId = [part("id", "Event", "The event: 64 hex characters, `note1…` or `nevent1…`; or the current version of a \
-        coordinate, `naddr1…` or `kind:pubkey:d` with each `:` as it is or as `%3A`.", text())];
-    /// `{pubkey}`.
-    Author = [part("pubkey", "Author", "The key of the author: 64 hex characters, `npub1…` or `nprofile1…`.", text())];
     /// The keys of the ranking.
     Ranked = [
         query("pubkey", "Key", "One key, in any form of a key: its item and the run.", text()),
@@ -54,7 +47,6 @@ sets! {
         it.", ObjectBuilder::new().schema_type(Type::String).pattern(Some("^[0-9a-fA-F]{64}$")).into())];
     /// `limit` and `cursor`.
     Paged = [limit(1), cursor()];
-    At = [query("at", "At", "The instant of the answer, on the clock of this installation. Without it: now.", time())];
     /// `since`, `until` and `month` over the clock of this installation.
     Between = [
         query("since", "From", "The first instant, on the clock of this installation.", time()),
@@ -93,90 +85,13 @@ sets! {
     CheckKind = [query("type", "Type", "The type of the check.", one_of(words::<CheckType>()))];
     LooksAtOf = [query("looks_at", "Looks at", "What the reading looked at: what came while it ran, or a time of `created_at`.", one_of(words::<LooksAt>()))];
     Outcome = [query("outcome", "Outcome", "How the reading ended.", one_of(words::<ReadingOutcome>()))];
-    /// The relays of one event: the ones with these words, or one relay.
-    Holders = [
-        query("presence", "Presence", "The presence words. Without it: `served` and `announced`.",
-            list(one_of(words::<PresenceWord>()))),
-        query("relay", "Relay", "The one relay of this URL, whatever its word; not beside `presence` or `cursor`.",
-            text()),
-    ];
     CoverageOf = [
         query("by", "Per", "What one item is about. Without it: `relay`.", one_of(words::<CoverageBy>())),
         query("relay", "Relay", "The URL of the relay.", text()),
         query("network", "Network", "The networks.", list(one_of(words::<Network>()))),
         query("state", "State", "The states of the relay in the registry.", list(one_of(words::<RelayState>()))),
     ];
-    Identifier = [ParameterBuilder::from(query("q", "Identifier", "An id, a key, a coordinate, a NIP-19 text or the \
-        URL of a relay.", text())).required(Required::True).build()];
-    /// The events of a filter (docs/spec/api.md#query-encoding).
-    EventFilter = [
-        query("ids", "Ids", "The ids of events, each in any form of an event id.", list(text())),
-        ParameterBuilder::from(query("coordinates", "Coordinates", "The coordinates of replaceable events, `naddr1…` or \
-            `kind:pubkey:d`. In a URL repeat the parameter: a coordinate can hold a comma.", list(text())))
-            .explode(Some(true)).build(),
-        query("authors", "Authors", "The keys of the authors, each in any form of a key.", list(text())),
-        query("kinds", "Kinds", "The event kinds.", list(whole(0, 65_535))),
-        tags(),
-        query("since", "From", "The first `created_at`.", time()),
-        query("until", "To", "The last `created_at`, itself included. With none, a list ends 15 minutes after the request.", time()),
-        month(),
-        query("relay", "Relay", "The URL of a relay: only the events that it gave.", text()),
-    ];
-    /// What only a list of events takes.
-    EventOrder = [
-        query("sort", "Sort", "The field that orders the list. Without it: `created_at`, the newest first; \
-            `arrived_ms` follows new data, the first that came first. With `since=48h` too it leaves out each event created \
-            before that, so the history that the installation still fetches; for the past take the files that its operator \
-            makes with `bigbrotr export`.",
-            one_of(EventSort::ALL.iter().map(|s| json!(s.as_str())).collect())),
-        query("arrived_since", "Arrived from", "The first arrival, on the clock of this installation; only with \
-            `sort=arrived_ms`.", time()),
-        query("with", "With", "What each event has beside it: `relays`, the relays that it was seen on. A page then has \
-            at most 100 events.", list(one_of(vec![json!("relays")]))),
-        query("arrived_until", "Arrived to", "The last arrival, itself included; only with `sort=arrived_ms`.", time()),
-    ];
-    /// The page of a list of events; a limit of 0 asks only for the state of the list.
-    EventPage = [limit(0), cursor()];
-    Cursor = [cursor()];
-    CountGroups = [query("by", "Per", "The groups that get a number of their own: the UTC days or months of \
-        `created_at`, or the kinds. Without it: only the one number.", one_of(words::<GroupBy>()))];
-    /// The limit of a list in a count, so the filter of a list can be asked as it is.
-    NoPage = [ParameterBuilder::from(limit(0)).description(Some("A count has no page: this changes nothing.")).build()];
 }
-
-/// The body of a query (docs/spec/api.md#query-encoding): the fields of the filter, each as its parameter is, and the
-/// tags by their own names.
-pub(super) struct FilterBody;
-
-impl PartialSchema for FilterBody {
-    fn schema() -> RefOr<Schema> {
-        let given = [
-            EventFilter::into_params(|| None),
-            EventOrder::into_params(|| None),
-        ];
-        let given = given.into_iter().flatten().chain([limit(0)]);
-        let mut body = ObjectBuilder::new();
-        for parameter in given.filter(|parameter| parameter.name != TAGS) {
-            let mut schema = parameter.schema.unwrap_or_else(text);
-            if let RefOr::T(Schema::Object(object)) = &mut schema {
-                object.description = parameter.description;
-            } else if let RefOr::T(Schema::Array(array)) = &mut schema {
-                array.description = parameter.description;
-            }
-            body = body.property(parameter.name, schema);
-        }
-        let mut values = ArrayBuilder::new().items(text());
-        values = values.title(Some("Tags"));
-        values = values.description(Some("The values of a tag, at its name `#t`."));
-        let tags = AdditionalProperties::RefOr(values.into());
-        body.additional_properties(Some(tags)).into()
-    }
-}
-
-impl ToSchema for FilterBody {}
-
-/// The name of the parameters of the tags, which have names of their own.
-const TAGS: &str = "tags";
 
 fn cursor() -> Parameter {
     query(
@@ -210,30 +125,6 @@ fn month() -> Parameter {
         "One month, `2026-11`, in place of `since` and `until`.",
         schema.into(),
     )
-}
-
-/// The filter on tags. No parameter of the OpenAPI format has a name with a hole, but an object whose keys become the
-/// parameters does the same.
-fn tags() -> Parameter {
-    let names = ObjectBuilder::new()
-        .schema_type(Type::String)
-        .pattern(Some("^#[A-Za-z]$"));
-    let schema = ObjectBuilder::new()
-        .schema_type(Type::Object)
-        .title(Some("Tags"))
-        .property_names(Some(Schema::from(names)))
-        .additional_properties(Some(AdditionalProperties::RefOr(list(text()))));
-    ParameterBuilder::new()
-        .name(TAGS)
-        .parameter_in(ParameterIn::Query)
-        .description(Some(
-            "The values of a tag, by its letter: the parameter `#t`, written `%23t`. A value is never split at a comma: \
-             repeat the parameter.",
-        ))
-        .style(Some(ParameterStyle::Form))
-        .explode(Some(true))
-        .schema(Some(Schema::from(schema)))
-        .build()
 }
 
 /// A part of the path.

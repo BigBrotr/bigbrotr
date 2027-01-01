@@ -20,7 +20,7 @@ use bigbrotr_pages::things::{KindInfo, Names};
 use crate::counted::{
     Cells, Facets, Night, Sum, Volume, by_month, copies, of_bits, over_months, summed,
 };
-use crate::filter::invalid;
+use crate::error::invalid;
 use crate::reader::{Pages, Reader, whole};
 use crate::relay::standing::seconds;
 use crate::{Budget, Query, ReadError};
@@ -124,7 +124,7 @@ impl Query {
         answer.kinds = Some(Counts {
             first: list.first,
             next: list.next,
-            ..Counts::first(columns, list.rows, list.total)
+            ..Counts::first(columns, list.rows, whole(total))
         });
         Ok(answer)
     }

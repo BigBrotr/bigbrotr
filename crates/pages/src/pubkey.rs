@@ -234,7 +234,7 @@ pub fn page(p: &Pubkey) -> Page {
         relays(p, list)
     });
     let relays = match &p.relays {
-        Some(list) if list.total == 0 => relays.none("None."),
+        Some(list) if list.total == Some(0) => relays.none("None."),
         Some(list) => relays.count(list.total),
         None => relays,
     };
@@ -434,7 +434,9 @@ fn facts(p: &Pubkey) -> Vec<Fact> {
         let back = follows
             .follow_back
             .map(|back| quiet(format!("{} follow back", n(back))));
-        Fact::new("Follows", n(follows.list.total)).more(back.into_iter().collect::<Line>())
+        Fact::of("Follows", follows.list.total, |all| {
+            Fact::new("Follows", n(all)).more(back.into_iter().collect::<Line>())
+        })
     }));
     facts.push(Fact::of("Rank", p.rank.as_ref(), |rank| match rank.place {
         Some(place) => Fact::new("Rank", n(place)).more(quiet(format!("of {}", n(rank.of)))),
@@ -576,7 +578,7 @@ fn followers(p: &Pubkey, at: At) -> Option<Section> {
 fn follows(p: &Pubkey) -> Option<Section> {
     if p.follows
         .as_ref()
-        .is_some_and(|follows| follows.list.total == 0)
+        .is_some_and(|follows| follows.list.total == Some(0))
     {
         return None;
     }

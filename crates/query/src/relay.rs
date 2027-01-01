@@ -12,10 +12,10 @@ mod tests;
 
 use std::collections::HashMap;
 
-use bigbrotr_core::clock;
 use bigbrotr_core::doc::{RelayState as Life, Sought};
 use bigbrotr_core::pace::RELAY_CONNS;
 use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::{PubKey, clock};
 use bigbrotr_pages::relay::{
     Check, Found, HowWeRead, OtherAddress, ReadBack, Relay, Stated, Steps,
 };
@@ -125,7 +125,7 @@ impl Query {
             .as_ref()
             .and_then(|last| stated::object(&last.document));
         let stated = document.as_ref().map(stated::stated);
-        let names = self.names_beside(stated.as_ref(), db).await;
+        let names = Query::names_beside(stated.as_ref(), db).await;
         let night = db.part(Reader::night).await.flatten();
         let counted = match &night {
             Some(night) => db.part(|db| night.relay(id, db)).await.flatten(),
@@ -270,19 +270,15 @@ impl Query {
     }
 
     /// The name of the pubkey that a relay states.
-    async fn names_beside(&self, stated: Option<&Stated>, db: Reader<'_>) -> Names {
-        let key = stated.and_then(|stated| stated.pubkey.clone());
-        let bytes = key.as_deref().and_then(|key| hex::decode(key).ok());
+    async fn names_beside(stated: Option<&Stated>, db: Reader<'_>) -> Names {
+        let key = stated.and_then(|stated| stated.pubkey.as_deref());
+        let bytes = key.and_then(|key| hex::decode(key).ok());
         let bytes: Option<[u8; 32]> = bytes.and_then(|bytes| bytes.try_into().ok());
-        let (Some(key), Some(bytes)) = (key, bytes) else {
+        let Some(bytes) = bytes else {
             return Names::new();
         };
-        let names = db.part(|db| async move {
-            let names = self.names([bytes].into_iter(), db.rest).await;
-            names.map_err(|e| db.refused(e))
-        });
-        let name = names.await.and_then(|names| names.of(&bytes));
-        name.map(|name| (key, name)).into_iter().collect()
+        let names = db.part(|db| async move { db.names(&[PubKey(bytes)]).await });
+        names.await.unwrap_or_default()
     }
 
     /// `None` for a relay of which nothing was read.

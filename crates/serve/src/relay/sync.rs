@@ -3,8 +3,9 @@
 
 use std::time::Duration;
 
+use bigbrotr_core::filter::Filter;
 use bigbrotr_net::neg::{NegError, Refused, Seat, Session};
-use bigbrotr_query::{Filter, ReadError};
+use bigbrotr_query::ReadError;
 use tokio::time::Instant;
 
 use super::frame::{Reason, reason};

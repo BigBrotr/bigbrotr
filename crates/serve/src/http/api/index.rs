@@ -1,21 +1,18 @@
-//! The first answers (docs/spec/api.md#res-index): what this build serves, and what an identifier is.
+//! What this build serves (docs/spec/api.md#res-index).
 
 use std::sync::Arc;
 
 use axum::Extension;
 use axum::extract::State;
-use bigbrotr_core::doc::{IndexDoc, IndexFormat, IndexLinks, ResolveDoc};
+use bigbrotr_core::doc::{IndexDoc, IndexFormat, IndexLinks};
 
 use super::Answer;
-use super::given::Identifier;
-use crate::http::params::{self, Params};
+use crate::http::params::Params;
 use crate::http::routes::Listed;
-use crate::http::{App, Caller, Document, Routes};
+use crate::http::{App, Document, Routes};
 
 pub(super) fn routes(routes: Routes) -> Routes {
-    routes
-        .public(__path_index, index)
-        .public(__path_resolve, resolve)
+    routes.public(__path_index, index)
 }
 
 /// Every route of this API with the document that it returns
@@ -42,14 +39,4 @@ async fn index(
             openapi: "/openapi.json".to_owned(),
         },
     }))
-}
-
-/// What an identifier names: an event, a coordinate, an author or a relay, with the path of its document
-#[utoipa::path(get, path = "/v1/resolve", params(Identifier))]
-async fn resolve(caller: Caller, mut p: Params) -> Answer<ResolveDoc> {
-    let input = p.one("q", |text| Ok(text.to_owned()));
-    p.done()?;
-    let input = input.ok_or_else(|| params::refused("q", "the identifier is missing"))?;
-    let doc = caller.query().identify(&input, caller.budget()).await?;
-    Ok(Document(doc))
 }

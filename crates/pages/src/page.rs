@@ -179,9 +179,10 @@ impl Section {
         });
     }
 
-    pub fn count(self, n: u64) -> Section {
+    /// Nothing for a list that nobody counts.
+    pub fn count(self, n: impl Into<Option<u64>>) -> Section {
         Section {
-            count: say::count(n),
+            count: n.into().map_or_else(String::new, say::count),
             ..self
         }
     }
@@ -217,15 +218,18 @@ impl Section {
     }
 
     /// The first `shown` rows of a list of `total` stand here; the way to the rest when there is one.
-    pub fn all(self, shown: usize, total: u64, to: impl Into<To>) -> Section {
-        if total == 0 {
+    pub fn all(self, shown: usize, total: impl Into<Option<u64>>, to: impl Into<To>) -> Section {
+        let total = total.into();
+        if total == Some(0) {
             return self.none("None.");
         }
         let section = self.count(total);
-        if whole(shown) >= total {
-            return section;
-        }
-        section.ways(text(format!("All {}", say::count(total))).to(to).into())
+        let way = match total {
+            Some(total) if whole(shown) >= total => return section,
+            Some(total) => format!("All {}", say::count(total)),
+            None => "All".to_owned(),
+        };
+        section.ways(text(way).to(to).into())
     }
 }
 
@@ -509,7 +513,7 @@ pub struct Table {
 pub struct Pages {
     /// The number of the first row, from 1.
     pub first: u64,
-    pub total: u64,
+    pub total: Option<u64>,
     pub next: Option<To>,
 }
 
@@ -739,8 +743,10 @@ impl Table {
         Table { anchors, ..self }
     }
 
-    pub fn pages(self, first: u64, total: u64, next: Option<To>) -> Table {
-        let is_whole = first == 1 && whole(self.rows.len()) >= total;
+    pub fn pages(self, first: u64, total: impl Into<Option<u64>>, next: Option<To>) -> Table {
+        let total = total.into();
+        let is_whole =
+            first == 1 && total.map_or(next.is_none(), |total| whole(self.rows.len()) >= total);
         let pages = (!is_whole).then_some(Pages { first, total, next });
         Table { pages, ..self }
     }

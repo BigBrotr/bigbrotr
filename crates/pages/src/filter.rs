@@ -9,14 +9,33 @@ use crate::page::{Field, Input, Order, Part};
 use crate::things;
 use crate::to::{Place, To};
 
-/// The choices that are not the usual ones: `kind`, `30023`.
+/// The choices that are not the usual ones: `kind`, `30023`. Only `tag` can stand twice.
 #[derive(Clone, Debug, Default, JsonSchema)]
-#[schemars(with = "BTreeMap<String, String>")]
+#[schemars(with = "BTreeMap<String, OneOrMany>")]
 pub struct Asked(pub Vec<(&'static str, String)>);
+
+#[derive(Serialize, JsonSchema)]
+#[serde(untagged)]
+enum OneOrMany<'a> {
+    One(&'a str),
+    Many(Vec<&'a str>),
+}
 
 impl Serialize for Asked {
     fn serialize<S: Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
-        out.collect_map(self.0.iter().map(|(name, value)| (name, value)))
+        let mut choices: BTreeMap<&str, OneOrMany> = BTreeMap::new();
+        for (name, value) in &self.0 {
+            let choice = match choices.remove(name) {
+                None => OneOrMany::One(value),
+                Some(OneOrMany::One(first)) => OneOrMany::Many(vec![first, value]),
+                Some(OneOrMany::Many(mut many)) => {
+                    many.push(value);
+                    OneOrMany::Many(many)
+                }
+            };
+            choices.insert(name, choice);
+        }
+        choices.serialize(out)
     }
 }
 

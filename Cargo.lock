@@ -196,6 +196,7 @@ dependencies = [
  "bigbrotr-core",
  "bigbrotr-jobs",
  "bigbrotr-net",
+ "bigbrotr-pages",
  "bigbrotr-query",
  "bigbrotr-replay",
  "bigbrotr-serve",

@@ -1,10 +1,11 @@
 //! The messages of a Nostr client and the answers to them (docs/spec/api.md#archive-relay). Every byte of a client is a
 //! stranger's: what goes back of it is its subscription id and the id of its event, each only in its own form.
 
-use bigbrotr_core::doc::ProblemType;
+use bigbrotr_core::doc::{ProblemField, ProblemType};
 
 use bigbrotr_core::Event;
-use bigbrotr_query::{Filter, ServedCount};
+use bigbrotr_core::filter::Filter;
+use bigbrotr_query::{ReadError, ServedCount, invalid};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
@@ -78,8 +79,8 @@ impl From<String> for Refused {
     }
 }
 
-/// The message `text` at `now_ms`, or the answer to one that asks for nothing that is served.
-pub(super) fn parse(text: &str, now_ms: i64) -> Result<Frame, Refused> {
+/// The message `text`, or the answer to one that asks for nothing that is served.
+pub(super) fn parse(text: &str) -> Result<Frame, Refused> {
     let parts: Vec<&RawValue> = serde_json::from_str(text)
         .map_err(|_| notice("invalid: a message is a JSON array of at most 128 KiB"))?;
     let mut parts = parts.into_iter();
@@ -93,7 +94,7 @@ pub(super) fn parse(text: &str, now_ms: i64) -> Result<Frame, Refused> {
     match verb.as_str() {
         "REQ" => {
             let sub = sub()?;
-            let filters = filters(&sub, parts, now_ms).map_err(|answer| Refused {
+            let filters = filters(&sub, parts).map_err(|answer| Refused {
                 answer,
                 ends: Ends::Sub(sub.clone()),
             })?;
@@ -101,7 +102,7 @@ pub(super) fn parse(text: &str, now_ms: i64) -> Result<Frame, Refused> {
         }
         "COUNT" => {
             let sub = sub()?;
-            let filters = filters(&sub, parts, now_ms)?;
+            let filters = filters(&sub, parts)?;
             Ok(Frame::Count { sub, filters })
         }
         "CLOSE" => Ok(Frame::Close { sub: sub()? }),
@@ -129,7 +130,7 @@ pub(super) fn parse(text: &str, now_ms: i64) -> Result<Frame, Refused> {
             let sub = sub()?;
             let (filter, text) = (parts.next(), parts.next());
             let filter = filter.ok_or_else(|| of_session(&sub, "invalid: no filter"))?;
-            let filter = Filter::parse_nostr(filter.get().as_bytes(), now_ms);
+            let filter = self::filter(filter);
             let filter = filter.map_err(|e| of_session(&sub, &reason(&e.into()).text))?;
             Ok(Frame::NegOpen {
                 text: payload(&sub, text)?,
@@ -176,11 +177,18 @@ fn event_id(raw: &RawValue) -> Option<String> {
     (id.len() == 64 && id.bytes().all(is_hex)).then_some(id)
 }
 
+fn filter(raw: &RawValue) -> Result<Filter, ReadError> {
+    let Ok(object) = serde_json::from_str(raw.get()) else {
+        let reason = "a filter is a JSON object".to_owned();
+        return Err(invalid(vec![ProblemField::new("", reason)]));
+    };
+    Filter::nostr(&object).map_err(invalid)
+}
+
 /// The filters after the subscription id `sub`, or the `CLOSED` of it.
 fn filters<'r>(
     sub: &str,
     parts: impl ExactSizeIterator<Item = &'r RawValue>,
-    now_ms: i64,
 ) -> Result<Vec<Filter>, String> {
     let refused = |why: &str| closed(sub, why, None);
     match parts.len() {
@@ -191,8 +199,7 @@ fn filters<'r>(
         }
         _ => {}
     }
-    let parse = |raw: &RawValue| Filter::parse_nostr(raw.get().as_bytes(), now_ms);
-    let filters: Result<Vec<Filter>, _> = parts.map(parse).collect();
+    let filters: Result<Vec<Filter>, _> = parts.map(filter).collect();
     filters.map_err(|e| reason(&e.into()).closed(sub))
 }
 
@@ -410,13 +417,13 @@ mod tests {
                 &format!(r#"["OK","{ID}",false,"blocked: read-only archive"]"#),
             ),
         ] {
-            let got = parse(message, 0).unwrap_err().answer;
+            let got = parse(message).unwrap_err().answer;
             assert!(got.starts_with(answer), "{message} got {got}");
             assert!(!got.contains("SECRET"), "{got}");
         }
         // A field of a filter comes back, cut.
         let field = "k".repeat(100_000);
-        let got = parse(&format!(r#"["REQ","a",{{"{field}":1}}]"#), 0).unwrap_err();
+        let got = parse(&format!(r#"["REQ","a",{{"{field}":1}}]"#)).unwrap_err();
         assert!(got.answer.len() < 600, "{}", got.answer.len());
     }
 
@@ -427,12 +434,12 @@ mod tests {
         let sub = "é\"\\".repeat(22).chars().take(64).collect::<String>();
         let many = [r#"{"limit":900}"#; 10].join(",");
         let quoted = serde_json::to_string(&sub).unwrap();
-        let Ok(Frame::Req { sub: got, filters }) = parse(&format!(r#"["REQ",{quoted},{many}]"#), 0)
+        let Ok(Frame::Req { sub: got, filters }) = parse(&format!(r#"["REQ",{quoted},{many}]"#))
         else {
             panic!("no REQ");
         };
         assert_eq!((got, filters.len()), (sub.clone(), 10));
-        assert_eq!(filters[0].limit, 500);
+        assert_eq!(filters[0].limit, Some(500));
         assert_eq!(
             eose(&sub, Hint::More),
             format!(r#"["EOSE",{quoted},["more"]]"#)

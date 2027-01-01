@@ -338,14 +338,13 @@ async fn neg_sixteen_at_once() {
 async fn neg_refusals() {
     let db = fixture().await;
     let kinds = || KindPolicy::new(&[(Selector::Kind(Kind(7)), Level::Lean)], Level::Full).unwrap();
-    let store = async || db.store_as(&db.reader().await).await;
-    let operator = common::query_storing(&db, store().await, kinds()).await;
-    let visitor = common::query_storing(&db, store().await, kinds()).await;
+    let store = db.store_as(&db.reader().await).await;
+    let operator = common::query_storing(&db, store, kinds()).await;
+    let few = db.store_as(&common::visitor_of(&db, 1).await).await;
+    let visitor = common::query_storing(&db, few, kinds()).await;
     let installation = Box::pin(common::installation(&db.postgres_url())).await;
     let app = App::public(common::access(), operator, visitor, installation);
-    let mut shares = common::HOUR;
-    shares.anonymous_budget.max_rows_to_read = 50;
-    let addr = start(Arc::new(app.limited(shares))).await;
+    let addr = start(Arc::new(app.limited(common::HOUR))).await;
     let mut client = Client::open(addr).await;
     let lean = json!(["NEG-ERR", "n", "unsupported: not stored in full here"]);
     assert_eq!(

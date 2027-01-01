@@ -9,17 +9,19 @@ use axum::extract::{Path, RawQuery};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::get as page;
-use bigbrotr_core::doc::{PresenceWord, RelaysDoc};
+use bigbrotr_core::EventId;
+use bigbrotr_core::doc::RelaysDoc;
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{EventId, PubKey};
+use bigbrotr_pages::filter::Asked;
 use bigbrotr_query::{
-    Budget, By, CheckFilter, CoverageFilter, Cursor, EventRelayFilter, Filter, Newest, Query,
-    ReadError, ReadingFilter, RelayFilter, Scope, Sort,
+    Budget, By, CheckFilter, CoverageFilter, EventAsked, Query, ReadError, ReadingFilter,
+    RelayFilter, Scope, Sort,
 };
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{
-    self, App, Asked, Caller, Document, Limits, Pages, Problem, Routes, Trust, params,
+    self, App, Caller, Document, Limits, Pages, Problem, Routes, Trust,
+    params::{self, Params},
 };
 use bigbrotr_serve::{tokens, web};
 use bigbrotr_store::testkit::TempDb;
@@ -31,7 +33,6 @@ use crate::common::{
     Answer, COOKIE_KEY, HOUR, OPS, READ, access, asked, get, installation, limited, query, send,
     send_from, start, visitor,
 };
-use crate::record::whole::Whole as _;
 use crate::record::{ALL, INS, database, done, rebuild, run};
 use crate::world::{self, Chk, NOW, R};
 
@@ -438,7 +439,7 @@ fn budget(caller: &Caller) -> Budget {
 }
 
 /// The reads of one relay, those of a list of relays, and those of the record.
-const OF_RELAY: [&str; 5] = ["relay", "checks", "readings", "resolve", "coverage-relay"];
+const OF_RELAY: [&str; 4] = ["relay", "checks", "readings", "coverage-relay"];
 const LISTS: [&str; 7] = [
     "relays",
     "relays-by-events",
@@ -448,7 +449,7 @@ const LISTS: [&str; 7] = [
     "events-with-relays",
     "events",
 ];
-const RECORDS: [&str; 3] = ["note", "list", "author"];
+const RECORDS: [&str; 2] = ["note", "list"];
 
 /// The document of one read of the core for this caller, two items to a page at most: `/v1/probe/<what>?url=…&cursor=…`.
 #[utoipa::path(get, path = "/v1/probe/{what}")]
@@ -494,13 +495,17 @@ async fn document(
         sort,
         ..RelayFilter::default()
     };
-    let all = EventRelayFilter::Words(vec![
-        PresenceWord::Served,
-        PresenceWord::Announced,
-        PresenceWord::Absent,
-        PresenceWord::Unknown,
-    ]);
-    let note = EventId([NOTE; 32]);
+    let note = Input::Hex(EventId([NOTE; 32]));
+    let asked = |choices: &[(&'static str, &str)]| {
+        let choices = choices
+            .iter()
+            .map(|(name, value)| (*name, (*value).to_owned()));
+        Asked(
+            choices
+                .chain(after.map(|after| ("after", after.to_owned())))
+                .collect(),
+        )
+    };
     let (checks, readings) = (CheckFilter::default(), ReadingFilter::default());
     let of_relay = CoverageFilter {
         relay: Some(url.clone()),
@@ -510,17 +515,12 @@ async fn document(
         "relay" => serde_json::to_value(q.relay(&url, b).await?),
         "checks" => serde_json::to_value(q.checks(&url, &checks, 2, after, b).await?),
         "readings" => serde_json::to_value(q.readings(&url, &readings, 2, after, b).await?),
-        "resolve" => {
-            let target = q.resolve(url.as_str(), b).await?;
-            Ok(json!({"target": format!("{target:?}")}))
-        }
         "coverage-relay" => {
             serde_json::to_value(q.coverage(By::Relay, &of_relay, 2, after, b).await?)
         }
         "events-relay" => {
-            let filter = json!({"relay": url.as_str(), "kinds": [1], "limit": 1}).to_string();
-            let filter = Filter::parse(filter.as_bytes(), 0)?;
-            serde_json::to_value(q.events(&filter, Newest::OfAnyDate, None, b).await?)
+            let asked = asked(&[("relay", url.as_str()), ("kind", "1")]);
+            serde_json::to_value(q.all_events(asked, None, 1, b).await?)
         }
         "relays" => serde_json::to_value(q.relays(&relays(Some(Sort::Relay)), 2, after, b).await?),
         "relays-by-events" => serde_json::to_value(
@@ -531,36 +531,39 @@ async fn document(
             q.relays(&relays(Some(Sort::LastCheckMs)), 2, after, b)
                 .await?,
         ),
-        "event-relays" => serde_json::to_value(q.relays_of(&note, None, &all, 2, after, b).await?),
+        "event-relays" => {
+            let every = EventAsked {
+                every_relay: true,
+                limit: 2,
+                after: after.map(str::to_owned),
+                ..EventAsked::default()
+            };
+            serde_json::to_value(q.event(&note, &every, b).await?)
+        }
         "coverage" => {
             let filter = CoverageFilter::default();
             serde_json::to_value(q.coverage(By::Relay, &filter, 2, after, b).await?)
         }
         "events-with-relays" => {
-            let filter = Filter::parse(br#"{"kinds": [1], "limit": 2, "with": ["relays"]}"#, 0)?;
-            serde_json::to_value(q.events(&filter, Newest::OfAnyDate, None, b).await?)
+            let asked = asked(&[("kind", "1"), ("with", "relays")]);
+            serde_json::to_value(q.all_events(asked, None, 2, b).await?)
         }
-        "events" => {
-            let filter = Filter::parse(br#"{"limit": 1}"#, 0)?;
-            let after = after.map(Cursor::parse).transpose()?;
-            serde_json::to_value(
-                q.events(&filter, Newest::OfAnyDate, after.as_ref(), b)
-                    .await?,
-            )
-        }
-        "note" => serde_json::to_value(q.event_doc(&Input::Hex(note), None, b).await?),
+        "events" => serde_json::to_value(q.all_events(asked(&[]), None, 1, b).await?),
+        "note" => serde_json::to_value(q.event(&note, &EventAsked::default(), b).await?),
         "list" => {
             let list = Input::Hex(EventId([LIST; 32]));
-            serde_json::to_value(q.event_doc(&list, None, b).await?)
+            serde_json::to_value(q.event(&list, &EventAsked::default(), b).await?)
         }
-        "author" => serde_json::to_value(q.author(&PubKey(AUTHOR), b).await?),
         other => panic!("{other}"),
     };
     Ok(doc.unwrap())
 }
 
-/// The bytes of a cursor: base64url with no padding (docs/spec/api.md#pagination).
+/// The bytes of a cursor: base64url with no padding (docs/spec/api.md#pagination), or the place of a list in plain words.
 fn decoded(cursor: &str) -> String {
+    if cursor.contains('-') {
+        return cursor.to_owned();
+    }
     let digit = |b: u8| match b {
         b'A'..=b'Z' => b - b'A',
         b'a'..=b'z' => b - b'a' + 26,
@@ -591,7 +594,8 @@ async fn pages_of(addr: SocketAddr, what: &str, url: &str, token: Option<&str>) 
         let answer = send(addr, "GET", &target, &headers, "").await;
         assert_eq!(answer.status, 200, "{what} {url}: {}", answer.text());
         let doc = answer.json();
-        let next = doc.get("next").or_else(|| doc.pointer("/page/next"));
+        let next = ["/next", "/page/next", "/events/next", "/relays/next"];
+        let next = next.iter().find_map(|at| doc.pointer(at));
         let next = next.and_then(Value::as_str).map(str::to_owned);
         pages.push(doc);
         let Some(next) = next else { return pages };
@@ -610,7 +614,15 @@ fn settled(doc: Value) -> Value {
         }
         Value::Array(items) => Value::Array(items.into_iter().map(settled).collect()),
         Value::Object(fields) => {
-            let moment = ["as_of_ms", "at_ms", "behind_ms", "cost", "next", "plan"];
+            let moment = [
+                "as_of",
+                "as_of_ms",
+                "at_ms",
+                "behind_ms",
+                "cost",
+                "next",
+                "plan",
+            ];
             let kept = fields
                 .into_iter()
                 .filter(|(name, _)| !moment.contains(&name.as_str()));
@@ -691,7 +703,18 @@ async fn public_hides_secret_paths() {
             if what == "list" || what == "events" {
                 // The list of the author is an event: its bytes are what the signature covers, for every caller.
                 assert!(holds(&shown), "{what} {caller}");
-                let settle = |pages: &[Value]| settled(json!(pages));
+                let settle = |pages: &[Value]| {
+                    // a slow read ends a page of events early: the rows are the same, not where a page ends
+                    let rows = pages
+                        .iter()
+                        .filter_map(|page| page["events"]["rows"].as_array());
+                    let rows: Vec<&Value> = rows.flatten().collect();
+                    settled(if what == "events" {
+                        json!(rows)
+                    } else {
+                        json!(pages)
+                    })
+                };
                 assert_eq!(settle(&shown), settle(&all), "{what} {caller}");
                 continue;
             }
@@ -714,8 +737,8 @@ async fn public_hides_secret_paths() {
             "coverage",
             "events-with-relays",
             "events",
-            "list",
-            "author"
+            "note",
+            "list"
         ]
     );
 
@@ -737,11 +760,7 @@ async fn public_hides_secret_paths() {
         for token in [None, Some(READ)] {
             let known = ask(KEYS[0], token).await;
             assert_eq!(known, ask(UNKNOWN, token).await, "{what} {token:?}");
-            assert_eq!(
-                known.0,
-                if *what == "resolve" { 200 } else { 404 },
-                "{what}"
-            );
+            assert_eq!(known.0, 404, "{what}");
         }
     }
     for (q, ops, others) in [
@@ -759,9 +778,8 @@ async fn public_hides_secret_paths() {
 }
 
 // Property: an event whose deletion was asked, whose author asked to vanish, that is expired or replaced is served to a
-// request without a token as to one with a token of each scope, field by field with its marks, by its id and in a list.
-// Source of truth: docs/spec/api.md#access ("the marks inform, they never hide"), and the events and requests written
-// here.
+// request without a token as to one with a token of each scope, field by field with the requests, by its id and in a list.
+// Source of truth: docs/spec/api.md#access ("the marks inform, they never hide"), and the events written here.
 #[tokio::test]
 async fn public_serves_the_record() {
     let db = database().await;
@@ -779,86 +797,65 @@ async fn public_serves_the_record() {
         event(4, 1, &gone, AT + 3, "[]"),
         event(5, 0, &author, AT + 4, "[]"),
         event(6, 0, &author, AT + 5, "[]"),
+        event(
+            7,
+            5,
+            &author,
+            AT + 6,
+            &format!("[['e', '{}']]", "02".repeat(32)),
+        ),
+        event(8, 62, &gone, AT + 7, "[['relay', 'ALL_RELAYS']]"),
     ];
-    for sql in [
-        format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
-            rows.join(", ")
-        ),
-        format!(
-            "INSERT INTO deletion (tk, target, author, scope, del_ca) \
-             VALUES ('e', unhex(repeat('02', 32)), unhex('{author}'), '', {AT}), \
-             ('v', unhex('{gone}'), unhex('{gone}'), '', {})",
-            AT + 9
-        ),
-        "INSERT INTO current SELECT kind, pubkey, '', max((created_at, bitNot(id))), 2 FROM events WHERE kind = 0 \
-         GROUP BY kind, pubkey"
-            .to_owned(),
-    ] {
-        run(&db, &sql).await;
-    }
+    let sql = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
+        rows.join(", ")
+    );
+    run(&db, &sql).await;
     rebuild(&db, &ALL).await;
-    for table in ["current", "deletion"] {
-        done(&db, table, INS, "ok").await;
-    }
     let api = Routes::default()
         .public(__path_list, list)
         .public(__path_by_id, by_id);
     let addr = public(&db, api).await;
-    let marks = [
-        (1, [false, false, false, false]),
-        (2, [true, false, false, false]),
-        (3, [false, true, false, false]),
-        (4, [false, false, true, false]),
-        (5, [false, false, false, true]),
-        (6, [false, false, false, false]),
-    ];
     let of_token = async |target: &str, token: Option<&str>| {
         let header = token.map(bearer);
         let headers: Vec<&str> = header.iter().map(String::as_str).collect();
         settled(send(addr, "GET", target, &headers, "").await.ok())
     };
-    let has = |item: &Value| {
-        [
-            "deletion_requested",
-            "expired",
-            "vanish_requested",
-            "replaced",
-        ]
-        .map(|mark| item["marks"][mark].as_bool().unwrap())
-    };
     let anonymous = of_token("/v1/probe/list", None).await;
-    let items = anonymous["items"].as_array().unwrap();
-    assert_eq!(items.len(), marks.len());
-    for (item, (n, marks)) in items.iter().rev().zip(marks) {
-        assert_eq!(item["event"]["id"], format!("{n:02x}").repeat(32));
-        assert_eq!(has(item), marks, "{n}: {item}");
-        let target = format!("/v1/probe/by-id/{}", format!("{n:02x}").repeat(32));
+    let rows = anonymous["events"]["rows"].as_array().unwrap();
+    // how many requests to delete it, or all of its author
+    let requests = [(1, 0), (2, 1), (3, 0), (4, 1), (5, 0), (6, 0)];
+    assert_eq!(rows.len(), requests.len());
+    for (row, (n, requests)) in rows.iter().rev().zip(requests) {
+        let id = format!("{n:02x}").repeat(32);
+        assert_eq!(row["event"]["id"], id);
+        let target = format!("/v1/probe/by-id/{id}");
         let alone = of_token(&target, None).await;
-        assert_eq!(has(&alone), marks, "{n}: {alone}");
+        assert_eq!(alone["event"], row["event"], "{n}");
+        let asked = alone["deletion_requests"].as_array().map(Vec::len);
+        assert_eq!(asked.unwrap_or(0), requests, "{n}: {alone}");
         for token in [READ, OPS] {
             assert_eq!(of_token(&target, Some(token)).await, alone, "{n} {token}");
         }
     }
     for token in [READ, OPS] {
         let list = of_token("/v1/probe/list", Some(token)).await;
-        assert_eq!(list["items"], anonymous["items"], "{token}");
+        assert_eq!(list, anonymous, "{token}");
     }
 }
 
 #[utoipa::path(get, path = "/v1/probe/list")]
 async fn list(caller: Caller) -> Result<Document<Value>, Problem> {
-    let filter = Filter::parse(br#"{"kinds": [0, 1]}"#, 0)?;
-    let page = caller
-        .query()
-        .events(&filter, Newest::OfAnyDate, None, budget(&caller));
+    let asked = Asked(vec![("kind", "0,1".to_owned())]);
+    let page = caller.query().all_events(asked, None, 50, budget(&caller));
     Ok(Document(serde_json::to_value(page.await?).unwrap()))
 }
 
 #[utoipa::path(get, path = "/v1/probe/by-id/{id}")]
 async fn by_id(caller: Caller, Path(id): Path<String>) -> Result<Document<Value>, Problem> {
     let id = Input::Hex(EventId(hex::decode(id).unwrap().try_into().unwrap()));
-    let doc = caller.query().event_doc(&id, None, budget(&caller)).await?;
+    let asked = EventAsked::default();
+    let doc = caller.query().event(&id, &asked, budget(&caller)).await?;
     Ok(Document(serde_json::to_value(doc).unwrap()))
 }
 
@@ -1357,22 +1354,16 @@ fn cross(answer: &Answer) -> Cross<'_> {
 
 /// The two modes with `FRIEND` in `allowed_origins`: `private`, then `public`.
 async fn both_modes(db: &TempDb) -> [SocketAddr; 2] {
-    #[utoipa::path(get, path = "/v1/events")]
-    async fn events(caller: Caller, asked: Asked) -> Result<Document<Value>, Problem> {
-        let _ = (caller, asked);
-        Ok(Document(json!({})))
-    }
-    #[utoipa::path(post, path = "/v1/events/query")]
-    async fn by_body(caller: Caller, asked: Asked) -> Result<Document<Value>, Problem> {
-        let _ = (caller, asked);
+    #[utoipa::path(method(get, post), path = "/v1/events")]
+    async fn events(_: Caller, mut p: Params) -> Result<Document<Value>, Problem> {
+        p.list("kind", params::number::<u16>);
+        p.done()?;
         Ok(Document(json!({})))
     }
     let mut addrs = Vec::new();
     for is_public in [false, true] {
         let (api, pages) = surfaces();
-        let api = api
-            .public(__path_events, events)
-            .public(__path_by_body, by_body);
+        let api = api.public(__path_events, events);
         let operator = query(db, "bigbrotr").await;
         let about = installation(&db.postgres_url()).await;
         let app = if is_public {
@@ -1408,16 +1399,16 @@ async fn public_cors_is_anonymous_only() {
     ] {
         let from = format!("origin: {origin}");
         for (method, target, who, status, open) in [
-            ("GET", "/v1/events?kinds=1", &none, 200, true),
-            ("HEAD", "/v1/events?kinds=1", &none, 200, true),
-            ("POST", "/v1/events/query", &none, 200, true),
+            ("GET", "/v1/events?kind=1", &none, 200, true),
+            ("HEAD", "/v1/events?kind=1", &none, 200, true),
+            ("POST", "/v1/events", &none, 200, true),
             ("GET", "/openapi.json", &none, 200, true),
-            ("GET", "/v1/events?kinds=1", &bearer(OPS), 200, false),
-            ("GET", "/v1/events?kinds=1", &bearer(READ), 200, false),
-            ("GET", "/v1/events?kinds=1", &session, 200, false),
-            ("GET", "/v1/events?kinds=1", &ended, 200, false),
-            ("GET", "/v1/events?kinds=1", &wrong, 401, false),
-            ("POST", "/v1/events/query", &session, 200, false),
+            ("GET", "/v1/events?kind=1", &bearer(OPS), 200, false),
+            ("GET", "/v1/events?kind=1", &bearer(READ), 200, false),
+            ("GET", "/v1/events?kind=1", &session, 200, false),
+            ("GET", "/v1/events?kind=1", &ended, 200, false),
+            ("GET", "/v1/events?kind=1", &wrong, 401, false),
+            ("POST", "/v1/events", &session, 200, false),
             ("GET", "/v1/status", &none, 401, false),
             ("GET", "/v1/status", &bearer(READ), 403, false),
             ("GET", "/v1/status", &bearer(OPS), 200, false),
@@ -1440,9 +1431,9 @@ async fn public_cors_is_anonymous_only() {
     }
     // A shared cache keeps one answer for every anonymous reader, so it does not hang on the header, nor on one that a
     // preflight alone has.
-    assert_eq!(cross(&get(public, "/v1/events?kinds=1").await), OPEN);
+    assert_eq!(cross(&get(public, "/v1/events?kind=1").await), OPEN);
     let odd = "access-control-request-headers: authorization";
-    let answer = send(public, "GET", "/v1/events?kinds=1", &[odd], "").await;
+    let answer = send(public, "GET", "/v1/events?kind=1", &[odd], "").await;
     assert_eq!(cross(&answer), OPEN);
 }
 
@@ -1485,7 +1476,6 @@ async fn preflight_never_allows_authorization() {
         let names = format!("access-control-request-headers: {names}");
         for (target, is_ops) in [
             ("/v1/events", false),
-            ("/v1/events/query", false),
             ("/v1/status", true),
             ("/v1/none", false),
         ] {
@@ -1522,7 +1512,7 @@ async fn problem_crosses_origins() {
     let [_, public] = both_modes(&db).await;
     let long = format!("/v1/events?{}", "a".repeat(20_000));
     for (target, status) in [
-        ("/v1/events?kinds=x", 400),
+        ("/v1/events?kind=x", 400),
         ("/v1/none", 404),
         (long.as_str(), 414),
     ] {

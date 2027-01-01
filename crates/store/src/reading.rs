@@ -22,7 +22,7 @@ tokio::task_local! {
 /// Runs `reads` in a slot of the reader. ClickHouse takes as many statements of a user as `serve` has slots for it, and
 /// refuses one more, so the reads of one slot run one statement at a time: two of them at once are a fault of the code,
 /// which a debug build stops at.
-pub async fn in_a_slot<F: Future>(reads: F) -> F::Output {
+async fn in_a_slot<F: Future>(reads: F) -> F::Output {
     BUSY.scope(Arc::default(), reads).await
 }
 

@@ -7,8 +7,9 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::policy::KindPolicy;
 
-use crate::filter::{MAX_VALUES, invalid};
+use crate::error::invalid;
 use crate::{Query, ReadError};
+use bigbrotr_core::filter::MAX_VALUES;
 
 /// The kinds that a request asks for: every line of the registry, the lines of some families, or some numbers.
 #[derive(Clone, Debug, Default)]

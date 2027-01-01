@@ -486,6 +486,7 @@ fn all_events() -> Events {
         known: Some(585_204_118),
         newest_ms: Some(1_798_750_690_000),
         events: list(585_204_118, rows()),
+        not_kept: vec![],
         without: vec![],
         counted: None,
     }

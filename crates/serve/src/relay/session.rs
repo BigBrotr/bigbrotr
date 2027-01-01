@@ -11,9 +11,10 @@ use std::time::Duration;
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::clock;
+use bigbrotr_core::filter::Filter;
 use bigbrotr_net::neg::{Room, ServerSet};
 use bigbrotr_query::live::{Arrived, Lane, Watch};
-use bigbrotr_query::{Filter, Lacks, ServedCount};
+use bigbrotr_query::{Lacks, ServedCount};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::broadcast::error::RecvError;
@@ -232,8 +233,11 @@ impl Job {
         let said = match &mut self.ask {
             Ask::Req(history) => match history.step(&reader).await {
                 Ok(step) => {
-                    let mut texts: Vec<String> =
-                        step.events.iter().map(|e| sent(sub, &e.json)).collect();
+                    let mut texts: Vec<String> = step
+                        .events
+                        .into_iter()
+                        .map(|e| sent(sub, &e.json()))
+                        .collect();
                     texts.extend(step.end.map(|hint| eose(sub, hint)));
                     Said {
                         texts,
@@ -277,7 +281,7 @@ async fn counted(
     filters: &[Filter],
 ) -> Result<(ServedCount, Option<Open>), Reason> {
     reader.admit(filters.iter()).await?;
-    let of_all = filters.iter().find(|filter| filter.is_of_all());
+    let of_all = filters.iter().find(|filter| filter.is_all());
     if let ([one], _) | (_, Some(one)) = (filters, of_all) {
         let read = reader.ask(async |core, budget| {
             let lacks = core.lacks_of_relay(one, budget).await?;
@@ -773,7 +777,7 @@ impl Session {
 
     /// Answers one message.
     fn hear(&mut self, text: &str) {
-        match frame::parse(text, clock::now_ms()) {
+        match frame::parse(text) {
             Err(Refused { answer, ends }) => {
                 match ends {
                     Ends::Nothing => {}

@@ -13,13 +13,13 @@ pub(crate) mod sync;
 mod tests;
 
 use bigbrotr_core::clock;
+use bigbrotr_core::doc::DEFAULT_LIMIT;
 use bigbrotr_core::doc::{self as d, RelayState};
 use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::relay_state::BEING_CHECKED;
 use bigbrotr_core::shell_word;
 use bigbrotr_core::time::Axis;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_query::filter::DEFAULT_LIMIT;
 use bigbrotr_query::{Budget, Query, ReadError};
 use bigbrotr_store::Error;
 use bigbrotr_store::chain::Wall;

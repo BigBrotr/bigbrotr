@@ -147,7 +147,7 @@ fn looks_at(
         finds_relays: does_collect && meta.collection.scope == CollectionOf::Registry,
         relays_from_file: meta.collection.relays.unwrap_or(0),
         excluded: List {
-            total: whole(excluded.len()),
+            total: Some(whole(excluded.len())),
             first: 1,
             rows: excluded.iter().take(EXCLUDED).cloned().collect(),
             next: None,
@@ -345,7 +345,7 @@ fn operator(status: &StatusDoc, config: &ConfigDoc) -> place::Operator {
         to_do,
         readers: None,
         tokens: List {
-            total: 0,
+            total: Some(0),
             first: 1,
             rows: Vec::new(),
             next: None,

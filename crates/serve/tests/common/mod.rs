@@ -44,6 +44,7 @@ pub(crate) fn access() -> Access {
 
 /// A serve in `public` mode over `db`, for a test that is not about access: a request needs no token, and it reads as
 /// `reader`, so the test chooses its budget.
+#[allow(dead_code)]
 pub(crate) async fn app(db: &TempDb) -> Arc<App> {
     let reader = db.reader().await;
     Arc::new(open_to_all(db, &reader).await)
@@ -98,6 +99,15 @@ pub(crate) async fn visitor(db: &TempDb) -> String {
     let visitor = db.reader_public().await;
     let time = format!("ALTER USER {visitor} MODIFY SETTINGS max_execution_time = 3600");
     db.clickhouse().query(&time).execute().await.unwrap();
+    visitor
+}
+
+/// `visitor` whose statements may read `rows` rows.
+#[allow(dead_code)]
+pub(crate) async fn visitor_of(db: &TempDb, rows: u64) -> String {
+    let visitor = visitor(db).await;
+    let limit = format!("ALTER USER {visitor} MODIFY SETTINGS max_rows_to_read = {rows}");
+    db.clickhouse().query(&limit).execute().await.unwrap();
     visitor
 }
 

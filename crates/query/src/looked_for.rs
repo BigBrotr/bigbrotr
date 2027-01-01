@@ -2,6 +2,7 @@
 //! name. The names of pubkeys and the texts of events are not read yet.
 
 use bigbrotr_core::doc::Sought;
+use bigbrotr_core::filter::Filter;
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::{PubKey, clock};
 use bigbrotr_pages::filter::Asked;
@@ -11,8 +12,10 @@ use bigbrotr_pages::shape::{Count, Counts, EVENTS, PUBKEYS, Thing, Value};
 use bigbrotr_pages::things::{KindInfo, Names};
 use bigbrotr_pages::to::{Place, To};
 
+use crate::lists::{Found, Page};
 use crate::reader::{Reader, whole};
 use crate::relay::standing::seconds;
+use crate::stored::{Kept, Mark};
 use crate::words::{Named, kinds_with};
 use crate::{Budget, Query, ReadError, RowCount};
 
@@ -44,7 +47,7 @@ impl Query {
             (answer.pubkeys, answer.relays, answer.kinds) = (none(), none(), none());
             answer.hashtags = none();
             answer.events = Some(List {
-                total: 0,
+                total: Some(0),
                 first: 1,
                 rows: Vec::new(),
                 next: None,
@@ -115,13 +118,33 @@ impl Query {
 
     /// Where `input` stands, when the record has it.
     async fn place_of(&self, input: &Input, budget: Budget) -> Result<Option<To>, ReadError> {
-        let place = match input {
-            Input::Author(key) => Place::Pubkey(hex::encode(key.0)),
-            Input::Event(id) | Input::Hex(id) => Place::Event(hex::encode(id.0)),
-            Input::Address(_) => Place::Event(nip19::encode(input)),
+        let db = Reader::new(self, Sought::Event, budget);
+        let found = match input {
+            Input::Author(key) => {
+                let by_it = Filter {
+                    authors: vec![*key],
+                    ..Filter::default()
+                };
+                let one = Page {
+                    after: None,
+                    limit: 1,
+                    bytes: u64::MAX,
+                };
+                let found: Found<Mark> = Box::pin(db.list(&by_it, Kept::Any, one)).await?;
+                let has_one = !found.events.is_empty();
+                return Ok(has_one.then(|| Place::Pubkey(hex::encode(key.0)).into()));
+            }
+            Input::Event(id) | Input::Hex(id) => {
+                let found = db.by_id(id).await;
+                found.map(|event| Place::Event(hex::encode(event.id.0)))
+            }
+            Input::Address(_) => {
+                let newest = db.named(input).await;
+                newest.map(|_| Place::Event(nip19::encode(input)))
+            }
         };
-        match self.identify(&nip19::encode(input), budget).await {
-            Ok(_) => Ok(Some(place.into())),
+        match found {
+            Ok(place) => Ok(Some(place.into())),
             Err(ReadError::NotFound { .. }) => Ok(None),
             Err(e) => Err(e),
         }
@@ -167,6 +190,6 @@ impl Query {
             (Thing::Relay(one.relay), values)
         });
         let columns = vec![EVENTS, Count::new("state", "Now")];
-        Some(Counts::first(columns, rows.collect(), found.total))
+        Some(Counts::first(columns, rows.collect(), found.total?))
     }
 }

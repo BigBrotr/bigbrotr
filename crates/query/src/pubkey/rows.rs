@@ -154,8 +154,11 @@ impl Reader<'_> {
         let kinds: Vec<String> = kinds.iter().map(u16::to_string).collect();
         // of two of one second the one with the lower id stands (NIP-01); of one event its last row
         let sql = format!(
-            "SELECT {NEWEST} FROM bigbrotr.events AS e WHERE kind IN ({}) AND (pk4, e.pubkey) IN ({}) AND {} \
-             ORDER BY e.pubkey, kind, created_at DESC, e.id, ver DESC LIMIT 1 BY e.pubkey, kind",
+            "SELECT {NEWEST} FROM (\
+               SELECT kind, pubkey, created_at, id, tags, content, level, insert_day FROM bigbrotr.events \
+               WHERE kind IN ({}) AND (pk4, pubkey) IN ({}) \
+               ORDER BY ver DESC LIMIT 1 BY kind, pubkey, created_at, id) AS e \
+             WHERE {} ORDER BY e.pubkey, kind, created_at DESC, e.id LIMIT 1 BY e.pubkey, kind",
             kinds.join(", "),
             Vec::from_iter(of).join(", "),
             can_be_newest("created_at", "insert_day")

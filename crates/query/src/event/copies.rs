@@ -5,26 +5,26 @@ use bigbrotr_pages::event::{Check, Method, State};
 
 /// A row of `copy_changes`.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Change {
-    pub(super) at_ms: i64,
+pub(crate) struct Change {
+    pub(crate) at_ms: i64,
     /// 0: found, 1: not found, 2: found again, and so on.
-    pub(super) number: u16,
-    pub(super) method: Method,
+    pub(crate) number: u16,
+    pub(crate) method: Method,
     /// The relay showed it after auth (NIP-42).
-    pub(super) with_auth: bool,
+    pub(crate) with_auth: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Copy {
-    pub(super) state: State,
-    pub(super) first_seen_ms: Option<i64>,
-    pub(super) last_seen_ms: Option<i64>,
-    pub(super) checks: Vec<Check>,
+pub(crate) struct Copy {
+    pub(crate) state: State,
+    pub(crate) first_seen_ms: Option<i64>,
+    pub(crate) last_seen_ms: Option<i64>,
+    pub(crate) checks: Vec<Check>,
 }
 
 impl Copy {
     /// `asked_ms`: when a reading began that got all events of its time and would have noticed a change; 0: none did.
-    pub(super) fn of(changes: &[Change], asked_ms: i64) -> Copy {
+    pub(crate) fn of(changes: &[Change], asked_ms: i64) -> Copy {
         let mut changes = changes.to_vec();
         // what an import says counts where this installation noticed nothing
         if changes.iter().any(|change| change.method != Method::Import) {
@@ -74,7 +74,7 @@ impl Copy {
         }
     }
 
-    pub(super) fn is_there(&self) -> bool {
+    pub(crate) fn is_there(&self) -> bool {
         matches!(self.state, State::Found | State::IdOnly)
     }
 }

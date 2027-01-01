@@ -494,13 +494,8 @@ impl Query {
 impl Reader<'_> {
     /// The names that `keys` give themselves; a help beside the answer.
     pub(crate) async fn names_beside(self, keys: impl Iterator<Item = [u8; 32]>) -> Names {
-        let keys: Vec<[u8; 32]> = keys.collect();
-        let read = self.part(|db| async move {
-            let names = db.query.names(keys.iter().copied(), db.rest).await;
-            let names = names.map_err(|e| db.refused(e))?;
-            let name = |key: &[u8; 32]| Some((hex::encode(key), names.of(key)?));
-            Ok(keys.iter().filter_map(name).collect())
-        });
+        let keys: Vec<PubKey> = keys.map(PubKey).collect();
+        let read = self.part(|db| async move { db.names(&keys).await });
         read.await.unwrap_or_default()
     }
 }

@@ -352,7 +352,6 @@ const JUDGED: [(&str, &[Read]); 6] = [
         &[
             ("crates/jobs/sql/relay_health_day.sql", "checks", 1),
             ("crates/jobs/sql/relay_health_day.sql", "relay_state_log", 1),
-            ("crates/query/sql/outbox.sql", "checks", 1),
             ("crates/store/src/lookup/relay.rs", "checks", 1),
             ("migrations/clickhouse/0001_record.sql", "checks", 1),
         ],

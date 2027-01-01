@@ -7,7 +7,7 @@ use bigbrotr_pages::{relay, relays};
 use bigbrotr_query::RelayAsked;
 
 use super::guide::user_agent;
-use super::{By, Served, after, limit};
+use super::{By, Served, after, chosen, limit};
 use crate::http::Problem;
 use crate::http::params::{self, Params};
 
@@ -84,17 +84,6 @@ impl Served for Relays {
     fn page(answer: &relays::Relays, _: &Self::Asked) -> Page {
         relays::page(answer)
     }
-}
-
-/// What a reader chose of `choices`, and of `others` of the address. A form sends each of its fields, so an empty one is no choice.
-pub(super) fn chosen(choices: &'static [Choice], others: &[&'static str], p: &mut Params) -> Asked {
-    let names = choices.iter().map(|choice| choice.name);
-    let names = names.chain(others.iter().copied());
-    let value = |name: &'static str, p: &mut Params| {
-        let value = p.one(name, |value| Ok(value.to_owned()));
-        Some((name, value.filter(|value| !value.is_empty())?))
-    };
-    Asked(names.filter_map(|name| value(name, p)).collect())
 }
 
 #[cfg(test)]

@@ -477,9 +477,9 @@ impl Form {
     }
 
     /// The rows that stand here, and those of the whole list.
-    fn rows(&self) -> Option<(usize, u64)> {
+    fn rows(&self) -> Option<(usize, Option<u64>)> {
         match self {
-            Form::Counts(_, counts) => Some((counts.rows.len(), counts.total)),
+            Form::Counts(_, counts) => Some((counts.rows.len(), Some(counts.total))),
             Form::Events(list) => Some((list.rows.len(), list.total)),
             _ => None,
         }

@@ -1,21 +1,18 @@
-//! The parameters of a request (docs/spec/api.md#query-encoding). A filter has one parser, that of the
-//! query core: `Filter::of_parameters` for a `GET`, `Filter::parse` for the JSON body of a `POST`. A route that asks no
-//! filter takes `Params`.
+//! The parameters of a request (docs/spec/api.md#query-encoding).
 
 use std::time::Duration;
 
 use axum::body::{Body, Bytes, to_bytes};
-use axum::extract::{FromRequest, FromRequestParts, Request};
+use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Method, StatusCode, header};
-use bigbrotr_core::clock;
-use bigbrotr_core::doc::{GroupBy, ProblemField};
+use axum::http::{HeaderMap, StatusCode, header};
+use bigbrotr_core::doc::{DEFAULT_LIMIT, ProblemField};
+use bigbrotr_core::filter::MAX_LIMIT;
 use bigbrotr_core::near::near;
 use bigbrotr_core::time::{Date, End};
 use bigbrotr_core::url::{RelayUrl, reference};
-use bigbrotr_query::filter::{DEFAULT_LIMIT, MAX_LIMIT};
 use bigbrotr_query::meta::MAX_BODY;
-use bigbrotr_query::{Cursor, Filter, ReadError, invalid};
+use bigbrotr_query::{ReadError, invalid};
 use serde::de::value::{Error as WordError, StrDeserializer};
 use serde::de::{DeserializeOwned, IntoDeserializer};
 
@@ -24,95 +21,7 @@ use super::problem::Problem;
 /// A body has the time of a head to arrive (docs/spec/security.md#hostile-reader).
 const BODY_TIME: Duration = Duration::from_secs(10);
 
-/// The filter of a request, from the parameters of a `GET` or the JSON body of a `POST`, and the position of its page.
-/// The cursor is a parameter in both.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Asked {
-    pub filter: Filter,
-    pub cursor: Option<Cursor>,
-}
-
-impl Asked {
-    /// The filter and the position of the parameters of a `GET`.
-    pub(crate) fn of_parameters(
-        mut pairs: Vec<(String, String)>,
-        now_ms: i64,
-    ) -> Result<Asked, ReadError> {
-        let cursor = take_cursor(&mut pairs)?;
-        let filter = Filter::of_parameters(&pairs, now_ms)?;
-        Ok(Asked { filter, cursor })
-    }
-}
-
-fn take_cursor(pairs: &mut Vec<(String, String)>) -> Result<Option<Cursor>, ReadError> {
-    let cursors: Vec<String> = pairs
-        .extract_if(.., |(name, _)| name == "cursor")
-        .map(|(_, value)| value)
-        .collect();
-    match cursors.as_slice() {
-        [] => Ok(None),
-        [text] => Cursor::parse(text).map(Some),
-        _ => Err(refused("cursor", "it is given twice")),
-    }
-}
-
-impl<S: Send + Sync> FromRequest<S> for Asked {
-    type Rejection = Problem;
-
-    async fn from_request(request: Request, _: &S) -> Result<Asked, Problem> {
-        let (parts, body) = request.into_parts();
-        let mut pairs = pairs(parts.uri.query().unwrap_or_default())?;
-        let now_ms = clock::now_ms();
-        if parts.method != Method::POST {
-            return Ok(Asked::of_parameters(pairs, now_ms)?);
-        }
-        let cursor = take_cursor(&mut pairs)?;
-        if !pairs.is_empty() {
-            let reason = "it is a field of the body, not a parameter";
-            let errors = pairs.iter();
-            let errors = errors.map(|(name, _)| ProblemField::new(name, reason.to_owned()));
-            let errors = errors.collect();
-            return Err(invalid(errors).into());
-        }
-        // The front has read it, so it is in memory and under its limit.
-        let body = to_bytes(body, MAX_BODY).await;
-        let filter = Filter::parse(&body.map_err(|_| Problem::body_too_large())?, now_ms)?;
-        Ok(Asked { filter, cursor })
-    }
-}
-
-/// The filter of a count, which has no order and no page (docs/spec/api.md#query-encoding), and its groups.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Counted {
-    pub filter: Filter,
-    pub by: Option<GroupBy>,
-}
-
-/// What only a list takes. A count that left out the bounds of the arrival in silence would be of other events.
-const OF_A_LIST: [&str; 5] = ["sort", "arrived_since", "arrived_until", "cursor", "with"];
-
-impl<S: Sync> FromRequestParts<S> for Counted {
-    type Rejection = Problem;
-
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Counted, Problem> {
-        let mut p = Params::of(parts)?;
-        let by = p.one("by", word);
-        let names = p.pairs.iter().map(|(name, _)| name);
-        let of_a_list = names.filter(|name| OF_A_LIST.contains(&name.as_str()));
-        p.errors
-            .extend(of_a_list.map(|name| {
-                ProblemField::new(name, "it is not a parameter of a count".to_owned())
-            }));
-        if !p.errors.is_empty() {
-            return Err(invalid(p.errors).into());
-        }
-        let now_ms = clock::now_ms();
-        let filter = Filter::of_parameters(&p.pairs, now_ms)?;
-        Ok(Counted { filter, by })
-    }
-}
-
-/// The parameters of a route that asks no filter. A handler takes each one by its name, then calls `done`: a name that
+/// A handler takes each one by its name, then calls `done`: a name that
 /// it did not take and each value that was refused are `400 invalid-filter`, all of them in one answer.
 pub struct Params {
     pairs: Vec<(String, String)>,
@@ -157,6 +66,11 @@ impl Params {
             _ => Err(ProblemField::new(name, "it is given twice".to_owned())),
         };
         self.kept(value)
+    }
+
+    /// Each value of `name`, which can stand more than once.
+    pub(crate) fn all(&mut self, name: &str) -> Vec<String> {
+        self.take(name)
     }
 
     /// The values of the list `name`: with commas, repeated, or both. An empty list is the parameter left out.
@@ -331,7 +245,7 @@ pub(crate) fn refused(field: &str, reason: &str) -> ReadError {
 }
 
 /// The body of a request, whole. A length over the limit is refused before a byte of the body is read.
-pub(super) async fn read(headers: &HeaderMap, body: Body) -> Result<Bytes, Problem> {
+pub(crate) async fn read(headers: &HeaderMap, body: Body) -> Result<Bytes, Problem> {
     let length = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
@@ -387,110 +301,22 @@ fn decode(text: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// 2026-12-01T10:00:00Z.
-    const NOW_MS: i64 = 1_796_119_200_000;
-
-    fn parsed(query: &str) -> Result<Filter, ReadError> {
-        Filter::of_parameters(&pairs(query)?, NOW_MS)
-    }
-
-    fn errors(query: &str) -> Vec<(String, String)> {
-        match parsed(query) {
-            Err(ReadError::InvalidFilter { errors }) => {
-                errors.into_iter().map(|e| (e.field, e.reason)).collect()
+    // Property: a query string is decoded once, and what is no encoding of UTF-8 is refused on its name, never repaired.
+    // Source of truth: RFC 3986, 2.1, and `application/x-www-form-urlencoded`.
+    #[test]
+    fn the_pairs_of_a_query() {
+        let of = |query| pairs(query).unwrap();
+        let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        assert_eq!(
+            of("tag=t%3Dcaff%C3%A8+e&&tag=x"),
+            [pair("tag", "t=caffè e"), pair("tag", "x")]
+        );
+        assert_eq!(of("kind"), [pair("kind", "")]);
+        for (query, field) in [("tag=%FF", "tag"), ("tag=100%", "tag"), ("%FF=1", "")] {
+            match pairs(query) {
+                Err(ReadError::InvalidFilter { errors }) => assert_eq!(errors[0].field, field),
+                other => panic!("{query}: {other:?}"),
             }
-            other => panic!("{query}: {other:?}"),
-        }
-    }
-
-    // Property: the parameters of a GET give the filter of the JSON object that asks the same.
-    // Source of truth: the rules of docs/spec/api.md#query-encoding (comma lists, tag values that are never split, an
-    // empty value), each beside the NIP-01 object written by hand.
-    #[test]
-    fn get_equals_json() {
-        let a = "1".repeat(64);
-        let b = "2".repeat(64);
-        for (query, json) in [
-            ("", "{}".to_owned()),
-            ("kinds=1,30023", r#"{"kinds":[1,30023]}"#.to_owned()),
-            ("kinds=1&kinds=30023", r#"{"kinds":[1,30023]}"#.to_owned()),
-            (
-                &format!("authors={a},{b}&limit=0"),
-                format!(r#"{{"authors":["{a}","{b}"],"limit":0}}"#),
-            ),
-            ("%23t=a&%23t=b", r##"{"#t":["a","b"]}"##.to_owned()),
-            (
-                "%23r=wss://x.example/a,b",
-                r##"{"#r":["wss://x.example/a,b"]}"##.to_owned(),
-            ),
-            ("%23d=", r##"{"#d":[""]}"##.to_owned()),
-            ("%23d", r##"{"#d":[""]}"##.to_owned()),
-            (
-                "%23t=caff%C3%A8+e+%22x%22%5C&since=5&until=18446744073709551615",
-                r##"{"#t":["caffè e \"x\"\\"],"since":5,"until":18446744073709551615}"##.to_owned(),
-            ),
-            (
-                &format!("coordinates=30023:{a}:x,y&coordinates=30023:{a}:"),
-                format!(r#"{{"coordinates":["30023:{a}:x,y","30023:{a}:"]}}"#),
-            ),
-            (
-                "relay=wss://example.com/a&sort=arrived_ms",
-                r#"{"relay":"wss://example.com/a","sort":"arrived_ms"}"#.to_owned(),
-            ),
-            // 2026-11 in the seconds of `date -u -d <time> +%s`
-            (
-                "month=2026-11",
-                r#"{"since":1793491200,"until":1796083199}"#.to_owned(),
-            ),
-            (
-                "since=2026-11-01&until=2026-11-30",
-                r#"{"since":1793491200,"until":1796083199}"#.to_owned(),
-            ),
-            // a span stays as written: the walk counts it back from its first page
-            ("since=24h", r#"{"since":"24h"}"#.to_owned()),
-        ] {
-            let expected =
-                Filter::parse(json.as_bytes(), NOW_MS).unwrap_or_else(|e| panic!("{json}: {e}"));
-            assert_eq!(parsed(query).unwrap(), expected, "{query}");
-        }
-    }
-
-    // Property: a parameter that is unknown, repeated, or whose value the encoding or the field refuses is an error
-    // on its name, never ignored and never repaired. Source of truth: "Unknown parameters are an error, not ignored"
-    // (docs/spec/api.md#query-encoding) and RFC 3986, 2.1 (a `%` and two hex digits).
-    #[test]
-    fn refused_parameters() {
-        for (query, field) in [
-            ("foo=1", "foo"),
-            ("addresses=x", "addresses"),
-            ("order=created", "order"),
-            ("limit=1&limit=2", "limit"),
-            ("since=1&since=1", "since"),
-            ("limit=-1", "limit"),
-            ("limit=501", "limit"),
-            ("limit=%2B5", "limit"),
-            ("since=1e3", "since"),
-            ("since=99999999999999999999", "since"),
-            ("since=-1", "since"),
-            ("since=", "since"),
-            ("since=2026-11-28T14:03:11%2B02:00", "since"),
-            ("since=all", "since"),
-            ("month=2026-11-28", "month"),
-            ("month=2026-11&until=2026-12", "month"),
-            ("kinds=", "kinds"),
-            ("kinds=1,,2", "kinds"),
-            ("kinds=65536", "kinds"),
-            ("ids=xyz", "ids"),
-            ("%23t=%FF", "#t"),
-            ("%23t=100%", "#t"),
-            ("%23t=%4", "#t"),
-            ("%23t=%zz", "#t"),
-            ("%FF=1", ""),
-            ("%23tt=x", "#tt"),
-        ] {
-            let errors = errors(query);
-            assert_eq!(errors.len(), 1, "{query}: {errors:?}");
-            assert_eq!(errors[0].0, field, "{query}: {errors:?}");
         }
     }
 }

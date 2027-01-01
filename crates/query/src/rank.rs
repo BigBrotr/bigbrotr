@@ -2,31 +2,30 @@
 //! estimate from one key reads: the graph of that run, once, and the keys of the answer. A run is shown whole or not at
 //! all: a page never holds the keys of two, and a run that did not converge has none.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    AuthorRankRun, Cost, EstimateMeaning, EstimateRun, EstimatedKey, Instead, Link, Missing, Page,
-    RankDoc, RankEstimateDoc, RankEstimateFormat, RankFormat, RankOver, RankRun, RankStatus,
-    RankSurface, RankedKey, Sought,
+    AuthorRankRun, Cost, EstimateMeaning, EstimateRun, EstimatedKey, Instead, Link, Missing,
+    MissingWord, Page, RankDoc, RankEstimateDoc, RankEstimateFormat, RankFormat, RankOver, RankRun,
+    RankStatus, RankedKey, Sought,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use bigbrotr_core::rank::{GraphError, OutGraph, Source, Visits, WALKS, scale, walks};
+use bigbrotr_core::{Kind, Level, PubKey};
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::periods::Of;
 use bigbrotr_store::rank::Edges;
 use clickhouse::Row;
 use serde::Deserialize;
 
-use crate::author::FOLLOWS;
 use crate::cost::costed;
 use crate::cursor::{self, Fields, not_one};
 use crate::doors::{DAILY, Rest, SQL, USE_SQL, refused, rows, unread};
 use crate::error::date;
-use crate::names::Names;
+use crate::reader::Reader;
 use crate::status::RANK;
 use crate::{Budget, Query, ReadError};
 
@@ -196,7 +195,7 @@ impl Key {
     fn item(self, knows_lists: bool, names: &Names) -> RankedKey {
         RankedKey {
             pubkey: hex::encode(self.pubkey),
-            name: names.of(&self.pubkey),
+            name: names.get(&self.pubkey),
             position: self.position,
             rank: self.rank,
             score: self.score,
@@ -204,6 +203,9 @@ impl Key {
         }
     }
 }
+
+const PROFILE: u16 = 0;
+const FOLLOWS: u16 = 3;
 
 const RUN: &str = "SELECT run, as_of, toUnixTimestamp64Milli(started) AS started_ms, \
                    toUnixTimestamp64Milli(ended) AS ended_ms, seeds, seeds_hash, algorithm, nodes, listed, dangling, \
@@ -274,7 +276,7 @@ impl Query {
             );
             let named = keys.iter().map(|key| key.pubkey);
             let names = self.names(named.chain(run.seeds.iter().copied()), rest);
-            let names = names.await.map_err(|e| of_rank(e, budget))?;
+            let names = names.await?;
             let (failed, unknown) = self.failed(rest).await.rank();
             let missing = [
                 lists.err().map(|word| ("items.followers".to_owned(), word)),
@@ -289,7 +291,7 @@ impl Query {
                 started_ms: run.started_ms,
                 ended_ms: run.ended_ms,
                 seeds: run.seeds(),
-                seed_names: run.seeds.iter().map(|seed| names.of(seed)).collect(),
+                seed_names: run.seeds.iter().map(|seed| names.get(seed)).collect(),
                 seeds_hash: hex::encode(run.seeds_hash),
                 algorithm: run.algorithm,
                 nodes: run.nodes,
@@ -414,8 +416,7 @@ impl Query {
             .into_iter()
             .map(|n| (n.node, n.pubkey))
             .collect();
-        let names = self.names(keys.values().copied(), rest).await;
-        let names = names.map_err(|e| of_rank(e, budget))?;
+        let names = self.names(keys.values().copied(), rest).await?;
         let missing = names.missing("items.name", keys.values());
         let most = walks.first.first().map_or(0.0, |(_, score)| *score);
         let items = (1..).zip(&walks.first).map(|(position, &(node, score))| {
@@ -425,7 +426,7 @@ impl Query {
             })?;
             Ok(EstimatedKey {
                 pubkey: hex::encode(key),
-                name: names.of(key),
+                name: names.get(key),
                 position,
                 rank: scale(score, run.nodes, most),
                 score,
@@ -519,18 +520,6 @@ impl Query {
         self.read(&sql, "runs of the ranking", rest).await
     }
 
-    /// Why there is no rank with seeds and no run that has its keys.
-    pub(crate) async fn unranked(&self, rest: Rest) -> Result<RankSurface, ReadError> {
-        if self.failed(rest).await.rank().0.is_some() {
-            return Ok(RankSurface::Failed);
-        }
-        Ok(match self.last_run(rest).await? {
-            (_, Some(_)) => RankSurface::OverTheMemoryBound,
-            (Some(last), None) if last.converged => RankSurface::ComputedAnew,
-            (_, None) => RankSurface::NoConvergedRun,
-        })
-    }
-
     /// The last run, converged or not, and the graph over the bound for which maintain made none after it. The run is that
     /// of the record: the row of maintain can be a tick older than the loss of its keys, and names none before maintain has
     /// read the runs.
@@ -613,6 +602,61 @@ fn parts(nodes: u32, edges: u64, most: u64) -> impl Iterator<Item = (u32, u32)> 
 }
 
 /// The error of a read of the ranking under `budget`.
+/// The names of some keys, and why one that is not here can have a name.
+struct Names {
+    of: bigbrotr_pages::things::Names,
+    word: Option<MissingWord>,
+}
+
+impl Names {
+    fn get(&self, key: &[u8; 32]) -> Option<String> {
+        self.of.get(&hex::encode(key)).cloned()
+    }
+
+    /// The word of `missing` for `field`, the names of `keys`: only where one of them can have a name that is not here.
+    fn missing<'k>(
+        &self,
+        field: &str,
+        mut keys: impl Iterator<Item = &'k [u8; 32]>,
+    ) -> Option<(String, MissingWord)> {
+        let word = self.word?;
+        let lacks = keys.any(|key| self.get(key).is_none());
+        lacks.then(|| (field.to_owned(), word))
+    }
+}
+
+impl Query {
+    /// The names of `keys` by their profiles, in the first half of the time that is left: an answer stands without them,
+    /// and then says why.
+    async fn names(
+        &self,
+        keys: impl Iterator<Item = [u8; 32]>,
+        rest: Rest,
+    ) -> Result<Names, ReadError> {
+        let keys: BTreeSet<[u8; 32]> = keys.collect();
+        let keys: Vec<PubKey> = keys.into_iter().map(PubKey).collect();
+        let read = rest.extra(async |rest| {
+            Reader::within(self, Sought::Ranking, rest)
+                .names(&keys)
+                .await
+        });
+        Ok(match read.await? {
+            Ok(of) => Names {
+                of,
+                word: match self.kinds.level(Kind(PROFILE)) {
+                    Level::Full => None,
+                    Level::Skip => Some(MissingWord::NotCollected),
+                    _ => Some(MissingWord::NotMeasured),
+                },
+            },
+            Err(word) => Names {
+                of: BTreeMap::new(),
+                word: Some(word),
+            },
+        })
+    }
+}
+
 fn of_rank(e: LookupError, budget: Budget) -> ReadError {
     let fix = vec!["add min_rank".to_owned(), USE_SQL.to_owned()];
     refused(e, Sought::Ranking, Some(budget), fix)

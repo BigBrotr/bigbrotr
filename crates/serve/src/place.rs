@@ -3,6 +3,7 @@
 //! `Served` and in its answer, and `/openapi.json` is made from them.
 
 mod event;
+pub(crate) mod events;
 mod groups;
 mod guide;
 mod installation;
@@ -25,7 +26,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use bigbrotr_core::doc::{Link, slug};
 use bigbrotr_core::url::HIDDEN_PATH;
-use bigbrotr_pages::filter::Choice;
+use bigbrotr_pages::filter::{Asked, Choice};
 use bigbrotr_pages::lists::{self, JsonSchema};
 use bigbrotr_pages::page::Page;
 use bigbrotr_query::{Budget, Query};
@@ -108,6 +109,7 @@ pub(crate) fn pages(pages: Pages) -> Pages {
     let pages = page_of::<overview::Changes>(pages);
     let pages = page_of::<event::Event>(pages);
     let pages = page_of::<event::Copies>(pages);
+    let pages = page_of::<events::Events>(pages);
     let pages = page_of::<relay::Relays>(pages);
     let pages = page_of::<search::Search>(pages);
     let pages = page_of::<tag::Tags>(pages);
@@ -133,6 +135,7 @@ pub(crate) fn routes(routes: Routes) -> Routes {
         .place::<overview::Overview>()
         .place::<overview::Changes>();
     let routes = routes.place::<event::Event>().place::<event::Copies>();
+    let routes = routes.place::<events::Events>().asked_by_filter();
     let routes = routes.place::<relay::Relays>().place::<relay::Relay>();
     let routes = routes.place::<groups::Compare>().place::<groups::Groups>();
     let routes = routes.place::<kinds::Kinds>().place::<kinds::Kind>();
@@ -156,12 +159,22 @@ pub(crate) fn says<P: Served>(parameter: &str) -> String {
         "after" => "The `next` of a list: the rows behind the ones of that answer.",
         "as_of" => "The numbers as they were at the end of this day, as 2026-11-30.",
         "at" => "What was known then: Unix seconds, or a time as 2026-12-09T10:00:00Z.",
+        "author" => "The pubkeys, with commas: hex, npub or nprofile.",
+        "by" => "Count them in place of the list: by `day`, `month` or `kind`.",
         "format" => {
             "`json`, the start value; `csv` or `tsv` with `list`: its rows as a file; `signed`: the Nostr event alone."
         }
+        "id" => "The ids, with commas: hex, note or nevent.",
+        "kind" => "The kinds, with commas.",
         "q" => "What to look for: an id, an address, a URL, a name or words. Never a secret key.",
         "limit" => "The rows of each list, 1 to 500; 50 when it is left out.",
         "list" => "This list of the answer alone, beside `as_of`.",
+        "order" => {
+            "The order of the list. Of events: `newest`, the start value, or `arrival`, as they came here."
+        }
+        "relay" => "Only what this relay had.",
+        "search" => "The words that the text has; \"two words\" for a phrase.",
+        "since" => "Written since: Unix seconds, a day, a month, a time, or a span as 24h.",
         "state" => "The relays with this state alone.",
         _ => {
             let choice = P::CHOICES.iter().find(|choice| choice.name == parameter);
@@ -254,8 +267,19 @@ pub(crate) async fn data<P: Served>(
         origin: context.origin.as_deref(),
     };
     let answer = P::answer(by, &asked).await?;
+    answered::<P>(&answer, list, form, &uri, &names(&path))
+}
+
+/// `answer` in the form that the reader asked for.
+fn answered<P: Served>(
+    answer: &P::Answer,
+    list: Option<(String, Vec<String>)>,
+    form: Form,
+    uri: &Uri,
+    names: &[String],
+) -> Result<Response, Problem> {
     if form == Form::Signed {
-        let signed = P::signed(&answer).ok_or_else(|| {
+        let signed = P::signed(answer).ok_or_else(|| {
             let reason = "this installation does not keep the whole event";
             Problem::from(params::refused("format", reason))
         })?;
@@ -265,7 +289,7 @@ pub(crate) async fn data<P: Served>(
         return Ok(Document(answer).into_response());
     };
     let failed = |_| Problem::internal();
-    let alone = lists::json(&answer, &list.0).map_err(failed)?;
+    let alone = lists::json(answer, &list.0).map_err(failed)?;
     let next = alone[&list.0]["next"].as_str().map(str::to_owned);
     let mut response = Document(alone).into_response();
     let (separator, media, end) = match form {
@@ -273,9 +297,9 @@ pub(crate) async fn data<P: Served>(
         Form::Tsv => ('\t', "text/tab-separated-values; charset=utf-8", "tsv"),
         Form::Json | Form::Signed => return Ok(response),
     };
-    *response.body_mut() = Body::from(lists::file(&answer, &list, separator).map_err(failed)?);
+    *response.body_mut() = Body::from(lists::file(answer, &list, separator).map_err(failed)?);
     let given = params::pairs(uri.query().unwrap_or_default())?;
-    let name = file_name::<P>(&names(&path), &given);
+    let name = file_name::<P>(names, &given);
     let name = format!("attachment; filename=\"bigbrotr-{name}.{end}\"");
     let more = next.map(|next| {
         let given = given.iter().filter(|(name, _)| name != "after");
@@ -338,4 +362,29 @@ fn limit(p: &mut Params) -> u16 {
 
 fn after(p: &mut Params) -> Option<String> {
     p.one("after", |after| Ok(after.to_owned()))
+}
+
+/// What a reader chose of `choices`, and of `others` of the address. A form sends each of its fields, so an empty one is
+/// no choice.
+fn chosen(
+    choices: impl IntoIterator<Item = &'static Choice>,
+    others: &[&'static str],
+    p: &mut Params,
+) -> Asked {
+    let names = choices.into_iter().map(|choice| choice.name);
+    let mut chosen = Vec::new();
+    for name in names.chain(others.iter().copied()) {
+        let values = match name {
+            "tag" => p.all(name),
+            // many values of one of these are one choice, with commas
+            "id" | "author" | "kind" => vec![p.all(name).join(",")],
+            _ => p
+                .one(name, |value| Ok(value.to_owned()))
+                .into_iter()
+                .collect(),
+        };
+        let values = values.into_iter().filter(|value| !value.is_empty());
+        chosen.extend(values.map(|value| (name, value)));
+    }
+    Asked(chosen)
 }

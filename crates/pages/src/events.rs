@@ -27,6 +27,8 @@ pub struct Events {
     /// When the newest one came.
     pub newest_ms: Option<i64>,
     pub events: List<Row>,
+    /// Of the kinds that were asked, those that this installation does not keep.
+    pub not_kept: Vec<u16>,
     /// Events found with one choice less, when there is none: the name of the choice and how many.
     pub without: Vec<Without>,
     /// Counted in place of listed: by day, month or kind.
@@ -55,7 +57,8 @@ pub struct Row {
     pub sats: Option<u64>,
 }
 
-const CHOICES: [Choice; 9] = [
+/// What a reader can choose, in the words of the address.
+pub const CHOICES: [Choice; 13] = [
     main(choice("Words", "search", &[])),
     main(choice("Author", "author", &[])),
     KIND,
@@ -64,27 +67,26 @@ const CHOICES: [Choice; 9] = [
     choice("Tag, as t=ferry", "tag", &[]),
     choice("Relay", "relay", &[]),
     choice(
-        "Found on",
-        "found_on",
-        &[
-            ("", "Any number"),
-            ("0", "No relay now"),
-            ("1", "One relay"),
-            ("2-9", "2 to 9 relays"),
-            ("10-", "10 or more"),
-        ],
-    ),
-    choice(
         "Order",
         "order",
-        &[
-            ("", "Newest"),
-            ("oldest", "Oldest"),
-            ("cited", "Most cited"),
-            ("relays", "On most relays"),
-        ],
+        &[("", "Newest"), ("arrival", "As they came here")],
+    ),
+    choice("Ids, with commas: hex, note or nevent", "id", &[]),
+    choice("With order=arrival: came here since", "arrived_since", &[]),
+    choice("With order=arrival: came here until", "arrived_until", &[]),
+    choice(
+        "Count them in place of the list",
+        "by",
+        &[("day", "Day"), ("month", "Month"), ("kind", "Kind")],
+    ),
+    choice(
+        "What each event has beside",
+        "with",
+        &[("relays", "Relays")],
     ),
 ];
+/// So many of them stand in the form; the others are for programs.
+const IN_FORM: usize = 8;
 
 pub fn page(e: &Events) -> Page {
     let at = At {
@@ -106,7 +108,11 @@ pub fn page(e: &Events) -> Page {
             "events"
         }
         .to_owned(),
-        ..Section::new("events", "Events", vec![e.asked.form(&CHOICES), list])
+        ..Section::new(
+            "events",
+            "Events",
+            vec![e.asked.form(&CHOICES[..IN_FORM]), list],
+        )
     };
     let mut about: Line = Vec::new();
     about.extend(
@@ -129,6 +135,26 @@ pub fn page(e: &Events) -> Page {
     }
 }
 
+/// The rows alone, which go on under those that were printed before.
+pub fn rows(e: &Events) -> Page {
+    let at = At {
+        names: &e.names,
+        now: e.as_of,
+    };
+    let mut table = table(at, &e.events.rows, true);
+    table.columns.iter_mut().for_each(|one| one.name = text(""));
+    Page {
+        to: e.asked.to(Place::Events),
+        title: text("").into(),
+        about: vec![],
+        as_of: AsOf::Now,
+        rows: vec![vec![
+            Section::new("events", "", vec![Part::Table(table)]).open(),
+        ]],
+        groups: vec![],
+    }
+}
+
 /// What to leave out of the filter to find some.
 fn nothing(e: &Events) -> Part {
     let way = |one: &Without| -> Line {
@@ -144,10 +170,16 @@ fn nothing(e: &Events) -> Part {
             events,
         ]
     };
-    Message::nothing(
-        text("No event is like this."),
-        e.without.iter().map(way).collect(),
-    )
+    let kinds: Vec<String> = e.not_kept.iter().map(u16::to_string).collect();
+    let says = match kinds.as_slice() {
+        [] => "No event is like this.".to_owned(),
+        [kind] => format!("This installation does not keep kind {kind}."),
+        kinds => format!(
+            "This installation does not keep kinds {}.",
+            kinds.join(", ")
+        ),
+    };
+    Message::nothing(text(says), e.without.iter().map(way).collect())
 }
 
 /// `is_all`: of many authors, the newest first; else of one.

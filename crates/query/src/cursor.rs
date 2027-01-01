@@ -1,116 +1,21 @@
-//! The cursor of a page (docs/spec/api.md#pagination): base64url with no padding of `{"k": [<the sort key of the last
-//! item>, <its id>], "f": <the filter hash>}`. The server keeps no state: the cursor binds a position to one filter,
-//! and the filter always comes from the request. So a cursor made by hand can move the position, and the bounds that a
-//! filter measures from the request (`b`), and nothing else.
+//! The `next` of a list whose rows have a key (docs/spec/api.md#pagination): base64url with no padding of `{"k": <the key
+//! of the last item>, "f": <the filter hash>}`. The server keeps no state: the filter comes with each request, and the hash
+//! says whether it is the one of the page before.
 
 use std::collections::BTreeMap;
-use std::fmt;
 
-use bigbrotr_core::EventId;
 use bigbrotr_core::doc::ProblemField;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::ReadError;
-use crate::filter::{Filter, invalid};
+use crate::error::invalid;
 
 /// The most bytes of a cursor after decoding (docs/spec/security.md#input-limits, start value).
-pub const MAX_BYTES: usize = 512;
+const MAX_BYTES: usize = 512;
 /// The most base64url characters of `MAX_BYTES` bytes: a longer text is refused before it is decoded.
 const MAX_CHARS: usize = (MAX_BYTES * 4).div_ceil(3);
-
-/// The position of a page in its order: the sort key of the last item given (`created_at`, or the insert epoch with
-/// `sort=arrived_ms`) and its id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Key {
-    pub(crate) at: u64,
-    pub(crate) id: EventId,
-}
-
-/// A position bound to one filter. Opaque outside the crate: a page gives it as `next`, `parse` reads it back.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Cursor {
-    key: Key,
-    hash: [u8; 8],
-    /// The instants of `Filter::written` on page 1, in its order: every page of a walk has one window.
-    bounds: Vec<u64>,
-}
-
-/// The JSON of a cursor and no other key; `b` is there when the filter has a bound measured from the request.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Wire {
-    k: (u64, String),
-    f: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    b: Vec<u64>,
-}
-
-impl Cursor {
-    /// The cursor of the item at `key` on a page of `filter`.
-    pub(crate) fn after(filter: &Filter, key: Key) -> Cursor {
-        // `now` has no instant before its walk read the end of the data, which is the position of page 1.
-        let instant = |bound| filter.instant(bound).unwrap_or(key.at);
-        Cursor {
-            key,
-            hash: filter.hash(),
-            bounds: filter.written.keys().map(|bound| instant(*bound)).collect(),
-        }
-    }
-
-    /// The text of a `next` value. A text that is not one, or over `MAX_BYTES`, is `400 invalid-filter` on the field
-    /// `cursor`; its filter is checked by `key`.
-    pub fn parse(text: &str) -> Result<Cursor, ReadError> {
-        let wire: Wire = decode(text)?;
-        let id = hex32(&wire.k.1).ok_or_else(not_one)?;
-        let hash = hex8(&wire.f).ok_or_else(not_one)?;
-        Ok(Cursor {
-            key: Key {
-                at: wire.k.0,
-                id: EventId(id),
-            },
-            hash,
-            bounds: wire.b,
-        })
-    }
-
-    /// Whether the cursor was made for `filter`.
-    pub(crate) fn is_of(&self, filter: &Filter) -> bool {
-        self.hash == filter.hash()
-    }
-
-    /// The position, when the cursor was made for `filter`; else `400 cursor-filter-mismatch`.
-    pub(crate) fn key(&self, filter: &Filter) -> Result<Key, ReadError> {
-        if !self.is_of(filter) {
-            Err(ReadError::CursorFilterMismatch)
-        } else if self.bounds.len() != filter.written.len() {
-            Err(not_one())
-        } else {
-            Ok(self.key)
-        }
-    }
-
-    /// `filter`, for which the cursor was made, with the window of page 1.
-    pub(crate) fn window(&self, filter: &Filter) -> Filter {
-        let mut f = filter.clone();
-        for (bound, instant) in filter.written.keys().zip(&self.bounds) {
-            *f.instant_mut(*bound) = Some(*instant);
-        }
-        f
-    }
-}
-
-impl fmt::Display for Cursor {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let wire = Wire {
-            k: (self.key.at, hex::encode(self.key.id.0)),
-            f: hex::encode(self.hash),
-            b: self.bounds.clone(),
-        };
-        f.write_str(&encode(&wire))
-    }
-}
 
 /// The JSON `T` of a cursor from its text; `400 invalid-filter` for a text that is none, or over `MAX_BYTES`.
 pub(crate) fn decode<T: DeserializeOwned>(text: &str) -> Result<T, ReadError> {
@@ -175,22 +80,6 @@ pub(crate) fn digest(json: &[u8]) -> [u8; 8] {
     out
 }
 
-/// 64 lower-case hex characters.
-pub(crate) fn hex32(text: &str) -> Option<[u8; 32]> {
-    lower_hex(text, 64).and_then(|b| b.try_into().ok())
-}
-
-/// 16 lower-case hex characters.
-fn hex8(text: &str) -> Option<[u8; 8]> {
-    lower_hex(text, 16).and_then(|b| b.try_into().ok())
-}
-
-/// The bytes of exactly `chars` lower-case hex characters: the form this module writes, and no other spelling.
-fn lower_hex(text: &str, chars: usize) -> Option<Vec<u8>> {
-    let ok = text.len() == chars && text.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
-    ok.then(|| hex::decode(text).ok()).flatten()
-}
-
 const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 /// base64url with no padding (RFC 4648, section 5).
@@ -227,6 +116,3 @@ fn from_b64url(text: &str) -> Option<Vec<u8>> {
     // a text of 4n + 1 characters leaves 6 bits; the encoder leaves fewer, all zero
     (bits < 6 && acc & ((1 << bits) - 1) == 0).then_some(out)
 }
-
-#[cfg(test)]
-mod tests;

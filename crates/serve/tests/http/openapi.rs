@@ -499,7 +499,13 @@ fn diff_table() {
     let newer = document();
     let mut older = newer.clone();
     let status = &mut older["components"]["schemas"]["events"]["properties"];
-    assert!(status.as_object_mut().unwrap().remove("until").is_some());
+    assert!(
+        status
+            .as_object_mut()
+            .unwrap()
+            .remove("newest_ms")
+            .is_some()
+    );
     assert_eq!(changes::changes(&newer, &newer), []);
     let found = changes::changes(&older, &newer);
     let [one] = &found[..] else {
@@ -507,6 +513,6 @@ fn diff_table() {
     };
     assert_eq!(
         (&*one.of, one.part.to_string()),
-        ("bigbrotr.events/1", "`until`".to_owned())
+        ("events", "`newest_ms`".to_owned())
     );
 }

@@ -82,7 +82,7 @@ pub fn page(s: &Search) -> Page {
         }
     }
     let mut rows = pairs(found);
-    if was_asked && s.events.as_ref().is_none_or(|list| list.total > 0) {
+    if was_asked && s.events.as_ref().is_none_or(|list| list.total != Some(0)) {
         let table = |list: &List<Row>| vec![Part::Table(events::table(at, &list.rows, true))];
         let section = Section::of("events", "Events", "events", s.events.as_ref(), table);
         let all = asked(Place::Events, "search");

@@ -1,49 +1,26 @@
-//! What arrives, for the live tail of the archive relay (docs/spec/api.md#archive-relay): the events of each epoch of
-//! the two lanes of collect that a relay serves, read once when the epoch is acknowledged, and the filters that each
-//! event is held against in memory.
+//! What arrives, for the live tail of the relay: the events of each batch of the two lanes of collect that a relay serves,
+//! read once when the batch has ended, and the filters that each event is held against in memory.
 
 use std::sync::OnceLock;
 
-use bigbrotr_core::doc::EventBody;
-use bigbrotr_core::{Event, EventId, Kind, PubKey};
+use bigbrotr_core::doc::Sought;
+use bigbrotr_core::filter::Filter;
+use bigbrotr_core::{Event, EventId};
 use bigbrotr_store::chain::{Clock, Wall};
+use bigbrotr_store::locator::Locator;
 pub use bigbrotr_store::writer::{Lane, Lanes};
 
-use crate::cursor::Key;
-use crate::filter::Filter;
-use crate::plan::Plan;
+use crate::follow::Batches;
+pub use crate::follow::Came;
+use crate::reader::Reader;
 use crate::search::{Question, Words};
-use crate::{Budget, Query, ReadError, walk};
+use crate::stored::Kept;
+use crate::{Budget, Query, ReadError};
 
-/// The most epochs of one read: a tail that was behind takes the next ones in its next read.
-const EPOCHS: i64 = 64;
+/// The most batches of one read: a tail that was behind takes the next ones in its next read.
+const BATCHES: i64 = 64;
 /// The most rows of one read.
-pub(crate) const ROWS: usize = 500;
-
-/// A place in the epochs of a lane: each one up to it was read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Position {
-    pub(crate) key: Key,
-    /// The most rows of the page after it: fewer after one that had no room for its rows.
-    pub(crate) rows: usize,
-}
-
-impl Position {
-    pub(crate) fn new(key: Key) -> Position {
-        Position { key, rows: ROWS }
-    }
-
-    /// The number of its epoch, the millisecond of the seal.
-    pub fn epoch(&self) -> u64 {
-        self.key.at
-    }
-
-    /// The number up to which every epoch was read whole.
-    fn whole(&self) -> u64 {
-        let is_end = self.key.id == EventId([0xff; 32]);
-        self.key.at.saturating_sub(u64::from(!is_end))
-    }
-}
+const ROWS: usize = 500;
 
 /// An event that arrived and that a relay serves.
 #[derive(Debug)]
@@ -70,7 +47,7 @@ impl Arrived {
 #[derive(Debug)]
 pub struct Arrivals {
     pub events: Vec<Arrived>,
-    pub at: Position,
+    pub at: Came,
     /// With these the walk has given every event that the lane stored up to this millisecond. After the last epoch it moves
     /// on with the time.
     pub whole_ms: u64,
@@ -80,14 +57,14 @@ pub struct Arrivals {
 #[derive(Debug)]
 pub struct Watch {
     filter: Filter,
-    question: Option<Question>,
+    words: Option<Question>,
 }
 
 impl Watch {
     /// `Err`: the `search` of `filter` has no word.
     pub fn new(filter: Filter) -> Result<Watch, ReadError> {
-        let question = filter.search.as_deref().map(Question::parse).transpose()?;
-        Ok(Watch { filter, question })
+        let words = filter.words.as_deref().map(Question::parse).transpose()?;
+        Ok(Watch { filter, words })
     }
 
     /// From when on its filter wants events; `None`: it does not say.
@@ -97,8 +74,8 @@ impl Watch {
 
     /// Whether a read of the filter would give `arrived`, whatever its `limit`.
     pub fn takes(&self, arrived: &Arrived) -> bool {
-        self.filter.matches(&arrived.event)
-            && self.question.as_ref().is_none_or(|question| {
+        self.filter.takes(&arrived.event)
+            && self.words.as_ref().is_none_or(|question| {
                 let words = arrived
                     .words
                     .get_or_init(|| Words::of(&arrived.event.content));
@@ -107,94 +84,92 @@ impl Watch {
     }
 }
 
-/// The event of a body that is stored `full`; `None` for one that is not.
-pub(crate) fn signed(body: &EventBody) -> Option<Event> {
-    let bytes = |hex: &str| hex::decode(hex).ok()?.try_into().ok();
-    Some(Event {
-        id: EventId(bytes(&body.id)?),
-        pubkey: PubKey(bytes(&body.pubkey)?),
-        created_at: body.created_at,
-        kind: Kind(body.kind),
-        tags: body.tags.clone()?,
-        content: body.content.clone()?,
-        sig: hex::decode(body.sig.as_deref()?).ok()?.try_into().ok()?,
-    })
-}
-
 impl Query {
-    /// The last epoch of `lane` now.
-    pub async fn arrivals_end(&self, lane: Lane) -> Result<Position, ReadError> {
+    /// The last batch of `lane` now.
+    pub async fn arrivals_end(&self, lane: Lane) -> Result<Came, ReadError> {
         let end = self.coordination.lock().await.last_epoch(lane).await?;
-        // no epoch yet: the start of the data
-        Ok(Position::new(end.map_or(
-            Key {
-                at: 0,
-                id: EventId([0; 32]),
+        // no batch yet: the start of the data
+        Ok(end.map_or(
+            Came {
+                batch: 0,
+                id8: [0; 8],
             },
-            |at| Key {
-                at,
-                id: EventId([0xff; 32]),
-            },
-        )))
+            Came::whole,
+        ))
     }
 
-    /// The next events after `after` that a relay serves: a page of the arrivals of the epochs of `lane`, without those
-    /// that are not stored `full` and the versions that another one has replaced; `since`: only those created then or
-    /// later. After the last epoch it has none, and `at` is `after`. An epoch that another writer holds open does not end
-    /// them, unlike the walk of `events`. A page with more than one event has at most `bytes`.
+    /// The next events behind `after` that a relay serves, of the batches of `lane`; `since`: only those written then or
+    /// later. Behind the last batch there is none, and `at` is `after`. A batch that another writer still fills does not end
+    /// them. One that comes back as a newer version has replaced it is left out.
     pub async fn arrived(
         &self,
         lane: Lane,
         since: impl FnOnce() -> Option<u64>,
-        after: Position,
+        after: Came,
         bytes: u64,
         budget: Budget,
     ) -> Result<Arrivals, ReadError> {
-        // the epoch of the position too: a page can end inside it
+        let reader = Reader::new(self, Sought::Event, budget);
+        // the batch of the place too: a page can end inside it
         let coordination = self.coordination.lock().await;
         let now_ms = u64::try_from(Wall.now_ms()).unwrap_or(0);
-        let epochs = coordination.epochs(lane, after.key.at, EPOCHS).await?;
+        let batches = coordination.epochs(lane, after.batch, BATCHES).await?;
         drop(coordination);
-        // After the epochs: a subscription that begins later and wants older events finds those of these epochs in its
+        // After the batches: a subscription that begins later and wants older events finds those of these batches in its
         // stored part, and one that began before is asked here.
-        let since = since();
-        let reads = walk::Reads::new(self, Plan::Arrival, budget, None).of_bytes(bytes);
-        let (bodies, at) = match reads.tail(since, &epochs.acknowledged, after).await {
-            // nothing arrived in the lane for longer than the table keeps an arrival
-            Err(ReadError::ArrivalNotKept { from }) => {
-                let id = EventId([0; 32]);
-                (Vec::new(), Position::new(Key { at: from, id }))
-            }
-            page => page?,
+        let f = Filter {
+            since: since(),
+            ..Filter::default()
         };
+        let before = self.look(Locator::ByArrival).await?;
+        before.complete()?;
+        let kept = before.first_kept().unwrap_or(0);
+        if after.batch < kept {
+            // nothing arrived in the lane for longer than the table keeps an arrival
+            return Ok(Arrivals {
+                events: Vec::new(),
+                at: Came {
+                    batch: kept,
+                    id8: [0; 8],
+                },
+                whole_ms: kept.saturating_sub(1),
+            });
+        }
+        let these = Batches::These(batches.acknowledged);
+        let came = Box::pin(reader.came(&f, Kept::Whole, after, &these, ROWS, bytes)).await?;
+        self.missed(&before).await?;
+        let mut stored: Vec<_> = came.events.into_iter().map(|(_, event)| event).collect();
+        let replaced = Box::pin(reader.replaced(&stored)).await?;
+        stored.retain(|event| !replaced.contains(&event.id));
+
         let index = self.text_index().await?;
-        let mut events = Vec::with_capacity(bodies.len());
-        for body in bodies {
-            let body = body.whole();
-            let json = walk::json(&body)?;
-            let Some(event) = signed(&body) else {
-                return Err(ReadError::Row {
-                    view: "events",
-                    detail: "a full event that lacks a field".to_owned(),
-                });
+        let mut events = Vec::with_capacity(stored.len());
+        for stored in stored {
+            let wrong = |detail: &str| ReadError::Row {
+                view: "events",
+                detail: detail.to_owned(),
             };
+            let event = stored
+                .event()
+                .ok_or_else(|| wrong("a whole event that lacks a field"))?;
             let is_searched = index.as_ref().is_some_and(|i| i.kinds.contains(event.kind));
+            let json = serde_json::to_string(&stored.signed());
             events.push(Arrived {
                 event,
-                json,
+                json: json.map_err(|_| wrong("an event that is no JSON"))?,
                 is_searched,
                 words: OnceLock::new(),
             });
         }
-        let whole_ms = match epochs.open {
-            _ if at != after => at.whole(),
+        let whole_ms = match batches.open {
+            _ if came.at != after => came.at.whole_to(),
             // a writer takes the number before it sends a row
             Some(open) => open.saturating_sub(1),
             None => now_ms,
         };
         Ok(Arrivals {
             events,
-            at,
+            at: came.at,
             whole_ms,
         })
     }

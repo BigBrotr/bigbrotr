@@ -1,7 +1,7 @@
 //! One event (docs/spec/api.md#res-event): the answer of `bigbrotr-pages` from the rows of `event/rows.rs`, each asked by a
 //! key. The event is found first; each other part is an extra, and one that is not read is `None`.
 
-mod copies;
+pub(crate) mod copies;
 mod rows;
 mod thread;
 
@@ -11,7 +11,8 @@ mod tests;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use bigbrotr_core::doc::ProblemField;
+use bigbrotr_core::PubKey;
+use bigbrotr_core::doc::{ProblemField, Sought};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::time::Date;
 use bigbrotr_core::url::{canonical, hide_path};
@@ -22,10 +23,10 @@ use bigbrotr_pages::event::{
 use bigbrotr_pages::list::List;
 
 use self::copies::{Change, Copy};
-use self::rows::{Held, Reader, Requested, Versions};
+use self::rows::{Held, Requested, Versions};
 use self::thread::{Post, is_id};
-use crate::filter::invalid;
-use crate::presence::DELETION;
+use crate::error::invalid;
+use crate::reader::{Reader, whole};
 use crate::{Budget, Query, ReadError, RowCount};
 
 /// So many versions, replies and ancestors of an event are read: the newest versions, the oldest replies.
@@ -38,6 +39,9 @@ const START: usize = 280;
 const NAMED: usize = 50;
 const DAY: u64 = 86_400;
 const FOLLOWS: u16 = 3;
+/// A request to delete (NIP-09), and one to vanish (NIP-62).
+const DELETION: u16 = 5;
+const VANISH: u16 = 62;
 
 /// What a reader asks of an event beside its id.
 #[derive(Clone, Debug)]
@@ -102,7 +106,7 @@ impl EventAsked {
             .collect();
         let end = start + rows.len();
         List {
-            total: total.unwrap_or(whole(had)),
+            total: Some(total.unwrap_or(whole(had))),
             first: whole(start) + 1,
             next: (end < had && !rows.is_empty()).then(|| format!("{list}-{end}")),
             rows,
@@ -110,12 +114,8 @@ impl EventAsked {
     }
 }
 
-fn whole(n: usize) -> u64 {
-    u64::try_from(n).unwrap_or(u64::MAX)
-}
-
 /// What was noticed of the copies of some events: by event, then by relay.
-type Copies = HashMap<String, BTreeMap<u32, Vec<Change>>>;
+pub(crate) type Copies = HashMap<String, BTreeMap<u32, Vec<Change>>>;
 
 /// The relays where an event is now.
 fn found_on(copies: Option<&Copies>, id: &str) -> u64 {
@@ -149,9 +149,11 @@ impl Query {
         asked: &EventAsked,
         budget: Budget,
     ) -> Result<Event, ReadError> {
-        let db = Reader::new(self, budget);
-        let id = self.id_of(input, budget).await?;
-        let (signed, insert_day) = db.event(&id).await?;
+        let db = Reader::new(self, Sought::Event, budget);
+        let id = db.named(input).await?;
+        let stored = db.by_id(&id).await?;
+        let (author, insert_day) = (stored.pubkey, stored.insert_day);
+        let signed = stored.signed();
         let as_of_ms = match asked.at_ms {
             Some(at) => at,
             None => self.as_of().await?,
@@ -165,7 +167,7 @@ impl Query {
             false => None,
         };
         let requests = db.part(|db| db.requests(&signed)).await;
-        let list = db.part(|db| db.write_relays(&signed.pubkey)).await;
+        let list = db.part(|db| db.write_relays(author)).await;
         let held = match bigbrotr_core::Kind(signed.kind).has_versions() {
             true => db.part(|db| db.held(&signed, at_ms)).await,
             false => Some(HashMap::new()),
@@ -483,7 +485,7 @@ fn pubkeys(tags: &[Vec<String>]) -> Vec<(&str, Option<&str>)> {
 }
 
 /// The pubkeys whose names a page of `e` shows.
-fn named(e: &Event) -> BTreeSet<String> {
+fn named(e: &Event) -> Vec<PubKey> {
     let tagged = pubkeys(&e.event.tags).into_iter().take(NAMED);
     let tagged = tagged.map(|(key, _)| key.to_owned());
     let posts = e.thread.iter().flat_map(|thread| &thread.rows);
@@ -491,7 +493,9 @@ fn named(e: &Event) -> BTreeSet<String> {
     let follows = e.follows.iter().flat_map(|follows| &follows.rows);
     let follows = follows.map(|follow| follow.pubkey.clone());
     let all = [e.event.pubkey.clone()].into_iter().chain(tagged);
-    all.chain(writers).chain(follows).collect()
+    let all: BTreeSet<String> = all.chain(writers).chain(follows).collect();
+    let key = |key: String| Some(PubKey(hex::decode(key).ok()?.try_into().ok()?));
+    all.into_iter().filter_map(key).collect()
 }
 
 /// For a reader who may not see the secret path of a relay. The event itself stays as its author signed it.

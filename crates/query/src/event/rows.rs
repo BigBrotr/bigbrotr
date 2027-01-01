@@ -1,27 +1,36 @@
-//! The statements of one event. Each reads by a key, with what a stranger wrote as a parameter.
+//! The statements of one event. Each reads by a key.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
-use bigbrotr_core::doc::{Sought, declared};
 use bigbrotr_core::policy::{KindClass, STANDING};
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{EventId, Kind};
+use bigbrotr_core::{Kind, PubKey};
 use bigbrotr_pages::event::{Method, Signed};
 use bigbrotr_store::locator::Locator;
-use bigbrotr_store::partition::{any_of, only, partition};
+use bigbrotr_store::partition::{only, partition};
 use bigbrotr_store::versions::can_be_newest;
-use clickhouse::{Row, RowOwned, RowRead};
+use clickhouse::Row;
 use serde::Deserialize;
 
 use super::copies::Change;
 use super::thread::{self, Post, REPLIES};
-use super::{Copies, FOLLOWS, MOST, Relay, START};
-use crate::doors::{Rest, USE_SQL, refused};
-use crate::presence::{DELETION, VANISH};
-use crate::{Budget, Query, ReadError};
+use super::{Copies, DELETION, FOLLOWS, MOST, Relay, START, VANISH};
+use crate::ReadError;
+use crate::lists::Key;
+use crate::reader::Reader;
+use crate::stored::{Stored, among, at_keys, at_times};
 
-/// `ids` has the first 16 characters of an id.
-const ID8: usize = 16;
+const RELAY_LIST: u16 = 10_002;
+
+/// A post that names an event, and how many do.
+#[derive(Row, Deserialize)]
+struct Answer {
+    created_at: u64,
+    kind: u16,
+    pk4: [u8; 4],
+    id4: [u8; 4],
+    total: u64,
+}
 
 /// `created_at`, id and number of tags.
 pub(super) type Version = (u64, String, u64);
@@ -36,47 +45,40 @@ pub(super) struct Versions {
     pub(super) since: u64,
 }
 
-#[derive(Row, Deserialize)]
-struct Found {
-    kind: u16,
-    author: String,
-    created_at: u64,
-    tags: Vec<Vec<String>>,
-    text: Option<String>,
-    signature: String,
-    insert_day: u16,
-}
-
-/// The record, for the time that is left of one request.
-#[derive(Clone, Copy)]
-pub(super) struct Reader<'q> {
-    query: &'q Query,
-    rest: Rest,
-}
-
 /// The number of the relay whose URL a copy has.
 const RELAY_OF: &str = "toUInt32(dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(relay_url_id), relay_url_id))";
 
 fn ids<'i>(ids: impl IntoIterator<Item = &'i str>) -> String {
-    let ids = ids.into_iter().map(|id| format!("unhex('{id}')"));
-    ids.collect::<Vec<String>>().join(", ")
+    among(ids.into_iter().map(|id| format!("unhex('{id}')")))
+}
+
+/// What a stranger wrote, as a value of a statement.
+fn text(value: &str) -> String {
+    format!("unhex('{}')", hex::encode(value))
 }
 
 fn in_tags(tag: &str, value: &str) -> String {
     format!("arrayExists(t -> t[1] = '{tag}' AND t[2] = {value}, tags)")
 }
 
-/// The rows of `events` and `copy_changes` of some events, each by its kind and its time: with the partition named, no
-/// part of another one is opened.
-fn at_times(events: impl IntoIterator<Item = (u16, u64)>) -> String {
-    let (partitions, times): (Vec<u32>, BTreeSet<String>) = events
-        .into_iter()
-        .map(|(kind, at)| (partition(Kind(kind), at), at.to_string()))
-        .unzip();
+/// The start of the key of `events` for the pubkey `key`, in hex.
+fn of_key(kind: u16, key: &str) -> String {
+    let start = key.get(..8).unwrap_or_default();
+    format!("kind = {kind} AND pk4 = unhex('{start}') AND pubkey = unhex('{key}')")
+}
+
+/// The rows of `events` of each version of `event`.
+fn versions_of(event: &Signed) -> String {
+    let of = of_key(event.kind, &event.pubkey);
+    if Kind(event.kind).class() != Some(KindClass::Addressable) {
+        return of;
+    }
+    let (d, start) = (text(d(event)), event.pubkey.get(..8).unwrap_or_default());
     format!(
-        "{} AND created_at IN ({})",
-        any_of(partitions),
-        Vec::from_iter(times).join(", ")
+        "{of} AND created_at IN (SELECT created_at FROM bigbrotr.lists WHERE name = 'd' AND value = {d} \
+                                 AND kind = {} AND pk4 = unhex('{start}')) \
+         AND arrayFirst(t -> t[1] = 'd', tags)[2] = {d}",
+        event.kind
     )
 }
 
@@ -96,96 +98,7 @@ fn d(event: &Signed) -> &str {
     d.and_then(|tag| tag.get(1)).map_or("", String::as_str)
 }
 
-/// The rows of `events` of each version of `event`, with the parameter `d`.
-fn address(event: &Signed) -> String {
-    format!(
-        "kind = {} AND pk4 = unhex('{}') AND pubkey = unhex('{}') AND (kind < 30000 OR arrayFirst(t -> t[1] = 'd', tags)[2] = {{d:String}})",
-        event.kind,
-        event.pubkey.get(..8).unwrap_or_default(),
-        event.pubkey
-    )
-}
-
-impl<'q> Reader<'q> {
-    pub(super) fn new(query: &'q Query, budget: Budget) -> Reader<'q> {
-        Reader {
-            query,
-            rest: Rest::of(budget),
-        }
-    }
-
-    /// What `reads` gives in a share of the time that is left. A fault takes no other part with it.
-    pub(super) async fn part<T, F>(self, reads: impl FnOnce(Reader<'q>) -> F) -> Option<T>
-    where
-        F: Future<Output = Result<T, ReadError>>,
-    {
-        let query = self.query;
-        let read = self
-            .rest
-            .extra(async |rest| reads(Reader { query, rest }).await);
-        match read.await {
-            Ok(read) => read.ok(),
-            Err(error) => {
-                tracing::warn!(%error, "a part of an event is not read; the answer says so");
-                None
-            }
-        }
-    }
-
-    async fn rows<T: RowOwned + RowRead>(
-        self,
-        what: &str,
-        sql: &str,
-        params: &[(&str, &str)],
-    ) -> Result<Vec<T>, ReadError> {
-        let rows = self.query.read_with(sql, params, what, self.rest).await;
-        let fix = || vec![USE_SQL.to_owned()];
-        rows.map_err(|e| refused(e, Sought::Event, Some(self.rest.budget), fix()))
-    }
-
-    /// The event, and the insert day on which the record got it.
-    pub(super) async fn event(self, id: &EventId) -> Result<(Signed, u16), ReadError> {
-        let id = hex::encode(id.0);
-        let before = self.query.look(Locator::Ids).await?;
-        let of = format!("id8 = unhex('{}')", id.get(..ID8).unwrap_or_default());
-        // ids that begin alike are few: eight of them is the work of somebody
-        let sql = format!(
-            "SELECT DISTINCT kind, created_at, lower(hex(pk4)) FROM bigbrotr.ids WHERE {of} LIMIT 8"
-        );
-        let keys: Vec<(u16, u64, String)> = self.rows("place of the event", &sql, &[]).await?;
-        let mut found: Vec<Found> = Vec::new();
-        if !keys.is_empty() {
-            let starts = keys
-                .iter()
-                .map(|(.., pk4)| format!("startsWith(pubkey, unhex('{pk4}'))"));
-            let sql = format!(
-                "SELECT kind, lower(hex(e.pubkey)) AS author, created_at, tags, if(level = 'full', content, NULL) AS text, \
-                        lower(hex(sig)) AS signature, insert_day FROM bigbrotr.events AS e FINAL \
-                 PREWHERE {} AND ({}) AND id = unhex('{id}')",
-                at_times(keys.iter().map(|(kind, at, _)| (*kind, *at))),
-                Vec::from_iter(starts).join(" OR ")
-            );
-            found = self.rows("the event", &sql, &[]).await?;
-        }
-        let Some(found) = found.into_iter().next() else {
-            let lacks = self.query.lacks(&before, &of, self.rest).await;
-            lacks.map_err(|e| refused(e, Sought::Event, Some(self.rest.budget), Vec::new()))?;
-            return Err(ReadError::NotFound {
-                what: Sought::Event,
-            });
-        };
-        let event = Signed {
-            id,
-            pubkey: found.author,
-            created_at: found.created_at,
-            kind: found.kind,
-            tags: found.tags,
-            content: found.text,
-            sig: found.signature,
-        };
-        Ok((event, found.insert_day))
-    }
-
+impl Reader<'_> {
     /// Of each relay that had a version of the address of `event` until `at_ms`, the newest one that it still has: of all
     /// versions, however many there are. As in NIP-01 the lower id is the newer one of two with the same time. One that is
     /// dated ahead is not the newest (`can_be_newest`), but where it is `event`: then the relay has what is asked.
@@ -204,22 +117,21 @@ impl<'q> Reader<'q> {
              SELECT relay, newest.1, newest.2, count() FROM (\
                SELECT {RELAY_OF} AS relay, created_at, id, \
                       (created_at, id) IN (SELECT created_at, id FROM bigbrotr.events \
-                        WHERE {ADDRESS} AND ({CAN} OR id = unhex('{}'))) AS can_be_newest, \
+                        WHERE {VERSIONS} GROUP BY kind, pubkey, created_at, id \
+                        HAVING {CAN} OR id = unhex('{}')) AS can_be_newest, \
                       argMax(change_number % 2 = 0, (method != 'import', at, change_number)) AS is_there \
                FROM (SELECT created_at, id, relay_url_id, change_number, method, min(first).noticed_at AS at \
                      FROM bigbrotr.copy_changes WHERE {partition} AND (created_at, id) IN (\
-                       SELECT created_at, id FROM bigbrotr.events WHERE {ADDRESS}) \
+                       SELECT created_at, id FROM bigbrotr.events WHERE {VERSIONS}) \
                      GROUP BY created_at, id, relay_url_id, change_number, method \
                      HAVING toUnixTimestamp64Milli(at) <= {at_ms}) \
                GROUP BY relay, created_at, id) GROUP BY relay",
             event.id,
-            ADDRESS = address(event),
-            CAN = can_be_newest("created_at", "insert_day")
+            VERSIONS = versions_of(event),
+            CAN = can_be_newest("created_at", "argMax(insert_day, ver)")
         );
-        let of = [("d", d(event))];
-        let rows: Vec<(u32, u64, String, u64)> = self
-            .rows("versions that the relays have", &sql, &of)
-            .await?;
+        let rows: Vec<(u32, u64, String, u64)> =
+            self.rows("versions that the relays have", &sql).await?;
         let held = |(relay, at, id, versions): (u32, u64, String, u64)| {
             let newest = (!id.is_empty()).then_some((at, id));
             (relay, Held { newest, versions })
@@ -231,11 +143,11 @@ impl<'q> Reader<'q> {
     pub(super) async fn versions(self, event: &Signed) -> Result<Versions, ReadError> {
         let sql = format!(
             "SELECT created_at, lower(hex(id)), length(argMax(tags, ver)), count() OVER (), min(created_at) OVER () \
-             FROM bigbrotr.events WHERE {} GROUP BY created_at, id ORDER BY created_at DESC, id LIMIT {MOST}",
-            address(event)
+             FROM bigbrotr.events WHERE {} \
+             GROUP BY kind, pubkey, created_at, id ORDER BY created_at DESC, id LIMIT {MOST}",
+            versions_of(event)
         );
-        let of = [("d", d(event))];
-        let rows: Vec<(u64, String, u64, u64, u64)> = self.rows("versions", &sql, &of).await?;
+        let rows: Vec<(u64, String, u64, u64, u64)> = self.rows("versions", &sql).await?;
         let (total, since) = rows.first().map_or((0, 0), |row| (row.3, row.4));
         let rows = rows.into_iter().map(|(at, id, tags, ..)| (at, id, tags));
         Ok(Versions {
@@ -256,14 +168,12 @@ impl<'q> Reader<'q> {
         }
         let sql = format!(
             "SELECT lower(hex(id)), lengthUTF8(argMax(content, ver)) FROM bigbrotr.events \
-             WHERE kind = {} AND pubkey = unhex('{}') AND {} AND id IN ({}) \
-             GROUP BY id HAVING argMax(level, ver) = 'full'",
-            event.kind,
-            event.pubkey,
+             WHERE {} AND {} AND id IN ({}) GROUP BY id HAVING argMax(level, ver) = 'full'",
+            of_key(event.kind, &event.pubkey),
             at_times(versions.iter().map(|(at, ..)| (event.kind, *at))),
             ids(versions.iter().map(|(_, id, _)| id.as_str())),
         );
-        let rows: Vec<(String, u64)> = self.rows("sizes of the versions", &sql, &[]).await?;
+        let rows: Vec<(String, u64)> = self.rows("sizes of the versions", &sql).await?;
         Ok(rows.into_iter().collect())
     }
 
@@ -278,60 +188,84 @@ impl<'q> Reader<'q> {
             ..
         } = event;
         let coordinate = match Kind(*kind).class() {
-            Some(KindClass::Replaceable) => format!("{kind}:{pubkey}:"),
-            Some(KindClass::Addressable) => format!("{kind}:{pubkey}:{}", d(event)),
-            _ => String::new(),
+            Some(KindClass::Replaceable) => Some(format!("{kind}:{pubkey}:")),
+            Some(KindClass::Addressable) => Some(format!("{kind}:{pubkey}:{}", d(event))),
+            _ => None,
         };
-        let start = ids(pubkey.get(..ID8));
+        let coordinate = coordinate.as_deref().map(text);
+        let in_list = |name: &str, value: &str, kind: u16| {
+            format!("name = '{name}' AND value = {value} AND kind = {kind}")
+        };
+        let mut lists = vec![format!(
+            "{} AND created_at >= {created_at}",
+            in_list(".", &ids(pubkey.get(..16)), VANISH)
+        )];
+        let mut says = vec![format!(
+            "kind = {VANISH} AND {}",
+            in_tags("relay", "'ALL_RELAYS'")
+        )];
+        if *kind != DELETION {
+            lists.push(in_list("e", &format!("'{id}'"), DELETION));
+            says.push(format!(
+                "kind = {DELETION} AND {}",
+                in_tags("e", &format!("'{id}'"))
+            ));
+            if let Some(coordinate) = &coordinate {
+                lists.push(format!(
+                    "{} AND created_at >= {created_at}",
+                    in_list("a", coordinate, DELETION)
+                ));
+                says.push(format!(
+                    "kind = {DELETION} AND created_at >= {created_at} AND {}",
+                    in_tags("a", coordinate)
+                ));
+            }
+        }
         let keys = format!(
-            "SELECT created_at FROM bigbrotr.tags WHERE kind = {DELETION} AND {kind} != {DELETION} \
-               AND startsWith({start}, pk4) \
-               AND (name = 'e' AND value = '{id}' OR name = 'a' AND {{a:String}} != '' AND value = {{a:String}}) \
-             UNION DISTINCT SELECT created_at FROM bigbrotr.by_author \
-             WHERE pk8 = {start} AND kind = {VANISH} AND created_at >= {created_at}"
+            "SELECT DISTINCT created_at, kind, pk4, id4 FROM bigbrotr.lists \
+             WHERE pk4 = unhex('{}') AND ({}) ORDER BY created_at LIMIT {MOST}",
+            pubkey.get(..8).unwrap_or_default(),
+            lists.join(" OR ")
         );
-        let of = [("a", coordinate.as_str())];
-        let before = self.query.look(Locator::Tags).await?;
-        let times: Vec<u64> = self.rows("times of the requests", &keys, &of).await?;
+        let before = self.query.look(Locator::Lists).await?;
+        let keys: Vec<Key> = self.rows("keys of the requests", &keys).await?;
         self.query.missed(&before).await?;
-        if times.is_empty() {
+        if keys.is_empty() {
             return Ok(Vec::new());
         }
         let sql = format!(
-            "SELECT lower(hex(id)), created_at, substringUTF8(content, 1, {START}) FROM bigbrotr.events FINAL \
-             WHERE {} AND pubkey = unhex('{pubkey}') AND (\
-               kind = {DELETION} AND ({} OR {{a:String}} != '' AND created_at >= {created_at} AND {}) \
-               OR kind = {VANISH} AND created_at >= {created_at} AND {}) ORDER BY created_at, id LIMIT {MOST}",
-            at_times(times.iter().map(|at| (DELETION, *at))),
-            in_tags("e", &format!("'{id}'")),
-            in_tags("a", "{a:String}"),
-            in_tags("relay", "'ALL_RELAYS'"),
+            "SELECT lower(hex(id)), created_at, substringUTF8(content, 1, {START}) FROM (\
+               SELECT id, kind, pubkey, created_at, tags, content FROM bigbrotr.events WHERE {} \
+               ORDER BY ver DESC LIMIT 1 BY id) \
+             WHERE pubkey = unhex('{pubkey}') AND ({}) ORDER BY created_at, id",
+            at_keys(&keys),
+            says.join(" OR "),
         );
-        self.rows("requests to delete", &sql, &of).await
+        self.rows("requests to delete", &sql).await
     }
 
     /// The relays that the newest list of `pubkey` names for writing (NIP-65), in canonical form.
-    pub(super) async fn write_relays(self, pubkey: &str) -> Result<BTreeSet<String>, ReadError> {
-        let sql = format!(
-            "SELECT tags FROM bigbrotr.events WHERE kind = 10002 AND pubkey = unhex('{pubkey}') \
-             ORDER BY created_at DESC, id, ver DESC LIMIT 1"
-        );
-        let lists: Vec<Vec<Vec<String>>> = self.rows("relay list", &sql, &[]).await?;
+    pub(super) async fn write_relays(self, pubkey: PubKey) -> Result<BTreeSet<String>, ReadError> {
+        let lists = self.standing(RELAY_LIST, &[pubkey]).await?;
         let url = |tag: Vec<String>| match tag.as_slice() {
             [name, url, ..] if name == "r" && tag.get(2).is_none_or(|mark| mark != "read") => {
                 Some(canonical(url).ok()?.as_str().to_owned())
             }
             _ => None,
         };
-        Ok(lists.into_iter().flatten().filter_map(url).collect())
+        let tags = lists.into_values().flat_map(|list: Stored| list.tags);
+        Ok(tags.filter_map(url).collect())
     }
 
     /// What was noticed until `at_ms` of the copies of `events`, each with its kind and its `created_at`.
-    pub(super) async fn copies(
+    pub(crate) async fn copies(
         self,
         events: &BTreeSet<(u16, u64, &str)>,
         at_ms: i64,
     ) -> Result<Copies, ReadError> {
+        if events.is_empty() {
+            return Ok(Copies::new());
+        }
         let keys = events
             .iter()
             .map(|(_, at, id)| format!("({at}, unhex('{id}'))"));
@@ -342,10 +276,9 @@ impl<'q> Reader<'q> {
              FROM bigbrotr.copy_changes WHERE {} AND (created_at, id) IN ({}) \
              GROUP BY id, relay_url_id, change_number, method, with_auth, import_id HAVING at_ms <= {at_ms}",
             at_times(events.iter().map(|(kind, at, _)| (*kind, *at))),
-            keys.collect::<Vec<String>>().join(", ")
+            among(keys)
         );
-        let rows: Vec<(String, u32, i64, u16, String, bool)> =
-            self.rows("copies", &sql, &[]).await?;
+        let rows: Vec<(String, u32, i64, u16, String, bool)> = self.rows("copies", &sql).await?;
         let mut copies = Copies::new();
         for (id, relay, at_ms, number, method, with_auth) in rows {
             let method = match method.as_str() {
@@ -381,13 +314,14 @@ impl<'q> Reader<'q> {
             ..
         } = event;
         let with_copy: Vec<String> = with_copy.iter().map(u32::to_string).collect();
+        let list = among(list.iter().map(|url| text(url)));
         let sql = format!(
             "WITH x -> dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(x), x) AS relay_of, \
                (SELECT max(if(state = 'running', toDateTime64('2299-12-31 00:00:00', 3, 'UTC'), updated)) \
                 FROM bigbrotr.prune_log FINAL WHERE what IN ('months', 'keep') \
                   AND has(JSONExtract(arg, 'Array(UInt32)'), {partition})) AS removed \
              SELECT toUInt32(n.relay) AS number, argMaxIf(n.url, n.discovered_at, n.id = n.relay), any(r.asked_ms), \
-                    countIf(has(splitByChar('\\n', {{list:String}}), n.url)) AS listed \
+                    countIf(has([{list}]::Array(String), n.url)) AS listed \
              FROM (SELECT relay_of(id) AS relay, id, url, discovered_at FROM bigbrotr.relay_urls FINAL \
                    WHERE network != 'import') AS n \
              LEFT JOIN (\
@@ -403,10 +337,7 @@ impl<'q> Reader<'q> {
             partition = partition(Kind(*kind), *at),
             with_copy = with_copy.join(", "),
         );
-        let list = list.join("\n");
-        let of = [("list", list.as_str())];
-        let rows: Vec<(u32, String, i64, u64)> =
-            self.rows("relays of the event", &sql, &of).await?;
+        let rows: Vec<(u32, String, i64, u64)> = self.rows("relays of the event", &sql).await?;
         let relay = |(number, url, asked_ms, listed)| Relay {
             number,
             url,
@@ -414,6 +345,19 @@ impl<'q> Reader<'q> {
             listed,
         };
         Ok(rows.into_iter().map(relay).collect())
+    }
+
+    /// The URLs of some relays, by their numbers.
+    pub(crate) async fn urls(
+        self,
+        relays: &BTreeSet<u32>,
+    ) -> Result<HashMap<u32, String>, ReadError> {
+        let sql = format!(
+            "SELECT id, argMax(url, discovered_at) FROM bigbrotr.relay_urls WHERE id IN ({}) GROUP BY id",
+            among(relays.iter())
+        );
+        let rows: Vec<(u32, String)> = self.rows("URLs of the relays", &sql).await?;
+        Ok(rows.into_iter().collect())
     }
 
     /// What `event` replies to, and the oldest `MOST` posts that name it, with the number of all of them.
@@ -424,32 +368,28 @@ impl<'q> Reader<'q> {
             .into_iter()
             .flat_map(|(root, parent)| [root, parent])
             .collect();
-        let kinds = REPLIES.map(|kind| kind.to_string()).join(", ");
-        let start = ids(above.iter().filter_map(|id| id.get(..ID8)));
-        let above_keys = match above.is_empty() {
-            true => String::new(),
-            false => format!(
-                " UNION ALL SELECT DISTINCT kind, created_at, lower(hex(pk4)), toUInt64(0) FROM bigbrotr.ids \
-                 WHERE id8 IN ({start})"
-            ),
-        };
         let sql = format!(
-            "SELECT * FROM (SELECT kind, created_at, lower(hex(pk4)) AS start, count() OVER () FROM (\
-               SELECT DISTINCT kind, created_at, pk4, id4 FROM bigbrotr.tags \
-               WHERE name IN ('e', 'E') AND value = '{id}' AND kind IN ({kinds})) \
-             ORDER BY created_at, pk4, id4 LIMIT {MOST}){above_keys}"
+            "SELECT created_at, kind, pk4, id4, count() OVER () AS total FROM (\
+               SELECT DISTINCT created_at, kind, pk4, id4 FROM bigbrotr.lists \
+               WHERE name IN ('e', 'E') AND value = '{id}' AND kind IN ({})) \
+             ORDER BY created_at, pk4, id4 LIMIT {MOST}",
+            among(REPLIES.iter())
         );
-        let before = self.query.look(Locator::Tags).await?;
-        let keys: Vec<(u16, u64, String, u64)> = self.rows("replies", &sql, &[]).await?;
+        let before = self.query.look(Locator::Lists).await?;
+        let replies: Vec<Answer> = self.rows("replies", &sql).await?;
         self.query.missed(&before).await?;
-        let total = keys.iter().map(|(.., total)| *total).max().unwrap_or(0);
+        let total = replies.first().map_or(0, |reply| reply.total);
+        let start = |id: &&str| <[u8; 8]>::try_from(hex::decode(id.get(..16)?).ok()?).ok();
+        let mut keys = self.keys_of(above.iter().filter_map(start)).await?;
+        keys.extend(replies.iter().map(|reply| Key {
+            created_at: reply.created_at,
+            kind: reply.kind,
+            pk4: reply.pk4,
+            id4: reply.id4,
+        }));
         if keys.is_empty() {
             return Ok((Vec::new(), total));
         }
-        let term = |(kind, at, start, _): &(u16, u64, String, u64)| {
-            format!("kind = {kind} AND created_at = {at} AND startsWith(pubkey, unhex('{start}'))")
-        };
-        let terms: BTreeSet<String> = keys.iter().map(term).collect();
         let is_above = match above.is_empty() {
             true => String::new(),
             false => format!(" OR id IN ({})", ids(above.iter().copied())),
@@ -457,12 +397,12 @@ impl<'q> Reader<'q> {
         let sql = format!(
             "SELECT lower(hex(p.id)) AS id, lower(hex(p.pubkey)) AS pubkey, created_at, kind, \
                     arrayFilter(t -> t[1] IN ('e', 'E'), p.tags) AS tags, substringUTF8(content, 1, {START}) AS text \
-             FROM (SELECT * FROM bigbrotr.events FINAL PREWHERE {} AND ({}) \
-                   WHERE arrayExists(t -> t[1] IN ('e', 'E') AND t[2] = '{id}', tags){is_above}) AS p",
-            at_times(keys.iter().map(|(kind, at, ..)| (*kind, *at))),
-            Vec::from_iter(terms).join(" OR ")
+             FROM (SELECT id, pubkey, created_at, kind, tags, content FROM bigbrotr.events WHERE {} \
+                   ORDER BY ver DESC LIMIT 1 BY id) AS p \
+             WHERE arrayExists(t -> t[1] IN ('e', 'E') AND t[2] = '{id}', p.tags){is_above}",
+            at_keys(&keys)
         );
-        Ok((self.rows("posts of the thread", &sql, &[]).await?, total))
+        Ok((self.rows("posts of the thread", &sql).await?, total))
     }
 
     /// When each of `keys` wrote last, until `now`: an author can sign any time.
@@ -475,13 +415,13 @@ impl<'q> Reader<'q> {
             return Ok(HashMap::new());
         }
         let sql = format!(
-            "SELECT lower(hex(pk8)), max(created_at) FROM bigbrotr.by_author \
-             WHERE pk8 IN ({}) AND created_at <= {now} GROUP BY pk8",
-            ids(keys.iter().filter_map(|key| key.get(..ID8)))
+            "SELECT lower(hex(value)), max(created_at) FROM bigbrotr.lists \
+             WHERE name = '.' AND value IN ({}) AND created_at <= {now} GROUP BY value",
+            ids(keys.iter().filter_map(|key| key.get(..16)))
         );
-        let rows: Vec<(String, u64)> = self.rows("last events", &sql, &[]).await?;
+        let rows: Vec<(String, u64)> = self.rows("last events", &sql).await?;
         let last: HashMap<String, u64> = rows.into_iter().collect();
-        let of = |key: &&str| Some(((*key).to_owned(), *last.get(key.get(..ID8)?)?));
+        let of = |key: &&str| Some(((*key).to_owned(), *last.get(key.get(..16)?)?));
         Ok(keys.iter().filter_map(of).collect())
     }
 
@@ -494,32 +434,20 @@ impl<'q> Reader<'q> {
         if keys.is_empty() {
             return Ok(HashMap::new());
         }
-        let keys = ids(keys.iter().copied());
+        let keys = keys.iter().filter_map(|key| Some((key.get(..8)?, key)));
+        let keys = among(keys.map(|(start, key)| format!("(unhex('{start}'), unhex('{key}'))")));
+        let lists = format!("kind = {FOLLOWS} AND (pk4, pubkey) IN ({keys})");
+        // a list is large: the tags of the newest one alone
         let sql = format!(
-            "SELECT lower(hex(pubkey)), {} FROM bigbrotr.events \
-             WHERE kind = {FOLLOWS} AND pubkey IN ({keys}) AND (pubkey, created_at) IN (\
-               SELECT pubkey, max(created_at) FROM bigbrotr.events WHERE kind = {FOLLOWS} AND pubkey IN ({keys}) \
-               GROUP BY pubkey) \
+            "SELECT lower(hex(pubkey)), {} FROM bigbrotr.events WHERE {lists} AND (pubkey, created_at) IN (\
+               SELECT pubkey, created_at FROM bigbrotr.events WHERE {lists} GROUP BY kind, pubkey, created_at, id \
+               HAVING {} ORDER BY created_at DESC LIMIT 1 BY pubkey) \
              ORDER BY pubkey, id, ver DESC LIMIT 1 BY pubkey",
-            in_tags("p", &format!("'{author}'"))
+            in_tags("p", &format!("'{author}'")),
+            can_be_newest("created_at", "argMax(insert_day, ver)")
         );
-        let rows: Vec<(String, bool)> = self.rows("lists that follow back", &sql, &[]).await?;
+        let rows: Vec<(String, bool)> = self.rows("lists that follow back", &sql).await?;
         Ok(rows.into_iter().collect())
-    }
-
-    /// The names that `keys` give themselves in their newest profile (kind 0).
-    pub(super) async fn names(
-        self,
-        keys: &BTreeSet<String>,
-    ) -> Result<BTreeMap<String, String>, ReadError> {
-        let sql = format!(
-            "SELECT lower(hex(pubkey)), argMax(content, (created_at, bitNot(id), ver)) FROM bigbrotr.events \
-             WHERE kind = 0 AND pubkey IN ({}) GROUP BY pubkey",
-            ids(keys.iter().map(String::as_str))
-        );
-        let rows: Vec<(String, String)> = self.rows("names", &sql, &[]).await?;
-        let name = |(key, profile): (String, String)| Some((key, declared(&profile, "name")?));
-        Ok(rows.into_iter().filter_map(name).collect())
     }
 
     /// The relays whose NIP-11 document states a limit of a message below `size`.
@@ -529,7 +457,7 @@ impl<'q> Reader<'q> {
              WHERE JSONExtractUInt(facts, 'limitation', 'max_message_length') BETWEEN 1 AND {}",
             size.saturating_sub(1)
         );
-        let rows: Vec<u64> = self.rows("limits of the relays", &sql, &[]).await?;
+        let rows: Vec<u64> = self.rows("limits of the relays", &sql).await?;
         Ok(rows.first().copied().unwrap_or(0))
     }
 }

@@ -1,7 +1,7 @@
 //! What changed in the API from one release to another (docs/spec/api.md#versioning): the routes, the parameters, the keys
 //! and the words of two documents of `/openapi.json`, as the page "API changes" of the documentation lists them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde_json::Value;
@@ -9,7 +9,7 @@ use serde_json::Value;
 /// One difference, a line of the page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
-    /// `GET /v1/events`, or `bigbrotr.events/1`.
+    /// `GET /v1/events`, `events`, or `bigbrotr.status/1`.
     pub of: String,
     pub part: Part,
     pub how: How,
@@ -112,7 +112,8 @@ fn is_covered((of, part): &(String, Part), other: &Facts) -> bool {
         let mut ends = path.match_indices(['.', '[']);
         ends.any(|(end, _)| lacks(Part::Key(key_of(&path[..end]).to_owned())))
     };
-    let is_key = of.starts_with("bigbrotr.");
+    // the name of a route has its method before it
+    let is_key = !of.contains(' ');
     match part {
         Part::Whole => false,
         Part::Parameter(_) => lacks(Part::Whole),
@@ -132,6 +133,7 @@ fn key_of(path: &str) -> &str {
 
 fn facts(document: &Value) -> Facts {
     let mut facts = Facts::new();
+    let mut answered = BTreeSet::new();
     let said = |of: &Value, key: &str| of[key].as_str().unwrap_or_default().to_owned();
     for (path, methods) in document["paths"].as_object().into_iter().flatten() {
         for (method, operation) in methods.as_object().into_iter().flatten() {
@@ -141,7 +143,9 @@ fn facts(document: &Value) -> Facts {
             let answers = answers.flat_map(|(_, content)| forms(&content["schema"]));
             let mut form = String::new();
             for answer in answers.filter_map(|schema| schema["$ref"].as_str()) {
-                form += answer.rsplit('/').next().unwrap_or_default();
+                let name = answer.rsplit('/').next().unwrap_or_default();
+                answered.insert(name);
+                form += name;
                 form.push(' ');
             }
             let whole = Fact {
@@ -173,7 +177,7 @@ fn facts(document: &Value) -> Facts {
             }
         }
     }
-    for (_, schema) in document["components"]["schemas"]
+    for (name, schema) in document["components"]["schemas"]
         .as_object()
         .into_iter()
         .flatten()
@@ -184,7 +188,10 @@ fn facts(document: &Value) -> Facts {
             document
         };
         let format = resolved(root, &schema["properties"]["format"]);
-        let Some(of) = format["const"].as_str().or(format["enum"][0].as_str()) else {
+        // the answer of a place has no format: its name stands for it
+        let format = format["const"].as_str().or(format["enum"][0].as_str());
+        let is_answer = answered.contains(name.as_str());
+        let Some(of) = format.or_else(|| is_answer.then_some(name)) else {
             continue;
         };
         let whole = Fact {

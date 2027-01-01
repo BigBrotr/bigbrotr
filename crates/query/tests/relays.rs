@@ -291,7 +291,7 @@ async fn a_relay_has_what_its_rows_say() {
     );
 
     let checks = r.checks.as_ref().unwrap();
-    assert_eq!((checks.total, checks.next.as_deref()), (3, None));
+    assert_eq!((checks.total, checks.next.as_deref()), (Some(3), None));
     let states: Vec<RelayState> = checks.rows.iter().map(|check| check.now).collect();
     assert_eq!(
         states,
@@ -414,7 +414,7 @@ async fn all_relays_are_lines_in_an_order() {
     let first = all(&q, &[("order", "name")], 2).await;
     assert_eq!(first.relays.next.as_deref(), Some("relays-2"));
     let next = all(&q, &[("order", "name"), ("after", "relays-2")], 2).await;
-    assert_eq!((next.relays.first, next.relays.total), (3, 5));
+    assert_eq!((next.relays.first, next.relays.total), (3, Some(5)));
     let both = [names(&first), names(&next)].concat();
     assert!(both.is_sorted() && both.len() == 4, "{both:?}");
 

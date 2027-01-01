@@ -345,13 +345,14 @@ impl Out<'_> {
         let (first, total) = table
             .pages
             .as_ref()
-            .map_or((1, whole(table.rows.len())), |p| (p.first, p.total));
+            .map_or((1, Some(whole(table.rows.len()))), |p| (p.first, p.total));
         let last = first + whole(shown).saturating_sub(1);
-        if last < total {
-            let [first, last, total] = [first, last, total].map(say::count);
+        if total.is_none_or(|total| last < total) {
+            let [first, last] = [first, last].map(say::count);
+            let of = total.map(|total| format!(" of {}", say::count(total)));
             self.blank();
             self.say(
-                &format!("{first} to {last} of {total}; --all"),
+                &format!("{first} to {last}{}; --all", of.unwrap_or_default()),
                 Paint::Muted,
             );
         }

@@ -42,27 +42,24 @@ async fn every_read_without_a_token() {
         "/v1/relays/count?by=network",
         "/v1/coverage",
         "/v1/events",
-        "/v1/events?sort=arrived_ms",
+        "/v1/events?order=arrival",
         "/v1/events?with=relays",
-        "/v1/events/count",
-        "/v1/events/count?by=kind",
+        "/v1/events?by=kind",
         "/v1/kinds",
     ]
     .map(str::to_owned)
     .to_vec();
     targets.extend(["", "/-/checks", "/-/readings", "/-/nip11"].map(|of| format!("{relay}{of}")));
     for event in [&note, &list] {
-        targets.push(format!("/v1/events/{event}"));
         for of in ["", "/relays"] {
             targets.push(format!("/event/{event}{of}"));
             targets.push(format!("/v1/event/{event}{of}"));
         }
     }
-    targets.push(format!("/v1/events/{note}/relays"));
-    targets.push(format!("/v1/events?ids={note}"));
-    targets.push(format!("/v1/events?authors={AUTHOR}&kinds=1"));
-    targets.push(format!("/v1/resolve?q={note}"));
-    targets.push(format!("/v1/authors/{AUTHOR}"));
+    targets.push(format!("/v1/events?id={note}"));
+    targets.push(format!("/v1/events?author={AUTHOR}&kind=1"));
+    targets.push("/v1/events?relay=r1.example".to_owned());
+    targets.push("/v1/events?tag=t=ferry&kind=1".to_owned());
     // each other place, also one without real data
     for (path, _) in web::pages().marks() {
         if !["/event/", "/static/", "/logout"]
@@ -119,11 +116,10 @@ async fn indexed(select: &str) -> TempDb {
     db
 }
 
-// Property: a search, asked as a JSON body and as parameters, gives a reader without a token the events that hold its
-// words, the newest first, with how many match at most; its count says the same. Before the first month of the
-// text index is built it gives none, and then the events of the months that are built, with the time from which on it
-// read; `/v1/meta` has the state, that time and the kinds of the index. Source of truth:
-// docs/spec/api.md#search, applied by hand to the four texts written here.
+// Property: a search, asked as a filter of NIP-01 and as parameters, gives a reader without a token the events that hold
+// its words, the newest first, page by page, and their count. While the text index is built a question for months that it
+// lacks gets how far it is, and one for the months that it has gets its events; `/v1/meta` has the state, that time and the
+// kinds of the index. Source of truth: the four texts written here.
 #[tokio::test]
 async fn a_search_without_a_token() {
     let texts = "['Nostr relays are fast', 'relays', 'fast relays, slow relays', 'fast']";
@@ -139,32 +135,34 @@ async fn a_search_without_a_token() {
         assert_eq!(meta["surfaces"]["search"], state);
         meta
     };
-    // two answers have one cursor when the list says its own end: without it the end moves with each minute
-    let body = r#"{"search": "fast relays", "limit": 1, "until": 4102444800}"#;
-    let search = async || send(addr, "POST", "/v1/events/query", &[], body).await;
+    let body = r#"{"search": "fast relays", "limit": 1}"#;
+    let search = async || send(addr, "POST", "/v1/events", &[], body).await;
+    let ids = |answer: &Value| -> Vec<Value> {
+        let rows = answer["events"]["rows"].as_array().unwrap().iter();
+        rows.map(|row| row["event"]["id"].clone()).collect()
+    };
+    let (first, second) = (json!("03".repeat(32)), json!("01".repeat(32)));
 
-    let meta = says("building", 41, None).await;
-    assert_eq!(meta["search_progress"], 41);
-    let refused = search().await;
-    let doc = refused.json();
+    for (progress, from) in [(41, None), (60, Some(1_795_000_002))] {
+        let meta = says("building", progress, from).await;
+        assert_eq!(meta["search_progress"], progress);
+        assert_eq!(meta["search_from"], json!(from));
+        let refused = search().await;
+        let doc = refused.json();
+        assert_eq!(
+            (refused.status, &doc["type"], &doc["progress"]),
+            (
+                503,
+                &json!("/docs/problems#search-building"),
+                &json!(progress)
+            )
+        );
+        assert_eq!(refused.header("retry-after"), Some("60"));
+    }
+    let built = "/v1/events?search=fast%20relays&since=1795000002";
     assert_eq!(
-        (refused.status, &doc["type"], &doc["progress"]),
-        (503, &json!("/docs/problems#search-building"), &json!(41))
-    );
-    assert_eq!(refused.header("retry-after"), Some("60"));
-
-    let meta = says("building", 60, Some(1_795_000_002)).await;
-    assert_eq!(meta["search_from"], 1_795_000_002);
-    let part = search().await.ok();
-    assert_eq!(part["items"].as_array().unwrap().len(), 1);
-    assert_eq!(part["items"][0]["event"]["id"], "03".repeat(32));
-    assert_eq!(
-        [
-            &part["searched_from"],
-            &part["matching_at_most"],
-            &part["next"]
-        ],
-        [&json!(1_795_000_002), &json!(1), &Value::Null]
+        ids(&get(addr, built).await.ok()),
+        std::slice::from_ref(&first)
     );
 
     let meta = says("ready", 100, None).await;
@@ -180,25 +178,15 @@ async fn a_search_without_a_token() {
             &Value::Null
         ]
     );
-    let ids = |page: &Value| -> Vec<Value> {
-        let items = page["items"].as_array().unwrap().iter();
-        items.map(|item| item["event"]["id"].clone()).collect()
-    };
-    let (first, second) = (json!("03".repeat(32)), json!("01".repeat(32)));
     let page = search().await.ok();
-    assert_eq!((ids(&page), &page["plan"]), (vec![first], &json!("search")));
-    assert_eq!(page["matching_at_most"], 2);
-    // The whole range was read: the key is absent, not null.
-    assert_eq!(page.get("searched_from"), None);
-    let words = "search=fast%20relays&limit=1&until=4102444800";
-    assert_eq!(
-        get(addr, &format!("/v1/events?{words}")).await.ok()["next"],
-        page["next"]
-    );
-    let next = page["next"].as_str().unwrap();
-    let rest = get(addr, &format!("/v1/events?{words}&cursor={next}")).await;
-    let rest = rest.ok();
-    assert_eq!((ids(&rest), &rest["next"]), (vec![second], &Value::Null));
-    let phrase = get(addr, "/v1/events/count?search=%22fast%20relays%22").await;
-    assert_eq!(phrase.ok()["count"], 1);
+    assert_eq!(ids(&page), std::slice::from_ref(&first));
+    let words = "/v1/events?search=fast%20relays&limit=1";
+    let same = get(addr, words).await.ok();
+    assert_eq!(same["events"], page["events"]);
+    let next = page["events"]["next"].as_str().unwrap();
+    let rest = get(addr, &format!("{words}&after={next}")).await.ok();
+    assert_eq!(ids(&rest), [second]);
+    assert_eq!(rest["events"]["next"], Value::Null);
+    let phrase = get(addr, "/v1/events?search=%22fast%20relays%22&by=kind").await;
+    assert_eq!(phrase.ok()["counted"]["whole"], 1);
 }

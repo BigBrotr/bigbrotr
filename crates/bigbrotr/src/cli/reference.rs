@@ -63,7 +63,7 @@ fn trimmed(input: &str) -> &str {
 }
 
 /// Whether `input` is the number of a relay: digits only.
-pub(crate) fn is_relay_number(input: &str) -> bool {
+fn is_relay_number(input: &str) -> bool {
     let text = trimmed(input);
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }

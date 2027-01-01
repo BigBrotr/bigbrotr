@@ -6,7 +6,7 @@ use bigbrotr_pages::page::Page;
 use bigbrotr_pages::statistics;
 use bigbrotr_query::invalid;
 
-use super::relay::chosen;
+use super::chosen;
 use super::{By, Served};
 use crate::http::Problem;
 use crate::http::params::{self, Params};

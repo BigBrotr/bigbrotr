@@ -85,53 +85,6 @@ pub(crate) enum KeepLevel {
     Skip,
 }
 
-/// `event <ref> [--at T] [--raw] [--relays [--presence L] [--relay R]] [--scan --since D]` (docs/spec/cli.md#event).
-#[derive(clap::Args, Debug)]
-#[command(
-    mut_arg("limit", |a| a.requires("relays")),
-    mut_arg("cursor", |a| a.requires("relays")),
-    mut_arg("all", |a| a.requires("relays"))
-)]
-pub(crate) struct EventArgs {
-    /// hex, its short form (c25bcd77…ea93), note1…, nevent1…, naddr1… or kind:pubkey:d
-    // Text, not a parsed value: clap repeats a refused value in its error, and the input can be an nsec1… key. The
-    // handler decodes it with core::nip19, whose reason never holds the input.
-    #[arg(value_name = "REF")]
-    pub(crate) reference: String,
-    /// The presence at an earlier time: Unix seconds, a day, a month, a UTC time or a span (24h, 30d); default: now
-    #[arg(long, value_name = "T", value_parser = clock_since)]
-    pub(crate) at: Option<Time>,
-    /// Print the signed event as one JSON line
-    #[arg(long, conflicts_with = "relays")]
-    pub(crate) raw: bool,
-    /// List its relays, each with its presence word, its sightings and the proof of an absence
-    #[arg(long, conflicts_with = "scan")]
-    pub(crate) relays: bool,
-    /// With --relays: the presence words to list, comma-separated; default: served,announced
-    #[arg(long, value_enum, value_delimiter = ',', requires = "relays")]
-    pub(crate) presence: Vec<PresenceWord>,
-    /// With --relays: this one relay, whatever its presence word: URL, host or relay number
-    #[arg(long, requires = "relays", conflicts_with_all = ["presence", "cursor", "all"])]
-    pub(crate) relay: Option<String>,
-    /// Search the record directly, not the id index (slow)
-    #[arg(long, requires = "since")]
-    pub(crate) scan: bool,
-    /// The oldest created_at that --scan reads: Unix seconds, a day, a month, a UTC time, a span (24h, 180d) or now
-    #[arg(long, value_name = "T", value_parser = created_since, requires = "scan")]
-    pub(crate) since: Option<Time>,
-    #[command(flatten)]
-    pub(crate) page: Page,
-}
-
-/// The words of docs/spec/api.md#presence.
-#[derive(Clone, Copy, Debug, ValueEnum)]
-pub(crate) enum PresenceWord {
-    Served,
-    Announced,
-    Absent,
-    Unknown,
-}
-
 /// `relay list` (docs/spec/cli.md#relay): the filters and the order of `GET /v1/relays` (docs/spec/api.md).
 #[derive(clap::Args, Debug)]
 pub(crate) struct RelayListArgs {
@@ -488,11 +441,6 @@ pub(crate) enum Shell {
     Bash,
     Zsh,
     Fish,
-}
-
-/// A start on `created_at` (docs/spec/api.md#time-values).
-pub(crate) fn created_since(text: &str) -> Result<Time, String> {
-    time::parse(text, Axis::CreatedAt, End::First)
 }
 
 /// A start on the clock of this installation, and `--at`.

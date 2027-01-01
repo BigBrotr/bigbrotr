@@ -329,33 +329,16 @@ fn code_under(at: &Path) -> String {
     code
 }
 
-// Property: a statement of the query core has no setting in its text but by `Query::settings`, which leaves it out for the
-// user whose profile takes none (`readonly = 1`): the engine would refuse the statement of a visitor, and an answer can
-// hide that. The limits of a request go beside the text (`Query::statement`). Source of truth: the text of the core, and
-// docs/spec/api.md#sql-limits.
+// Property: a statement of the query core has no setting in its text, because the profile of a visitor takes none
+// (`readonly = 1`): the engine would refuse the statement, and an answer can hide that. The limits of a request go beside
+// the text (`Query::statement`). Source of truth: the text of the core, and docs/spec/api.md#sql-limits.
 #[test]
 fn a_statement_of_the_core_has_no_setting() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let core = ["../query/src", "src/lookup", "src/lookup.rs"];
     let core = core.map(|at| code_under(&root.join(at))).concat();
     let set = Regex::new(r"\bSETTINGS\s+\\?\s*\w+\s*=").unwrap();
-    let constant = Regex::new(r#"const (\w+): &str = "SETTINGS [^"]*";"#).unwrap();
-    let names: Vec<_> = constant
-        .captures_iter(&core)
-        .map(|c| c[1].to_owned())
-        .collect();
-    assert!(!names.is_empty());
-    let inline = |line: &str| {
-        names
-            .iter()
-            .any(|name| line.contains(&format!("{{{name}}}")))
-    };
-    let bare = constant.replace_all(&core, "");
-    // the name can stand in the line after `SETTINGS`
-    let of_text = set.find_iter(&bare).map(|found| found.as_str());
-    let bare: Vec<&str> = of_text
-        .chain(bare.lines().filter(|line| inline(line)))
-        .collect();
+    let bare: Vec<&str> = set.find_iter(&core).map(|found| found.as_str()).collect();
     assert!(bare.is_empty(), "a setting of its own: {bare:?}");
 }
 
@@ -419,10 +402,12 @@ fn the_grants_are_what_an_answer_reads() {
     for (table, why) in OF_THE_OPERATOR {
         assert!(needed.remove(table), "no statement reads {table}: {why}");
     }
+    let words = Regex::new(r"'[^']*'").unwrap();
     let mut todo: Vec<String> = needed.iter().chain(&texts).cloned().collect();
     while let Some(of) = todo.pop() {
         if of_file[&of].contains(" VIEW ") {
-            let behind = named(of_file[&of], &read);
+            // `bb.help` has statements as its words, and reads none of them
+            let behind = named(&words.replace_all(of_file[&of], "''"), &read);
             todo.extend(behind.into_iter().filter(|n| needed.insert(n.clone())));
         }
     }

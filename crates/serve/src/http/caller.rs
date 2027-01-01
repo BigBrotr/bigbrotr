@@ -13,13 +13,14 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use bigbrotr_core::doc::{CallerLimits, SearchSurface, StatusDoc};
-use bigbrotr_query::live::{Arrivals, Lane, Position};
-use bigbrotr_query::{Budget, Filter, Installation, Query, ReadError, RowCount, Signer, meta};
+use bigbrotr_core::filter::Filter;
+use bigbrotr_query::live::{Arrivals, Lane};
+use bigbrotr_query::{Budget, Came, Installation, Query, ReadError, RowCount, Signer, meta};
 
 use super::client::{Client, Trust};
 use super::origins::Operator;
 use super::problem::Problem;
-use super::share::{Limits, Open, Pass, SecondSlot, Shares, Standing};
+use super::share::{Limits, Open, Pass, Shares, Standing};
 use crate::access::{Access, Holder, Ticket};
 use crate::metrics::ServeMetrics;
 use crate::rank_from::RankFrom;
@@ -180,7 +181,7 @@ impl App {
         Ok(self.read.serves_none(filter).await?)
     }
 
-    pub(crate) async fn arrivals_end(&self, lane: Lane) -> Result<Position, Problem> {
+    pub(crate) async fn arrivals_end(&self, lane: Lane) -> Result<Came, Problem> {
         Ok(self.read.arrivals_end(lane).await?)
     }
 
@@ -189,7 +190,7 @@ impl App {
         &self,
         lane: Lane,
         since: impl FnOnce() -> Option<u64>,
-        after: Position,
+        after: Came,
         bytes: u64,
     ) -> Result<Arrivals, Problem> {
         let read = self
@@ -259,7 +260,6 @@ impl App {
             site,
             rows: RowCount::new(budget(holder.is_some()).max_rows_to_read),
             pass: Mutex::default(),
-            second_slot: SecondSlot::default(),
         });
         let (query, reader) = match (&holder, &self.anonymous) {
             (Some(holder), _) => {
@@ -305,7 +305,6 @@ struct Visit {
     site: IpAddr,
     rows: RowCount,
     pass: Mutex<Option<Pass>>,
-    second_slot: SecondSlot,
 }
 
 impl Visit {
@@ -354,19 +353,6 @@ impl Caller {
             .await?;
         *visit.pass() = Some(pass);
         Ok(())
-    }
-
-    /// The results of two reads of this request (`Shares::both`).
-    pub(crate) fn both<A, B>(
-        &self,
-        first: impl Future<Output = A>,
-        second: impl Future<Output = B>,
-    ) -> impl Future<Output = (A, B)> {
-        // on the heap: a page holds both reads
-        let (first, second) = (Box::pin(first), Box::pin(second));
-        self.visit
-            .shares
-            .both(self.has_token(), &self.visit.second_slot, first, second)
     }
 
     /// Takes a place among the requests at once of its site, and no slot (`Unread`).

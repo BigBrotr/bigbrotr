@@ -4,9 +4,8 @@
 
 use std::time::{Duration, Instant};
 
-use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{
-    CheckItem, ChecksDoc, EventDoc, MissingWord, Nip11VersionDoc, Nip11VersionsDoc, ProblemField,
+    CheckItem, ChecksDoc, MissingWord, Nip11VersionDoc, Nip11VersionsDoc, ProblemField,
     ReadingsDoc, RelayCountsDoc, RelayDoc, RelaysBy, RelaysDoc, Sought,
 };
 use bigbrotr_core::time::{Axis, Time};
@@ -19,8 +18,9 @@ use bigbrotr_store::lookup::{
 use bigbrotr_store::writer::{CertRow, CheckRow, DocRow, IpInfoRow};
 
 use crate::cost::costed;
-use crate::filter::{MAX_LIMIT, invalid};
+use crate::error::invalid;
 use crate::{Budget, Query, ReadError, TooBroad, from_lookup};
+use bigbrotr_core::filter::MAX_LIMIT;
 
 /// The tables that the job of an insert day fills.
 pub(crate) const DAILY: [&str; 6] = [
@@ -45,20 +45,6 @@ pub(crate) const SQL: Budget = Budget {
 };
 
 impl Query {
-    /// The event `id` from a read of `events` by `created_at` from `since` (Unix seconds): the way to an event while
-    /// `ids` is rebuilt (`event --scan`, docs/spec/api.md#res-event). It reads whole months, so it has no budget:
-    /// the limits are those of SQL (docs/spec/api.md#budget).
-    pub async fn event_scan(&self, id: &EventId, since: u64) -> Result<EventDoc, ReadError> {
-        let refused = |e| refused(e, Sought::Event, None, vec!["a later since".to_owned()]);
-        let mut doc = lookup::event_scan(&self.store, id, since)
-            .await
-            .map_err(refused)?
-            .doc;
-        let whole = Box::pin(self.complete(&mut doc, Rest::of(SQL))).await;
-        whole.map_err(refused)?;
-        Ok(doc)
-    }
-
     /// The relay of `url`, any address of it (docs/spec/api.md#res-relay).
     pub async fn relay(&self, url: &RelayUrl, budget: Budget) -> Result<RelayDoc, ReadError> {
         let rest = Rest::of(budget);
@@ -407,6 +393,14 @@ impl Rest {
         }
     }
 
+    /// The budget with the time that is left, for a read that keeps its own.
+    pub(crate) fn left(self) -> Budget {
+        Budget {
+            max_time: self.ends.saturating_duration_since(Instant::now()),
+            ..self.budget
+        }
+    }
+
     /// What `reads` gives as an extra of an answer (docs/spec/api.md#extras): it has the first half of the time that is left,
     /// and the word of `missing` stands in its place where this or another limit of the budget ends it.
     pub(crate) async fn extra<T, E: Unfit>(
@@ -439,14 +433,6 @@ impl Rest {
         Rest {
             budget: self.budget,
             ends: now + left / 2,
-        }
-    }
-
-    /// The budget with the time that is left, for a read that keeps its own.
-    pub(crate) fn left(self) -> Budget {
-        Budget {
-            max_time: self.ends.saturating_duration_since(Instant::now()),
-            ..self.budget
         }
     }
 
@@ -565,17 +551,12 @@ pub(crate) fn refused(
     fix: Vec<String>,
 ) -> ReadError {
     let cause = match e.limit() {
-        Some(Limit::Rows) => TooBroad::RowLimit(None),
-        Some(Limit::Time) => TooBroad::Time(None),
-        Some(Limit::Memory) => TooBroad::Memory(None),
+        Some(Limit::Rows) => TooBroad::Rows,
+        Some(Limit::Time) => TooBroad::Time,
+        Some(Limit::Memory) => TooBroad::Memory,
         None => return from_lookup(e, what),
     };
-    ReadError::QueryTooBroad {
-        budget,
-        cause,
-        fix,
-        fits: None,
-    }
+    ReadError::QueryTooBroad { budget, cause, fix }
 }
 
 #[cfg(test)]

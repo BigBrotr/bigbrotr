@@ -89,7 +89,6 @@ fn text(doc: &ConfigCheckDoc, tty: bool) -> String {
         color: false,
         quiet: false,
         detail: true,
-        cite: false,
         width: 80,
     };
     crate::render::config_check(doc, &style)

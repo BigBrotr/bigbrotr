@@ -7,11 +7,12 @@ use std::collections::HashSet;
 
 use bigbrotr_core::Kind;
 use bigbrotr_core::doc::{ProblemField, SearchSurface, TextIndex};
+use bigbrotr_core::filter::Filter;
 use bigbrotr_store::pg::rows::role_status::Role;
 use serde::de::DeserializeOwned;
 
 use crate::error::NoSearch;
-use crate::filter::{Filter, invalid};
+use crate::error::invalid;
 use crate::status::field;
 use crate::{Query, ReadError};
 use analyzer::v1;
@@ -25,7 +26,7 @@ const MAX_BYTES: usize = 32 * 1024;
 
 /// A query of words and phrases.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Question {
+pub struct Question {
     /// Each token once: a match holds all of them.
     pub(crate) tokens: Vec<String>,
     /// The tokens of each phrase, written as [`spaced`].
@@ -53,32 +54,46 @@ impl Words {
     }
 }
 
+/// A text of a reader in a statement.
+fn text(value: &str) -> String {
+    format!("unhex('{}')", hex::encode(value))
+}
+
+fn texts(values: &[String]) -> String {
+    values
+        .iter()
+        .map(|value| text(value))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// The tokens with a space before and after each: a phrase is in a text when its writing is a part of that of the text.
 fn spaced(tokens: &[String]) -> String {
     format!(" {} ", tokens.join(" "))
 }
 
 impl Question {
-    /// The conditions of a match on `search_text`, each in SQL. `found`: the index says that it holds the tokens.
-    pub(crate) fn conditions(&self, found: bool) -> Vec<String> {
+    /// The rows of `events` with every word, as the index of words finds them.
+    pub(crate) fn in_index(&self) -> String {
+        format!("hasAllTokens(search_text, [{}])", texts(&self.tokens))
+    }
+
+    /// The text of one event is a match: a word can have left it since, and the index knows no phrase.
+    pub(crate) fn in_text(&self) -> String {
         let tokens = format!("tokens({}, 'splitByNonAlpha')", *v1::SQL);
-        let mut conditions = Vec::new();
-        if !found {
-            conditions.push(format!("hasAll({tokens}, {{tokens:Array(String)}})"));
-        }
-        if !self.phrases.is_empty() {
-            conditions.push(format!(
-                "arrayAll(p -> position(concat(' ', arrayStringConcat({tokens}, ' '), ' '), p) > 0, \
-                 {{phrases:Array(String)}})"
-            ));
-        }
-        if !self.runs.is_empty() {
-            conditions.push(format!(
-                "arrayAll(r -> position({}, r) > 0, {{runs:Array(String)}})",
-                v1::NORMAL_SQL
-            ));
-        }
-        conditions
+        let mut all = vec![format!("hasAll({tokens}, [{}])", texts(&self.tokens))];
+        let spaced = format!("concat(' ', arrayStringConcat({tokens}, ' '), ' ')");
+        all.extend(
+            self.phrases
+                .iter()
+                .map(|phrase| format!("position({spaced}, {}) > 0", text(phrase))),
+        );
+        all.extend(
+            self.runs
+                .iter()
+                .map(|run| format!("position({}, {}) > 0", v1::NORMAL_SQL, text(run))),
+        );
+        all.join(" AND ")
     }
 
     /// Whether a text with these words is a match.
@@ -89,7 +104,7 @@ impl Question {
     }
 
     /// `422 search-unavailable` for a query with no token.
-    pub(crate) fn parse(text: &str) -> Result<Question, ReadError> {
+    pub fn parse(text: &str) -> Result<Question, ReadError> {
         let mut all = Vec::new();
         let (mut phrases, mut runs) = (Vec::new(), Vec::new());
         for part in parts(text) {
@@ -154,14 +169,6 @@ fn is_extension(word: &str) -> bool {
     })
 }
 
-/// What a search can read while the text index is built.
-pub(crate) struct BuiltPart {
-    /// The first second of the oldest month built, Unix seconds.
-    pub(crate) from: u64,
-    /// The share of the index that is built, 0 to 100.
-    pub(crate) progress: u8,
-}
-
 /// What a search of the words of the events can do now.
 #[derive(Clone, Copy, Debug)]
 pub struct SearchNow {
@@ -173,11 +180,10 @@ pub struct SearchNow {
 }
 
 impl Query {
-    /// The part of the range of `f` that a search can read now, when the index lacks months of it; `None`: all of it. A row of
-    /// a month that is not built does not hold its words yet, so neither can a list of ids be read there.
-    /// `422 search-unavailable` with search off, or when `f` names kinds and the index holds none of them,
-    /// `503 search-building` when no month of the range is built. It reads no event.
-    pub(crate) async fn built_part(&self, f: &Filter) -> Result<Option<BuiltPart>, ReadError> {
+    /// Whether a search of `f` can read all its time now. `422 search-unavailable` with search off, or when `f` names kinds
+    /// and the index holds none of them; `503 search-building` when it asks for months whose words are not in the index
+    /// yet: the error says from when on they are. It reads no event.
+    pub(crate) async fn can_search(&self, f: &Filter) -> Result<(), ReadError> {
         let index = self.text_index().await?;
         let Some(index) = index.filter(|index| index.state != SearchSurface::Disabled) else {
             return Err(ReadError::SearchUnavailable(NoSearch::Off));
@@ -186,29 +192,12 @@ impl Query {
         if !f.kinds.is_empty() && !f.kinds.iter().any(holds) {
             return Err(ReadError::SearchUnavailable(NoSearch::Kinds(index.kinds)));
         }
-        if index.state == SearchSurface::Ready {
-            return Ok(None);
+        let (progress, from) = (index.progress, index.from);
+        let is_built = from.is_some_and(|from| f.since.unwrap_or(0) >= from);
+        if index.state == SearchSurface::Ready || is_built {
+            return Ok(());
         }
-        let progress = index.progress;
-        match index.from {
-            Some(from) if f.since.unwrap_or(0) >= from => Ok(None),
-            Some(from) if f.until.is_none_or(|until| until >= from) => {
-                Ok(Some(BuiltPart { from, progress }))
-            }
-            from => Err(ReadError::SearchBuilding { progress, from }),
-        }
-    }
-
-    /// Nothing when a search of `f` can read its whole range now, for an answer that has no place for a part: a count, and
-    /// the events that a relay serves.
-    pub(crate) async fn can_search(&self, f: &Filter) -> Result<(), ReadError> {
-        match self.built_part(f).await? {
-            None => Ok(()),
-            Some(BuiltPart { from, progress }) => Err(ReadError::SearchBuilding {
-                progress,
-                from: Some(from),
-            }),
-        }
+        Err(ReadError::SearchBuilding { progress, from })
     }
 
     /// `Disabled` also before the first tick of maintain.

@@ -11,8 +11,8 @@ pub(crate) const DAY_MS: i64 = 86_400_000;
 pub(crate) const COUNTED_MS: i64 = FirstCount::AFTER_MIDNIGHT_MS;
 /// The wait while the first day or month is being counted (start value).
 pub(crate) const COUNTING_S: u32 = 300;
-/// The command that counts what is stored, with no day closed.
-const MEANWHILE: &str = "bigbrotr query '{}' --count --by kind";
+/// What counts the stored events, with no day closed.
+const MEANWHILE: &str = "/v1/events?by=kind";
 
 /// The next time after `at_ms` at which the numbers of a day are there.
 fn counted_at(at_ms: i64) -> i64 {

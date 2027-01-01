@@ -24,7 +24,7 @@ use crate::cost::costed;
 use crate::cursor::{self, Fields};
 use crate::doors::{Rest, USE_SQL, of_relay, refused, rows};
 use crate::error::date;
-use crate::filter::invalid;
+use crate::error::invalid;
 use crate::windows::{Range, covered, cut, seconds, union, without};
 use crate::{Budget, Query, ReadError};
 
@@ -32,6 +32,17 @@ pub(crate) const DAY_S: u64 = 86_400;
 /// The first month that a list with no `since` begins with, 2020-01-01: no event was signed before that year, but an author
 /// can write any date.
 const OLDEST: u64 = 1_577_836_800;
+
+/// A number that changes with all that can take from the history: another configuration, another relay map, as the reads
+/// apply it now, and a removal of months.
+const GROUND: &str = "\
+    SELECT sum(of) FROM (\
+      SELECT sipHash64('config', at, config_hash) AS of FROM bigbrotr.config_log \
+      UNION ALL SELECT sipHash64('relay', version, relay_url_id, \
+        dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(relay_url_id), relay_url_id)) \
+      FROM bigbrotr.relay_of_url \
+      UNION ALL SELECT sipHash64('removed', toString(what), arg, toString(state), updated) \
+      FROM bigbrotr.prune_log FINAL)";
 
 /// What one item is about.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -319,7 +330,6 @@ impl Query {
         after: Option<u32>,
         rest: Rest,
     ) -> Result<(Vec<MonthRelays>, Option<u32>), LookupError> {
-        let (_, state) = self.ground(rest).await?;
         let of = |at: &CoverageAt| {
             let until = f.until.unwrap_or(u64::MAX);
             let all = at.covered((f.since.unwrap_or(OLDEST), until), &[], None)?;
@@ -351,9 +361,28 @@ impl Query {
                 month = month.months_ago(1);
             }
         };
-        let of_all = self.windows((0, u64::MAX), None, state, rest, of).await?;
+        let of_all = self.windows(rest, of).await?;
         let (items, next) = of_all.flatten().unwrap_or_default();
         Ok((items.into_iter().map(|(_, item)| item).collect(), next))
+    }
+
+    /// `of` what says how complete the history is: the windows that the callers of this core share while the record rests
+    /// on the same, or a read of its own.
+    async fn windows<T>(
+        &self,
+        rest: Rest,
+        of: impl Fn(&CoverageAt) -> T,
+    ) -> Result<Option<T>, LookupError> {
+        let now = clock::now();
+        let read = |most| CoverageAt::read(self.door(rest), (0, u64::MAX), None, now, most);
+        if let Some(shared) = &self.shared {
+            let rows = self.read::<u64>(GROUND, "ground of the history", rest);
+            let ground = rows.await?.first().copied().unwrap_or(0);
+            if let Some(at) = shared.windows(ground, read).await? {
+                return Ok(Some(of(&at)));
+            }
+        }
+        Ok(read(usize::MAX).await?.as_ref().map(of))
     }
 }
 
