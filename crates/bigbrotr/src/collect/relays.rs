@@ -464,6 +464,14 @@ mod tests {
         let c = share.split(asks);
         assert_eq!((c.live, c.history_pool), (998, 202));
         assert_eq!(share.split(Demand::of(1_300)).history_pool, 20);
+        // The first looks of an installation that knows no relay go out on these; live gives none of its own to them.
+        assert_eq!(share.split(Demand::of(0)).history_pool, 20);
+        let few = fit::CollectShare {
+            connections: Some(20),
+            ..share
+        };
+        let c = few.split(Demand::of(3));
+        assert_eq!((c.live, c.history_pool), (3, 17));
         // One place on the address is free again: the first of those that wait for it asks for it.
         relays.remove(0);
         assert_eq!(demand(&relays, |r| r.0 >= 1_299, 32).live, want.live);

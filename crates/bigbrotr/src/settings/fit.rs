@@ -24,7 +24,8 @@ pub(crate) const WORKING_MEMORY: u64 = GB / 2;
 pub(crate) const POOL_FLOOR: u64 = GB / 5;
 /// What collect holds beside its connections.
 const FIXED: u64 = MESSAGE_POOL + WORKING_MEMORY + POOL_FLOOR;
-/// The connections that the reading of the past always has, for the daily revisit.
+/// The connections beside live: for the daily revisit, and for the looks at addresses that are no relay yet, which an
+/// installation that knows no relay needs first.
 pub(crate) const HISTORY_FLOOR: u64 = 20;
 /// The connections of history for each MB/s of `bandwidth`.
 const HISTORY_PER_MBS: u64 = 80;
@@ -370,7 +371,8 @@ pub(crate) struct Collect {
 }
 
 impl CollectShare {
-    /// The one place of the split. Live comes first; the floor keeps the reading of the past going.
+    /// The one place of the split. Live comes first; the floor keeps the reading of the past going, and few relays or none
+    /// leave it whole for the looks.
     pub(crate) fn split(&self, relays: Demand) -> Collect {
         let socket_room = self.bytes.saturating_sub(FIXED) / SOCKET;
         let most = self.connections.map_or(socket_room, |n| n.min(socket_room));
@@ -378,6 +380,7 @@ impl CollectShare {
         let live = relays.live.min(most - floor);
         let live = live.max(relays.live_held.min(most));
         let wanted = relays.history.min(history_wanted(self.bandwidth));
+        let wanted = wanted.max(HISTORY_FLOOR);
         let history_pool = wanted.min(most - live);
         let rest = self
             .bytes
