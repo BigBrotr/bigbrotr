@@ -27,7 +27,10 @@ use super::sql;
 use crate::Error;
 
 /// Each result with its sums: every other column is its key.
-pub const RESULTS: &[(&str, &[&str])] = &[("copies_per_event", &["events"])];
+pub const RESULTS: &[(&str, &[&str])] = &[
+    ("copies_per_event", &["events"]),
+    ("relay_day", &["events", "held"]),
+];
 
 const LOCK: &str = "counts";
 const WORKING: [&str; 2] = ["touched", "changed"];

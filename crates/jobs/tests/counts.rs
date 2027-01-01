@@ -231,6 +231,9 @@ impl World {
                 .filter(|r| r.event == n && self.is_there(r, day, morning))
                 .collect();
             let month = Partition::of(event.created_at).value();
+            // the day of a time that a date cannot hold is the last one that it can
+            let day = event.created_at.min(u64::from(u32::MAX)) / DAY;
+            let versioned = [0, 30_023].contains(&event.kind);
             let relays: BTreeSet<u32> = rows.iter().map(|r| relay_of(r.url)).collect();
             // (relay, whether it still has it, whether it ever gave it with no auth)
             let relays: Vec<(u32, bool, bool)> = relays
@@ -263,6 +266,13 @@ impl World {
                 format!("{month} {} now {held}", event.kind),
                 &[1],
             );
+            for (relay, held, _) in &relays {
+                add(
+                    "relay_day",
+                    format!("{relay} {versioned} {month} {day}"),
+                    &[1, i64::from(*held)],
+                );
+            }
         }
         found
     }

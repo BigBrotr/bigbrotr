@@ -666,3 +666,14 @@ CREATE TABLE IF NOT EXISTS copies_per_event (
   events Int64 COMMENT 'Events; below 0 what the count took away.' CODEC(ZSTD(3))
 ) ENGINE = SummingMergeTree(events) PARTITION BY month ORDER BY (month, kind, by, relays, number)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+CREATE TABLE IF NOT EXISTS relay_day (
+  relay_id  UInt32 COMMENT 'The relay: the number of its main URL.' CODEC(ZSTD(3)),
+  versioned Bool COMMENT 'Of a kind of which only the newest version counts.' CODEC(ZSTD(3)),
+  month     UInt32 COMMENT 'Month of created_at, as a partition value.' CODEC(ZSTD(3)),
+  day       UInt16 COMMENT 'Day of created_at, from 1970-01-01; every later time is the day 49710.' CODEC(ZSTD(3)),
+  number    UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
+  events    Int64 COMMENT 'Events that the relay ever had; below 0 what the count took away.' CODEC(ZSTD(3)),
+  held      Int64 COMMENT 'Those that it still has.' CODEC(ZSTD(3))
+) ENGINE = SummingMergeTree((events, held)) PARTITION BY month ORDER BY (relay_id, versioned, month, day, number)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
