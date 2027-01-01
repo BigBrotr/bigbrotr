@@ -232,6 +232,23 @@ pub struct HowWeRead {
     pub waits_for: Option<String>,
 }
 
+/// The sections of its page, each with the list of the answer that stands in it.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("checks", "checks"),
+    ("versions", "versions"),
+    ("stated-and-found", ""),
+    ("nearly-the-same", ""),
+    ("over-time", "over_time"),
+    ("kinds", "kinds"),
+    ("pubkeys", "pubkeys"),
+    ("copies", "copies"),
+    ("no-longer-found", "no_longer_found"),
+    ("in-common", "in_common"),
+    ("read-back", "read_back.by_month"),
+    ("what-we-ask", ""),
+    ("signed", ""),
+];
+
 pub fn page(r: &Relay) -> Page {
     let at = At {
         names: &r.names,

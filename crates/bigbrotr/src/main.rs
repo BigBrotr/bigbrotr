@@ -22,7 +22,7 @@ mod machine;
 mod maintain;
 mod metrics;
 mod open;
-mod place;
+mod places;
 mod probe;
 mod prune;
 mod read;
@@ -66,13 +66,12 @@ use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::FromArgMatches;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 
-use cli::{
-    Class, Cli, Command, ConfigCmd, Failure, Global, NotifyCmd, Out, RelayCmd, Role, SchemaCmd,
-};
+use cli::{Class, Cli, Command, ConfigCmd, Failure, Global, NotifyCmd, Out, Role, SchemaCmd};
 use config::exposed::ExposedDoc;
 use doc::ConfigCheckDoc;
 use login::User;
 use machine::probe::{Need, Short};
+use places::RelayArgs;
 use render::screen::{WIDTH, words};
 
 fn main() -> ExitCode {
@@ -147,9 +146,7 @@ fn suggest_command(e: &mut clap::Error) {
         Some(ContextValue::String(word)) => cli::help::command()
             .find_subcommand(word)
             .map(|_| format!("a command of this name exists: 'bigbrotr {word}'")),
-        _ if e.kind() == ErrorKind::InvalidSubcommand => {
-            relay_of_group(e).or_else(|| commands_of_group(e))
-        }
+        _ if e.kind() == ErrorKind::InvalidSubcommand => commands_of_group(e),
         _ => None,
     };
     if let Some(tip) = tip {
@@ -158,19 +155,6 @@ fn suggest_command(e: &mut clap::Error) {
             ContextValue::StyledStrs(vec![tip.into()]),
         );
     }
-}
-
-/// `bigbrotr relay wss://nos.lol`: the command that shows the relay.
-fn relay_of_group(e: &clap::Error) -> Option<String> {
-    let of = |kind| match e.get(kind) {
-        Some(ContextValue::String(word)) => Some(word.clone()),
-        Some(ContextValue::StyledStr(text)) => Some(text.to_string()),
-        _ => None,
-    };
-    of(ContextKind::Usage).filter(|usage| usage.contains("bigbrotr relay "))?;
-    let relay = bigbrotr_core::url::reference(&of(ContextKind::InvalidSubcommand)?).ok()?;
-    let relay = bigbrotr_core::shell_word(relay.as_str());
-    Some(format!("one relay: 'bigbrotr relay show {relay}'"))
 }
 
 /// The commands of the group in the usage line of `e`, "Usage: bigbrotr schema [OPTIONS] <COMMAND>"; `None` for a word
@@ -262,32 +246,21 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Health { role: Some(role) } => metrics::health(role, out),
         Command::Health { role: None } => status::health(global, out),
         Command::Census(CensusCmd::Census) => census::role(global, out),
-        Command::Relay(RelayCmd::Check { relay }) => probe::command(&relay, global, out),
         Command::Status(args) => status::command(args, global, out),
         Command::Upgrade(args) => upgrade::command(&args, out),
         Command::Config(ConfigCmd::Env) => ended(deploy::config_env(global, out), out),
         Command::Completions { shell } => ended(deploy::completions(shell, out), out),
-        Command::Relay(RelayCmd::Sync(args)) => relay::sync(&args, global, out),
-        Command::Relay(RelayCmd::List(args)) => relay::list(&args, global, out),
-        Command::Relay(RelayCmd::Show(args)) => relay::show(&args, global, out),
-        Command::Relay(RelayCmd::Add(args)) => relay::add(&args, global, out),
-        Command::Relay(RelayCmd::Block(args)) => relay::block(&args, out),
-        Command::Relay(RelayCmd::Unblock { relay }) => relay::unblock(&relay, global, out),
-        Command::Relay(RelayCmd::Discover(args)) => relay::discover(&args, global, out),
-        Command::Relay(RelayCmd::Normalize { urls }) => relay::normalize(&urls, out),
+        Command::Place(cmd) | Command::Relay(RelayArgs::Place(cmd)) => {
+            places::command(&cmd, global, out)
+        }
+        Command::Relay(RelayArgs::Command(cmd)) => relay::command(cmd, global, out),
         Command::Key(cmd) => key::command(cmd, global, out),
         Command::Token(cmd) => ended(token::command(&cmd, out), out),
         Command::Open { token } => ended(open::command(token.as_deref(), out), out),
         Command::Notify(NotifyCmd::Test) => alerts::notify::by_hand::command(global, out),
-        // #705: the decision and the reload of the relay map.
-        Command::Relay(RelayCmd::Alias(args)) => relay::alias(&args, out),
         // #702: the documents of the query core.
-        Command::Event(args) => place::event(&args, global, out),
-        Command::Events(args) => place::events(&args, global, out),
         Command::Coverage(args) => read::coverage(&args, global, out),
         Command::Rank(args) => read::rank(&args, global, out),
-        Command::Meta => read::meta(global, out),
-        Command::Kinds(args) => read::kinds(&args, global, out),
         Command::Import(args) => import::command(&args, global, out),
         Command::Jobs(JobsCmd::Io(cmd)) => transfer::command(cmd, global, out),
         Command::Maintain => maintain::role(global, out),
@@ -900,12 +873,12 @@ mod tests {
             progress: Some(62),
         }));
         assert_eq!(exit_code(incomplete.class), 1);
-        assert_eq!(incomplete.problem.kind, "/docs/problems#index-incomplete");
+        assert_eq!(incomplete.problem.kind, "/guide#index-incomplete");
         assert_eq!(incomplete.problem.status, 503);
         let missing =
             Failure::not_found(Sought::Event, "no event".into(), String::new(), Vec::new());
         assert_eq!(exit_code(missing.class), 4);
-        assert_eq!(missing.problem.kind, "/docs/problems#not-found");
+        assert_eq!(missing.problem.kind, "/guide#not-found");
         assert_eq!(missing.problem.status, 404);
         assert_eq!(
             exit_code(Failure::usage(String::new(), String::new(), Vec::new()).class),
@@ -1078,7 +1051,7 @@ mod tests {
         failures.push(Failure::internal(text(), text()));
         let mut seen = 0;
         for f in &failures {
-            let kind = f.problem.kind.trim_start_matches("/docs/problems#");
+            let kind = f.problem.kind.trim_start_matches("/guide#");
             let row = rows
                 .iter()
                 .find(|r| r[1].split(", ").any(|t| t == format!("`{kind}`")))
@@ -1088,7 +1061,7 @@ mod tests {
             assert!(exits(row[3]).contains(&exit), "{kind}: {exit}, {}", row[3]);
             seen += 1;
         }
-        assert_eq!(seen, 36);
+        assert_eq!(seen, 35);
     }
 
     // Property: a refused word of the command line that is or holds a secret key comes back cut to its prefix, in

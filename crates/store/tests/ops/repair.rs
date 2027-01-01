@@ -4,7 +4,6 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::nip19::Input;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::disk_sync::SYNCED;
 use bigbrotr_store::locator::Locator;
@@ -75,7 +74,7 @@ async fn a_stop_of_clickhouse_alone_loses_nothing() {
         let addr = own.url().trim_start_matches("http://").parse().unwrap();
         let store = db.store_through("bigbrotr", addr).await;
         for event in &events {
-            let found = lookup::event(&store, &Input::Event(event.id), None, noon(D)).await;
+            let found = lookup::find(&store, &event.id).await;
             assert!(found.is_ok(), "{stop}: {:?}", found.err());
         }
         let check = repair::run(&store, &boot, None, now).await.unwrap();
@@ -317,14 +316,11 @@ async fn a_miss_waits_for_the_queued_rebuild() {
     commit(&db, 2, &synthetic_at(5, BASE + 40 * 86_400), D).await;
     let now = at(noon(D));
     repair::run(db.store(), "boot-a", None, now).await.unwrap();
-    let answer = async || {
-        let input = Input::Event(lost[0].id);
-        match lookup::event(db.store(), &input, None, noon(D)).await {
-            Ok(_) => "found",
-            Err(LookupError::IndexIncomplete(_)) => "incomplete",
-            Err(LookupError::NotFound) => "not found",
-            Err(e) => panic!("{e}"),
-        }
+    let answer = async || match lookup::find(db.store(), &lost[0].id).await {
+        Ok(_) => "found",
+        Err(LookupError::IndexIncomplete(_)) => "incomplete",
+        Err(LookupError::NotFound) => "not found",
+        Err(e) => panic!("{e}"),
     };
     assert_eq!(answer().await, "found");
 

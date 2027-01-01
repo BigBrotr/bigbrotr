@@ -94,6 +94,9 @@ pub const CHOICES: [Choice; 13] = [
 /// So many of them stand in the form; the others are for programs.
 const IN_FORM: usize = 8;
 
+/// The sections of its page, each with the list of the answer that stands in it.
+pub const SECTIONS: &[(&str, &str)] = &[("events", "events")];
+
 pub fn page(e: &Events) -> Page {
     let at = At {
         names: &e.names,
@@ -137,26 +140,6 @@ pub fn page(e: &Events) -> Page {
         about,
         as_of: AsOf::Now,
         rows: vec![vec![section.count(e.events.total).open()]],
-        groups: vec![],
-    }
-}
-
-/// The rows alone, which go on under those that were printed before.
-pub fn rows(e: &Events) -> Page {
-    let at = At {
-        names: &e.names,
-        now: e.as_of,
-    };
-    let mut table = table(at, &e.events.rows, true);
-    table.columns.iter_mut().for_each(|one| one.name = text(""));
-    Page {
-        to: e.asked.to(Place::Events),
-        title: text("").into(),
-        about: vec![],
-        as_of: AsOf::Now,
-        rows: vec![vec![
-            Section::new("events", "", vec![Part::Table(table)]).open(),
-        ]],
         groups: vec![],
     }
 }

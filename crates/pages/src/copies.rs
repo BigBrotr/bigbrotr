@@ -119,7 +119,8 @@ pub fn page(c: &Copies) -> Page {
             "Relays",
             vec![Part::Tabs(tabs.collect()), c.asked.form(&CHOICES), list],
         )
-    };
+    }
+    .open();
     let event = text("the event").to(Place::Event(c.id.clone()));
     Page {
         to: c.asked.to(Place::Copies(c.id.clone())),

@@ -23,7 +23,7 @@ with the relays where each event was found.";
 const GROUPS: [(&str, &[&str]); 8] = [
     (
         "Start",
-        &["init", "status", "doctor", "config check", "meta"],
+        &["init", "installation", "status", "doctor", "config check"],
     ),
     (
         "Configure",
@@ -39,11 +39,32 @@ const GROUPS: [(&str, &[&str]); 8] = [
     ("Relays", &["relay"]),
     (
         "Read (read-only ClickHouse user)",
-        &["event", "events", "kinds", "coverage", "rank", "sql"],
+        &[
+            "overview",
+            "changes",
+            "relays",
+            "compare",
+            "groups-of-relays",
+            "event",
+            "events",
+            "pubkeys",
+            "pubkey",
+            "kinds",
+            "kind",
+            "tags",
+            "tag",
+            "search",
+            "statistics",
+            "statistic",
+            "coverage",
+            "rank",
+            "sql",
+            "data",
+        ],
     ),
     ("Data in and out", &["export", "import"]),
     ("Care", &["backup", "restore", "upgrade", "prune", "scrub"]),
-    ("Reference", &["schema"]),
+    ("Reference", &["guide", "schema"]),
     (
         "Roles (Compose runs them, one per service)",
         &["collect", "census", "serve", "maintain"],
@@ -62,6 +83,9 @@ const NOT_FIRST: [&str; 8] = [
     "relay check",
     "relay sync",
 ];
+
+/// The options of a place that print one part of its page.
+pub(crate) const PARTS: &str = "One part of it alone";
 
 const EXIT_CODES: &str = "Exit codes: 0 ok · 1 runtime error · 2 usage or configuration
             3 a check found a problem · 4 not found · 130 interrupted";
@@ -96,10 +120,6 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("status collect", &[("status collect", "")]),
-    (
-        "meta",
-        &[("meta", "what a citation of this installation names")],
-    ),
     ("status history", &[("status history", "")]),
     ("status relays", &[("status relays", "")]),
     ("status census", &[("status census", "")]),
@@ -155,6 +175,28 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     ("token list", &[("token list", "")]),
     ("token remove", &[("token remove phone", "")]),
     ("completions", &[("completions bash", "")]),
+    (
+        "relays",
+        &[
+            ("relays --now online --kind 30023", ""),
+            ("relays --csv --all", "every relay, as a file"),
+        ],
+    ),
+    (
+        "relay",
+        &[
+            ("relay nos.lol", ""),
+            ("relay nos.lol --checks", "its checks alone"),
+            ("relay nos.lol --json", "as /v1/relay/nos.lol"),
+        ],
+    ),
+    (
+        "installation",
+        &[
+            ("installation", "how it is, and what to do"),
+            ("installation --watch", "again every 2 s"),
+        ],
+    ),
     (
         "relay list",
         &[
@@ -232,12 +274,12 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     (
         "event",
         &[
-            ("event note1…", "the page of the event"),
+            ("event note1…", ""),
+            ("event note1… --relays --state not_found", "who lacks it"),
             (
-                "event note1… --relays --all",
-                "each relay that has it or had it",
+                "event note1… --signed",
+                "the signed event, for another client",
             ),
-            ("event note1… --signed", "the event itself, one JSON line"),
         ],
     ),
     (
@@ -251,17 +293,69 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
                 "events --tag t=ferry --since 30d --by day",
                 "how many, day by day",
             ),
-            (r#"events '{"kinds":[1],"limit":5}'"#, "a filter of NIP-01"),
             ("events --follow --json", "the events that come, one a line"),
         ],
     ),
     (
         "kinds",
         &[
-            ("kinds", "every line of the registry"),
-            ("kinds --family note", ""),
+            ("kinds", ""),
+            ("kinds --csv --all", "every kind, as a file"),
         ],
     ),
+    ("kind", &[("kind 7", ""), ("kind 7 --relays", "who has it")]),
+    (
+        "pubkeys",
+        &[
+            ("pubkeys", "by rank"),
+            ("pubkeys --active 7d --csv --all", "as a file"),
+        ],
+    ),
+    (
+        "pubkey",
+        &[
+            ("pubkey npub1…", ""),
+            ("pubkey npub1… --followers", "who follows it"),
+        ],
+    ),
+    ("tags", &[("tags", "")]),
+    (
+        "tag",
+        &[
+            ("tag t", "one name"),
+            ("tag t nostr --relays", "one hashtag, and who has it"),
+        ],
+    ),
+    (
+        "search",
+        &[
+            ("search nos.lol", "a name, an id, an address, a URL"),
+            ("search 'harbour lamp'", "words"),
+        ],
+    ),
+    ("overview", &[("overview", "")]),
+    ("changes", &[("changes", "the last week")]),
+    (
+        "compare",
+        &[("compare nos.lol relay.example", "side by side")],
+    ),
+    (
+        "groups-of-relays",
+        &[("groups-of-relays --countries", "one sort alone")],
+    ),
+    ("statistics", &[("statistics", "the word of each")]),
+    (
+        "statistic",
+        &[
+            ("statistic events", ""),
+            ("statistic events-in-common --pairs", "one part alone"),
+        ],
+    ),
+    (
+        "guide",
+        &[("guide --checks", "what a check of a relay asks")],
+    ),
+    ("data", &[("data --tables", "the tables of sql")]),
     (
         "coverage",
         &[
@@ -531,15 +625,31 @@ fn page(command: &Command, usage: &str, path: &str, global: &[Id]) -> String {
 
     let global = |arg: &Arg| arg.get_id() == "help" || global.contains(arg.get_id());
     let shown = || command.get_arguments().filter(|a| !a.is_hide_set());
-    let at = column(shown().map(|a| width(&name(a))));
+    let at = column(
+        shown()
+            .filter(|a| a.get_help_heading().is_none())
+            .map(|a| width(&name(a))),
+    );
     options(
         &mut s,
         "Arguments",
         shown().filter(|a| a.is_positional()),
         at,
     );
-    let own = shown().filter(|a| !a.is_positional() && !global(a));
+    // a place has as many as its page has sections, and each says itself what it is
+    let is_part = |a: &Arg| a.get_help_heading() == Some(PARTS);
+    let own = shown().filter(|a| !a.is_positional() && !global(a) && !is_part(a));
     options(&mut s, "Options", own, at);
+    let parts: Vec<String> = shown()
+        .filter(|a| is_part(a))
+        .map(ToString::to_string)
+        .collect();
+    if !parts.is_empty() {
+        let _ = writeln!(s, "\n{PARTS}:");
+        for line in words(&parts.join(" "), WIDTH - 2) {
+            let _ = writeln!(s, "  {line}");
+        }
+    }
     options(&mut s, "Global options", shown().filter(|a| global(a)), at);
     if let Some(more) = command.get_after_help() {
         let _ = writeln!(s, "\n{more}");

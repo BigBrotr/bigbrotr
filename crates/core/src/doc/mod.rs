@@ -45,11 +45,9 @@ mod failed;
 mod fields;
 mod hidden;
 mod index;
-mod kinds;
 mod links;
 mod meta;
 mod page;
-mod presence;
 mod problem;
 mod rank;
 mod relay;
@@ -74,12 +72,7 @@ pub use cut::{
     Cut, Denominator, FirstCount, METHODS, Period, Source, sats, share, slug, thousands,
 };
 
-pub use event::{
-    ByMethod, EventBody, EventDoc, EventFormat, EventLinks, EventPresence, EventRelay,
-    EventRelaysDoc, EventRelaysFormat, EventRequest, Marks, PresenceWord, Proof, ProofChange,
-    ProofPrune, ProofReading, References, RelaySighting, RemovalCause, SightingCounts, Stored,
-    Transition, TransitionState, UnknownReason, Verified, VerifiedAt,
-};
+pub use event::{EventBody, Marks, Stored};
 pub use events::{EventItem, EventsDoc, EventsFormat, SeenOn};
 pub use failed::{DISCOVERY, FailedTable, FailedWhy, failed_first, unknown_failure};
 pub use fields::labels;
@@ -88,7 +81,6 @@ pub use index::{
     IndexDoc, IndexFormat, IndexLinks, IndexRoute, ResolveDoc, ResolveFormat, Resolved,
     ResolvedType, RouteAccess,
 };
-pub use kinds::{KindItem, KindsDoc, KindsFormat, kinds_named, kinds_of_registry};
 pub use links::{Link, Links, MAX_TARGET, SelfLink};
 pub use meta::{
     BudgetLimits, CallerLimits, CensusSurface, CollectPeriod, CollectionOf, CollectionRole,
@@ -97,10 +89,6 @@ pub use meta::{
     SearchSurface, Software, StatisticsState, Surfaces,
 };
 pub use page::{Cost, Costed, DEFAULT_LIMIT, Page};
-pub use presence::{
-    CountError, GoneByCause, Presence, PresenceCounts, UnknownByReason, WriteRelayCounts,
-    WriteRelays,
-};
 pub use problem::{
     AvailableDays, Budget, Estimate, Fits, Instead, ProblemDoc, ProblemField, ProblemFormat,
     ProblemType, Quota, Sought, quoted,
@@ -174,16 +162,6 @@ pub const DOCUMENTS: &[Document] = &[
         schema: schema_of::<ResolveDoc>,
     },
     Document {
-        name: "event",
-        major: 1,
-        schema: schema_of::<EventDoc>,
-    },
-    Document {
-        name: "event_relays",
-        major: 1,
-        schema: schema_of::<EventRelaysDoc>,
-    },
-    Document {
         name: "relays",
         major: 1,
         schema: schema_of::<RelaysDoc>,
@@ -237,11 +215,6 @@ pub const DOCUMENTS: &[Document] = &[
         name: "author",
         major: 1,
         schema: schema_of::<AuthorDoc>,
-    },
-    Document {
-        name: "kinds",
-        major: 1,
-        schema: schema_of::<KindsDoc>,
     },
     Document {
         name: "coverage",
@@ -344,8 +317,6 @@ pub enum MissingWord {
     NotRead,
     /// The program has no login for the engine that holds it, so nobody asked.
     NoLogin,
-    /// A scan found the event: it reads the body only.
-    NotScanned,
 }
 
 impl MissingWord {
@@ -367,7 +338,6 @@ impl MissingWord {
             MissingWord::OverBudget => "over budget",
             MissingWord::NotRead => "not read this time",
             MissingWord::NoLogin => "no login here",
-            MissingWord::NotScanned => "not in a scan",
         }
     }
 
@@ -384,7 +354,6 @@ impl MissingWord {
             MissingWord::OverBudget => "do not fit the budget of one request",
             MissingWord::NotRead => "could not be read this time",
             MissingWord::NoLogin => "cannot be read here",
-            MissingWord::NotScanned => "are not in a scan",
         }
     }
 }

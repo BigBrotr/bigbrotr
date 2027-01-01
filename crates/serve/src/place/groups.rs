@@ -6,7 +6,7 @@ use bigbrotr_pages::page::Page;
 use bigbrotr_pages::{compare, groups};
 
 use super::relay::named;
-use super::{By, Served, chosen, limit};
+use super::{By, Section, Served, chosen, limit};
 use crate::http::Problem;
 use crate::http::params::{self, Params};
 
@@ -21,6 +21,8 @@ impl Served for Compare {
     const EXAMPLE: &'static str = include_str!("../../tests/data/compare.json");
     const NAMES: &'static [(&'static str, &'static str)] = &[];
     const CHOICES: &'static [Choice] = &compare::CHOICES;
+    const WORDS: &'static [&'static str] = &["relay", "with", "and", "and_also"];
+    const SECTIONS: &'static [Section] = compare::SECTIONS;
     type Asked = (Vec<RelayUrl>, Asked);
     type Answer = compare::Compare;
 
@@ -52,6 +54,7 @@ impl Served for Groups {
     const EXAMPLE: &'static str = include_str!("../../tests/data/groups.json");
     const NAMES: &'static [(&'static str, &'static str)] = &[];
     const CHOICES: &'static [Choice] = &groups::CHOICES;
+    const SECTIONS: &'static [Section] = groups::SECTIONS;
     type Asked = (Asked, u16);
     type Answer = groups::Groups;
 

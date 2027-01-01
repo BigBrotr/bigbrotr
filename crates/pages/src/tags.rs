@@ -49,6 +49,15 @@ pub const CHOICES: [Choice; 6] = [
     ),
 ];
 
+/// The sections of its page, each with the list of the answer that stands in it.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("tags", "tags"),
+    ("hashtags", "hashtags"),
+    ("clients", "clients"),
+    ("other-protocols", "other_protocols"),
+    ("hosts-of-files", "hosts_of_files"),
+];
+
 pub fn page(t: &Tags) -> Page {
     let names = Names::new();
     let at = At {

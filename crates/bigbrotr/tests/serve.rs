@@ -126,7 +126,7 @@ fn open_needs_a_serve() {
         let (code, stdout, stderr) = folder.run(&["open", "--json"], &env);
         let doc: Value = serde_json::from_str(&stdout).unwrap();
         assert_eq!(code, Some(1));
-        assert_eq!(doc["type"], "/docs/problems#serve-unavailable");
+        assert_eq!(doc["type"], "/guide#serve-unavailable");
         assert_eq!(doc["fix"][0], fix[0], "{doc}");
         assert!(!format!("{stdout}{stderr}").contains(&secret[..8]));
     };

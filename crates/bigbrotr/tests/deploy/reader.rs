@@ -121,11 +121,11 @@ fn reads_at_once(release: &Release, made: &mut Made) {
         (vec!["relay", "normalize", RELAY], &[0]),
         // 1 up to the first rebuild of the index of the day.
         (vec!["event", &id], &[1, 4]),
-        (vec!["query", "{\"kinds\":[1]}"], &[0, 1]),
+        (vec!["events", "{\"kinds\":[1]}"], &[0, 1]),
         (vec!["health"], &[0, 1]),
         (vec!["health", "serve"], &[0]),
         (vec!["kinds"], &[0]),
-        (vec!["meta"], &[0]),
+        (vec!["installation"], &[0]),
         (vec!["stats"], &[0]),
         // No seeds in this file.
         (vec!["rank"], &[4]),

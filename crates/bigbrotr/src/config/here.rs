@@ -12,6 +12,7 @@ use bigbrotr_store::ops::backup::BackupCmd;
 use super::Service;
 use super::keys::{INSTALLED, KEYS, Key};
 use crate::cli::{Command, ConfigCmd, Failure, RelayCmd, StatusPart};
+use crate::places::RelayArgs;
 use crate::render::form::few;
 
 /// The variable that `config env` gives the container of a role beside its file: `<service>:<path of the file>`. No role
@@ -135,13 +136,6 @@ fn needs(command: &Command) -> &'static [&'static str] {
             Some(StatusPart::Disk) => &["resources.disk_free_min"],
             Some(StatusPart::Relays | StatusPart::Backup) | None => &[],
         },
-        Command::Meta => &[
-            "census.publish.enabled",
-            "rank.seeds",
-            "rank.publish.enabled",
-            "rank.publish.relays",
-            "serve.access",
-        ],
         Command::Rank(_) => &["rank.seeds", "resources.memory"],
         Command::Rebuild(_) => &["resources.disk_free_min", "resources.memory"],
         Command::Jobs(JobsCmd::Io(IoCmd::Export(_))) => {
@@ -168,7 +162,7 @@ fn needs(command: &Command) -> &'static [&'static str] {
         }
         Command::Store(StoreCmd::Ops(OpsCmd::Prune(_))) => &["collect.since", "collect.keep"],
         // It makes every check of the census.
-        Command::Relay(RelayCmd::Check { .. }) => &[
+        Command::Relay(RelayArgs::Command(RelayCmd::Check { .. })) => &[
             "collect.auth",
             "resources.own_hosts",
             "census.canary",
@@ -176,23 +170,27 @@ fn needs(command: &Command) -> &'static [&'static str] {
             "serve.url",
         ],
         // A list of its readings, checks or documents goes by no key.
-        Command::Relay(RelayCmd::Show(args)) if !(args.readings || args.checks || args.nip11) => {
+        Command::Relay(RelayArgs::Command(RelayCmd::Show(args)))
+            if !(args.readings || args.checks || args.nip11) =>
+        {
             &["collect.auth", "resources.own_hosts"]
         }
         // Without `--dry-run` it only asks collect.
-        Command::Relay(RelayCmd::Sync(args)) if args.dry_run => {
+        Command::Relay(RelayArgs::Command(RelayCmd::Sync(args))) if args.dry_run => {
             &["resources.own_hosts", "serve.url"]
         }
         // One URL waits for no turn; a list is paced.
-        Command::Relay(RelayCmd::Add(args)) if args.file.is_none() && args.urls.len() == 1 => {
+        Command::Relay(RelayArgs::Command(RelayCmd::Add(args)))
+            if args.file.is_none() && args.urls.len() == 1 =>
+        {
             &["resources.own_hosts", "serve.url"]
         }
-        Command::Relay(RelayCmd::Add(_)) => &[
+        Command::Relay(RelayArgs::Command(RelayCmd::Add(_))) => &[
             "resources.own_hosts",
             "resources.new_connections_per_second",
             "serve.url",
         ],
-        Command::Relay(RelayCmd::Discover(_)) => &["serve.url"],
+        Command::Relay(RelayArgs::Command(RelayCmd::Discover(_))) => &["serve.url"],
         // They say what each key file is for.
         Command::Key(_) => &[
             "collect.auth",
@@ -307,8 +305,6 @@ mod tests {
                 "status census",
                 Some("canary, write_probe, [census.publish] enabled"),
             ),
-            ("serve", "meta", None),
-            ("census", "author 1", Some("seeds")),
         ] {
             let found = lacks(service, needs(&command(words)));
             assert_eq!(found.as_deref(), names, "{service}: {words}");
@@ -352,7 +348,6 @@ mod tests {
         "status",
         "status relays",
         "status backup",
-        "kinds",
         "coverage",
         "sql",
         "scrub",
@@ -389,9 +384,7 @@ mod tests {
         "status disk",
         "config check",
         "config env",
-        "meta",
         "rank",
-        "author 1",
         "rebuild ids",
         "export --out folder",
         "import folder",
@@ -433,7 +426,9 @@ mod tests {
             let of_it = |c: &&String| words == **c || words.starts_with(&format!("{c} "));
             every.iter().filter(of_it).max_by_key(|c| c.len()).cloned()
         };
-        let mut seen: BTreeSet<String> = GO_BY_NONE.iter().map(|&c| c.to_owned()).collect();
+        // a place reads the record alone
+        let by_none = GO_BY_NONE.iter().copied().chain(crate::places::words());
+        let mut seen: BTreeSet<String> = by_none.map(str::to_owned).collect();
         for words in GO_BY_KEYS {
             let command = command(words);
             let needs = needs(&command);

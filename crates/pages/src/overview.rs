@@ -63,6 +63,16 @@ impl ReadingBack {
     }
 }
 
+/// The sections of its page, each with the list of the answer that stands in it.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("relays", ""),
+    ("events-by-month", "events_by_month"),
+    ("over-time", "over_time"),
+    ("changes", ""),
+    ("kinds", "kinds"),
+    ("latest", "latest"),
+];
+
 pub fn page(o: &Overview) -> Page {
     let at = At {
         names: &o.names,

@@ -116,6 +116,23 @@ impl Failure {
         }
     }
 
+    /// What the place `word` answers instead, in the words of a terminal.
+    pub(crate) fn place(mut problem: ProblemDoc, word: &str) -> Failure {
+        let exit = match problem.status {
+            400 => 2,
+            404 => 4,
+            _ => 1,
+        };
+        // the ways on of a request
+        problem
+            .fix
+            .retain(|fix| !fix.contains("/v1") && !fix.contains("Retry-After"));
+        if exit == 2 {
+            problem.fix.push(format!("bigbrotr {word} --help"));
+        }
+        Failure::exit(problem, exit)
+    }
+
     /// An error whose crate gives its problem and its exit code.
     pub(crate) fn exit(problem: ProblemDoc, exit: u8) -> Failure {
         Failure {

@@ -238,16 +238,16 @@ def http(method, url, body=None):
             time.sleep(min(max(wait, 1), 30))
     return 503, None
 
-docs = {}   # the event documents of one filter: judge() empties it (a newer version can replace an event during the run)
+docs = {}   # the events of one filter, with their level and their marks: judge() empties it (a newer version can replace an event during the run)
 
 def doc(i):
     if i not in docs:
-        s, d = http("GET", "/v1/events/" + i)
-        docs[i] = d if s == 200 else None
+        s, d = http("GET", "/v1/events?ids=" + i)
+        docs[i] = next(iter(d["items"]), None) if s == 200 else None
     return docs[i]
 
 def unservable(i):
-    """None: no event document; False: servable; else the reason it is taken out."""
+    """None: no such event; False: servable; else the reason it is taken out."""
     d = doc(i)
     if d is None:
         return None
@@ -328,7 +328,7 @@ def judge(n, f, stats):
                 break
             why = unservable(x["id"])
             if why is None:
-                return "HTTP item %s has no event document" % x["id"]
+                return "HTTP item %s is not found by its id" % x["id"]
             o = newer.get(address(x)) if why is False else None
             if o is not None and (o["created_at"], -int(o["id"], 16)) > (x["created_at"], -int(x["id"], 16)):
                 why = "older than an own event"

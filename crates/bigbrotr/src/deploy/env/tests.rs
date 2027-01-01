@@ -60,7 +60,9 @@ fn a_global_option_moves_no_command() {
     let reads = ["status", "relay show", "statz", "config chek"].map(|command| (command, "yes\n"));
 
     let cli = crate::cli::Cli::command();
-    for group in cli.get_subcommands().filter(|c| c.has_subcommands()) {
+    // `relay URL --since 7d` is a place, and its options never stand before `relay add`
+    let groups = cli.get_subcommands().filter(|c| c.has_subcommands());
+    for group in groups.filter(|c| !c.is_args_conflicts_with_subcommands_set()) {
         let mut options = group.get_arguments();
         let with_value = options.find(|option| option.get_action().takes_values());
         assert!(with_value.is_none(), "{} {with_value:?}", group.get_name());

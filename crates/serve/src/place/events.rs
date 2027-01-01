@@ -8,16 +8,21 @@ use axum::http::{HeaderMap, Uri};
 use axum::response::Response;
 use bigbrotr_core::filter::Filter;
 use bigbrotr_pages::events;
-use bigbrotr_pages::filter::{Asked, Choice};
+use bigbrotr_pages::filter::{self, Choice};
 use bigbrotr_pages::page::Page;
-use bigbrotr_query::invalid;
-use serde_json::{Map, Value};
 
-use super::{By, Served, answered, chosen, form, limit, list};
+use super::{By, Section, Served, answered, chosen, form, limit, list};
 use crate::http::params::{self, Params};
 use crate::http::{App, Caller, Problem};
 
 pub(crate) struct Events;
+
+pub(crate) struct Question {
+    asked: filter::Asked,
+    /// A whole filter, from a program that has one.
+    filter: Option<Filter>,
+    limit: u16,
+}
 
 impl Served for Events {
     const PATH: &'static str = "/events";
@@ -26,56 +31,58 @@ impl Served for Events {
         "The events of a filter, the newest first or as they came here, or how many they are";
     const EXAMPLE: &'static str = include_str!("../../tests/data/events.json");
     const NAMES: &'static [(&'static str, &'static str)] = &[];
+    const SECTIONS: &'static [Section] = events::SECTIONS;
     const CHOICES: &'static [Choice] = &events::CHOICES;
-    type Asked = (Asked, u16);
+    const OF_A_FILTER: &'static [&'static str] =
+        &["author", "id", "kind", "search", "since", "tag", "until"];
+    type Asked = Question;
     type Answer = events::Events;
 
-    fn asked(_: &[String], _: Option<String>, p: &mut Params) -> Result<Self::Asked, Problem> {
-        Ok((chosen(Self::CHOICES, &["after"], p), limit(p)))
+    fn asked(_: &[String], _: Option<String>, p: &mut Params) -> Result<Question, Problem> {
+        let filter = p.filter();
+        let choices = events::CHOICES
+            .iter()
+            .filter(|choice| filter.is_none() || !Self::OF_A_FILTER.contains(&choice.name));
+        let (asked, limit) = (chosen(choices, &["after"], p), limit(p));
+        let of_it = filter.as_ref().and_then(|filter| filter.limit);
+        Ok(Question {
+            asked,
+            limit: of_it.unwrap_or(limit),
+            filter,
+        })
     }
 
-    async fn answer(by: By<'_>, (asked, limit): &Self::Asked) -> Result<events::Events, Problem> {
+    async fn answer(by: By<'_>, q: &Question) -> Result<events::Events, Problem> {
         let query = by.query();
-        let answer = query.all_events(asked.clone(), None, *limit, by.budget());
+        let answer = query.all_events(q.asked.clone(), q.filter.clone(), q.limit, by.budget());
         Ok(answer.await?)
     }
 
-    fn page(answer: &events::Events, _: &Self::Asked) -> Page {
+    fn page(answer: &events::Events, _: &Question) -> Page {
         events::page(answer)
     }
 }
-
-/// What a filter of NIP-01 says itself.
-pub(crate) const OF_THE_BODY: [&str; 7] =
-    ["author", "id", "kind", "search", "since", "tag", "until"];
 
 /// The same answer for a program that has a whole filter of NIP-01: it stands in the body, and the rest in the address.
 pub(crate) async fn by_filter(
     State(app): State<Arc<App>>,
     caller: Caller,
     uri: Uri,
-    mut p: Params,
+    p: Params,
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response, Problem> {
+    let filter = params::read(&headers, body).await?;
+    let mut p = p.with_filter(Some(filter.into()));
     let list = list::<Events>(&mut p);
     let form = form(&mut p, list.is_some());
-    let beside = events::CHOICES
-        .iter()
-        .filter(|choice| !OF_THE_BODY.contains(&choice.name));
-    let (asked, limit) = (chosen(beside, &["after"], &mut p), limit(&mut p));
+    let asked = Events::asked(&[], None, &mut p);
     p.done()?;
-    let body = params::read(&headers, body).await?;
-    let filter: Map<String, Value> = serde_json::from_slice(&body)
-        .map_err(|_| params::refused("", "the body is not one JSON object, a filter of NIP-01"))?;
-    let filter = Filter::nostr(&filter).map_err(invalid)?;
-    let limit = filter.limit.unwrap_or(limit);
     let by = By {
         app: &app,
         caller: &caller,
         origin: None,
     };
-    let query = by.query();
-    let answer = query.all_events(asked, Some(filter), limit, by.budget());
-    answered::<Events>(&answer.await?, list, form, &uri, &[])
+    let answer = Events::answer(by, &asked?).await?;
+    answered::<Events>(&answer, list, form, &uri, &[])
 }

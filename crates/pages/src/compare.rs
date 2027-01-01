@@ -64,6 +64,13 @@ const ROWS: [&str; 22] = [
     "Known since",
 ];
 
+/// The sections of its page, each with the list of the answer that stands in it.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("in-common", "in_common"),
+    ("of-the-first", "of_the_first"),
+    ("over-time", "over_time"),
+];
+
 pub fn page(c: &Compare) -> Page {
     let names = Names::new();
     let at = At {

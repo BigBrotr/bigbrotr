@@ -18,13 +18,13 @@ use utoipa::openapi::{AllOfBuilder, ArrayBuilder, ObjectBuilder, OneOfBuilder};
 use utoipa::openapi::{ContentBuilder, InfoBuilder, OpenApi, Ref, RefOr, Schema};
 
 use super::routes::name;
-use crate::place::events::OF_THE_BODY;
+use crate::place::events::Events;
 use crate::place::{self, Served};
 
 /// The name of the token in the security of an operation.
 const BEARER: &str = "bearer";
 
-/// The answer `200` with the document `format`, as `bigbrotr.event/1`. A type that is no document has no schema here.
+/// The answer `200` with the document `format`, as `bigbrotr.events/1`. A type that is no document has no schema here.
 pub(super) fn answer(format: &str) -> Response {
     let answer = ResponseBuilder::new().description(format);
     match name_of(format) {
@@ -71,12 +71,12 @@ pub(crate) fn example(name: &str) -> Option<&'static str> {
         };
     }
     golden! {
-        "author" "checks" "count" "coverage" "event" "event_relays" "events" "index" "meta" "nip11" "nip11_doc" "rank" "rank_estimate" "readings" "relay"
+        "author" "checks" "count" "coverage" "events" "index" "meta" "nip11" "nip11_doc" "rank" "rank_estimate" "readings" "relay"
         "relay_counts" "relays" "resolve" "status" "status.hours"
     }
 }
 
-/// `event` of `bigbrotr.event/1`.
+/// `events` of `bigbrotr.events/1`.
 fn name_of(format: &str) -> Option<&str> {
     Some(format.strip_prefix("bigbrotr.")?.split_once('/')?.0)
 }
@@ -158,7 +158,7 @@ pub(super) fn by_filter(mut operation: Operation) -> Operation {
         .required(Some(Required::True))
         .build();
     let is_beside = |one: &RefOr<Parameter>| match one {
-        RefOr::T(one) => !OF_THE_BODY.contains(&one.name.as_str()),
+        RefOr::T(one) => !Events::OF_A_FILTER.contains(&one.name.as_str()),
         RefOr::Ref(_) => false,
     };
     operation.operation_id = Some("askEvents".to_owned());

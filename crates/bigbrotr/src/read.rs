@@ -1,22 +1,19 @@
-//! The read commands of the query core: `coverage`, `kinds`, `rank` and `meta`. Each refuses what no
+//! The read commands of the query core: `coverage` and `rank`. Each refuses what no
 //! retry can change before it reaches an engine.
 
 use bigbrotr_core::PubKey;
-use bigbrotr_core::clock;
 use bigbrotr_core::doc::{
     AccessMode, Instead, ProblemDoc, ProblemField, ProblemType, RankEstimateDoc, Software, Sought,
 };
 use bigbrotr_core::nip19::{AUTHOR_FORMS, Input, decode};
 use bigbrotr_core::time::DayOrMonth;
-use bigbrotr_query::meta::{self, About};
-use bigbrotr_query::{
-    Budget, By, CoverageFilter, KindsAsk, Publication, Query, RankAsk, ReadError, walk,
-};
+use bigbrotr_query::meta::About;
+use bigbrotr_query::{Budget, By, CoverageFilter, Publication, Query, RankAsk, ReadError, walk};
 use bigbrotr_serve::settings::{Access, Surface};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 
-use crate::cli::read::{CoverageArgs, KindsArgs, Range, RankArgs};
+use crate::cli::read::{CoverageArgs, Range, RankArgs};
 use crate::cli::{self, Class, Failure, Global, Out, Style, relay_named};
 use crate::config::Config;
 use crate::date::Date;
@@ -269,34 +266,6 @@ pub(crate) fn about(config: &Config) -> About {
         nip85: config.rank.publish.enabled,
         nip85_served: serves(Surface::Relay),
         nip85_relays: !config.rank.publish.relays.is_empty(),
-    }
-}
-
-/// `meta`: what this installation is and has, with the limits of a request with a token.
-pub(crate) fn meta(global: &Global, out: &Out) -> u8 {
-    let (config, _) = crate::file_to_read(global);
-    with_core(&config, out, async |core| {
-        let budget = Budget::OPERATOR;
-        let limits = meta::limits(budget, None, None);
-        let doc = core.meta(&about(&config), limits, budget).await;
-        let doc = doc.map_err(|e| Failure::read(&e))?;
-        Ok(out.document(&doc, |style| render::meta::meta(&doc, style)))
-    })
-}
-
-/// `kinds`: `bigbrotr.kinds/1` from the build and the configuration, no engine.
-pub(crate) fn kinds(args: &KindsArgs, global: &Global, out: &Out) -> u8 {
-    let (config, _) = match crate::checked_file(global, out, "kinds does not run") {
-        Ok(file) => file,
-        Err(code) => return code,
-    };
-    let ask = KindsAsk {
-        kinds: args.kinds.kinds.clone(),
-        families: args.families.family.clone(),
-    };
-    match bigbrotr_query::kinds(&ask, config.kinds.policy(), clock::now_ms()) {
-        Ok(doc) => out.document(&doc, |style| render::kinds::kinds(&doc, style)),
-        Err(e) => Failure::read(&e).print(out),
     }
 }
 

@@ -198,6 +198,11 @@ impl Problem {
         }
     }
 
+    /// The document, for a reader that made no request.
+    pub fn into_doc(self) -> ProblemDoc {
+        *self.doc
+    }
+
     pub(super) fn status(&self) -> StatusCode {
         StatusCode::from_u16(self.doc.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
     }

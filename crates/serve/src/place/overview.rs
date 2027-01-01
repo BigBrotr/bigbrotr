@@ -4,8 +4,7 @@ use bigbrotr_pages::filter::{Asked, Choice};
 use bigbrotr_pages::page::Page;
 use bigbrotr_pages::{changes, overview};
 
-use super::chosen;
-use super::{By, Served, limit};
+use super::{By, Section, Served, chosen, limit};
 use crate::http::Problem;
 use crate::http::params::Params;
 
@@ -20,6 +19,7 @@ impl Served for Overview {
         "The first page: what is held, on how many relays it is, and what changed this week";
     const EXAMPLE: &'static str = include_str!("../../tests/data/overview.json");
     const NAMES: &'static [(&'static str, &'static str)] = &[];
+    const SECTIONS: &'static [Section] = overview::SECTIONS;
     type Asked = ();
     type Answer = overview::Overview;
 
@@ -45,6 +45,7 @@ impl Served for Changes {
     const EXAMPLE: &'static str = include_str!("../../tests/data/changes.json");
     const NAMES: &'static [(&'static str, &'static str)] = &[];
     const CHOICES: &'static [Choice] = &changes::CHOICES;
+    const SECTIONS: &'static [Section] = changes::SECTIONS;
     type Asked = (Asked, u16);
     type Answer = changes::Changes;
 

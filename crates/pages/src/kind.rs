@@ -54,6 +54,21 @@ pub struct Kind {
 
 pub const CHOICES: [Choice; 1] = [AS_OF];
 
+/// The sections of its page, each with the list of the answer that stands in it.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("over-time", "over_time"),
+    ("relays", "relays"),
+    ("copies", "copies"),
+    ("tags", "tags"),
+    ("delay", "delay"),
+    ("pubkeys-by-events", "pubkeys_by_events"),
+    ("replies", "replies"),
+    ("length", "length"),
+    ("fields", "fields"),
+    ("reasons", "reasons"),
+    ("example", ""),
+];
+
 pub fn page(k: &Kind) -> Page {
     let at = At {
         names: &k.names,

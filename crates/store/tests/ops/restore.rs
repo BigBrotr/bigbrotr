@@ -7,7 +7,7 @@ use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::nip19::{Coordinate, Input};
+use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::{Event, EventId, Kind};
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::{keys, signed, synthetic_at};
@@ -16,7 +16,7 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback::Key;
 use bigbrotr_store::disk::{DiskFreeMin, apply_engine_setting};
 use bigbrotr_store::locator::Locator;
-use bigbrotr_store::lookup::{self, LookupError, Plan as ReadPath};
+use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::migrations::{self, BackupResult, CLICKHOUSE, Files, Migration, Options};
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::target::Target;
@@ -946,14 +946,10 @@ pub(crate) async fn rebuilt(db: &TempDb, tbl: Locator) {
     clean_stop(db).await;
 }
 
-/// The answer to `input` on `db`: the path that found it, or `incomplete` or `not found`.
-async fn answer(db: &TempDb, input: &Input) -> &'static str {
-    match lookup::event(db.store(), input, None, i64::from(CUT) * 86_400_000).await {
-        Ok(found) => match found.plan {
-            ReadPath::Ids => "by id",
-            ReadPath::Address => "by address",
-            ReadPath::Scan => "by scan",
-        },
+/// The answer to the id `id` on `db`.
+async fn answer(db: &TempDb, id: &EventId) -> &'static str {
+    match lookup::find(db.store(), id).await {
+        Ok(()) => "found",
         Err(LookupError::IndexIncomplete(_)) => "incomplete",
         Err(LookupError::NotFound) => "not found",
         Err(e) => panic!("{e}"),
@@ -970,22 +966,21 @@ async fn old_day_is_never_not_found() {
     let (a, old, new) = old_and_new().await;
     rebuilt(&a, Locator::Ids).await;
     assert_eq!(states(&a, Locator::Ids).await, ok("ok"));
-    let by_id = |e: &Event| Input::Event(e.id);
-    let by_address = Input::Address(Coordinate {
+    let address = Coordinate {
         kind: old.kind,
         pubkey: old.pubkey,
         d: String::new(),
-    });
-    let unknown = Input::Event(EventId([0xab; 32]));
+    };
     let answers = async |db: &TempDb| {
+        let current = lookup::current(db.store(), &address).await.unwrap();
         [
-            answer(db, &by_id(&old)).await,
-            answer(db, &by_address).await,
-            answer(db, &by_id(&new)).await,
-            answer(db, &unknown).await,
+            answer(db, &old.id).await,
+            answer(db, &current).await,
+            answer(db, &new.id).await,
+            answer(db, &EventId([0xab; 32])).await,
         ]
     };
-    let whole = ["by id", "by address", "by id", "not found"];
+    let whole = ["found", "found", "found", "not found"];
     canon_loader(&a).await;
     assert_eq!(answers(&a).await, whole);
 
@@ -1296,7 +1291,7 @@ async fn a_target_that_goes_away_ends_the_restore() {
     let golden = include_str!("../../../core/tests/problems.jsonl").lines();
     let mut golden = golden.map(|line| serde_json::from_str::<Value>(line).unwrap());
     let golden = golden
-        .find(|p| p["type"] == "/docs/problems#restore-failed")
+        .find(|p| p["type"] == "/guide#restore-failed")
         .unwrap();
     let of_golden = |text: &str| text.replace(&backup.id, "2027-05-16T0911Z");
     assert_eq!(golden["detail"], of_golden(detail));

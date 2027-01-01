@@ -968,8 +968,8 @@ fn scanners_find_planted_violations() {
         "// parse(data) is named only in a comment.\nfuzz_target!(|data: &[u8]| {});\n",
     );
     write(
-        "crates/bigbrotr/src/event.rs",
-        "let doc = lookup::event(store, &id).await;\n",
+        "crates/bigbrotr/src/checked.rs",
+        "let doc = lookup::checks(store, &url).await;\n",
     );
     write(
         "crates/store/src/held.rs",
@@ -1018,7 +1018,10 @@ fn scanners_find_planted_violations() {
             "crates/serve/src/age.rs:3: \"WHERE day = today()\"",
         ]
     );
-    assert_eq!(lookups, ["crates/bigbrotr/src/event.rs:1: lookup::event"]);
+    assert_eq!(
+        lookups,
+        ["crates/bigbrotr/src/checked.rs:1: lookup::checks"]
+    );
     assert_eq!(io, vec!["crates/core/src/load.rs:1: std::fs".to_owned()]);
     assert_eq!(
         insert_day,

@@ -148,7 +148,7 @@ A name of this section is the name that a surface takes. Where a built document,
 
 | Term | Means exactly | Field or document | Label | CLI | Where | Rejected |
 |---|---|---|---|---|---|---|
-| event | A signed Nostr event (NIP-01). Its id is the sha256 of its fields; two events with the same id are the same event. | `event` (the signed object, always alone under this key), `bigbrotr.event/1` | "event" | `event <ref>` | all | "message", "post", "note" for every kind |
+| event | A signed Nostr event (NIP-01). Its id is the sha256 of its fields; two events with the same id are the same event. | `event` (the signed object, always alone under this key) | "event" | `event ID` | all | "message", "post", "note" for every kind |
 | event id | the 32-byte id | `id` (lower-case hex) | "id" | `id` | all | "hash" |
 | body | The stored fields of an event, as its storage level allows. One per id. | the stored fields of `event` | — | — | S D | "copy", "payload" |
 | coordinate | the name of a replaceable or addressable event: `kind:pubkey:d` | `coordinates` (filter); input `naddr1…` | "coordinate 30023:52f2…:attic-log" | `event <ref>`; the line `coordinate` | A C W | `addresses`, "address" (a network address has the word) |
@@ -157,7 +157,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | kind | the kind number of an event | `kind`; `kinds` (a list) | "kind 1" | `--kinds 1,6,7` | all | `--kind` for a list |
 | kind class | `regular`, `replaceable`, `addressable` or `ephemeral`, as NIP-01 defines by kind number. Ephemeral kinds are `skip` unless a rule names them by number; then they are collected live only. | `class` in `config check` | the word | `config check --kinds` | C | "type" |
 | family (of kinds) | the group of a kind in the kind registry ([statistics.md](statistics.md)) | `family` | the family name | `--family` | A W | "category", "type" |
-| kind registry | the shipped list that names each kind, its NIP and its family ([data.md#kind-registry](data.md#kind-registry)) | `bigbrotr.kinds/1` (`GET /v1/kinds`); `bb.kind_day` | "Kinds" | `kinds` | A C W S | "kind table", "catalogue" |
+| kind registry | the shipped list that names each kind, its NIP and its family ([data.md#kind-registry](data.md#kind-registry)) | the place `/kinds`; `bb.kind_day` | "Kinds" | `kinds` | A C W S | "kind table", "catalogue" |
 | note · reply | an event of kind 1 · a note that replies (the test of [statistics.md#author-counts](statistics.md#author-counts)): `replies` is a part of `notes` | `notes`, `replies` (`counts`) | "note", "reply" | — | A W | "post" (a client word; the NIP-85 tag keeps `post_cnt`) |
 | storage level | How much of a kind is stored: `full` (everything), `lean` (no content; tags and signature stay), `meta` (id, author, kind, time, the tags `d` and `expiration`), `skip` (not stored). In the schema `meta = 10`, `lean = 20`, `full = 30`. The same names answer the `init` store question. | `level` | "kept", "kept without content", "not kept", with the word beside it | `level` | all | "tier", "mode"; "truncated", "redacted" (they state intent) |
 | encrypted kinds | The kinds whose content is ciphertext by their NIP (4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234). The left side `encrypted` in `[collect.kinds]`, default `lean` ([config.md#encrypted](config.md#encrypted)). A storage group only: it decides what is stored, never what a session can prove, and it may grow with a release. | `[collect.kinds] encrypted` | "encrypted kind" | `init --store` | F W D | "private", "DM" |
@@ -248,7 +248,7 @@ A name of this section is the name that a surface takes. Where a built document,
 
 | Term | Means exactly | Field or document | Label | CLI | Where | Rejected |
 |---|---|---|---|---|---|---|
-| presence | the answer to "did relay R have event E at instant T": one of four words | `presence`; `bigbrotr.event_relays/1`; `bb.presence(relay, id, at)`, `bb.presence_of(id, at)` | the four words | head `presence`; `--presence` | all | `state`; "seen" as a field |
+| presence | the answer to "did relay R have event E at instant T": one of four words | `presence`; `bb.presence(relay, id, at)`, `bb.presence_of(id, at)` | the four words | head `presence`; `--presence` | all | `state`; "seen" as a field |
 | served | the relay sent the event (`live`, `req` or `import`), and no removal of it there is in force ([data.md#presence](data.md#presence)) | `served` | "served by" | "served on 4" | all | "has it", "holding it now" (a sighting does not say that the relay still has it) |
 | announced | the relay listed the id in a NIP-77 set and never sent it | `announced` | "announced by" | "announced on 1" | all | "advertised", "claimed" |
 | absent | a closed session covered the event's time without it, or it is gone; always with its proof | `absent`, `absent_as_of_ms`, `proof` | "absent at the last check on" | head `PRESENCE` `absent` | all | "missing", "not found on", "does not have it" |
@@ -341,7 +341,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | cost | what one answer took: the rows that ClickHouse read for it and the time of its reads | `cost {rows, ms}` | — | `-v` | A C | "budget" (the limit), "price" |
 | budget | the read limit of one request: rows, time, memory | `budget {max_rows_to_read, max_time_ms}` | "over the budget of one request" | exit 2 | A C W | "quota" (per minute), "timeout" |
 | quota | the rows that a token or an address may read in a minute | the third field of a token; the RateLimit headers | "rate limit" | `token new --rows-per-minute` | A C | "budget", "throttle" |
-| missing word | the known cause of a `null`: `not_collected`, `not_audited`, `not_tested`, `not_measured`, `not_yet`, `failed`, `not_kept_per_insert_day`, `over_budget`, `not_read`, `no_login`, `restricted_kind`, `not_scanned` | `missing.<path>` | its label ("not counted yet"), the one list of [web.md#states](web.md#states) | the same | A C W | a sentence as a value; a page that works the case out |
+| missing word | the known cause of a `null`: `not_collected`, `not_audited`, `not_tested`, `not_measured`, `not_yet`, `failed`, `not_kept_per_insert_day`, `over_budget`, `not_read`, `no_login`, `restricted_kind` | `missing.<path>` | its label ("not counted yet"), the one list of [web.md#states](web.md#states) | the same | A C W | a sentence as a value; a page that works the case out |
 | links | paths to the documents that a client would else build by hand | `links {self, …}` | "JSON" | — | A W | "hrefs", `_links` |
 | problem | an error, as one document with a stable type | `bigbrotr.problem/1`; `type`, `title`, `status`, `detail`, `fix`, `request_id` | the title, then the ways forward | `error:` on stderr; the exit code | A C W | "error" as the document name, "exception" |
 | fix | the commands or steps to go on, the most likely first | `fix[]` | after `fix:`, on its own line | the same | A C W L | "hint", "suggestion", "remediation" |
@@ -441,13 +441,13 @@ client accepts a value that it does not know.
 | refusal words | `refused.words` | `paused`, `refuses`, `refuses_daily`, `bot_protection` | yes |
 | candidate | — | `waiting`, `expired` | no |
 | outbox reason | `relay_list[].reason` | `not_declared_for_writes`, `not_collected`, `no_events`, `removed`, `not_covered`, `below_retention`, `not_yet`, `over_budget` | yes |
-| missing word | `missing.<path>` | `not_collected`, `not_audited`, `not_tested`, `not_measured`, `not_yet`, `failed`, `not_kept_per_insert_day`, `over_budget`, `not_read`, `no_login`, `restricted_kind`, `not_scanned` | yes |
+| missing word | `missing.<path>` | `not_collected`, `not_audited`, `not_tested`, `not_measured`, `not_yet`, `failed`, `not_kept_per_insert_day`, `over_budget`, `not_read`, `no_login`, `restricted_kind` | yes |
 | statistics theme | `theme` of `bigbrotr.stats/1` | the list of themes of [web.md#stats-index](web.md#stats-index), its one home | yes |
 | route access | `access` of a route in `bigbrotr.index/1` | `public`, `ops` | no |
 | period | `params.period` | `day`, `week`, `month` | no |
-| storage level of a kind | `level` of `bigbrotr.kinds/1` | `full`, `lean`, `meta`, `skip` | no |
+| storage level of a kind | `level` of an event | `full`, `lean`, `meta`, `skip` | no |
 | mark of a kind | `marks` | `encrypted`, `restricted`, `text`, `one_time_key` | yes |
-| kind class | `class` of `bigbrotr.kinds/1` | `regular`, `replaceable`, `addressable`, `ephemeral` | no |
+| kind class | `class` | `regular`, `replaceable`, `addressable`, `ephemeral` | no |
 | kind family | `family` | the list of families of [data.md#kind-registry](data.md#kind-registry), its one home | yes |
 | key of an item | `by` of `events` and `author-volume`, `params.by` | `kind`, `nip`, `family`, `all` | yes |
 | fact of the census | `params.by` of `relay-census` | `all`, `state`, `health`, `network`, `source`, `country`, `asn`, `cdn`, `ipv6`, `software`, `version`, `nip_declared`, `nip_tested`, `requires`, `retention_declared`, `read`, `write`, `tls_verify`, `tls_issuer`, `operator` | yes |
@@ -472,5 +472,5 @@ client accepts a value that it does not know.
 | rank state | `rank_state`, `surfaces.rank` | `ready`, `no_seeds`, `unknown`, `no_converged_run`, `failed`, `over_memory_bound`, `computed_anew`, `not_in_graph` | yes |
 | export format | `--format` | `parquet`, `jsonl`; `csv` for one list or one statistic | yes |
 | view family | `bb.help.family` | `lookup`, `statistics`, `scan` | no |
-| problem type | `type` | the list of `api.md#errors`, kebab-case, after `/docs/problems#` | yes |
+| problem type | `type` | the list of `api.md#errors`, kebab-case, after `/guide#` | yes |
 | exit code | — | `0`, `1`, `2`, `3`, `4`, `130` | no |

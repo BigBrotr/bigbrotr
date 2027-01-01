@@ -461,6 +461,28 @@ pub(crate) async fn event(db: &TempDb, e: &Ev) {
     .await;
 }
 
+/// `e` came here in the batch that ended at `batch`, in ms.
+pub(crate) async fn came(db: &TempDb, e: &Ev, batch: i64) {
+    ch(
+        db,
+        &format!(
+            "INSERT INTO by_arrival SELECT {batch}, substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4) \
+             FROM events WHERE id = unhex('{}')",
+            e.id
+        ),
+    )
+    .await;
+    pg(
+        db,
+        &format!(
+            "INSERT INTO batch VALUES ({batch}, 'live', {}, {}, 0, 0)",
+            ts(batch),
+            batch.div_euclid(DAY)
+        ),
+    )
+    .await;
+}
+
 /// `e` appeared on `relay` at `noticed`, live.
 pub(crate) async fn change(db: &TempDb, e: &Ev, relay: u32, noticed: i64) {
     ch(

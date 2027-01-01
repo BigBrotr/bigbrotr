@@ -495,21 +495,13 @@ async fn errors_of_the_router() {
     );
     assert_eq!(get(addr, "/v1/probe/number/7").await.ok()["n"], json!(7));
     for (target, status, kind) in [
-        ("/v1/probe/name/%FF", 404, "/docs/problems#not-found"),
-        ("/v1/probe/number/%FF", 404, "/docs/problems#not-found"),
-        ("/v1/probe/number/abc", 404, "/docs/problems#not-found"),
-        (
-            "/v1/probe/number/4294967296",
-            404,
-            "/docs/problems#not-found",
-        ),
-        ("/v1/probe/nothing", 404, "/docs/problems#not-found"),
-        (
-            "/v1/relays/wss/EXAMPLE.com",
-            404,
-            "/docs/problems#not-found",
-        ),
-        ("/v1/probe/fault", 500, "/docs/problems#internal"),
+        ("/v1/probe/name/%FF", 404, "/guide#not-found"),
+        ("/v1/probe/number/%FF", 404, "/guide#not-found"),
+        ("/v1/probe/number/abc", 404, "/guide#not-found"),
+        ("/v1/probe/number/4294967296", 404, "/guide#not-found"),
+        ("/v1/probe/nothing", 404, "/guide#not-found"),
+        ("/v1/relays/wss/EXAMPLE.com", 404, "/guide#not-found"),
+        ("/v1/probe/fault", 500, "/guide#internal"),
         ("/v1/probe/conflict", 409, "about:blank"),
     ] {
         let answer = get(addr, target).await;

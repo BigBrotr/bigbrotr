@@ -1,9 +1,14 @@
 //! The places of `bigbrotr-pages` over HTTP: a page and its data are one answer.
 
+use std::sync::Arc;
+
+use bigbrotr_serve::http::{self, App};
+use bigbrotr_serve::place::{self, Asked, Form, Screen};
+use bigbrotr_serve::web;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
-use crate::common::{OPS, READ, asked, get};
+use crate::common::{OPS, READ, access, asked, get, installation, query, start};
 use crate::public::open;
 use crate::recorded::AUTHOR;
 use crate::story::{NOTE, SECRET, WRITTEN, id, story};
@@ -341,6 +346,116 @@ async fn a_stranger_sees_no_secret_path() {
     // a filter by the path finds nothing that tells it
     let found = get(addr, &format!("/v1/relays?name={SECRET}")).await.ok();
     assert_eq!(found["relays"]["total"], 0, "{found}");
+}
+
+/// `json` without what each answer has of its own moment.
+fn lasting(json: &str) -> Value {
+    fn walk(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                fields
+                    .retain(|name, _| !["as_of", "as_of_ms", "behind_ms"].contains(&name.as_str()));
+                fields.values_mut().for_each(walk);
+            }
+            Value::Array(rows) => rows.iter_mut().for_each(walk),
+            // a share of the time until now moves with each answer
+            Value::Number(n) if n.is_f64() => {
+                let n = n.as_f64().unwrap();
+                *value = json!((n * 1_000.0).round() / 1_000.0);
+            }
+            _ => {}
+        }
+    }
+    let mut value = serde_json::from_str(json).unwrap();
+    walk(&mut value);
+    value
+}
+
+// Property: each place gives the terminal what `/v1` gives the operator: the whole answer, each list of a section, and the
+// same list as a file; each section prints, and none is an option that leads to nothing. Source of truth: the answers of
+// `/v1` on the record that `story` writes.
+#[tokio::test]
+async fn the_terminal_has_the_answers_of_the_api() {
+    let db: TempDb = story("mara", "text").await;
+    // without a row of collect the installation answers only in its first two minutes
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO governor (id, at, history, history_since, live, bulk, guard, rejected, disk_free, stages) \
+             VALUES (1, now(), 'goes', now(), 'reading', 'may_start', 'none', 0, 900000000000, \
+               '{\"store\": {\"volume_bytes\": 1000000000000, \"tables_bytes\": 1000000, \"disk_free_min_bytes\": 50000000000}}')",
+        )
+        .await
+        .unwrap();
+    let about = installation(&db.postgres_url()).await;
+    let app = App::private(access(), query(&db, &db.reader().await).await, about);
+    let app = Arc::new(app);
+    let addr = start(Arc::clone(&app), http::api(), web::pages()).await;
+    let screen = Screen {
+        width: 80,
+        color: false,
+        ascii: false,
+        all: false,
+    };
+    for known in place::all() {
+        let names = known.names.iter().map(|(name, _)| match *name {
+            "id" => id(NOTE),
+            "kind" => "1".to_owned(),
+            "key" => AUTHOR.to_owned(),
+            "name" if known.address.starts_with("/tag") => "t".to_owned(),
+            "name" => "events".to_owned(),
+            "value" => "nostr".to_owned(),
+            _ => "r1.example".to_owned(),
+        });
+        let names: Vec<String> = names.collect();
+        let address = known.address.split('/').scan(names.iter(), |names, part| {
+            Some(if part.starts_with('{') {
+                names.next()?.as_str()
+            } else {
+                part
+            })
+        });
+        let address = format!("/v1{}", address.collect::<Vec<_>>().join("/"));
+        let ask = async |section, form| {
+            let question = Asked {
+                names: names.clone(),
+                parameters: Vec::new(),
+                filter: None,
+                section,
+                form,
+                origin: Some("http://serve".to_owned()),
+            };
+            known.ask(&app, &question).await.map(|said| said.text)
+        };
+        let whole = asked(addr, &address, OPS).await;
+        assert_eq!(whole.status, 200, "{address}");
+        let said = ask(None, Form::Json).await.unwrap();
+        assert_eq!(lasting(&said), lasting(whole.text()), "{address}");
+        assert!(!ask(None, Form::Screen(screen)).await.unwrap().is_empty());
+        for (section, list) in known.sections {
+            let of = Some((*section, *list));
+            let what = format!("{address} --{section}");
+            if *section != "signed" {
+                match ask(of, Form::Screen(screen)).await {
+                    Ok(text) => assert!(!text.is_empty(), "{what}"),
+                    // a section that this thing does not have
+                    Err(no) => assert_eq!(no.into_doc().status, 404, "{what}"),
+                }
+            }
+            if list.is_empty() {
+                continue;
+            }
+            let address = format!("{address}?list={list}");
+            let alone = asked(addr, &address, OPS).await;
+            let said = ask(of, Form::Json).await.unwrap();
+            assert_eq!(lasting(&said), lasting(alone.text()), "{what}");
+            let file = asked(addr, &format!("{address}&format=csv"), OPS).await;
+            assert_eq!(
+                ask(of, Form::Rows(',')).await.unwrap(),
+                file.text(),
+                "{what}"
+            );
+        }
+    }
 }
 
 // Property: the first page and its data say what the last night counted, of each month and of each kind, and no count of a

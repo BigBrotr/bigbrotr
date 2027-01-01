@@ -193,6 +193,28 @@ pub struct Token {
     pub last_used: Option<u64>,
 }
 
+/// The sections of its page, each with the list of the answer that stands in it.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("to-do", ""),
+    ("looks-at", ""),
+    ("work", ""),
+    ("backup", ""),
+    ("disk", ""),
+    ("machine", "machine"),
+    ("room", "room"),
+    ("errors", "errors"),
+    ("readers", ""),
+    ("tokens", "operator.tokens"),
+    ("settings", ""),
+    ("reading", "reading"),
+    ("found-by-day", "found_by_day"),
+    ("read-by-month", "read_by_month"),
+    ("no-data", "no_data"),
+    ("not-valid", "not_valid"),
+    ("relay", ""),
+    ("signs", ""),
+];
+
 pub fn page(i: &Installation) -> Page {
     let at = At {
         names: &i.names,

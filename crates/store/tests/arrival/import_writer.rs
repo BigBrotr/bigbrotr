@@ -5,14 +5,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::nip19::Input;
 use bigbrotr_core::{Access, Event, EventId, Kind, Level, Method, PubKey, RelayId};
 use bigbrotr_replay::fixtures::{keys, signed, synthetic};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback::Key;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::locator::Locator;
-use bigbrotr_store::lookup::{self};
+use bigbrotr_store::lookup;
 use bigbrotr_store::ops::doctor::{Day, closed_days};
 use bigbrotr_store::ops::prune::{self, Action, History, KindList, Month, Poorer};
 use bigbrotr_store::ops::{Hooks, LOCATORS, rebuild};
@@ -1252,7 +1251,6 @@ async fn cut_block_gets_its_locators() {
     run.finish().await.unwrap();
     let whole = locators(&db).await;
 
-    let new = Input::Hex(events[1].id);
     let cuts = std::iter::once(&LOCATORS[..]);
     for refused in cuts.chain(LOCATORS.each_ref().map(std::slice::from_ref)) {
         let (db, role, relay) = start().await;
@@ -1282,7 +1280,7 @@ async fn cut_block_gets_its_locators() {
         assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
         assert_eq!(open_rows(&db).await, []);
         assert_eq!(locators(&db).await, whole);
-        let found = lookup::event(db.store(), &new, None, SEAL_MS).await;
+        let found = lookup::find(db.store(), &events[1].id).await;
         assert!(found.is_ok(), "{:?}", found.err());
         assert_eq!(broken(&db).await, []);
     }

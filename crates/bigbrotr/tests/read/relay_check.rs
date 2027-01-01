@@ -399,7 +399,7 @@ async fn a_relay_that_refused_is_not_asked_again() {
         "{doc}"
     );
     let why = &doc["no_class"];
-    assert_eq!(why["type"], "/docs/problems#relay-refused", "{doc}");
+    assert_eq!(why["type"], "/guide#relay-refused", "{doc}");
     let detail = why["detail"].as_str().unwrap();
     assert!(detail.contains("CLOSED rate-limited"), "{detail}");
 }
@@ -488,7 +488,7 @@ async fn checks_without_room_for_the_class() {
     let why = &doc["no_class"];
     assert_eq!(
         (&doc["class"], &why["type"]),
-        (&Value::Null, &json!("/docs/problems#probe-limit")),
+        (&Value::Null, &json!("/guide#probe-limit")),
         "{doc}"
     );
     let detail = why["detail"].as_str().unwrap();
@@ -622,7 +622,7 @@ async fn no_write_while_collect_uses() {
     }
     let dials = net.counters(0).upgrades.len();
     let problem = check("7", &broken, 2).await;
-    assert_eq!(problem["type"], "/docs/problems#config", "{problem}");
+    assert_eq!(problem["type"], "/guide#config", "{problem}");
     assert_eq!(net.counters(0).upgrades.len(), dials);
     rested().await;
     let set = listed.clone();
@@ -734,17 +734,14 @@ async fn counts() -> [Counts; 3] {
         "{doc}"
     );
     let doc = check("2", &envs[1], 1).await;
-    assert_eq!(doc["type"], "/docs/problems#host-paused", "{doc}");
+    assert_eq!(doc["type"], "/guide#host-paused", "{doc}");
     let doc = check("3", &envs[2], 1).await;
     assert_eq!(
         (&doc["ok"], &doc["steps"]),
         (&json!(false), &json!([])),
         "{doc}"
     );
-    assert_eq!(
-        doc["no_class"]["type"], "/docs/problems#relay-refused",
-        "{doc}"
-    );
+    assert_eq!(doc["no_class"]["type"], "/guide#relay-refused", "{doc}");
     [
         counts(1, &served).await,
         counts(2, &limited).await,

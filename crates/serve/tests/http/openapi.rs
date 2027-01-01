@@ -161,10 +161,7 @@ fn operations_are_complete() {
             }
         }
         for every in ["invalid-filter", "token-required", "internal"] {
-            assert!(
-                types.contains(&format!("/docs/problems#{every}")),
-                "{at}: {every}"
-            );
+            assert!(types.contains(&format!("/guide#{every}")), "{at}: {every}");
         }
 
         let is_public = marks[path] == RouteAccess::Public;
@@ -174,11 +171,7 @@ fn operations_are_complete() {
             json!([{"bearer": ["ops"]}])
         };
         assert_eq!(operation["security"], want, "{at}");
-        assert_eq!(
-            types.contains("/docs/problems#token-scope"),
-            !is_public,
-            "{at}"
-        );
+        assert_eq!(types.contains("/guide#token-scope"), !is_public, "{at}");
     }
 }
 

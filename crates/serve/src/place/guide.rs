@@ -7,7 +7,7 @@ use bigbrotr_pages::relay::HowWeRead;
 use bigbrotr_pages::{data, guide};
 use bigbrotr_query::{CHECK_LIVE_MS, Publication};
 
-use super::{By, Served};
+use super::{By, Section, Served};
 use crate::http::Problem;
 use crate::http::params::Params;
 
@@ -38,6 +38,7 @@ impl Served for Guide {
     const SAYS: &'static str = "What the guide says of this installation: its relay, what it signs, and how it reads a relay";
     const EXAMPLE: &'static str = include_str!("../../tests/data/guide.json");
     const NAMES: &'static [(&'static str, &'static str)] = &[];
+    const SECTIONS: &'static [Section] = guide::SECTIONS;
     type Asked = ();
     type Answer = guide::Guide;
 
@@ -84,6 +85,7 @@ impl Served for Data {
     const SAYS: &'static str = "How to take the data: the API, the tables of SQL and the files";
     const EXAMPLE: &'static str = include_str!("../../tests/data/data.json");
     const NAMES: &'static [(&'static str, &'static str)] = &[];
+    const SECTIONS: &'static [Section] = data::SECTIONS;
     type Asked = ();
     type Answer = data::Data;
 

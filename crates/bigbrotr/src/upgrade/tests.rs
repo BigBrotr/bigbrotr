@@ -471,7 +471,7 @@ async fn folder_that_cannot_be_written() {
     let to = To::Release(version("1.5.0"));
     let says = |failure: &Failure| {
         assert_eq!(failure.class, Class::Usage, "{failure:?}");
-        assert_eq!(failure.problem.kind, "/docs/problems#config");
+        assert_eq!(failure.problem.kind, "/guide#config");
         assert_eq!(
             failure.problem.title,
             "the install folder cannot be written"
@@ -517,7 +517,7 @@ async fn folder_that_cannot_be_written() {
     let fault = place(&folder.here(), &planned.old, &planned.new, "again").unwrap_err();
     std::fs::remove_dir(folder.0.join(".compose.yaml.1.4.0.new")).unwrap();
     assert_eq!(fault.class, Class::Runtime, "{fault:?}");
-    assert_eq!(fault.problem.kind, "/docs/problems#internal");
+    assert_eq!(fault.problem.kind, "/guide#internal");
     assert_eq!(folder.files(), files(&[(COMPOSE, OLD)]));
 }
 

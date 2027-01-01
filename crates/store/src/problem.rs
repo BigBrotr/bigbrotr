@@ -1111,7 +1111,7 @@ mod errors {
         ];
         for (e, (kind, status, exit), title, detail, fix) in rows {
             let p = e.problem();
-            assert_eq!(p.kind, format!("/docs/problems#{kind}"), "{e:?}");
+            assert_eq!(p.kind, format!("/guide#{kind}"), "{e:?}");
             assert_eq!((p.status, e.exit_code()), (status, exit), "{e:?}");
             assert_eq!(p.title, title, "{e:?}");
             assert_eq!(
@@ -1184,7 +1184,7 @@ mod errors {
             ),
         ] {
             let p = e.problem();
-            assert_eq!(p.kind, format!("/docs/problems#{kind}"), "{e}");
+            assert_eq!(p.kind, format!("/guide#{kind}"), "{e}");
             assert!(p.title.starts_with(title), "{p:?}");
             assert_eq!(
                 (e.exit_code(), p.fix.as_slice()),

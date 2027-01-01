@@ -3,7 +3,7 @@
 //! gives a secret relay path to an `ops` token alone. To take it is to enter the queue of the class of the caller, under
 //! its quotas (`share`).
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -252,29 +252,45 @@ impl App {
         caller.ok_or_else(Problem::token_required)
     }
 
+    /// The operator at the terminal of the installation, with no token.
+    pub(crate) fn operator(&self) -> Caller {
+        let holder = Holder {
+            name: String::new(),
+            scope: Scope::Ops,
+            rows_per_minute: None,
+        };
+        self.caller_with(holder, IpAddr::V4(Ipv4Addr::LOCALHOST))
+    }
+
     /// The one rule of who asks: a token reads as `reader`, nobody as `reader_public` in `public` mode alone.
     fn caller_of(&self, holder: Option<Holder>, site: IpAddr) -> Option<Caller> {
-        let public = self.is_public();
-        let visit = Arc::new(Visit {
+        match holder {
+            Some(holder) => Some(self.caller_with(holder, site)),
+            None => Some(Caller {
+                holder: None,
+                query: Arc::clone(self.anonymous.as_ref()?),
+                reader: Reader::Visitor,
+                visit: self.visit(false, site),
+            }),
+        }
+    }
+
+    fn caller_with(&self, holder: Holder, site: IpAddr) -> Caller {
+        let (public, ops) = (self.is_public(), holder.scope == Scope::Ops);
+        Caller {
+            holder: Some(holder),
+            query: Arc::clone(if ops { &self.ops } else { &self.read }),
+            reader: Reader::Token { public, ops },
+            visit: self.visit(true, site),
+        }
+    }
+
+    fn visit(&self, has_token: bool, site: IpAddr) -> Arc<Visit> {
+        Arc::new(Visit {
             shares: Arc::clone(&self.shares),
             site,
-            rows: RowCount::new(budget(holder.is_some()).max_rows_to_read),
+            rows: RowCount::new(budget(has_token).max_rows_to_read),
             pass: Mutex::default(),
-        });
-        let (query, reader) = match (&holder, &self.anonymous) {
-            (Some(holder), _) => {
-                let ops = holder.scope == Scope::Ops;
-                let query = if ops { &self.ops } else { &self.read };
-                (query, Reader::Token { public, ops })
-            }
-            (None, Some(query)) => (query, Reader::Visitor),
-            (None, None) => return None,
-        };
-        Some(Caller {
-            query: Arc::clone(query),
-            holder,
-            reader,
-            visit,
         })
     }
 

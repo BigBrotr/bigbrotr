@@ -702,6 +702,17 @@ pub(crate) fn states() -> Vec<super::Made> {
                 ..self::search()
             },
         ),
+        search(
+            "search-kind",
+            Search {
+                kinds: Some(Counts::first(
+                    vec![EVENTS],
+                    vec![(Thing::Kind(10_002), vec![1_204_551.into()])],
+                    1,
+                )),
+                ..search_nothing("relay list", None, false)
+            },
+        ),
         search("search-empty", search_nothing("", None, false)),
         made("compare", &compare(), compare::page),
         made("compare-none", &compare_nothing(), compare::page),

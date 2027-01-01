@@ -472,7 +472,9 @@ mod tests {
             crate::cli::Cli::try_parse_from(line.split_whitespace())
         };
         let window = |flags: &str| match parsed(flags).unwrap().command {
-            crate::cli::Command::Relay(crate::cli::RelayCmd::Sync(args)) => {
+            crate::cli::Command::Relay(crate::places::RelayArgs::Command(
+                crate::cli::RelayCmd::Sync(args),
+            )) => {
                 let (since, until) = args.window().unwrap();
                 (since.first(), until.last())
             }

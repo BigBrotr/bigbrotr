@@ -342,6 +342,16 @@ fn by_word<S: Serializer>(all: &[(&'static str, Stands)], out: S) -> Result<S::O
     out.collect_map(all.iter().copied())
 }
 
+/// The sections of its page, each with the list of the answer that stands in it.
+pub const SECTIONS_OF_ALL: &[(&str, &str)] = &[
+    ("events", "over_time"),
+    ("pubkeys", "over_time"),
+    ("copies", "over_time"),
+    ("relays", "over_time"),
+    ("hours", "hours"),
+    ("other-pages", ""),
+];
+
 pub fn all(s: &All) -> Page {
     let mut rows = vec![vec![Section::first(vec![s.asked.form(&[AS_OF])])]];
     for (group, id, name) in GROUPS {
@@ -481,6 +491,26 @@ impl Form {
         }
     }
 }
+
+/// The sections that the page of a statistic can have, each with its list: every statistic has some of them.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("over-time", "over_time"),
+    ("families", "blocks.families"),
+    ("nips", "blocks.nips"),
+    ("relays", "blocks.relays"),
+    ("by-kind", "blocks.by_kind"),
+    ("now", "blocks.now"),
+    ("errors", "blocks.errors"),
+    ("pairs", "blocks.pairs"),
+    ("largest", "blocks.largest"),
+    ("to-first", "blocks.to_first"),
+    ("first-relays", "blocks.first_relays"),
+    ("months", "blocks.months"),
+    ("amounts", "blocks.amounts"),
+    ("targets", "blocks.targets"),
+    ("services", "blocks.services"),
+    ("events", "blocks.events"),
+];
 
 pub fn one(s: &One) -> Page {
     let at = At {

@@ -47,6 +47,14 @@ pub struct DataTable {
 const SQL: &str = r#"bigbrotr sql "SELECT * FROM bb.help"
 bigbrotr sql "SELECT kind, count() FROM bb.events GROUP BY kind" --dry-run"#;
 
+/// The sections of its page, each with the list of the answer that stands in it.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("api", ""),
+    ("files", "files"),
+    ("tables", "tables"),
+    ("cite", ""),
+];
+
 pub fn page(d: &Data) -> Page {
     let limits = [
         d.rows_a_minute
@@ -78,9 +86,9 @@ pub fn page(d: &Data) -> Page {
          curl '{a}/v1/kind/1?list=over_time&format=csv'\n\
          curl {a}/v1/statistic/copies-per-event\n\
          # with the relays of each event\n\
-         curl '{a}/v1/events?kinds=1&with=relays&format=csv'\n\
+         curl '{a}/v1/events?kind=1&with=relays&list=events&format=csv'\n\
          # only new events: each answer has the cursor for the next question\n\
-         curl '{a}/v1/events?after=CURSOR'\n\
+         curl '{a}/v1/events?order=arrival&after=CURSOR'\n\
          # a filter as relays take it (NIP-01)\n\
          curl {a}/v1/events --json '{{\"kinds\":[1],\"#t\":[\"ferry\"],\"limit\":50}}'"
     );

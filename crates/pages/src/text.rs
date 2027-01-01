@@ -20,11 +20,28 @@ const FIELD_ROWS: usize = 4;
 const FIELD: usize = 72;
 const GAP: usize = 2;
 
+/// The rows of the section `id` of `page` without their heads: they go on under those that were printed before.
+pub fn rows(page: &Page, screen: &Screen, id: &str) -> String {
+    let mut out = Out {
+        screen,
+        text: String::new(),
+        heads: false,
+    };
+    let sections = page.sections().filter(|section| section.id == id);
+    for part in sections.flat_map(|section| &section.parts) {
+        if let Part::Table(table) = part {
+            out.table(table);
+        }
+    }
+    out.text
+}
+
 /// The screen of `page`, or its section `only`; `None` when the page has no such section.
 pub fn page(page: &Page, screen: &Screen, only: Option<&str>) -> Option<String> {
     let mut out = Out {
         screen,
         text: String::new(),
+        heads: true,
     };
     out.flow(vec![], out.line(&page.title, Paint::Accent));
     let about = out.line(&page.about, Paint::Muted);
@@ -66,6 +83,8 @@ pub fn page(page: &Page, screen: &Screen, only: Option<&str>) -> Option<String> 
 struct Out<'s> {
     screen: &'s Screen,
     text: String,
+    /// Whether a table has the names of its columns.
+    heads: bool,
 }
 
 impl Out<'_> {
@@ -200,6 +219,7 @@ impl Out<'_> {
         let mut whole_text = Out {
             screen: self.screen,
             text: String::new(),
+            heads: self.heads,
         };
         // so many characters fill more lines than are shown
         let most = if self.screen.all {
@@ -310,8 +330,11 @@ impl Out<'_> {
                 .map(|cell| self.cell(cell))
         };
         let heads = |i: usize, column: &Column| {
-            self.screen
-                .piece(&head(column, table.time(i)), Paint::Muted)
+            let head = match self.heads {
+                true => head(column, table.time(i)),
+                false => String::new(),
+            };
+            self.screen.piece(&head, Paint::Muted)
         };
         let indexed = table.columns.iter().enumerate();
         let mut columns: Vec<Shown> = indexed

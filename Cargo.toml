@@ -33,7 +33,8 @@ blake3 = "=1.8.9"
 bytes = "=1.12.2"
 # The checksum of each file of a backup, CityHash 1.0.2 (DECISIONS.md, "Checksums of a backup").
 cityhash-rs = "=1.0.1"
-clap = { version = "=4.6.10", features = ["derive", "env"] }  # env: BIGBROTR_CONFIG (docs/spec/cli.md)
+# env: BIGBROTR_CONFIG (docs/spec/cli.md); string: the options of a place, which its `Served` names
+clap = { version = "=4.6.10", features = ["derive", "env", "string"] }
 # The completion scripts from the command tree (DECISIONS.md, "Shell completions").
 clap_complete = "=4.6.12"
 # Plain HTTP on the internal network of the host: no TLS, no compression.

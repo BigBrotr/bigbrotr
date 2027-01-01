@@ -4,7 +4,7 @@ use bigbrotr_pages::page::Page;
 use bigbrotr_pages::search;
 use bigbrotr_pages::to::To;
 
-use super::{By, Served};
+use super::{By, Section, Served};
 use crate::http::Problem;
 use crate::http::params::Params;
 
@@ -19,6 +19,8 @@ impl Served for Search {
     const SAYS: &'static str = "What some words name: an event, a pubkey, a relay, a kind, a tag, or the names that have them";
     const EXAMPLE: &'static str = include_str!("../../tests/data/search.json");
     const NAMES: &'static [(&'static str, &'static str)] = &[];
+    const WORDS: &'static [&'static str] = &["q"];
+    const SECTIONS: &'static [Section] = search::SECTIONS;
     type Asked = String;
     type Answer = search::Search;
 

@@ -9,12 +9,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ArrivedFirst, CheckStatus, Cost, DeclaredBy, DmWithoutAuth, GoneByCause, Health, HistoryReach,
-    Links, Missing, Network, RelayAccess, RelayKeeps, RelayState, RelayWrites, SelfLink,
+    ArrivedFirst, CheckStatus, Cost, DeclaredBy, DmWithoutAuth, Health, HistoryReach, Links,
+    Missing, Network, RelayAccess, RelayKeeps, RelayState, RelayWrites, SelfLink,
     every_key_required, present,
 };
 use crate::Access;
-use crate::num::float;
 use crate::reading::LooksAt;
 use crate::relay_state::{CheckReason, Failing, NotAsked, Words};
 
@@ -298,23 +297,6 @@ pub struct Removals {
     pub audited: u64,
     /// `unexplained / audited`, the only share; null with `audited` 0, which the surfaces print "not asked again yet".
     pub unexplained_share: Option<f64>,
-}
-
-impl Removals {
-    /// The removals of `month`: the copies gone by cause, the `back` transitions and the ids audited, with
-    /// `unexplained_share` = `unexplained / audited`, null when `audited` is 0.
-    pub fn new(month: String, gone: &GoneByCause, back: u64, audited: u64) -> Removals {
-        Removals {
-            month,
-            superseded: gone.superseded,
-            deleted: gone.deleted,
-            expired: gone.expired,
-            unexplained: gone.unexplained,
-            back,
-            audited,
-            unexplained_share: (audited > 0).then(|| float(gone.unexplained) / float(audited)),
-        }
-    }
 }
 
 /// How far back the relay is read.

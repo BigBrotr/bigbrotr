@@ -8,13 +8,13 @@ mod groups;
 mod guide;
 mod installation;
 mod kinds;
+mod known;
 mod overview;
 mod pubkey;
 mod relay;
 mod search;
 mod statistics;
 mod tag;
-mod waiting;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -23,10 +23,9 @@ use axum::body::Body;
 use axum::extract::{RawPathParams, State};
 use axum::http::{HeaderValue, Uri, header};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::get;
 use bigbrotr_core::doc::{Link, slug};
 use bigbrotr_core::url::HIDDEN_PATH;
-use bigbrotr_pages::filter::{Asked, Choice};
+use bigbrotr_pages::filter::{self, Choice};
 use bigbrotr_pages::lists::{self, JsonSchema};
 use bigbrotr_pages::page::Page;
 use bigbrotr_query::{Budget, Query};
@@ -36,6 +35,9 @@ use serde_json::Value;
 use crate::http::params::{self, Params};
 use crate::http::{App, Caller, Document, Pages, Problem, Routes};
 use crate::web::{Context, Html};
+
+pub use bigbrotr_pages::text::Screen;
+pub use known::{Asked, Form, Known, Said, Section};
 
 /// The most rows of a list in one answer.
 const MOST: u16 = 500;
@@ -73,8 +75,15 @@ pub(crate) trait Served: 'static {
     const EXAMPLE: &'static str;
     /// What each name in the address is.
     const NAMES: &'static [(&'static str, &'static str)];
+    /// The sections of its page that the terminal prints alone.
+    const SECTIONS: &'static [Section] = &[];
+    /// The parameters that a whole filter of NIP-01 stands for, in a list of events; with `order=arrival` that list can be
+    /// followed.
+    const OF_A_FILTER: &'static [&'static str] = &[];
     /// What a reader can choose in its form.
     const CHOICES: &'static [Choice] = &[];
+    /// The choices that a command takes as words, in this order: `compare nos.lol relay.example`.
+    const WORDS: &'static [&'static str] = &[];
     type Asked: Send + Sync;
     type Answer: Serialize + JsonSchema + Send + Sync;
 
@@ -104,57 +113,48 @@ pub(crate) trait Served: 'static {
     }
 }
 
+/// Every place that answers.
+pub fn all() -> Vec<Known> {
+    vec![
+        Known::of::<overview::Overview>(),
+        Known::of::<overview::Changes>(),
+        Known::of::<event::Event>(),
+        Known::of::<event::Copies>(),
+        Known::of::<events::Events>(),
+        Known::of::<relay::Relays>(),
+        Known::of::<relay::Relay>(),
+        Known::of::<pubkey::Pubkeys>(),
+        Known::of::<pubkey::Pubkey>(),
+        Known::of::<groups::Compare>(),
+        Known::of::<groups::Groups>(),
+        Known::of::<kinds::Kinds>(),
+        Known::of::<kinds::Kind>(),
+        Known::of::<tag::Tags>(),
+        Known::of::<tag::Tag>(),
+        Known::of::<tag::Value>(),
+        Known::of::<statistics::Statistics>(),
+        Known::of::<statistics::Statistic>(),
+        Known::of::<search::Search>(),
+        Known::of::<installation::Installation>(),
+        Known::of::<guide::Guide>(),
+        Known::of::<guide::Data>(),
+    ]
+}
+
 pub(crate) fn pages(pages: Pages) -> Pages {
-    let pages = page_of::<overview::Overview>(pages);
-    let pages = page_of::<overview::Changes>(pages);
-    let pages = page_of::<event::Event>(pages);
-    let pages = page_of::<event::Copies>(pages);
-    let pages = page_of::<events::Events>(pages);
-    let pages = page_of::<relay::Relays>(pages);
-    let pages = page_of::<search::Search>(pages);
-    let pages = page_of::<tag::Tags>(pages);
-    let pages = page_of::<tag::Tag>(pages);
-    let pages = page_of::<tag::Value>(pages);
-    let pages = page_of::<pubkey::Pubkeys>(pages);
-    let pages = page_of::<pubkey::Pubkey>(pages);
-    let pages = page_of::<installation::Installation>(pages);
-    let pages = page_of::<relay::Relay>(pages);
-    let pages = page_of::<groups::Compare>(pages);
-    let pages = page_of::<groups::Groups>(pages);
-    let pages = page_of::<kinds::Kinds>(pages);
-    let pages = page_of::<kinds::Kind>(pages);
-    let pages = page_of::<statistics::Statistics>(pages);
-    let pages = page_of::<statistics::Statistic>(pages);
-    let pages = page_of::<guide::Guide>(pages);
-    let pages = page_of::<guide::Data>(pages);
-    waiting::pages(pages)
+    all().iter().fold(pages, |pages, place| (place.page)(pages))
 }
 
 pub(crate) fn routes(routes: Routes) -> Routes {
-    let routes = routes
-        .place::<overview::Overview>()
-        .place::<overview::Changes>();
-    let routes = routes.place::<event::Event>().place::<event::Copies>();
-    let routes = routes.place::<events::Events>().asked_by_filter();
-    let routes = routes.place::<relay::Relays>().place::<relay::Relay>();
-    let routes = routes.place::<groups::Compare>().place::<groups::Groups>();
-    let routes = routes.place::<kinds::Kinds>().place::<kinds::Kind>();
-    let routes = routes
-        .place::<statistics::Statistics>()
-        .place::<statistics::Statistic>();
-    let routes = routes.place::<guide::Guide>().place::<guide::Data>();
-    let routes = routes.place::<tag::Tags>().place::<tag::Tag>();
-    let routes = routes.place::<tag::Value>().place::<search::Search>();
-    let routes = routes.place::<pubkey::Pubkeys>().place::<pubkey::Pubkey>();
-    routes.place::<installation::Installation>()
-}
-
-fn page_of<P: Served>(pages: Pages) -> Pages {
-    pages.public(P::PATH, get(page::<P>))
+    all()
+        .iter()
+        .fold(routes, |routes, place| (place.data)(routes))
+        .asked_by_filter()
 }
 
 /// What a parameter of the place `P` does: a word that is the same at each place, or a choice of its form.
 pub(crate) fn says<P: Served>(parameter: &str) -> String {
+    let choice = P::CHOICES.iter().find(|choice| choice.name == parameter);
     let says = match parameter {
         "after" => "The `next` of a list: the rows behind the ones of that answer.",
         "as_of" => "The numbers as they were at the end of this day, as 2026-11-30.",
@@ -172,14 +172,14 @@ pub(crate) fn says<P: Served>(parameter: &str) -> String {
         "order" => {
             "The order of the list. Of events: `newest`, the start value, or `arrival`, as they came here."
         }
-        "relay" => "Only what this relay had.",
         "search" => "The words that the text has; \"two words\" for a phrase.",
         "since" => "Written since: Unix seconds, a day, a month, a time, or a span as 24h.",
-        "state" => "The relays with this state alone.",
-        _ => {
-            let choice = P::CHOICES.iter().find(|choice| choice.name == parameter);
-            return choice.map(Choice::says).unwrap_or_default();
+        _ if choice.is_some() => return choice.map(Choice::says).unwrap_or_default(),
+        "relay" => "This relay alone, whatever its state: `nos.lol`.",
+        "state" => {
+            "The relays with this state alone: found, id_only, older_version, no_longer_found, not_found, not_checked."
         }
+        _ => "",
     };
     says.to_owned()
 }
@@ -189,7 +189,7 @@ fn names(path: &RawPathParams) -> Vec<String> {
     path.iter().map(|(_, name)| name.to_owned()).collect()
 }
 
-async fn page<P: Served>(
+async fn answer_page<P: Served>(
     State(app): State<Arc<App>>,
     caller: Caller,
     context: Context,
@@ -225,26 +225,26 @@ fn list<P: Served>(p: &mut Params) -> Option<(String, Vec<String>)> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Form {
+enum Format {
     Json,
     Csv,
     Tsv,
     Signed,
 }
 
-fn form(p: &mut Params, has_list: bool) -> Form {
+fn form(p: &mut Params, has_list: bool) -> Format {
     let form = p.one("format", |word| match word {
-        "json" => Ok(Form::Json),
+        "json" => Ok(Format::Json),
         "csv" | "tsv" if !has_list => Err("a file has one list: name it with list=".to_owned()),
-        "csv" => Ok(Form::Csv),
-        "tsv" => Ok(Form::Tsv),
-        "signed" => Ok(Form::Signed),
+        "csv" => Ok(Format::Csv),
+        "tsv" => Ok(Format::Tsv),
+        "signed" => Ok(Format::Signed),
         _ => Err("not json, csv, tsv or signed".to_owned()),
     });
-    form.unwrap_or(Form::Json)
+    form.unwrap_or(Format::Json)
 }
 
-pub(crate) async fn data<P: Served>(
+pub(crate) async fn answer_data<P: Served>(
     State(app): State<Arc<App>>,
     caller: Caller,
     context: Context,
@@ -274,11 +274,11 @@ pub(crate) async fn data<P: Served>(
 fn answered<P: Served>(
     answer: &P::Answer,
     list: Option<(String, Vec<String>)>,
-    form: Form,
+    form: Format,
     uri: &Uri,
     names: &[String],
 ) -> Result<Response, Problem> {
-    if form == Form::Signed {
+    if form == Format::Signed {
         let signed = P::signed(answer).ok_or_else(|| {
             let reason = "this installation does not keep the whole event";
             Problem::from(params::refused("format", reason))
@@ -293,9 +293,9 @@ fn answered<P: Served>(
     let next = alone[&list.0]["next"].as_str().map(str::to_owned);
     let mut response = Document(alone).into_response();
     let (separator, media, end) = match form {
-        Form::Csv => (',', "text/csv; charset=utf-8", "csv"),
-        Form::Tsv => ('\t', "text/tab-separated-values; charset=utf-8", "tsv"),
-        Form::Json | Form::Signed => return Ok(response),
+        Format::Csv => (',', "text/csv; charset=utf-8", "csv"),
+        Format::Tsv => ('\t', "text/tab-separated-values; charset=utf-8", "tsv"),
+        Format::Json | Format::Signed => return Ok(response),
     };
     *response.body_mut() = Body::from(lists::file(answer, &list, separator).map_err(failed)?);
     let given = params::pairs(uri.query().unwrap_or_default())?;
@@ -370,7 +370,7 @@ fn chosen(
     choices: impl IntoIterator<Item = &'static Choice>,
     others: &[&'static str],
     p: &mut Params,
-) -> Asked {
+) -> filter::Asked {
     let names = choices.into_iter().map(|choice| choice.name);
     let mut chosen = Vec::new();
     for name in names.chain(others.iter().copied()) {
@@ -386,5 +386,5 @@ fn chosen(
         let values = values.into_iter().filter(|value| !value.is_empty());
         chosen.extend(values.map(|value| (name, value)));
     }
-    Asked(chosen)
+    filter::Asked(chosen)
 }

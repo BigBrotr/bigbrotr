@@ -45,7 +45,7 @@ fn bearer(secret: &str) -> String {
 fn problem(answer: &Answer) -> (String, Value) {
     let doc = answer.json();
     let kind = doc["type"].as_str().unwrap();
-    let kind = kind.trim_start_matches("/docs/problems#").to_owned();
+    let kind = kind.trim_start_matches("/guide#").to_owned();
     (kind, doc["needs"].clone())
 }
 
@@ -140,7 +140,7 @@ async fn private_requires_token() {
         let addr = SocketAddr::new(client, port);
         for target in OPERATOR.into_iter().chain([
             "/",
-            "/status",
+            "/installation",
             "/events",
             "/probe",
             "/v1/probe",
@@ -440,11 +440,10 @@ fn budget(caller: &Caller) -> Budget {
 
 /// The reads of one relay, those of a list of relays, and those of the record.
 const OF_RELAY: [&str; 4] = ["relay", "checks", "readings", "coverage-relay"];
-const LISTS: [&str; 7] = [
+const LISTS: [&str; 6] = [
     "relays",
     "relays-by-events",
     "relays-by-check",
-    "event-relays",
     "coverage",
     "events-with-relays",
     "events",
@@ -700,7 +699,7 @@ async fn public_hides_secret_paths() {
             named.push(what);
         }
         for (caller, shown) in [("read", read), ("anonymous", anonymous)] {
-            if what == "list" || what == "events" {
+            if what == "events" {
                 // The list of the author is an event: its bytes are what the signature covers, for every caller.
                 assert!(holds(&shown), "{what} {caller}");
                 let settle = |pages: &[Value]| {
@@ -733,7 +732,6 @@ async fn public_hides_secret_paths() {
             "relays",
             "relays-by-events",
             "relays-by-check",
-            "event-relays",
             "coverage",
             "events-with-relays",
             "events",
@@ -835,7 +833,8 @@ async fn public_serves_the_record() {
         let asked = alone["deletion_requests"].as_array().map(Vec::len);
         assert_eq!(asked.unwrap_or(0), requests, "{n}: {alone}");
         for token in [READ, OPS] {
-            assert_eq!(of_token(&target, Some(token)).await, alone, "{n} {token}");
+            let with = settled(of_token(&target, Some(token)).await);
+            assert_eq!(with, alone, "{n} {token}");
         }
     }
     for token in [READ, OPS] {
@@ -1422,7 +1421,7 @@ async fn public_cors_is_anonymous_only() {
             let answer = send(private, method, target, &[&from, who], body).await;
             assert_eq!(cross(&answer), listed, "private, {what}");
         }
-        for page in ["/events", "/status", "/login", "/none"] {
+        for page in ["/events", "/installation", "/login", "/none"] {
             for (addr, who) in [(public, &none), (public, &session), (private, &session)] {
                 let answer = send(addr, "GET", page, &[&from, who], "").await;
                 assert_eq!(cross(&answer), CLOSED, "{page} {who} from {origin}");

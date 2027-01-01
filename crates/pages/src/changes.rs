@@ -50,6 +50,20 @@ pub const CHOICES: [Choice; 2] = [
     AS_OF,
 ];
 
+/// The sections of its page, each with the list of the answer that stands in it.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("new", "new"),
+    ("no-answer", "no_answer"),
+    ("refuse-us", "refuse_us"),
+    ("online-again", "online_again"),
+    ("no-longer-found", "no_longer_found"),
+    ("on-no-relay", "on_no_relay"),
+    ("events-by-day", "events_by_day"),
+    ("unusual-days", "unusual_days"),
+    ("more", "more"),
+    ("less", "less"),
+];
+
 pub fn page(c: &Changes) -> Page {
     let at = At {
         names: &c.names,

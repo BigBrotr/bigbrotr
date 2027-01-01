@@ -832,11 +832,6 @@
           "description": "The program has no login for the engine that holds it, so nobody asked.",
           "type": "string",
           "const": "no_login"
-        },
-        {
-          "description": "A scan found the event: it reads the body only.",
-          "type": "string",
-          "const": "not_scanned"
         }
       ]
     },

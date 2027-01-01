@@ -199,6 +199,25 @@ pub struct SeenFrom {
     pub distance: Option<u64>,
 }
 
+/// The sections of its page, each with the list of the answer that stands in it.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("relays", "relays"),
+    ("copies", "copies"),
+    ("deletion-requests", "deletion_requests.events"),
+    ("latest", "latest"),
+    ("over-time", "over_time"),
+    ("kinds", "kinds"),
+    ("hours", "hours"),
+    ("hashtags", "hashtags"),
+    ("clients", "clients"),
+    ("received-and-sent", ""),
+    ("followers", "followers.list"),
+    ("follows", "follows.list"),
+    ("rank", ""),
+    ("versions", "versions"),
+    ("signed", ""),
+];
+
 pub fn page(p: &Pubkey) -> Page {
     let at = At {
         names: &p.names,

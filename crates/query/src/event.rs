@@ -15,7 +15,7 @@ use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{ProblemField, Sought};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::time::Date;
-use bigbrotr_core::url::{canonical, hide_path};
+use bigbrotr_core::url::{RelayUrl, canonical, hide_path};
 use bigbrotr_pages::event::{
     Event, Follow, Growth, OnRelay, RelayList, Reply, Request, Seen, Signed, State, Version,
     Written,
@@ -52,6 +52,8 @@ pub struct EventAsked {
     pub every_relay: bool,
     /// Of them, those with this state alone.
     pub state: Option<State>,
+    /// This relay alone, whatever its state.
+    pub relay: Option<RelayUrl>,
     /// The list that the reader came for.
     pub list: Option<String>,
     /// The `next` of a list: its name and the number of the rows before, `follows-50`.
@@ -66,6 +68,7 @@ impl Default for EventAsked {
             at_ms: None,
             every_relay: false,
             state: None,
+            relay: None,
             list: None,
             after: None,
             limit: 50,
@@ -262,12 +265,16 @@ impl Query {
             }
             e.copies = Some(all.iter().map(|on| on.state).collect());
             let mut shown = all;
-            shown.retain(|on| match asked.state {
-                Some(state) => on.state == state,
-                None => {
+            shown.retain(|on| match (&asked.relay, asked.state) {
+                (Some(relay), _) => on.relay == self.shown(relay.as_str()),
+                (None, Some(state)) => on.state == state,
+                (None, None) => {
                     asked.every_relay || !matches!(on.state, State::NotFound | State::NotChecked)
                 }
             });
+            if let (Some(url), true) = (&asked.relay, shown.is_empty()) {
+                return Err(ReadError::NoRelay { url: url.clone() });
+            }
             shown.sort_by_key(|on| (on.first_seen_ms.is_none(), on.first_seen_ms));
             e.relays = Some(asked.page("relays", shown, None));
         }

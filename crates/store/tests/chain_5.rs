@@ -1026,7 +1026,6 @@ mod one_sync {
     use std::sync::{Arc, mpsc};
     use std::time::{Duration, UNIX_EPOCH};
 
-    use bigbrotr_core::nip19::Input;
     use bigbrotr_store::Error;
     use bigbrotr_store::chain::Item;
     use bigbrotr_store::disk_sync;
@@ -1683,10 +1682,7 @@ mod one_sync {
         let (db, disk, relays) = setup().await;
         canon_loader(&db).await;
         let events = synthetic(21);
-        let answer = async |e: &Event| {
-            let got = lookup::event(db.store(), &Input::Event(e.id), None, SEAL_MS).await;
-            got.map(|_| ())
-        };
+        let answer = async |e: &Event| lookup::find(db.store(), &e.id).await;
         let Lanes { mut live, mut bulk } = db.writers().await;
         let mut of_live = walk(0, &events[..10], &relays, 1_000);
         testkit::commit(&mut live, &mut of_live).await.unwrap();

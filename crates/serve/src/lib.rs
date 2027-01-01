@@ -8,7 +8,7 @@
 pub mod access;
 pub mod http;
 pub mod metrics;
-mod place;
+pub mod place;
 mod rank_from;
 pub mod relay;
 pub mod settings;

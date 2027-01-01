@@ -6,8 +6,9 @@ use bigbrotr_pages::filter::{Asked, Choice};
 use bigbrotr_pages::page::Page;
 use bigbrotr_pages::{pubkey, pubkeys};
 use bigbrotr_query::PubkeyAsked;
+use serde_json::Value;
 
-use super::{By, Served, after, chosen, limit};
+use super::{By, Section, Served, after, chosen, limit};
 use crate::http::Problem;
 use crate::http::params::{self, Params};
 
@@ -33,6 +34,7 @@ impl Served for Pubkey {
     const EXAMPLE: &'static str = include_str!("../../tests/data/pubkey.json");
     const NAMES: &'static [(&'static str, &'static str)] =
         &[("key", "The pubkey in hex, an npub or an nprofile.")];
+    const SECTIONS: &'static [Section] = pubkey::SECTIONS;
     type Asked = (PubKey, PubkeyAsked);
     type Answer = pubkey::Pubkey;
 
@@ -52,6 +54,10 @@ impl Served for Pubkey {
     fn page(answer: &pubkey::Pubkey, _: &Self::Asked) -> Page {
         pubkey::page(answer)
     }
+
+    fn signed(answer: &pubkey::Pubkey) -> Option<Value> {
+        serde_json::to_value(&answer.signed.as_ref()?.event).ok()
+    }
 }
 
 impl Served for Pubkeys {
@@ -62,6 +68,7 @@ impl Served for Pubkeys {
     const EXAMPLE: &'static str = include_str!("../../tests/data/pubkeys.json");
     const NAMES: &'static [(&'static str, &'static str)] = &[];
     const CHOICES: &'static [Choice] = &pubkeys::CHOICES;
+    const SECTIONS: &'static [Section] = pubkeys::SECTIONS;
     type Asked = (Asked, u16);
     type Answer = pubkeys::Pubkeys;
 

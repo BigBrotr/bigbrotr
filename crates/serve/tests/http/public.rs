@@ -151,11 +151,7 @@ async fn a_search_without_a_token() {
         let doc = refused.json();
         assert_eq!(
             (refused.status, &doc["type"], &doc["progress"]),
-            (
-                503,
-                &json!("/docs/problems#search-building"),
-                &json!(progress)
-            )
+            (503, &json!("/guide#search-building"), &json!(progress))
         );
         assert_eq!(refused.header("retry-after"), Some("60"));
     }

@@ -1,10 +1,12 @@
-//! `bigbrotr event`, the `bigbrotr relay` commands, `bigbrotr backup list`, `restore` and `upgrade` as processes on the engines of
-//! compose.yaml (docs/spec/cli.md#event, docs/spec/cli.md#relay). ClickHouse is read as the reader of the test
+//! The places as commands, the `bigbrotr relay` commands, `bigbrotr backup list`, `restore` and `upgrade` as processes on the engines of
+//! compose.yaml (docs/spec/cli.md#places, docs/spec/cli.md#relay). ClickHouse is read as the reader of the test
 //! database, as the CLI reads it in an installation; the rows are written with the SQL of `common/record.rs`, never
 //! with product code.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
+#[path = "read/places.rs"]
+mod places;
 #[path = "common/record.rs"]
 mod record;
 #[path = "read/relay_check.rs"]
@@ -15,7 +17,7 @@ mod socks;
 
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 
 use bigbrotr_store::testkit::TempDb;
 
@@ -76,7 +78,18 @@ fn bigbrotr_in(dir: &Path, args: &[&str], env: &[(&str, String)], stdin: &str) -
 }
 
 fn run(dir: &Path, args: &[&str], env: &[(&str, String)], stdin: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+    let mut child = started(dir, args, env);
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn started(dir: &Path, args: &[&str], env: &[(&str, String)]) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(args)
         .current_dir(dir)
         .env_remove("BIGBROTR_CLICKHOUSE_URL")
@@ -88,14 +101,7 @@ fn run(dir: &Path, args: &[&str], env: &[(&str, String)], stdin: &str) -> Output
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
         .unwrap()
-        .write_all(stdin.as_bytes())
-        .unwrap();
-    child.wait_with_output().unwrap()
 }
 
 fn text(b: &[u8]) -> String {

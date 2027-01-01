@@ -22,7 +22,7 @@ macro_rules! problem_types {
         impl ProblemType {
             pub const ALL: &[ProblemType] = &[$(ProblemType::$variant,)*];
 
-            /// The stable name: `/docs/problems#<name>`.
+            /// The stable name: `/guide#<name>`.
             pub fn name(self) -> &'static str {
                 match self {
                     $(ProblemType::$variant => $name,)*
@@ -37,7 +37,7 @@ macro_rules! problem_types {
 
             /// The `type` of its problem.
             pub fn uri(self) -> String {
-                format!("/docs/problems#{}", self.name())
+                format!("/guide#{}", self.name())
             }
 
             /// Whether only a command answers with it, never a route.
@@ -263,7 +263,7 @@ problem_types! {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProblemDoc {
     pub format: ProblemFormat,
-    /// `/docs/problems#<name>`; the name is stable.
+    /// `/guide#<name>`; the name is stable.
     #[serde(rename = "type")]
     pub kind: String,
     /// What the type of the error means, for people.
@@ -513,7 +513,7 @@ impl ProblemDoc {
 
     /// Whether the problem has the type `kind`.
     pub fn is(&self, kind: ProblemType) -> bool {
-        self.kind.strip_prefix("/docs/problems#") == Some(kind.name())
+        self.kind.strip_prefix("/guide#") == Some(kind.name())
     }
 
     /// `cut-not-kept`: a well-formed request for the insert day `as_of`, at which this installation cannot answer.

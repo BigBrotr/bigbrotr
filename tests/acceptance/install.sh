@@ -146,21 +146,14 @@ EOF
 echo "$ACC_NAME: oracle id $id (kind $kind) from $url"
 on ./bigbrotr event "$id" --json > "$a/event.json" || acc_fail "event $id --json exited $?"
 jq -e --arg id "$id" --arg pk "$pubkey" --argjson k "$kind" --argjson c "$created" --arg sig "$sig" \
-  '.format == "bigbrotr.event/1" and .event.id == $id and .event.pubkey == $pk and .event.kind == $k
-   and .event.created_at == $c and .event.sig == $sig
-   and (.presence | .served + .announced + .absent + .unknown == .relays and .served >= 1)' "$a/event.json" > /dev/null \
-  || acc_fail "event $id --json is not that event with its presence"
-# The relay that gave the event to the oracle is `served`: on the first page of `event`, or, when that page is full, in
-# bb.sightings_of as reader (a row with the method neg is `announced`).
+  '.event.id == $id and .event.pubkey == $pk and .event.kind == $k and .event.created_at == $c and .event.sig == $sig
+   and .copies.found >= 1' "$a/event.json" > /dev/null \
+  || acc_fail "event $id --json is not that event with its copies"
+# the relay that gave the event to the oracle
+on ./bigbrotr event "$id" --relays --relay "$url" --json > "$a/copy.json" || acc_fail "event $id --relays --relay $url exited $?"
+jq -e '.relays.rows | length == 1 and .[0].state == "found"' "$a/copy.json" > /dev/null \
+  || acc_fail "event $id does not say that it was found at $url, where the oracle got it: $(head -c 300 "$a/copy.json")"
 on ./bigbrotr event "$id" > "$a/event.txt" || acc_fail "event $id exited $?"
-if ! awk -v u="$url" '{ r = tolower($1); sub(/\/+$/, "", r) } r == u && $2 == "served" { f = 1 } END { exit !f }' "$a/event.txt"; then
-  [ "$(awk '$1 ~ /^wss?:\/\// && ($2 == "served" || $2 == "announced")' "$a/event.txt" | wc -l)" -ge 100 ] \
-    || acc_fail "event $id does not list $url, where the oracle got it, as served"
-  on ./bigbrotr sql "SELECT relay, method, import_id FROM bb.sightings_of(id = '$id')" --json > "$a/sightings-of.json" || acc_fail "sql exited $?"
-  jq -e --arg u "$url" '.format == "bigbrotr.sql/1" and any(.items[]; (if type == "object" then [.relay, .method, .import_id] else . end)
-      | (.[0] | ascii_downcase | sub("/+$"; "")) == $u and .[1] != "neg" and .[2] == null)' "$a/sightings-of.json" > /dev/null \
-    || acc_fail "neither event nor bb.sightings_of lists $url, where the oracle got $id, as served"
-fi
 on ./bigbrotr sql "SELECT id, currentUser() AS user FROM bb.events WHERE kind = $kind AND created_at = $created AND id = '$id'" --json > "$a/sql.json" \
   || acc_fail "sql exited $?"
 jq -e --arg id "$id" '.format == "bigbrotr.sql/1" and (.items | length) == 1

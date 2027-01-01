@@ -161,6 +161,20 @@ fn words(id: &'static str, name: &'static str, words: &Words) -> Section {
     Section::new(id, name, vec![Part::Facts(facts.collect())]).open()
 }
 
+/// The sections of its page, each with the list of the answer that stands in it.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("copy", ""),
+    ("a-relay", ""),
+    ("other-words", ""),
+    ("checks", ""),
+    ("rank", ""),
+    ("classes", ""),
+    ("agent", ""),
+    ("relay-operators", ""),
+    ("in-a-client", ""),
+    ("ranking", ""),
+];
+
 pub fn page(g: &Guide) -> Page {
     let statistics = STATISTICS.iter().map(|one| {
         let page = text("The numbers").to(one.place());

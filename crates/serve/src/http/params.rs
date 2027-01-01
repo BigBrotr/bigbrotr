@@ -7,7 +7,7 @@ use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use bigbrotr_core::doc::{DEFAULT_LIMIT, ProblemField};
-use bigbrotr_core::filter::MAX_LIMIT;
+use bigbrotr_core::filter::{Filter, MAX_LIMIT};
 use bigbrotr_core::near::near;
 use bigbrotr_core::time::{Date, End};
 use bigbrotr_core::url::{RelayUrl, reference};
@@ -15,6 +15,7 @@ use bigbrotr_query::meta::MAX_BODY;
 use bigbrotr_query::{ReadError, invalid};
 use serde::de::value::{Error as WordError, StrDeserializer};
 use serde::de::{DeserializeOwned, IntoDeserializer};
+use serde_json::{Map, Value};
 
 use super::problem::Problem;
 
@@ -25,6 +26,8 @@ const BODY_TIME: Duration = Duration::from_secs(10);
 /// it did not take and each value that was refused are `400 invalid-filter`, all of them in one answer.
 pub struct Params {
     pairs: Vec<(String, String)>,
+    /// A whole filter of NIP-01 as its JSON: the body of a request, or a word of a command.
+    filter: Option<Vec<u8>>,
     /// The names that the route takes.
     known: Vec<String>,
     errors: Vec<ProblemField>,
@@ -48,9 +51,31 @@ impl Params {
     pub(crate) fn given(pairs: Vec<(String, String)>) -> Params {
         Params {
             pairs,
+            filter: None,
             known: Vec::new(),
             errors: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_filter(self, json: Option<Vec<u8>>) -> Params {
+        Params {
+            filter: json,
+            ..self
+        }
+    }
+
+    /// The whole filter, where the reader gave one.
+    pub(crate) fn filter(&mut self) -> Option<Filter> {
+        let filter: Result<Map<String, Value>, _> = serde_json::from_slice(&self.filter.take()?);
+        let wrong = || {
+            ProblemField::new(
+                "",
+                "it is not one JSON object, a filter of NIP-01".to_owned(),
+            )
+        };
+        let filter = filter.map_err(|_| vec![wrong()]);
+        let filter = filter.and_then(|filter| Filter::nostr(&filter));
+        filter.map_err(|wrong| self.errors.extend(wrong)).ok()
     }
 
     /// The value of `name` as `read` reads it.
@@ -281,7 +306,7 @@ pub fn pairs(query: &str) -> Result<Vec<(String, String)>, ReadError> {
 }
 
 /// `application/x-www-form-urlencoded`: `+` is a space, `%` and two hex digits are a byte.
-fn decode(text: &str) -> Option<String> {
+pub(crate) fn decode(text: &str) -> Option<String> {
     let mut out = Vec::with_capacity(text.len());
     let mut bytes = text.bytes();
     while let Some(b) = bytes.next() {

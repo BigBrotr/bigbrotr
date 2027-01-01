@@ -5,9 +5,10 @@ use bigbrotr_pages::filter::{Asked, Choice};
 use bigbrotr_pages::page::Page;
 use bigbrotr_pages::{relay, relays};
 use bigbrotr_query::RelayAsked;
+use serde_json::Value;
 
 use super::guide::user_agent;
-use super::{By, Served, after, chosen, limit};
+use super::{By, Section, Served, after, chosen, limit};
 use crate::http::Problem;
 use crate::http::params::{self, Params};
 
@@ -33,6 +34,7 @@ impl Served for Relay {
         "url",
         "The relay: its host, or its URL as `wss/host/path`. Any address of a relay that has more than one.",
     )];
+    const SECTIONS: &'static [Section] = relay::SECTIONS;
     type Asked = (RelayUrl, RelayAsked);
     type Answer = relay::Relay;
 
@@ -57,6 +59,10 @@ impl Served for Relay {
     fn page(answer: &relay::Relay, _: &Self::Asked) -> Page {
         relay::page(answer)
     }
+
+    fn signed(answer: &relay::Relay) -> Option<Value> {
+        serde_json::to_value(&answer.signed.as_ref()?.event).ok()
+    }
 }
 
 impl Served for Relays {
@@ -66,6 +72,7 @@ impl Served for Relays {
         "The relays, by what they answer, what they state and where they are";
     const EXAMPLE: &'static str = include_str!("../../tests/data/relays.json");
     const NAMES: &'static [(&'static str, &'static str)] = &[];
+    const SECTIONS: &'static [Section] = relays::SECTIONS;
     const CHOICES: &'static [Choice] = &relays::CHOICES;
     type Asked = (Asked, u16);
     type Answer = relays::Relays;

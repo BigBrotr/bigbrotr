@@ -21,7 +21,6 @@ mod chain {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use bigbrotr_core::nip19::Input;
     use bigbrotr_core::{EventId, Kind};
     use bigbrotr_replay::fixtures::{keys, signed};
     use bigbrotr_store::chain::{Inputs, Item};
@@ -574,10 +573,7 @@ mod chain {
         for db in [&db, &uncut] {
             relay.push(relays(db, 1).await[0]);
         }
-        let answer = async |e: &Event| {
-            let got = lookup::event(db.store(), &Input::Event(e.id), None, SEAL_MS).await;
-            got.map(|_| ())
-        };
+        let answer = async |e: &Event| lookup::find(db.store(), &e.id).await;
         let mut unknown = synthetic(1).remove(0);
         unknown.id = EventId([0xab; 32]);
         let cuts = Lane::ALL

@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bigbrotr_core::doc::{FailedTable, HeavyState};
-use bigbrotr_core::nip19::{self, Input};
+use bigbrotr_core::nip19;
 use bigbrotr_core::rank::Stop;
 use bigbrotr_core::sign::{Nip85Secret, SecretKey};
 use bigbrotr_core::url::canonical;
@@ -402,7 +402,7 @@ async fn unfound(db: &TempDb) -> u64 {
 
 /// The answer to an id on `db`: `found`, `incomplete` or `not found`.
 async fn answer(db: &TempDb, id: EventId) -> &'static str {
-    match lookup::event(db.store(), &Input::Event(id), None, NOW).await {
+    match lookup::find(db.store(), &id).await {
         Ok(_) => "found",
         Err(LookupError::IndexIncomplete(_)) => "incomplete",
         Err(LookupError::NotFound) => "not found",

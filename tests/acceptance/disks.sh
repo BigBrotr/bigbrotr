@@ -63,7 +63,7 @@ while read -r e; do
     ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$sc" | awk '{ print $1 }')
   fi
   printf 'header = "authorization: Bearer %s"\n' "$token" \
-    | curl -s -o /dev/null -K - -w '%{time_total} %{http_code}\n' "http://$ip:7070/v1/events/$e" >> "$cold" || true
+    | curl -s -o /dev/null -K - -w '%{time_total} %{http_code}\n' "http://$ip:7070/v1/event/$e" >> "$cold" || true
   n=$((n + 1))
 done < "$ACC_WORK/disks-ids.txt"
 check "$(awk '$2 == 200' "$cold" | grep -c .)" == 1000 "ids answered with 200, cold"

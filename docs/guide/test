@@ -307,7 +307,7 @@ class Session(unittest.TestCase):
         document = json.loads(subprocess.run([str(BIN), "schema", "openapi"], capture_output=True, text=True, check=True).stdout)
         good = {path: document["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["example"]
                 for path in ("/v1/meta", "/v1/relays")}
-        problem = {"format": "bigbrotr.problem/1", "type": "/docs/problems#token-required", "title": "A token is required",
+        problem = {"format": "bigbrotr.problem/1", "type": "/guide#token-required", "title": "A token is required",
                    "status": 401, "detail": "no token", "fix": ["send one"]}
         given = {}  # path: (statuses in the order of the requests, body)
 
@@ -370,12 +370,12 @@ class Session(unittest.TestCase):
 
     def test_an_address_of_the_api_has_the_operation_that_answers_it(self):
         # The source of truth: the routes of docs/spec/api.md, where a relay is its URL with a `/` in the place of `://`.
-        paths = ["/v1/events", "/v1/events/count", "/v1/events/{id}", "/v1/relays/{relay}", "/v1/relays/{relay}/checks"]
+        paths = ["/v1/events", "/v1/events/count", "/v1/event/{id}", "/v1/relays/{relay}", "/v1/relays/{relay}/checks"]
         document = {"paths": {path: {"get": path} for path in paths}}
         for line, path in (
                 ("curl -s http://127.0.0.1:7070/v1/events?limit=2", "/v1/events"),
                 ("curl -s 'http://127.0.0.1:7070/v1/events/count?kinds=1'", "/v1/events/count"),
-                ("curl -s http://127.0.0.1:7070/v1/events/00ff  # 404", "/v1/events/{id}"),
+                ("curl -s http://127.0.0.1:7070/v1/event/00ff  # 404", "/v1/event/{id}"),
                 ('curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7070/v1/relays/wss/a.example/x', "/v1/relays/{relay}"),
                 ("curl -s https://a.example/v1/relays/wss/a.example/checks", "/v1/relays/{relay}/checks"),
                 ("curl -sI https://a.example/", None)):

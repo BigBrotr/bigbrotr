@@ -87,6 +87,14 @@ pub fn share_of(family: Family) -> Count {
     Count::share(key, name.map_or(key, |(_, name)| name))
 }
 
+/// The sections of its page, each with the list of the answer that stands in it.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("kinds", "kinds"),
+    ("families", "families"),
+    ("families-by-month", "families_by_month"),
+    ("nips", "nips"),
+];
+
 pub fn page(k: &Kinds) -> Page {
     let names = Names::new();
     let at = At {

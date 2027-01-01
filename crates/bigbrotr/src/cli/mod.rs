@@ -13,6 +13,7 @@ use bigbrotr_jobs::JobsCmd;
 
 use crate::import::ImportArgs;
 use bigbrotr_serve::ServeCmd;
+use bigbrotr_serve::place::{Form, Screen};
 use bigbrotr_store::StoreCmd;
 use bigbrotr_store::ops::OpsCmd;
 use bigbrotr_store::ops::page::Page;
@@ -22,6 +23,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::caller;
+use crate::places::{PlaceCmd, RelayArgs};
 use crate::render::form::Listing;
 use crate::render::screen::WIDTH;
 use crate::render::{self, mark::Mark};
@@ -29,7 +31,6 @@ use crate::render::{self, mark::Mark};
 pub(crate) mod args;
 mod fail;
 pub(crate) mod help;
-pub(crate) mod place;
 pub(crate) mod read;
 mod reference;
 
@@ -40,8 +41,7 @@ pub(crate) use args::{
 pub(crate) use fail::{
     Action, COPY_FILE, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, out_of_sight, relay_url,
 };
-use place::{EventArgs, EventsArgs};
-use read::{CoverageArgs, KindsArgs, RankArgs};
+use read::{CoverageArgs, RankArgs};
 pub(crate) use reference::{relay_named, relay_reference};
 
 #[derive(Parser, Debug)]
@@ -147,8 +147,6 @@ pub(crate) enum Command {
     },
     /// Now: what each role does, and whether something is wrong
     Status(StatusArgs),
-    /// What this installation is and has: version, access, record
-    Meta,
     /// Exit 0 when the installation, or one role, is ready
     ///
     /// With a role it is the Compose healthcheck. With none, the one call of a script or of cron: ready while the
@@ -158,17 +156,12 @@ pub(crate) enum Command {
         #[arg(value_enum)]
         role: Option<Role>,
     },
-    /// The relays: the registry, one relay, and what to collect
-    #[command(subcommand)]
-    Relay(RelayCmd),
-    /// One event: what it says, its relays, its thread, what cites it, its versions
-    Event(EventArgs),
-    /// The events of a filter, newest first or as they came; or how many they are
-    Events(EventsArgs),
+    /// One relay, and what this installation does with a relay
+    Relay(RelayArgs),
+    #[command(flatten)]
+    Place(PlaceCmd),
     /// What was collected per relay and month, and what is unknown
     Coverage(CoverageArgs),
-    /// The kind registry: name, NIP, family and the storage level here
-    Kinds(KindsArgs),
     /// The newest ranking run, one key in it, or --from a key
     Rank(RankArgs),
     /// The references that come from the code
@@ -181,10 +174,7 @@ pub(crate) enum Command {
 impl Command {
     /// It shows texts that strangers wrote: a name of a relay, a content.
     pub(crate) fn shows_strangers(&self) -> bool {
-        matches!(
-            self,
-            Command::Relay(_) | Command::Event(_) | Command::Events(_)
-        )
+        matches!(self, Command::Place(_) | Command::Relay(_))
     }
 
     /// The words of a command that a way forward can name, with no option; empty for the others.
@@ -699,9 +689,45 @@ impl Out {
         }
     }
 
-    /// Text for people, a part of a result that has no end.
-    pub(crate) fn printed(&self, text: String) -> u8 {
-        self.stdout(&self.people(text))
+    /// The terminal as the printer of the pages takes it; `all`: every row.
+    pub(crate) fn screen(&self, all: bool) -> Screen {
+        Screen {
+            width: self.style.width,
+            color: self.style.color,
+            ascii: self.ascii,
+            all,
+        }
+    }
+
+    /// An answer of a place, `again` in the place of the last one. The printer of the pages has made the text of strangers
+    /// safe; the JSON and a file get the same here, a file only on a terminal. `Err` is the exit code when stdout takes no
+    /// more: 0 when the reader closed the pipe.
+    pub(crate) fn place(&self, text: &str, form: Form, again: bool) -> Result<(), u8> {
+        let json = || {
+            let lines = text.lines();
+            lines
+                .map(|line| render::inert::inert_json(line) + "\n")
+                .collect()
+        };
+        let text = match form {
+            // the signed event
+            Form::Screen(_) if text.starts_with('{') => json(),
+            Form::Json | Form::Lines => json(),
+            Form::Rows(_) if self.style.tty => {
+                let lines = text.split_terminator("\r\n");
+                lines
+                    .map(|line| render::inert::inert(line) + "\n")
+                    .collect()
+            }
+            Form::Screen(_) | Form::More(_) | Form::Rows(_) => text.to_owned(),
+        };
+        let clear = if again && self.clears && !self.json {
+            "\x1b[H\x1b[2J"
+        } else {
+            ""
+        };
+        self.write(&format!("{clear}{text}"))
+            .map_err(|e| closed(&e))
     }
 
     /// Text that is the result as it is (a JSON Schema).

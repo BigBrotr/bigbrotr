@@ -40,7 +40,7 @@ async fn quota_is_named() {
             (429, &json!(quota)),
             "{what}: {doc}"
         );
-        assert_eq!(doc["type"], "/docs/problems#rate-limited");
+        assert_eq!(doc["type"], "/guide#rate-limited");
         let wait = doc["retry_after_s"].as_u64().unwrap();
         assert!((1..=3_600).contains(&wait), "{what}: {wait}");
         assert_eq!(

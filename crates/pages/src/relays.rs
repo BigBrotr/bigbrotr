@@ -158,6 +158,13 @@ pub const CHOICES: [Choice; 15] = [
     ),
 ];
 
+/// The sections of its page, each with the list of the answer that stands in it.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("relays", "relays"),
+    ("new", "new"),
+    ("not-checked", "not_checked"),
+];
+
 pub fn page(r: &Relays) -> Page {
     let names = Names::new();
     let at = At {

@@ -1649,10 +1649,7 @@ pub(crate) mod tests {
                 assert_eq!(dials, 2);
                 let no = got.unwrap_err();
                 assert_eq!(no, NoClass::Nothing);
-                assert_eq!(
-                    outcome(&no),
-                    ("/docs/problems#relay-unreachable".to_owned(), 1)
-                );
+                assert_eq!(outcome(&no), ("/guide#relay-unreachable".to_owned(), 1));
             }
         }
     }
@@ -1702,7 +1699,7 @@ pub(crate) mod tests {
                 step + 1
             );
             assert_eq!(net.counters(0).requests.len(), step + 1, "{marks:?}");
-            assert_eq!(outcome(&no), ("/docs/problems#relay-timeout".to_owned(), 1));
+            assert_eq!(outcome(&no), ("/guide#relay-timeout".to_owned(), 1));
         }
         let net = slow().await;
         let got = run_until(&net, end + Duration::from_secs(1))
@@ -1777,7 +1774,7 @@ pub(crate) mod tests {
                 retry_after_s: Some(120),
             }
         );
-        assert_eq!(outcome(&no), ("/docs/problems#relay-refused".to_owned(), 1));
+        assert_eq!(outcome(&no), ("/guide#relay-refused".to_owned(), 1));
         assert_eq!(net.counters(0).upgrades.len(), 1);
     }
 
@@ -2138,10 +2135,7 @@ pub(crate) mod tests {
             .await
             .unwrap_err();
         assert_eq!(no, NoClass::Blocked(private));
-        assert_eq!(
-            outcome(&no),
-            ("/docs/problems#blocked-address".to_owned(), 2)
-        );
+        assert_eq!(outcome(&no), ("/guide#blocked-address".to_owned(), 2));
         let (got, sent) = probe(
             (url, asking()),
             Guard::default(),
@@ -2174,7 +2168,7 @@ pub(crate) mod tests {
         .await;
         let no = got.unwrap_err();
         assert_eq!(no, NoClass::Interrupted);
-        assert_eq!(outcome(&no), ("/docs/problems#interrupted".to_owned(), 130));
+        assert_eq!(outcome(&no), ("/guide#interrupted".to_owned(), 130));
         assert!(start.elapsed() < Duration::from_secs(1) + super::STOP_WAIT);
     }
 
@@ -2202,10 +2196,7 @@ pub(crate) mod tests {
         let no = got.unwrap_err();
         assert_eq!(no, NoClass::Clock);
         let (kind, code) = outcome(&no);
-        assert_eq!(
-            (kind.as_str(), code),
-            ("/docs/problems#relay-unreachable", 1)
-        );
+        assert_eq!((kind.as_str(), code), ("/guide#relay-unreachable", 1));
         let said = super::failure(&url, &no, true).problem;
         assert!(said.detail.contains("the clock of this host"), "{said:?}");
     }

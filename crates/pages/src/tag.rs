@@ -48,6 +48,13 @@ fn of_events(tag: &str, filter: String) -> Option<To> {
 /// What a reader can choose of a tag.
 pub const CHOICES: [Choice; 1] = [AS_OF];
 
+/// The sections of its page, each with the list of the answer that stands in it.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("kinds", "kinds"),
+    ("values", "values"),
+    ("over-time", "over_time"),
+];
+
 pub fn page(t: &Tag) -> Page {
     let at = At {
         names: &t.names,
@@ -134,6 +141,15 @@ pub struct Value {
     pub together_with: Option<Counts>,
     pub relays: Option<Counts>,
 }
+
+/// The sections of its page, each with the list of the answer that stands in it.
+pub const SECTIONS_OF_A_VALUE: &[(&str, &str)] = &[
+    ("events-by-month", "events_by_month"),
+    ("latest", "latest"),
+    ("kinds", "kinds"),
+    ("together-with", "together_with"),
+    ("relays", "relays"),
+];
 
 pub fn value_page(v: &Value) -> Page {
     let at = At {

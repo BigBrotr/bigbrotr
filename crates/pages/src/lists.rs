@@ -114,6 +114,12 @@ pub fn json(answer: &impl Serialize, name: &str) -> serde_json::Result<Value> {
     Ok(Value::Object(Map::from_iter(both)))
 }
 
+/// The rows of a list as JSON.
+pub fn rows(list: &Value) -> impl Iterator<Item = &Value> + Clone {
+    let rows = list["rows"].as_array().or(list.as_array());
+    rows.into_iter().flatten()
+}
+
 /// The rows of the list `name` of `answer` under the names of `columns`. A number is as in the JSON, a text stands in
 /// quotes, `null` is an empty cell, a list in a cell is its JSON.
 pub fn file(
@@ -122,9 +128,7 @@ pub fn file(
     separator: char,
 ) -> serde_json::Result<String> {
     let answer = serde_json::to_value(answer)?;
-    let list = at(&answer, name);
-    let rows = list["rows"].as_array().or(list.as_array());
-    let rows: Vec<&Value> = rows.into_iter().flatten().collect();
+    let rows: Vec<&Value> = rows(at(&answer, name)).collect();
     let mut columns = columns.clone();
     if columns.is_empty() {
         for name in rows

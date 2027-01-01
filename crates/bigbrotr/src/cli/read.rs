@@ -1,10 +1,8 @@
 //! The arguments of the read commands: `coverage`, `kinds` and `rank`.
 
-use bigbrotr_core::kinds::Family;
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_store::ops::page::Page;
 use clap::ValueEnum;
-use clap::builder::{PossibleValuesParser, TypedValueParser};
 
 use super::Failure;
 use super::args::{Network, State, parse_month};
@@ -101,35 +99,4 @@ pub(crate) enum FileForm {
 
 fn parse_insert_day(text: &str) -> Result<Date, String> {
     Date::parse_day(text).ok_or_else(|| format!("\"{text}\" is not an insert day YYYY-MM-DD"))
-}
-
-#[derive(clap::Args, Debug)]
-pub(crate) struct Kinds {
-    /// Kinds, comma-separated
-    #[arg(long, value_name = "KIND", value_delimiter = ',')]
-    pub(crate) kinds: Vec<u16>,
-}
-
-#[derive(clap::Args, Debug)]
-pub(crate) struct Families {
-    /// The kinds of these families, comma-separated
-    #[arg(long, value_name = "FAMILY", value_delimiter = ',', conflicts_with = "kinds", value_parser = family())]
-    pub(crate) family: Vec<Family>,
-}
-
-fn family() -> impl TypedValueParser<Value = Family> {
-    let words = PossibleValuesParser::new(Family::ALL.map(Family::as_str));
-    words.try_map(|word| {
-        let family = Family::ALL.into_iter().find(|f| f.as_str() == word);
-        family.ok_or("not a family")
-    })
-}
-
-/// `kinds`: the registry, or the kinds asked for.
-#[derive(clap::Args, Debug)]
-pub(crate) struct KindsArgs {
-    #[command(flatten)]
-    pub(crate) kinds: Kinds,
-    #[command(flatten)]
-    pub(crate) families: Families,
 }

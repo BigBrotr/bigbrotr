@@ -41,8 +41,8 @@ use crate::cli::args::{
     CheckType, Health, Network, RelaysBy, Requires, Scope, Socket, Sort, State, Written,
 };
 use crate::cli::{
-    Action, Confirm, Failure, Global, Out, RelayBlockArgs, RelayListArgs, RelayShowArgs, Style,
-    relay_reference,
+    Action, Confirm, Failure, Global, Out, RelayBlockArgs, RelayCmd, RelayListArgs, RelayShowArgs,
+    Style, relay_reference,
 };
 use crate::config;
 use crate::read::{from_core, with_core};
@@ -58,6 +58,22 @@ pub(crate) fn collect(config: &config::Config) -> lookup::Collect {
         relays: config.measured(),
         networks: config.networks.clone(),
         own_hosts: config.own_hosts.clone(),
+    }
+}
+
+/// The commands that change what this installation does with a relay, and the old readings of the registry.
+pub(crate) fn command(cmd: RelayCmd, global: &Global, out: &Out) -> u8 {
+    match cmd {
+        RelayCmd::List(args) => list(&args, global, out),
+        RelayCmd::Show(args) => show(&args, global, out),
+        RelayCmd::Add(args) => add(&args, global, out),
+        RelayCmd::Alias(args) => alias(&args, out),
+        RelayCmd::Block(args) => block(&args, out),
+        RelayCmd::Unblock { relay } => unblock(&relay, global, out),
+        RelayCmd::Check { relay } => crate::probe::command(&relay, global, out),
+        RelayCmd::Sync(args) => sync(&args, global, out),
+        RelayCmd::Normalize { urls } => normalize(&urls, out),
+        RelayCmd::Discover(args) => discover(&args, global, out),
     }
 }
 

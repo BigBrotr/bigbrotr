@@ -54,7 +54,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"kinds": [1], "limit": 2}' http://127.0.0.1:7070/v1/events/query
 ```
 
-`/v1/events/` with an id has one event with its presence on the relays, and `/v1/authors/` with a key has one author.
+`/v1/event/` with an id has one event with the relays that have it, and `/v1/authors/` with a key has one author.
 
 **How many?** The count of a filter:
 

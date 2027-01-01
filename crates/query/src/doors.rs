@@ -1,4 +1,4 @@
-//! The reads of one resource (docs/spec/api.md#query-core): the scan for one event, one relay, the relay list, and the
+//! The reads of one resource (docs/spec/api.md#query-core): one relay, the relay list, and the
 //! checks and the readings of a relay. Each is a lookup of the store, which holds its statements and its cursor: a
 //! method here gives it the limits of the request and turns its refusal into an error of the core.
 

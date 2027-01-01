@@ -4,7 +4,7 @@ use bigbrotr_pages::filter::{Asked, Choice};
 use bigbrotr_pages::page::Page;
 use bigbrotr_pages::{tag, tags};
 
-use super::{By, Served, chosen, limit};
+use super::{By, Section, Served, chosen, limit};
 use crate::http::Problem;
 use crate::http::params::Params;
 
@@ -19,6 +19,7 @@ impl Served for Tags {
     const EXAMPLE: &'static str = include_str!("../../tests/data/tags.json");
     const NAMES: &'static [(&'static str, &'static str)] = &[];
     const CHOICES: &'static [Choice] = &tags::CHOICES;
+    const SECTIONS: &'static [Section] = tags::SECTIONS;
     type Asked = (Asked, u16);
     type Answer = tags::Tags;
 
@@ -43,6 +44,7 @@ impl Served for Tag {
     const EXAMPLE: &'static str = include_str!("../../tests/data/tag.json");
     const NAMES: &'static [(&'static str, &'static str)] = &[("name", "The name of the tag: `t`.")];
     const CHOICES: &'static [Choice] = &tag::CHOICES;
+    const SECTIONS: &'static [Section] = tag::SECTIONS;
     type Asked = (String, Asked, u16);
     type Answer = tag::Tag;
 
@@ -70,6 +72,7 @@ impl Served for Value {
         ("name", "The name of the tag: `t`."),
         ("value", "The value, as the events have it: `newyear`."),
     ];
+    const SECTIONS: &'static [Section] = tag::SECTIONS_OF_A_VALUE;
     type Asked = (String, String);
     type Answer = tag::Value;
 

@@ -107,10 +107,6 @@ pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
             "no password file of a ClickHouse user is here".to_owned(),
             None,
         ),
-        (MissingWord::NotScanned, _) => (
-            "the relays of the event are read by its id".to_owned(),
-            None,
-        ),
     };
     Reason { text, fix }
 }

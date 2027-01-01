@@ -64,7 +64,7 @@ impl fmt::Display for Source {
 }
 
 /// The page that says how each question is counted (docs/spec/api.md#resources).
-pub const METHODS: &str = "/docs/methods";
+pub const METHODS: &str = "/guide";
 
 /// The denominator slot of `cite`, by the table of docs/spec/api.md#cut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -6,8 +6,7 @@ use bigbrotr_pages::page::Page;
 use bigbrotr_pages::statistics;
 use bigbrotr_query::invalid;
 
-use super::chosen;
-use super::{By, Served};
+use super::{By, Section, Served, chosen};
 use crate::http::Problem;
 use crate::http::params::{self, Params};
 
@@ -21,6 +20,7 @@ impl Served for Statistics {
     const EXAMPLE: &'static str = include_str!("../../tests/data/statistics.json");
     const NAMES: &'static [(&'static str, &'static str)] = &[];
     const CHOICES: &'static [Choice] = &statistics::CHOICES_OF_ALL;
+    const SECTIONS: &'static [Section] = statistics::SECTIONS_OF_ALL;
     type Asked = Asked;
     type Answer = statistics::All;
 
@@ -57,6 +57,7 @@ impl Served for Statistic {
     const NAMES: &'static [(&'static str, &'static str)] =
         &[("name", "Its word in the list of `/v1/statistics`.")];
     const CHOICES: &'static [Choice] = &statistics::CHOICES;
+    const SECTIONS: &'static [Section] = statistics::SECTIONS;
     type Asked = (&'static str, Asked);
     type Answer = statistics::One;
 

@@ -246,7 +246,7 @@ pub(crate) fn too_broad(e: &ReadError) -> (Option<u64>, Vec<String>) {
     let p = e.problem();
     assert_eq!(
         (p.status, p.kind.as_str()),
-        (422, "/docs/problems#query-too-broad"),
+        (422, "/guide#query-too-broad"),
         "{e:?}"
     );
     (p.estimate.map(|e| e.rows), p.fix)

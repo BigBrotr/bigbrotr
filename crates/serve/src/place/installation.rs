@@ -9,7 +9,7 @@ use bigbrotr_pages::page::Page;
 use bigbrotr_query::Publication;
 
 use super::guide::own_relay;
-use super::{By, Served};
+use super::{By, Section, Served};
 use crate::http::Problem;
 use crate::http::params::Params;
 use crate::tokens::Scope;
@@ -23,6 +23,7 @@ impl Served for Installation {
         "This installation: what it looks at, whether its numbers can be trusted, and how it is";
     const EXAMPLE: &'static str = include_str!("../../tests/data/installation.json");
     const NAMES: &'static [(&'static str, &'static str)] = &[];
+    const SECTIONS: &'static [Section] = place::SECTIONS;
     type Asked = ();
     type Answer = place::Installation;
 

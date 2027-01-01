@@ -75,7 +75,7 @@ pub struct EventsDoc {
 /// the list.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct EventItem {
-    /// The signed event alone, as in `bigbrotr.event/1`: a verifier takes it as it is.
+    /// The signed event alone: a verifier takes it as it is.
     pub event: EventBody,
     pub level: Stored,
     pub marks: Marks,

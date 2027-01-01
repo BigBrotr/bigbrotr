@@ -6,23 +6,22 @@ use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
 
-use bigbrotr_core::doc::Sought;
+use bigbrotr_core::doc::{ProblemField, Sought};
 use bigbrotr_core::filter::Filter;
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::{Event, EventId, Kind, PubKey};
 use bigbrotr_pages::event::Signed;
 use bigbrotr_store::locator::Locator;
-use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::partition::{any_of, partition};
 use bigbrotr_store::versions::can_be_newest;
 use clickhouse::{Row, RowOwned, RowRead};
 use serde::Deserialize;
 
-use crate::ReadError;
 use crate::lists::{Key, Place};
 use crate::reader::{Reader, whole};
 use crate::search::Question;
+use crate::{ReadError, invalid};
 
 /// So many keys go in one statement: its text stays under the 256 KiB of `max_query_size`.
 const AT_ONCE: usize = 2_000;
@@ -423,7 +422,10 @@ impl Reader<'_> {
         let of = match input {
             Input::Event(id) | Input::Hex(id) => return Ok(*id),
             Input::Address(of) => (of.kind.0, of.pubkey, of.d.clone()),
-            Input::Author(_) => return Err(self.refused(LookupError::NotAnEvent)),
+            Input::Author(_) => {
+                let reason = "the reference of a pubkey names no event".to_owned();
+                return Err(invalid(vec![ProblemField::new("id", reason)]));
+            }
         };
         let before = self.query.look(Locator::Lists).await?;
         before.complete()?;

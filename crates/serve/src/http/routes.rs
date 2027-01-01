@@ -125,7 +125,7 @@ impl Routes {
     pub(crate) fn place<P: Served>(mut self) -> Routes {
         let path = format!("/v1{}", P::DATA);
         let access = RouteAccess::Public;
-        self.mounted = self.mounted.public(&path, get(place::data::<P>));
+        self.mounted = self.mounted.public(&path, get(place::answer_data::<P>));
         // `{*url}`, the rest of an address, is one name for a reader
         let path = path.replace("{*", "{");
         if let Some((marked, _)) = self.mounted.marks.last_mut() {

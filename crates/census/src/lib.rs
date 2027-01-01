@@ -177,7 +177,7 @@ mod errors {
             ),
         ] {
             let p = e.problem();
-            assert_eq!(p.kind, format!("/docs/problems#{kind}"));
+            assert_eq!(p.kind, format!("/guide#{kind}"));
             assert_eq!((p.status, e.exit_code()), (status, exit), "{kind}");
             assert_eq!((p.title.as_str(), p.detail), (title, e.to_string()));
             assert_eq!(p.fix, fix, "{kind}");

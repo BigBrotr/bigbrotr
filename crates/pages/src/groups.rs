@@ -51,6 +51,17 @@ pub const LISTS: [&str; 6] = [
     "nips",
 ];
 
+/// The sections of its page, each with the list of the answer that stands in it.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("only-in-one", "only_in_one"),
+    ("companies", "companies"),
+    ("as-numbers", "as_numbers"),
+    ("countries", "countries"),
+    ("software", "software"),
+    ("operators", "operators"),
+    ("nips", "nips"),
+];
+
 pub fn page(g: &Groups) -> Page {
     let at = At {
         names: &g.names,

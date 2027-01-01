@@ -1106,8 +1106,8 @@ const PROGRAM: &str = r#"#!/bin/sh
 cd "$(dirname "$0")" || exit 9
 echo "$*" >> calls
 case "$1 $2" in
-  'meta --json') cat meta.json ;;
-  'query --kinds') cat events.json ;;
+  'installation --json') cat installation.json ;;
+  'events --kind') cat events.json ;;
   'relay list') cat relays.json ;;
   'relay add')
     if [ -s asked ] && [ -e breaks ]; then exit 1; fi
@@ -1145,7 +1145,7 @@ impl Outside for Stage {
         match wait {
             Some(Wait::Stop) => Err("stopped".to_owned()),
             Some(Wait::Build(meta)) => {
-                fs::write(self.folder.join("meta.json"), meta).map_err(|e| e.to_string())
+                fs::write(self.folder.join("installation.json"), meta).map_err(|e| e.to_string())
             }
             None => Ok(()),
         }
@@ -1178,27 +1178,31 @@ pub async fn pass() -> Result<String, String> {
     fs::write(&program, PROGRAM).map_err(io)?;
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).map_err(io)?;
     let head = pass::commit("HEAD")?;
-    let meta = |version: &str, scope: &str| {
+    let meta = |version: &str, finds: bool| {
         serde_json::json!({
-            "format": "bigbrotr.meta/1", "software": {"version": version, "commit": &head[..7]},
-            "collection": {"roles": ["collect", "census"], "scope": scope, "relays": null}
+            "version": format!("{version} ({})", &head[..7]),
+            "looks_at": {"finds_relays": finds},
+            "work": {"parts": [{"name": "collect"}, {"name": "census"}]}
         })
         .to_string()
     };
     let put = |name: &str, text: &str| fs::write(folder.join(name), text).map_err(io);
     let had = |name: &str| fs::read_to_string(folder.join(name)).unwrap_or_default();
-    let event = |d: &str| serde_json::json!({"event": {"kind": 30166, "tags": [["d", d]]}, "level": "full"});
-    put("meta.json", &meta("0.3.0", "registry"))?;
+    let event = |d: &str| serde_json::json!({"event": {"kind": 30166, "tags": [["d", d]]}});
+    put("installation.json", &meta("0.3.0", true))?;
     // Two pages, one document a line.
     let page = |items: serde_json::Value| {
         serde_json::json!({"items": items, "missing": {}}).to_string() + "\n"
     };
+    let listed = |rows: serde_json::Value| {
+        serde_json::json!({"events": {"rows": rows}, "not_kept": []}).to_string() + "\n"
+    };
     put(
         "events.json",
-        &(page(serde_json::json!([
+        &(listed(serde_json::json!([
             event("wss://a.example/"),
             event("no url")
-        ])) + &page(serde_json::json!([event("WSS://b.example")]))),
+        ])) + &listed(serde_json::json!([event("WSS://b.example")]))),
     )?;
     put(
         "relays.json",
@@ -1233,21 +1237,21 @@ pub async fn pass() -> Result<String, String> {
     }
     fs::write(config.join("seeds-exclude.txt"), EXCLUDED).map_err(io)?;
     // An installation that takes a list of relays, and one with no events of monitors.
-    put("meta.json", &meta("0.3.0", "list"))?;
+    put("installation.json", &meta("0.3.0", false))?;
     says(of_pass("list", &folder).run(&stage).await, "discovered")?;
-    put("meta.json", &meta("0.3.0", "registry"))?;
+    put("installation.json", &meta("0.3.0", true))?;
     let events = had("events.json");
     for (events, why) in [
         (
-            "{\"items\":[],\"missing\":{}}\n",
+            "{\"events\":{\"rows\":[]},\"not_kept\":[]}\n",
             "holds no event of kind 30166",
         ),
         (
-            "{\"items\":null,\"missing\":{\"items\":\"not_collected\"}}\n",
+            "{\"events\":{\"rows\":[]},\"not_kept\":[30166]}\n",
             "at skip",
         ),
         (
-            "{\"items\":[{\"event\":{\"tags\":null}}],\"missing\":{}}\n",
+            "{\"events\":{\"rows\":[{\"event\":{\"tags\":[]}}]},\"not_kept\":[]}\n",
             "at meta",
         ),
     ] {
@@ -1300,7 +1304,7 @@ pub async fn pass() -> Result<String, String> {
     fs::remove_file(folder.join("breaks")).map_err(io)?;
     // The next run asks the others; its wait finds another build, so it asks all of them again and starts the window
     // again, and ends in the next wait.
-    let build = Wait::Build(meta("0.4.0", "registry"));
+    let build = Wait::Build(meta("0.4.0", true));
     stage.plan.borrow_mut().extend([build, Wait::Stop]);
     says(the_pass.run(&stage).await, "stopped")?;
     let urls = "wss://a.example\nwss://b.example\nwss://c.example\n";

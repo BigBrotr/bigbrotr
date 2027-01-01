@@ -685,7 +685,7 @@ mod tests {
             serde_json::to_value(e.problem()).unwrap()
         };
         let last_state = problem("2026-11-30", None, Instead::Recipe(12));
-        assert_eq!(last_state["type"], "/docs/problems#cut-not-kept");
+        assert_eq!(last_state["type"], "/guide#cut-not-kept");
         assert_eq!(last_state["status"], 422);
         assert_eq!(last_state["as_of"], "2026-11-30");
         assert_eq!(last_state.get("available"), Some(&Value::Null));
@@ -707,7 +707,7 @@ mod tests {
         ] {
             let got = problem("2026-01-01", Some(available.clone()), methods);
             assert_eq!(got["available"], serde_json::to_value(&available).unwrap());
-            assert_eq!(got["methods"], "/docs/methods#replication");
+            assert_eq!(got["methods"], "/guide#replication");
             assert_eq!(got.get("recipe"), None);
             assert_eq!(got["fix"][0], "ask with as_of 2026-12-09, the newest day");
             assert_eq!(

@@ -1,10 +1,6 @@
-//! The key reads of v0.3 behind `bigbrotr event` and `bigbrotr relay` (docs/spec/code.md#interfaces,
-//! docs/spec/api.md#query-core): one event, its sightings and its presence words, read from the `bb.*` lookup views
-//! and the keys of the record as the ClickHouse user of the store, `reader` for the CLI; one relay, the relay list,
-//! and the checks and readings of a relay, from the registry and the census rows. From v0.4 `query` calls the same
-//! functions, with the limits of its request (`Door`). The views give the words and their proofs (`bb.copies_at`)
-//! and the changes of the event (`bb.copy_changes_of`); this module counts them and fills the documents of `core::doc`, and adds no
-//! rule of presence of its own. Beside them, the addresses of the relay counts (`address_counts`).
+//! The key reads of the relays (docs/spec/api.md#query-core): one relay, the relay list, and the checks and readings of a
+//! relay, from the registry and the census rows, as the ClickHouse user of the store and with the limits of the request
+//! (`Door`). Beside them the current version of a coordinate, and the addresses of the relay counts (`address_counts`).
 
 mod addresses;
 mod candidates;
@@ -14,36 +10,31 @@ mod collection;
 mod current;
 pub(crate) mod cursor;
 mod door;
-mod event;
 mod evidence;
 mod heard;
 mod latest;
 mod nip11;
 mod others;
-mod page;
 mod pages;
 pub(crate) mod registry;
 mod relay;
 mod relays;
 
 use std::fmt;
-use std::num::NonZeroU64;
 
 use bigbrotr_core::EventId;
 pub use bigbrotr_core::doc::RelayScope as Scope;
 use bigbrotr_core::doc::{
-    ChecksDoc, EventRelaysDoc, Nip11VersionDoc, Nip11VersionsDoc, PresenceWord, ReadingsDoc,
-    RelayCountsDoc, RelayDoc, RelayState, RelaysBy, RelaysDoc,
+    ChecksDoc, Nip11VersionDoc, Nip11VersionsDoc, ReadingsDoc, RelayCountsDoc, RelayDoc,
+    RelayState, RelaysBy, RelaysDoc,
 };
-use bigbrotr_core::nip19::{Coordinate, Input};
-use bigbrotr_core::time::Time;
+use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::url::RelayUrl;
-use serde::Deserialize;
 
+use crate::locator::Incomplete;
+#[cfg(feature = "testkit")]
 use crate::locator::Locator;
-use crate::locator::{Incomplete, Look};
-use crate::migrations::{Target, view};
-use crate::ops::Hooks;
+use crate::migrations::Target;
 use crate::reading::Read;
 use crate::{Error, Store, ch_error};
 
@@ -55,11 +46,9 @@ pub use collection::{Collections, Part};
 pub use current::{AT_ONCE, Version, Versions, WHOLE_TEXT, is_text, text_hash};
 pub use cursor::RelayPlace;
 pub use door::{Door, Limit, Limits};
-pub use event::{Found, Head, Plan, Seen};
 pub use evidence::{LimitedCount, limited_rounds};
 pub use heard::{LiveReading, heard};
 pub use latest::{Keys, at_once, d_of, latest, versioned};
-pub use page::{EventRelayFilter, FirstRelays};
 pub use pages::{CheckFilter, ReadingFilter};
 pub use registry::{
     Address, Collect, Log, Registered, Relays, addresses, all as registered, excluded,
@@ -78,8 +67,6 @@ pub enum LookupError {
     /// No row in an `ids` that can lack that of a stored event: the record may hold the event
     /// (`503 index-incomplete`, docs/spec/api.md#read-paths).
     IndexIncomplete(Incomplete),
-    /// An author reference (`npub1…`, `nprofile1…`) where an event is asked.
-    NotAnEvent,
     /// The relay of a presence question or of a relay document is not in the registry.
     NoRelay,
     /// The cursor of another list or filter (`400 cursor-filter-mismatch`).
@@ -99,7 +86,7 @@ impl LookupError {
         match self {
             LookupError::NotFound | LookupError::NoRelay => 4,
             LookupError::IndexIncomplete(_) | LookupError::Row { .. } => 1,
-            LookupError::NotAnEvent | LookupError::Cursor | LookupError::NoCursor => 2,
+            LookupError::Cursor | LookupError::NoCursor => 2,
             LookupError::Store(e) => e.exit_code(),
         }
     }
@@ -127,7 +114,6 @@ impl fmt::Display for LookupError {
             LookupError::IndexIncomplete(_) => f.write_str(
                 "cannot answer now: the id index is being rebuilt, so the record may hold this event",
             ),
-            LookupError::NotAnEvent => f.write_str("an author reference names no event"),
             LookupError::NoRelay => f.write_str("not found: no relay with this URL in the registry"),
             LookupError::Cursor | LookupError::NoCursor => {
                 f.write_str("the cursor is not one of this list")
@@ -147,19 +133,6 @@ impl std::error::Error for LookupError {
     }
 }
 
-/// The event of `event_head` with its versions and the parts of `event_seen`.
-#[cfg(feature = "testkit")]
-pub async fn event(
-    door: impl Into<Door<'_>>,
-    input: &Input,
-    at_ms: Option<i64>,
-    now_ms: i64,
-) -> Result<Found, LookupError> {
-    let door = door.into();
-    door.within(event_in(door, input, at_ms, now_ms, Hooks::default()))
-        .await
-}
-
 /// The id of the current version of `coordinate`, without the document of `event`: `NotFound` when none is stored.
 pub async fn current(
     door: impl Into<Door<'_>>,
@@ -169,184 +142,6 @@ pub async fn current(
     let (versions, _) = door.into().versions(of).await?;
     let current = versions.into_iter().next().and_then(|of| of.current);
     current.map(|v| v.id).ok_or(LookupError::NotFound)
-}
-
-/// `event` with the hook of a test, awaited once between the look at `ids` and the first read through it.
-#[cfg(feature = "testkit")]
-pub async fn event_with(
-    store: &Store,
-    input: &Input,
-    at_ms: Option<i64>,
-    now_ms: i64,
-    hooks: Hooks<'_, ()>,
-) -> Result<Found, LookupError> {
-    event_in(store.into(), input, at_ms, now_ms, hooks).await
-}
-
-/// The event that `input` names, for `event_versions`, `event_seen` and `event_relays`, at `at_ms`: by default W, so what
-/// live brought is in it at once; before the first epoch of collect `now_ms`, the time of the caller. An id goes through
-/// `ids`; an address gives the current version of its coordinate (docs/spec/data.md#current-state, future rule
-/// included).
-pub async fn event_head(
-    door: impl Into<Door<'_>>,
-    input: &Input,
-    at_ms: Option<i64>,
-    now_ms: i64,
-) -> Result<Head, LookupError> {
-    let door = door.into();
-    door.within(head_in(door, input, at_ms, now_ms, Hooks::default()))
-        .await
-}
-
-/// The stored versions of the coordinate of `head`, with whether another one is the current one: `None` and false for a
-/// kind that has no coordinate.
-pub async fn event_versions(
-    door: impl Into<Door<'_>>,
-    head: &Head,
-) -> Result<(Option<NonZeroU64>, bool), LookupError> {
-    let door = door.into();
-    door.within(async { Reads::of(door).await?.versions_and_mark(head).await })
-        .await
-}
-
-/// Where the event of `head` was seen, and with `first` its first relays too: those with one of these words, that many.
-/// Both come from one read of each view.
-pub async fn event_seen(
-    door: impl Into<Door<'_>>,
-    head: &Head,
-    first: Option<(&[PresenceWord], usize)>,
-) -> Result<(Seen, FirstRelays), LookupError> {
-    let door = door.into();
-    door.within(seen_in(door, head, first)).await
-}
-
-#[cfg(feature = "testkit")]
-async fn event_in(
-    door: Door<'_>,
-    input: &Input,
-    at_ms: Option<i64>,
-    now_ms: i64,
-    hooks: Hooks<'_, ()>,
-) -> Result<Found, LookupError> {
-    let head = head_in(door, input, at_ms, now_ms, hooks).await?;
-    let versions = Reads::of(door).await?.versions_and_mark(&head).await?;
-    let (seen, _) = seen_in(door, &head, None).await?;
-    let Head { mut doc, plan, .. } = head;
-    (doc.versions, doc.marks.replaced) = versions;
-    seen.fill(&mut doc);
-    Ok(Found { doc, plan })
-}
-
-async fn head_in(
-    door: Door<'_>,
-    input: &Input,
-    at_ms: Option<i64>,
-    now_ms: i64,
-    mut hooks: Hooks<'_, ()>,
-) -> Result<Head, LookupError> {
-    let reads = Reads::of(door).await?;
-    let asked_ms = at_ms;
-    let (at_ms, before) = reads.start(at_ms, now_ms).await?;
-    hooks.reached(|()| true).await;
-    let (body, plan, versions) = match input {
-        Input::Event(id) | Input::Hex(id) => {
-            let body = reads.by_id(&hex::encode(id.0), &before).await?;
-            (body, Plan::Ids, None)
-        }
-        Input::Address(c) => {
-            let (body, versions) = reads.current(c).await?;
-            (body, Plan::Address, versions)
-        }
-        Input::Author(_) => return Err(LookupError::NotAnEvent),
-    };
-    Ok(Head {
-        d: event::d_tag(&body).to_owned(),
-        doc: reads.bare(body, asked_ms).await?,
-        plan,
-        versions,
-        at_ms,
-        before,
-    })
-}
-
-async fn seen_in(
-    door: Door<'_>,
-    head: &Head,
-    first: Option<(&[PresenceWord], usize)>,
-) -> Result<(Seen, FirstRelays), LookupError> {
-    let reads = Reads::of(door).await?;
-    let (seen, first) = reads.seen(&head.doc.event, head.at_ms, first).await?;
-    if seen.sightings.is_none() {
-        reads.unseen(head).await?;
-    }
-    Ok((seen, first))
-}
-
-/// The slow door of `event --scan --since D` (docs/spec/cli.md#event): reads `events` by `created_at` from `since`
-/// (Unix seconds), with no `ids`, so it answers while the id index is rebuilt. The sightings, the presence and
-/// the write relays read through `ids` (the lookup views), so they are `null` in its document. It reads whole
-/// months, so no request limits it: the profile of the ClickHouse user holds (docs/spec/api.md#budget).
-pub async fn event_scan(store: &Store, id: &EventId, since: u64) -> Result<Found, LookupError> {
-    let reads = Reads::of(store.into()).await?;
-    let body = reads.scan(id, since).await?;
-    let d = event::d_tag(&body).to_owned();
-    let mut doc = reads.bare(body, None).await?;
-    (doc.versions, doc.marks.replaced) = reads.versions_of_event(&doc.event, &d).await?;
-    Seen::not_scanned().fill(&mut doc);
-    Ok(Found {
-        doc,
-        plan: Plan::Scan,
-    })
-}
-
-/// Whether `after` is a cursor that a page of `event_relays` can take, for the event that `input` names and before it is looked
-/// for. A cursor binds the id of its event, which an address gives only with the event: one of another event is found then.
-pub fn relays_cursor(
-    input: &Input,
-    at: Option<Time>,
-    now_ms: i64,
-    filter: &EventRelayFilter,
-    after: Option<&str>,
-) -> Result<(), LookupError> {
-    let id = match input {
-        Input::Event(id) | Input::Hex(id) => Some(hex::encode(id.0)),
-        Input::Address(_) | Input::Author(_) => None,
-    };
-    let of = id.as_deref().unwrap_or_default();
-    match page::place(of, filter, at, after, now_ms) {
-        Err(LookupError::Cursor) if id.is_none() => Ok(()),
-        asked => asked.map(|_| ()),
-    }
-}
-
-/// The page of the relays of the event of `head` at `at` that `filter` names (docs/spec/api.md#res-event-relays), at
-/// most `limit` items after the cursor `after`, a `next` of an earlier page. A span back from `now_ms` as `at` is one
-/// instant on every page: that of page 1. `NoRelay` for the URL of a relay that collect did not read up to then.
-pub async fn event_relays(
-    door: impl Into<Door<'_>>,
-    head: &Head,
-    at: Option<Time>,
-    now_ms: i64,
-    filter: &EventRelayFilter,
-    limit: usize,
-    after: Option<&str>,
-) -> Result<EventRelaysDoc, LookupError> {
-    let door = door.into();
-    door.within(async {
-        let reads = Reads::of(door).await?;
-        let id = &head.doc.event.id;
-        let link = page::link(id, filter, at).page(limit, after);
-        let place = page::place(id, filter, at, after, now_ms)?;
-        let [at] = place.at;
-        let at_ms = at.map(|ms| i64::try_from(ms).unwrap_or(i64::MAX));
-        let at_ms = reads.at(at_ms, now_ms).await?;
-        let doc = page::relays(&reads, head, at_ms, filter, &place, limit).await?;
-        Ok(EventRelaysDoc {
-            links: link.into(),
-            ..doc
-        })
-    })
-    .await
 }
 
 /// The document of the relay of `url` (any address: an alias gives its own document, with no measurements) at
@@ -505,54 +300,6 @@ pub async fn readings(
         .await
 }
 
-/// A body as `bb.event_by_id` gives it.
-#[derive(Clone, Debug, clickhouse::Row, Deserialize)]
-struct Body {
-    id: String,
-    pubkey: String,
-    kind: u16,
-    created_at: u64,
-    tags: Vec<Vec<String>>,
-    content: Option<String>,
-    sig: Option<String>,
-    level: String,
-    /// Days since 1970-01-01.
-    insert_day: u16,
-}
-
-/// The columns of `Body`, as every view of a body names them.
-const BODY: &str =
-    "id, pubkey, kind, created_at, tags, content, sig, toString(level) AS level, insert_day";
-
-/// The same of a row of `event_found`, which has no marks: `bb.event_by_id` costs the plans of their reads too.
-const FOUND: &str = "lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e.created_at AS created_at, \
-     e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content, \
-     if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, toString(e.level) AS level, toDate(e.insert_day) AS insert_day";
-
-/// The bytes of one list of texts in a statement, whose text the engine takes up to 262,144 bytes (`max_query_size`).
-const LIST_BYTES: usize = 196_608;
-
-/// `texts` as lists that each fit in one statement: a literal takes two quotes, a comma and at most two bytes for each
-/// byte of its text (an escape).
-fn lists<'t>(texts: impl IntoIterator<Item = &'t str>) -> Vec<Vec<&'t str>> {
-    let mut out: Vec<Vec<&str>> = Vec::new();
-    let mut bytes = 0;
-    for text in texts {
-        let literal = 2 * text.len() + 3;
-        match out.last_mut() {
-            Some(list) if bytes + literal <= LIST_BYTES => {
-                list.push(text);
-                bytes += literal;
-            }
-            _ => {
-                out.push(vec![text]);
-                bytes = literal;
-            }
-        }
-    }
-    out
-}
-
 /// The reads of one lookup, in the database of the store: its views are `bb.*`, or `<database>.bb_*` in a test
 /// database (`migrations::Target::statement`).
 struct Reads<'s> {
@@ -579,113 +326,31 @@ impl<'s> Reads<'s> {
         self.door.clickhouse().query(&self.sql(text))
     }
 
-    /// `at_ms`, else `as_of`: W of the newest `batch` row of collect. Before the first epoch of collect with a W (a
-    /// record of imports alone) it is `now_ms`, the time of the caller: the default of docs/spec/cli.md#event is now,
-    /// never 1970.
-    async fn at(&self, at_ms: Option<i64>, now_ms: i64) -> Result<i64, Error> {
-        match at_ms {
-            Some(at) => Ok(at),
-            None => Ok(self
-                .door
-                .store
-                .w_ms()
-                .await?
-                .filter(|w| *w > 0)
-                .unwrap_or(now_ms)),
-        }
-    }
-
     async fn as_of(&self) -> Result<i64, Error> {
         Ok(self.door.store.as_of_ms().await?.unwrap_or(0))
     }
-
-    /// The instant of an answer (`Reads::at`), and the look at `ids` before the reads through it.
-    async fn start(&self, at_ms: Option<i64>, now_ms: i64) -> Result<(i64, Look), Error> {
-        tokio::try_join!(self.at(at_ms, now_ms), self.door.store.look(Locator::Ids))
-    }
-
-    /// `IndexIncomplete` unless a miss of the id `hex` in `ids` since the look `before` proves that the record lacks the
-    /// event (docs/spec/cli.md#exit-codes).
-    async fn missed(&self, before: &Look, hex: &str) -> Result<(), LookupError> {
-        let of = format!("id8 = substring(unhex('{hex}'), 1, 8)");
-        Ok(self.lacks(before, &of).await??)
-    }
-
-    /// `Look::proves_absence` for what the reads since the look `before` missed; `of`: a condition over the columns of
-    /// `by_arrival`.
-    async fn lacks(&self, before: &Look, of: &str) -> Result<Result<(), Incomplete>, LookupError> {
-        let found: bool = self
-            .query(&before.unfinished(of))
-            .fetch_one()
-            .await
-            .map_err(ch_error("read the epochs that are not done"))?;
-        let later = self.door.store.look_again(before.locator).await?;
-        Ok(before.proves_absence(&later, found))
-    }
-
-    /// The body of the id `hex` through `ids`, after the look `before`.
-    async fn by_id(&self, hex: &str, before: &Look) -> Result<Body, LookupError> {
-        let found: Option<Body> = self
-            .query(&format!(
-                "SELECT {FOUND} FROM {} AS e",
-                view("event_found", &[("id", &format!("'{hex}'"))])
-            ))
-            .fetch_optional()
-            .await
-            .map_err(ch_error("read the event by id"))?;
-        match found {
-            Some(body) => Ok(body),
-            None => {
-                self.missed(before, hex).await?;
-                Err(LookupError::NotFound)
-            }
-        }
-    }
-
-    /// `IndexIncomplete` where the event of `head` has no sighting because `ids` hides them. An address finds its body
-    /// by the key of `events`, and the views its sightings and presence through `ids`: only the row of the event there
-    /// tells.
-    async fn unseen(&self, head: &Head) -> Result<(), LookupError> {
-        if head.plan != Plan::Address {
-            return Ok(());
-        }
-        match self.by_id(&head.doc.event.id, &head.before).await {
-            Ok(_) | Err(LookupError::NotFound) => Ok(()),
-            Err(e) => Err(e),
-        }
-    }
-
-    /// The body of `id` from a read of `events` by `created_at` from `since`.
-    async fn scan(&self, id: &EventId, since: u64) -> Result<Body, LookupError> {
-        let hex = hex::encode(id.0);
-        self.query(&format!(
-            "SELECT {BODY} FROM bb.events WHERE created_at >= {since} AND id = '{hex}'"
-        ))
-        .fetch_optional()
-        .await
-        .map_err(ch_error("scan events for the id"))?
-        .ok_or(LookupError::NotFound)
-    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{LIST_BYTES, lists};
-
-    // Property: the lists hold every text once and in order, and a list ends only where the next literal would pass the
-    // limit: two texts that fill it to the byte are one list, one character more makes two. Source of truth: the
-    // length of the literals by hand, 2 x 49,150 + 3 + 2 x 49,151 + 3 = 196,608.
-    #[test]
-    fn lists_fill_a_statement() {
-        assert!(lists([]).is_empty());
-        let (a, b, long) = (
-            "'".repeat(49_150),
-            "'".repeat(49_151),
-            "a".repeat(LIST_BYTES),
-        );
-        let (a, b, long) = (a.as_str(), b.as_str(), long.as_str());
-        assert_eq!(lists([a, b]), [[a, b]]);
-        assert_eq!(lists([b, b, a]), [vec![b], vec![b, a]]);
-        assert_eq!(lists([long, a]), [[long], [a]]);
+/// `Ok` for an event that `ids` finds, `IndexIncomplete` where it can lack its row, else `NotFound`: the rule of each read
+/// by an id, for the tests that break an engine.
+#[cfg(feature = "testkit")]
+pub async fn find(store: &Store, id: &EventId) -> Result<(), LookupError> {
+    let reads = Reads::of(store.into()).await?;
+    let before = store.look(Locator::Ids).await?;
+    let id8 = format!("id8 = unhex('{}')", hex::encode(&id.0[..8]));
+    let place = format!(
+        "SELECT count() > 0 FROM bigbrotr.events WHERE id = unhex('{}') \
+         AND (kind, created_at) IN (SELECT kind, created_at FROM bigbrotr.ids WHERE {id8})",
+        hex::encode(id.0)
+    );
+    let is = async |sql: &str| -> Result<bool, LookupError> {
+        let read = reads.query(sql).fetch_one().await;
+        Ok(read.map_err(ch_error("read the place of an event"))?)
+    };
+    if is(&place).await? {
+        return Ok(());
     }
+    let is_open = is(&before.unfinished(&id8)).await?;
+    before.proves_absence(&store.look_again(Locator::Ids).await?, is_open)?;
+    Err(LookupError::NotFound)
 }

@@ -95,20 +95,24 @@ impl Installation {
 
     pub fn meta(&self) -> Result<Meta, String> {
         let mut meta = None;
-        self.run(&["meta", "--json"], None, |doc| {
-            let roles = field(&doc, "collection.roles", Value::as_array)?;
-            let runs = |role: &str| roles.iter().any(|r| r == role);
-            let version = field(&doc, "software.version", Value::as_str)?;
-            let commit = field(&doc, "software.commit", or_null(Value::as_str))?;
-            let scope = field(&doc, "collection.scope", Value::as_str)?;
+        self.run(&["installation", "--json"], None, |doc| {
+            // `0.1.0`, or `0.1.0 (3f9c2ab)` for a build that is not a release
+            let says = field(&doc, "version", Value::as_str)?;
+            let (version, commit) = match says.split_once(" (") {
+                Some((version, commit)) => (version, Some(commit.trim_end_matches(')').to_owned())),
+                None => (says, None),
+            };
+            let parts = field(&doc, "work.parts", Value::as_array)?;
+            let runs = |name: &str| parts.iter().any(|part| part["name"] == name);
+            let finds = field(&doc, "looks_at.finds_relays", Value::as_bool)?;
             meta = Some(Meta {
-                version: version.split('+').next().unwrap_or(version).to_owned(),
-                commit: commit.map(str::to_owned),
-                reads_registry: runs("collect") && runs("census") && scope == "registry",
+                version: version.to_owned(),
+                commit,
+                reads_registry: runs("collect") && runs("census") && finds,
             });
             Ok(())
         })?;
-        meta.ok_or_else(|| "bigbrotr meta printed nothing".to_owned())
+        meta.ok_or_else(|| "bigbrotr installation printed nothing".to_owned())
     }
 
     /// The `d` tags of the events of kind 30166 in the record with a `created_at` from `since` on: the relays that the
@@ -116,16 +120,14 @@ impl Installation {
     pub fn monitored(&self, since: u64) -> Result<Monitored, String> {
         let since = since.to_string();
         let args = [
-            "query", "--kinds", "30166", "--since", &since, "--all", "--limit", PAGE, "--json",
+            "events", "--kind", "30166", "--since", &since, "--all", "--json",
         ];
         let (mut events, mut skipped, mut urls) = (0u64, false, Vec::new());
         self.run(&args, None, |page| {
-            let missing = field(&page, "missing", Value::as_object)?;
-            skipped |= missing.get("items").is_some_and(|w| w == "not_collected");
-            let items = field(&page, "items", or_null(Value::as_array))?;
-            for item in items.into_iter().flatten() {
+            skipped |= !field(&page, "not_kept", Value::as_array)?.is_empty();
+            for item in field(&page, "events.rows", Value::as_array)? {
                 events += 1;
-                field(item, "event.tags", or_null(Value::as_array))?;
+                field(item, "event.tags", Value::as_array)?;
                 urls.extend(d_tags(&item["event"]));
             }
             Ok(())
@@ -203,16 +205,6 @@ fn field<'a, T>(
     let at = path.split('.').try_fold(doc, |at, key| at.get(key));
     at.and_then(read)
         .ok_or_else(|| format!("the field {path} is missing or has another form"))
-}
-
-/// The form of a field that can be null.
-fn or_null<'a, T>(
-    read: impl FnOnce(&'a Value) -> Option<T>,
-) -> impl FnOnce(&'a Value) -> Option<Option<T>> {
-    |value| match value {
-        Value::Null => Some(None),
-        value => read(value).map(Some),
-    }
 }
 
 /// The program while it runs: an error in the middle of its output ends it, and leaves no process behind.

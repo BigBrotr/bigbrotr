@@ -4,8 +4,7 @@ use bigbrotr_pages::filter::{Asked, Choice};
 use bigbrotr_pages::page::Page;
 use bigbrotr_pages::{kind, kinds};
 
-use super::chosen;
-use super::{By, Served, limit};
+use super::{By, Section, Served, chosen, limit};
 use crate::http::Problem;
 use crate::http::params::{self, Params};
 
@@ -20,6 +19,7 @@ impl Served for Kinds {
     const EXAMPLE: &'static str = include_str!("../../tests/data/kinds.json");
     const NAMES: &'static [(&'static str, &'static str)] = &[];
     const CHOICES: &'static [Choice] = &kinds::CHOICES;
+    const SECTIONS: &'static [Section] = kinds::SECTIONS;
     type Asked = (Asked, u16);
     type Answer = kinds::Kinds;
 
@@ -45,6 +45,7 @@ impl Served for Kind {
     const EXAMPLE: &'static str = include_str!("../../tests/data/kind.json");
     const NAMES: &'static [(&'static str, &'static str)] = &[("kind", "The number of the kind.")];
     const CHOICES: &'static [Choice] = &kind::CHOICES;
+    const SECTIONS: &'static [Section] = kind::SECTIONS;
     type Asked = (u16, Asked);
     type Answer = kind::Kind;
 

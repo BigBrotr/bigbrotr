@@ -20,7 +20,6 @@ mod follow;
 mod groups;
 mod installation;
 mod kind;
-mod kinds;
 mod lists;
 pub mod live;
 mod looked_for;
@@ -37,6 +36,7 @@ mod relays;
 pub mod search;
 mod served;
 mod shared;
+mod short;
 mod sightings;
 mod standing;
 mod statistics;
@@ -52,7 +52,7 @@ mod words;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bigbrotr_core::doc::{NamesRelays, ProblemField, Sought, Source};
+use bigbrotr_core::doc::{NamesRelays, Sought, Source};
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_store::Store;
@@ -65,8 +65,7 @@ use bigbrotr_store::reading::Read;
 use tokio::sync::Mutex;
 
 pub use bigbrotr_store::lookup::{
-    CheckFilter, Collect, EventRelayFilter, FirstRelays, ReadingFilter, RelayFilter, Relays, Scope,
-    Socket, Sort,
+    CheckFilter, Collect, ReadingFilter, RelayFilter, Relays, Scope, Socket, Sort,
 };
 pub use bigbrotr_store::reading::RowCount;
 pub use coverage::{By, CoverageFilter};
@@ -75,7 +74,6 @@ pub use error::{NoSearch, ReadError, TooBroad, invalid};
 pub use event::EventAsked;
 pub use follow::Came;
 pub use installation::{Installation, Shown};
-pub use kinds::{KindsAsk, kinds};
 pub use lists::{Found, Page, Place};
 pub use prunes::open_prune;
 pub use pubkey::PubkeyAsked;
@@ -295,10 +293,6 @@ fn from_lookup(e: LookupError, what: Sought) -> ReadError {
         LookupError::NoRelay => ReadError::NotFound {
             what: Sought::Relay,
         },
-        LookupError::NotAnEvent => invalid(vec![ProblemField::new(
-            "id",
-            "an author reference names no event".to_owned(),
-        )]),
         LookupError::Cursor => ReadError::CursorFilterMismatch,
         LookupError::NoCursor => cursor::not_one(),
         LookupError::IndexIncomplete(gap) => gap.into(),

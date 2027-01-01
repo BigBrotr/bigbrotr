@@ -117,6 +117,13 @@ pub const CHOICES: [Choice; 8] = [
     ),
 ];
 
+/// The sections of its page, each with the list of the answer that stands in it.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("pubkeys", "pubkeys"),
+    ("rank", ""),
+    ("distance", "distance"),
+];
+
 pub fn page(p: &Pubkeys) -> Page {
     let at = At {
         names: &p.names,

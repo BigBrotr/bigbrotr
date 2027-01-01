@@ -306,7 +306,7 @@ pub mod refusal { pub enum Refusal { Http(u16), ClosedRateLimited, ClosedBlocked
 pub mod nip19 { pub enum Input { Event(EventId), Author(PubKey), Address(Coordinate), Hex(EventId) } pub fn decode(s: &str) -> Result<Input, Bad>; }
 /// The documents of docs/spec/api.md#documents: one Rust type per schema, serde and schemars.
 /// The CLI renders text from them; serve writes them as JSON; neither adds a fact.
-pub mod doc { pub struct EventDoc { /* … */ } pub struct StatusDoc { /* … */ } /* one per schema */ }
+pub mod doc { pub struct RelayDoc { /* … */ } pub struct StatusDoc { /* … */ } /* one per schema */ }
 ```
 
 ```rust

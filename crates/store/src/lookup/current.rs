@@ -162,14 +162,10 @@ fn times(locator: Locator, of: &[&Coordinate]) -> String {
 fn newest(
     of: &[&Coordinate],
     (by, times): (By, Option<&str>),
-    until: Option<u64>,
     (from, take): (usize, usize),
 ) -> String {
     // the short columns first: they leave few rows whose tags are read
     let mut stored = of_authors(of);
-    if let Some(until) = until {
-        let _ = write!(stored, " AND created_at <= {until}");
-    }
     let address = match by {
         By::Key => "toFixedString('', 32)",
         By::Address => "BLAKE3(arrayFirst(t -> t[1] = 'd', tags)[2])",
@@ -195,19 +191,18 @@ fn newest(
 impl Door<'_> {
     /// The versions of each of `of`, at most `AT_ONCE`, in their order, and the rows that the engine read for them.
     pub async fn versions(self, of: &[Coordinate]) -> Result<(Vec<Versions>, u64), LookupError> {
-        self.within(async { Reads::of(self).await?.versions(of, None).await })
+        self.within(async { Reads::of(self).await?.versions(of).await })
             .await
     }
 }
 
 impl Reads<'_> {
-    /// `Door::versions`; with `until` of the versions up to this `created_at` alone.
+    /// `Door::versions`.
     ///
     /// An event with no `d` tag has the empty `d` and no row in `tags`, so no locator leads to it.
     pub(super) async fn versions(
         &self,
         of: &[Coordinate],
-        until: Option<u64>,
     ) -> Result<(Vec<Versions>, u64), LookupError> {
         let (mut keys, mut empty, mut named) = (Vec::new(), Vec::new(), Vec::new());
         for c in of {
@@ -227,7 +222,7 @@ impl Reads<'_> {
                 continue;
             }
             if let Some(locator) = locator {
-                let found_at = Box::pin(self.by_times(&of, (by, locator), until));
+                let found_at = Box::pin(self.by_times(&of, (by, locator)));
                 let (versions, rows) = found_at.await?;
                 read += rows;
                 if let Some(versions) = versions {
@@ -235,7 +230,7 @@ impl Reads<'_> {
                     continue;
                 }
             }
-            let (versions, rows) = self.newest(&of, (by, None), until).await?;
+            let (versions, rows) = self.newest(&of, (by, None)).await?;
             read += rows;
             found.extend(versions);
         }
@@ -253,12 +248,11 @@ impl Reads<'_> {
         &self,
         of: &[&Coordinate],
         (by, locator): (By, Locator),
-        until: Option<u64>,
     ) -> Result<(Option<HashMap<Key, Versions>>, u64), LookupError> {
         let Some((before, times)) = self.times_of(of, locator, &of_authors(of)).await? else {
             return Ok((None, 0));
         };
-        let (found, read) = self.newest(of, (by, Some(&times)), until).await?;
+        let (found, read) = self.newest(of, (by, Some(&times))).await?;
         Ok((self.is_whole(&before).await?.then_some(found), read))
     }
 
@@ -330,14 +324,13 @@ impl Reads<'_> {
         &self,
         of: &[&Coordinate],
         by: (By, Option<&str>),
-        until: Option<u64>,
     ) -> Result<Found, LookupError> {
         let (mut found, mut read) = (HashMap::<Key, Versions>::new(), 0);
         let mut open = of.to_vec();
         let (mut from, mut take) = (0, 1);
         while !open.is_empty() {
             let (page, rows) = self
-                .query(&newest(&open, by, until, (from, take)))
+                .query(&newest(&open, by, (from, take)))
                 .fetch_counted::<Row>()
                 .await
                 .map_err(ch_error("read the versions of a coordinate"))?;

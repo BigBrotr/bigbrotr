@@ -50,8 +50,3 @@ pub(crate) fn insert_day(text: &str) -> Result<u16, String> {
     let day = Date::parse_day(text).ok_or("not an insert day 2026-12-09")?;
     u16::try_from(day.days()).map_err(|_| "not a day from 1970-01-01 to 2149-06-06".to_owned())
 }
-
-/// The parameter `at`: one instant.
-pub(crate) fn instant(text: &str) -> Result<Time, String> {
-    clock(text, End::First)
-}

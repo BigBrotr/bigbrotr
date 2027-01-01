@@ -274,6 +274,18 @@ impl State {
     }
 }
 
+/// The sections of its page, each with the list of the answer that stands in it.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("all-relays", ""),
+    ("relays", "relays"),
+    ("cited-by", "cited_by.kinds"),
+    ("thread", "thread"),
+    ("follows", "follows"),
+    ("versions", "versions"),
+    ("tags", "event.tags"),
+    ("signed", ""),
+];
+
 pub fn page(e: &Event) -> Page {
     let many = |wanted: &[State]| {
         let states = e.copies.iter().flatten();
@@ -707,7 +719,7 @@ pub fn all_relays(e: &Event, state: Option<State>) -> Page {
         groups: vec![],
         rows: vec![vec![Section {
             list: "relays".to_owned(),
-            ..section
+            ..section.open()
         }]],
     }
 }

@@ -6,11 +6,14 @@
 mod markup;
 mod states;
 
+use std::collections::BTreeSet;
+
 use bigbrotr_pages::filter::Choice;
 use bigbrotr_pages::page::Section;
 use bigbrotr_pages::text::Screen;
 use bigbrotr_pages::{
-    changes, compare, groups, html, kind, kinds, pubkeys, relays, statistics, tag, tags, text,
+    changes, compare, data, event, events, groups, html, installation, kind, kinds, overview,
+    pubkey, pubkeys, relay, relays, search, statistics, tag, tags, text,
 };
 use serde_json::Value;
 
@@ -56,6 +59,59 @@ fn a_section_has_an_address_of_its_own_and_names_its_list_in_the_json() {
             let has_rows = (rows.len()..=rows.len() + 1).contains(&lines);
             assert!(has_rows, "{}: {file}", state.name);
         }
+    }
+}
+
+/// The terminal makes its options from `SECTIONS`, and the page decides which sections there are.
+#[test]
+fn the_sections_of_a_place_are_the_ones_that_it_names() {
+    let places = [
+        ("event", event::SECTIONS),
+        ("events", events::SECTIONS),
+        ("relay", relay::SECTIONS),
+        ("relays", relays::SECTIONS),
+        ("installation", installation::SECTIONS),
+        ("overview", overview::SECTIONS),
+        ("changes", changes::SECTIONS),
+        ("compare", compare::SECTIONS),
+        ("groups", groups::SECTIONS),
+        ("kinds", kinds::SECTIONS),
+        ("kind", kind::SECTIONS),
+        ("pubkeys", pubkeys::SECTIONS),
+        ("pubkey", pubkey::SECTIONS),
+        ("tags", tags::SECTIONS),
+        ("tag", tag::SECTIONS),
+        ("value", tag::SECTIONS_OF_A_VALUE),
+        ("search", search::SECTIONS),
+        ("statistics", statistics::SECTIONS_OF_ALL),
+        ("data", data::SECTIONS),
+    ];
+    for (place, named) in places {
+        let states = states::every_place().into_iter();
+        let states = states.filter(|state| match state.name {
+            "tag-value" => place == "value",
+            name => name.split('-').next() == Some(place),
+        });
+        let mut seen = BTreeSet::new();
+        for state in states {
+            // the links under a list, and what one can type, are in the help of a terminal
+            let helps = [("relays", "more"), ("search", "what-to-type")];
+            let parts = sections(&state).filter(|one| !helps.contains(&(place, one.id)));
+            for section in parts {
+                let list = named.iter().find(|(id, _)| *id == section.id);
+                let (id, list) = list.unwrap_or_else(|| panic!("{}: {}", state.name, section.id));
+                // how many they are, in place of the events
+                let counted = state.name == "events-counted" && section.list == "counted";
+                assert!(
+                    section.list.is_empty() || section.list == *list || counted,
+                    "{}: {id}",
+                    state.name
+                );
+                seen.insert(*id);
+            }
+        }
+        let named: BTreeSet<&str> = named.iter().map(|(id, _)| *id).collect();
+        assert_eq!(seen, named, "{place}");
     }
 }
 

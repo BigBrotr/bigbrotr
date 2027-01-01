@@ -22,8 +22,7 @@ The four counts add up to the relays that the installation collects.
 
 ## See the proofs
 
-`./bigbrotr event note1… --relays --presence absent` lists the relays that did not have the event, each with the read that
-proves it and its time. `--presence unknown` lists the others with their reason, and `--at 2026-11-30` asks for an earlier
-moment.
+`./bigbrotr event note1… --relays --state not_found` lists the relays that did not have the event, each with the read that
+proves it and its time. `--state not_checked` lists the others, and `--at 2026-11-30` asks for an earlier moment.
 
 `absent` is as old as its proof: "absent at the last check" means the last read, not this second.

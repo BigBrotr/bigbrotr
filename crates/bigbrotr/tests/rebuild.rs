@@ -251,7 +251,7 @@ async fn refuses_what_no_rebuild_takes() {
     .unwrap();
     assert_eq!(out.status.code(), Some(2));
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(doc["type"], "/docs/problems#usage");
+    assert_eq!(doc["type"], "/guide#usage");
 }
 
 // Property (restricted): `rebuild ids` with a file that does not exist, and with a file whose
@@ -277,7 +277,7 @@ async fn refused_without_a_checked_file() {
             let out = run.output().unwrap();
             assert_eq!(out.status.code(), Some(2), "{file:?}: {}", stderr(&out));
             let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-            assert_eq!(doc["type"], "/docs/problems#config", "{doc}");
+            assert_eq!(doc["type"], "/guide#config", "{doc}");
             assert_eq!(
                 doc["detail"],
                 "rebuild needs disk_free_min of [resources], and the configuration file was not read or did \
@@ -515,7 +515,7 @@ async fn interrupted_then_again() {
     };
     let found = (0, Value::Null, Value::Null);
     let reads = async |when: &str| {
-        let kind = Value::from("/docs/problems#index-incomplete");
+        let kind = Value::from("/guide#index-incomplete");
         let incomplete = (1, kind, Value::from(100 / months.len()));
         let want = [found.clone(), incomplete.clone(), incomplete];
         assert_eq!(answers(), want, "{when}");
@@ -551,7 +551,7 @@ async fn interrupted_then_again() {
     assert_eq!(doc["stop"]["state"], "safe", "{doc}");
     assert_eq!(ids(&db).await, expected(&db).await);
     assert_eq!(state(&db).await.2, ["ids/ok"]);
-    let unknown = (4, Value::from("/docs/problems#not-found"), Value::Null);
+    let unknown = (4, Value::from("/guide#not-found"), Value::Null);
     assert_eq!(answers(), [found.clone(), found, unknown]);
 }
 
@@ -580,7 +580,7 @@ async fn second_runner_exits() {
         stderr(&out)
     );
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(doc["type"], "/docs/problems#rebuild-running");
+    assert_eq!(doc["type"], "/guide#rebuild-running");
     assert_eq!(state(&db).await, before);
     assert!(ids(&db).await.contains(&planted));
 
@@ -615,6 +615,6 @@ async fn restricted_user_changes_nothing() {
     .unwrap();
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(doc["type"], "/docs/problems#store-privilege", "{doc}");
+    assert_eq!(doc["type"], "/guide#store-privilege", "{doc}");
     assert_eq!(state(&db).await, before);
 }

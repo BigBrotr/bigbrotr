@@ -40,6 +40,15 @@ fn address<S: Serializer>(to: &Option<To>, out: S) -> Result<S::Ok, S::Error> {
     to.as_ref().map(To::address).serialize(out)
 }
 
+/// The sections of its page, each with the list of the answer that stands in it.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("pubkeys", "pubkeys"),
+    ("relays", "relays"),
+    ("kinds", "kinds"),
+    ("hashtags", "hashtags"),
+    ("events", "events"),
+];
+
 pub fn page(s: &Search) -> Page {
     let at = At {
         names: &s.names,
