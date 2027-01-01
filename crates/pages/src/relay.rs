@@ -325,7 +325,10 @@ pub fn page(r: &Relay) -> Page {
     ]);
     let mut about = vec![code(r.url.clone())];
     if r.events.is_some() {
-        about.extend([text(" · "), text("Compare").to(of_this(Place::Compare))]);
+        about.extend([
+            text(" · "),
+            text("Compare").to(crate::compare::with(&r.url)),
+        ]);
     }
     Page {
         to: here(),
@@ -375,7 +378,7 @@ fn day(at: u64, r: &Relay) -> String {
     say::short_day(at, r.as_of)
 }
 
-fn facts(r: &Relay) -> Vec<Fact> {
+pub(crate) fn facts(r: &Relay) -> Vec<Fact> {
     let n = |n: u64| say::count(n);
     let mut facts = vec![now(r)];
     facts.extend(
@@ -487,7 +490,10 @@ pub(crate) fn days(days: &[Option<bool>]) -> Cell {
 }
 
 /// What it says of itself beside what its answers showed. A line that says nothing on both sides is left out.
-fn stated_and_found(r: &Relay, s: &Stated) -> Section {
+/// What, what the relay states, and what was found.
+pub(crate) type Statement = (&'static str, Option<String>, Option<String>);
+
+pub(crate) fn stated(r: &Relay, s: &Stated) -> Vec<Statement> {
     let f = &r.found;
     let n = say::count;
     let yes = |is: bool| if is { "yes" } else { "no" }.to_owned();
@@ -501,7 +507,7 @@ fn stated_and_found(r: &Relay, s: &Stated) -> Section {
     let ids = of(f.ids_not_given, f.ids_listed);
     let searches = of(f.searches_with_events, f.searches);
     let nips: Vec<String> = s.nips.iter().map(u16::to_string).collect();
-    let rows = [
+    vec![
         ("Writes", s.writes.clone(), None),
         (
             "Payment required",
@@ -593,7 +599,11 @@ fn stated_and_found(r: &Relay, s: &Stated) -> Section {
             f.certificate_until
                 .map(|at| format!("valid to {}", day(at, r))),
         ),
-    ];
+    ]
+}
+
+fn stated_and_found(r: &Relay, s: &Stated) -> Section {
+    let rows = stated(r, s);
     let rows = rows
         .into_iter()
         .filter(|(_, stated, found)| stated.is_some() || found.is_some());
@@ -721,7 +731,8 @@ fn versions(r: &Relay, versions: &List<Change>) -> Section {
     section.note("Of its own document.")
 }
 
-fn how_we_read(r: &Relay, asked: &HowWeRead) -> Section {
+/// What this installation asks a relay, and how its operator can limit that.
+pub(crate) fn what_we_ask(asked: &HowWeRead) -> Vec<Fact> {
     let how = [
         asked.live.then(|| "new events, as they come".to_owned()),
         asked
@@ -746,12 +757,6 @@ fn how_we_read(r: &Relay, asked: &HowWeRead) -> Section {
         Fact::new("Connections", open).more(quiet(most)),
         Fact::new("Questions", how.join("; ")),
     ];
-    if let Some(until) = asked.waits_until.filter(|until| *until > r.as_of) {
-        let why = asked.waits_for.clone().unwrap_or_default();
-        facts.push(
-            Fact::new("We wait", format!("until {}", say::minute(until, r.as_of))).more(quiet(why)),
-        );
-    }
     facts.extend([
         Fact::new("We write", "nothing"),
         Fact::new("To limit us", "state a limit (NIP-11), or answer 429")
@@ -759,10 +764,21 @@ fn how_we_read(r: &Relay, asked: &HowWeRead) -> Section {
         Fact::new("To stop us", "answer 403 to bigbrotr").more(quiet("then one question a day")),
     ]);
     facts.extend(asked.contact.clone().map(|to| Fact::new("Contact", to)));
+    facts
+}
+
+fn how_we_read(r: &Relay, asked: &HowWeRead) -> Section {
+    let mut facts = what_we_ask(asked);
+    if let Some(until) = asked.waits_until.filter(|until| *until > r.as_of) {
+        let why = asked.waits_for.clone().unwrap_or_default();
+        facts.push(
+            Fact::new("We wait", format!("until {}", say::minute(until, r.as_of))).more(quiet(why)),
+        );
+    }
     let guide = To {
-        section: "for-relay-operators",
+        section: "relay-operators",
         ..To::from(Place::Guide)
     };
-    Section::new("how-we-read-it", "How we read it", vec![Part::Facts(facts)])
+    Section::new("what-we-ask", "What we ask", vec![Part::Facts(facts)])
         .ways(text("All about how relays are read").to(guide).into())
 }

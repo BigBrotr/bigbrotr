@@ -47,7 +47,7 @@ fn plain(name: &str, state: RelayState) -> Relay {
     }
 }
 
-fn how(live: bool) -> HowWeRead {
+pub(crate) fn how(live: bool) -> HowWeRead {
     HowWeRead {
         user_agent: "bigbrotr/0.5.0 (+https://lowmarsh.example/guide; mailto:ops@lowmarsh.example)"
             .into(),
@@ -72,7 +72,7 @@ pub(crate) fn signed(kind: u16, tags: &[&[&str]]) -> Signed {
     }
 }
 
-fn many() -> Relay {
+pub(crate) fn many() -> Relay {
     let of = |n: u64| Value::from(n);
     let common = |name: &str, both: u64, here: f64, there: f64| {
         (
@@ -371,7 +371,7 @@ fn row(name: &str, state: RelayState, events: u64, days: Vec<Option<bool>>) -> R
         on_no_other_relay: (events > 0).then_some(0.068),
         delay_s: is_online.then_some(2.5),
         writes: Some("open".into()),
-        max_message_length: (events % 2 == 0).then_some(65_536),
+        max_message_length: events.is_multiple_of(2).then_some(65_536),
         max_limit: Some(500),
         software: Some("moorhen".into()),
         country: Some("Finland".into()),

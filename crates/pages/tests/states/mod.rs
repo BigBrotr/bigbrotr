@@ -3,6 +3,7 @@
 #![allow(dead_code)] // each file of tests takes what it needs
 
 mod kinds;
+mod others;
 mod pubkey;
 mod relay;
 mod statistics;
@@ -802,6 +803,7 @@ pub(crate) fn every_place() -> Vec<Made> {
         pubkey::states(),
         kinds::states(),
         statistics::states(),
+        others::states(),
     ];
     events.chain(others.into_iter().flatten()).collect()
 }

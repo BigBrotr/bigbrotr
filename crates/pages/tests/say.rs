@@ -33,8 +33,15 @@ fn a_number_has_its_unit() {
         ["0 replies", "1 reply", "2 replies"]
     );
     assert_eq!(
-        [1, 184, 65_536, 421_888, 2_621_440].map(size),
-        ["1 byte", "184 bytes", "64 KB", "412 KB", "2.5 MB"]
+        [1, 184, 65_536, 2_621_440, 4_294_967_296, 3_298_534_883_328].map(size),
+        [
+            "1 byte",
+            "184 bytes",
+            "64 KB",
+            "2.5 MB",
+            "4.0 GB",
+            "3.00 TB"
+        ]
     );
     assert_eq!(
         [

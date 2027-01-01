@@ -191,7 +191,7 @@ impl Out<'_> {
             Part::Message(message) => self.message(message),
             Part::Line(line) => self.flow(vec![], self.line(line, Paint::Ink)),
             Part::Title(title) => self.say(title, Paint::Accent),
-            Part::Ways(_) | Part::Tabs(_) | Part::Filter(_) | Part::Search(_) => {}
+            Part::Ways(_) | Part::Tabs(_) | Part::Filter(_) | Part::Search(_) | Part::Login => {}
         }
     }
 
@@ -269,9 +269,10 @@ impl Out<'_> {
     }
 
     fn fact(&mut self, fact: &Fact) {
-        let name = self
-            .screen
-            .piece(&format!("{:<NAMES$}", fact.name), Paint::Muted);
+        let name = self.screen.piece(
+            &format!("{:<NAMES$}", format!("{}  ", fact.name)),
+            Paint::Muted,
+        );
         let mut value = self.cell(&fact.value);
         if !fact.more.is_empty() {
             value.push(self.screen.piece("  ", Paint::Ink));

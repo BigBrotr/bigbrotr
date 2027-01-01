@@ -194,6 +194,15 @@ pub(crate) fn value(tag: &str, value: &str) -> Bit {
     text(value).to(Place::TagValue(tag.to_owned(), value.to_owned()))
 }
 
+/// `ferry hashtag`, `Pier client`
+pub(crate) fn value_of(tag: &str, of: &str) -> Line {
+    let what = match tag_meaning(tag).0 {
+        "" => tag,
+        what => what.trim_start_matches("a ").trim_start_matches("the "),
+    };
+    vec![value(tag, of), quiet(format!(" {what}"))]
+}
+
 /// How a relay stands at its last check.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Standing {

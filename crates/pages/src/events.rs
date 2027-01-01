@@ -13,7 +13,7 @@ use crate::page::{
 use crate::say;
 use crate::shape::At;
 use crate::things::{self, Names};
-use crate::to::{Place, To};
+use crate::to::Place;
 
 /// The answer of `/v1/events`.
 #[derive(Clone, Debug, Serialize)]

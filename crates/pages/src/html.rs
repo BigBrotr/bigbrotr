@@ -307,6 +307,11 @@ fn part(part: &Part, out: &mut Markup) {
             out.raw("</nav>");
         }
         Part::Filter(fields) => filter(fields, out),
+        Part::Login => {
+            out.raw(r#"<form class="filter" method="post" action="/login"><label>Token"#);
+            out.raw(r#"<input type="password" name="token" autocomplete="current-password" required></label>"#);
+            out.raw("<button>Log in</button></form>");
+        }
         Part::Search(asked) => {
             out.raw(r#"<form class="search" role="search" action="/search"><input name="q" aria-label="Search""#);
             out.raw(r#" placeholder="Event, pubkey, relay, or words""#)

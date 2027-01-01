@@ -106,7 +106,11 @@ pub fn size(bytes: u64) -> String {
     match bytes {
         0..KB => many(bytes, "byte", "bytes"),
         KB..1_048_576 => format!("{} KB", count((bytes + KB / 2) / KB)),
-        _ => format!("{:.1} MB", num::float(bytes) / 1_048_576.0),
+        1_048_576..1_073_741_824 => format!("{:.1} MB", num::float(bytes) / 1_048_576.0),
+        1_073_741_824..1_099_511_627_776 => {
+            format!("{:.1} GB", num::float(bytes) / 1_073_741_824.0)
+        }
+        _ => format!("{:.2} TB", num::float(bytes) / 1_099_511_627_776.0),
     }
 }
 

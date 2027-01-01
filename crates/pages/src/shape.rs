@@ -17,7 +17,7 @@ use crate::page::{
     Step, Table, Text, Where, code, no_data, quiet, strong, text, whole,
 };
 use crate::say::{self, Unit};
-use crate::things::{self, Names, Standing};
+use crate::things::{self, Names, RelayState, Standing};
 use crate::to::{Place, To};
 
 /// What is counted: its name in the JSON and on a page, and what its numbers are.
@@ -83,6 +83,8 @@ pub enum Thing {
     Tag(String),
     /// A tag and one of its values.
     Value(String, String),
+    /// The same among other things, so with what the tag is: `newyear hashtag`.
+    ValueOf(String, String),
     Day(Date),
     Month(Date),
     /// A step of a number: from, to; open at one side with `None`.
@@ -105,7 +107,9 @@ impl Thing {
             Thing::Family(family) => vec![("family", json!(things::family(*family)))],
             Thing::Nip(nip) => vec![("nip", json!(nip))],
             Thing::Tag(name) => vec![("tag", json!(name))],
-            Thing::Value(tag, value) => vec![("tag", json!(tag)), ("value", json!(value))],
+            Thing::Value(tag, value) | Thing::ValueOf(tag, value) => {
+                vec![("tag", json!(tag)), ("value", json!(value))]
+            }
             Thing::Day(day) => vec![("day", json!(day.to_string()))],
             Thing::Month(month) => vec![("month", json!(month_key(*month)))],
             Thing::Range(from, to, _) => vec![("from", json!(from)), ("to", json!(to))],
@@ -135,6 +139,7 @@ impl Thing {
                 .into(),
             Thing::Tag(name) => things::tag(name),
             Thing::Value(tag, value) => things::value(tag, value).into(),
+            Thing::ValueOf(tag, value) => things::value_of(tag, value),
             Thing::Day(day) => text(say::day(*day)).into(),
             Thing::Month(month) => text(say::month(*month)).into(),
             Thing::Range(from, to, unit) => text(say::range(*from, *to, *unit)).into(),
@@ -820,6 +825,10 @@ pub enum Has {
     Found,
     NotFound,
     NotChecked,
+}
+
+impl State for RelayState {
+    const ALL: &'static [RelayState] = &RelayState::ALL;
 }
 
 impl State for Has {

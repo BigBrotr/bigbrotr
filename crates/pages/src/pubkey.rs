@@ -8,7 +8,7 @@ use crate::list::List;
 use crate::page::groups;
 use crate::page::{
     Cell, Column, Fact, Line, Message, Page, Part, Role, Section, Sign, Table, Text, Where, code,
-    no_data, pairs, quiet, text, whole,
+    no_data, pairs, quiet, text,
 };
 use crate::say;
 use crate::shape::{At, Counts, Hours, OverTime, Signed, State, over_time};

@@ -1,0 +1,182 @@
+//! The first page: what is held, how it moves, what changed.
+
+use serde::Serialize;
+
+use crate::changes::{self, Changes};
+use crate::events::{self, Row};
+use crate::list::List;
+use crate::page::{Fact, Line, Page, Part, Section, Where, pairs, quiet, text};
+use crate::say;
+use crate::shape::{self, At, Counts, OverTime, over_time};
+use crate::things::{self, Names, RelayState};
+use crate::to::{Place, To};
+
+/// The answer of `/v1/overview`. A new installation has `null` for what needs more days.
+#[derive(Clone, Debug, Serialize)]
+pub struct Overview {
+    pub as_of: u64,
+    /// The name of this installation, and since when it runs.
+    pub installation: Option<String>,
+    pub since: u64,
+    pub names: Names,
+    /// The state of each relay, always in the same order.
+    #[serde(serialize_with = "shape::numbers")]
+    pub relays: Option<Vec<RelayState>>,
+    pub events: u64,
+    pub newest_ms: Option<i64>,
+    /// The events on the relays, each copy once.
+    pub copies: Option<u64>,
+    pub pubkeys: u64,
+    pub pubkeys_in_30_days: Option<u64>,
+    pub copies_per_event: Option<f64>,
+    pub on_one_relay_only: Option<f64>,
+    pub relays_for_90_percent: Option<u64>,
+    /// Half of the events reach a relay within this time.
+    pub delay_s: Option<f64>,
+    pub no_longer_found_in_30_days: Option<u64>,
+    /// While the events of before are read: the share that is done, and the time that is left.
+    pub reading_back: Option<ReadingBack>,
+    pub events_by_month: Option<OverTime>,
+    pub over_time: Option<OverTime>,
+    pub changes: Option<Changes>,
+    pub kinds: Option<Counts>,
+    pub latest: Option<List<Row>>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct ReadingBack {
+    pub done: f64,
+    pub left_ms: Option<u64>,
+}
+
+impl ReadingBack {
+    pub(crate) fn fact(self) -> Fact {
+        let left = self
+            .left_ms
+            .map(|ms| quiet(format!("about {} left", say::span(ms))));
+        Fact::new("Reading back", format!("{} done", say::share(self.done)))
+            .more(left.into_iter().collect::<Line>())
+    }
+}
+
+pub fn page(o: &Overview) -> Page {
+    let at = At {
+        names: &o.names,
+        now: o.as_of,
+    };
+    let relays = match &o.relays {
+        Some(relays) => Part::Where(field(relays)),
+        None => Part::Line(vec![text("Relays: "), crate::page::no_data()]),
+    };
+    let known = o
+        .relays
+        .as_ref()
+        .map_or(0, |relays| crate::page::whole(relays.len()));
+    let mut rows = vec![
+        vec![Section::first(vec![Part::Search(String::new())])],
+        vec![
+            Section::new("relays", "Relays", vec![relays])
+                .count(known)
+                .open(),
+            Section::first(vec![Part::Facts(facts(o))]),
+        ],
+    ];
+    if let Some(months) = &o.events_by_month {
+        let chart = Section::of(
+            "events-by-month",
+            "Events",
+            "events_by_month",
+            Some(months),
+            OverTime::chart,
+        );
+        rows.push(vec![chart.note("By month. The last one is still open.")]);
+    }
+    if o.over_time.is_some() {
+        rows.push(vec![over_time(&o.over_time)]);
+    }
+    let all = || To::from(Place::Changes);
+    if let Some(changes) = &o.changes {
+        rows.push(vec![
+            changes::in_short(changes, at).ways(text("All changes").to(all()).into()),
+        ]);
+    }
+    let latest = o.latest.as_ref().map(|list| {
+        let table = |list: &List<Row>| vec![Part::Table(events::table(at, &list.rows, true))];
+        Section::of("latest", "Latest events", "latest", Some(list), table).all(
+            list.rows.len(),
+            list.total,
+            Place::Events,
+        )
+    });
+    rows.extend(pairs([at.first_of(
+        "kinds",
+        "Kinds",
+        "Kind",
+        &o.kinds,
+        Place::Kinds,
+    )]));
+    rows.extend(latest.map(|section| vec![section]));
+    let since =
+        say::date(o.since).map_or(String::new(), |day| format!(", since {}", say::day(day)));
+    let here = match &o.installation {
+        Some(name) => format!("{name}, one installation of BigBrotr"),
+        None => "this installation of BigBrotr".to_owned(),
+    };
+    Page {
+        to: Place::Overview.into(),
+        title: text("What Nostr relays hold").into(),
+        about: text(format!("Found, kept and counted by {here}{since}.")).into(),
+        as_of: None,
+        rows,
+        groups: vec![],
+    }
+}
+
+/// The relays by state, each state with the list of its relays.
+pub(crate) fn field(relays: &[RelayState]) -> Where {
+    let list = |state: RelayState| To::from(Place::Relays).with("now", state.key());
+    Where {
+        relays: relays.iter().map(|state| state.sign()).collect(),
+        key: RelayState::ALL
+            .map(|state| (state.sign(), state.words(), Some(list(state))))
+            .into(),
+        small: false,
+    }
+}
+
+fn facts(o: &Overview) -> Vec<Fact> {
+    let newest = o.newest_ms.map(|ms| {
+        quiet(format!(
+            "the newest {}",
+            say::ago(things::seconds(ms), o.as_of)
+        ))
+    });
+    let mut facts =
+        vec![Fact::number("Events", o.events, "", "").more(newest.into_iter().collect::<Line>())];
+    let active = o
+        .pubkeys_in_30_days
+        .map(|n| quiet(format!("{} active in 30 days", say::count(n))));
+    facts.push(
+        Fact::new("Pubkeys", say::count(o.pubkeys)).more(active.into_iter().collect::<Line>()),
+    );
+    facts.push(shape::copies(o.copies_per_event, o.on_one_relay_only));
+    facts.extend(o.copies.map(|n| Fact::new("Copies in all", say::count(n))));
+    facts.extend(o.relays_for_90_percent.map(|n| {
+        let to =
+            text(say::many(n, "relay", "relays")).to(Place::Statistic("relays-for-most-events"));
+        Fact::new("Relays for most events", to).more(quiet("have 90 % of them"))
+    }));
+    facts.push(Fact::of("Delay", o.delay_s, |delay| {
+        Fact::new(
+            "Delay",
+            text(say::exact(delay, say::Unit::Seconds)).to(Place::Statistic("delay")),
+        )
+        .more(quiet("half of the events reach a relay within this time"))
+    }));
+    facts.extend(o.no_longer_found_in_30_days.map(|n| {
+        let to = text(say::many(n, "copy", "copies")).to(Place::Statistic("no-longer-found"));
+        Fact::new("No longer found", to).more(quiet("30 days"))
+    }));
+    facts.extend(o.reading_back.map(ReadingBack::fact));
+    facts
+}

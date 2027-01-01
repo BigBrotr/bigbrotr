@@ -149,6 +149,8 @@ pub enum Part {
     Filter(Vec<Field>),
     /// The large search, with what was asked.
     Search(String),
+    /// Where a token is given.
+    Login,
 }
 
 impl Part {

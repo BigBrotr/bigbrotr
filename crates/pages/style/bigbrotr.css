@@ -167,7 +167,7 @@ h2 span { font-weight: 400; color: var(--muted); }
 figcaption { font: var(--t-sm); color: var(--muted); margin-top: var(--s3); max-width: 760px; }
 
 /* ledger: name, value, the remark that makes the value honest. The first row is the one that a person comes for */
-.led { border-top: 1px solid var(--line-strong); } .led + .key { margin-top: var(--s6); } :is(.more, form, .code) + .led { margin-top: var(--s5); }
+.led { border-top: 1px solid var(--line-strong); } :is(table, .list, .gaps) + .led { margin-top: var(--s5); } .led + .key { margin-top: var(--s6); } :is(.more, form, .code) + .led { margin-top: var(--s5); }
 .led div { display: grid; grid-template-columns: 164px minmax(0, 1fr); gap: var(--s4); padding: 8px 0; border-bottom: 1px solid var(--line); }
 .led dt { color: var(--muted); }
 .led dd { overflow-wrap: anywhere; }
@@ -210,6 +210,7 @@ tbody .txt { white-space: normal; max-width: none; } @media (min-width: 861px) {
 
 /* filter and tabs: the state of a list is in its address, so each view is a link */
 .filter { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: end; padding: 0 0 var(--s5); }
+:is(.led, .list, table) + .filter { padding-top: var(--s4); } .filter label:only-of-type:not(:has(textarea)) { max-width: 420px; } :is(table, .code) + p { margin-top: var(--s3); } .led + table { margin-top: var(--s4); }
 .filter label { flex: 1 1 132px; font: var(--t-sm); color: var(--muted); }
 .filter input, .filter select { display: block; width: 100%; margin-top: 2px; padding: 0 var(--s2); }
 .filter .all, .filter .order { display: none; }
