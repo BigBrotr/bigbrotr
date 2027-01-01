@@ -118,11 +118,6 @@ impl<'a> Held<'a> {
         }
         out
     }
-
-    /// The renewals from now on.
-    pub(crate) fn renewed(&self) -> watch::Receiver<()> {
-        self.renewed.subscribe()
-    }
 }
 
 /// `work` while a held row gives bulk work the go-ahead (`may_start`, no disk guard).

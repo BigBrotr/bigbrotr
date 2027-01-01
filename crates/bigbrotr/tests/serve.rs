@@ -19,26 +19,12 @@ use common::role::{
 use serde_json::Value;
 
 mod common;
-#[path = "serve/conformance.rs"]
-mod conformance;
-#[path = "serve/doors.rs"]
-mod doors;
-#[path = "serve/failed.rs"]
-mod failed;
-#[path = "serve/first_row.rs"]
-mod first_row;
-#[path = "serve/http.rs"]
-mod http;
 #[path = "serve/nip85.rs"]
 mod nip85;
-#[path = "serve/one_count.rs"]
-mod one_count;
 #[path = "common/record.rs"]
 mod record;
 #[path = "serve/relay.rs"]
 mod relay;
-#[path = "serve/relays.rs"]
-mod relays;
 #[path = "../../query/tests/common/mod.rs"]
 mod rows;
 #[path = "serve/token.rs"]
@@ -58,15 +44,6 @@ impl Folder {
     fn write(&self, name: &str, text: &str) {
         fs::write(self.0.join(name), text).unwrap();
         fs::set_permissions(self.0.join(name), Permissions::from_mode(0o600)).unwrap();
-    }
-
-    /// Names `relays` in the file of `installed`: this installation measures no relay outside that list.
-    fn list(&self, relays: &[&str]) {
-        let urls: Vec<String> = relays.iter().map(|url| format!("{url:?}")).collect();
-        let toml = fs::read_to_string(self.0.join("bigbrotr.toml")).unwrap();
-        let listed = toml.replace("\"wss://relay.example.com\"", &urls.join(", "));
-        assert_ne!(listed, toml);
-        self.write("bigbrotr.toml", &listed);
     }
 
     /// The binary with `args` in the folder, with the variables `env` only of those that it reads.

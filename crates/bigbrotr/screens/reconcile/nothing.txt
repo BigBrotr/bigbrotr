@@ -1,4 +1,0 @@
-$ bigbrotr reconcile
-✓ Nothing to repair: PostgreSQL and the record agree
-relays      each one is in both engines, with one number
-numbers     each next number is above the record

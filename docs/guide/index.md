@@ -51,7 +51,6 @@ You run a relay, and BigBrotr is in its log: [For relay operators](https://bigbr
 ## Look something up
 
 - [Command line](reference/commands.md): every command and its flags.
-- [Terminal screens](reference/screens.md): what each command prints.
 - [Configuration keys](reference/configuration.md): every key of `bigbrotr.toml`, its type, its default and the
   services that a change restarts.
 - [Alerts](alerts.md): every alert, when it fires and what to do first.

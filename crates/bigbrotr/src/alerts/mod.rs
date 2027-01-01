@@ -1299,6 +1299,3 @@ pub(crate) fn inputs(
         index_stop: maintain.and_then(|r| status::field::<TextIndex>(r, TEXT_INDEX)?.stop),
     })
 }
-
-#[cfg(test)]
-mod tests;

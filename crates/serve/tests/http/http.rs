@@ -1,15 +1,14 @@
 use std::collections::BTreeSet;
 use std::io::Read as _;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::{Path, RawQuery};
 use axum::http::StatusCode;
-use bigbrotr_core::Level;
-use bigbrotr_core::doc::{CountDoc, Instead, Sought, Source};
+
+use bigbrotr_core::doc::{CountDoc, Instead, Sought};
 use bigbrotr_core::nip19::decode;
-use bigbrotr_core::policy::KindPolicy;
-use bigbrotr_core::time::created_day;
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::{Budget, Newest, ReadError};
 use bigbrotr_serve::http::{
@@ -25,9 +24,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::api::{answer, in_time};
 use crate::common::{
-    ANSWER, Answer, HOUR, OPS, READ, app, bare, get, limited, log, private, query_of, send, start,
+    ANSWER, Answer, HOUR, OPS, READ, app, asked, bare, get, limited, log, send, start,
 };
 use crate::record::whole::Whole as _;
 
@@ -1297,4 +1295,22 @@ async fn compression() {
     )
     .await;
     assert_eq!((font.status, font.header("content-encoding")), (200, None));
+}
+
+/// The answer to `target` for the token `ops`.
+async fn answer(addr: SocketAddr, target: &str) -> Answer {
+    in_time(async || asked(addr, target, OPS).await).await
+}
+
+/// The answer of `ask`. While a disk sync stalls, the whole shared server waits, and a request has 10 s: one that ended by
+/// its time says nothing of its answer, so it is asked again.
+async fn in_time(ask: impl AsyncFn() -> Answer) -> Answer {
+    let mut answer = ask().await;
+    for _ in 0..30 {
+        if !(answer.status == 422 && answer.text().contains("the time of the request ended")) {
+            break;
+        }
+        answer = ask().await;
+    }
+    answer
 }

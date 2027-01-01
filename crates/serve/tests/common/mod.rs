@@ -9,7 +9,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bigbrotr_core::Level;
 use bigbrotr_core::doc::{AccessMode, Software, Source};
@@ -26,21 +26,15 @@ use bigbrotr_serve::http::{self, App, Limits, Pages, Routes, Trust};
 use bigbrotr_serve::tokens;
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::pg::rows::governor::{Bulk, Governor, Guard, History, Live};
 use bigbrotr_store::testkit::TempDb;
-use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpSocket, TcpStream};
-use tokio::task::JoinSet;
+use tokio::net::{TcpListener, TcpSocket};
 
 /// The secrets of the two tokens of `access`, one for each scope.
 pub(crate) const OPS: &str = "bbt_0b5";
 pub(crate) const READ: &str = "bbt_4ead";
 /// `[identity] name` of the serve of a test.
 const NAME: Option<&str> = Some("Example Observatory");
-/// The hash of the configuration that the serve of a test loaded.
-pub(crate) const CONFIG_HASH: &str =
-    "3c1f9a02b4d6e8f03c1f9a02b4d6e8f03c1f9a02b4d6e8f03c1f9a02b4d6e8f0";
 pub(crate) const COOKIE_KEY: [u8; 32] = [7; 32];
 
 pub(crate) fn access() -> Access {
@@ -180,10 +174,6 @@ pub(crate) fn shown() -> Shown {
     Shown { limits, loaded }
 }
 
-/// What relays read of the installation of `about`.
-pub(crate) const AGENT: &str =
-    "bigbrotr/0.6.0 (+https://bigbrotr.com/operators; mailto:ops@example.org)";
-
 /// The build and the file of a private serve with both surfaces.
 fn about() -> About {
     About {
@@ -272,43 +262,6 @@ fn loaded() -> Loaded {
         },
         history_from: "all".to_owned(),
     }
-}
-
-/// A row of the governor of a collect that reads: with it an installation has a status.
-pub(crate) fn tick() -> Governor {
-    Governor {
-        at: SystemTime::now(),
-        history: History::Goes,
-        history_since: SystemTime::now(),
-        live: Live::Reading,
-        bulk: Bulk::MayStart,
-        guard: Guard::None,
-        parts: Some(7),
-        rejected: 0,
-        disk_free: 212_118_002_176,
-        stages: json!({ "store": { "tables_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
-                                   "disk_free_min_bytes": 10_000_000_000u64 } }),
-    }
-}
-
-/// A way to the ClickHouse of `db` that ends with the tasks it gives: from then on its port refuses every connection.
-pub(crate) async fn with_proxy(db: &TempDb) -> (SocketAddr, JoinSet<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let proxy = listener.local_addr().unwrap();
-    let target = db.clickhouse_addr().to_owned();
-    // Its connections are its own tasks: the end of the proxy ends them, and closes its port.
-    let mut clickhouse = JoinSet::new();
-    clickhouse.spawn(async move {
-        let mut links = JoinSet::new();
-        while let Ok((mut from, _)) = listener.accept().await {
-            let target = target.clone();
-            links.spawn(async move {
-                let mut to = TcpStream::connect(target).await.unwrap();
-                let _ = tokio::io::copy_bidirectional(&mut from, &mut to).await;
-            });
-        }
-    });
-    (proxy, clickhouse)
 }
 
 /// The budget of a test whose property is an answer: the rows of the operator, and the longest time that `reader` may set

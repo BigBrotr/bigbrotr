@@ -19,19 +19,18 @@ use bigbrotr_census::monitor::{Check, Open, Read, ReadEnd, Subject};
 use bigbrotr_census::nip66::Publish;
 use bigbrotr_census::own::Monitor;
 use bigbrotr_census::places::{Places, Vantage};
-use bigbrotr_census::validate;
+
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Refused};
 use bigbrotr_core::pace::OPEN_READ_MS;
 use bigbrotr_core::path::Opens;
 use bigbrotr_core::relay_lines::{self, Form};
 use bigbrotr_core::sign::Signer;
-use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::url::canonical;
 use bigbrotr_net::addr::{Clock, Kind, Table};
 use bigbrotr_net::dial::{self, Dns, Guard, Resolve, Socket};
 use bigbrotr_net::metrics::NetMetrics;
-use bigbrotr_net::msg::RelayMsg;
-use bigbrotr_net::validate::READ_TIMEOUT;
+
 use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::lookup;
@@ -276,12 +275,6 @@ impl World {
         })
     }
 
-    /// An attempt on `url` with the dialer of the census that runs, so on its table.
-    pub(crate) async fn attempt(&self, url: &RelayUrl) -> validate::Outcome {
-        let net = self.dials.as_ref().unwrap();
-        Box::pin(validate::attempt(net, url, self.clock.now())).await
-    }
-
     /// Starts a census at the time of the clock, and returns once its first round is open with its checks ended.
     pub(crate) async fn start(&mut self) {
         self.begin().await;
@@ -384,46 +377,6 @@ impl World {
         self.opened(cycle::slice_end(next)).await;
     }
 
-    /// `judge` when the next round checks `silent`, a relay that never answers: the timeouts of the check (10 s of the
-    /// tokio clock) pass at once, from the first dial to it on that the budget counts, its check or a probe before it.
-    /// Only for a next round that checks no other relay: the check of a relay that answers could time out too.
-    pub(crate) async fn judge_silent(&mut self, next: i64, silent: &Relay) {
-        let before = self.counted(silent).await;
-        self.close(next);
-        let end = Some(cycle::slice_end(next));
-        let first = Instant::now();
-        while self.counted(silent).await == before {
-            assert!(
-                first.elapsed() < DEADLINE,
-                "the check at {next} does not start"
-            );
-        }
-        let asked = self.clock.deadline();
-        while *asked.borrow() != end {
-            assert!(
-                first.elapsed() < DEADLINE,
-                "no round that ends at {end:?} opened"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            tokio::time::pause();
-            tokio::time::advance(READ_TIMEOUT).await;
-            tokio::time::resume();
-        }
-    }
-
-    /// The budget row of `r`: when all its connections are back, and those of the day. Each connection changes it.
-    async fn counted(&self, r: &Relay) -> Option<(Option<SystemTime>, i32)> {
-        self.db
-            .postgres()
-            .query_opt(
-                "SELECT conns_full, conns_day FROM relay_status WHERE relay_url_id = $1",
-                &[&r.id.0.cast_signed()],
-            )
-            .await
-            .unwrap()
-            .map(|row| (row.get(0), row.get(1)))
-    }
-
     /// The `live` rows of the sockets of collect to `relays` in the slice from `from`, which has ended.
     pub(crate) async fn deliveries(&mut self, relays: &[&Relay], from: i64) {
         let mut rows = Vec::new();
@@ -437,11 +390,6 @@ impl World {
     pub(crate) fn close(&self, next: i64) {
         let end = self.clock.deadline().borrow().unwrap();
         self.clock.set(next.max(end + EVIDENCE_WAIT_MS));
-    }
-
-    /// What the 10 s tick of the role does for the day counters: the rounds here run without it.
-    pub(crate) async fn tick(&self) {
-        self.dials.as_ref().unwrap().write_asks().await;
     }
 
     /// The wait of a second open after a first one, to two addresses: the gap of the pace of the census.
@@ -483,23 +431,6 @@ impl World {
             .await
             .unwrap();
         (row.get(0), row.get(1))
-    }
-
-    /// The rows of the PostgreSQL state log of `r` that a round wrote, oldest first: (at, state, health, outcome,
-    /// reason).
-    pub(crate) async fn log(&self, r: &Relay) -> Vec<(i64, String, String, String, String)> {
-        self.db
-            .postgres()
-            .query(
-                "SELECT floor(extract(epoch FROM at) * 1000)::bigint, to_state, health, round_outcome, reason \
-                 FROM relay_state_log WHERE relay_url_id = $1 AND round IS NOT NULL ORDER BY at",
-                &[&r.id.0.cast_signed()],
-            )
-            .await
-            .unwrap()
-            .iter()
-            .map(|l| (l.get(0), l.get(1), l.get(2), l.get(3), l.get(4)))
-            .collect()
     }
 
     /// `refused_since` of `r` in ms: the start of its run of refusals.
@@ -550,19 +481,6 @@ impl World {
         let store = self.db.store_as(&self.db.reader().await).await;
         let doc = lookup::relay(&store, &url, &collect, self.clock.now()).await;
         doc.unwrap().refused
-    }
-
-    /// The socket state of `r` as the tick of collect writes it.
-    pub(crate) async fn socket(&self, r: &Relay, state: &str) {
-        self.db
-            .postgres()
-            .execute(
-                "INSERT INTO relay_status (relay_url_id, at, socket, attempts) VALUES ($1, $2, $3, 0) \
-                 ON CONFLICT (relay_url_id) DO UPDATE SET socket = excluded.socket",
-                &[&r.id.0.cast_signed(), &at(self.clock.now()), &state],
-            )
-            .await
-            .unwrap();
     }
 }
 
@@ -676,29 +594,6 @@ impl Collect {
         row.last_at_ms = Some(from + SLICE_MS - 20_000);
         row.events = Some(0);
         Some(row)
-    }
-
-    /// The sockets to `r` that are open, as the last `live` found them.
-    pub(crate) fn holds(&self, r: &Relay) -> usize {
-        self.sockets.get(&r.id.0).map_or(0, Vec::len)
-    }
-
-    /// The next `EVENT` on a socket to `r`: its id.
-    pub(crate) async fn event(&mut self, r: &Relay) -> String {
-        let socket = &mut self.sockets.get_mut(&r.id.0).unwrap()[0];
-        let event = async {
-            loop {
-                if let Message::Text(text) = socket.ws.next().await.unwrap().unwrap()
-                    && let Ok(RelayMsg::Event { event, .. }) = RelayMsg::parse(text.as_bytes())
-                {
-                    return serde_json::from_slice::<serde_json::Value>(event).unwrap()["id"]
-                        .as_str()
-                        .unwrap()
-                        .to_owned();
-                }
-            }
-        };
-        tokio::time::timeout(DEADLINE, event).await.unwrap()
     }
 
     /// Writes `rows` in one epoch of collect, sealed at `at_ms`.

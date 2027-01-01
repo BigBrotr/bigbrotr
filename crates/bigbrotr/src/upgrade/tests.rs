@@ -7,7 +7,7 @@ use tokio::net::TcpListener;
 
 use super::*;
 use crate::cli::Style;
-use crate::render::screens::{PIPE, Reference, TTY};
+use crate::render::screens::{PIPE, TTY};
 
 /// The document of an upgrade from 1.4.0 to 1.5.0 with a backup.
 fn upgraded() -> UpgradeDoc {
@@ -48,55 +48,6 @@ fn upgraded() -> UpgradeDoc {
 /// The text that `upgrade` prints in two parts, before and after it writes.
 fn text(doc: &UpgradeDoc, style: &Style) -> String {
     render::upgrade::checked(doc, style) + &render::upgrade::done(doc, style)
-}
-
-/// The reference screens of `upgrade`.
-pub(crate) fn references() -> Vec<Reference> {
-    let next = |newest: Option<&str>, to: Option<&str>| UpgradeDoc {
-        to: to.map(Into::into),
-        released: to.map(|_| "2027-04-28".into()),
-        newest: newest.map(Into::into),
-        source: None,
-        images: Vec::new(),
-        backup: None,
-        dry_run: true,
-        kept: None,
-        wrote: None,
-        next: to
-            .map(|to| format!("bigbrotr upgrade {to}"))
-            .into_iter()
-            .collect(),
-        ..upgraded()
-    };
-    let mut dry = upgraded();
-    dry.dry_run = true;
-    dry.next = vec!["bigbrotr upgrade 1.5.0".into()];
-    let backup = dry.backup.as_mut().unwrap();
-    (backup.id, backup.bytes_written, backup.elapsed_s) = (None, None, None);
-    let build = "0.4.0-next.20270518.dev-0123456789abcdef0123456789abcdef01234567";
-    let mut candidate = upgraded();
-    (candidate.from, candidate.to) = ("0.3.0".into(), Some(build.into()));
-    (candidate.candidate, candidate.backup) = (true, None);
-    candidate.source = Some(format!("/run/bigbrotr/{}", "a".repeat(80)));
-    candidate.kept = Some("compose.yaml.0.3.0".into());
-    for image in &mut candidate.images {
-        image.pinned = false;
-    }
-    let screen = |name, typed: &str, doc: &UpgradeDoc| Reference::new(name, typed, doc, text);
-    let line = |name, doc: &UpgradeDoc| {
-        Reference::new(name, "bigbrotr upgrade", doc, render::upgrade::next)
-    };
-    vec![
-        screen("upgrade/upgrade", "bigbrotr upgrade 1.5.0", &upgraded()),
-        screen("upgrade/dry-run", "bigbrotr upgrade 1.5.0 --dry-run", &dry),
-        screen(
-            "upgrade/candidate",
-            "bigbrotr upgrade --from ./next --confirm=0.4.0-next",
-            &candidate,
-        ),
-        line("upgrade/next", &next(Some("1.6.0"), Some("1.5.0"))),
-        line("upgrade/newest", &next(Some("1.4.0"), None)),
-    ]
 }
 
 const OLD: &str = "# compose.yaml · BigBrotr 1.4.0 · attached to the release\n\

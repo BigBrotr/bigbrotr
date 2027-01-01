@@ -357,28 +357,3 @@ fn rank(doc: &AuthorDoc, style: &Style) -> Vec<Vec<String>> {
         graph(style, nodes, run.edges),
     ]
 }
-
-#[cfg(test)]
-mod tests {
-    use super::super::screens::PIPE;
-    use super::*;
-
-    // Property: where the record names no relay of some of the events, the others are the base; and what the author
-    // declared is not said while it is not known. Source of truth: docs/spec/api.md#res-author (`relays_per_event`).
-    #[test]
-    fn events_with_no_relay_in_the_record() {
-        let held = RelaysPerEvent {
-            events: 61,
-            of_events: 61,
-            not_recorded: 7,
-            buckets: Vec::new(),
-            on_one_relay: 4,
-            declared: None,
-            on_no_declared: None,
-        };
-        assert_eq!(
-            per_event(&held, "90 d", &PIPE).concat().join(" · "),
-            "4 of 54 events in 90 d on one relay only · 7 with no relay in the record"
-        );
-    }
-}

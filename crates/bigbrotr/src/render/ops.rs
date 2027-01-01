@@ -701,6 +701,3 @@ pub(crate) fn scrub(doc: &ScrubDoc, style: &Style) -> String {
     s.answered();
     s.end()
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

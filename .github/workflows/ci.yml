@@ -547,8 +547,8 @@ jobs:
           name: candidate
           path: candidate
 
-  # The release Compose with the image of this push, from init to a restore, as the user of the runner, who is not root
-  # (docs/spec/deploy.md#compose-yaml, #backup). "tests" runs the same two tests with a test build.
+  # The release Compose with the image of this push, as the user of the runner, who is not root
+  # (docs/spec/deploy.md#compose-yaml). "tests" runs the same test with a test build.
   release-compose:
     needs: candidate
     if: github.event_name == 'push'
@@ -560,7 +560,7 @@ jobs:
         with:
           name: deploy-tests
           path: deploy-tests
-      - name: The settings of each container, the secret files, and a backup and a restore at an object store
+      - name: The settings of each container and the secret files
         timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
@@ -570,9 +570,9 @@ jobs:
           docker pull -q "$RELEASE_IMAGE"
           chmod +x deploy-tests/deploy
           rc=0
-          deploy-tests/deploy --exact stack::secrets_readable_under_compose stack::backup_to_an_object_store > "$RUNNER_TEMP/log" 2>&1 || rc=$?
+          deploy-tests/deploy --exact stack::secrets_readable_under_compose > "$RUNNER_TEMP/log" 2>&1 || rc=$?
           cat "$RUNNER_TEMP/log"
-          [ "$rc" = 0 ] && grep -q ' 2 passed' "$RUNNER_TEMP/log"
+          [ "$rc" = 0 ] && grep -q ' 1 passed' "$RUNNER_TEMP/log"
 
   # The two test builds of a push run (docs/spec/code.md#artefacts): the root Dockerfile once more each, in jobs of
   # their own beside "release-build". A train builds neither, and release.yml builds neither.

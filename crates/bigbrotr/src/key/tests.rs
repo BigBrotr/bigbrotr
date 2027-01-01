@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 use super::*;
-use crate::render::screens::{PIPE, Reference};
+use crate::render::screens::PIPE;
 
 /// The NIP-19 test vector of a secret key, in both forms of a key file (NIP-19, "Examples").
 const NSEC: &str = "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5";
@@ -325,65 +325,6 @@ fn written<F>(format: F, source_mode: Option<&str>, notes: &[&str]) -> WrittenDo
         generated: vec![".env".into()],
         notes: notes.iter().map(|n| (*n).to_owned()).collect(),
     }
-}
-
-pub(crate) fn references() -> Vec<Reference> {
-    let show = "bigbrotr key show";
-    let folder = format!("/{}", "f".repeat(120));
-    let new = |doc: &WrittenDoc<NewFormat>, style: &Style| written_text(doc, "new", style);
-    let imported =
-        |doc: &WrittenDoc<ImportFormat>, style: &Style| written_text(doc, "imported", style);
-    let mut largest = written(NewFormat::V1, None, &[ALLOW_LISTED, OFF_HOST, RESTART]);
-    largest.file = format!("{folder}/identity_key");
-    largest.old_file = Some(format!("{}.old-2027-05-18", largest.file));
-    largest.generated = vec![
-        "deploy/compose.yaml".into(),
-        "deploy/clickhouse/users.d/bigbrotr.xml".into(),
-        ".env".into(),
-    ];
-    let first = |name: &str, notes: &[&str]| WrittenDoc {
-        name: name.into(),
-        file: format!("secrets/{name}_key"),
-        old_file: None,
-        generated: Vec::new(),
-        ..written(NewFormat::V1, None, notes)
-    };
-    let nip85 = WrittenDoc {
-        view: Some(VIEW.into()),
-        ..first("nip85", &[OFF_HOST, NIP85_ON])
-    };
-    let identity = "bigbrotr key new identity --confirm=identity";
-    vec![
-        Reference::new("key/show", show, &shown_key(), show_text),
-        Reference::new("key/show-used", show, &shown_keys("secrets"), show_text),
-        Reference::new("key/show-largest", show, &shown_keys(&folder), show_text),
-        Reference::new(
-            "key/new",
-            identity,
-            &written(NewFormat::V1, None, &[ALLOW_LISTED, OFF_HOST, RESTART]),
-            new,
-        ),
-        Reference::new("key/new-largest", identity, &largest, new),
-        Reference::new(
-            "key/new-probe",
-            "bigbrotr key new probe",
-            &first("probe", &[OFF_HOST, PROBE_ON]),
-            new,
-        ),
-        Reference::new("key/new-nip85", "bigbrotr key new nip85", &nip85, new),
-        Reference::new(
-            "key/import",
-            "bigbrotr key import identity ./registered.nsec",
-            &written(ImportFormat::V1, Some("0600"), &[RESTART]),
-            imported,
-        ),
-        Reference::new(
-            "key/import-stdin",
-            "bigbrotr key import identity -",
-            &written(ImportFormat::V1, None, &[RESTART]),
-            imported,
-        ),
-    ]
 }
 
 // Property: in a pipe `key show` is one tab-separated row for each key, with its npub or `none` first after its name, and

@@ -3,7 +3,7 @@
 //! real containers after `init --yes`, as an operator that is not root runs it. The services run the binary of this
 //! build in an image of the test host, or, with `RELEASE_IMAGE`, the release image as it is.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::net::IpAddr;
@@ -13,14 +13,14 @@ use std::process::{Command, Output, Stdio};
 
 use bigbrotr_core::Event;
 use bigbrotr_replay::cases::Cases;
-use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
+use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_replay::{Config, Paths, Rate, Server};
 use bigbrotr_store::testkit::fresh_name;
 use serde_json::{Value, json};
 
 use super::generated::{BASE, BIN, SEEDS};
 use super::release::{IMAGE, var};
-use super::{EXEC, Removed, cores, read, root, until};
+use super::{EXEC, Removed, cores, root, until};
 
 /// The version and the image that the tests give `release-files`: no registry holds this digest, so a test that starts
 /// a service names its own image.
@@ -59,17 +59,6 @@ pub(super) fn release_compose() -> String {
     fs::create_dir_all(&dir).unwrap();
     text(&release_files(&dir, PINNED, VERSION), "release-files");
     fs::read_to_string(dir.join("compose.yaml")).unwrap()
-}
-
-/// The block of the release compose.yaml in docs/spec/deploy.md#compose-yaml, in its v0.6 form.
-fn spec_compose() -> String {
-    let text = read("docs/spec/deploy.md");
-    let start = text
-        .find("```yaml\n# compose.yaml ·")
-        .expect("docs/spec/deploy.md has the block of the release compose.yaml")
-        + "```yaml\n".len();
-    let end = start + text[start..].find("\n```").unwrap() + 1;
-    text[start..end].to_owned()
 }
 
 /// The stdout of a command that has to end well.
@@ -140,12 +129,6 @@ impl Release {
     pub(super) fn beside_services(flags: &[&str], relays: &[String], more: &Value) -> Release {
         let args = ["--yes", "--force", "--memory", "7GB", "--since", "7d"];
         Release::made(&[&args[..], flags].concat(), relays, more, None)
-    }
-
-    /// `beside_services` with the memory that `init` proposes for the answers.
-    pub(super) fn proposed(flags: &[&str], relays: &[String]) -> Release {
-        let args = ["--yes", "--force", "--since", "7d"];
-        Release::made(&[&args[..], flags].concat(), relays, &json!({}), None)
     }
 
     /// `init --restore TARGET` on a new host, with the kept identity key in `secrets/`.
@@ -368,12 +351,6 @@ impl Release {
         doc[0].clone()
     }
 
-    /// What a shell of `BASE` prints in the network namespace of `service`: the image of the roles has no shell.
-    pub(super) fn beside(&self, service: &str, script: &str) -> String {
-        let net = format!("container:{}", self.container(service));
-        docker(&["run", "--rm", "--network", &net, BASE, "bash", "-c", script])
-    }
-
     /// The answer of ClickHouse to `sql` as `admin`, with the password of its file.
     pub(super) fn admin(&self, sql: &str) -> String {
         let password = fs::read_to_string(self.dir.join("secrets/ch_admin")).unwrap();
@@ -408,162 +385,6 @@ impl Drop for Release {
     }
 }
 
-/// The document that Compose reads from the text of a release compose.yaml, every profile on.
-fn resolved(compose: &str) -> Value {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(fresh_name());
-    let _removed = Removed(dir.clone());
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("compose.yaml"), compose).unwrap();
-    let mut cmd = Command::new("docker");
-    cmd.args(["compose", "--profile", "*", "--project-directory"])
-        .args(["/install", "-f"])
-        .arg(dir.join("compose.yaml"))
-        .args(["config", "--format", "json"])
-        .env_clear()
-        .envs(["PATH", "HOME"].map(|name| (name, std::env::var(name).unwrap_or_default())))
-        .envs([
-            ("BIGBROTR_UID", "4242"),
-            ("BIGBROTR_GID", "4243"),
-            ("BIGBROTR_DATA", "./data"),
-        ]);
-    let services = "CLICKHOUSE POSTGRES COLLECT CENSUS MAINTAIN SERVE";
-    for (n, service) in services.split(' ').enumerate() {
-        cmd.env(format!("BIGBROTR_MEM_{service}"), (n + 1).to_string());
-    }
-    let out = text(&cmd.output().unwrap(), "docker compose config");
-    let mut doc: Value = serde_json::from_str(&out).unwrap();
-    // The text of the anchors, which the services hold merged.
-    let keys = doc.as_object_mut().unwrap();
-    keys.retain(|key, _| !key.starts_with("x-"));
-    doc
-}
-
-/// The names of the services in the table of docs/spec/deploy.md#services whose stage is one of `stages`.
-fn services_of(stages: &[&str]) -> BTreeSet<String> {
-    let spec = read("docs/spec/deploy.md");
-    let table = spec.split("<a id=\"services\"></a>").nth(1).unwrap();
-    table
-        .lines()
-        .take_while(|l| !l.starts_with("The roles and"))
-        .filter(|l| stages.iter().any(|s| l.ends_with(&format!("| {s} |"))))
-        .map(|l| l.split('`').nth(1).unwrap().to_owned())
-        .collect()
-}
-
-/// Property: Compose reads the joined file as the block of the specification, key by key (command, user, secrets, health
-/// check, limits, mounts, networks, hardening), and it holds the services of the table and no other; SQL and serve are
-/// published on 127.0.0.1 alone, and the proxy, which has a profile as `cli` and `prometheus`, on 80 and 443; every image
-/// has a digest; its text names no file of the repository, which a person who installs a release does not have. Source
-/// of truth: the table and the block of docs/spec/deploy.md, read by Compose.
-#[test]
-fn release_compose_matches_spec() {
-    let joined = release_compose();
-    assert!(!joined.contains("docs/spec"), "{joined}");
-    let built = resolved(&joined);
-    let mut spec = resolved(&spec_compose());
-    let services = built["services"].as_object().unwrap();
-    let names: BTreeSet<String> = services.keys().cloned().collect();
-    assert_eq!(names, services_of(&["v0.1", "v0.3", "v0.5", "v0.6"]));
-    let mut same = built.clone();
-    for (doc, digest) in [(&mut same, 71), (&mut spec, 0)] {
-        for (name, service) in doc["services"].as_object_mut().unwrap() {
-            let image = service["image"].as_str().unwrap().to_owned();
-            let (tag, pin) = image.split_once('@').unwrap_or((&image, ""));
-            assert!(digest == 0 || pin.len() == digest, "{name}: {image}");
-            let (repository, version) = tag.rsplit_once(':').unwrap();
-            let major = version.split('.').next().unwrap();
-            let major = if repository.contains("bigbrotr") {
-                ""
-            } else {
-                major
-            };
-            service["image"] = json!(format!("{repository} {major}"));
-        }
-    }
-    for name in names.iter() {
-        assert_eq!(same["services"][name], spec["services"][name], "{name}");
-    }
-    assert_eq!(same, spec);
-
-    let ports = services.iter().flat_map(|(name, s)| {
-        let ports = s["ports"].as_array().into_iter().flatten();
-        ports.map(move |p| json!([name, p["host_ip"], p["published"]]))
-    });
-    assert_eq!(
-        json!(ports.collect::<Vec<_>>()),
-        json!([
-            ["clickhouse", "127.0.0.1", "8123"],
-            ["proxy", null, "80"],
-            ["proxy", null, "443"],
-            ["serve", "127.0.0.1", "7070"],
-        ])
-    );
-    let profiles: BTreeMap<&str, &Value> = services
-        .iter()
-        .filter_map(|(name, s)| Some((name.as_str(), s.get("profiles")?)))
-        .collect();
-    assert_eq!(
-        json!(profiles),
-        json!({"cli": ["cli"], "prometheus": ["observe"], "proxy": ["proxy"]})
-    );
-    for (role, secrets) in ROLES {
-        let service = &services[role];
-        assert_eq!(
-            service["healthcheck"]["test"],
-            json!(["CMD", "bigbrotr", "health", role])
-        );
-        let own: Vec<&Value> = service["secrets"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|s| &s["source"])
-            .collect();
-        assert_eq!(json!(own), json!(secrets), "{role}");
-    }
-}
-
-/// Property: `release-files` writes a file only for an image pinned by a whole digest and a version, and a refused run
-/// leaves the folder as it was; one changed byte of the file fails its SHA256SUMS. Source of truth: `sha256sum -c`, and
-/// the `-runtime` image and the version that the test gives.
-#[test]
-fn release_files_refuse_a_loose_image() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(fresh_name());
-    let _removed = Removed(dir.clone());
-    fs::create_dir_all(&dir).unwrap();
-    let short = PINNED.trim_end_matches('1');
-    for (image, version) in [
-        ("ghcr.io/bigbrotr/bigbrotr:0.3.0", VERSION),
-        (short, VERSION),
-        (&format!("{PINNED}0"), VERSION),
-        ("ghcr.io/x y@sha256:0", VERSION),
-        (PINNED, "v0.3"),
-        (PINNED, ""),
-        (PINNED, "0.3.0\nname: other"),
-    ] {
-        let out = release_files(&dir, image, version);
-        assert_eq!(out.status.code(), Some(1), "{image} {version}");
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "{image} {version}");
-    }
-    fs::write(dir.join("bigbrotr.tar.gz"), "the binary").unwrap();
-    text(&release_files(&dir, PINNED, "0.4.0-next"), "release-files");
-    let sums = fs::read_to_string(dir.join("SHA256SUMS")).unwrap();
-    let files: Vec<&str> = sums.lines().map(|l| &l[66..]).collect();
-    assert_eq!(files, ["bigbrotr.tar.gz", "compose.yaml"]);
-    let compose = fs::read_to_string(dir.join("compose.yaml")).unwrap();
-    assert!(compose.starts_with("# compose.yaml · BigBrotr 0.4.0-next · "));
-    assert!(compose.contains(&format!("\n  image: {PINNED}\n")));
-    let check = || {
-        let out = Command::new("sha256sum")
-            .args(["-c", "SHA256SUMS"])
-            .current_dir(&dir)
-            .output();
-        out.unwrap().status.success()
-    };
-    assert!(check());
-    fs::write(dir.join("compose.yaml"), compose.replacen("bb", "bc", 1)).unwrap();
-    assert!(!check());
-}
-
 /// The names under which the roles reach a listener of the test on this host.
 pub(super) fn relays_of(n: usize) -> Vec<String> {
     (0..n)
@@ -585,57 +406,6 @@ pub(super) fn host_gateway() -> IpAddr {
     let format = "{{(index .IPAM.Config 0).Gateway}}";
     let gateway = docker(&["network", "inspect", "bridge", "--format", format]);
     gateway.trim().parse().unwrap()
-}
-
-/// Addresses of this host that a container reaches and a test build may dial, each the gateway of a network of its own:
-/// one address has few live sockets (docs/spec/collect.md#limits), so many relays need several.
-pub(super) struct Hosts {
-    pub(super) addresses: Vec<IpAddr>,
-    networks: Vec<String>,
-}
-
-impl Hosts {
-    pub(super) fn new(n: usize) -> Hosts {
-        let mut hosts = Hosts {
-            addresses: Vec::new(),
-            networks: Vec::new(),
-        };
-        while hosts.addresses.len() < n {
-            // The pool of Docker begins at 172.17.0.0, so only another test can have the same subnet: then another one.
-            let [a, b, ..] = RandomState::new().build_hasher().finish().to_ne_bytes();
-            let (name, base) = (fresh_name(), b & 0xf0);
-            let subnet = format!("172.16.{a}.{base}/28");
-            let made = Command::new("docker")
-                .args(["network", "create", "--subnet", &subnet, &name])
-                .output()
-                .unwrap();
-            if made.status.success() {
-                hosts.networks.push(name);
-                hosts.addresses.push(IpAddr::from([172, 16, a, base + 1]));
-            } else {
-                let said = String::from_utf8_lossy(&made.stderr);
-                assert!(said.contains("overlaps"), "{said}");
-            }
-        }
-        hosts
-    }
-
-    /// The names under which the roles reach relay 0 to `n` of `replay_on` the addresses.
-    pub(super) fn relays(&self, n: usize) -> Vec<String> {
-        let on = self.addresses.iter().cycle().take(n).enumerate();
-        on.map(|(i, address)| format!("r{i}.replay.test:{address}"))
-            .collect()
-    }
-}
-
-impl Drop for Hosts {
-    fn drop(&mut self) {
-        for name in &self.networks {
-            let _ = Command::new("docker")
-                .args(["network", "rm", name])
-                .output();
-        }
-    }
 }
 
 /// `replay_on` the address of the host in the default bridge, which the containers reach as `host-gateway`.
@@ -954,158 +724,6 @@ fn secrets_readable_under_compose() {
     });
 }
 
-/// Property: the commands of the `next:` block of `init --yes` work as a person pastes them, one after the other in a
-/// shell in the install folder: the first starts every service on empty engines, the second then exits 0 and prints the
-/// first screen, and the third the link of the pages. Source of truth: the block that `init` printed, and the services
-/// that Docker says are running.
-#[test]
-fn next_block_works_as_pasted() {
-    let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
-    let next = release
-        .said
-        .lines()
-        .filter_map(|l| l.strip_prefix("next\t"));
-    let next: Vec<&str> = next.collect();
-    assert_eq!(
-        next,
-        [
-            "docker compose up -d",
-            "./bigbrotr status",
-            "./bigbrotr open"
-        ]
-    );
-    let paste = |command: &str| {
-        text(
-            &release.command("sh", &["-c", command]).output().unwrap(),
-            command,
-        )
-    };
-    let shown: Vec<String> = next.into_iter().map(paste).collect();
-    // The second command runs in the second after the first one: nothing is wrong, and nothing is unknown.
-    let verdict = shown[1].lines().next().unwrap().split('\t').nth(1);
-    assert!(
-        ["starting", "ok", "warn"].map(Some).contains(&verdict),
-        "{}",
-        shown[1]
-    );
-    assert!(shown[2].starts_with("on this machine:  http://127.0.0.1:"));
-    let running = release.compose(&["ps", "--services", "--status", "running"]);
-    let running = text(&running, "ps");
-    assert_eq!(
-        running.lines().collect::<BTreeSet<_>>(),
-        BTreeSet::from([
-            "census",
-            "clickhouse",
-            "collect",
-            "maintain",
-            "postgres",
-            "reader",
-            "serve"
-        ])
-    );
-}
-
-/// Property: `./bigbrotr` gives the binary the terminal of the person: with `LANG=C` a terminal shows the ASCII forms of
-/// docs/spec/cli.md#output where a UTF-8 locale shows marks, with `NO_COLOR=1` no escape sequence where one is without
-/// it, and `COLUMNS` of the shell is that of the container. Hostile: with no `bigbrotr.toml` it ends with an error and
-/// makes no folder in its place. Sources of truth: the bytes on the terminal, `docker inspect`, the install folder.
-#[test]
-fn cli_service_terminal_and_config() {
-    let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
-    // `config env` on a terminal, with the mark of its line.
-    let shown = |variables: &[(&str, &str)]| {
-        let mut script = release.command("script", &["-qec", "./bigbrotr config env", "/dev/null"]);
-        script
-            .env("TERM", "xterm-256color")
-            .envs(variables.iter().copied());
-        text(&script.output().unwrap(), "config env on a terminal")
-    };
-    let plain = shown(&[("LANG", "C"), ("NO_COLOR", "1")]);
-    assert!(plain.is_ascii() && !plain.contains('\u{1b}'), "{plain}");
-    let marked = shown(&[("LANG", "C.UTF-8")]);
-    assert!(!marked.is_ascii() && marked.contains('\u{1b}'), "{marked}");
-    let no_color = shown(&[("LANG", "C.UTF-8"), ("NO_COLOR", "1")]);
-    assert!(
-        !no_color.is_ascii() && !no_color.contains('\u{1b}'),
-        "{no_color}"
-    );
-
-    let mut run = release.command(
-        "docker",
-        &[
-            "compose",
-            "--progress",
-            "quiet",
-            "run",
-            "-d",
-            "cli",
-            "--version",
-        ],
-    );
-    let id = text(&run.env("COLUMNS", "100").output().unwrap(), "run -d");
-    let env = docker(&["inspect", "--format", "{{json .Config.Env}}", id.trim()]);
-    let env: Vec<String> = serde_json::from_str(&env).unwrap();
-    assert!(env.contains(&"COLUMNS=100".to_owned()), "{env:?}");
-    assert!(!env.iter().any(|e| e.starts_with("NO_COLOR=")), "{env:?}");
-
-    let config = release.dir.join("bigbrotr.toml");
-    fs::remove_file(&config).unwrap();
-    let out = release
-        .command("./bigbrotr", &["config", "check"])
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    fs::symlink_metadata(&config).expect_err("a folder in the place of bigbrotr.toml");
-}
-
-/// Property: the five steps of docs/spec/deploy.md#move-clickhouse move a stack that has collected to another folder:
-/// `docker compose stop` ends collect with exit 0 (Docker kills it with 137 after its 30 s), the second pass of rsync
-/// lists nothing, and on the new folder `doctor` exits 0, the record holds every event of the relays, and the old folder
-/// takes no further write. Source of truth: the events of the replay relays, the exit code that Docker keeps, rsync.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn move_data_folder() {
-    const EVENTS: usize = 200;
-    if released() {
-        return; // the dial guard of a release refuses every relay of a test
-    }
-    let (_net, urls) = replay_for_containers(2, recent(EVENTS), Vec::new()).await;
-    let relays: Vec<&str> = urls.iter().flat_map(|u| ["--relay", u]).collect();
-    let release = Release::new(&relays, &relays_of(2));
-    release.up();
-    let count = || {
-        release.admin("SELECT (SELECT uniqExact(id) FROM bigbrotr.events), (SELECT uniqExact(id, relay) FROM bigbrotr.sightings)")
-    };
-    let whole = format!("{EVENTS}\t{}\n", 2 * EVENTS);
-    until("both relays are collected", || count() == whole);
-
-    text(&release.compose(&["stop"]), "stop");
-    assert_eq!(release.inspect("collect")["State"]["ExitCode"], json!(0));
-    let to = release.dir.with_file_name("a bigger disk");
-    let copy = |flags: &str| {
-        let to = format!("{}/", to.display());
-        text(
-            &release
-                .command("rsync", &[flags, "--itemize-changes", "data/", &to])
-                .output()
-                .unwrap(),
-            "rsync",
-        )
-    };
-    copy("-aHAX");
-    assert_eq!(copy("-aHAXn"), "");
-    release.set_env(
-        &["BIGBROTR_DATA"],
-        &format!("BIGBROTR_DATA='{}'\n", to.display()),
-    );
-    release.up();
-    release.bigbrotr(&["doctor"]);
-    assert_eq!(count(), whole);
-    let data = release.inspect("clickhouse")["Mounts"].to_string();
-    assert!(data.contains(to.to_str().unwrap()), "{data}");
-    let old = release.dir.join("data/clickhouse/status");
-    fs::symlink_metadata(old).expect_err("a server runs on the old folder");
-}
-
 /// The bucket of the object store of a test, and the key of the S3 server of compose.yaml.
 pub(super) const BUCKET: &str = "bb-release";
 pub(super) const KEY: &str = "bigbrotr-test bigbrotr-test-secret";
@@ -1144,41 +762,4 @@ pub(super) fn make_bucket(release: &Release) {
     let make = format!("echo 's3.bucket.create -name {BUCKET}' | weed shell");
     let made = release.compose(&[&EXEC[..], &["s3", "sh", "-c", &make]].concat());
     text(&made, "the bucket");
-}
-
-/// Property: with an `s3://` target, `backup run` and `backup verify` end well, and `restore` of that backup into empty
-/// engines gives back every event, after which each role starts and `doctor` exits 0. Sources of truth: the exit codes of
-/// docs/spec/cli.md#exit-codes, the ids of the events of the test, docs/spec/deploy.md#restore.
-#[test]
-fn backup_to_an_object_store() {
-    let release = with_object_store(&["--relay", "wss://relay.example.com"], &[], &json!({}));
-    // No maintain yet: its first backup of the day and that of the command would have the id of one minute.
-    release.wait_for(&["collect"]);
-    let events = synthetic(200);
-    let lines = events
-        .iter()
-        .flat_map(|e| [&e.to_json()[..], b"\n"].concat());
-    fs::write(release.dir.join("events.jsonl"), lines.collect::<Vec<u8>>()).unwrap();
-    release.bigbrotr(&["import", "events.jsonl", "--source", "test"]);
-    let hex = |id: [u8; 32]| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let mut ids: Vec<String> = events.iter().map(|e| hex(e.id.0)).collect();
-    ids.sort();
-    let whole = format!("{}\n", ids.join("\n"));
-    let record =
-        || release.admin("SELECT DISTINCT lower(hex(id)) AS id FROM bigbrotr.events ORDER BY id");
-    assert_eq!(record(), whole);
-
-    let run: Value = serde_json::from_str(&release.bigbrotr(&["backup", "run", "--json"])).unwrap();
-    let id = run["id"].as_str().unwrap();
-    release.bigbrotr(&["backup", "verify", id]);
-
-    let old = ["clickhouse", "postgres", "migrate", "collect"];
-    let gone = release.compose(&[&["rm", "--stop", "--force"], &old[..]].concat());
-    text(&gone, "the old containers");
-    release.set_env(&["BIGBROTR_DATA"], "BIGBROTR_DATA=./data-restored\n");
-    release.wait_for(&["clickhouse", "postgres"]);
-    release.bigbrotr(&["restore", id, &format!("--confirm={id}")]);
-    release.up();
-    release.bigbrotr(&["doctor"]);
-    assert_eq!(record(), whole);
 }

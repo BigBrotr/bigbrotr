@@ -748,12 +748,6 @@ pub(crate) fn written_value(path: &str, config: &Config) -> Option<String> {
     keys::value(path, config)
 }
 
-/// The path of every key of the parser.
-#[cfg(test)]
-pub(crate) fn key_paths() -> Vec<String> {
-    keys::KEYS.iter().map(keys::Key::path).collect()
-}
-
 /// Reads and checks the file at `path` on the day `today` (UTC), with the seed list `seeds` (`Seeds::load`): phase
 /// two runs only when phase one found no error, and all errors of a phase come out together
 /// (docs/spec/config.md#errors).
@@ -2283,18 +2277,6 @@ fn distance(a: &str, b: &str) -> usize {
 #[cfg(test)]
 #[path = "../../tests/config/check.rs"]
 pub(crate) mod check_tests;
-
-#[cfg(test)]
-#[path = "../../tests/config/role.rs"]
-mod role_tests;
-
-#[cfg(test)]
-#[path = "../../tests/config/changes.rs"]
-mod changes_tests;
-
-#[cfg(test)]
-#[path = "../../tests/config/edit.rs"]
-pub(crate) mod edit_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

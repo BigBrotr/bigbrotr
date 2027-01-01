@@ -1,5 +1,0 @@
-$ bigbrotr relay show wss://relay.primal.net --readings --limit 2
-STARTED (UTC)     LOOKS AT  ACCESS  READ (UTC)               LISTED  RECEIVED  COMPARED  OUTCOME      REASON
-2026-12-03 12:59  past      anon    2026-11-28 → 2026-11-29   1,204     1,204     1,204  complete     —
-2026-11-28 17:05  live      anon    —                             —    41,022         0  interrupted  connection-lost
-next: --cursor eyJrIjpbMTc5NTg4NTUwMDAxNl0sImYiOiI1YTBjOWUyZDQxYjc4ZjMzIn0

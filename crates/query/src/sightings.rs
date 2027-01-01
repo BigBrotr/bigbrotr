@@ -159,9 +159,3 @@ impl Query {
         read(|sql, left, rows| self.statement(sql, left, rows, "query sightings".to_owned())).await
     }
 }
-
-// The tests write sightings, and no file under `src` but the writer of `store` inserts into the record
-// (docs/spec/code.md#dependency-rules).
-#[cfg(test)]
-#[path = "../tests/unit/sightings.rs"]
-mod tests;

@@ -382,6 +382,3 @@ pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
         next,
     }
 }
-
-#[cfg(test)]
-mod tests;

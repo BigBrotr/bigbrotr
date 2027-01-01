@@ -25,7 +25,7 @@
 max-threads = 1
 
 [[profile.default.overrides]]
-filter = "binary_id(bigbrotr-store::ops) & test(/^(doctor::detached_record_part|doctor::break_a_part_waits_for_a_detached_parts_read|repair::broken_derived_part)$/)"
+filter = "binary_id(bigbrotr-store::ops) & test(/^repair::broken_derived_part$/)"
 test-group = "server-global"
 
 # own-engines: the deploy tests (crates/bigbrotr/tests/deploy/). A test of this binary starts servers of its own: a

@@ -1,2 +1,0 @@
-$ bigbrotr status collect
-Collect does not run: the file names no relay, or stores no kind. Nothing to do.

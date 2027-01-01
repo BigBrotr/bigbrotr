@@ -666,7 +666,6 @@ pub(crate) mod tests {
 
     use super::{EXAMPLES, NOT_FIRST, listed, of};
     use crate::cli::Cli;
-    use crate::render::screens::Reference;
 
     /// The command tree of the release 0.5.0, made once: a test reads the help of each of its commands.
     static TREE: LazyLock<Command> = LazyLock::new(|| of("0.5.0"));
@@ -677,21 +676,6 @@ pub(crate) mod tests {
             .split_whitespace()
             .fold(&*TREE, |c, name| c.find_subcommand(name).unwrap());
         command.clone().render_long_help().to_string()
-    }
-
-    /// The screens of the help: the first one, a group, a command with parts and one with many options.
-    pub(crate) fn references() -> Vec<Reference> {
-        let screen = |name, path: &'static str| {
-            let typed = format!("bigbrotr {path} --help").replace("  ", " ");
-            Reference::fixed(name, typed, move |_| help(path))
-        };
-        vec![
-            screen("help/bigbrotr", ""),
-            screen("help/init", "init"),
-            screen("help/relay", "relay"),
-            screen("help/relay-list", "relay list"),
-            screen("help/status", "status"),
-        ]
     }
 
     /// Every command that a help lists, by its words after `bigbrotr`.

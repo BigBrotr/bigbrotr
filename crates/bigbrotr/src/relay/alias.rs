@@ -271,48 +271,7 @@ fn text(doc: &AliasDoc, style: &Style) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::render::screens::{PIPE, Reference};
-
-    pub(crate) fn references() -> Vec<Reference> {
-        let url = "wss://relay.example.com/inbox";
-        let alias = AliasDoc {
-            format: AliasFormat::V1,
-            ok: true,
-            url: url.into(),
-            relay_id: 4_118,
-            state: RelayState::Alias,
-            was: RelayState::Active,
-            alias_of: Some("wss://relay.example.com".into()),
-            map_version: 12,
-            map_loaded: false,
-        };
-        let largest = AliasDoc {
-            url: format!("wss://{}.example.com/{}", "a".repeat(63), "b".repeat(180)),
-            relay_id: u32::MAX,
-            alias_of: Some(format!("wss://{}.example.com", "a".repeat(63))),
-            map_version: u32::MAX,
-            ..serde_json::from_value(serde_json::json!(&alias)).unwrap()
-        };
-        let own = AliasDoc {
-            state: RelayState::Active,
-            was: RelayState::Alias,
-            alias_of: None,
-            map_loaded: true,
-            ..serde_json::from_value(serde_json::json!(&alias)).unwrap()
-        };
-        let typed = "bigbrotr relay alias wss://relay.example.com/inbox";
-        let of = format!("{typed} --of wss://relay.example.com");
-        vec![
-            Reference::new("relay/alias", of, &alias, text),
-            Reference::new(
-                "relay/alias-largest",
-                "bigbrotr relay alias",
-                &largest,
-                text,
-            ),
-            Reference::new("relay/alias-none", format!("{typed} --none"), &own, text),
-        ]
-    }
+    use crate::render::screens::PIPE;
 
     // Property: the command that undoes an alias names the address whole, also the longest one. Source of truth:
     // docs/spec/cli.md#first-screen, rule 4.

@@ -1,2 +1,0 @@
-$ bigbrotr prune --marked --to lean --confirm=marked
-✓ nothing to lower: no day is closed yet, so no mark is known

@@ -1,5 +1,0 @@
-$ bigbrotr coverage --relay wss://relay.nostr.bg
-RELAY                 COVERED OF ASKED  REFUSED
-wss://relay.nostr.bg           100.0 %        4
-  all of it, from 2021-03 · 2024-01-01 to 2026-12-10 complete
-

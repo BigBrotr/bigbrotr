@@ -1439,6 +1439,3 @@ fn notify(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
         .collect();
     s.row("notify", &groups);
 }
-
-#[cfg(test)]
-pub(super) mod tests;

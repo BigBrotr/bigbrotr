@@ -643,7 +643,7 @@ class Build(unittest.TestCase):
 
     def test_every_address_of_the_site_that_a_crate_names_is_there(self):
         # The source of truth: the text of every file of crates/, so no address needs a line here: the constants that go
-        # into signed events and requests, and what the reference screens show. The documents of dev stand for those of
+        # into signed events and requests. The documents of dev stand for those of
         # any release. An address that is put together at run time has its page from the list of site.rs, with its own test.
         found = set()
         for file in (ROOT / "crates").rglob("*"):
@@ -679,32 +679,6 @@ class Build(unittest.TestCase):
             self.assertEqual(first(first_cells(made)), first(wanted))
         checks = first_cells(page("nip66.md"), "## The outcome of each check")
         self.assertEqual([c for row in checks for c in row], first(first_cells(spec("nip66.md"), "Check vocabulary")))
-
-    def test_the_page_of_screens_holds_or_links_every_reference_screen(self):
-        # The source of truth: the files of crates/bigbrotr/screens, each held to the binary by its own test, and the
-        # ordinary screens written here.
-        page = (self.site / "docs/dev/reference/screens.html").read_text()
-        folder = ROOT / "crates/bigbrotr/screens"
-        screens = {s.relative_to(folder).as_posix(): s.read_text() for s in folder.glob("*/*.txt")}
-        self.assertGreater(len(screens), 50)
-        self.assertEqual(re.findall(r"<h2 id=\"([^\"]+)\"", page), sorted({s.split("/")[0] for s in screens}))
-        shown = [html.unescape(t) for t in re.findall(r'<pre class="code">(.*?)</pre>', page, re.S)]
-        linked = re.findall(r'href="screens/([^"]+)"', page)
-        for name in linked:
-            self.assertEqual((self.site / "docs/dev/reference/screens" / name).read_text(), screens[name])
-        rest = [text.rstrip("\n") for name, text in screens.items() if name not in linked]
-        self.assertEqual(sorted(shown), sorted(rest))
-        self.assertEqual(len(linked), len(set(linked)))
-        for name in ("event/event", "relay/list", "relay/show", "status/status", "status/backup", "config/check"):
-            self.assertNotIn(name + ".txt", linked)
-        for name in ("event/event.120", "relay/list-down", "status/backup-failed", "config/check-detail"):
-            self.assertIn(name + ".txt", linked)
-        self.assertIn("screens.html", (self.site / "docs/dev/index.html").read_text())
-
-    def test_a_tree_with_no_screen_builds_no_page(self):
-        with self.assertRaises(SystemExit) as e:
-            guide.reference_screens(self.tmp, self.tmp)
-        self.assertIn("holds no screen", str(e.exception))
 
     def test_a_schema_name_with_an_underscore_has_its_file_and_section(self):
         # The source of truth: the schema name bigbrotr.stats.authors/1 of docs/spec/api.md#documents, and the
@@ -786,7 +760,7 @@ class Build(unittest.TestCase):
         """A repository of its own with the files that the build reads, none committed, and the git command for it."""
         repo = self.tmp / name
         repo.mkdir()
-        for path in ("Cargo.toml", "config", "crates/bigbrotr/screens", "crates/jobs/tests/io/golden/jsonl", "design",
+        for path in ("Cargo.toml", "config", "crates/jobs/tests/io/golden/jsonl", "design",
                      "docs/guide", "migrations/clickhouse", "tests/acceptance"):
             src, dst = ROOT / path, repo / path
             shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__")) if src.is_dir() else shutil.copy2(src, dst)

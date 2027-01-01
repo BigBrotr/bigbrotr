@@ -39,14 +39,6 @@ pub(crate) mod status;
 pub(crate) mod upgrade;
 
 #[cfg(test)]
-pub(crate) mod examples;
-#[cfg(test)]
-mod golden_texts;
-#[cfg(test)]
-mod modes;
-#[cfg(test)]
-mod read_texts;
-#[cfg(test)]
 pub(crate) mod screens;
 
 pub(crate) use config::config_check;

@@ -1,8 +1,0 @@
-$ bigbrotr relay show wss://relay.example.com/inbox
-This URL is another address of a relay.
-relay       wss://relay.example.com/inbox
-            204 · clearnet
-state       ○ alias     it is a copy of wss://relay.example.com
-                        decided 2026-11-30 10:42 UTC
-no measurements: while its target is not an alias itself, its sightings count
-under the target

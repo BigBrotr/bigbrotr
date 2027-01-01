@@ -1,8 +1,0 @@
-$ bigbrotr refetch --kinds 30023 --since 2024-01 --dry-run
-plan     kind 30023 lean → full
-         481,220 events below it created since 2024-01-01
-         478,903 of them (99.5 %) on a relay to ask
-         about 1.2 GB of content (estimate)
-         2,317 events have no known holder: they stay as they are
-pace     with the part of the bandwidth that history has: live is not slowed
-dry run: nothing was changed

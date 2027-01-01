@@ -1,8 +1,0 @@
-$ bigbrotr coverage
-RELAY                                                COVERED OF ASKED  REFUSED
-wss://relay.nostr.bg                                           84.7 %        0
-  back to 2023-07, still asking · 2024-01-01 to 2026-12-01 complete, 2023-07-01
-  to 2024-01-01 interrupted
-wss://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…                 —        3
-  nothing, the relay asks for a login for the rest
-

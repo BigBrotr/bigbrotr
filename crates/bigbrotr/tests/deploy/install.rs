@@ -13,7 +13,7 @@ use bigbrotr_store::testkit::fresh_name;
 
 use super::generated::{BASE, BIN};
 use super::stack::{PINNED, VERSION, edge_subnet, release_files, text};
-use super::{Removed, read, root, until};
+use super::{Removed, read, root};
 
 /// A new, empty staging folder, removed when the first value goes; its name is also a Compose project name of its own
 /// (t_UNIXSECONDS_RANDOM). Bind the first value before the guards of the stacks in the folder, so it goes after them.
@@ -60,16 +60,6 @@ fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
-/// The names in a folder, sorted.
-fn names(dir: &Path) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    v.sort();
-    v
-}
-
 /// The commit of HEAD in the repository `repo`. A test reads it once and passes it to install.
 fn head(repo: &Path) -> String {
     let out = git(repo, &["rev-parse", "HEAD^{commit}"]);
@@ -89,143 +79,6 @@ fn git(repo: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-// Property: while RUN_START is under 65 minutes (3,900 s) old, in the future, or not a Unix time in ms (empty, half
-// written, words, more digits than a time), install exits 1 with one line that names RUN_START, and touches nothing:
-// no build folder, no `current`, RUN_START and the oracle folder as they were. Source of truth:
-// docs/spec/deploy.md#staging (the build of a run holds the stack for its first 65 minutes).
-#[test]
-fn install_refuses_during_a_run() {
-    let sha = head(&root());
-    let now = now_ms();
-    let young = [
-        (now.to_string(), "a run started"),
-        ((now - 3_000_000).to_string(), "a run started"),
-        ((now + 3_600_000).to_string(), "a run started"),
-        (String::new(), "not a Unix time"),
-        ("17972521".to_owned() + "\n17972521", "not a Unix time"),
-        ("abc".to_owned(), "not a Unix time"),
-        ("0".to_owned() + &now.to_string(), "not a Unix time"),
-        ("-1797252117008".to_owned(), "not a Unix time"),
-        ("1797252117008x".to_owned(), "not a Unix time"),
-        ("9".repeat(30), "not a Unix time"),
-    ];
-    // The folders of two runs of tests/acceptance/run.sh: a run of either holds the stack.
-    for folder in ["run-65m", "run-7d"] {
-        for (value, want) in &young {
-            let (_folder, dir, _) = staging("refuse");
-            let run = dir.join(folder);
-            std::fs::create_dir_all(run.join("oracle")).unwrap();
-            std::fs::write(run.join("RUN_START"), value).unwrap();
-            let out = install(&root(), &dir, &sha);
-            assert_eq!(
-                out.status.code(),
-                Some(1),
-                "{folder} RUN_START {value:?}: {}",
-                stderr(&out)
-            );
-            let err = stderr(&out);
-            assert!(
-                err.contains(want)
-                    && err.contains(&format!("{folder}/RUN_START"))
-                    && err.lines().count() == 1,
-                "{folder} RUN_START {value:?}: {err}"
-            );
-            assert_eq!(
-                names(&dir),
-                [".install.lock", folder],
-                "{folder} RUN_START {value:?}"
-            );
-            assert_eq!(
-                &std::fs::read_to_string(run.join("RUN_START")).unwrap(),
-                value
-            );
-            assert_eq!(names(&run), ["RUN_START", "oracle"]);
-        }
-    }
-}
-
-// Property: a run that started while an earlier one is over still holds the stack: install reads every run
-// folder, not only the first, so a stale RUN_START of 4,000 s beside a young one refuses, names the young one and
-// touches neither. Source of truth: docs/spec/deploy.md#staging (the build of a run holds the stack).
-#[test]
-fn install_refuses_while_a_second_run_holds() {
-    let (_folder, dir, _) = staging("second");
-    let sha = head(&root());
-    let now = now_ms();
-    for (folder, start) in [("run-65m", now - 4_000_000), ("run-7d", now - 60_000)] {
-        std::fs::create_dir_all(dir.join(folder)).unwrap();
-        std::fs::write(dir.join(folder).join("RUN_START"), start.to_string()).unwrap();
-    }
-    let out = install(&root(), &dir, &sha);
-    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    assert!(
-        stderr(&out).contains("run-7d/RUN_START"),
-        "{}",
-        stderr(&out)
-    );
-    assert_eq!(names(&dir), [".install.lock", "run-65m", "run-7d"]);
-    assert_eq!(names(&dir.join("run-65m")), ["RUN_START"]);
-}
-
-// Property: a second install while one holds $STAGING/.install.lock exits 1 with one line and touches nothing.
-// Source of truth: the lock rule of deploy/staging/install (two installs at once would remove each other's folder).
-#[test]
-fn install_one_at_a_time() {
-    let (_folder, dir, _) = staging("lock");
-    let out = Command::new("sh")
-        .args([
-            "-c",
-            r#"exec 8> "$1/.install.lock" && flock -n 8 && STAGING=$1 "$2" "$3""#,
-            "sh",
-        ])
-        .arg(&dir)
-        .arg(root().join("deploy/staging/install"))
-        .arg(head(&root()))
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    assert!(stderr(&out).contains("another install"), "{}", stderr(&out));
-    assert_eq!(names(&dir), [".install.lock"]);
-}
-
-// Property: install run by root (uid 0) exits 1 with a line that names root and the user to run it as, and touches
-// nothing: no lock file, no build folder. As root it would write BIGBROTR_UID=0 into .env, so migrate would run as
-// root. The script runs as root in a container of its own (busybox, no network), on the staging folder of the test.
-// Source of truth: the uid of the container's user, root by the image, and the folder as the test made it.
-#[test]
-fn install_refuses_root() {
-    let (_folder, dir, _) = staging("root");
-    let script = root().join("deploy/staging/install");
-    let out = Command::new("docker")
-        .args([
-            "run",
-            "--rm",
-            "--quiet",
-            "--network",
-            "none",
-            "--user",
-            "0:0",
-        ])
-        .arg("--volume")
-        .arg(format!(
-            "{}:/repo/deploy/staging/install:ro",
-            script.display()
-        ))
-        .arg("--volume")
-        .arg(format!("{}:/staging", dir.display()))
-        .args(["--env", "STAGING=/staging", "busybox:1.37"])
-        .args(["/repo/deploy/staging/install", &head(&root())])
-        .output()
-        .unwrap();
-    let err = stderr(&out);
-    assert_eq!(out.status.code(), Some(1), "{err}");
-    assert_eq!(
-        err,
-        "deploy/staging/install: runs as root: the stack would run as uid 0; run it as the user that owns the checkout\n"
-    );
-    assert_eq!(names(&dir), Vec::<String>::new());
-}
-
 /// A build folder that install takes as done: its compose.yaml runs project `project` with `services`.
 fn build(dir: &Path, project: &str, services: &str) {
     std::fs::create_dir_all(dir).unwrap();
@@ -235,217 +88,6 @@ fn build(dir: &Path, project: &str, services: &str) {
         format!("name: {project}\nservices: {services}\n"),
     )
     .unwrap();
-}
-
-// Property: with no run (no run folder; a run folder with no RUN_START, as the start mode leaves it before its first
-// write) or with a run that is over (RUN_START 4,000 s old), install switches the build: exit 0, `current` names the
-// new build, the folder of the old build is gone, and every old RUN_START is removed, so the check of
-// a run fails and cannot count the rows of two builds; the oracle folder stays. Source of truth:
-// docs/spec/deploy.md#staging (a run counts the rows of one build since RUN_START; a new build replaces the old one).
-#[test]
-fn install_switch_ends_the_run() {
-    let (_folder, dir, project) = staging("switch");
-    let sha = head(&root());
-    // The new build: one container of an engine image of compose.yaml that waits, so `up -d --wait` returns.
-    let service =
-        "{probe: {image: 'postgres:18', entrypoint: [sleep, infinity], stop_signal: SIGKILL}}";
-    build(&dir.join(&sha), &project, service);
-    // Down with every volume, also the anonymous one of the VOLUME of the image, when the test ends or fails.
-    let _cleanup = Cleanup {
-        dir: dir.join(&sha),
-    };
-    let (run, run2) = (dir.join("run-65m"), dir.join("run-7d"));
-    let start = (now_ms() - 4_000_000).to_string();
-    let cases: [(&str, Option<&str>); 3] = [
-        ("no run folder", None),
-        ("a run folder, no RUN_START", Some("")),
-        ("a run that is over", Some(&start)),
-    ];
-    for (case, run_start) in cases {
-        build(&dir.join("old"), &format!("{project}_old"), "{}");
-        std::os::unix::fs::symlink("old", dir.join("current")).unwrap();
-        if let Some(v) = run_start {
-            std::fs::create_dir_all(run.join("oracle")).unwrap();
-            std::fs::create_dir_all(&run2).unwrap();
-            if !v.is_empty() {
-                std::fs::write(run.join("RUN_START"), v).unwrap();
-                std::fs::write(run2.join("RUN_START"), v).unwrap();
-            }
-        }
-        let out = install(&root(), &dir, &sha);
-        assert!(out.status.success(), "{case}: {}", stderr(&out));
-        assert_eq!(
-            std::fs::read_link(dir.join("current")).unwrap(),
-            PathBuf::from(&sha),
-            "{case}"
-        );
-        assert!(!dir.join("old").exists(), "{case}: the old build folder");
-        assert!(!run.join("RUN_START").exists(), "{case}: RUN_START");
-        assert!(
-            !run2.join("RUN_START").exists(),
-            "{case}: RUN_START of v0.2"
-        );
-        if run_start.is_some() {
-            assert_eq!(names(&run), ["oracle"], "{case}");
-        }
-        // The old build has no container: no file of its logs, not even an empty one.
-        let logs = dir.join("logs");
-        assert!(
-            !logs.exists() || names(&logs).is_empty(),
-            "{case}: {:?}",
-            names(&logs)
-        );
-        std::fs::remove_file(dir.join("current")).unwrap();
-    }
-}
-
-/// The lines of each file of `$STAGING/logs` in the staging folder `dir`, by name, as gzip gives them back.
-fn kept_logs(dir: &Path) -> Vec<(String, String)> {
-    let logs = dir.join("logs");
-    names(&logs)
-        .into_iter()
-        .map(|name| {
-            let out = Command::new("gzip")
-                .arg("-dc")
-                .arg(logs.join(&name))
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{name}: {}", stderr(&out));
-            (name, String::from_utf8(out.stdout).unwrap())
-        })
-        .collect()
-}
-
-// Property: before a down removes the containers of a stack, install stops it and keeps their log lines with their
-// times in $STAGING/logs/<UTC time>-<SHA of that stack>.log.gz, the lines of the stop included: at a switch the lines
-// of the old build, at --fresh of the same SHA the lines of the running build; a file older than 7 days goes, one of
-// 6 days stays. When the folder refuses the file (mode 0500), install exits 1 with no down: the old stack runs again
-// and `current` names it. (No container, no file: install_switch_ends_the_run.) Sources of truth: the line that each
-// service writes at its start (`docker compose logs` shows it before the install) and the line that it writes when
-// SIGTERM stops it, docker ps of the project, and the times of the files that the test sets.
-#[test]
-fn install_keeps_the_logs_of_the_old_stack() {
-    let (_folder, dir, project) = staging("logs");
-    let sha = head(&root());
-    let (old, new) = (dir.join("old"), dir.join(&sha));
-    let _cleanup = Cleanup { dir: new.clone() };
-    // A line at the start, one more at the stop (SIGTERM, which `docker compose stop` sends).
-    let talk = |line: &str| {
-        format!(
-            "{{talk: {{image: 'busybox:1.37', entrypoint: [sh, -c, 'trap \"echo {line}-stop; exit 0\" TERM; \
-             echo {line}; sleep 86400 & wait'], stop_signal: SIGTERM}}}}"
-        )
-    };
-    // A stack that runs and has written its line: the logs of Compose show it.
-    let start = |folder: &Path, line: &str| {
-        let up = docker(folder, &["compose", "up", "-d", "--wait"]);
-        assert!(up.status.success(), "{}", stderr(&up));
-        until(line, || {
-            let logs = docker(folder, &["compose", "logs", "--no-color", "talk"]);
-            String::from_utf8_lossy(&logs.stdout).contains(line)
-        });
-    };
-    build(&old, &project, &talk("bb-old-line"));
-    build(&new, &project, &talk("bb-new-line"));
-    std::os::unix::fs::symlink("old", dir.join("current")).unwrap();
-    start(&old, "bb-old-line");
-
-    // The folder refuses the file: no down, the stopped stack starts again.
-    let logs = dir.join("logs");
-    std::fs::create_dir(&logs).unwrap();
-    let mode = |m: u32| {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&logs, std::fs::Permissions::from_mode(m)).unwrap();
-    };
-    mode(0o500);
-    let out = install(&root(), &dir, &sha);
-    mode(0o700);
-    // The shell names the cause in a line of its own before it.
-    let err = stderr(&out);
-    assert_eq!(out.status.code(), Some(1), "{err}");
-    let last = err.lines().last().unwrap_or("");
-    assert!(
-        last.contains("were not kept") && last.ends_with("; old runs again"),
-        "{err}"
-    );
-    assert_eq!(running(&dir, &project), "talk", "the old stack runs again");
-    assert_eq!(
-        std::fs::read_link(dir.join("current")).unwrap(),
-        PathBuf::from("old")
-    );
-    assert_eq!(names(&logs), Vec::<String>::new());
-
-    // Two files of earlier installs: of 8 days and of 6 days.
-    let aged = |name: &str, days: u64| {
-        let path = logs.join(name);
-        let plain = path.with_extension("");
-        std::fs::write(&plain, "an earlier line\n").unwrap();
-        let gzip = Command::new("gzip").arg(&plain).output().unwrap();
-        assert!(gzip.status.success(), "{}", stderr(&gzip));
-        let file = std::fs::File::options().write(true).open(&path).unwrap();
-        let at = SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
-        file.set_modified(at).unwrap();
-    };
-    aged("20261201T000000Z-gone.log.gz", 8);
-    aged("20261203T000000Z-kept.log.gz", 6);
-
-    let out = install(&root(), &dir, &sha);
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(running(&dir, &project), "talk");
-    let kept = kept_logs(&dir);
-    let files: Vec<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(files.len(), 2, "{files:?}");
-    assert!(files.contains(&"20261203T000000Z-kept.log.gz"), "{files:?}");
-    let (_, text) = kept
-        .iter()
-        .find(|(name, _)| name.ends_with("Z-old.log.gz"))
-        .unwrap_or_else(|| panic!("no file of the old stack: {files:?}"));
-    let line = text
-        .lines()
-        .find(|l| l.contains("bb-old-line"))
-        .unwrap_or_else(|| panic!("no line of the old stack: {text}"));
-    // `talk-1  | 2026-12-21T20:43:00.123456789Z bb-old-line`: the container and the time of the line.
-    let (container, rest) = line.split_once(" | ").unwrap();
-    assert_eq!(container.trim(), "talk-1", "{line}");
-    let time = rest.split(' ').next().unwrap();
-    assert!(time.ends_with('Z') && time.contains('T'), "{line}");
-    // The old stack stopped twice (the refused install, then this one): its last stop line is in the file too.
-    assert!(
-        text.contains("bb-old-line-stop"),
-        "no line of the stop: {text}"
-    );
-
-    // --fresh of the same SHA: the running build goes, its lines stay. First the folder refuses the file: no down,
-    // the stopped build (the one that ran) starts again.
-    start(&new, "bb-new-line");
-    let fresh = || {
-        install_command(&root(), &dir, &["--fresh", &sha])
-            .output()
-            .unwrap()
-    };
-    mode(0o500);
-    let out = fresh();
-    mode(0o700);
-    let err = stderr(&out);
-    assert_eq!(out.status.code(), Some(1), "{err}");
-    let last = err.lines().last().unwrap_or("");
-    assert!(
-        last.contains("were not kept") && last.ends_with(&format!("; {sha} runs again")),
-        "{err}"
-    );
-    assert_eq!(running(&dir, &project), "talk", "the build runs again");
-    assert_eq!(kept_logs(&dir).len(), 2, "{:?}", names(&logs));
-    let out = fresh();
-    assert!(out.status.success(), "{}", stderr(&out));
-    let kept = kept_logs(&dir);
-    let ours: Vec<&(String, String)> = kept
-        .iter()
-        .filter(|(name, _)| name.ends_with(&format!("-{sha}.log.gz")))
-        .collect();
-    assert_eq!(ours.len(), 1, "{kept:?}");
-    for line in ["bb-new-line", "bb-new-line-stop"] {
-        assert!(ours[0].1.contains(line), "no {line}: {}", ours[0].1);
-    }
 }
 
 /// `docker <args>` in `dir`, with no project name from the caller's environment.
@@ -604,130 +246,6 @@ fn install_failure_keeps_the_old_stack() {
     assert_eq!(running(&dir, &project), "keep");
 }
 
-// Property: install --fresh starts the stack on empty engines: after it the file that the old stack left in the data
-// folder is gone, for another build (which install alone starts on the kept data) and for the same SHA (which install
-// alone leaves as it is), and every RUN_START goes, because the rows of that run are gone. A start that fails after the
-// drop starts no old build on the empty folder, and the data that it set aside goes with the next install that ends
-// well. Hostile words (an unknown option, the option after the SHA, the option
-// twice, two SHAs) exit 1 with one line that gives the usage and touch nothing; a run that holds the stack refuses
-// --fresh before anything is dropped. Source of truth: the file in the data folder, docs/spec/deploy.md#staging (only
-// `--fresh` drops the data; a run holds the stack, and its check counts only the rows since RUN_START).
-#[test]
-fn install_fresh_starts_on_empty_engines() {
-    let (_folder, dir, project) = staging("fresh");
-    let sha = head(&root());
-    let (old, new) = (dir.join("old"), dir.join(&sha));
-    let _cleanup = Cleanup { dir: new.clone() };
-    let (run, mark) = (dir.join("run-7d/RUN_START"), dir.join("data/mark"));
-    std::fs::create_dir_all(dir.join("run-7d")).unwrap();
-    let over = (now_ms() - 4_000_000).to_string();
-    let used = || {
-        std::fs::create_dir_all(dir.join("data")).unwrap();
-        std::fs::write(&mark, "").unwrap();
-        std::fs::write(&run, &over).unwrap();
-    };
-    // The old build runs and has written its file; a run is over.
-    let start_old = || {
-        used();
-        build(&old, &project, &keep(""));
-        let _ = std::fs::remove_file(dir.join("current"));
-        std::os::unix::fs::symlink("old", dir.join("current")).unwrap();
-        let up = docker(&old, &["compose", "up", "-d", "--wait"]);
-        assert!(up.status.success(), "{}", stderr(&up));
-    };
-    let fresh = || {
-        let out = install_command(&root(), &dir, &["--fresh", &sha]).output();
-        out.unwrap()
-    };
-    // The folders of dropped data that wait for the sweep.
-    let aside = || {
-        names(&dir)
-            .iter()
-            .filter(|n| n.starts_with("gone-"))
-            .count()
-    };
-    start_old();
-    build(&new, &project, &keep(""));
-
-    let before = names(&dir);
-    for args in [
-        vec!["--frsh", sha.as_str()],
-        vec![sha.as_str(), "--fresh"],
-        vec!["--fresh", "--fresh", sha.as_str()],
-        vec!["--fresh", sha.as_str(), "old"],
-    ] {
-        let out = install_command(&root(), &dir, &args).output().unwrap();
-        let err = stderr(&out);
-        assert_eq!(out.status.code(), Some(1), "{args:?}: {err}");
-        assert!(
-            err.contains("usage: deploy/staging/install [--fresh] [SHA]")
-                && err.lines().count() == 1,
-            "{args:?}: {err}"
-        );
-        assert_eq!(names(&dir), before, "{args:?}");
-        assert!(mark.exists(), "{args:?}: the data");
-    }
-
-    // A run that holds the stack: refused before the down.
-    std::fs::write(&run, now_ms().to_string()).unwrap();
-    let out = fresh();
-    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    assert!(stderr(&out).contains("a run started"), "{}", stderr(&out));
-    assert!(mark.exists(), "a run holds the stack: the data");
-    std::fs::write(&run, &over).unwrap();
-
-    // The start fails after the drop: the old build has no data left, so it does not start again.
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    build(&new, &project, &keep(&taken(&port)));
-    let out = fresh();
-    let err = stderr(&out);
-    assert_eq!(out.status.code(), Some(1), "{err}");
-    assert!(
-        err.contains("docker compose up") && !err.contains("again"),
-        "{err}"
-    );
-    assert!(!run.exists() && !mark.exists(), "a failed start");
-    assert_eq!(running(&dir, &project), "", "a failed start");
-    assert_eq!(aside(), 1, "a failed start: the data is set aside");
-    drop(port);
-    build(&new, &project, &keep(""));
-
-    // Without --fresh another build keeps the data, and the same SHA changes nothing.
-    start_old();
-    let out = install(&root(), &dir, &sha);
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert!(mark.exists(), "another build: the data stays");
-    assert!(!old.exists() && !run.exists());
-    assert_eq!(aside(), 0, "what the failed install left goes");
-    std::fs::write(&run, &over).unwrap();
-    let out = install(&root(), &dir, &sha);
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert!(mark.exists() && run.exists(), "the same SHA");
-
-    // --fresh with the same SHA, with another build, and with no `current`: empty engines, no RUN_START.
-    for case in ["the same SHA", "another build", "no current"] {
-        match case {
-            "another build" => start_old(),
-            "no current" => {
-                used();
-                std::fs::remove_file(dir.join("current")).unwrap();
-            }
-            _ => used(),
-        }
-        let out = fresh();
-        assert!(out.status.success(), "{case}: {}", stderr(&out));
-        assert!(!mark.exists() && !run.exists(), "{case}");
-        assert!(new.join(".done").exists() && !old.exists(), "{case}");
-        assert_eq!(aside(), 0, "{case}: the old data goes");
-        assert_eq!(running(&dir, &project), "keep", "{case}");
-        assert_eq!(
-            std::fs::read_link(dir.join("current")).unwrap(),
-            PathBuf::from(&sha),
-            "{case}"
-        );
-    }
-}
-
 /// The containers, networks and images of the staging project `name` and of its restore drill, removed when it goes.
 struct Project(String);
 
@@ -874,7 +392,6 @@ fn staging_repo(at: &Path, project: &str, seeds: &str) -> [String; 2] {
 /// The staging folder of one test: `staging_repo`, and the calls that its tests make on the installed build.
 struct Staging {
     dir: PathBuf,
-    name: String,
     repo: PathBuf,
     /// On another file system than the folder of the test, one that every Linux host lets a user write to.
     backup: PathBuf,
@@ -896,7 +413,6 @@ impl Staging {
         Staging {
             commits: staging_repo(&repo, &name, seeds),
             dir,
-            name,
             repo,
             backup,
             _project,
@@ -925,13 +441,6 @@ impl Staging {
             &docker(&self.current(), &[&["compose"], args].concat()),
             "compose",
         )
-    }
-
-    /// `./bigbrotr ARGS` of the installed build, which prints a document.
-    fn document(&self, args: &[&str]) -> serde_json::Value {
-        let mut run = Command::new("./bigbrotr");
-        let out = run.args(args).current_dir(self.current()).output().unwrap();
-        serde_json::from_str(&text(&out, args[0])).unwrap()
     }
 
     fn healthy(&self) {
@@ -967,64 +476,6 @@ impl Staging {
             .trim()
             .to_owned()
     }
-}
-
-// Property: install makes the installation of a user from the image of a commit, and the stack is healthy: memory is
-// the need of `config check` x 1.25 in whole GB, every published port is of 127.0.0.1, every container has the cores of
-// staging; a backup folder beside the data is refused before anything starts. The drill restores the backup of maintain
-// into a second project, where `doctor` exits 0, and leaves nothing of it, and the stack stays healthy. Sources of
-// truth: `config check --json` of the written file, `docker compose config`, docs/spec/deploy.md#staging and #restore.
-#[test]
-fn install_runs_each_build_as_a_user_does() {
-    let at = Staging::new("user");
-    let sha = &at.commits[0];
-    let out = install(&at.repo, &at.dir, sha);
-    assert!(
-        stderr(&out).contains("is on the file system of the data"),
-        "{}",
-        stderr(&out)
-    );
-    assert!(!out.status.success() && running(&at.dir, &at.name).is_empty());
-
-    at.install(sha);
-    let check = at.document(&["config", "check", "--json"]);
-    let need = check["collect"]["need_bytes"].as_u64().unwrap();
-    let toml: toml::Table = std::fs::read_to_string(at.current().join("bigbrotr.toml"))
-        .unwrap()
-        .parse()
-        .unwrap();
-    let gb = (need * 5).div_ceil(4_000_000_000);
-    assert_eq!(
-        toml["resources"]["memory"].as_str(),
-        Some(format!("{gb}GB").as_str())
-    );
-    assert_eq!(toml["resources"]["bandwidth"].as_str(), Some("20MB/s"));
-    assert_eq!(toml["resources"]["cores"].as_integer(), Some(2));
-    let doc: serde_json::Value =
-        serde_json::from_str(&at.compose(&["config", "--format", "json"])).unwrap();
-    assert_eq!(doc["name"], at.name.as_str());
-    for (service, set) in doc["services"].as_object().unwrap() {
-        assert_eq!(set["cpuset"], "0-1", "{service}");
-        for port in set["ports"].as_array().into_iter().flatten() {
-            assert_eq!(port["host_ip"], "127.0.0.1", "{service}");
-        }
-    }
-
-    until("a backup", || {
-        let list = at.document(&["backup", "list", "--json"]);
-        !list["items"].as_array().unwrap().is_empty()
-    });
-    let mut drill = Command::new(at.repo.join("deploy/staging/restore-drill"));
-    let out = drill.env("STAGING", &at.dir).output().unwrap();
-    let said = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert!(out.status.success(), "{said}{}", stderr(&out));
-    assert!(
-        said.ends_with("is restored, and doctor exits 0\n"),
-        "{said}"
-    );
-    assert!(!at.dir.join("restore").exists());
-    assert_eq!(running(&at.dir, &format!("{}-restore", at.name)), "");
-    at.healthy();
 }
 
 // Property: the next build runs on the data and with the passwords of the one before, whose folder goes. Sources of

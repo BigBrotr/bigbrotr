@@ -1,2 +1,0 @@
-$ bigbrotr prune --before 2025-01 --confirm=2025-01
-✓ nothing to drop before 2025-01

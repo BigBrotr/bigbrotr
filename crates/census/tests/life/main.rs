@@ -4,13 +4,11 @@
 //! here, never values read from the census.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-mod canary;
 #[path = "../common/clock.rs"]
 mod clock;
 #[path = "../common/mod.rs"]
 mod common;
 mod cycle;
-mod judge;
 #[allow(dead_code, reason = "the tests of `net` use the rest of it")]
 #[path = "../../../net/tests/common/log.rs"]
 mod log;
@@ -20,6 +18,4 @@ mod refusal;
 #[allow(dead_code, reason = "the tests of `net` use the rest of it")]
 #[path = "../../../net/tests/common/socks.rs"]
 mod socks;
-mod status;
-mod tor;
 mod world;

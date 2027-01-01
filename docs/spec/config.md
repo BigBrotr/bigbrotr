@@ -304,7 +304,7 @@ The class `ephemeral` is not a valid left side: ephemeral kinds are reached only
 
 Precedence: the most specific rule wins. A single kind beats a range; a narrower range beats a wider one; a range beats `encrypted`; `encrypted` beats a class; a class beats `default`. Two ranges that overlap without one containing the other are an error. So the level of a kind never depends on the order of lines.
 
-`config check --kinds <list>` explains the level of each kind of a comma-separated list: the rule that decides it, the line of the rule and the NIP-01 class, then what the request filters ask for ([below](#filters)). Screen: [config/check-kinds.txt](../../crates/bigbrotr/screens/config/check-kinds.txt).
+`config check --kinds <list>` explains the level of each kind of a comma-separated list: the rule that decides it, the line of the rule and the NIP-01 class, then what the request filters ask for ([below](#filters)).
 
 Test: `check::kinds_flag`.
 
@@ -962,7 +962,7 @@ The first line is the answer: the count of errors and of warnings, and what to d
 
 **The first screen.** On a terminal with no `-v` it has the answer, the errors and the warnings, the changes, `exposed` with no limits and no kinds of a party, `apply`, what the file costs in three rows (`memory`, `disk`, `traffic`), the notes, `setup`, and the files of the install folder when something is wrong with them. The other rows of the list above stand under `-v`, in a pipe and in `--json`.
 
-Screens, the default installation, then with `-v`: [config/check.txt](../../crates/bigbrotr/screens/config/check.txt), [config/check-detail.txt](../../crates/bigbrotr/screens/config/check-detail.txt). Under `file` stand the changes since the last `config env`, the block `exposed` (what a stranger gets: for a private installation the line `pages, api    with a token only` and the one of the relay interface) and the way to apply the file; then what the values give, then the values.
+Screens, the default installation, then with `-v`. Under `file` stand the changes since the last `config env`, the block `exposed` (what a stranger gets: for a private installation the line `pages, api    with a token only` and the one of the relay interface) and the way to apply the file; then what the values give, then the values.
 
 While a role of a build does not apply a value yet, the line `not applied yet: <what it does instead>` stands under the value; under a default there is none.
 
@@ -983,7 +983,7 @@ keep        360GB → 2025-11 is the first month kept
             author_relay cover only the months still in the record
 ```
 
-Example, a change; under it stands what the file costs: [config/check-change.txt](../../crates/bigbrotr/screens/config/check-change.txt).
+Example, a change; under it stands what the file costs.
 
 ```
 $ bigbrotr config check
@@ -1028,7 +1028,7 @@ apply       bigbrotr config env && docker compose up -d
 
 The raises come first, then what goes down, what is no longer collected, what is collected again, and the other keys. In a pipe each change is one row that starts with `change`.
 
-Example, the change to public mode (v0.6), with `-v`; the first screen has no line for the limits and for the marked events: [config/check-public.txt](../../crates/bigbrotr/screens/config/check-public.txt):
+Example, the change to public mode (v0.6), with `-v`; the first screen has no line for the limits and for the marked events.
 
 ```
 $ bigbrotr config check -v
@@ -1071,11 +1071,11 @@ The line `relay` says that the archive relay sends only events that are stored f
 
 The lines `then` stand for a change from private to public, with the public name of `.env` while the profile `proxy` is on, one for each surface of the file.
 
-A valid file with two warnings: [config/check-warnings.txt](../../crates/bigbrotr/screens/config/check-warnings.txt).
+A valid file with two warnings.
 
 `--json` prints one `bigbrotr.config.check/1` document ([cli.md#json-contract](cli.md#json-contract)); each value carries `origin`. `--strict` treats warnings as errors (exit 3). `--kinds <list>` explains the level of each kind of the list ([Kinds](#kinds)). `-q` prints only warnings and errors.
 
-A file that is refused prints the count, its errors and its warnings, and nothing that the file would have decided (no value, no `relays see` line, no `setup` line): [config/check-refused.txt](../../crates/bigbrotr/screens/config/check-refused.txt). A message that is longer than a line goes on at column 2, and so does a word that is wider than a line, such as a URL or a path: nothing of it is cut. A file that is not there is one error with the two ways to name a file: [config/check-missing.txt](../../crates/bigbrotr/screens/config/check-missing.txt).
+A file that is refused prints the count, its errors and its warnings, and nothing that the file would have decided (no value, no `relays see` line, no `setup` line). A message that is longer than a line goes on at column 2, and so does a word that is wider than a line, such as a URL or a path: nothing of it is cut. A file that is not there is one error with the two ways to name a file.
 
 <a id="reload"></a>
 ## How a change is applied

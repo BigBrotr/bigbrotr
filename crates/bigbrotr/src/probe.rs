@@ -1629,7 +1629,7 @@ pub(crate) mod tests {
     };
     use crate::cli::Style;
     use crate::date::unix_s;
-    use crate::render::screens::{PIPE, Reference};
+    use crate::render::screens::PIPE;
     use bigbrotr_core::doc::{CheckItem, Nip11Version};
 
     /// A step that asks every kind, before any `AUTH`.
@@ -2349,30 +2349,6 @@ pub(crate) mod tests {
             silent(on_tor, 3),
             silent(alone, 0),
         ]
-    }
-
-    /// The reference screens of `relay check`.
-    pub(crate) fn references() -> Vec<Reference> {
-        let names = [
-            "relay/check",
-            "relay/check-failed",
-            "relay/check-largest",
-            "relay/check-invalid",
-            "relay/check-down",
-            "relay/check-tor",
-            "relay/check-alone",
-        ];
-        let screens = names.into_iter().zip(checks());
-        screens
-            .map(|(name, doc)| {
-                Reference::new(
-                    name,
-                    format!("bigbrotr relay check {}", doc.url),
-                    &doc,
-                    super::text,
-                )
-            })
-            .collect()
     }
 
     // Property: in a pipe the result is one record of words and bare numbers, `-` for not measured, then one record for

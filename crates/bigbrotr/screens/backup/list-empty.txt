@@ -1,3 +1,0 @@
-$ bigbrotr backup list
-backups at file:///mnt/usb/bigbrotr-backups
-none is complete
