@@ -80,8 +80,8 @@ last 500 of those too, of 20 relays at most and whatever that document says.
 - **One installation:** its address. Better with an HTTP 403 than with a firewall that drops the packets: a dropped packet
   looks like a relay that is down, and BigBrotr tries again.
 
-After 7 days of refusals only, your relay is shown as "refuses this installation", never as unreachable. When each of
-them was a plain no (HTTP 401, 402, 403 or 451, or `blocked:`), BigBrotr then opens one connection a day, to see whether
+Your relay is then shown as "refuses us", never as one that gives no answer. After 7 days in which each
+refusal was a plain no (HTTP 401, 402, 403 or 451, or `blocked:`), BigBrotr opens one connection a day, to see whether
 the block has ended. After 30 days it leaves your relay out of its reads and keeps that one connection.
 
 There is no file to opt out. BigBrotr reads no `robots.txt`, and no NIP has such a rule.
@@ -96,11 +96,11 @@ data goes to the person who runs the installation: the project has only the data
 
 | Words | Meaning |
 |---|---|
-| waiting (rate limit) | your relay asked for a pause |
-| refuses this installation | your relay has refused it for 7 days; it says nothing about others |
-| down, unreachable from this installation | no answer from there; others may reach you |
-| `violation` | your relay sent false data: ids or signatures that are wrong, or a list of NIP-77 with many ids that it then does not serve |
-| `inconsistent` | two answers do not agree: this window is not proven. For example your relay served by id an event that it had left out of its list |
+| online, auth required | it answers, and wants the pubkey of the reader (NIP-42) |
+| refuses us | it refuses this one installation; that says nothing about others |
+| answers with an error | the host answers, and not as a relay: HTTP 502, a page, an event with a wrong signature |
+| no answer since 3 Dec | no answer to this installation; others may reach you |
+| stated and found | what your document (NIP-11) states, and beside it what was found: a limit, a login, events that are not valid, ids that were listed and then not given |
 
 If one of these is wrong, [tell the project](https://github.com/BigBrotr/bigbrotr/issues), with the name of the relay and
 the hour.

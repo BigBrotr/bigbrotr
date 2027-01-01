@@ -44,15 +44,15 @@ To **apply** is always the same line, `./bigbrotr apply`, and it is safe at any 
 
 ## A relay gives nothing
 
-`./bigbrotr relay show` with its URL says which of these it is:
+`./bigbrotr relay` with its URL, and with `--checks`, says which of these it is:
 
 | It says | Why | What to do |
 |---|---|---|
-| waiting (rate limit) | the relay asked for a pause | nothing: BigBrotr asks again later, and less often |
-| asks for a login | the relay gives events only after a login (NIP-42) | in `bigbrotr.toml`, table `[collect]`: `log_in = true`, then apply: BigBrotr logs in with the key of `./bigbrotr key`. Some relays then give their events, others only when their operator admits the key |
+| we wait until 14:20 | the relay asked for a pause | nothing: BigBrotr asks again later, and less often |
+| online, auth required | the relay gives events only after a login (NIP-42) | in `bigbrotr.toml`, table `[collect]`: `log_in = true`, then apply: BigBrotr logs in with the key of `./bigbrotr key`. Some relays then give their events, others only when their operator admits the key |
 | `tor: proxy not reachable` | the Tor service of this installation does not run | `docker compose up -d`: the relays come back within a minute |
-| refuses this installation | the relay blocks it, or wants a payment | nothing, or talk to its operator; [what they see](https://bigbrotr.com/operators) |
-| is down | no connection from this host for some checks | nothing: it is checked again. If other hosts reach it, look at the next line |
+| refuses us | the relay blocks it, or wants a payment | nothing, or talk to its operator; [what they see](https://bigbrotr.com/operators) |
+| no answer since 3 Dec | no connection from this host for some checks | nothing: it is checked again. If other hosts reach it, look at the next line |
 | `timeout` at every try, and others reach it | `mtu` under `[machine]` is larger than your path to the internet carries | delete that line, then apply |
 | only an IPv6 address | this host has no IPv6 | nothing, until the host has it |
 
@@ -61,13 +61,13 @@ To **apply** is always the same line, `./bigbrotr apply`, and it is safe at any 
 | What you see | Why | What to do |
 |---|---|---|
 | `cannot answer now: the id index is being rebuilt`, or "index incomplete" | a lookup table is being built: a new installation, a restore, a power loss | wait; `./bigbrotr doctor` names the table |
-| `unknown` for a relay | nothing proves what the relay had | [Has a relay this event?](presence.md) |
+| a relay is "not checked" for an event | nothing proves what the relay had | [Has a relay this event?](presence.md) |
 | `doctor` finds a problem | a fault of the program, of the memory or of a disk | the commands that it prints, in their order. If the problem comes back, [report it](#report) |
 
 ## Make the files again { #made }
 
 `./bigbrotr apply` makes every file that is missing but one: it needs `compose.yaml` to run. Without that one, make them by the image
-itself:
+itself. When the data or the backup is on another disk, the image has to see it: add `-v /mnt/big:/mnt/big`, with your folder.
 
 <!-- test: run:install -->
 ```sh

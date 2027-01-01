@@ -1,28 +1,27 @@
 # Has a relay this event?
 
-BigBrotr answers with one of four words, for one event, one relay and one moment. It never says "no" without a proof.
+BigBrotr answers for one event, one relay and one moment. It says "not found" only with a proof.
 
 | Word | It means | The proof |
 |---|---|---|
-| `served` | the relay sent the event to this installation | how, when it was first seen, and in which session |
-| `announced` | the relay named the id in a list of what it has, and never sent the event | the session of the list |
-| `absent` | the relay did not have it at that time | a read that covered the time of the event, ended well and did not find it; or a later check that found it gone |
-| `unknown` | nothing proves the one or the other | the reason, one of the four below |
+| `found` | the relay has the event | it sent the event: live, among the events of a time, or when it was asked for the id |
+| `id only` | the relay has the id, and was not asked for the text, because the event was here already | its list of ids (NIP-77) |
+| `older version` | of an event that a newer one replaces: the newest version on the relay is before this one | that version |
+| `newer version` | the relay has a newer version than this one, as the protocol asks | that version |
+| `no longer found` | the relay had it, and at the last check it had not | both |
+| `not found` | the relay was asked, and does not have it | a complete answer without the event |
+| `not checked` | nobody knows | |
 
-The four counts add up to the relays that the installation collects.
+**A complete answer** is one of three: the list of the ids of a time, all events of a time up to the end, or the answer to the
+question for this id. An answer that the relay cut or refused proves nothing.
 
-## Why unknown
-
-| Reason | It means |
-|---|---|
-| not asked | no read of the relay has covered the time of the event yet |
-| refused | the relay refused to answer for that time |
-| not provable | there was a read, but it cannot prove it: for example the kind is not collected, two answers of the relay do not agree, or the event is an old version, which a relay need not list |
-| removed | you deleted that part of the data, or `keep` did |
+**Not checked** is every other case: the relay was not read for that time yet, it gives no answer, it refuses this installation, or
+the kind is one that you do not keep.
 
 ## See the proofs
 
-`./bigbrotr event note1… --relays --state not_found` lists the relays that did not have the event, each with the read that
-proves it and its time. `--state not_checked` lists the others, and `--at 2026-11-30` asks for an earlier moment.
+`./bigbrotr event note1… --relays --state not_found` lists the relays that do not have the event, each with the check that
+says so and its time. `--state not_checked` lists the others, `--relay nos.lol` asks for one relay, and `--at 2026-11-30` for what
+was known then.
 
-`absent` is as old as its proof: "absent at the last check" means the last read, not this second.
+`not found` is as old as its check: it says what was true then, not this second.

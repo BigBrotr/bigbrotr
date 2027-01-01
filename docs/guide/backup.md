@@ -40,15 +40,15 @@ Both can be stopped with Ctrl-C: the next one goes on.
 ```
 
 It compares each file at the target with its checksum, and ends with exit code 3 when one is damaged. Nothing is loaded into a
-database. The next night saves a damaged copy again.
+database.
 
 ## What a backup holds
 
 | In it | Not in it |
 |---|---|
-| every event, with the relays that had it and when it was first seen | the secrets and the keys |
+| every event, with the relays that had it and when it was first seen | `secrets/`, with the keys |
 | the relays, their checks and their history | the lookup tables: they are built again after a restore |
-| `bigbrotr.toml`, as the last `apply` read it | `secrets/`, `compose.override.yaml`, `local/` |
+| `bigbrotr.toml`, as the last `apply` read it | `compose.override.yaml`, `local/` |
 
 **The keys.** `secrets/identity_key` is the name of the installation, and no backup has it. The same is true of `probe_key` and
 `nip85_key` when you made one, and of the file of `key_file`. Copy them to a place that is not this host, and that only you can

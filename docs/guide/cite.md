@@ -1,48 +1,39 @@
 # How to cite
 
-A number without its day, its source and its coverage cannot be checked. BigBrotr writes the line for you, for a statistic and
-for a folder of data. Copy it as it is.
+A number without its source and its day cannot be checked. BigBrotr writes the line for you, for a statistic and for a folder of
+data.
 
 ## A number
 
-Add `--cite` to a question:
+`./bigbrotr data --cite` prints it, and the page Data has it:
 
 ```text
-./bigbrotr stats replication --month 2026-11 --kinds 1 --cite
+Lowmarsh, an installation of BigBrotr 0.5.0. As of 30 Dec 2026.
+https://lowmarsh.example/v1/statistic/copies-per-event?as_of=2026-12-30
 ```
 
-The line stands under the answer. On a page of the browser it is in the part "Cite, download, query", and in the API it is the key
-`cite`. An example:
-
-<!-- cite: stats.replication -->
+Write the word of your [statistic](methods.md) in the place of `copies-per-event`.
 
 | Part | It says |
 |---|---|
-| the name and the `npub` | which installation counted. Two installations give two numbers, and both can be right |
-| the version of BigBrotr, `config`, `schema` | the program and its settings |
-| `as of insert day` | the last day that is in the number. Later days bring more events of the same month |
-| `map` | the version of the [relay map](not-known.md#two-names-of-one-relay) |
-| `imports` | the imports whose events are in it |
-| `relays covered` | how much was read: [How many relays could have had it?](coverage.md) |
-| the command | asks the same installation again; with `--as-of` the number is the same |
+| the name | which installation counted. Two installations give two numbers, and both can be right |
+| the version | the program that counted. A later one can count in another way |
+| as of | the last day that is in the number. Later days bring more events of the same month |
+| the address | asks the same installation again, and gives the numbers of that day |
 
-**The name.** Give your installation one before you publish a number: `name` under `[identity]` in `bigbrotr.toml`. Without it the
-line has the `npub` alone.
+The name and the address are `name` under `[identity]` and `url` under `[serve]` in `bigbrotr.toml`: set both before you publish a
+number. Say too how much was read: [How many relays could have had it?](coverage.md)
 
-**Asked again later.** With `--as-of` a statistic gives the number of that day again: for each of the last 90 days, and for the
-last day of each month. The ranking keeps only its newest run. To have that one later, save the document today (`--json`).
+**Asked again later.** `--as-of 2026-12-31`, in an address `as_of`, gives the number of that day: of each of the last 90 days, and of
+the last day of each month. The ranking, the followers and the relays that are online are of now alone. To have those later,
+save the answer today (`--json`).
 
 ## A folder of data
 
-`./bigbrotr export --to DIR` writes the line to cite into `README.md` of the folder:
-
-```text
-observatory (npub16277…af3ram) · bigbrotr 0.4.0 · export of kind=1,7 since=2026-11 until=2026-11 · 2026-12-09
-```
-
-The folder can prove itself. `checksums.txt` has the SHA-256 of each file, and `checksums.signed.json` is a Nostr event of your
-installation over it, signed with the key of the `npub` of the line. So publish the whole folder, and cite the line with the
-place where the folder is. The secret paths of paid relays are never in it.
+`./bigbrotr export --to DIR` writes the line into `README.md` of the folder. The folder can prove itself: one file has the sum of
+each other one, and a Nostr event of your installation signs it, so the line names a folder that nobody can change. `README.md`
+has the two commands that check it. So publish the whole folder, and cite the line with the place where the folder is. The secret
+paths of paid relays are never in it.
 
 Do not give the command again for a folder that you published: it writes what changed since.
 

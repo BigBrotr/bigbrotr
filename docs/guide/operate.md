@@ -90,7 +90,7 @@ part stopped but the databases, also after a restart of the host. `./bigbrotr` t
 docker compose logs --tail 20 collect
 ```
 
-Relays that refuse, close or answer nonsense are no errors. They are results, and `./bigbrotr relay show` has them.
+Relays that refuse, close or answer nonsense are no errors. They are results, and `./bigbrotr relay` with the URL has them.
 
 ## Graphs
 

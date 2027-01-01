@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::time::Date;
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 
@@ -263,7 +263,7 @@ pub struct All {
 pub struct Each {
     /// By its word: `counted` or `no_data`.
     #[serde(serialize_with = "by_word")]
-    #[schemars(with = "BTreeMap<String, Stands>")]
+    #[schemars(schema_with = "words_and_definitions")]
     statistics: Vec<(&'static str, Stands)>,
     /// Each statistic under its word, in the same months.
     over_time: OverTime,
@@ -340,6 +340,20 @@ impl Each {
 
 fn by_word<S: Serializer>(all: &[(&'static str, Stands)], out: S) -> Result<S::Ok, S::Error> {
     out.collect_map(all.iter().copied())
+}
+
+/// Every word, with its name and how it is counted: `/openapi.json` defines each statistic, and the site takes it from there.
+fn words_and_definitions(generator: &mut SchemaGenerator) -> Schema {
+    let stands = generator.subschema_for::<Stands>();
+    let one = |one: &Statistic| {
+        let mut of = stands.clone();
+        of.insert("title".to_owned(), one.count.name.into());
+        of.insert("description".to_owned(), one.counted.into());
+        (one.count.key, of)
+    };
+    let properties: BTreeMap<&str, Schema> = STATISTICS.iter().map(one).collect();
+    let required: Vec<&str> = words().collect();
+    json_schema!({ "type": "object", "properties": properties, "required": required })
 }
 
 /// The sections of its page, each with the list of the answer that stands in it.

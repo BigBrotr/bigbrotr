@@ -17,6 +17,8 @@ import tempfile
 import tomllib
 from pathlib import Path
 
+import answers
+
 GUIDE = Path(__file__).resolve().parent
 ROOT = GUIDE.parent.parent
 # The pages of the site that are not versioned; the rest of docs/guide/ is the book of one version. An installation signs
@@ -118,48 +120,54 @@ def commands(lang, body):
 
 
 # What the build puts in the place of a line of a page: a text that the binary has, so that no page holds a second copy of
-# it: the definition of a statistic, the line to cite one with, and the example answer of the API at an address.
-FILL = re.compile(r"^<!-- (meaning|cite|answer): (\S+) -->$", re.M)
+# it: how a statistic is counted.
+FILL = re.compile(r"^<!-- meaning: (\S+) -->$", re.M)
+# An address of the API in the text of a page.
+NAMED = re.compile(r"/v1/[^\s\"'?#]*")
 
 
-def filling(root, document, what, name):
-    """The text for one such line, from the OpenAPI document of the binary; None when there is none."""
-    schemas = document["components"]["schemas"]
-    if what == "meaning":
-        # one word alone: the sentence is the same in every answer of a release
-        meaning = schemas.get(name, {}).get("properties", {}).get("meaning", {}).get("$ref")
-        return meaning and schemas[meaning.rpartition("/")[2]]["enum"][0]
-    for path, methods in document["paths"].items():
-        for operation in methods.values():
-            answer = operation["responses"]["200"]
-            example = answer["content"]["application/json"]["example"]
-            if what == "cite" and answer["description"] == "bigbrotr.%s/1" % name and "cite" in example:
-                return "```text\n%s\n```" % example["cite"]
-            if what == "answer" and path == name:
-                return "```json\n%s\n```" % json.dumps(example, indent=2, ensure_ascii=False)
-    return None
+def meanings(document):
+    """How each statistic is counted, by its word, from the OpenAPI document of the binary."""
+    of = document["components"]["schemas"]["statistics"]["properties"]["statistics"]["properties"]
+    return {word: one["description"] for word, one in of.items()}
 
 
-def filled(root, document, text):
+def filled(document, text):
     """The text of a page with each of its lines FILL filled."""
-    return FILL.sub(lambda m: filling(root, document, *m.groups()), text)
+    of = meanings(document)
+    return FILL.sub(lambda m: of[m[1]], text)
 
 
-def fill_errors(guide, root, document):
-    """The lines FILL of a guide that nothing fills, and in the guide of the tree the statistics that no page defines."""
-    errors, defined = [], []
+def fill_errors(guide, document):
+    """The lines FILL of a guide that nothing fills, and in a guide that defines one statistic those that it does not
+    define once."""
+    errors, defined, of = [], [], meanings(document)
     for page in pages(guide):
         text = page.read_text(encoding="utf-8")
         for m in FILL.finditer(text):
-            if filling(root, document, *m.groups()) is None:
-                errors.append("%s:%d: the binary has no %s of %s" % (
-                    page.relative_to(guide), text[:m.start()].count("\n") + 1, *m.groups()))
-            elif m[1] == "meaning":
-                defined.append(m[2])
-    questions = [name for name in document["components"]["schemas"] if filling(root, document, "meaning", name)]
+            defined.append(m[1])
+            if m[1] not in of:
+                errors.append("%s:%d: the binary has no meaning of %s" % (
+                    page.relative_to(guide), text[:m.start()].count("\n") + 1, m[1]))
     if defined:
-        errors += ["%s: %d pages of the guide define it, not one" % (name, defined.count(name))
-                   for name in questions if defined.count(name) != 1]
+        errors += ["%s: %d pages of the guide define it, not one" % (word, defined.count(word))
+                   for word in of if defined.count(word) != 1]
+    return errors
+
+
+def address_errors(document, lines, spans):
+    """The addresses of the API that no operation answers, in the command lines and in the words of a page."""
+    errors = []
+    for where, line in lines:
+        asked = answers.asked(line)
+        if asked and answers.operation(document, *asked) is None:
+            errors.append("%s: the API has no %s %s" % (where, *asked))
+    for where, span in spans:
+        for named in NAMED.findall(span):
+            # a page can name the beginning of an address: `/v1/event/` with an id
+            is_begun = any(path.startswith(named) for path in document["paths"])
+            if not is_begun and not any(answers.operation(document, method, named) for method in ("GET", "POST")):
+                errors.append("%s: the API has no address %s" % (where, named))
     return errors
 
 
@@ -248,8 +256,9 @@ def check(guide, root=ROOT, binary=None):
     - with a binary: each bigbrotr command line, and each inline code span that starts with "bigbrotr ", parses with
       that binary, so a page that names a command or a flag that does not exist fails;
     - with a binary: it has the text for each line FILL, and a guide that defines one statistic defines each one once;
+    - with a binary: its API has each address of a `curl` line, and each one that an inline code span names;
     - every page of the book is in SUMMARY.md, so no page is left out of the site."""
-    errors = []
+    errors, typed, named = [], [], []
     for page in pages(guide):
         rel = page.relative_to(guide)
         text = page.read_text(encoding="utf-8")
@@ -283,9 +292,11 @@ def check(guide, root=ROOT, binary=None):
             errors.append("%s:%d: unsafe markup %r: the site has no script, style or form of a page" % (
                 rel, body[:m.start()].count("\n") + 1, m.group(0)))
         for m in INLINE.finditer(body):
-            span = m.group(2).strip()
+            span, where = m.group(2).strip(), "%s:%d" % (rel, body[:m.start()].count("\n") + 1)
+            named.append((where, span))
             if span.startswith(("bigbrotr ", "./bigbrotr ")) and not re.search(r"[<>]|\.\.\.", span):
-                lines.append(("%s:%d" % (rel, body[:m.start()].count("\n") + 1), span))
+                lines.append((where, span))
+        typed += lines
         if binary is not None:
             for where, c in lines:
                 args = bigbrotr_args(c)
@@ -293,15 +304,16 @@ def check(guide, root=ROOT, binary=None):
                     err = parses(binary, args)
                     if err:
                         errors.append("%s: bigbrotr does not take %r: %s" % (where, c, err))
-    if binary is not None and any(FILL.search(page.read_text(encoding="utf-8")) for page in pages(guide)):
-        errors += fill_errors(guide, root, json.loads(run(binary, "schema", "openapi")))
+    if binary is not None:
+        document = json.loads(run(binary, "schema", "openapi"))
+        errors += fill_errors(guide, document) + address_errors(document, typed, named)
     readme = root / "README.md"
     if guide == root / "docs/guide":
-        typed = {squash(c) for _, _, c in session_commands(guide)}
+        in_sessions = {squash(c) for _, _, c in session_commands(guide)}
         for page in [p for p in (readme, *(guide / name for name in SITE_PAGES)) if p.is_file()]:
             for line_no, lang, body, _ in blocks(page.read_text(encoding="utf-8")):
                 for c in commands(lang, body):
-                    if squash(c) not in typed:
+                    if squash(c) not in in_sessions:
                         errors.append("%s:%d: no block run:<name> of the guide holds the command: %s" % (page.name, line_no, c))
     if (root / "Cargo.toml").is_file():
         version = workspace_version(root)
@@ -531,20 +543,27 @@ def reference_dictionary(binary, root):
     """Every field of every document and every column of every view, each with its meaning."""
     parts = ["# Data dictionary", "",
              "Every field of the JSON documents and every column of the SQL views `bb.*`, generated from `bigbrotr schema "
-             "json` and `bigbrotr schema docs` of this version. The label is the word for the field on a page and at the "
-             "head of a column.", ""]
-    found = []
+             "openapi`, `bigbrotr schema json` and `bigbrotr schema docs` of this version. A field whose name says all has no "
+             "meaning beside it.", ""]
+    answers = json.loads(run(binary, "schema", "openapi"))
+    defs = answers["components"]["schemas"]
+    # a page and its command give one answer, which the API names by one word; each other document names its format
+    of_pages = sorted({operation["responses"]["200"]["description"]
+                       for methods in answers["paths"].values() for operation in methods.values()} & set(defs))
+    schemas = [(name, defs[name], defs) for name in of_pages]
     for name in documents(binary):
         schema = json.loads(run(binary, "schema", "json", name))
-        rows, defs = {}, schema.get("$defs", {})
+        schemas.append(("bigbrotr." + name, schema, schema.get("$defs", {})))
+    found = []
+    for name, schema, defs in schemas:
+        rows = {}
         for path, field in fields(schema, defs):
             # the items of a list can have more than one form, and a key a meaning in each
-            _, types, meanings = rows.setdefault(path, (field["title"], [], []))
+            types, meanings = rows.setdefault(path, ([], []))
             types += [k for k in kind(field, defs) if k not in types]
-            meanings += [m for m in [field["description"]] if m not in meanings]
-        found.append(("bigbrotr." + name, ["Field", "Label", "Type", "Meaning"], [
-            [path, label, " or ".join(types) or "any", " Or: ".join(meanings)]
-            for path, (label, types, meanings) in rows.items()]))
+            meanings += [m for m in [field.get("description")] if m and m not in meanings]
+        found.append((name, ["Field", "Type", "Meaning"], [
+            [path, " or ".join(types) or "any", " Or: ".join(meanings)] for path, (types, meanings) in rows.items()]))
     views = (root / "migrations/clickhouse/SCHEMA.md").read_text(encoding="utf-8")
     found += tables("docs", views)
     parts.append(tables_html(found, {"Type", "Meaning", "Comment"},
@@ -558,7 +577,7 @@ def documents(binary):
     if not names:
         raise SystemExit("build: bigbrotr schema json names no document")
     for name in names:
-        # The words of a schema name: lower case, digits and "_" (bigbrotr.stats.authors/1, api.md#documents).
+        # The words of a schema name: lower case, digits and "_" (bigbrotr.status.hours/1, api.md#documents).
         # The name is a file of the site, so no other character passes.
         if not re.fullmatch(r"[a-z0-9_]+(\.[a-z0-9_]+)*", name):
             raise SystemExit("build: bigbrotr schema json names a document %r that is not the words of a schema name"
@@ -570,7 +589,8 @@ def reference_schemas(binary, out_dir):
     """One section per document: the JSON Schema of its --json output, also written as a file beside the page."""
     parts = ["# JSON documents", "",
              "Generated from `bigbrotr schema json <name>` by the binary of this version. Each schema is also a "
-             "file in `schemas/`.", ""]
+             "file in `schemas/`. The answer of a page and of its command is the one of the HTTP API: its schema is in "
+             "[openapi.json](openapi.json), and its fields are in the [data dictionary](dictionary.md).", ""]
     (out_dir / "schemas").mkdir(parents=True, exist_ok=True)
     for name in documents(binary):
         text = run(binary, "schema", "json", name)
@@ -620,10 +640,9 @@ def reference_api(binary, out_dir):
         rows = [["`%s`" % p["name"], p["in"] + (", required" if p["required"] else ""), takes(p["schema"], defs),
                  p["description"]] for p in operation.get("parameters", [])]
         if "requestBody" in operation:
-            body = operation["requestBody"]
-            schema = body["content"]["application/json"]["schema"]
-            parts += ["<p>Its body: %s</p>" % cell(body["description"]), ""]
-            rows += [["`%s`" % key, "body", takes(field, defs), field["description"]]
+            schema = operation["requestBody"]["content"]["application/json"]["schema"]
+            parts += ["<p>Its body: %s</p>" % cell(schema["description"]), ""]
+            rows += [["`%s`" % key, "body", takes(field, defs), field.get("description", "")]
                      for key, field in schema["properties"].items()]
         if rows:
             parts.append(tables_html([(None, ["Parameter", "In", "Takes", "Meaning"], rows)], {"Takes", "Meaning"},
@@ -813,7 +832,7 @@ def build_book(root, binary, out, label, commit, work, mdbook_bin, before):
         rel = page.relative_to(guide).as_posix()
         if rel not in SITE_PAGES:
             (src / rel).parent.mkdir(parents=True, exist_ok=True)
-            (src / rel).write_text(filled(root, document, page.read_text(encoding="utf-8")), encoding="utf-8")
+            (src / rel).write_text(filled(document, page.read_text(encoding="utf-8")), encoding="utf-8")
     ref = src / "reference"
     ref.mkdir(parents=True, exist_ok=True)
     (ref / "commands.md").write_text(reference_commands(binary), encoding="utf-8")

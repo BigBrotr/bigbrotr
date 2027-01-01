@@ -34,7 +34,7 @@ def operation(document, method, path):
     found = []
     for template, methods in document["paths"].items():
         words = re.split(r"(\{[^}]+\})", template)
-        of = "".join(".+" if w == "{relay}" else "[^/]+" if w.startswith("{") else re.escape(w) for w in words)
+        of = "".join(".+" if w == "{url}" else "[^/]+" if w.startswith("{") else re.escape(w) for w in words)
         if method.lower() in methods and re.fullmatch(of, path):
             found.append((sum(len(w) for w in words if not w.startswith("{")), methods[method.lower()]))
     return max(found, key=lambda one: one[0])[1] if found else None

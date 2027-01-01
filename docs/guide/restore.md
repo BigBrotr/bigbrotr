@@ -40,8 +40,8 @@ of the one to take, and says how much it loads and how much room the disk has. I
 For an earlier night, add `--to 2027-05-10`. When more than one installation is at the target, it lists them, and `--of` names
 the one to take.
 
-Now the settings are in place. When this host has less memory than the old one, change `memory` in `bigbrotr.toml`. Then
-start everything:
+Now `bigbrotr.toml` has the settings of the old host. What you gave to `init --restore` stays, and `data` and `project` are
+always those of this host. When it has less memory than the old one, change `memory`. Then start everything:
 
 <!-- test: run:restore -->
 ```sh
@@ -86,8 +86,8 @@ Every file is compared with its checksum before it is loaded, and a damaged one 
 takes its place where there is one. Else what it had is missing, and `restore` and the log of maintain name it:
 
 - a damaged night: the night before it comes back;
-- a damaged day or month: the relays are asked for that time again, and until then an answer about it is "unknown", never "not
-  seen". What relays deleted since does not come back.
+- a damaged day or month: the relays are asked for that time again, and until then a copy of that time is "not checked", never
+  "not found". What relays deleted since does not come back.
 
 When the target itself goes away, the restore waits for it and goes on.
 
@@ -97,14 +97,19 @@ An upgrade keeps the old `compose.yaml` and makes a backup first. To go back, re
 on the same host. The data of now stays where it is until you delete it. Do it before the next night: once the new version has
 saved itself, the old one can refuse what it finds.
 
-1. `docker compose down`
+1. Stop everything:
+
+<!-- test: run:install -->
+```sh
+docker compose down
+```
+
 2. `mv compose.yaml.0.1.0 compose.yaml`, with the version that you had. Take back what you changed in `bigbrotr.toml` after
    the upgrade: the old version refuses a key that it does not know.
 3. In a new data folder, start the two databases and restore:
 
 <!-- test: run:install -->
 ```sh
-docker compose down
 sed -i 's|^# data = "./data"|data = "./data-rollback"|' bigbrotr.toml
 ./bigbrotr apply --no-start
 ./bigbrotr restore

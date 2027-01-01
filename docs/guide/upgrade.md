@@ -10,9 +10,8 @@ name what changes for you.
 
 1. `./bigbrotr upgrade 0.2.0`, with the version that you want. It gets the new `compose.yaml`, checks it, makes a
    backup, and keeps the old file as `compose.yaml.0.1.0`. The installation runs on as before.
-2. Did you start a `./bigbrotr rebuild` or a `./bigbrotr prune` that still runs? Let it end first: beside it the next step can
-   stop, and then no relay is read until you type it again. `docker compose --profile cli top cli` shows such a command, and
-   nothing when none runs.
+2. Did you start a `./bigbrotr rebuild` or a `./bigbrotr prune` that still runs? Let it end first.
+   `docker compose --profile cli top cli` shows such a command, and nothing when none runs.
 3. The rest is what `upgrade` prints at its end:
 
 <!-- test: run:install -->
@@ -24,7 +23,8 @@ docker compose up -d
 ```
 
 `apply` writes what this version needs, and names a setting of `bigbrotr.toml` that it does not know. `migrate --dry-run` is
-there to read: which changes the databases get, and how long each takes. `docker compose up -d` makes the change. The old roles end their work first, so the start can take some minutes. `doctor` proves the result.
+there to read: which changes the databases get, and how long each takes. `docker compose up -d` makes the change. The old roles
+end their work first, so the start can take some minutes. `doctor` proves the result.
 
 With no [backup target](setup.md#backup) there is no way back, and `upgrade` asks you to confirm that.
 
@@ -34,7 +34,7 @@ With no [backup target](setup.md#backup) there is no way back, and `upgrade` ask
 |---|---|
 | nothing, or `ch views` | everything stays |
 | `ch access` | everything stays; ClickHouse starts again, with the users and the rights of this version |
-| `ch statistics` | everything stays; the numbers of the tables that it names are counted again from your events, and their pages say so until it is done |
+| `ch statistics` | everything stays; the numbers of the tables that it names are counted again from your events, and their pages say so until it is done. A month that you removed has nothing to count, so there its numbers go |
 | an error that names another build | nothing goes to the new version: see below |
 
 ## When it goes wrong
@@ -48,9 +48,6 @@ With no [backup target](setup.md#backup) there is no way back, and `upgrade` ask
   is lost.
 - A command or a role ends with `clickhouse started without the users and rights of this build`: `apply` or the start after it
   did not run. Type `./bigbrotr apply`; nothing was changed.
-- `migrate` is refused with `other columns in tables of the statistics`: you removed old months with `prune` or `keep`, and
-  their numbers do not fit this version. Nothing was changed. Go on with the old version, or give these numbers up with the
-  command that `migrate` prints and upgrade again.
 - `migrate` says that another build made this database: no way leads from your data to this version. Nothing was written, so
   the old version can go on with the same data folder. Compare the lines `image:` of `clickhouse` and `postgres` in
   `compose.yaml.0.1.0` and `compose.yaml`:

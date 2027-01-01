@@ -219,7 +219,7 @@ pub enum CollectionOf {
 #[schemars(transform = every_key_required)]
 pub struct StatisticsState {
     /// The smallest of the last insert days of the daily tables, `YYYY-MM-DD`; null before the first one. A table that
-    /// has no day yet is not in it: `/v1/stats` says `not_yet` of its question.
+    /// has no day yet is not in it.
     pub complete_to: Option<String>,
 }
 

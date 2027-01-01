@@ -25,12 +25,12 @@ each with `--relay`, as `--relay wss://relay.example.com`.
 <!-- test: run:monitor -->
 ```sh
 ./bigbrotr status census
-./bigbrotr relay list
+./bigbrotr relays
 ```
 
-The first checks take some minutes for a few relays, and some hours for the whole network. Until then the health of a relay is
-`unknown`. `./bigbrotr relay show` with a URL has the checks of one relay, and `./bigbrotr stats relay-reach` in which part of the
-last 30 days this host reached each one.
+The first checks take some minutes for a few relays, and some hours for the whole network. Until then a relay is "not checked yet".
+`./bigbrotr relay` with a URL has all of one relay, and in which part of the last 90 days it answered this host; with `--checks` each
+check.
 
 [The pages](pages.md) begin with the relays that are up. Where another installation has events, they say `not collected`: that is
 no zero.

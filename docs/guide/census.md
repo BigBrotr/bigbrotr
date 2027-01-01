@@ -37,11 +37,11 @@ For a relay that is up:
 | write, stored, retained | once a day, when you turn it on | whether it takes an event of a stranger and keeps it |
 
 A relay that is down is asked less often, and one that has been silent for long once a day. A host with very many relays gets fewer
-checks of each. `./bigbrotr relay show` with a URL has the newest results, and with `--checks` the earlier ones too.
+checks of each. `./bigbrotr relay` with a URL has the newest results, and with `--checks` the earlier ones too.
 
-**up and down.** A relay is `down` after three rounds in a row with no answer: one failure is common, and says nothing. When many
-relays fail at the same moment, the fault is on your side, and the census judges none of them. A relay that refuses you is not
-down: the word is "waiting (rate limit)", and after 7 days "refuses this installation".
+**No answer.** One failure is common, and says nothing: a relay has "no answer" when the checks go on failing, and then since the
+first of them. When many relays fail at the same moment, the fault is on your side, and the census judges none of them. A relay that
+refuses you does answer: the words are "refuses us".
 
 ## The test that writes { #write-probe }
 

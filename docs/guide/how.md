@@ -24,8 +24,8 @@ the way it came. **PostgreSQL holds the work in progress:** the list of relays, 
 ## Why it can say "not there"
 
 For each relay BigBrotr writes down which span of time it asked for, and how the answer ended. An event that is missing in a
-span that was read to its end is **absent**. In any other case the answer is **unknown**, and says why: not asked yet, refused,
-or not provable. No page and no command prints a zero where the truth is that nobody looked.
+span that was read to its end was **not found** on that relay. In any other case the relay was **not checked** for it. No page
+and no command prints a zero where the truth is that nobody looked.
 
 ## More
 

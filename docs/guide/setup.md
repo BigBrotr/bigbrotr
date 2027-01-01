@@ -115,9 +115,8 @@ To correct a URL, write its file again, then type the same two lines. The same h
 
 ## A ranking of the authors { #rank }
 
-BigBrotr can order the keys of the network by who follows whom, seen from keys that you choose: your own, for example. It is
-the view of those keys, no truth. In `bigbrotr.toml`, the line `# seeds = []` is there under `[rank]`: take the `#` away and
-write the keys:
+BigBrotr can order the pubkeys by who follows whom, [seen from a few that you choose](ranking.md): your own, for example. In
+`bigbrotr.toml`, the line `# seeds = []` is there under `[rank]`: take the `#` away and write them:
 
 ```toml
 seeds = ["npub1…"]
@@ -125,11 +124,8 @@ seeds = ["npub1…"]
 
 The ranking takes an eighth of the memory of BigBrotr; `./bigbrotr settings` shows it.
 
-Apply it as [every change of the file](operate.md#change-what-is-collected). The ranking is made once a day, after midnight
-UTC, from the follow lists that you have by then. `./bigbrotr rank` prints it, `./bigbrotr rank npub1…` the place of one
-key, and `./bigbrotr rank --from npub1…` the keys closest to any key, your seeds or not. Before the first run they say when
-it comes. From the day after it, `./bigbrotr stats cited` says how many of the authors of each most cited event stand in
-this ranking. The first 20 keys in SQL:
+Then `./bigbrotr apply`. The ranking is made once a day, after midnight UTC, from the follow lists that you have by then.
+`./bigbrotr pubkeys --order rank` prints it, and `./bigbrotr pubkey npub1… --rank` the place of one pubkey. The first 20 in SQL:
 
 <!-- test: run:install -->
 ```sh

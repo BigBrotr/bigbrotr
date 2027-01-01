@@ -25,7 +25,7 @@ You run a relay, and BigBrotr is in its log: [For relay operators](https://bigbr
 ## Ask the record
 
 - [Has a relay this event?](presence.md) and [How many relays could have had it?](coverage.md): what an answer proves.
-- [The ranking and the numbers beside it](ranking.md): who is close to the keys that you choose, and who followed whom.
+- [The ranking and the numbers beside it](ranking.md): who is close to the pubkeys that you choose, and who followed whom.
 - [Ask over HTTP](http.md): what the pages show as JSON for a program, page by page and as it arrives.
 - [Questions and views](sql-questions.md): which `bb.*` view answers which question, and how fast.
 - [SQL recipes](sql-recipes.md): questions that only SQL answers, on the installation and on an export folder.
@@ -37,7 +37,7 @@ You run a relay, and BigBrotr is in its log: [For relay operators](https://bigbr
 
 ## Use a number
 
-- [How it is counted](methods.md): one block for each question of `./bigbrotr stats`.
+- [How it is counted](methods.md): one block for each of `./bigbrotr statistics`.
 - [What one installation cannot know](not-known.md): how far any answer goes.
 - [How to cite](cite.md): the line that lets somebody else check a number or a folder.
 

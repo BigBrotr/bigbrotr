@@ -183,7 +183,6 @@ class Receiver:
         return out
 
 
-@contextlib.contextmanager
 def proxy_of_run(work):
     """The environment in which curl finds the public name of a page, and the compose.override.yaml that gives the proxy a port
     of 127.0.0.1 in the place of 80 and 443."""
@@ -216,11 +215,15 @@ def swapped(command, values):
     command = command.replace("https://github.com/BigBrotr/bigbrotr", values["tree"])
     if command.endswith("/deploy/build-image"):
         command += " %s %s" % (values["runtime"], values["image"])
+    # The pages before put the data and the backup on other disks, and the image has to see them.
+    if command.startswith("docker run ") and command.endswith(" apply"):
+        command = command.replace(" -w ", " -v /mnt/big:/mnt/big -v /mnt/usb:/mnt/usb -w ", 1)
     # Other projects of this host use the engines too: only what this run named goes.
     command = command.replace("--rmi all", "--rmi local")
     if "|https = true|" in command:
-        command += "; mkdir -p local/caddy; echo 'tls internal' > local/caddy/tls.caddy; echo '%s' > compose.override.yaml" % (
-            values["proxy"])
+        # Compose refuses ports of a service that is not there, so the service comes first.
+        command += ("; mkdir -p local/caddy; echo 'tls internal' > local/caddy/tls.caddy; ./bigbrotr apply --no-start"
+                    "; echo '%s' > compose.override.yaml" % values["proxy"])
     if "|# https = false|" in command:
         command += "; rm compose.override.yaml"
     return command.replace("/mnt/big", values["big"]).replace("/mnt/usb", values["usb"]).replace("/mnt/stick", values["usb"])

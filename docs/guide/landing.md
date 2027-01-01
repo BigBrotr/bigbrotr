@@ -32,7 +32,7 @@
 
 ### Where is this note?
 
-Which relays had it, which one first, which ones did not have it, and for which ones nobody knows.
+Which relays have it, which one had it first, where it is no longer found, and which relays were not checked.
 
 </div><div>
 
@@ -44,13 +44,13 @@ Whether it is up, how fast it answers, what it accepts, and how much of the time
 
 ### How far does a note travel?
 
-On how many relays the events of a month are, and how long after the first relay the last one gave them.
+On how many relays an event is, and how long until it is on the second one and on the fifth.
 
 </div><div>
 
 ### Was it really deleted?
 
-What the relays that got the author's deletion request did with the event.
+What the relays that have the author's deletion request did with the event.
 
 </div><div>
 
@@ -62,7 +62,7 @@ Events by kind, by day and by month. An event that fifty relays have is counted 
 
 ### Who matters to whom?
 
-A ranking of authors that starts from the keys that you choose, not from ours.
+A ranking of pubkeys that starts from the ones that you choose, not from ours.
 
 </div></div>
 

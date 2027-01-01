@@ -1,29 +1,34 @@
 # How many relays could have had it?
 
-"300 events were seen on no other relay" says nothing without a second number: how many other relays were asked, and
-answered for that time. This number is the **coverage**, and BigBrotr prints it beside each count that depends on it.
+"300 events are on no other relay" says nothing without a second number: how many other relays were read for that time. Look at it
+before you use a count. `./bigbrotr installation` has it in one line:
 
-## What covers a time
+```text
+Read to the first event     1,211 relays  of 1,812
+```
 
-A read of a relay covers a range of time when it asked for every event of the range and ended well. A read that the relay
-refused, cut or left without an end covers nothing. So a new installation has little coverage of old months: it grows as
-history goes on.
+The other 601 relays are still read, or do not let themselves be read. A small count can be small for this reason alone.
 
-`./bigbrotr relay show` with a URL has it for one relay: the line `history` says how far back it is read, and whether that
-goes on: `back to 2025-10, still asking`. At the end it says `all of it, from 2021-03`, which is all that the relay gave: a
-relay can drop old events and not say so. A part that is missing is named: `from 2021-03, but for 3 d 4 h`. In SQL the
-view `bb.coverage(relay, with_auth)` has each stretch that was read, with its kinds.
+## What is read whole
 
-## "On no other relay"
+A read of a relay covers a range of time when it asked for every event of the range and got a complete answer. A read that the
+relay refused, cut or left without an end covers nothing. So a new installation knows little of old months, and more each day as
+it reads back.
 
-On a terminal of 120 columns or more, `./bigbrotr relay list` has the column `ON NO OTHER` with a month: the share of the
-events of the relay in that month that were seen on none of the other relays that the installation collects.
-`of N covering` is the number of those other relays that covered the month and
-could have had the events:
+| You want | Ask |
+|---|---|
+| one relay, by month: how far back it is read, and what is missing | `./bigbrotr relay nos.lol --read-back` |
+| all relays, by month: which share of them is read | `./bigbrotr installation --read-by-month` |
+| each stretch of time that was read, with its kinds | the view `bb.coverage(relay, with_auth)` in SQL |
 
-- With a large N, the relay is really alone with these events.
-- With a small N, most relays were not asked yet. Look again later.
+A relay that is read to its first event can still have dropped older ones, and not say so.
 
-"On no other relay" is never "nowhere else": a relay that you do not collect can have the event.
+## On no other relay
 
-The views of the counts carry this number beside the count: [Questions and views](sql-questions.md) names them.
+`./bigbrotr relay nos.lol` has the events of a relay that were found on no other one, and with `--copies` on how many others each
+of its events is. Read it against the number of relays that were read for the same time:
+
+- With nearly all of them read, the relay is really alone with these events.
+- With few of them read, look again later.
+
+"On no other relay" is never "nowhere else": a relay that you do not read can have the event.
