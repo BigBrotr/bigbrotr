@@ -107,7 +107,7 @@ mod chain {
         Fact {
             relay,
             name: FactName::Server,
-            value: serde_json::json!({"server": "nginx"}),
+            value: r#"{"server":"nginx"}"#.to_owned(),
             seen_ms,
             is_new: true,
         }
@@ -135,7 +135,7 @@ mod chain {
             epoch.push_check(collect_check(host, r, at)).unwrap();
             epoch.push_check(collect_check(host, r, at)).unwrap();
             epoch.push_relay_check(relay_check(r, at));
-            epoch.push_relay_fact(&relay_fact(r, at));
+            epoch.push_relay_fact(relay_fact(r, at));
         }
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
         epoch
@@ -242,6 +242,9 @@ mod chain {
             let done = i64::try_from(n - 1).unwrap();
             t.ok(batches == done, "W moved");
             t.eq(counted, done * i64::try_from(EVENTS).unwrap());
+            // A fact stands only once its row of the history is safe.
+            let facts = || pg_count(&db, "SELECT count(*) FROM relay_fact");
+            t.eq(facts().await, done * i64::try_from(RELAYS).unwrap());
             t.eq(copies_without_event(&db).await, 0);
             if ["hosts", "relay_urls", "events"].contains(&step) {
                 let bodies = ch_count(&db, "SELECT count() FROM events").await;
@@ -251,6 +254,7 @@ mod chain {
             let ack = w.commit(&epoch).await.unwrap();
             let rows = u64::try_from(EVENTS + (EVENTS + 1 + 2 + 1 + 1) * RELAYS).unwrap();
             t.eq((ack.epoch, ack.w_ms, ack.rows), (n, W_MS, rows));
+            t.eq(facts().await, (done + 1) * i64::try_from(RELAYS).unwrap());
             t.eq((clean.epoch, clean.w_ms, clean.rows), (n, W_MS, rows));
 
             let (now, now_twin) = tokio::join!(rows_v03(&db), rows_v03(&twin));

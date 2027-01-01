@@ -111,8 +111,9 @@ pub struct Epoch {
     checks: Vec<CheckRecord>,
     /// What collect's connections saw of the relays.
     relay_checks: Vec<relay_check::Record>,
-    /// The facts of the relays that have another value now.
-    relay_facts: Vec<relay_fact::Record>,
+    /// What was seen to stay at the relays. The transaction of the epoch writes it to `relay_fact`, so nothing stands there
+    /// that the history could still lose.
+    relay_facts: Vec<Fact>,
     readings: Vec<ReadingRow>,
     /// The permits of the copies whose rows it holds (`keep`). They give their bytes back when the epoch is dropped:
     /// the chain drops it once its commit is acknowledged (docs/spec/flow.md#permits, item 2).
@@ -370,8 +371,17 @@ impl Epoch {
         self.relay_checks.push(c.into());
     }
 
-    pub fn push_relay_fact(&mut self, f: &Fact) {
-        self.relay_facts.push(f.into());
+    pub fn push_relay_fact(&mut self, f: Fact) {
+        self.relay_facts.push(f);
+    }
+
+    pub(crate) fn relay_facts(&self) -> &[Fact] {
+        &self.relay_facts
+    }
+
+    /// The facts with another value than before: the rows of `relay_facts`.
+    fn new_facts(&self) -> impl Iterator<Item = &Fact> {
+        self.relay_facts.iter().filter(|f| f.is_new)
     }
 
     /// It has `bytes` of `events` rows, or `rows` of one table (`Cold::is_full`).
@@ -387,7 +397,7 @@ impl Epoch {
 
     /// No row is in it.
     pub(crate) fn is_empty(&self) -> bool {
-        self.rows(&Found::new()) == 0
+        self.rows(&Found::new()) == 0 && self.relay_facts.is_empty()
     }
 
     /// The ids of its bodies.
@@ -430,7 +440,7 @@ impl Epoch {
                 + self.readings.len()
                 + self.checks.len()
                 + self.relay_checks.len()
-                + self.relay_facts.len(),
+                + self.new_facts().count(),
         )
     }
 
@@ -526,7 +536,7 @@ impl Epoch {
         changes
             .chain(self.readings.iter().map(|r| r.relay_url_id))
             .chain(self.relay_checks.iter().map(|c| c.relay_url_id))
-            .chain(self.relay_facts.iter().map(|f| f.relay_url_id))
+            .chain(self.new_facts().map(|f| f.relay.0))
             .chain(checks)
             .collect()
     }
@@ -1139,8 +1149,8 @@ impl Writer {
 
     /// The read of the `Unsure` keys -> hosts and relays copies and the `epoch_journal` row in parallel -> by_arrival ->
     /// events -> copy_changes, checks, ids, tags, by_time and by_author in parallel -> readings, each step
-    /// acknowledged before the next; then the `batch` row, the repeated rows and the delete of the journal row and of the
-    /// open number in one PostgreSQL transaction. `Err` means
+    /// acknowledged before the next; then the `batch` row, the facts of the relays, the repeated rows and the delete of the
+    /// journal row and of the open number in one PostgreSQL transaction. `Err` means
     /// nothing was acknowledged: the same epoch can be sent again under its number, and a step that the engine
     /// acknowledged is not sent again.
     pub async fn commit(&mut self, epoch: &Epoch) -> Result<Ack, Error> {
@@ -1378,6 +1388,7 @@ impl Writer {
             self.locator(m, w, Locator::ByTime, &by_time, at),
             self.locator(m, w, Locator::ByAuthor, &by_author, at),
         );
+        let facts: Vec<relay_fact::Record> = epoch.new_facts().map(Into::into).collect();
         let (changes, checks, relay_checks, relay_facts, ids, tags, by_time, by_author) = tokio::join!(
             maybe(
                 !w.has("copy_changes"),
@@ -1412,7 +1423,7 @@ impl Writer {
                     m,
                     lane,
                     "relay_facts",
-                    self.insert_chain("relay_facts", epoch.relay_facts.iter())
+                    self.insert_chain("relay_facts", facts.iter())
                 )
             ),
             ids,

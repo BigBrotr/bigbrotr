@@ -797,6 +797,7 @@ The `fuzz` job of `ci.yml` is one job per target found under `crates/*/fuzz/fuzz
 | `time_value` | core | no panic at any request time; the first instant of a value is never after its last one; a span keeps its number and its unit, a day and a month their text | v0.3 |
 | `link_text` | core | no panic; the path of a document (`links.self`) is no longer than a request may be, has only the characters of a URL, and reads back as the names and the values that it was written with | v0.10 |
 | `software_name` | core | no panic; the name of a stated software is a part of its text, blank only for a blank one; a text that is no URL is its own name; the name of a name is itself | v0.10 |
+| `relay_document` | core | no panic; a field of a document that is named as unread gives no value, and one that is read has its form; what is stored has no NUL, is the same as itself, is short in the history, and is read back, also from inside 62 more lists | v0.5 |
 | `near_name` | core | no panic; the name that a mistyped word is answered with is one of the names that were offered, and a word that is one of them has itself | v0.10 |
 | `declared_text` | core | no panic; a name out of any profile is one line of at most 64 characters and the mark of a cut, with a word in it, and a profile with that name gives the same one | v0.10 |
 | `slug_text` | core | no panic; a name or a filter in the name of a file has only `a-z0-9-`, never two `-` together or one at an end, and is no longer than its limit | v0.10 |

@@ -32,7 +32,7 @@ pub(crate) fn pack(value: &impl Serialize) -> std::io::Result<Vec<u8>> {
     out.finish()
 }
 
-fn unpack<T: DeserializeOwned>(whole: &[u8]) -> std::io::Result<T> {
+pub(crate) fn unpack<T: DeserializeOwned>(whole: &[u8]) -> std::io::Result<T> {
     let plain = std::io::BufReader::new(zstd::Decoder::new(whole)?);
     Ok(serde_json::from_reader(plain)?)
 }

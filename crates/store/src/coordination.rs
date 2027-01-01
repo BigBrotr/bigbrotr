@@ -41,7 +41,7 @@ use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::own_events;
 use crate::pg::rows::path_pace;
 use crate::pg::rows::registry;
-use crate::pg::rows::relay_fact::{self, Fact};
+use crate::pg::rows::relay_fact;
 use crate::pg::rows::relay_standing;
 use crate::pg::rows::relay_status::{
     self, Asking, Histories, HostStatus, Listed, RelayStatus, Tick,
@@ -584,15 +584,6 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let values = relay_fact::values(&c, relay).await;
             (c, values)
-        })
-        .await
-    }
-
-    /// When each of `rows` was seen, and its value and since when when it is new.
-    pub async fn keep_relay_facts(&self, rows: &[Fact]) -> Result<(), Error> {
-        self.run(Again::Always, |c| async move {
-            let written = relay_fact::write(&c, rows).await;
-            (c, written)
         })
         .await
     }

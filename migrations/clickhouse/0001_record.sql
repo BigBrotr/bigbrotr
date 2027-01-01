@@ -549,7 +549,7 @@ CREATE TABLE IF NOT EXISTS relay_facts (
   relay_url_id UInt32 CODEC(LZ4),
   name  LowCardinality(String) CODEC(LZ4),
   at    DateTime64(3) CODEC(LZ4),               -- when it was first seen so
-  value String CODEC(ZSTD(3))                   -- JSON; the keys of each name are in core/src/relay_fact.rs
+  value String CODEC(ZSTD(3))                   -- JSON; the keys of each name are in core/src/relay_fact.rs. Over 16 KiB its size alone: {"too_long": bytes}
 ) ENGINE = ReplacingMergeTree ORDER BY (relay_url_id, name, at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 

@@ -325,7 +325,29 @@ pub(super) fn fixed<'de, D: Deserializer<'de>, const N: usize>(d: D) -> Result<[
 
 #[cfg(test)]
 mod tests {
-    use super::{FREED, Kept, freed};
+    use bigbrotr_core::RelayId;
+    use bigbrotr_core::relay_fact::FactName;
+
+    use super::{Epoch, FREED, Found, Kept, Read, freed, live_journal};
+    use crate::pg::rows::relay_fact::Fact;
+
+    /// An epoch that is written and cannot be read stops each start of collect, and its events stay in it. So whatever
+    /// a relay nested in a value, more than any reader of JSON takes too, the epoch comes back from the journal as it was.
+    #[test]
+    fn the_journal_gives_back_what_a_relay_nested() {
+        let fact = Fact {
+            relay: RelayId(1),
+            name: FactName::Document,
+            value: format!(r#"{{"doc":{}{}}}"#, "[".repeat(500), "]".repeat(500)),
+            seen_ms: 1,
+            is_new: true,
+        };
+        let mut epoch = Epoch::new(1);
+        epoch.push_relay_fact(fact.clone());
+        let whole = epoch.whole(&Found::new()).unwrap().unwrap();
+        let read: Read = live_journal::unpack(&whole).unwrap();
+        assert_eq!(read.epoch.relay_facts(), [fact]);
+    }
 
     // Property: one transaction deletes the oldest epochs up to `FREED` bytes, one that is larger alone, and none of
     // none. Source of truth: docs/spec/flow.md#one-sync, the cases by hand.

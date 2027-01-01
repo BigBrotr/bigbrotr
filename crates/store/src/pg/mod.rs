@@ -25,8 +25,8 @@ use lock::Key;
 use rows::endpoint::{self, Endpoint, Random, Scheme, Step1};
 use rows::open_epoch::BodyWriter;
 use rows::{
-    batch, collect_fence, collect_stop, epoch_journal, live_journal, open_epoch, relay_status,
-    repeats, richer, seen, text_enum,
+    batch, collect_fence, collect_stop, epoch_journal, live_journal, open_epoch, relay_fact,
+    relay_status, repeats, richer, seen, text_enum,
 };
 
 /// The longest wait for the last backend of the writer of collect to release the collect lock as it ends. That backend
@@ -1007,7 +1007,7 @@ pub(crate) struct Sent {
 
 /// The transaction of an epoch, with `limit` as the `statement_timeout` of each statement, the limit of the writer's
 /// wait for the whole (docs/spec/flow.md#commit-limit): its `batch` row with W, the counts of `seen`, the
-/// richer rows of stored ids by kind, `raised`, and the deletes of the `epoch_journal` and `open_epoch` rows of the epoch. The rows of the epoch in `live_journal`,
+/// richer rows of stored ids by kind, `raised`, the facts of the relays, and the deletes of the `epoch_journal` and `open_epoch` rows of the epoch. The rows of the epoch in `live_journal`,
 /// under the number `kept`, stay until a call covers it; those of the epochs `on_disk` go. `sent` is the last
 /// transaction sent before this one. When that transaction is of this epoch and committed, its answer was lost (or the epoch is sent again after
 /// its ack): only the journal row, which a send after the ack wrote again, is deleted. Any other `batch` row of this
@@ -1066,6 +1066,7 @@ pub(crate) async fn commit_epoch(
         xid,
     });
     seen::add(pg, lane, added).await?;
+    relay_fact::write(pg, epoch.relay_facts()).await?;
     // A journal row exists exactly while its epoch is not acknowledged (docs/spec/flow.md#epoch, step 5).
     end_journal(pg, epoch, journal).await?;
     if let Some(kept) = kept

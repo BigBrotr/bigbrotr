@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-use bigbrotr_core::relay_fact::{FactName, differs, document, field, storable};
+use bigbrotr_core::relay_fact::{FactName, LEVELS, differs, document, field, in_history, storable};
 use serde_json::{Value, json};
 
 fn of(doc: &Value) -> Value {
@@ -68,7 +68,10 @@ fn a_field_in_another_form_is_named_and_not_read() {
 /// Whatever a host answers in place of a document, it has none.
 #[test]
 fn what_is_no_object_is_no_document() {
-    let deep = format!(r#"{{"x":{}{}}}"#, "[".repeat(500), "]".repeat(500));
+    let nested = |lists| format!(r#"{{"x":{}{}}}"#, "[".repeat(lists), "]".repeat(lists));
+    // The object is a level too.
+    assert!(document(nested(LEVELS - 1).as_bytes())["doc"].is_object());
+    let (deep, deeper) = (nested(LEVELS), nested(500));
     for body in [
         "",
         "<html></html>",
@@ -77,6 +80,7 @@ fn what_is_no_object_is_no_document() {
         "null",
         r#"{} {}"#,
         deep.as_str(),
+        deeper.as_str(),
     ] {
         let read = document(body.as_bytes());
         assert_eq!(
@@ -120,4 +124,13 @@ fn a_document_is_another_one_when_it_says_something_else() {
 fn no_text_keeps_a_nul() {
     let value = json!({"a\0b": ["c\0", {"d": "\0\0"}], "n": 1});
     assert_eq!(storable(value), json!({"ab": ["c", {"d": ""}], "n": 1}));
+}
+
+#[test]
+fn the_history_keeps_no_long_value() {
+    let value = |letters: usize| of(&json!({"name": "a".repeat(letters)}));
+    let (true_one, long) = (value(10_000).to_string(), value(20_000).to_string());
+    assert_eq!(in_history(&true_one), true_one);
+    let size = long.len();
+    assert_eq!(in_history(&long), json!({"too_long": size}).to_string());
 }

@@ -2,11 +2,13 @@
 //! they are in, and its server. These rules read a document and tell whether a value is another one. Who asks, and when, is
 //! not known here.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum FactName {
-    /// `doc`, or null when the answer is no JSON object; `unread`, the fields that cannot be read and why; `bytes`.
+    /// `doc`, or null when the answer is no JSON object, or one of over `LEVELS`; `unread`, the fields that cannot be read
+    /// and why; `bytes`.
     Document,
     /// `verify`, `ok` or why not; `issuer`, `not_before_ms`, `not_after_ms`, `fingerprint`, `names`, `key`, `protocol`.
     Certificate,
@@ -94,10 +96,25 @@ const FIELDS: [(&str, &str); 32] = [
 /// Some relays count these on with the clock, so each answer has others.
 const MOVING: [&str; 2] = ["created_at_lower_limit", "created_at_upper_limit"];
 
+/// The most lists and objects inside each other in a document. A true one has 5. serde_json reads 127, and each form that
+/// holds a document adds some: one at that limit would be written and never read again.
+pub const LEVELS: usize = 64;
+
+fn levels(value: &Value) -> usize {
+    match value {
+        Value::Array(list) => 1 + list.iter().map(levels).max().unwrap_or(0),
+        Value::Object(map) => 1 + map.values().map(levels).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
 /// The value of a document whose bytes are `body`.
 pub fn document(body: &[u8]) -> Value {
     let doc = serde_json::from_slice::<Map<String, Value>>(body).ok();
-    let doc = doc.map_or(Value::Null, Value::Object);
+    let doc = doc
+        .map(Value::Object)
+        .filter(|doc| levels(doc) <= LEVELS)
+        .unwrap_or_default();
     let unread: Map<String, Value> = FIELDS
         .iter()
         .filter(|(field, form)| {
@@ -151,6 +168,19 @@ fn standing(document: &Value) -> Option<Value> {
         limits.retain(|name, _| !MOVING.contains(&name.as_str()));
     }
     Some(doc)
+}
+
+/// The most bytes of a value in the history. A true document has one or two KiB, and a stranger can have thousands of
+/// relays with another document each day.
+const HISTORY_MAX: usize = 16 << 10;
+
+/// `value`, the text of one, as the history keeps it: a longer one as its size, `{"too_long": bytes}`. What stands now is
+/// always whole.
+pub fn in_history(value: &str) -> String {
+    match value.len() {
+        0..=HISTORY_MAX => value.to_owned(),
+        bytes => json!({"too_long": bytes}).to_string(),
+    }
 }
 
 /// `value` with no NUL in any text: PostgreSQL stores none in `jsonb`.

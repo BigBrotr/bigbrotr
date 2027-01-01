@@ -245,7 +245,7 @@ pub async fn lane(
                         tracing::error!(error = %e, "a checks row of collect refused");
                     },
                     Some(Item::RelayCheck(c)) => open.push_relay_check(*c),
-                    Some(Item::RelayFact(f)) => open.push_relay_fact(&f),
+                    Some(Item::RelayFact(f)) => open.push_relay_fact(*f),
                     Some(Item::Watermark(ms)) => w_ms = w_ms.max(ms),
                     None => closed = true,
                 }

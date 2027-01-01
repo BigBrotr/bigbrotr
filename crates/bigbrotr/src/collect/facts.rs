@@ -9,7 +9,7 @@ mod certificate;
 pub(crate) mod mmdb;
 pub(crate) mod places;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -46,7 +46,7 @@ pub(super) fn facts<R: Resolve + Send + Sync + 'static>(
     table: Table,
     pg: Coordination,
     own_hosts: OwnHosts,
-    places: Places,
+    places: Arc<Places>,
 ) -> Facts {
     let asks = Arc::new(Asks {
         guard,
@@ -54,7 +54,7 @@ pub(super) fn facts<R: Resolve + Send + Sync + 'static>(
         table,
         pg,
         own_hosts,
-        places: Arc::new(places),
+        places,
     });
     Arc::new(move |relay, url| {
         let asks = Arc::clone(&asks);
@@ -104,7 +104,7 @@ impl<R: Resolve + Send + Sync + 'static> Asks<R> {
                     name,
                     seen_ms,
                     is_new: old.is_none_or(|old| relay_fact::differs(name, old, &value)),
-                    value,
+                    value: value.to_string(),
                 }
             })
             .collect()
@@ -120,7 +120,7 @@ impl<R: Resolve + Send + Sync + 'static> Asks<R> {
         found.extend(met.server.map(|s| (FactName::Server, json!({"server": s}))));
         if let Some((leaf, protocol)) = met.certificate {
             let value = certificate::value(&leaf, 0, Chain::Ok, Some(protocol));
-            found.push((FactName::Certificate, value));
+            found.push(self.certificate(url, value));
         } else if matches!(step, Err(Fail::Dial(DialError::Tls(_))))
             // No document comes over TLS that does not verify, and only a handshake of its own sees why.
             && let Ok(shaken) = ssl::handshake(url, guard, resolver, table).await
@@ -128,7 +128,7 @@ impl<R: Resolve + Send + Sync + 'static> Asks<R> {
         {
             let protocol = shaken.version.ok();
             let value = certificate::value(&shown.leaf, shown.others, shown.chain, protocol);
-            found.push((FactName::Certificate, value));
+            found.push(self.certificate(url, value));
         }
         loop {
             match step {
@@ -142,6 +142,15 @@ impl<R: Resolve + Send + Sync + 'static> Asks<R> {
                 _ => return,
             }
         }
+    }
+
+    /// The fact of the certificate `value` of `url`.
+    fn certificate(&self, url: &RelayUrl, value: Value) -> (FactName, Value) {
+        let value = match self.own_hosts.hold(url) {
+            true => certificate::of_own_host(value),
+            false => value,
+        };
+        (FactName::Certificate, value)
     }
 
     /// Whether `url` is a relay that gets no connection: another address of one, or one that the user excluded.

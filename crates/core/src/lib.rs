@@ -64,7 +64,7 @@ impl PubKey {
 pub struct Kind(pub u16);
 
 /// Never reused, also after a restore.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct RelayId(pub u32);
 
 /// One event as `parse` read it: the seven fields of NIP-01, nothing else.

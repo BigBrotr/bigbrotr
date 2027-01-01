@@ -6,7 +6,7 @@ use bigbrotr_net::addr::{CdnRanges, TokioClock};
 use bigbrotr_net::dial::Dns;
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{Config, Handle, Rate, Server};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{self, TempDb};
 
 use super::mmdb;
 use super::*;
@@ -23,6 +23,11 @@ fn what_a_certificate_says() {
         (&json!("ok"), &json!(["relay.test"]), &json!("TLSv1.3"))
     );
     assert!(good["not_before_ms"].as_i64() < good["not_after_ms"].as_i64());
+    // That of a host of the user keeps neither, as both can hold an address.
+    assert!(good["issuer"].is_string());
+    let own = certificate::of_own_host(good.clone());
+    assert_eq!((&own["names"], &own["issuer"]), (&json!([]), &Value::Null));
+    assert_eq!(own["not_after_ms"], good["not_after_ms"]);
     for (leaf, others, chain, why) in [
         (LEAF, 0, Chain::Expired, "expired"),
         (LEAF, 0, Chain::Hostname, "other_host"),
@@ -49,7 +54,7 @@ fn what_a_certificate_says() {
 }
 
 /// Two files for the addresses of the made relays: a network, and a country with a place.
-fn places(db: &TempDb) -> Places {
+fn places(db: &TempDb) -> Arc<Places> {
     use mmdb::Value as V;
     let file = |name: &'static str, value: V| {
         let path = std::env::temp_dir().join(format!("{}-{name}.mmdb", db.name()));
@@ -57,7 +62,7 @@ fn places(db: &TempDb) -> Places {
         std::fs::write(&path, mmdb::file(name, 1_796_083_200, &all)).unwrap();
         Some(path)
     };
-    Places::new(
+    Arc::new(Places::new(
         file(
             "networks",
             V::Map(vec![
@@ -79,7 +84,7 @@ fn places(db: &TempDb) -> Places {
                 ),
             ]),
         ),
-    )
+    ))
 }
 
 const HOST: &str = "relay.dial.test";
@@ -92,6 +97,19 @@ impl Resolve for Names {
         let known = (host == HOST).then(|| vec![Ipv4Addr::LOCALHOST.into()]);
         known.ok_or(Dns::NoName)
     }
+}
+
+/// Writes `facts` as the chain of collect does: in an epoch.
+pub(in crate::collect) async fn keep(db: &TempDb, facts: &[Fact]) {
+    let mut epoch = testkit::epoch(0);
+    for fact in facts {
+        epoch.push_relay_fact(fact.clone());
+    }
+    let now = clock::now_ms();
+    testkit::seal(&mut epoch, now, now);
+    testkit::commit(&mut db.writer().await, &mut epoch)
+        .await
+        .unwrap();
 }
 
 async fn relay() -> Handle {
@@ -134,7 +152,7 @@ async fn the_facts_of_a_relay() {
     net.set_nip11(0, Some(doc("a\0", 1)));
     let first = ask(id, url.clone()).await;
     assert_eq!(new(&first), ["document", "addresses", "network", "country"]);
-    pg.keep_relay_facts(&first).await.unwrap();
+    keep(&db, &first).await;
     let kept = pg.relay_facts(id).await.unwrap();
     assert_eq!(kept[&FactName::Document]["doc"]["name"], "a");
     assert_eq!(kept[&FactName::Addresses]["a"], json!(["127.0.0.1"]));
@@ -147,11 +165,11 @@ async fn the_facts_of_a_relay() {
     net.set_nip11(0, Some(doc("a\0", 2)));
     let again = ask(id, url.clone()).await;
     assert_eq!((again.len(), new(&again).len()), (4, 0));
-    pg.keep_relay_facts(&again).await.unwrap();
+    keep(&db, &again).await;
     net.set_nip11(0, Some(doc("b", 2)));
     let other = ask(id, url.clone()).await;
     assert_eq!(new(&other), ["document"]);
-    pg.keep_relay_facts(&other).await.unwrap();
+    keep(&db, &other).await;
     let sql = "SELECT name, (extract(epoch FROM since) * 1000)::bigint, (extract(epoch FROM seen_at) * 1000)::bigint \
                FROM relay_fact ORDER BY name";
     let rows = db.postgres().query(sql, &[]).await.unwrap();
@@ -170,6 +188,16 @@ async fn the_facts_of_a_relay() {
         rows,
         want.map(|(name, since)| (name.to_owned(), since, seen))
     );
+    // The history has a row for each value that was another one.
+    let sql = "SELECT name, count() FROM relay_facts GROUP BY name ORDER BY name";
+    let history: Vec<(String, u64)> = db.clickhouse().query(sql).fetch_all().await.unwrap();
+    let want = [
+        ("addresses", 1),
+        ("country", 1),
+        ("document", 2),
+        ("network", 1),
+    ];
+    assert_eq!(history, want.map(|(name, rows)| (name.to_owned(), rows)));
 
     // Behind a CDN the network says so, and nobody knows the country.
     let (ask_cdn, _) = asks(
@@ -183,7 +211,8 @@ async fn the_facts_of_a_relay() {
         names,
         [FactName::Document, FactName::Addresses, FactName::Network]
     );
-    assert_eq!(behind[2].value["cdn"], "example");
+    let network: Value = serde_json::from_str(&behind[2].value).unwrap();
+    assert_eq!(network["cdn"], "example");
     let (ask_own, _) = asks(OwnHosts::new([HOST.to_owned()]), "").await;
     let own = ask_own(id, url.clone()).await;
     assert_eq!(
@@ -199,4 +228,29 @@ async fn the_facts_of_a_relay() {
     );
     table.refused(&url, Refusal::Http(403), None, 0);
     assert_eq!(ask(id, url).await, []);
+}
+
+/// A value that is stored and cannot be read back takes the relay out of the questions of each day, for good. So whatever a
+/// relay nests in its document, what stands of it is read.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_relay_nested_is_read_back() {
+    let db = TempDb::new().await;
+    let pg = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let url = canonical("wss://relay.example.com").unwrap();
+    let relay = db.store().relay_id(&url, "operator").await.unwrap();
+    for lists in [5, 63, 64, 125, 126, 127] {
+        let body = format!(r#"{{"a":{}{}}}"#, "[".repeat(lists), "]".repeat(lists));
+        let value = relay_fact::storable(relay_fact::document(body.as_bytes()));
+        let fact = Fact {
+            relay,
+            name: FactName::Document,
+            value: value.to_string(),
+            seen_ms: clock::now_ms(),
+            is_new: true,
+        };
+        keep(&db, &[fact]).await;
+        let read = pg.relay_facts(relay).await;
+        let read = read.unwrap_or_else(|e| panic!("{lists} lists: {e}"));
+        assert_eq!(read[&FactName::Document], value, "{lists} lists");
+    }
 }

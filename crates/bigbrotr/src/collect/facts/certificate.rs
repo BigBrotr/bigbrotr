@@ -45,6 +45,13 @@ pub(super) fn value(leaf: &[u8], others: usize, chain: Chain, protocol: Option<&
     })
 }
 
+/// `value` of a host of the user. Whom it is for and who made it can name its address, or another host of the user.
+pub(super) fn of_own_host(mut value: Value) -> Value {
+    value["names"] = json!([]);
+    value["issuer"] = Value::Null;
+    value
+}
+
 /// `ok`, or why the certificate is not good. No root issued one of its own issuer, and the TLS library names some of them
 /// bad: one that is marked as a CA, as many tools make them.
 fn verify(chain: Chain, is_own: bool, others: usize) -> &'static str {

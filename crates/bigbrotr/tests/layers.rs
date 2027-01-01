@@ -528,6 +528,8 @@ const FUZZED: &[(&str, &str)] = &[
     ("sign_manifest", "folder_text"),
     ("near", "near_name"),
     ("declared", "declared_text"),
+    ("field", "relay_document"),
+    ("of_word", "relay_document"),
 ];
 /// The one function of `store::lookup` that the binary calls itself: it gives a number for a notification and no document.
 const LOOKUPS: &[&str] = &["silent"];
